@@ -2,15 +2,14 @@ using System;
 
 namespace ReDefinition.Atmospheres
 {
-    // The pure maths of the own clouds' light (package T03): the phase function, the octave sum and the light march's tap layout. The shader
-    // (ReDefinitionAtmospheresCloudLight.cginc) mirrors every function here; the unit tests judge these, the weather player judges the shader
-    // against the same checks (tools/weather_metrics/light.py).
+    // The pure maths of the own clouds' light (package T03; the law of master plan 47.1 below): the phase function, the light march's tap layout, the sun's
+    // colour through the air and the law of the sun's, the sky's and the ground's light. The shader (ReDefinitionAtmospheresCloudLight.cginc) mirrors every
+    // function here; the unit tests judge these.
     //
-    // Technique sources: the dual-lobe Henyey-Greenstein phase (Henyey and Greenstein 1941) with the forward lobe for the silver
-    // lining; the octave multiple-scattering approximation of Wrenninge, Kulla and Lundqvist ("Oz: The Great and Volumetric", 2013) as
-    // applied to clouds by Hillaire ("Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite", 2016, sections 5.7 and 5.8);
-    // the cone-spread taps of the light march follow Schneider ("The real-time volumetric cloudscapes of Horizon Zero Dawn", SIGGRAPH 2015),
-    // powder after the same talk.
+    // Technique sources: the dual-lobe Henyey-Greenstein phase (Henyey and Greenstein 1941) with the forward lobe for the silver lining; the growing taps of
+    // the light march follow Schneider ("The real-time volumetric cloudscapes of Horizon Zero Dawn", SIGGRAPH 2015); the law's sources stand at the law.
+    // (Until 2026-11-28 the multiple scattering was the octave approximation of Wrenninge, Kulla and Lundqvist 2013 as applied by Hillaire 2016, with a
+    // diffusion term, a cell diffusion and Schneider's powder, their constants fitted.)
     internal static class CloudLightMath
     {
         internal const double InvFourPi = 1.0 / (4.0 * Math.PI);
@@ -21,7 +20,7 @@ namespace ReDefinition.Atmospheres
             return (1.0 - g * g) / (4.0 * Math.PI * Math.Pow(Math.Max(1.0 + g * g - 2.0 * g * mu, 1e-6), 1.5));
         }
 
-        // The dual-lobe phase function; ecc scales both lobes' g (the octaves' c^n).
+        // The dual-lobe phase function; ecc scales both lobes' g.
         internal static double Phase(double mu, double forwardG, double backG, double forwardWeight, double ecc)
         {
             return forwardWeight * Hg(mu, forwardG * ecc) + (1.0 - forwardWeight) * Hg(mu, backG * ecc);
@@ -39,44 +38,6 @@ namespace ReDefinition.Atmospheres
                 sum += w * Phase(mu, forwardG, backG, forwardWeight, ecc);
             }
             return 2.0 * Math.PI * sum * h;
-        }
-
-        // sum over octaves n < count of  (n == 0 ? 1 : msBrightness) * b^n * Phase(mu, c^n) * exp(-tau * a^n).
-        // msIsotropy blends the phase of the octaves above the first towards the isotropic 1 / 4 pi (light that scattered several times).
-        // isoFactor (E40 LM2) scales the isotropic share of the octaves above the first: with a layer's cell diffusion (CellDiffusion) that share follows the incidence of the light,
-        // the forward share (the second and third orders' silver lining) stays.
-        internal static double OctaveSum(double mu, double tau, int count, double a, double b, double c, double msBrightness,
-                                         double forwardG, double backG, double forwardWeight, double msIsotropy = 0.0, double isoFactor = 1.0)
-        {
-            double sum = 0, an = 1, bn = 1, cn = 1;
-            int n = Math.Max(1, Math.Min(count, 4));
-            for (int i = 0; i < n; i++)
-            {
-                double p = Phase(mu, forwardG, backG, forwardWeight, cn);
-                if (i > 0) p += (InvFourPi * isoFactor - p) * msIsotropy;
-                sum += (i == 0 ? 1.0 : msBrightness) * bn * p * Math.Exp(-tau * an);
-                an *= a; bn *= b; cn *= c;
-            }
-            return sum;
-        }
-
-        // The bound on the octave energy: the source function of a perfect white diffuser lit by the sun is E / pi, which is 4 times the
-        // isotropic source E / 4 pi that the weights are measured in. An octave set whose weights add up to more than this scatters more
-        // than a thick, non-absorbing cloud can return (FX-T03: the earlier fit reached 6.6 and made a cloud towards the sun 2.4 times too bright).
-        internal const double EnergyBound = 4.0;
-
-        // The most energy the octaves can scatter, relative to a single scattering of the same unattenuated light: the sum of their weights.
-        // With b <= 0.5 and msBrightness <= 1 it stays below 2; the fitted defaults (msBrightness 2.71, b 0.515) give 3.5, inside EnergyBound.
-        internal static double OctaveEnergy(int count, double b, double msBrightness)
-        {
-            double sum = 0, bn = 1;
-            int n = Math.Max(1, Math.Min(count, 4));
-            for (int i = 0; i < n; i++)
-            {
-                sum += (i == 0 ? 1.0 : msBrightness) * bn;
-                bn *= b;
-            }
-            return sum;
         }
 
         // The edges of the light march's steps along a span of length `length` with `steps` taps whose sizes grow by `ratio`: the tap i covers
@@ -138,92 +99,158 @@ namespace ReDefinition.Atmospheres
             return 1.0 / Math.Max(SunAir(sinElevation, tauZenith, scaleHeightM, tauMieZenith, mieHeightM, altitudeM, whiteBalance), CameraAirFloor);
         }
 
-        // The deep-core diffusion term's share at optical depth tau towards the light (mirrors the shader): it builds up with the depth and then falls
-        // off by 1 / (1 + decay tau), the form of a conservatively scattering slab's transmission (two-stream: T = 1 / (1 + 0.75 (1 - g) tau)), so that a
-        // thick cloud is darker at its far side; the decay itself is fitted (CloudLightSettings.DiffusionDecay). decay 0 keeps the saturating term of FX-T03.
-        internal static double DiffusionShare(double tau, double tauScale, double decay)
-        {
-            return (1.0 - Math.Exp(-tau / Math.Max(tauScale, 1e-3))) / (1.0 + Math.Max(decay, 0.0) * tau);
-        }
-
-        // The numbers of the cell diffusion (E40 LM2; CloudLightSettings.Cell*, the shader's _LightW and _LightX).
-        internal struct CellLight
-        {
-            public double Gain, Beta, Extrapolation, Side, Octaves, IncidencePower, IncidenceRef, IncidenceEps;
-        }
-
-        // The incidence of the light on the cloud's lit surface at a sample (E40 LM2): the optical depth straight up to the type's top over the one towards the light, at most 1.
-        // In a stratiform layer lit from above it is the light's elevation sine (the flux per unit area through the top); a flank facing a low sun reads 1, a top the sun grazes a small value.
-        internal static double CellIncidence(double tauSun, double tauUp, double eps)
-        {
-            double e = Math.Max(eps, 1e-4);
-            return Math.Max(0.05, Math.Min(1.0, (Math.Max(tauUp, 0.0) + e) / (Math.Max(tauSun, 0.0) + e)));
-        }
-
-        // The chord of an ellipsoid of the type's height and the layer's cell width along a direction of elevation sine sinE (E40 LM2): a stratiform layer (width of tens of km) gives height / sinE,
-        // a cell as wide as high its diameter.
-        internal static double CellChord(double sinE, double heightM, double widthM)
-        {
-            double s = Math.Max(1e-3, Math.Min(1.0, Math.Abs(sinE)));
-            double h = Math.Max(heightM, 1.0), w = Math.Max(widthM, 1.0);
-            return 1.0 / Math.Sqrt(s * s / (h * h) + (1.0 - s * s) / (w * w));
-        }
-
-        // The cell diffusion's source per unit light colour (E40 LM2; mirrors DirectOfLight of the shader): the diffusion of a conservatively scattering slab in the lit surface's
-        // coordinates (scaled depth Beta mi tau, extrapolation length z0; Meador and Weaver 1980): (z0 + Beta mi tauFar) / (2 z0 + Beta mi tauTotal), flat at the lit side and linear to the
-        // far side, times the side losses of a cell of finite width (the transverse mode, exp(-Side Beta mi tauSun / (Beta dens width + 2 z0))) and the share of the light that has
-        // scattered at all (1 - exp(-Beta mi tauTotal)), times Gain mi / 4 pi. The photon walk's slab (tools/weather_metrics/light_mc_slab.py) puts the source at the lit surface at
-        // mi times a white card's radiance and its fall with depth on the straight line. widthM <= 0: none (the caller keeps the slab-fitted DiffusionShare).
-        internal static double CellDiffusion(double tauSun, double tauUp, double dens, double heightM, double widthM, double sinE, CellLight k, out double isoFactor)
-        {
-            isoFactor = 1.0;
-            if (widthM <= 0.0) return 0.0;
-            double mi = CellIncidence(tauSun, tauUp, k.IncidenceEps);
-            double total = Math.Max(dens * CellChord(sinE, heightM, widthM), tauSun);
-            double bn = k.Beta * mi;
-            double z0 = Math.Max(k.Extrapolation, 1e-3);
-            double profile = (z0 + bn * (total - tauSun)) / (2.0 * z0 + bn * total);
-            double side = Math.Exp(-k.Side * bn * tauSun / (k.Beta * dens * widthM + 2.0 * z0));
-            isoFactor = k.Octaves * Math.Pow(mi / Math.Max(k.IncidenceRef, 1e-3), k.IncidencePower);
-            return k.Gain * InvFourPi * mi * profile * side * (1.0 - Math.Exp(-bn * total));
-        }
-
-        // The share of the sky's isotropic source that a sample gets from the sky's light that has diffused into the cloud (E40 L6 light; mirrors LightSource of the shader): the
-        // amplitude ms at the top falls with the optical depth tau to the cloud's top by 1 / (1 + decay tau), the two-stream transmission of a slab (decay = 0.75 (1 - g), 0.11 for
-        // g 0.85). It is added to the occlusion's exp(-occlusion tau), the first optical depth's share of the sky light.
-        internal static double SkyDiffusion(double tau, double ms, double decay)
-        {
-            return Math.Max(ms, 0.0) / (1.0 + Math.Max(decay, 0.0) * Math.Max(tau, 0.0));
-        }
-
-        // The share of the sun's flux that passes the OTHER layers' clouds on the way to a sample (mirrors LightSource of the shader; PRUEFPROTOKOLL 271): a non-absorbing cloud
-        // scatters what it takes from the direct beam onwards, so the flux below it is the two-stream transmission 1 / (1 + decay tau), decay = 0.75 (1 - g) (0.11 for g 0.85), not
-        // exp(-tau). It scales the cell diffusion's source of a sample under another layer; the cell's incidence reads the own layer's optical depth only.
+        // The share of a light's flux that passes a non-absorbing cloud of the optical depth tau as diffuse light: the two-stream transmission 1 / (1 + decay tau)
+        // (it scatters what it takes from the direct beam onwards, so the flux below it is not exp(-tau)). Read by the scene's light under the clouds (OwnCloudProbeLight).
         internal static double OtherLayersTransmission(double tauOther, double decay)
         {
             return 1.0 / (1.0 + Math.Max(decay, 0.0) * Math.Max(tauOther, 0.0));
         }
 
-        // How plane-parallel a layer's clouds are (mirrors LightSource of the shader): 0 for cells less than 4 times as wide as the type is tall (a cumulus), 1 from 8 times (a deck).
-        internal static double PlaneShare(double cellWidthM, double typeHeightM)
+        // ---- THE LAW (master plan 47.1 (A), the third design D3 with D3.10; the shader's LawStreams, LawLeak, LawSource, LawBeam, LawLight and LightSource's sky part) ----
+        //
+        // The cloud is the delta-scaled medium (Joseph, Wiscombe, Weinman 1976): the forward peak's share f = g^2 of the scattering counts as not scattered, every optical
+        // depth is the scaled one (what the march sees through; the layers' extinctions are that medium's), g' = g / (1 + g), gamma = 3 (1 - g') / 4. The diffuse light is
+        // the Eddington two-stream's (Meador and Weaver 1980) with a transverse leak for a cloud of finite width; the beam the first scattering and the forward peak's.
+        // No fitted constant. Measured against photon walks that follow every scattering order (tools/weather_metrics/light_mc_slab.py, light_mc_sphere.py; the
+        // tests hold a table of them): decks' tops 0.93 to 1.09 of the walk, single clouds from the lit front to 120 degrees 0.86 to 1.48 (the model before: 0.5 to 9.3).
+
+        // The medium of a dual-lobe phase function: g the mean cosine, F the forward peak's share, Gs and Gamma the scaled medium's asymmetry and two-stream coefficient.
+        internal struct LightMedium
         {
-            double h = Math.Max(typeHeightM, 1.0);
-            return Math.Max(0.0, Math.Min(1.0, (cellWidthM - 4.0 * h) / (4.0 * h)));
+            public double G, F, Gs, Gamma, ForwardG, BackG, ForwardWeight;
         }
 
-        // The other layers' share of the optical depth towards the sun at a sample (mirrors LightSource of the shader): in a plane-parallel layer the own share is the column above
-        // (tauUp) over the sun's sine; the rest of tauSun lies in other layers' clouds. Scaled by the plane share (a cell keeps the whole tauSun as its own).
-        internal static double OtherOpticalDepth(double tauSun, double tauUp, double sinE, double planeShare)
+        internal static LightMedium MediumOf(double forwardG, double backG, double forwardWeight)
         {
-            double own = Math.Max(tauUp, 0.0) / Math.Max(0.05, Math.Min(1.0, sinE));
-            return Math.Max(0.0, Math.Min(1.0, planeShare)) * Math.Max(tauSun - own, 0.0);
+            double g = forwardWeight * forwardG + (1.0 - forwardWeight) * backG;
+            double gs = g / (1.0 + g);
+            return new LightMedium { G = g, F = g * g, Gs = gs, Gamma = 0.75 * (1.0 - gs), ForwardG = forwardG, BackG = backG, ForwardWeight = forwardWeight };
         }
 
-        // The powder factor: 1 - exp(-2 sigma L) blended in by strength.
-        internal static double Powder(double density, double lengthM, double strength)
+        // The streams F+ (back toward the lit surface) and F- (onward) at the depth t of a cloud of the depth T under the incidence mu0 with the transverse leak, per unit
+        // of the light's irradiance on a plane facing it: gamma1 = gamma + leak, gamma2 = gamma, gamma3 = (2 - 3 g' mu0) / 4, single-scattering albedo 1, F-(0) = 0,
+        // F+(T) = 0. Without a leak (k T below 0.01) the conservative closed form (the general solution divides by k there).
+        internal static void Streams(double t, double T, double mu0, double leak, LightMedium m, out double fp, out double fm)
         {
-            double s = Math.Max(0.0, Math.Min(1.0, strength));
-            return (1.0 - s) + s * (1.0 - Math.Exp(-2.0 * density * lengthM));
+            double gam = m.Gamma;
+            double g3 = 0.25 * (2.0 - 3.0 * m.Gs * mu0);
+            double im = 1.0 / mu0;
+            double k = Math.Sqrt(leak * (2.0 * gam + leak));
+            double e = Math.Exp(-t * im);
+            if (k * T < 0.01)
+            {
+                double kk = gam * mu0 - g3;
+                double c = -mu0 * ((1.0 + kk) - kk * Math.Exp(-T * im)) / (1.0 + gam * T);
+                fp = gam * c * t - mu0 * kk * e + c + mu0 * (1.0 + kk);
+                fm = fp - (mu0 * e + c);
+                return;
+            }
+            double g1 = gam + leak, g4 = 1.0 - g3;
+            double det = gam * gam - (g1 + im) * (g1 - im);
+            if (Math.Abs(det) < 1e-5) det = det < 0.0 ? -1e-5 : 1e-5;
+            double a = (-g3 * (g1 - im) - gam * g4) / det;
+            double b = (-(g1 + im) * g4 - gam * g3) / det;
+            double rp = (g1 - k) / gam, rm = (g1 + k) / gam;
+            double eT = Math.Exp(-k * T), eb = Math.Exp(-T * im);
+            double d2 = rp * eT * eT - rm;
+            double c1 = (-b * eT + rm * a * eb) / d2;
+            double c2 = (-a * eb * rp * eT + b) / d2;
+            double e1 = Math.Exp(-k * (T - t)), e2 = Math.Exp(-k * t);
+            fp = c1 * e1 + c2 * e2 + a * e;
+            fm = c1 * rp * e1 + c2 * rm * e2 + b * e;
+        }
+
+        // The leak of a cloud of the optical half width ta: the diffusion equation's fundamental mode across a column (the Bessel function's first zero, 2.405) with
+        // Marshak's extrapolation length 2 / (3 (1 - g')).
+        internal static double Leak(double ta, LightMedium m)
+        {
+            double b = 2.405 / (ta + 2.0 / (3.0 * (1.0 - m.Gs)));
+            return b * b / (2.0 * m.Gamma);
+        }
+
+        // The Eddington source toward a viewer whose cosine to the lit surface's normal is mView, per unit extinction.
+        internal static double Source(double fp, double fm, double mView, LightMedium m)
+        {
+            return Math.Max((fp + fm) / (2.0 * Math.PI) + 3.0 * m.Gs * (fp - fm) * mView / (4.0 * Math.PI), 0.0);
+        }
+
+        // The beam: the first scattering and the forward peak's scatterings. ts the optical depth toward the light, tr back along the ray; x = f (ts + tr) / (1 - f) the
+        // mean number of forward-peak scatterings on that way (Poisson); the orders 0 and 1 with the forward lobe at g1 and g1^2, the rest at g1^4; per unit extinction
+        // of the scaled medium (hence the 1 / (1 - f)).
+        internal static double Beam(double mu, double ts, double tr, LightMedium m)
+        {
+            double x = m.F * (ts + tr) / (1.0 - m.F);
+            double g1 = m.ForwardG, g2 = g1 * g1;
+            double h3 = Hg(mu, g2 * g2);
+            double forward = Math.Exp(-x) * (Hg(mu, g1) + x * Hg(mu, g2) - (1.0 + x) * h3) + h3;
+            return Math.Exp(-ts) * (m.ForwardWeight * forward + (1.0 - m.ForwardWeight) * Hg(mu, m.BackG)) / (1.0 - m.F);
+        }
+
+        // The weight of the local incidence: the damping of the diffusion's second mode in a cloud of the optical half width ta (a cloud thinner than its transport
+        // path spreads the light over itself and has no local incidence).
+        internal static double IncidenceWeight(double ta, LightMedium m)
+        {
+            return 1.0 / (1.0 + (4.0 / 3.0) / ((1.0 - m.Gs) * ta));
+        }
+
+        // The far mean's incidence: the Lambert sphere's mean at the phase angle whose cosine is cosAlpha (1: the light behind the viewer).
+        internal static double FarIncidence(double cosAlpha)
+        {
+            double ca = Math.Max(-1.0, Math.Min(1.0, cosAlpha)), alpha = Math.Acos(ca);
+            return Math.Max(0.05, Math.Min(1.0, (2.0 / 3.0) * (Math.Sqrt(1.0 - ca * ca) + (Math.PI - alpha) * ca) / Math.PI));
+        }
+
+        // The cloud at a sample as the law sees it (the shader's LawCloud).
+        internal struct LawCloud
+        {
+            // Tn the optical depth to the cloud's nearest surface, T the cloud's along the lit normal, Ta its optical half width, Nu the lit normal's vertical share,
+            // Cover the cover share (the leak is the cloud's times 1 - Cover), FarW the far mean's weight, TrLayer the ray's optical depth inside the layer so far.
+            public double Tn, T, Ta, Nu, Cover, FarW, TrLayer;
+        }
+
+        // One light's source at a sample per unit of its irradiance, D + beam (the shader's LawLight). sinE the light's elevation sine at the sample, mu the cosine
+        // between the ray and the light, dUp and dSh the ray's components along the vertical and along the light's horizontal direction, ts the optical depth toward
+        // the light through everything, tsOwn its part inside the sample's own cloud (the rest counts as a deck above, lit at the light's sine), tr along the ray.
+        internal static double Light(LawCloud c, double sinE, double mu, double dUp, double dSh, double ts, double tsOwn, double tr, LightMedium m)
+        {
+            sinE = Math.Max(1e-3, Math.Min(1.0, sinE));
+            double cosE = Math.Max(Math.Sqrt(1.0 - sinE * sinE), 1e-3);
+            tsOwn = Math.Min(tsOwn, ts);
+            double tsOther = ts - tsOwn;
+            double mi = Math.Max(0.05, Math.Min(1.0, (c.Tn + 0.01) / (tsOwn + 0.01)));
+            double tsBeam = ts, beamShare = 1.0;
+            if (c.FarW > 0.0)
+            {
+                // The far mean: the sample stands for a whole cloud; of its visible surface the share p is lit, the rest lies a chord (4/3 ta) deeper: one beam at
+                // the lit share's depth times p + (1 - p) exp(-4/3 ta) (the deeper share's lobes taken as the lit share's).
+                double ca = Math.Max(-1.0, Math.Min(1.0, -mu));
+                double p = 0.5 * (1.0 + ca);
+                mi += (FarIncidence(ca) - mi) * c.FarW;
+                tsOwn += c.TrLayer * c.FarW;
+                tsBeam = ts + c.FarW * c.TrLayer;
+                beamShare = 1.0 + (p + (1.0 - p) * Math.Exp(-(4.0 / 3.0) * c.Ta) - 1.0) * c.FarW;
+            }
+            double beam = Beam(mu, tsBeam, tr, m) * beamShare;
+            double mie = 1.0 - IncidenceWeight(c.Ta, m) * (1.0 - mi);
+            double t = mie * tsOwn + sinE * tsOther;
+            double total = Math.Max(c.T, mie * tsOwn) + sinE * tsOther;
+            double fp, fm;
+            Streams(t, total, mie, Leak(c.Ta, m) * (1.0 - c.Cover), m, out fp, out fm);
+            double side = Math.Sqrt(Math.Max(0.0, 1.0 - c.Nu * c.Nu));
+            double nb = Math.Max(-side, Math.Min(side, (mi - c.Nu * sinE) / cosE));
+            double mView = -(c.Nu * dUp + nb * dSh);
+            return Source(fp, fm, mView, m) + beam;
+        }
+
+        // The sky's and the ground's light at a sample, as shares of the sky's and the ground's radiance (the radiance of a white card under each): the conservative
+        // streams under a uniform sky at the vertical column through the sample, tuV the optical depth up to the cloud's surface, tb down to its base, dUp the ray's
+        // vertical component. Under equal radiances the two shares add up to 1 at every depth (the equilibrium of a conservative medium).
+        internal static void SkyShares(double tuV, double tb, double dUp, LightMedium m, out double sky, out double ground)
+        {
+            double inv = 1.0 / (1.0 + m.Gamma * (tuV + tb));
+            double aniso = 0.75 * m.Gs * dUp * inv;
+            sky = Math.Max((0.5 + m.Gamma * tb) * inv + aniso, 0.0);
+            ground = Math.Max((0.5 + m.Gamma * tuV) * inv - aniso, 0.0);
         }
     }
 }

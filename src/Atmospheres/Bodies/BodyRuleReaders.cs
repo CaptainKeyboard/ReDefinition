@@ -265,7 +265,6 @@ namespace ReDefinition.Atmospheres
                     SoftnessScale = r.Float("softnessScale", 1f, 0.1f, 10f), WaterPower = r.Float("waterPower", 2f, 0.5f, 6f),
                     LightAmbient =r.Float("lightAmbient", 1f, 0f, 4f),
                     LightIsotropy = r.Float("lightIsotropy", 0f, 0f, 1f), LightPlateau = r.Float("lightPlateau", 0f, 0f, 4f),
-                    AmbientMs = r.Float("ambientMs", CloudLayerDef.DefaultAmbientMs, 0f, 20f), AmbientDecay = r.Float("ambientDecay", CloudLayerDef.DefaultAmbientDecay, 0f, 2f),
                     LightCellWidth = (float)Length(r, "lightCellWidth", "lightCellWidthDepths", horizontalDepthM, 0.0, 0.0, 1.0e6, horizontalScale),
                     RainType = r.Float("rainType", 1f, 0f, 1f), FilamentStretch = r.Float("filamentStretch", 1f, 1f, 50f), VerticalScale = r.Float("verticalScale", 0f, 0f, 1f),
                     ShapeSmoothing = r.Float("shapeSmoothing", 0f, 0f, 8f),

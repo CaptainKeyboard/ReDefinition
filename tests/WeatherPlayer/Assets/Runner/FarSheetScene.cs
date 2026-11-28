@@ -1,8 +1,8 @@
 // Scene of the weather player for the light of far clouds (E40 FL far; tools/weather_metrics/e40far.py writes the jobs and measures the output):
 //   -scene far-sheet -in <e40far inputs>   every job "fl-*": one cloud seen from a given distance, drawn by the product's layer pass (the march numbers of the job, the sun as the
 //                                          product gives it: the white sun outside the air and Kerbin's air above each sample). Per job three float32 arrays (rows from the top):
-//                                          <id>-lum.npy (radiance and alpha of the march) and <id>-aux.npy (alpha, optical depth, steps, first hit's distance). The light switches of a job are tokens of its id
-//                                          between dashes: oct1 (one octave: no multiple scattering), ao0 (no ambient occlusion and no sky diffusion), diff0 (no deep-core diffusion).
+//                                          <id>-lum.npy (radiance and alpha of the march) and <id>-aux.npy (alpha, optical depth, steps, first hit's distance).
+//                                          (The light switches oct1, ao0 and diff0 in a job's id went with the model they switched, 2026-11-28.)
 //                                          job.accumulate frames (the frame numbers move the step offset) are averaged for the lum array.
 using System;
 using System.Collections;
@@ -43,10 +43,6 @@ namespace ReDefinition.WeatherPlayer
                 frame.Light.SunAirWhiteBalance = false;
                 frame.Light.UseAir(new Vector3(0.01534f, 0.03571f, 0.08755f) / 1000f, 3840f, 0.01214f / 0.9f / 1000f, 1000f);
                 frame.SunColour = new Color(White, White, White, 1f);
-                string[] tokens = job.id.Split('-');
-                if (Array.IndexOf(tokens, "oct1") >= 0) frame.Light.Octaves = 1;
-                if (Array.IndexOf(tokens, "ao0") >= 0) frame.Light.AmbientOcclusion = 0f;
-                if (Array.IndexOf(tokens, "diff0") >= 0) frame.Light.Diffusion = 0f;
                 float tan = Mathf.Tan(job.fovV * Mathf.Deg2Rad * 0.5f);
                 Vector3 right = LayersSetup.V(job.right) * tan * (job.width / (float)job.height), up = LayersSetup.V(job.up) * tan;
                 renderer.SetCamera(LayersSetup.V(job.position), LayersSetup.V(job.forward), right, up, Vector2.zero);

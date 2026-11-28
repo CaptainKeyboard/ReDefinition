@@ -19,7 +19,7 @@ namespace ReDefinition.Tests.Atmospheres.T10
         private static readonly string[] OwnKeys =
         {
             "ownClouds", "layerCap", "layerStepQuality", "layerStepGrowth", "cloudNoise", "cloudNoiseUntile", "cloudNoiseCurl", "cloudNoiseTier",
-            "cloudNoiseDistanceLod", "cloudFineDetail", "cloudLightQuality", "cloudLightOctaves", "cloudPowder",
+            "cloudNoiseDistanceLod", "cloudFineDetail", "cloudLightQuality",
             "cloudSunTint", "cloudMoonLights", "cloudAmbientTaps", "cloudAmbientReuse", "cloudLightCache", "cloudShadows", "cloudShadowQuality",
             "cloudShadowFloor", "cloudReconMode", "cloudResolution", "cloudRotation", "sceneWhiteBalance", "spaceAirLevel", "cloudSkipEmpty", "cloudLayerCapDistance", "cloudBaseVariation", "cloudBasePhysics", "cloudTopFromUpdraft", "baseRagged"
         };
@@ -106,13 +106,10 @@ namespace ReDefinition.Tests.Atmospheres.T10
             var light = new CloudLightSettings();
             var lightExpected = new CloudLightSettings();
             OwnCloudOptions.Apply(light, Defaults());
-            Assert.AreEqual(lightExpected.Octaves, light.Octaves);
-            Assert.AreEqual(lightExpected.PowderStrength, light.PowderStrength, 1e-6f);
             Assert.AreEqual(lightExpected.SunAirHeightM, light.SunAirHeightM);
             Assert.AreEqual(lightExpected.AmbientOcclusionTaps, light.AmbientOcclusionTaps);
             Assert.AreEqual(lightExpected.UpReuse, light.UpReuse);
-            Assert.AreEqual(lightExpected.OctaveA, light.OctaveA);
-            Assert.AreEqual(lightExpected.MsBrightness, light.MsBrightness);
+            Assert.AreEqual(lightExpected.SkyTint, light.SkyTint);
             Assert.AreEqual(lightExpected.AmbientGain, light.AmbientGain);
             Assert.AreEqual(8, light.SunStepsOverride, "the owner's look: 8 taps towards the sun (the default light quality High)");
 
@@ -143,8 +140,8 @@ namespace ReDefinition.Tests.Atmospheres.T10
         public void TheSwitchesReachTheStructs()
         {
             var v = Defaults("cloudNoise", 0, "cloudNoiseUntile", 0, "cloudNoiseCurl", 0, "cloudNoiseTier", 0, "cloudNoiseDistanceLod", 0, "cloudFineDetail", 0,
-                "layerStepQuality", 0, "layerStepGrowth", 0.5, "cloudLightQuality", 0, "cloudLightOctaves", 1,
-                "cloudPowder", 0.25, "cloudSunTint", 0, "cloudAmbientTaps", 1, "cloudAmbientReuse", 2, "cloudShadowQuality", 0, "cloudShadowFloor", 0.4,
+                "layerStepQuality", 0, "layerStepGrowth", 0.5, "cloudLightQuality", 0,
+                "cloudSunTint", 0, "cloudAmbientTaps", 1, "cloudAmbientReuse", 2, "cloudShadowQuality", 0, "cloudShadowFloor", 0.4,
                 "cloudReconMode", (int)ReconMode.Full, "cloudResolution", 3);
             var noise = new NoiseSwitches();
             OwnCloudOptions.Apply(noise, v);
@@ -162,9 +159,7 @@ namespace ReDefinition.Tests.Atmospheres.T10
 
             var light = new CloudLightSettings();
             OwnCloudOptions.Apply(light, v);
-            Assert.AreEqual(1, light.Octaves, "the setting caps the quality level's octaves");
             Assert.AreEqual(CloudLightSettings.SunTapsLow, light.SunStepsOverride);
-            Assert.AreEqual(0.25f, light.PowderStrength, 1e-6f);
             Assert.AreEqual(0f, light.SunAirHeightM, "no sun tint: the frame's sun colour unchanged");
             Assert.IsTrue(light.AmbientOcclusionTaps);
             Assert.AreEqual(2, light.UpReuse);
@@ -181,69 +176,6 @@ namespace ReDefinition.Tests.Atmospheres.T10
             Assert.AreEqual(3, recon.Block);
             Tuning.ClearOverrides();
             NextFrame();
-        }
-
-        [TestMethod]
-        public void TheOctavesNeverExceedTheQualityLevel()
-        {
-            var light = new CloudLightSettings();
-            OwnCloudOptions.Apply(light, Defaults("cloudLightQuality", 0, "cloudLightOctaves", 4));
-            Assert.AreEqual(2, light.Octaves, "Low allows 2 octaves");
-            OwnCloudOptions.Apply(light, Defaults("cloudLightQuality", 1, "cloudLightOctaves", 4));
-            Assert.AreEqual(3, light.Octaves);
-        }
-
-        // E40 lead investigation: the ambient's analytic occlusion measures the column to the cloud type's top by default; the tuning key light.ambientColumnTop 0
-        // gives the earlier column to the layer's outer altitude (the comparison row).
-        [TestMethod]
-        public void TheAmbientColumnEndsAtTheTypeTopUnlessTheTuningKeySaysOtherwise()
-        {
-            Tuning.ClearOverrides();
-            Tuning.Instance.BeginFrame(5100001);
-            var light = new CloudLightSettings { AmbientColumnToTypeTop = false };
-            OwnCloudOptions.Apply(light, Defaults());
-            Assert.IsTrue(light.AmbientColumnToTypeTop, "the default");
-            try
-            {
-                Tuning.SetOverride(OwnCloudOptions.TuneAmbientColumnTop, 0f);
-                Tuning.Instance.BeginFrame(5100002);
-                OwnCloudOptions.Apply(light, Defaults());
-                Assert.IsFalse(light.AmbientColumnToTypeTop);
-            }
-            finally
-            {
-                Tuning.ClearOverrides();
-                Tuning.Instance.BeginFrame(5100003);
-            }
-            OwnCloudOptions.Apply(light, Defaults());
-            Assert.IsTrue(light.AmbientColumnToTypeTop);
-        }
-
-        // E40 LM2: the cell diffusion's numbers are tuning keys with the compiled values as defaults.
-        [TestMethod]
-        public void TheCellDiffusionNumbersAreTuningKeys()
-        {
-            Tuning.ClearOverrides();
-            Tuning.Instance.BeginFrame(5100011);
-            var light = new CloudLightSettings { CellGain = 9f, CellSide = 9f };
-            OwnCloudOptions.Apply(light, Defaults());
-            var compiled = new CloudLightSettings();
-            Assert.AreEqual(compiled.CellGain, light.CellGain);
-            Assert.AreEqual(compiled.CellSide, light.CellSide);
-            try
-            {
-                Tuning.SetOverride(OwnCloudOptions.TuneCellGain, 2f);
-                Tuning.SetOverride(OwnCloudOptions.TuneCellIncidencePower, 0f);
-                Tuning.Instance.BeginFrame(5100012);
-                OwnCloudOptions.Apply(light, Defaults());
-                Assert.AreEqual(2f, light.CellGain);
-                Assert.AreEqual(0f, light.CellIncidencePower);
-            }
-            finally
-            {
-                Tuning.ClearOverrides();
-                Tuning.Instance.BeginFrame(5100013);
-            }
         }
 
         [TestMethod]
@@ -368,7 +300,7 @@ namespace ReDefinition.Tests.Atmospheres.T10
             Tuning.SetOverride(OwnCloudOptions.TuneCoverageBound, 0f);
             Tuning.SetOverride(OwnCloudOptions.TuneLightCutoff, 0f);
             Tuning.SetOverride(OwnCloudOptions.TuneEmptyLeap, 4f);
-            Tuning.SetOverride(OwnCloudOptions.TuneMsBrightness, 2f);
+            Tuning.SetOverride(OwnCloudOptions.TuneSkyTint, 0.2f);
             NextFrame();
             var frame = new LayerFrame();
             OwnCloudOptions.Apply(frame, Defaults());
@@ -378,7 +310,7 @@ namespace ReDefinition.Tests.Atmospheres.T10
             Assert.AreEqual(4f, frame.EmptyLeap);
             var light = new CloudLightSettings();
             OwnCloudOptions.Apply(light, Defaults());
-            Assert.AreEqual(2f, light.MsBrightness);
+            Assert.AreEqual(0.2f, light.SkyTint);
             Tuning.ClearOverrides();
             NextFrame();
             OwnCloudOptions.Apply(frame, Defaults());

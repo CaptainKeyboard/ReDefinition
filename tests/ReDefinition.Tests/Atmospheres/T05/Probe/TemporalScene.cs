@@ -78,7 +78,6 @@ namespace ReDefinition.WeatherPlayer
             public float Growth;
             public int SunSteps;       // 0: the frame's 3
             public float TapRatio = 2f;
-            public float Occlusion = -1f;   // < 0: the default
             public ReconMode Mode = ReconMode.Full;
             public int Block = 2;
             public float Resolution = 0.5f;
@@ -146,7 +145,6 @@ namespace ReDefinition.WeatherPlayer
                         TemporalRig.SetUp(frame.Light, v.UpMode);
                         frame.Light.SunStepsOverride = v.SunSteps;
                         frame.Light.TapRatio = v.TapRatio;
-                        frame.Light.AmbientOcclusion = v.Occlusion >= 0f ? v.Occlusion : new CloudLightSettings().AmbientOcclusion;
                         var settings = new ReconSettings { Mode = v.Mode, Block = v.Block, Resolution = v.Resolution };
                         rig.Recon.Reset();
                         var march = new List<double>();

@@ -79,9 +79,7 @@ namespace ReDefinition.WeatherPlayer
                     LightCellWidth = jl.lightCellWidth,
                     CellBulge = jl.cellBulge >= 0f ? jl.cellBulge : CloudLayerDef.DefaultCellBulge,
                     CellBandM = jl.cellBand >= 0f ? jl.cellBand : CloudLayerDef.DefaultCellBandM,
-                    CellFine = jl.cellFine >= 0f ? jl.cellFine : CloudLayerDef.DefaultCellFine,
-                    AmbientMs = jl.ambientMs >= 0f ? jl.ambientMs : CloudLayerDef.DefaultAmbientMs,
-                    AmbientDecay = jl.ambientDecay >= 0f ? jl.ambientDecay : CloudLayerDef.DefaultAmbientDecay
+                    CellFine = jl.cellFine >= 0f ? jl.cellFine : CloudLayerDef.DefaultCellFine
                 };
                 bool hasMap = !string.IsNullOrEmpty(jl.coverageMap) || !string.IsNullOrEmpty(jl.typeMap);
                 if (hasMap) { def.CoverageMapHandle = 0; def.TypeMapHandle = 0; anyMap = true; }
@@ -140,7 +138,6 @@ namespace ReDefinition.WeatherPlayer
             }
             // The cost controls keep the product's default (the LayerFrame's) where the job does not name a value.
             frame.CostDebug = job.costDebug;
-            if (job.ambientLayerColumn != 0) frame.Light.AmbientColumnToTypeTop = false;
             if (job.ambientGain > 0f) frame.Light.AmbientGain = job.ambientGain;
             if (job.productCost != 0) frame.UseProductCost();
             frame.LeapScales = Mathf.Max(0f, job.leapScale);

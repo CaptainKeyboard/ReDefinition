@@ -59,8 +59,6 @@ namespace ReDefinition.WeatherPlayer
         public float[] drift;
         // The soft water content's per-layer numbers and the layer's light response (E40; the cfg keys softnessScale, waterPower, lightAmbient).
         public float softnessScale = 1f, waterPower = 2f, lightAmbient = 1f, lightIsotropy;
-        // The sky's light inside a lit layer's clouds (E40 L6 light; the cfg keys ambientMs and ambientDecay); below zero: CloudLayerDef's defaults.
-        public float ambientMs = -1f, ambientDecay = -1f;
         // The side and back plateau of a Cheap or Fog layer's phase (the cfg key lightPlateau; 0: none).
         public float lightPlateau;
         // The width of the layer's cells for the sun's diffusion (E40 LM2; the cfg key lightCellWidth; 0: none).
@@ -184,9 +182,7 @@ namespace ReDefinition.WeatherPlayer
         public LayersJobNoise noise;
         // The light of the pictures: sun colour, ambient above and below (rgb each).
         public float[] sunColour, ambientTop, ambientBottom;
-        // The ambient's analytic occlusion: 1 ends its column at the layer's outer altitude (the behaviour before light.ambientColumnTop; 0: the product's default,
-        // the cloud type's top); ambientGain above 0 replaces the gain of the sky radiance (CloudLightSettings.AmbientGain).
-        public int ambientLayerColumn;
+        // ambientGain above 0 replaces the gain of the sky radiance in the Cheap and Fog kinds' estimate (CloudLightSettings.AmbientGain).
         public float ambientGain;
         // The backdrop of the colour pictures (the look sheet): sky colour at the horizon and at the zenith, the lit ground's albedo colour, the
         // exposure of the tone map (0: the default 1.2) and space (1: rays that miss the planet are black with a thin blue limb glow). Missing: the

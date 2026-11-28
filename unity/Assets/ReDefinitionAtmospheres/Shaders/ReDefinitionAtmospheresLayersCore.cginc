@@ -252,14 +252,23 @@
             float noiseD;
             float cavity;
             float cavityK;
-            // The optical depth straight up to the type's top through a plane-parallel deck of the type at the point (PRUEFPROTOKOLL 273, 307): the layer's extinction times
-            // the type's height in m times the profile's column above the point (TypeColumn), faded like the density. 0 where the read ended before the shape (and for the light march).
-            float column;
-            // The field's far mean at the point (master plan 46.4, ShapeShare): its weight (0: the clouds alone) and the extinction per m inside one of the field's clouds
-            // there (the layer's times the type's profile), which the light takes in the density's place (the light of a far sample is that of a cloud, not of a thin medium).
+            // The field's far mean at the point (master plan 46.4, ShapeShare): its weight (0: the clouds alone). The light of a far sample is that of one of the
+            // field's clouds, not of a thin medium: the law takes the nominal extinction (gLawSn) and the field's body there.
             float farW;
-            float farSigma;
         };
+
+        // WHAT THE LIGHT'S LAW IS HANDED about the march's own sample (master plan 47.1 D3.1, D3.10; LightSource reads them through LightIn). They are globals written
+        // by the own sample's read alone (LayerDensity; the read's literal `own`), NOT fields of DensityRead: a field must be set in every copy of the read, and every
+        // store in a light tap's copy is paid at every tap of every light march (PRUEFPROTOKOLL 419).
+        //   gLawSn         the nominal extinction per m at the point, the layer's times the type's profile without the shape's share (the cloud's size in optical
+        //                  depths must not shrink at a thin rim)
+        //   gLawFc         the cover share the clouds are drawn with there (the field's share; a type without a form: the map's coverage shape without the noise,
+        //                  1 inside a closed deck, falling to 0 across its edge band)
+        //   gLawColumn, gLawColumnAll   the optical depth straight up to the type's top and through the whole type in a plane-parallel deck (0: no deck)
+        //   gLawBodyQ ...  the cloud's body at the point (gLawBodyQ below 0: none): the depth below its surface in m, the point's horizontal coordinate (0 the
+        //                  middle, 1 the edge) and height (0 the base, 1 the top) in it, its semi-axes in m (the field's body where the far mean has begun)
+        static float gLawSn = 0.0, gLawFc = 1.0, gLawColumn = 0.0, gLawColumnAll = 0.0;
+        static float gLawBodyQ = -1.0, gLawBodyXv = 0.0, gLawBodyHv = 0.0, gLawSemiR = 1.0, gLawSemiH = 1.0;
 
         // The march's scratch for the density read (master plan 46.4): the cosine between the view ray and the local vertical at the sample (the far mean's chord), and what
         // ShapeShare found of the field's far mean (copied into DensityRead by LayerDensityEx).
@@ -268,7 +277,6 @@
         float4 _StepV[4];
         static float gRayVertical = 1.0;
         static float gFarW = 0.0;
-        static float gFarSigma = 0.0;
 
         // The empty reach at a map point (EmptyReachMath.ReachMetres is its CPU twin): the texels to the nearest texel that can hold cloud as an angle on the planet (a texel is pi / height across
         // and 2 pi / width times the cosine of the latitude along a parallel), as the chord at the planet's radius (a straight line keeps at least that far from the centre), on a body with a surface.
@@ -463,7 +471,6 @@
                     // The caller raises the share to the type's water exponent.
                     if (ty.waterPow > 0.05 && ty.waterPow != 1.0) farShare = pow(farShare, 1.0 / ty.waterPow);
                     gFarW = farW;
-                    gFarSigma = _LayerB[li].x * pf.x;
                 }
                 if (fieldCloud == 0 || farW >= 1.0) return farW * farShare;
                 if (FieldBody(li, hv, typeHeightM) == 0) return farW * farShare;
@@ -507,7 +514,10 @@
         }
 
         // light 1: the light march's read (the shape only: no erosion detail, no far-view mean; the inlined copy of the light path is the slim one, CLOUDR2 P4).
-        float LayerDensityCore(int li, float3 pc, float alt, float t, int light, out float share, out DensityRead dr)
+        // own: 1 for the march's own sample, 0 for a tap of a light march. It is passed as a LITERAL, so the compiler drops what the own sample alone needs (the
+        // hand-overs to the light's law at the end) from a tap's copy of the read: every operation left there runs at every tap of every light march (three small
+        // tests in it cost 1.5 fps of the dense sky's view from above, and plain stores kept for later cost 0.2 ms: PRUEFPROTOKOLL 419).
+        float LayerDensityCore(int li, float3 pc, float alt, float t, int light, int own, out float share, out DensityRead dr)
         {
             share = 0;
             dr.emptyM = 0;
@@ -517,11 +527,8 @@
             dr.noiseD = 0;
             dr.cavity = 1;
             dr.cavityK = 0;
-            dr.column = 0;
             dr.farW = 0;
-            dr.farSigma = 0;
             gFarW = 0.0;
-            gFarSigma = 0.0;
             gCellX = -1.0;
             gNoiseD = _NoiseS.w;
             gCumuliformPreset = 0;
@@ -558,38 +565,73 @@
             float h;
             float s = ShapeShare(li, pc, share, m.cov, m.slice, m.uvRaw, inner, outer, light, ty, pf, h);
             if (s <= 0) return 0;
-            // The column above for the lit sample's sky light (the light march's reads skip it): read only where the layer is a deck (_LightM[li].w, its cell width, at least
-            // four times the type's height; LightSource weighs it by the same plane share).
-            // The column is the closed deck's: at the deck's edge and in a gap of its map the deck above thins too, so the map's coverage shape without the noise (1 inside a closed
-            // map, where the pannus' shreds still get the whole deck above them; falling to 0 over the edge band) weighs it (the idea check 308).
-            [branch] if (light == 0 && _LightM[li].w > 4.0 * (ty.tp - ty.b) * (outer - inner))
+            // WHAT THE LIGHT'S LAW IS HANDED (master plan 47.1 D3.1, D3.10; LightSource), for the march's own sample only, and only in a lit layer (kind 0: the
+            // Cheap, Fog and flat kinds never ask the law).
+            if (own != 0 && _LayerB[li].w < 0.5)
             {
+                // The map's coverage shape without the noise: 1 inside a closed map, falling to 0 over the edge band.
                 float mapShape = saturate((m.cov + _LayerB[li].y - 1.0) / max(_LayerB[li].z, 1e-4) + 0.5);
-                dr.column = _LayerB[li].x * (ty.tp - ty.b) * (outer - inner) * lerp(TypeColumn(li, ty.ta, h), TypeColumn(li, ty.tb, h), ty.f) * fade * mapShape;
+                float typeM = (ty.tp - ty.b) * (outer - inner);
+                // The column above and the whole column through a plane-parallel deck of the type (PRUEFPROTOKOLL 273, 307), read only where the layer is a deck
+                // (its cloud width, _LightM[li].w, at least four times the type's height). It is the closed deck's: at the deck's edge and in a gap of its map
+                // the deck above thins too, so the coverage shape weighs it (the idea check 308: the pannus' shreds still get the whole deck above them).
+                [branch] if (_LightM[li].w > 4.0 * typeM)
+                {
+                    float deck = _LayerB[li].x * typeM * fade * mapShape;
+                    gLawColumn = deck * lerp(TypeColumn(li, ty.ta, h), TypeColumn(li, ty.tb, h), ty.f);
+                    gLawColumnAll = deck * lerp(TypeColumn(li, ty.ta, 0.0), TypeColumn(li, ty.tb, 0.0), ty.f);
+                }
+                // The nominal extinction (without the distance fade, D3.10 A5) and the cover share (the field's where the type has a form).
+                gLawSn = _LayerB[li].x * pf.x;
+                gLawFc = (ty.form.x > 0.0 && m.slice >= 0 && gFieldF >= 0.0) ? saturate(gFieldF) : mapShape;
+                // The cloud's body, from what the field's read left for CellBody (gCellX below 0: none): its semi-axes, the point's place in it and its depth
+                // below the half ellipsoid's surface (the bulges that move the surface by a share of the shorter axis are not counted: the law's depth is the
+                // body's, not a bulge's). Where the far mean has begun, the field's body there.
+                [branch] if (gCellX >= 0.0)
+                {
+                    gLawSemiH = max(clamp(gCellCore / 0.5, 0.15, 1.0) * typeM, 1.0);
+                    gLawSemiR = max(CELL_EDGE_X * gCellR, 1.0);
+                    gLawBodyXv = gCellX / CELL_EDGE_X;
+                    gLawBodyHv = gCellHv;
+                    gLawBodyQ = max((1.0 - sqrt(gLawBodyXv * gLawBodyXv + gLawBodyHv * gLawBodyHv)) * min(gLawSemiR, gLawSemiH), 0.0);
+                }
+                [branch] if (gFarW > 0.0)
+                {
+                    float wField = gCellX >= 0.0 ? gFarW : 1.0;
+                    gLawSemiR = lerp(gLawSemiR, max(gFieldRC, 1.0), wField);
+                    gLawSemiH = lerp(gLawSemiH, max(gFieldTop * typeM, 1.0), wField);
+                }
             }
             float pw = ty.waterPow;
             if (pw > 0.05 && pw != 1.0) s = pow(s, pw);
             return _LayerB[li].x * s * pf.x * fade;
         }
 
-        // The density read with everything the march takes from it in dr (the helpers' scratch globals copied at this one place).
+        // A light march's tap: the density read with what a march takes from it in dr (the helpers' scratch globals copied), without the own sample's hand-overs.
         float LayerDensityEx(int li, float3 pc, float alt, float t, int light, out float share, out DensityRead dr)
         {
-            float density = LayerDensityCore(li, pc, alt, t, light, share, dr);
+            float density = LayerDensityCore(li, pc, alt, t, light, 0, share, dr);
             dr.noiseD = gNoiseD;
             dr.cavity = gCumuliformCav;
             dr.cavityK = gCumuliformCavK;
             dr.farW = gFarW;
-            dr.farSigma = gFarSigma;
             return density;
         }
 
+        // The march's own sample: the read, and what the light's law is handed about it (master plan 47.1 D3.1, D3.10; LightSource).
         float LayerDensity(int li, float3 pc, float alt, float t, out float share, out DensityRead dr)
         {
-            return LayerDensityEx(li, pc, alt, t, 0, share, dr);
+            gLawSn = 0.0; gLawFc = 1.0; gLawColumn = 0.0; gLawColumnAll = 0.0;
+            gLawBodyQ = -1.0; gLawBodyXv = 0.0; gLawBodyHv = 0.0; gLawSemiR = 1.0; gLawSemiH = 1.0;
+            float density = LayerDensityCore(li, pc, alt, t, 0, 1, share, dr);
+            dr.noiseD = gNoiseD;
+            dr.cavity = gCumuliformCav;
+            dr.cavityK = gCumuliformCavK;
+            dr.farW = gFarW;
+            return density;
         }
 
-        // ---- light (package T03: the phase, the light march, the octaves, the ambient, the lights, the light cache) ----
+        // ---- light (package T03: the phase, the light march, the law of the sun's, the sky's and the ground's light, the lights, the light cache) ----
         #define CLOUDLIGHT_FUNCS
         #include "ReDefinitionAtmospheresCloudLight.cginc"
         #undef CLOUDLIGHT_FUNCS
@@ -676,6 +718,8 @@
             float T = 1.0;
             float mu = dot(_Sun.xyz, d);
             float ph = Phase(mu);
+            gSunLobes = LawLobes(mu);   // the law's lobes toward the sun and the far mean's numbers: the same for every sample of the ray
+            gSunFar = LawFar(mu);
             // The step offset: the pixel keeps one offset (the blue-noise tile; the interleaved gradient noise puts a few percent of its power into single spatial lines, which show) and every frame adds the golden ratio to it
             // (Roberts 2018, the R1 sequence): any run of frames spreads its offsets evenly over the grid step, so the history of the pass integrates the step by
             // strata instead of by chance (the cloud's entry, its light at the sample's depth and the hit or miss of a thin rim all depend on that offset).
@@ -737,7 +781,8 @@
                 float t = s0[k] + min(dtStart, capStart) * jitter;
                 float tLast = t - dtStart;
                 float leap = 1.0, arrived = 1.0;
-                float sunTau = 0.0, upTau = 0.0, tauSince = 0.0;
+                float2 sunTau = 0.0;   // the last light march's optical depth toward the sun and its part inside the own layer
+                float upTau = 0.0, tauSince = 0.0;
                 bool haveSun = false;
                 float sinceLight = 0.0;
                 // THE STEEP VIEW (master plan 46.4, PRUEFPROTOKOLL 341, 344, 346). The grid step grows with the distance (12 m x (1 + t / 1 km): 3.6 km at 300 km), and seen
@@ -853,29 +898,33 @@
                     {
                         // The light march costs most: a step that weighs less than the cut-off, or that follows a march by fewer than _CostP.z
                         // lit steps, reuses the optical depth towards the sun of the last march of this span (package T01c).
-                        float reuse = -1.0;
+                        float2 reuse = float2(-1.0, 0.0);
                         if (noLight) reuse = 0.0;
                         else if (haveSun && !(T * ext >= lightCut && sinceLight + 1.0 >= _CostP.z))
                         {
                             reuse = sunTau;
                             sinceLight += 1.0;
                         }
-                        float taps, tauUsed, upUsed;
+                        float taps, upUsed;
+                        float2 tauUsed;
                         // Up mode 3 moves the reused optical depth straight up by what the ray has crossed since: the column above a point that is lower
                         // by h holds the density integral over h more, which along the ray is the optical depth since times the ray's vertical share.
                         float upReuse = -1.0;
-                        if (reuse >= 0.0)
+                        if (reuse.x >= 0.0)
                         {
                             upReuse = upTau;
                             if (_LightT.w > 2.5) upReuse = max(upTau - dot(d, normalize(pc)) * tauSince, 0.0);
                         }
-                        // The field's far mean (ShapeShare): the light is that of one of the field's clouds at the sample, its extinction in the density's place and open sky
-                        // above it (a point on a convex cloud's surface has none of its own cloud overhead); the sun's optical depth is marched through the field's single
-                        // clouds as for any sample, which is the neighbours' shade.
-                        float lightDens = lerp(dens, dr.farSigma * spanF, dr.farW);
-                        float2 lightTop = lerp(topAlt, float2(alt, alt - (topAlt.x - topAlt.y)), dr.farW);
-                        src = LightSource(pc, d, lightDens, share, li, t - dts, reuse, upReuse, lightTop, dr.column * spanF, dirPart, ambPart, taps, tauUsed, upUsed);
-                        if (reuse < 0.0) { sunTau = tauUsed; upTau = upUsed; haveSun = true; sinceLight = 0.0; tauSince = 0.0; }
+                        // What the law is handed (LightSource): the density read's part and the ray's optical depth so far, as a whole and inside this layer. The field's
+                        // far mean (ShapeShare) hands its weight on: the light is then that of one of the field's clouds; the sun's optical depth is marched through
+                        // the field as for any sample, which is the neighbours' shade.
+                        LightIn lin;
+                        lin.sn = gLawSn * spanF; lin.fc = gLawFc; lin.column = gLawColumn * spanF; lin.columnAll = gLawColumnAll * spanF; lin.farW = dr.farW;
+                        lin.bodyQ = gLawBodyQ; lin.bodyXv = gLawBodyXv; lin.bodyHv = gLawBodyHv; lin.semiR = gLawSemiR; lin.semiH = gLawSemiH;
+                        lin.tr = r.tau;
+                        lin.trLayer = dot(r.tauLayer, float4(li == 0, li == 1, li == 2, li == 3));
+                        src = LightSource(pc, d, dens, li, t - dts, reuse, upReuse, topAlt, lin, dirPart, ambPart, taps, tauUsed, upUsed);
+                        if (reuse.x < 0.0) { sunTau = tauUsed; upTau = upUsed; haveSun = true; sinceLight = 0.0; tauSince = 0.0; }
                     }
                     else
                     {
@@ -893,7 +942,7 @@
                     src += dirPart * (bulgeShade - 1.0);
                     dirPart *= bulgeShade;
                     // The colour map's tint of the layer (P15; one when the layer has none).
-                    // CLOUDR1 P3: the creases between lobes are lit less, by the direct light with its multiple scattering octaves and by the sky's fill (a factor, no extra light path).
+                    // CLOUDR1 P3: the creases between lobes are lit less, by the direct light and by the sky's fill (a factor, no extra light path).
                     src += (dirPart + ambPart) * (cavity - 1.0);
                     dirPart *= cavity;
                     ambPart *= cavity;

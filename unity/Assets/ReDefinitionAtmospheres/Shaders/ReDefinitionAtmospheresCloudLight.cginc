@@ -1,36 +1,43 @@
 // The light of the own cloud system (package T03), included twice by ReDefinitionAtmospheresLayers.shader:
 //   CLOUDLIGHT_DECLARE  the uniforms and the analytic cell (a parity test hook, zero cost while _CellA.w = 0)
-//   CLOUDLIGHT_FUNCS    the phase, the light march, the octave multiple scattering, the ambient, the lights and the light cache
+//   CLOUDLIGHT_FUNCS    the phase, the light march, the law of the sun's, the sky's and the ground's light, the lights and the light cache
 // The functions need LayerDensity and LayerSpans of the including shader, so the second section comes after them.
 //
 // Model (a source function J at a march sample, radiance towards the viewer per unit extinction; the march integrates it with the
 // energy-conserving step of Hillaire 2016, section 5.6.3):
-//   J = albedo * ( powder * sum over lights Lc * sum_{n<N} b^n * Phase(mu, c^n) * exp(-tau_light * a^n)  +  ambient )
-//   Phase  dual-lobe Henyey-Greenstein, forward g1, back g2, weight w1; octave n scales both g by c^n (Wrenninge et al. 2013 style octaves,
-//          applied as in Hillaire 2016, section 5.8; a, b, c <= 1; the fitted brightness above 1 is documented in CloudLightMath.OctaveEnergy)
-//   tau    the optical depth towards the light: a short march of a few taps with growing steps, optionally spread in a cone
-//          (Schneider 2015: cone-sampled light march); octave n sees the medium thinned by a^n, the stand-in for light that scatters
-//          more than once and reaches the sample around the dense core
-//   powder 1 - exp(-2 sigma L): thin, low-density parts scatter little; strength and length are parameters (Schneider 2015)
-//   ambient the body's sky colour from the layer's bottom to its top with a tint (grey .. sky hue), thinned by the optical depth
-//          straight up (Frostbite 2016, section 5.5.1 gradient; Nubis Cubed ambient occlusion idea), never below a floor share of the sun
+//   J = albedo * ( sum over lights Lc * (D + beam)  +  the sky's and the ground's light )
+// THE LAW (master plan 47.1 (A), the third design D3 with D3.10; CloudLightMath is the twin). The cloud is the delta-scaled medium: the forward peak's share
+// f = g^2 of the scattering counts as not scattered, and the layers' extinctions ARE that medium's (what the march sees through), g' = g / (1 + g),
+// gamma = 3 (1 - g') / 4 (Joseph, Wiscombe, Weinman 1976). No fitted constant.
+//   D      the diffuse light: the Eddington two-stream streams F+, F- (Meador and Weaver 1980) at the sample's depth t below the lit surface of a cloud of the
+//          depth T, under the incidence mi_e, with a transverse leak (the diffusion's fundamental mode in a column of the cloud's optical half width: a single
+//          cloud loses light through its sides, a deck does not; times 1 - the cover share: the neighbours give it back), and the Eddington source toward the
+//          viewer, (F+ + F-) / 2 pi + 3 g' (F+ - F-) m / 4 pi, m the viewer's cosine to the lit surface's normal
+//   mi     the incidence: the optical depth to the cloud's nearest surface over the one toward the light (a plane top: the sun's sine), weighted by the
+//          damping of the diffusion's second mode (a cloud thinner than its transport path has no local incidence)
+//   beam   the first scattering and the forward peak's few scatterings along the light's way and back along the ray (Poisson in the peak's optical depth;
+//          the orders 0 and 1 exact, the rest with the lobe of the third), the forward lobe blunted with each
+//   sky    the conservative streams under a uniform sky on the top and the ground's light from below, at the vertical column through the sample; under equal
+//          radiances above and below the sum is that radiance at every depth
+//   tau    the optical depth towards the light: a short march of a few taps with growing steps (Schneider 2015)
+// Kept from the model before: the dual-lobe Henyey-Greenstein phase, the sun's colour through the air, the bolts, the ambient floor. Gone with their constants
+// (fitted to a reference that stopped at scattering order 128): the octaves above the first, the multiple scattering brightness, the diffusion and cell
+// diffusion terms, the powder, the sky's opening and its diffused share.
 // Lights: the sun and up to two more (moons, planet shine), each marched with its own taps; lightning bolts as point lights.
 //
 // The light cache (decision prototype B): a camera-following atlas of tau towards the sun and straight up, read instead of the per-sample
 // march inside its box.
 #ifdef CLOUDLIGHT_DECLARE
-float4 _LightP;   // octaves (1..4), a (light thinning per octave), b (weight per octave), c (eccentricity per octave)
-float4 _LightQ;   // powder strength, powder length (m), ambient floor (share of the sun share), ambient occlusion strength (0: gradient only)
-float4 _LightR;   // x unused (the cone spread went, 2026-11-23), tap step ratio, sky tint multiplier (0 grey .. 1 sky hue), multiple scattering brightness
-float4 _LightS;   // moon taps, up taps, ambient gain, light cache (1 on)
-float4 _LightT;   // bolt count, sun tap count override (0: the march's own), light cache fill taps, ambient occlusion mode (0 analytic from the local density, 1 taps straight up at every lit sample, 2 taps reused with the sun march, 3 reused and moved by the ray's progress)
+float4 _LightP;   // the law's medium (CloudLightMath.MediumOf): g', gamma, f, 1 / (1 - f)
+float4 _LightQ;   // x, y, w unused; z the ambient floor (share of the sun share)
+float4 _LightR;   // x, w unused; y tap step ratio, z sky tint multiplier (0 grey .. 1 sky hue)
+float4 _LightS;   // moon taps, up taps, the gain of the sky's radiance in the Cheap and Fog kinds' estimate, light cache (1 on)
+float4 _LightT;   // bolt count, sun tap count override (0: the march's own), light cache fill taps, how the column above a sample is found (0 from the type's profile and the cloud's body, no taps; 1 taps straight up at every lit sample, 2 taps reused with the sun march, 3 reused and moved by the ray's progress)
 float4 _SunAir;   // the sun's colour through the air (FX-T03): extinction rgb along the zenith path at sea level, scale height in m (w <= 0: the frame's sun colour as is); the aerosol component is _LightV.zw
-float4 _LightU;   // diffusion share (light that has diffused into the deep core, isotropic, as a share of the sun's isotropic light), its optical depth scale, isotropic share of the octaves above the first
-float4 _LightV;   // diffusion decay with the optical depth towards the light (0: the saturating term), the analytic occlusion's column ends at the cloud type's top (1) or at the layer's outer altitude (0), the sun air's second component (grey extinction along the zenith path at sea level, scale height in m)
-float4 _LightM[4];  // per layer (E40 L6 light): x, y the sky's light inside the clouds (amplitude in shares of the sky's isotropic source at the surface, decay with the optical depth below the top; two-stream: 1 / (1 + decay tau)), z the side and back plateau of a Cheap or Fog layer's phase (ice) in units of the isotropic phase, added to the water drop's lobes, w the cell width in m of the cell diffusion (E40 LM2; 0: the diffusion term of _LightU / _LightV)
-float4 _LightW;   // the cell diffusion (E40 LM2, CloudLightMath.CellDiffusion): gain, scaled-depth factor, extrapolation length, side-loss strength
-float4 _LightX;   // the cell diffusion: the octaves' isotropic share at the reference incidence, the reference incidence, the power of the incidence on that share, the incidence's softening optical depth
-float4 _LightL[4];  // per layer: multiple scattering brightness, powder scale, ambient scale, isotropic share of the Cheap and Fog kinds' single scattering (ice crystals, E40 look round 2)
+float4 _LightU;   // x, y, z unused; w the sun air's white balance (1: only the air path beyond the zenith reddens)
+float4 _LightV;   // x, y unused; z, w the sun air's second component (grey extinction along the zenith path at sea level, scale height in m)
+float4 _LightM[4];  // per layer: x, y unused; z the side and back plateau of a Cheap or Fog layer's phase (ice) in units of the isotropic phase, added to the water drop's lobes; w the width in m of the layer's clouds where a sample has no body of its own (the law's optical half width; 0: endless, a deck)
+float4 _LightL[4];  // per layer: x, y unused; z the ambient scale; w the isotropic share of the Cheap and Fog kinds' single scattering (ice crystals, E40 look round 2)
 float4 _MoonDir[2], _MoonCol[2];   // towards the light; colour times intensity (rgb, 0: off)
 float4 _BoltPos[4], _BoltCol[4];   // planet frame position and range (w); colour times intensity
 float4 _CellA;    // parity test cell: centre (planet frame) and horizontal radius (w > 0: the cell replaces the layers' density)
@@ -90,7 +97,7 @@ float Hg(float mu, float g)
     return (1.0 - g * g) / (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * mu, 1e-6), 1.5));
 }
 
-// The dual-lobe phase function (_PhaseP: g forward, g back, forward weight); ecc scales both lobes (the octaves' c^n).
+// The dual-lobe phase function (_PhaseP: g forward, g back, forward weight); ecc scales both lobes.
 float Phase(float mu, float ecc)
 {
     return _PhaseP.z * Hg(mu, _PhaseP.x * ecc) + (1.0 - _PhaseP.z) * Hg(mu, _PhaseP.y * ecc);
@@ -134,16 +141,17 @@ float DayShare(float3 sunAir)
 // The most taps a march sample's light takes through one OTHER layer (LightTau).
 #define LIGHT_OTHER_TAPS 16
 
-// The optical depth from a point along a direction through all layers: the own layer with `steps` taps of growing size (each `ratio` times the one before) over at most `range` m (below 0: up to -range m from pc),
+// The optical depth from a point along a direction through all layers (x) and its part inside the layer `own` (y: the law reads a single cloud's own depth toward the
+// light apart from the other layers'): the own layer with `steps` taps of growing size (each `ratio` times the one before) over at most `range` m (below 0: up to -range m from pc),
 // the other layers with even taps of about one of that layer's noise scales (at least a quarter of `steps` and two, at most LIGHT_OTHER_TAPS) (own < 0: all layers with `steps` growing taps).
 // The other layers' taps: four taps each twice the one before over a span of 10 km are 0.7 to 5.3 km long, and each reads the density at one point: a cloud above
 // between those points cast no shadow, one on a point a hard-edged shadow of the tap's whole length, and the shadows changed completely with the tap count (K-T2
 // perfNpic2560dlssqshadowtaps, PRUEFPROTOKOLL 202). Even taps of the layer's noise scale (a cumulus layer's 250 m, up to the cap) resolve the clouds the way the layer
 // draws them; a map-empty tap ends at the coverage bound.
 // CLOUDR2 P3: the first `eroded` taps of each span read the density with its erosion detail (the lobes that shade each other are the detail's, not the shape's); the others the shape only.
-float LightTau(float3 pc, float3 dir, int own, int steps, float t, int eroded, float range, float ratioIn)
+float2 LightTau(float3 pc, float3 dir, int own, int steps, float t, int eroded, float range, float ratioIn)
 {
-    float tau = 0;
+    float2 tau = 0;
     float ratio = max(ratioIn, 1.0);
     // Measurement only (layers.costDebug bit 32): the other layers with the former half of the taps, each `ratio` times the one before.
     bool formerOther = fmod(floor(DEV(_CostP.y, 0.0) / 32.0), 2.0) > 0.5;
@@ -191,7 +199,7 @@ float LightTau(float3 pc, float3 dir, int own, int steps, float t, int eroded, f
                 prev = edge;
                 gain *= r;
             }
-            tau += acc;
+            tau += float2(acc, lj == own ? acc : 0.0);
         }
     }
     return tau;
@@ -217,46 +225,137 @@ float NearShare(int near, int steps, float ratio)
     return ratio <= 1.0 ? (float)near / steps : (pow(ratio, (float)near) - 1.0) / (pow(ratio, (float)steps) - 1.0);
 }
 
-// ---- the octaves ----
-// sum_n b^n * Phase(mu, c^n) * exp(-tau * a^n); octave 0 is the single scattering, the others carry the multiple scattering brightness.
-// iso (E40 LM2) scales the octaves' isotropic share: with a layer's cell diffusion it follows the light's incidence, the forward share stays.
-float OctaveSum(float mu, float tau, float msBrightness, float iso)
+// ---- the law (CloudLightMath is the twin, function for function) ----
+// The streams F+ (back toward the lit surface) and F- (onward) at the depth t of a cloud of the depth T (both along the lit surface's normal, optical depths of the
+// scaled medium), under the incidence mu0 and with the transverse leak l, per unit of the light's irradiance on a plane facing it. Meador and Weaver's Eddington
+// two-stream with gamma1 = gamma + l, gamma2 = gamma, gamma3 = (2 - 3 g' mu0) / 4 and a single-scattering albedo of 1; F-(0) = 0, F+(T) = 0. Without a leak
+// (k T below 0.01) the conservative closed form: the general solution divides by k there.
+void LawStreams(float t, float T, float mu0, float l, out float fp, out float fm)
 {
-    int n = (int)clamp(_LightP.x, 1.0, 4.0);
-    float sum = 0;
-    float an = 1.0, bn = 1.0, cn = 1.0;
-    [unroll] for (int i = 0; i < 4; i++)
+    float gam = _LightP.y;
+    float g3 = 0.25 * (2.0 - 3.0 * _LightP.x * mu0);
+    float im = 1.0 / mu0;
+    float k = sqrt(l * (2.0 * gam + l));
+    float e = exp(-t * im);
+    [branch] if (k * T < 0.01)
     {
-        // The octaves above the first stand for light that has scattered several times: their directions are more isotropic than the single
-        // scattering's, which _LightU.z (the isotropic share) expresses (FX-T03).
-        if (i < n) sum += (i == 0 ? 1.0 : msBrightness) * bn * (i == 0 ? Phase(mu, cn) : lerp(Phase(mu, cn), LIGHT_INV4PI * iso, _LightU.z)) * exp(-tau * an);
-        an *= _LightP.y; bn *= _LightP.z; cn *= _LightP.w;
+        float kk = gam * mu0 - g3;
+        float c = -mu0 * ((1.0 + kk) - kk * exp(-T * im)) / (1.0 + gam * T);
+        fp = gam * c * t - mu0 * kk * e + c + mu0 * (1.0 + kk);
+        fm = fp - (mu0 * e + c);
     }
-    return sum;
+    else
+    {
+        float g1 = gam + l, g4 = 1.0 - g3;
+        // the particular solution A exp(-t / mu0), B exp(-t / mu0); its determinant floored with its sign
+        float det = gam * gam - (g1 + im) * (g1 - im);
+        det = abs(det) < 1e-5 ? (det < 0.0 ? -1e-5 : 1e-5) : det;
+        float A = (-g3 * (g1 - im) - gam * g4) / det;
+        float B = (-(g1 + im) * g4 - gam * g3) / det;
+        // the homogeneous solutions, written from both ends so that no exponential grows
+        float rp = (g1 - k) / gam, rm = (g1 + k) / gam;
+        float e1 = exp(-k * (T - t)), e2 = exp(-k * t);
+        float eT = e1 * e2, eb = exp(-T * im);
+        float d2 = rp * eT * eT - rm;
+        float c1 = (-B * eT + rm * A * eb) / d2;
+        float c2 = (-A * eb * rp * eT + B) / d2;
+        fp = c1 * e1 + c2 * e2 + A * e;
+        fm = c1 * rp * e1 + c2 * rm * e2 + B * e;
+    }
 }
 
-// One light's contribution at a sample: its colour times the octave sum with its optical depth tau (marched by LightSource's one LightTau call site: CLOUDR2 P4).
-// cell (E40 LM2): x the factor on the octaves' isotropic share, y the cell diffusion's source (below 0: none, the diffusion term below).
-float3 DirectOfLight(float3 col, float3 ldir, float3 d, int li, float tau, float2 cell)
+// The leak of a cloud of the optical half width ta: the diffusion equation's fundamental mode across a column (j01 = 2.405) with Marshak's extrapolation length.
+float LawLeak(float ta)
 {
-    if (Luma(col) <= 0) return 0;
-    // The octaves thin out with depth (exp(-tau a^n)); deep in a thick core the light that entered has diffused and leaves isotropically, which
-    // the octaves cannot reach at tau of tens: a saturating isotropic term takes over there, nothing at the sunlit edge (tau -> 0).
-    // T03v2: the term falls off again by 1 / (1 + decay tau) (a conservatively scattering slab's transmission), so that the far side of a thick cloud is dark.
-    float diffuse = cell.y >= 0 ? cell.y : _LightU.x * LIGHT_INV4PI * (1.0 - exp(-tau / max(_LightU.y, 1e-3))) / (1.0 + _LightV.x * tau);
-    return col * (OctaveSum(dot(d, ldir), tau, _LightR.w * _LightL[li].x, cell.x) + diffuse);
+    float b = 2.405 / (ta + 2.0 / (3.0 * (1.0 - _LightP.x)));
+    return b * b / (2.0 * _LightP.y);
 }
 
-// E40 LM2, the cell diffusion of the sun's light (CloudLightMath.CellDiffusion is the twin): (the octaves' isotropic factor, the source; (1, -1) where the layer has no cell width).
-// mi the incidence (tau up to the type's top over tau to the sun), tot the optical depth of the chord of an ellipsoid of the type's height and the cell width along the sun, the slab's
-// diffusion profile in the lit surface's coordinates, the side losses, the share that has scattered at all. Computed once per lit sample for the sun; the moons keep the diffusion term.
-float2 CellLight(float3 pc, float dens, float tau, float2 topAlt, float w)
+// The Eddington source toward a viewer whose cosine to the lit surface's normal is m, per unit extinction.
+float LawSource(float fp, float fm, float m)
 {
-    float r = length(pc), up = dens * max(topAlt.x - (r - _PlanetR), 0.0), h = max(topAlt.x - topAlt.y, 1.0);
-    float mi = clamp((up + _LightX.w) / (tau + _LightX.w), 0.05, 1.0), se = clamp(abs(dot(pc, _Sun.xyz)) / r, 1e-3, 1.0), bn = _LightW.y * mi;
-    float tot = max(dens * rsqrt(se * se / (h * h) + (1.0 - se * se) / max(w * w, 1.0)), tau);
-    float src = _LightW.x * LIGHT_INV4PI * mi * (_LightW.z + bn * (tot - tau)) / (2.0 * _LightW.z + bn * tot) * exp(-_LightW.w * bn * tau / (_LightW.y * dens * w + 2.0 * _LightW.z)) * (1.0 - exp(-bn * tot));
-    return float2(_LightX.x * pow(mi / _LightX.y, _LightX.z), src);
+    return max((fp + fm) * (0.5 / PI) + 3.0 * _LightP.x * (fp - fm) * m * (0.25 / PI), 0.0);
+}
+
+// The beam: the first scattering and the forward peak's scatterings. ts the optical depth toward the light, tr back along the ray; x = f (ts + tr) / (1 - f) is the
+// mean number of forward-peak scatterings on that way; the orders 0 and 1 with the forward lobe at g1 and g1^2, the rest at g1^4 (the back lobe is every order's).
+// The lobes depend on the angle between the ray and the light alone: LawLobes once per ray and light (the march sets the sun's, gSunLobes, before its samples; four
+// powers a sample otherwise): the forward lobe at g1, g1^2, g1^4 and the back lobe.
+float4 LawLobes(float mu)
+{
+    float g1 = _PhaseP.x, g2 = g1 * g1;
+    return float4(Hg(mu, g1), Hg(mu, g2), Hg(mu, g2 * g2), Hg(mu, _PhaseP.y));
+}
+static float4 gSunLobes = 0.0;
+// The far mean's two numbers of a ray and a light (mu the cosine between them): x the Lambert sphere's mean incidence at the phase angle, y the lit share of the
+// visible surface.
+float2 LawFar(float mu)
+{
+    float ca = clamp(-mu, -1.0, 1.0);
+    return float2(clamp((2.0 / 3.0) * (sqrt(1.0 - ca * ca) + (PI - acos(ca)) * ca) / PI, 0.05, 1.0), 0.5 * (1.0 + ca));
+}
+static float2 gSunFar = 0.0;
+
+float LawBeam(float4 lobes, float ts, float tr)
+{
+    float x = _LightP.z * (ts + tr) * _LightP.w;
+    float forward = exp(-x) * (lobes.x + x * lobes.y - (1.0 + x) * lobes.z) + lobes.z;
+    return exp(-ts) * (_PhaseP.z * forward + (1.0 - _PhaseP.z) * lobes.w) * _LightP.w;
+}
+
+// What the march hands the law about its sample (DensityRead's part and the ray's): see LightSource.
+struct LightIn
+{
+    float sn, fc, column, columnAll, farW;
+    float bodyQ, bodyXv, bodyHv, semiR, semiH;
+    float tr;        // the optical depth along the view ray from the camera's side to the sample
+    float trLayer;   // the part of it inside the sample's layer
+};
+
+// The cloud at the sample as the law sees it: the same for every light.
+struct LawCloud
+{
+    float tn;      // the optical depth to the cloud's nearest surface
+    float T;       // the cloud's optical depth along the lit normal
+    float w;       // the incidence's weight (the second mode's damping)
+    float leak;
+    float nu;      // the lit normal's vertical share
+    float farW;    // the far mean's weight: the sample stands for a whole cloud
+    float ta;
+    float trLayer;
+};
+
+// One light's source at a sample per unit of its irradiance: D + beam. ts the optical depth toward the light through everything, tsOwn its part inside the
+// sample's own cloud; the rest lies in other clouds and counts as a deck above, lit at the light's sine (D3.10 A3).
+float LawLight(LawCloud c, float3 ldir, float3 d, float3 up, float ts, float tsOwn, float tr, float4 lobes, float2 far)
+{
+    float sinE = clamp(dot(up, ldir), 1e-3, 1.0), cosE = max(sqrt(1.0 - sinE * sinE), 1e-3);
+    tsOwn = min(tsOwn, ts);
+    float tsOther = ts - tsOwn;
+    float mi = clamp((c.tn + 0.01) / (tsOwn + 0.01), 0.05, 1.0);
+    float tsBeam = ts, beamShare = 1.0;
+    [branch] if (c.farW > 0.0)
+    {
+        // THE FAR MEAN (D3.9): the sample stands for a whole cloud below the pixel. Its incidence is the Lambert sphere's mean at the phase angle (far.x: once per
+        // ray and light); its depth toward the light the neighbours' shade plus what the ray has crossed of the layer; of its visible surface the share p (far.y)
+        // is lit, the rest lies a chord deeper (ONE beam at the lit share's depth times p + (1 - p) exp(-4/3 ta): the deeper share's lobes are taken as the lit
+        // share's, three exponentials a sample less than two beams).
+        mi = lerp(mi, far.x, c.farW);
+        tsOwn = lerp(tsOwn, tsOwn + c.trLayer, c.farW);
+        tsBeam = ts + c.farW * c.trLayer;
+        beamShare = lerp(1.0, far.y + (1.0 - far.y) * exp(-(4.0 / 3.0) * c.ta), c.farW);
+    }
+    float beam = LawBeam(lobes, tsBeam, tr) * beamShare;
+    float mie = 1.0 - c.w * (1.0 - mi);
+    float t = mie * tsOwn + sinE * tsOther;
+    float Tt = max(c.T, mie * tsOwn) + sinE * tsOther;
+    float fp, fm;
+    LawStreams(t, Tt, mie, c.leak, fp, fm);
+    // The viewer's cosine to the lit normal n = nu up + nb sh (sh the light's horizontal direction); the normal's share across the light's plane is not known.
+    float nb = clamp((mi - c.nu * sinE) / cosE, -sqrt(saturate(1.0 - c.nu * c.nu)), sqrt(saturate(1.0 - c.nu * c.nu)));
+    float3 sh = (ldir - sinE * up) / cosE;
+    float m = -(c.nu * dot(d, up) + nb * dot(d, sh));
+    return LawSource(fp, fm, m) + beam;
 }
 
 float3 BoltLight(float3 pc)
@@ -274,33 +373,40 @@ float3 BoltLight(float3 pc)
 }
 
 // The source function at a march sample of a lit layer (kind 0 weather). dir and amb return the direct and ambient parts (the aid view).
-// tauReuse >= 0: the optical depth towards the sun of an earlier sample of the span (the cost package's reuse); tauSunOut returns the one used.
+// tauReuse.x >= 0: the optical depth towards the sun of an earlier sample of the span (the cost package's reuse) and, in y, its part inside the own layer;
+// tauSunOut returns the two used.
 // tauUpReuse >= 0: the optical depth straight up of an earlier sample (the cost package T05's up-tap reuse, UpMode 1); tauUpOut returns the one used.
-// _LightT.w is the up mode: 0 the analytic term (no taps; in a deck the type's profile column, PRUEFPROTOKOLL 307), 1 a tap march at every lit sample, 2 and 3 the taps reused
-// with the sun march's reuse (3 moved by the ray's progress).
-// topAlt: the altitudes of the top and the base of the cloud type at the sample (the march's DensityRead.topAlt, .baseAlt): the end of the analytic occlusion's column and the type's
-// height for the cell diffusion (E40 LM2).
-// column: the optical depth straight up through a plane-parallel deck of the sample's type, from its profile (DensityRead.column, PRUEFPROTOKOLL 307; 0: none).
+// _LightT.w is the up mode: 0 no taps (the column above from the cloud's body, in a deck the type's profile column, PRUEFPROTOKOLL 307), 1 a tap march at every lit
+// sample, 2 and 3 the taps reused with the sun march's reuse (3 moved by the ray's progress).
+// topAlt: the altitudes of the top and the base of the cloud type at the sample (the march's DensityRead.topAlt, .baseAlt).
+// lin: what the density read and the ray hand the law (LightIn); dens: the sample's own density (the nominal extinction where the read gave none: the parity cell).
+//
+// WHAT THE LAW IS HANDED (D3.1, D3.10; all optical depths are the march's own):
+//   a single cloud's body, while the field is open (sb = saturate((0.8 - cover share) / 0.3), 1 up to a share of 0.5): the depth to its nearest surface sn q,
+//   its optical half width sn sqrt(semiR semiH), its depth 2 ta, the ellipsoid's normal; as the field closes these fade into the layer's: the column above (the
+//   type's profile in a deck, else the nominal extinction times the height to the type's top), the type's whole column, half the layer's cloud width, the normal up.
+//   The leak is the cloud's times 1 - the cover share: what leaves a cloud's side its neighbours give back in the share the field is covered (a deck's rim leaks,
+//   its inside does not).
 
-float3 LightSource(float3 pc, float3 d, float dens, float share, int li, float t, float tauReuse, float tauUpReuse, float2 topAlt, float column, out float3 dirPart,
-                   out float3 ambPart, out float taps, out float tauSunOut, out float tauUpOut)
+float3 LightSource(float3 pc, float3 d, float dens, int li, float t, float2 tauReuse, float tauUpReuse, float2 topAlt, LightIn lin, out float3 dirPart,
+                   out float3 ambPart, out float taps, out float2 tauSunOut, out float tauUpOut)
 {
     float3 sunDir = _Sun.xyz;
     int steps = _LightT.y > 0.5 ? (int)_LightT.y : (int)_MarchP.y;
     taps = 0;
-    float tauSun = -1, tauUp = -1;
+    float tauSun = -1;
     // The light cache: the march's own first _CacheH.x taps over the distance they cover in a 12 km span (where a span is that long, their places are unchanged), the rest
     // of the way to the sun from the cache at that distance; every layer's near taps stop there, so nothing is counted twice.
     float sunRange = _Sun.w, farTau = 0.0;
     int sunSteps = steps;
-    [branch] if (_LightS.w > 0.5 && tauReuse < 0 && (int)_CacheH.x < steps)
+    [branch] if (_LightS.w > 0.5 && tauReuse.x < 0 && (int)_CacheH.x < steps)
     {
         float near = _Sun.w * NearShare((int)_CacheH.x, steps, max(_LightR.y, 1.0));
         bool inside;
-        float c = CacheFetch(pc + sunDir * near, inside);
-        if (inside) { sunRange = -near; sunSteps = max(1, (int)_CacheH.x); farTau = c; }
+        float cached = CacheFetch(pc + sunDir * near, inside);
+        if (inside) { sunRange = -near; sunSteps = max(1, (int)_CacheH.x); farTau = cached; }
     }
-    if (tauReuse >= 0) tauSun = tauReuse;
+    if (tauReuse.x >= 0) tauSun = tauReuse.x;
     taps = tauSun >= 0 ? 0.5 : sunSteps;
     float3 sunAir = SunAir(pc, sunDir);
     float3 sunCol = _SunColor.rgb * sunAir;
@@ -312,90 +418,117 @@ float3 LightSource(float3 pc, float3 d, float dens, float share, int li, float t
     #define LIGHT_ERODED k == 0 ? (int)_BlendP.w : 0
     float3 tdir[LIGHT_SLOTS];
     int tsteps[LIGHT_SLOTS];
-    float ttau[LIGHT_SLOTS], trange[LIGHT_SLOTS];
+    float2 ttau[LIGHT_SLOTS];   // x the optical depth toward the light, y its part inside the own layer
+    float trange[LIGHT_SLOTS];
     bool need[LIGHT_SLOTS];
     tdir[0] = sunDir; tsteps[0] = sunSteps; need[0] = tauSun < 0 && Luma(sunCol) > 0;
     trange[0] = sunRange; trange[1] = _Sun.w; trange[2] = _Sun.w; trange[3] = _Sun.w;
     tdir[1] = _MoonDir[0].xyz; tsteps[1] = moonSteps; need[1] = Luma(_MoonCol[0].rgb) > 0;
     tdir[2] = _MoonDir[1].xyz; tsteps[2] = moonSteps; need[2] = Luma(_MoonCol[1].rgb) > 0;
     tdir[3] = normalize(pc); tsteps[3] = max(1, (int)_LightS.y);
-    need[3] = _LightQ.w > 0 && tauUp < 0 && !(_LightT.w > 1.5 && tauUpReuse >= 0) && _LightT.w > 0.5;
+    need[3] = !(_LightT.w > 1.5 && tauUpReuse >= 0) && _LightT.w > 0.5;
     [loop] for (int k = 0; k < LIGHT_SLOTS; k++)
     {
         ttau[k] = 0.0;
         if (!need[k]) continue;
         ttau[k] = LightTau(pc, tdir[k], li, tsteps[k], t, LIGHT_ERODED, trange[k], _LightR.y);
     }
-    if (need[0]) tauSun = ttau[0] + farTau;
-    #undef LIGHT_SLOTS
+    // With the light cache the near taps cover only the first part of the way; the cache holds ONE sum for the rest. Its own-layer part is taken in the share
+    // the near taps found (a sample deep in its own cloud: all of it; one with nothing of its own near it: none), so a single cloud's own depth toward the sun
+    // is not cut at the near taps' reach (the review of PRUEFPROTOKOLL 420).
+    if (need[0])
+    {
+        tauSun = ttau[0].x + farTau;
+        ttau[0].y += farTau * ttau[0].y / max(ttau[0].x, 1e-4);
+    }
     #undef LIGHT_ERODED
-    tauSunOut = max(tauSun, 0.0);
-    float2 cell = float2(1.0, -1.0);
-    [branch] if (_LightM[li].w > 0)
-    {
-        // PRUEFPROTOKOLL 271: in a plane-parallel layer (cells at least 8 times as wide as the type is tall: a deck) the own optical depth towards the sun is the column above over the
-        // sun's sine; what tauSun holds beyond it lies in other layers' clouds, which pass the two-stream share 1 / (1 + decay tau) of the sun's flux on, diffused
-        // (CloudLightMath.OtherLayersTransmission). With the whole tauSun a deck under a thin cloud read a grazing incidence and lost its diffusion: a cloud of tau 2 took 55 % of
-        // the deck's light, the physics' 18 %. A cell (a cumulus) keeps the whole tauSun: its own optical depth along the sun is not its column over the sine.
-        float typeH = max(topAlt.x - topAlt.y, 1.0);
-        float plane = saturate((_LightM[li].w - 4.0 * typeH) / (4.0 * typeH));
-        float r = length(pc);
-        float own = dens * max(topAlt.x - (r - _PlanetR), 0.0) / clamp(dot(pc, sunDir) / r, 0.05, 1.0);
-        float other = plane * max(tauSunOut - own, 0.0);
-        cell = CellLight(pc, dens, tauSunOut - other, topAlt, _LightM[li].w);
-        cell.y /= 1.0 + _LightM[li].y * other;
-    }
-    float3 direct = DirectOfLight(sunCol, sunDir, d, li, max(tauSun, 0.0), cell);
-    direct += DirectOfLight(_MoonCol[0].rgb, _MoonDir[0].xyz, d, li, ttau[1], float2(1.0, -1.0));
-    if (need[1]) taps += moonSteps;
-    direct += DirectOfLight(_MoonCol[1].rgb, _MoonDir[1].xyz, d, li, ttau[2], float2(1.0, -1.0));
-    if (need[2]) taps += moonSteps;
-    float powder = lerp(1.0, 1.0 - exp(-2.0 * dens * _LightQ.y), saturate(_LightQ.x * _LightL[li].y));
-    // The ambient: the sky from the layer's bottom to its top, tinted, thinned by what lies above, never below the floor.
-    float3 sky = lerp(_AmbientBottom.rgb, _AmbientTop.rgb, saturate(share));
-    float l = Luma(sky);
-    sky = lerp(l.xxx, sky, _LightR.z) * _LightS.z * _LightL[li].z * day;
-    float open = 1.0, skyMs = 0;
+    tauSun = max(tauSun, 0.0);
+    float ownNear = need[0] ? ttau[0].y : max(tauReuse.y, 0.0);
+    tauSunOut = float2(tauSun, ownNear);
+    // THE CLOUD AT THE SAMPLE, as the law sees it (the comment above LightSource).
+    float3 up = pc * rsqrt(max(dot(pc, pc), 1.0));
+    float alt = length(pc) - _PlanetR;
+    float typeH = max(topAlt.x - topAlt.y, 1.0);
+    float hAbove = max(topAlt.x - alt, 0.0), hBelow = max(alt - topAlt.y, 0.0);
+    float sn = lin.sn > 0.0 ? lin.sn : dens;
+    float tuL = lin.column > 0.0 ? lin.column : sn * hAbove;
+    float TL = lin.columnAll > 0.0 ? lin.columnAll : sn * typeH;
     tauUpOut = 0;
-    if (_LightQ.w > 0)
+    [branch] if (_LightT.w > 0.5)
     {
-        float tu;
-        if (tauUp >= 0) tu = tauUp;
-        else if (_LightT.w > 1.5 && tauUpReuse >= 0) tu = tauUpReuse;
-        else if (_LightT.w > 0.5)
-        {
-            tu = ttau[3];
-            taps += max(1, (int)_LightS.y);
-        }
-        else
-        {
-            // FX-T03: the optical depth straight up from the local density and the layer's remaining height (no extra taps: the taps cost 0.9 to 2.4 ms).
-            // The column ends at the top of the cloud type at the sample (_LightV.y 1, the default), not at the layer's outer altitude: a layer of several types is
-            // far taller than its low types (Kerbin's cumulus layer reaches 7.4 km, its stratocumulus 2.3 km), and to the layer's top the column of a sample at the
-            // very top of a low cloud was still 5 km of the local density, which removed the sky's light from every low cloud (E40 lead investigation, series e40-fl).
-            // _LightV.y 0 keeps the layer's outer altitude (the earlier behaviour, for the comparison).
-            float columnTop = _LightV.y > 0.5 ? topAlt.x : _LayerA[li].y;
-            tu = dens * max(columnTop - (length(pc) - _PlanetR), 0.0);
-            // PRUEFPROTOKOLL 273, 307: in a plane-parallel deck the column above is the type's PROFILE integrated to its top, not the sample's own density: a sparse shred under
-            // the deck (the pannus) read a thin column as if the sky were open above it. The plane share as for the sun (a deck of cells many times wider than tall); a cell
-            // (a cumulus) keeps the local estimate.
-            [branch] if (column > 0.0 && _LightM[li].w > 0.0)
-            {
-                float typeH = max(topAlt.x - topAlt.y, 1.0);
-                float plane = saturate((_LightM[li].w - 4.0 * typeH) / (4.0 * typeH));
-                tu = max(tu, plane * column);
-            }
-        }
+        // The column above measured by taps straight up (the own layer's part; the other layers' enter through the sun's march).
+        float tu = (_LightT.w > 1.5 && tauUpReuse >= 0) ? tauUpReuse : ttau[3].y;
+        if (need[3]) taps += max(1, (int)_LightS.y);
         tauUpOut = tu;
-        open = exp(-tu * _LightQ.w);
-        skyMs = _LightM[li].x / (1.0 + _LightM[li].y * tu);   // the sky's light that has diffused into the cloud: the two-stream's transmission of the column above
+        tuL = tu;
+        TL = max(TL, tu);
     }
+    float sbF = saturate((0.8 - lin.fc) / 0.3);
+    float sb = lin.bodyQ >= 0.0 ? sbF : 0.0;
+    float farE = lin.farW * sbF;   // a closed field far away is a deck, not single clouds
+    float taBody = sn * sqrt(lin.semiR * lin.semiH);
+    float taL = _LightM[li].w > 0.0 ? 0.5 * sn * _LightM[li].w : 1e4;
+    float gam = _LightP.y, gs = _LightP.x;
+    LawCloud c;
+    c.farW = farE;
+    c.trLayer = lin.trLayer;
+    c.ta = max(lerp(lerp(taL, taBody, sb), taBody, farE), 1e-3);
+    c.tn = lerp(tuL, min(tuL, sn * max(lin.bodyQ, 0.0)), sb);
+    c.T = lerp(lerp(TL, 2.0 * taBody, sb), 2.0 * taBody, farE);
+    float gz = lin.bodyHv / lin.semiH, gx = lin.bodyXv / lin.semiR;
+    c.nu = lerp(1.0, gz * rsqrt(max(gx * gx + gz * gz, 1e-12)), sb * (1.0 - farE));
+    c.w = 1.0 / (1.0 + (4.0 / 3.0) / ((1.0 - gs) * c.ta));
+    c.leak = LawLeak(c.ta) * (1.0 - lin.fc);
+    // THE LIGHTS: one call site of the law, the sun and the moons. A light's depth inside the sample's own cloud: in a deck the column above over the light's
+    // sine, in a single cloud (and the far mean) what its march crossed of the own layer near the sample.
+    ttau[0] = float2(tauSun, ownNear);
+    float3 direct = 0;
+    float sunOwn = 0.0;
+    [loop] for (int q = 0; q < 3; q++)
+    {
+        float3 lightCol = sunCol;
+        if (q > 0) lightCol = _MoonCol[q - 1].rgb;
+        if (Luma(lightCol) <= 0) continue;
+        float own = lerp(min(ttau[q].x, tuL / clamp(dot(up, tdir[q]), 1e-3, 1.0)), min(ttau[q].x, ttau[q].y), max(sb, farE));
+        if (q == 0) sunOwn = own;
+        float4 lobes = gSunLobes;
+        float2 far = gSunFar;
+        [branch] if (q > 0)
+        {
+            float muq = dot(d, tdir[q]);
+            lobes = LawLobes(muq);
+            far = LawFar(muq);
+        }
+        direct += lightCol * LawLight(c, tdir[q], d, up, ttau[q].x, own, lin.tr, lobes, far);
+    }
+    #undef LIGHT_SLOTS
+    if (need[1]) taps += moonSteps;
+    if (need[2]) taps += moonSteps;
+    // THE SKY'S AND THE GROUND'S LIGHT (D3.10 A4): the conservative streams under a uniform sky at the vertical column through the sample, tuV up to the cloud's
+    // surface (a body: under its dome; the other layers above as the sun's march found them, times its sine), tb down to the base.
+    float du = dot(d, up);
+    float tuV = lerp(tuL, min(tuL, sn * max(lin.semiH * sqrt(saturate(1.0 - lin.bodyXv * lin.bodyXv)) - hBelow, 0.0)), sb);
+    float tb = lin.column > 0.0 ? max(TL - tuL, 0.0) : sn * hBelow;
+    [branch] if (farE > 0.0)
+    {
+        // The far mean: the sample stands for a whole cloud; its place in it is what the ray has crossed of the layer, from above or from below.
+        float colF = sn * lin.semiH, crossed = lin.trLayer * abs(du);
+        float tuF = du < 0.0 ? min(crossed, colF) : max(colF - crossed, 0.0);
+        tuV = lerp(tuV, tuF, farE);
+        tb = lerp(tb, colF - tuF, farE);
+    }
+    tuV += clamp(dot(up, sunDir), 0.0, 1.0) * max(tauSun - sunOwn, 0.0);
+    float inv = 1.0 / (1.0 + gam * (tuV + tb));
+    float aniso = 0.75 * gs * du * inv;
+    float skyShare = max((0.5 + gam * tb) * inv + aniso, 0.0), groundShare = max((0.5 + gam * tuV) * inv - aniso, 0.0);
+    float3 skyTop = lerp(Luma(_AmbientTop.rgb).xxx, _AmbientTop.rgb, _LightR.z);
+    float3 skyBottom = lerp(Luma(_AmbientBottom.rgb).xxx, _AmbientBottom.rgb, _LightR.z);
+    float3 ambient = (skyTop * skyShare + skyBottom * groundShare) * _LightL[li].z * day;
     // The floor is a share of the isotropic light of all lights, so a night lit by a moon is not black either.
     float lightLuma = Luma(sunCol) + Luma(_MoonCol[0].rgb) + Luma(_MoonCol[1].rgb);
     float3 floorLight = _LightQ.z * lightLuma * LIGHT_INV4PI;
-    dirPart = direct * powder * _PhaseP.w;
-    float3 skyTop = lerp(Luma(_AmbientTop.rgb).xxx, _AmbientTop.rgb, _LightR.z) * _LightS.z * _LightL[li].z * day;   // the diffused light came in at the top: the sky above, not the local gradient
-    ambPart = max((sky * open + skyTop * skyMs) * _PhaseP.w, floorLight.xxx);
+    dirPart = direct * _PhaseP.w;
+    ambPart = max(ambient * _PhaseP.w, floorLight.xxx);
     return dirPart + ambPart + BoltLight(pc) * _PhaseP.w;
 }
 #endif

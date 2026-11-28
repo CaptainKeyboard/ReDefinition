@@ -233,9 +233,9 @@ namespace ReDefinition.Tests.Atmospheres.T09
             string[] keys =
             {
                 "ownClouds", "layerCap", "layerStepQuality", "layerStepGrowth", "cloudNoise", "cloudNoiseUntile", "cloudNoiseCurl", "cloudNoiseTier",
-                "cloudNoiseDistanceLod", "cloudFineDetail", "cloudLightQuality", "cloudLightOctaves", "cloudPowder",
+                "cloudNoiseDistanceLod", "cloudFineDetail", "cloudLightQuality",
                 "cloudSunTint", "cloudMoonLights", "cloudAmbientTaps", "cloudAmbientReuse", "cloudShadows", "cloudShadowQuality",
-                "cloudShadowFloor", "cloudReconMode", "cloudResolution", "cloudSkipEmpty", "cloudLayerCapDistance", "cloudShortSunMarch", "cloudSunWhiteBalance", "cloudDiffusionDecay", "cloudAerialPerspective",
+                "cloudShadowFloor", "cloudReconMode", "cloudResolution", "cloudSkipEmpty", "cloudLayerCapDistance", "cloudShortSunMarch", "cloudSunWhiteBalance", "cloudAerialPerspective",
                 "cloudFarShapeMean", "cloudFarMinSamples", "cloudFarPolicy", "cloudFarMapFade", "cloudBaseVariation", "cloudBasePhysics", "cloudTopFromUpdraft",
                 "baseRagged"
             };

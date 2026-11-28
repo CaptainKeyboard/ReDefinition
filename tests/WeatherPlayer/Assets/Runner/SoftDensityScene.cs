@@ -325,7 +325,6 @@ namespace ReDefinition.WeatherPlayer
             f.Light.SunStepsOverride = q.SunStepsOverride;
             f.Light.MoonSteps = q.MoonSteps;
             f.Light.UpSteps = q.UpSteps;
-            f.Light.Octaves = q.Octaves;
             f.SunMarchM = FrameDefaults.SunMarchM;
             if (c.CeilStep)
             {

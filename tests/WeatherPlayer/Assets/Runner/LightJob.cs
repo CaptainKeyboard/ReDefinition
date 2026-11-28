@@ -23,11 +23,8 @@ namespace ReDefinition.WeatherPlayer
         public LayersJob layerJob;
         // The phase function and the albedo.
         public float forwardG = 0.85f, backG = -0.3f, forwardWeight = 0.92f, albedo = 0.999f;
-        // The octaves.
-        public int octaves = 4;
-        public float octaveA = 0.5f, octaveB = 0.5f, octaveC = 0.5f, msBrightness = 1f, diffusion, diffusionTau = 8f, msIsotropy;
-        // Powder, ambient, tint.
-        public float powder, powderLength = 150f, ambientFloor = 0.03f, ambientOcclusion, skyTint = 0.7f, ambientGain = 1f;
+        // Ambient, tint. (The octaves', the diffusion's and the powder's numbers went with that model, 2026-11-28: the light's law has none.)
+        public float ambientFloor = 0.03f, skyTint = 0.7f, ambientGain = 1f;
         // The light march: taps towards the sun, the step ratio, taps for the moons and straight up.
         public int sunSteps = 3, moonSteps = 2, upSteps = 2;
         public float tapRatio = 2f;
@@ -49,9 +46,7 @@ namespace ReDefinition.WeatherPlayer
         public int aoTaps;
         // The reuse of the up taps with aoTaps (T14; 0 march at every lit step, 1 reuse the sun march's result, 2 reuse it moved by the ray's progress).
         public int upReuse;
-        // The decay of the diffusion term with the optical depth (T03v2; 0: the saturating term) and the sun colour's white balance (1: the frame's colour is
-        // the zenith colour). Applied whatever useDefaults says.
-        public float diffusionDecay;
+        // The sun colour's white balance (1: the frame's colour is the zenith colour). Applied whatever useDefaults says.
         public int sunAirBalance;
         public float[] sunAirTau;
         public float sunAirHeight;

@@ -39,8 +39,6 @@ namespace ReDefinition.Atmospheres
             internal const string CloudSamples = "cloudSamples";
             // Own clouds: the light (T03)
             internal const string CloudLightQuality = "cloudLightQuality";
-            internal const string CloudLightOctaves = "cloudLightOctaves";
-            internal const string CloudPowder = "cloudPowder";
             internal const string CloudSunTint = "cloudSunTint";
             internal const string CloudMoonLights = "cloudMoonLights";
             internal const string CloudAmbientTaps = "cloudAmbientTaps";
@@ -64,7 +62,6 @@ namespace ReDefinition.Atmospheres
             // Own clouds: the look fixes of T03v2 and the far view (T06), the switches of the review of wave 4
             internal const string CloudShortSunMarch = "cloudShortSunMarch";
             internal const string CloudSunWhiteBalance = "cloudSunWhiteBalance";
-            internal const string CloudDiffusionDecay = "cloudDiffusionDecay";
             internal const string CloudAerialPerspective = "cloudAerialPerspective";
             internal const string CloudFarShapeMean = "cloudFarShapeMean";
             internal const string SpaceAirLevel = "spaceAirLevel";
@@ -137,8 +134,6 @@ namespace ReDefinition.Atmospheres
 
                 // The light (T03)
                 SettingDef.Choice("cloudLightQuality", typeof(CloudDetailLevel), CloudDetailLevel.High, CL, "Cloud Light Quality", OWN, RV),
-                SettingDef.Int("cloudLightOctaves", 4, 1, 4, CL, "Cloud Scattering Octaves", OWN),
-                SettingDef.Float("cloudPowder", 0.8075, 0.0, 1.0, CL, "Cloud Powder Effect", OWN),
                 SettingDef.Bool("cloudSunTint", true, CL, "Cloud Sun Colour Through Air", OWN),
                 SettingDef.Int("cloudMoonLights", CloudLightSettings.MaxLights, 0, CloudLightSettings.MaxLights, CL, "Cloud Moon Lights", OWN),
                 SettingDef.Bool("cloudAmbientTaps", false, CL, "Cloud Ambient Taps", OWN),
@@ -174,7 +169,6 @@ namespace ReDefinition.Atmospheres
                 // The white balance and the decay are the fitted look and stay on at their fitted values (off / 0 keep the earlier behaviour for the comparison tables)
                 SettingDef.Bool("cloudShortSunMarch", false, CL, "Cloud Short Sun March", OWN),
                 SettingDef.Bool("cloudSunWhiteBalance", false, CL, "Cloud Sun White Balance", OWN),
-                SettingDef.Float("cloudDiffusionDecay", 0.08,0.0, 0.2, CL, "Cloud Diffusion Decay", OWN),
 
                 // The far view (T06): all off until the owner agrees; the quality reducing march policy and the map fade included
                 SettingDef.Bool("cloudAerialPerspective", false, CL, "Cloud Aerial Perspective", OWN),

@@ -155,14 +155,8 @@ namespace ReDefinition.Atmospheres
         }
 
         // The tuning keys of the light's look constants (T03); the compiled defaults are the fields of CloudLightSettings.
-        internal const string TuneOctaveA = "light.octaveA", TuneOctaveB = "light.octaveB", TuneOctaveC = "light.octaveC",
-            TuneMsBrightness = "light.msBrightness", TuneDiffusion = "light.diffusion", TuneDiffusionTau = "light.diffusionTau",
-            TuneMsIsotropy = "light.msIsotropy", TuneAmbientOcclusion = "light.ambientOcclusion", TuneAmbientGain = "light.ambientGain",
-            TuneSkyTint = "light.skyTint", TuneAmbientFloor = "light.ambientFloor", TuneAmbientColumnTop = "light.ambientColumnTop";
-        // E40 LM2: the cell diffusion's numbers (CloudLightSettings.Cell*); the per-layer cell width is the cfg key lightCellWidth.
-        internal const string TuneCellGain = "light.cellGain", TuneCellBeta = "light.cellBeta", TuneCellExtrapolation = "light.cellExtrapolation", TuneCellSide = "light.cellSide",
-            TuneCellOctaves = "light.cellOctaves", TuneCellIncidencePower = "light.cellIncidencePower", TuneCellIncidenceRef = "light.cellIncidenceRef",
-            TuneCellIncidenceEps = "light.cellIncidenceEps";
+        // (The light's law has no fitted constant, master plan 47.1: the keys of the octaves, the diffusion, the cell diffusion and the sky's opening went with them.)
+        internal const string TuneAmbientGain = "light.ambientGain", TuneSkyTint = "light.skyTint", TuneAmbientFloor = "light.ambientFloor";
 
         private static readonly CloudLightSettings Compiled = new CloudLightSettings();
         private static readonly LayerFrame CompiledFrame = new LayerFrame();
@@ -302,7 +296,7 @@ namespace ReDefinition.Atmospheres
             Apply(f, Live);
         }
 
-        // T03: the light. The quality level sets the taps and the octaves, cloudLightOctaves caps the octaves, the look constants are tuning keys.
+        // T03: the light. The quality level sets the taps, the look constants are tuning keys (the law of the sun's and the sky's light has none).
         // The extra lights are limited by LimitMoonLights after the caller has filled them.
         internal static void Apply(CloudLightSettings s, Func<string, double> v)
         {
@@ -313,36 +307,15 @@ namespace ReDefinition.Atmospheres
             if (sunSteps > 0) s.SunStepsOverride = Math.Min(sunSteps, 64);
             s.MoonSteps = q.MoonSteps;
             s.UpSteps = q.UpSteps;
-            s.Octaves = Math.Max(1, Math.Min(q.Octaves, (int)v(AtmospheresSettings.Keys.CloudLightOctaves)));
-            s.PowderStrength = (float)v(AtmospheresSettings.Keys.CloudPowder);
             s.SunAirHeightM = On(v, AtmospheresSettings.Keys.CloudSunTint) ? Compiled.SunAirHeightM : 0f;
             s.AmbientOcclusionTaps = On(v, AtmospheresSettings.Keys.CloudAmbientTaps);
             s.SunAirWhiteBalance = On(v, AtmospheresSettings.Keys.CloudSunWhiteBalance);
-            s.DiffusionDecay = Math.Max(0f, (float)v(AtmospheresSettings.Keys.CloudDiffusionDecay));
             s.UpReuse = (int)v(AtmospheresSettings.Keys.CloudAmbientReuse);
             if (s.Cache != null) s.Cache.Enabled = On(v, AtmospheresSettings.Keys.CloudLightCache);
-            s.OctaveA = Tuning.Get(TuneOctaveA, Compiled.OctaveA);
-            s.OctaveB = Tuning.Get(TuneOctaveB, Compiled.OctaveB);
-            s.OctaveC = Tuning.Get(TuneOctaveC, Compiled.OctaveC);
-            s.MsBrightness = Tuning.Get(TuneMsBrightness, Compiled.MsBrightness);
-            s.Diffusion = Tuning.Get(TuneDiffusion, Compiled.Diffusion);
-            s.DiffusionTau = Tuning.Get(TuneDiffusionTau, Compiled.DiffusionTau);
-            s.MsIsotropy = Tuning.Get(TuneMsIsotropy, Compiled.MsIsotropy);
-            s.AmbientOcclusion = Tuning.Get(TuneAmbientOcclusion, Compiled.AmbientOcclusion);
             s.AmbientGain = Tuning.Get(TuneAmbientGain, Compiled.AmbientGain);
             s.SkyTint = Tuning.Get(TuneSkyTint, Compiled.SkyTint);
             // The floor is read through EffectiveFloor, which never lets it fall below the parity gate's 3 percent.
             s.AmbientFloor = Tuning.Get(TuneAmbientFloor, Compiled.AmbientFloor);
-            // light.ambientColumnTop (default 1): the analytic occlusion's column ends at the cloud type's top; 0: at the layer's outer altitude (the earlier behaviour).
-            s.AmbientColumnToTypeTop = Tuning.Flag(TuneAmbientColumnTop, Compiled.AmbientColumnToTypeTop);
-            s.CellGain = Tuning.Get(TuneCellGain, Compiled.CellGain);
-            s.CellBeta = Tuning.Get(TuneCellBeta, Compiled.CellBeta);
-            s.CellExtrapolation = Tuning.Get(TuneCellExtrapolation, Compiled.CellExtrapolation);
-            s.CellSide = Tuning.Get(TuneCellSide, Compiled.CellSide);
-            s.CellOctaves = Tuning.Get(TuneCellOctaves, Compiled.CellOctaves);
-            s.CellIncidencePower = Tuning.Get(TuneCellIncidencePower, Compiled.CellIncidencePower);
-            s.CellIncidenceRef = Tuning.Get(TuneCellIncidenceRef, Compiled.CellIncidenceRef);
-            s.CellIncidenceEps = Tuning.Get(TuneCellIncidenceEps, Compiled.CellIncidenceEps);
             LimitMoonLights(s, v);
         }
 

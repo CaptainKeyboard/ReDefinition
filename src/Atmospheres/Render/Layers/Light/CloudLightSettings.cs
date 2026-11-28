@@ -29,49 +29,20 @@ namespace ReDefinition.Atmospheres
 
         // The dual-lobe phase function: forward g, back g, forward weight, and the single-scattering albedo.
         public float ForwardG = 0.85f, BackG = -0.3f, ForwardWeight = 0.92f, Albedo = 0.999f;
-        // The octaves of the multiple scattering: count (1 = single scattering only), the thinning of the light per octave (a), the weight (b)
-        // and the eccentricity factor (c) per octave, and the brightness of the octaves above the first.
-        public int Octaves = 4;
-        public float OctaveA = 0.3081f, OctaveB = 0.5482f, OctaveC = 0.898f, MsBrightness = 2.9358f;
-        // The diffusion term: the isotropic light of the deep core as a share of the sun's isotropic light, and the optical depth over which it builds up.
-        // (E40 L4 clean: refitted with the decay below to the two-stream anchors of a cloud slab, tools/weather_metrics/light_slab_check.py; the cells of the T03 fit change by
-        // at most 5 %: the strength 2.0 and the scale 25 instead of 1.3 and 35.8.)
-        public float Diffusion = 2.0f, DiffusionTau = 25f;
-        // The isotropic share of the phase of the octaves above the first (0..1; light that scattered several times has lost its direction).
-        public float MsIsotropy = 0.7552f;
-        // Powder: strength 0..1 and the length in m over which the density is judged.
-        // (T03v2: the length 400 m, 460 before; with 460 the rim of a cell came out 15 to 25 % too bright against the reference on all of the hold-out cells,
-        // with 250 the thin cirrus came out at 0.69 of it and with 350 the silver lining of R06 0.7 points outside its tolerance.)
-        public float PowderStrength = 0.8075f, PowderLengthM = 400f;
-        // The ambient: the floor as a share of the sun's isotropic share (never below 3 %), the occlusion by what lies above (0: the
-        // gradient of the sky colour alone), the tint (0 grey, 1 the sky's own hue) and the gain.
-        public float AmbientFloor = 0.05f, AmbientOcclusion = 1.2765f, SkyTint = 0.7f;
-        // The gain of the sky radiance as an isotropic source: a scatterer lit by the whole hemisphere of radiance L has the source pi L / (4 pi) = L / 4
-        // (T03v2: the earlier fit ended at 0.2447, next to the lower wall 0.2 of its range, for this reason; the physical value is set and no longer fitted).
+        // THE LAW of the sun's, the sky's and the ground's light (master plan 47.1; CloudLightMath.Light, SkyShares) has no number here: its medium follows from the
+        // phase function above (CloudLightMath.MediumOf). Until 2026-11-28 the model was octaves, a diffusion term, a cell diffusion and a powder factor, fitted to a
+        // reference that stopped at scattering order 128: a thin cloud came out 4 to 9 times too bright, a thick top too dark.
+        // Its three settings rows (Cloud Scattering Octaves, Cloud Powder Effect, Cloud Diffusion Decay) went with it (owner 2026-11-28).
+        // The ambient: the floor as a share of the sun's isotropic share (never below 3 %) and the tint (0 grey, 1 the sky's own hue).
+        public float AmbientFloor = 0.05f, SkyTint = 0.7f;
+        // The gain of the sky radiance as an isotropic source in the Cheap and Fog kinds' estimate (the lit kinds take the law's sky shares).
         public float AmbientGain = 0.25f;
-        // Per layer (E40 L6 light; the shader's _LightM): x the sky's light inside the clouds (amplitude), y its decay with the optical depth to the cloud's top (the layers' cfg keys
-        // ambientMs and ambientDecay, see CloudLayerDef.AmbientMs), z the plateau of a Cheap or Fog layer's phase (cfg key lightPlateau). All zero for a settings object nobody fills:
-        // the harness's parity cells have none of the three in their reference.
-        // w (E40 LM2): the layer's cell width in m (cfg key lightCellWidth; 0: no cell diffusion, the slab-fitted diffusion term below).
+        // Per layer (the shader's _LightM): z the plateau of a Cheap or Fog layer's phase (cfg key lightPlateau); w the width in m of the layer's clouds where a sample
+        // has no body of its own (cfg key lightCellWidth: the law's optical half width; 0: endless, a deck). x, y unused.
         public readonly Vector4[] LayerM = new Vector4[CloudLayerDef.MaxLayers];
-        // The cell diffusion (E40 LM2; CloudLightMath.CellDiffusion, the shader's _LightW and _LightX) of the layers with a cell width: gain, scaled-depth factor (Beta), extrapolation
-        // length, side-loss strength, the octaves' isotropic share at the reference incidence, the power of the incidence on it, the reference incidence and the incidence's softening
-        // optical depth. Fitted to the photon walks of a sunlit sphere (views 0 to 120 degrees, sun elevations 15 to 90) and slab (sun 15 to 90) with the T03 parity cells held
-        // (tools/weather_metrics/light_mc_cell.py; .local/plans/atmospheres/E40-lm2-light-result.md section 2).
-        public float CellGain = 0.84f, CellBeta = 0.37f, CellExtrapolation = 9.8f, CellSide = 3f, CellOctaves = 0.82f, CellIncidencePower = 0.61f, CellIncidenceRef = 0.707f, CellIncidenceEps = 0.01f;
-
-        // The cell diffusion's numbers for CloudLightMath.CellDiffusion.
-        internal CloudLightMath.CellLight CellLight()
-        {
-            return new CloudLightMath.CellLight { Gain = CellGain, Beta = CellBeta, Extrapolation = CellExtrapolation, Side = CellSide, Octaves = CellOctaves,
-                                                  IncidencePower = CellIncidencePower, IncidenceRef = CellIncidenceRef, IncidenceEps = CellIncidenceEps };
-        }
-        // How the occlusion reads what lies above: false (default) from the local density and the layer's remaining height, with no taps; true: UpSteps taps
-        // straight up (the earlier path, kept as a switch for the cost table; 0.9 to 2.4 ms more at 1707 x 960).
+        // How the column above a sample is found: false (default) from the type's profile and the cloud's body, with no taps; true: UpSteps taps
+        // straight up (kept as a switch for the cost table; 0.9 to 2.4 ms more at 1707 x 960).
         public bool AmbientOcclusionTaps;
-        // Where the analytic occlusion's column ends: true (default) at the top of the cloud type at the sample, false at the layer's outer altitude (the earlier
-        // behaviour: in a layer taller than its low types no sky light reached a low cloud at all; tuning key cloud.ambientColumnTop, 0 for the comparison).
-        public bool AmbientColumnToTypeTop = true;
         // The sun's colour through the air (FX-T03): extinction per channel along the zenith path at sea level (Rayleigh scattering of the red, green and
         // blue band plus a grey aerosol share) and the scale height in m; a zero height uses the frame's sun colour unchanged (the caller that already
         // supplies a reddened colour, e.g. from Scatterer, sets it to zero).
@@ -94,11 +65,6 @@ namespace ReDefinition.Atmospheres
         // False: the cloud gets the sun through the whole air above it, which is what the game runs since E40 (the setting cloudSunWhiteBalance is off by default and
         // OwnCloudOptions.Apply writes it); this struct's own default stays true for the player's fixtures (the jobs of the harness are fitted with it).
         public bool SunAirWhiteBalance = true;
-        // The decay of the diffusion term with the optical depth towards the light; 0: the saturating term of FX-T03 (kept as a switch). 0.08 since E40 L4 clean: fitted
-        // together with Diffusion and DiffusionTau to the two-stream slab (transmission 1 / (1 + 0.75 (1 - g) tau), 0.11 for g 0.85) over the optical depths 10 to 200: the
-        // base of a thick uniform slab lies within 3 % of the anchor to tau 100 (it lay 1.5 to 2 times above it with 0.02), the top 0.81 to 0.93 of it. The earlier 0.02
-        // was fitted to single ellipsoid cells, which lose light through their sides; a stratiform layer does not.
-        public float DiffusionDecay = 0.08f;
         // The light march: taps towards the sun (0: the frame's SunSteps), the growth of the step from tap to tap, taps for each extra light and for the ambient's tap straight up.
         public int SunStepsOverride;
         public float TapRatio = 2f;
@@ -107,7 +73,7 @@ namespace ReDefinition.Atmospheres
         // reused with the sun march's reuse, 2 it is reused and moved by what the ray has crossed since (look against the per-sample taps: mean
         // tone-mapped difference at most 0.0091 with the step growth, 0.0071 alone, on the six views of the table).
         public int UpReuse;
-        // Per layer (index = layer): multiple scattering brightness, powder scale, ambient scale (and, below, the isotropic share of the Cheap and Fog kinds).
+        // Per layer (index = layer): z the ambient scale (cfg key lightAmbient); x, y unused (they scaled the multiple scattering and the powder).
         public readonly Vector3[] LayerScale = { Vector3.one, Vector3.one, Vector3.one, Vector3.one };
         // Per layer: the isotropic share of the Cheap and Fog kinds' single scattering (0 = the global phase; the shader's _LightL.w).
         public readonly float[] LayerIsotropy = new float[CloudLayerDef.MaxLayers];
@@ -130,8 +96,7 @@ namespace ReDefinition.Atmospheres
                 LightR = Shader.PropertyToID("_LightR"), LightS = Shader.PropertyToID("_LightS"), LightT = Shader.PropertyToID("_LightT"),
                 LightL = Shader.PropertyToID("_LightL"), MoonDir = Shader.PropertyToID("_MoonDir"), MoonCol = Shader.PropertyToID("_MoonCol"),
                 BoltPos = Shader.PropertyToID("_BoltPos"), BoltCol = Shader.PropertyToID("_BoltCol"), CellA = Shader.PropertyToID("_CellA"),
-                CellB = Shader.PropertyToID("_CellB"), LightU = Shader.PropertyToID("_LightU"), SunAir = Shader.PropertyToID("_SunAir"), LightV = Shader.PropertyToID("_LightV"), LightM = Shader.PropertyToID("_LightM"), PhaseP = Shader.PropertyToID("_PhaseP"),
-                LightW = Shader.PropertyToID("_LightW"), LightX = Shader.PropertyToID("_LightX");
+                CellB = Shader.PropertyToID("_CellB"), LightU = Shader.PropertyToID("_LightU"), SunAir = Shader.PropertyToID("_SunAir"), LightV = Shader.PropertyToID("_LightV"), LightM = Shader.PropertyToID("_LightM"), PhaseP = Shader.PropertyToID("_PhaseP");
         }
 
         private readonly Vector4[] layerM = new Vector4[CloudLayerDef.MaxLayers];
@@ -147,9 +112,9 @@ namespace ReDefinition.Atmospheres
             var s = new CloudLightSettings();
             switch (level)
             {
-                case 0: s.SunStepsOverride = SunTapsLow; s.Octaves = 2; s.MoonSteps = 1; s.UpSteps = 1; break;
-                case 1: s.SunStepsOverride = SunTapsMedium; s.Octaves = 3; break;
-                default: s.SunStepsOverride = SunTapsHigh; s.Octaves = 4; s.MoonSteps = 3; break;
+                case 0: s.SunStepsOverride = SunTapsLow; s.MoonSteps = 1; s.UpSteps = 1; break;
+                case 1: s.SunStepsOverride = SunTapsMedium; break;
+                default: s.SunStepsOverride = SunTapsHigh; s.MoonSteps = 3; break;
             }
             return s;
         }
@@ -163,19 +128,19 @@ namespace ReDefinition.Atmospheres
         internal void Upload(Material m)
         {
             m.SetVector(Ids.PhaseP, new Vector4(ForwardG, BackG, ForwardWeight, Albedo));
-            m.SetVector(Ids.LightP, new Vector4(Mathf.Clamp(Octaves, 1, 4), OctaveA, OctaveB, OctaveC));
-            m.SetVector(Ids.LightQ, new Vector4(Mathf.Clamp01(PowderStrength), Mathf.Max(PowderLengthM, 1f), EffectiveFloor, Mathf.Max(AmbientOcclusion, 0f)));
-            m.SetVector(Ids.LightR, new Vector4(0f, Mathf.Max(TapRatio, 1f), Mathf.Clamp01(SkyTint), MsBrightness));
+            // The law's medium (CloudLightMath.MediumOf): g', gamma, the forward peak's share f and 1 / (1 - f).
+            CloudLightMath.LightMedium medium = CloudLightMath.MediumOf(ForwardG, BackG, ForwardWeight);
+            m.SetVector(Ids.LightP, new Vector4((float)medium.Gs, (float)medium.Gamma, (float)medium.F, (float)(1.0 / (1.0 - medium.F))));
+            m.SetVector(Ids.LightQ, new Vector4(0f, 0f, EffectiveFloor, 0f));
+            m.SetVector(Ids.LightR, new Vector4(0f, Mathf.Max(TapRatio, 1f), Mathf.Clamp01(SkyTint), 0f));
             bool cache = Cache != null && Cache.Enabled;
             m.SetVector(Ids.LightS, new Vector4(Mathf.Clamp(MoonSteps, 1, 8), Mathf.Clamp(UpSteps, 1, 8), AmbientGain, cache ? 1f : 0f));
             // The up term's mode: 0 the local density (no taps), 1 taps at every lit sample, 2 taps reused with the sun march, 3 reused and moved by the ray's progress.
             float upMode = AmbientOcclusionTaps ? 1f + Mathf.Clamp(UpReuse, 0, 2) : 0f;
             m.SetVector(Ids.LightT, new Vector4(Mathf.Clamp(BoltCount, 0, MaxBolts), Mathf.Clamp(SunStepsOverride, 0, 64), Mathf.Clamp(CacheFillSteps, 1, 64), upMode));
             m.SetVector(Ids.SunAir, new Vector4(SunAirTau.x, SunAirTau.y, SunAirTau.z, Mathf.Max(SunAirHeightM, 0f)));
-            m.SetVector(Ids.LightU, new Vector4(Mathf.Max(Diffusion, 0f), Mathf.Max(DiffusionTau, 0.01f), Mathf.Clamp01(MsIsotropy), SunAirWhiteBalance ? 1f : 0f));
-            m.SetVector(Ids.LightV, new Vector4(Mathf.Max(DiffusionDecay, 0f), AmbientColumnToTypeTop ? 1f : 0f, Mathf.Max(SunAirMieTau, 0f), Mathf.Max(SunAirMieHeightM, 1f)));
-            m.SetVector(Ids.LightW, new Vector4(Mathf.Max(CellGain, 0f), Mathf.Max(CellBeta, 1e-3f), Mathf.Max(CellExtrapolation, 1e-3f), Mathf.Max(CellSide, 0f)));
-            m.SetVector(Ids.LightX, new Vector4(Mathf.Max(CellOctaves, 0f), Mathf.Max(CellIncidenceRef, 1e-3f), Mathf.Max(CellIncidencePower, 0f), Mathf.Max(CellIncidenceEps, 1e-4f)));
+            m.SetVector(Ids.LightU, new Vector4(0f, 0f, 0f, SunAirWhiteBalance ? 1f : 0f));
+            m.SetVector(Ids.LightV, new Vector4(0f, 0f, Mathf.Max(SunAirMieTau, 0f), Mathf.Max(SunAirMieHeightM, 1f)));
             for (int i = 0; i < layerM.Length; i++)
             {
                 Vector4 k = i < LayerM.Length ? LayerM[i] : Vector4.zero;

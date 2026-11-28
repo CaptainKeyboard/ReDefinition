@@ -126,8 +126,6 @@ namespace ReDefinition.Atmospheres
             // --- Start k3light: light quality, octaves, powder, sun colour, moons, ambient, sun march, shadows, step quality, the light constants (ground view) ---
             Add("lightq_low_g", Ground, "light").Set(K.CloudLightQuality, 0);
             Add("lightq_med_g", Ground, "light").Set(K.CloudLightQuality, 1);
-            Add("oct1_g", Ground, "light").Set(K.CloudLightOctaves, 1);
-            Add("powder0_g", Ground, "light").Set(K.CloudPowder, 0);
             Add("suntint_off_g", Ground, "light").Set(K.CloudSunTint, 0);
             Add("moon0_g", Ground, "light").Set(K.CloudMoonLights, 0);
             Add("aotaps_g", Ground, "light").Set(K.CloudAmbientTaps, 1);
@@ -138,15 +136,11 @@ namespace ReDefinition.Atmospheres
             Add("shq_low_g", Ground, "shadow").Set(K.CloudShadowQuality, 0);
             Add("shq_high_g", Ground, "shadow").Set(K.CloudShadowQuality, 2);
             Add("shfloor_g", Ground, "shadow").Set(K.CloudShadowFloor, 0.5);
-            Add("diffdecay_g", Ground, "light").Set(K.CloudDiffusionDecay, 0.1);
             Add("stepq_low_g", Ground, "step").Set(K.LayerStepQuality, 0);
             Add("stepq_high_g", Ground, "step").Set(K.LayerStepQuality, 2);
             Add("growth0_g", Ground, "step").Set(K.LayerStepGrowth, 0);
-            Add("msb_hi_g", Ground, "light").Tune(OwnCloudOptions.TuneMsBrightness, 4.4f);
-            Add("iso0_g", Ground, "light").Tune(OwnCloudOptions.TuneMsIsotropy, 0f);
             Add("amb0_g", Ground, "light").Tune(OwnCloudOptions.TuneAmbientGain, 0f);
             Add("floor_hi_g", Ground, "light").Tune(OwnCloudOptions.TuneAmbientFloor, 0.15f);
-            Add("diff0_g", Ground, "light").Tune(OwnCloudOptions.TuneDiffusion, 0f);
             Add("skytint0_g", Ground, "light").Tune(OwnCloudOptions.TuneSkyTint, 0f);
 
             // --- Start k3far: the culling (T16) and the far view (T06) at the horizon, the skip under the stack (sky3) ---

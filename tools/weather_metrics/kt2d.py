@@ -207,7 +207,7 @@ def order_profile(frames, get, add, notes, pre, head):
             notes.append("%-12s order profile %s band %d: %s" % (head, name, k, "; ".join(line)))
 
 
-COLOUR55 = ("ca02t0", "caDt0", "cair", "ce14", "csky0", "csky1", "caDt0b")
+COLOUR55 = ("caDt0", "cair", "ce14", "csky0", "csky1", "caDt0b")
 GRAIN55 = ("gacc", "gleapacc")
 FOG55 = ("wC5o0", "wC5o0f", "kC5", "kC5f")
 NOISE55 = re.compile(r"^f\d+s\d+$")
@@ -667,11 +667,11 @@ def selftest():
     assert any("hh2 - ord0 r +0.002 g +0.002 b +0.002" in n for n in notes), notes
     assert not any(k.startswith("T09d.above.low.look.order.") for k in {r["metric"]: 1 for r in analyse(parse([_fake("above", "low", 0.5, 0.7, 0.05, 1.0)]), [])}), "no order frames, no order rows"
     # Start look55: the colour and grain notes and rows, and the cost windows from the profiler's reports (kt2.py's parser) with the differences against plain.
-    colour = look_rows("ground", "low", (("caDt0.cloud_r", 0.60), ("caDt0.cloud_g", 0.55), ("caDt0.cloud_b", 0.42), ("ca02t0.cloud_r", 0.50), ("ca02t0.cloud_b", 0.48),
+    colour = look_rows("ground", "low", (("caDt0.cloud_r", 0.60), ("caDt0.cloud_g", 0.55), ("caDt0.cloud_b", 0.42), ("cair.cloud_r", 0.50), ("cair.cloud_b", 0.48),
                                          ("gacc.grain_tstd", 0.0077), ("gacc.grain_hfx", -0.0018), ("gacc.grain_n", 1000), ("sh1.ground_median", 0.30), ("sh0.ground_median", 0.28)))
     notes = []
     got = {r["metric"]: r["value"] for r in analyse(parse([_fake("ground", "low", 0.5, 0.7, 0.05, 1.0) + colour]), notes)}
-    assert abs(got["T09d.ground.low.look.caDt0.cloud_b_over_r"] - 0.7) < 1e-9 and abs(got["T09d.ground.low.look.ca02t0.cloud_b_over_r"] - 0.96) < 1e-9, got
+    assert abs(got["T09d.ground.low.look.caDt0.cloud_b_over_r"] - 0.7) < 1e-9 and abs(got["T09d.ground.low.look.cair.cloud_b_over_r"] - 0.96) < 1e-9, got
     assert abs(got["T09d.ground.low.look.shadow.ground_median_sh0_minus_sh1"] + 0.02) < 1e-9, got
     assert any("colour caDt0" in n and "b/r 0.700" in n for n in notes) and any("grain gacc" in n and "tstd 0.0077" in n for n in notes), notes
 

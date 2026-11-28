@@ -129,6 +129,7 @@ namespace ReDefinition.Atmospheres
                 case "st0":
                 case "st0a30":
                 case "st35a30":
+                case "sig425":
                 case "ls1":
                 case "lc0":
                 case "ls3":
@@ -445,6 +446,9 @@ namespace ReDefinition.Atmospheres
                 case "st0": ForceTuning(OwnCloudOptions.TuneSkyTint, 0f); break;
                 case "st0a30": ForceTuning(OwnCloudOptions.TuneSkyTint, 0f); SetSetting(AtmospheresSettings.Keys.SpaceAirLevel, 0.3); break;
                 case "st35a30": ForceTuning(OwnCloudOptions.TuneSkyTint, 0.35f); SetSetting(AtmospheresSettings.Keys.SpaceAirLevel, 0.3); break;
+                // Master plan 47.1 D3.8 (the light's law is written in the optical depth that is seen through): the layers' extinctions read as the droplets' TRUE ones,
+                // what is seen through is 1 - f = 0.425 of them (thin cloud more see-through; the types were set to the true optical depths of their kinds).
+                case "sig425": ForceTuning(CloudLookTuning.TuneSigma, 0.425f); break;
                 // PRUEFPROTOKOLL 401 (the deck start below 48 fps, the light march is the cost): the march to the sun every 3rd and 4th lit step of a span instead of
                 // every 2nd (layers.lightStride), and the reuse for every step that weighs less than a tenth of the pixel instead of a twentieth (layers.lightCutoff).
                 // PRUEFPROTOKOLL 404 (the storm sky from the ground is flat sheets with stair-stepped contours): what the light's two savings do to that picture: ls1 the march

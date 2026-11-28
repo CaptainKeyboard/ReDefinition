@@ -340,7 +340,7 @@ namespace ReDefinition.Atmospheres
                 layerD[l] = new Vector4(layer.EffectiveNoiseAmount, layer.EffectiveNoiseScaleM > 0f ? 1f / layer.EffectiveNoiseScaleM : 0f, 1f, layer.MapShiftDeg);
                 layerLight[l] = new Vector3(1f, 1f, layer.LightAmbient);
                 layerIsotropy[l] = layer.LightIsotropy;
-                layerSkyMs[l] = new Vector4(layer.AmbientMs, layer.AmbientDecay, layer.LightPlateau, layer.LightCellWidth);
+                layerSkyMs[l] = new Vector4(0f, 0f, layer.LightPlateau, layer.LightCellWidth);
                 HeightTuning height = source.Heights.TuningOf(l);
                 HeightMaps heightMaps = source.Heights.MapsOf(l);
                 layerH[l] = height == null ? Vector4.zero
