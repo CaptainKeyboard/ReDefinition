@@ -96,6 +96,24 @@ def main():
                 print("  %-22s %-5s mean %.3f  below 0.05 %.3f  above 0.95 %.3f" % (name, label, float((a * weights).sum() / weights.sum()),
                                                                                  float(((a < 0.05) * weights).sum() / weights.sum()),
                                                                                  float(((a > 0.95) * weights).sum() / weights.sum())))
+        # RAIN AND ITS CLOUDS (the owner 2026-11-28: it rains only under rain clouds, and not under every rain cloud at every time). The rain cloud of a texel: the low
+        # stratiform layer's sheet as drawn (cover from 0.5), or convective cloud of the map (the tall part or the rising part: the towers and the congestus the map sky
+        # draws from them). Printed: the planet's share under the sheet, the share of the sheet that rains, and the rain that falls outside both.
+        precip0 = load(folder, tag + "precip")
+        sheet = load(folder, tag + LAYERS[0][0] + "_cover")
+        tall, rising = load(folder, tag + "part_tall"), load(folder, tag + "part_rising")
+        if precip0 is not None and sheet is not None and tall is not None and rising is not None:
+            wsum = weights.sum()
+            under = sheet >= 0.5
+            convective = (tall + rising) > 0.02
+            for level in (0.04, 0.20):
+                rain = precip0 >= level
+                print("  rain from %.2f: on %.3f of the planet; the low sheet (cover from 0.5) lies on %.3f, of it %.3f rains; rain outside the sheet %.3f (under convective "
+                      "cloud of the map %.3f, under neither %.3f)" % (
+                          level, float((rain * weights).sum() / wsum), float((under * weights).sum() / wsum),
+                          float(((rain & under) * weights).sum() / max((under * weights).sum(), 1e-9)),
+                          float(((rain & ~under) * weights).sum() / wsum), float(((rain & ~under & convective) * weights).sum() / wsum),
+                          float(((rain & ~under & ~convective) * weights).sum() / wsum)))
         for suffix in ("_plan", "_cover"):
             c = composite(folder, tag, suffix)
             print("  composite%-6s mean %.3f  clear (below 0.1) %.3f  closed (above 0.7) %.3f" % (suffix, float((c * weights).sum() / weights.sum()),

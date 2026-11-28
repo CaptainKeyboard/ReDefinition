@@ -61,6 +61,8 @@ namespace AtmoSim.Core
         // first factor, the surface's supply of water (0.04 dry land to 1 sea); CellEnergy01: the cell energy over CellEnergyFull (0 where no cell is looked for); CellReach01: that energy
         // times the largest life stage x footprint of the cells around (SkyColumn.CellStage; the share of the depth from base to tropopause the tallest tower reaches at the point).
         public double Descent01, Heating01, LiftSat01, MoistureIndex, MoistureSource, CellEnergy01, CellReach01;
+        // sky only: how far the air below a rain cloud is moistened by its rain (0 to 1; 1 where stratiform rain can fall: the nimbostratus' low sheet, round 7)
+        public double RainSheet01;
         // The parts of CloudWater before its cap at 1.5: the humidity background (bg), the dynamic lift and fronts (stratiform, the low stratiform layer), the convective cells (0.7 x strength) plus the
         // trade-wind cumulus. CloudWater = min(1.5, sum).
         public double CloudBackground, CloudDynamic, CloudConvective;
@@ -791,7 +793,38 @@ namespace AtmoSim.Core
             }
             if (cw > 1.5) cw = 1.5;
             double pStrat;
-            if (Body.Round2Rain)
+            // R7: how far the lift has saturated the column (0 below the saturation, 1 one RainSoftness above it): the deck is closed there (the cover below).
+            double deckSat = 0.0, rainSheet = 0.0;
+            if (Body.RainFromRainCloud)
+            {
+                // R7 (rain follows the rain clouds): no stratiform rain below the lift that saturates the column (the sky column's LiftSat01 reaches 1 at StratThreshold + RainSoftness:
+                // from there the levels above the mixed layer hold a deck). Above it the rate rises smoothly over one RainSoftness to the line the rounds before had, so the cores of the
+                // systems rain as they did and the skirt of drizzle under thin cloud is gone. The convergence belt's extra strengthens rain that falls; it starts none.
+                double sw = Body.RainSoftness;
+                double zc = xdyn - (Body.StratThreshold + sw);
+                pStrat = 0.0;
+                // the rain bands inside the rain cloud: a lattice RainGapCells rain cells wide, drifting with the rain cells; below the dry share no rain falls. It is read where rain
+                // can fall and, for the sky column, one RainSoftness before that (the low sheet's rim).
+                double dryS = Body.RainCellDryShare, dryE = Body.RainCellDryEdge, ng = 1.0;
+                bool gaps = dryS > 0.0 && (zc > 0.0 || (sky && zc > -sw));
+                if (gaps) ng = LatticeNoise(latRad, DMath.WrapPi(lonRad - D.RainDriftMs * ut / (a * 0.7)), D.RainCellRad * Body.RainGapCells, Seed ^ 0x7D3A91C5E4B20F6DUL);
+                if (zc > 0.0)
+                {
+                    deckSat = DMath.SmoothStep(0.0, sw, zc);
+                    pStrat = StratRateMmH * (zc + sw + hLift * UpliftGain * itczRainExtra) * deckSat;
+                    if (gaps) pStrat *= DMath.SmoothStep(dryS - dryE, dryS + dryE, ng);
+                    if (pStrat > 0.001 && Body.RainCellAmp > 0.0)
+                    {
+                        // the rain cells (the drifting lattice of round 2) vary the rate
+                        double nr = LatticeNoise(latRad, DMath.WrapPi(lonRad - D.RainDriftMs * ut / (a * 0.7)), D.RainCellRad, Seed ^ 0x2A1C0E11UL);
+                        pStrat *= 1.0 + Body.RainCellAmp * (2.0 * nr - 1.0);
+                    }
+                }
+                // the low sheet under the rain (SkyColumn): 1 where the first drop can fall (the lift at the saturation and the lattice at the rain's onset), 0 one RainSoftness and
+                // two dry edges before it
+                if (sky && zc > -sw) rainSheet = DMath.SmoothStep(-sw, 0.0, zc) * (dryS > 0.0 ? DMath.SmoothStep(dryS - 3.0 * dryE, dryS - dryE, ng) : 1.0);
+            }
+            else if (Body.Round2Rain)
             {
                 // soft onset: softplus of the driver above the threshold (a skirt of drizzle instead of an edge), then rain cells inside the rain area
                 // (quadratic onset over 2 sw, exactly zero below it, so dry places stay dry and the rate is continuous with a continuous slope)
@@ -917,8 +950,15 @@ namespace AtmoSim.Core
             w.TempK = tAir; w.TempMeanK = tSurf - DMath.Min(Body.LapseKPerM * (alt < htrop ? alt : htrop), 0.4 * tSurf); w.SurfaceTempK = tSurfFinal; w.PressureAnomPa = p; w.Humidity = humidity; w.Uplift = uplift;
             w.FrontKPer100Km = frontK100; w.Instability = inst; w.CloudWater = cw;
             w.Coverage = 1.0 - DMath.Exp(-3.0 * cw);
+            // R7: a column the lift has saturated through its depth is overcast (the cover law of the cloud water alone gave 0.3 to 0.6 there: a rain cloud with gaps to the
+            // ground): the cover rises to 1 with the saturation, so the saturated bands of a system are closed decks and the rain falls from a closed sky.
+            if (deckSat > 0.0) w.Coverage += (1.0 - w.Coverage) * deckSat;
             w.PrecipMmH = precip; w.ConvectiveShare = precip > 0.0 ? pConv * Body.PrecipBodyFactor / precip : 0.0;
             w.LayerBaseM = zb; w.LayerThicknessM = th2; w.LayerAmount = bg + xdyn; w.CellTopM = top;
+            // R7: the column's stratiform layer closes with the cover (its own cover is 1 - exp(-3 amount), LayerCoupling): its amount rises to the cloud water's cap with the
+            // saturation, so the layer maps read by height (EVE's layers under the cloud source Eve or Both, the own pass in a round without the map sky, the alto maps) show
+            // the closed deck the field's cover shows.
+            if (deckSat > 0.0 && w.LayerAmount < 1.5) w.LayerAmount += (1.5 - w.LayerAmount) * deckSat;
             w.Density3D = 0.0;
             w.WindEast = windE; w.WindNorth = windN; w.WindSpeed = wind; w.GustFactor = gust;
             w.CellPhase = cs > 0.0 ? cellPhase : 0.0; w.CellLifeS = cs > 0.0 ? cellLife : 0.0; w.HeightScale = D.HeightScale; w.CellUpdraftMs = CellUpdraftMs;
@@ -950,6 +990,7 @@ namespace AtmoSim.Core
                 w.MoistureSource = ha;
                 w.CellEnergy01 = cellEnergy01;
                 w.CellReach01 = cellReach;
+                w.RainSheet01 = rainSheet;
                 w.CloudBackground = bg;
                 w.CloudDynamic = xdyn;
                 w.CloudConvective = 0.7 * cs + cuAdded;
@@ -957,7 +998,8 @@ namespace AtmoSim.Core
             else
             {
                 w.WarmFront01 = 0.0; w.ColdFront01 = 0.0; w.FrontAmp01 = 0.0; w.FrontSurfaceShare = 0.0;
-                w.Descent01 = 0.0; w.Heating01 = 0.0; w.LiftSat01 = 0.0; w.MoistureIndex = 0.0; w.MoistureSource = 0.0; w.CellEnergy01 = 0.0; w.CellReach01 = 0.0;
+                w.RainSheet01 = 0.0;
+                w.Descent01 = 0.0; w.Heating01 = 0.0; w.LiftSat01 = 0.0;w.MoistureIndex = 0.0; w.MoistureSource = 0.0; w.CellEnergy01 = 0.0; w.CellReach01 = 0.0;
                 w.CloudBackground = 0.0; w.CloudDynamic = 0.0; w.CloudConvective = 0.0;
             }
             // last: DensityAt needs every field assigned (it reads only the layer and cell fields above)

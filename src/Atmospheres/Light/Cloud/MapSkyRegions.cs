@@ -26,8 +26,10 @@ namespace ReDefinition.Atmospheres
     //   union              -> the cumuliform layer's parts in one texel: 1 - (1 - a)(1 - b)(1 - c), the type of the largest part (APPROXIMATION: one type per texel).
     //   storm cells        -> the tall layer draws its towers from the generator's cell list (AnvilMap.PaintCells, each cell one tower, OwnCloudModule) where the list is there: the
     //                         map holds a cell's tower only in the single texel at its centre. Without the list the tall share above is drawn.
-    //   low stratiform     -> the larger of the low level's sheet and today's low stratiform rule (rain from the precipitation map, fog from the dew-point spread): the field's low level
-    //                         lies below the convective base in raining fronts, so the low stratiform rain layer would be missing under them.
+    //   low stratiform     -> the larger of the low level's sheet and the low stratiform rule's FOG part (the dew-point spread). The rule's rain part is not asked since
+    //                         2026-11-28: the field rains only from a column its lift has saturated and saturates the low level where the rain falls (the generator's round
+    //                         7), so the low sheet under rain is the saturated low level itself, nimbostratus where the middle and high levels are saturated too; a deck
+    //                         that does not rain is the middle and high levels' sheet alone. Until then the rule forced a sheet under every rain (the cloud followed the rain).
     //   meso pattern       -> since 2026-11-28 a layer's share is broken into fields and gaps by its MESO pattern after this (CloudMesoStage, cover only: the types stay these);
     //                         until then every share was drawn evenly, from orbit a veil where a real sky of that share is bright fields with dark gaps.
     //   not drawn          -> the combination with the field's cover (the amounts are the sky's shares).

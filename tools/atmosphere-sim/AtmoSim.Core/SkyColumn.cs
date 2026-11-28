@@ -216,6 +216,10 @@ namespace AtmoSim.Core
             if (conv > boost) boost = conv;
             double rhFree = r + (1.0 - r) * boost;
             double rh = mixed * rhMixed + (1.0 - mixed) * rhFree;
+            // R7c (rain follows the rain clouds): falling stratiform rain moistens the air it falls through to saturation, down to the ground's layer (the nimbostratus' base comes down
+            // with its rain), so the levels inside the mixed layer are saturated where rain can fall: the low sheet stands where the rain is. The rain itself falls only from a column
+            // the lift has saturated above (WeatherGenerator, R7a), so this closes the column below a deck that is there; it makes no cloud of its own.
+            if (w.RainSheet01 > rh) rh = w.RainSheet01;
             return rh > 1.0 ? 1.0 : (rh < 0.0 ? 0.0 : rh);
         }
     }

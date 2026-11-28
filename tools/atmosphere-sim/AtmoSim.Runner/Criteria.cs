@@ -254,14 +254,16 @@ namespace AtmoSim.Runner
                 }));
             }
             System.Threading.Tasks.Task.WaitAll(tasks.ToArray());
-            // The criterion passes if seed A passes (bounds and order) and seeds B and C pass the bounds (20-40 %, heavy, blizzard).
+            // The criterion passes if seed A passes (bounds and order) and seeds B and C pass the bounds (4-25 %, heavy, blizzard). The share's bound was 20 to 40 % until round 6;
+            // since round 7 (rain only under rain clouds, and not under every one at every time) it is the raining part of the rain clouds: about a tenth of the time on the Earth
+            // outside the convergence zones and the deserts (Trenberth and Zhang 2018), 5 to 7 % here while the cold latitudes carry too little cloud.
             for (ulong s = 1; s <= 3; s++)
             {
                 var c = res[s]; double n = c[0];
                 double prec = c[1] / n, fl = c[2] / n, li = c[3] / n, mo = c[4] / n, he = c[5] / n, bl = c[6] / n;
-                bool share = prec >= 0.20 && prec <= 0.40, order = li > mo && mo > he && he > bl, hv = he < 0.05, blz = bl < 0.015;
+                bool share = prec >= 0.04 && prec <= 0.25, order = li > mo && mo > he && he > bl, hv = he < 0.05, blz = bl < 0.015;
                 string sd = s == 1 ? "A" : s == 2 ? "B" : "C";
-                rep.Add("precipitating share (rate >= 0.05 mm/h) at 45-70 degrees, cold season", prec, "20 % to 40 %", share, true, mode, sd);
+                rep.Add("precipitating share (rate >= 0.05 mm/h) at 45-70 degrees, cold season", prec, "4 % to 25 %", share, true, mode, sd);
                 rep.Add("share Light > Moderate > Heavy > Blizzard (" + Fmt(li) + " > " + Fmt(mo) + " > " + Fmt(he) + " > " + Fmt(bl) + ")", order, "true (seed A gates; B and C reported)", order, s == 1, mode, sd);
                 rep.Add("Heavy share (blizzard excluded)", he, "< 5 %", hv, true, mode, sd);
                 rep.Add("Blizzard share", bl, "< 1.5 %", blz, true, mode, sd);

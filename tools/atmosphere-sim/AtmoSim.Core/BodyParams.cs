@@ -199,6 +199,24 @@ namespace AtmoSim.Core
         // is B = 3.5e-4; CellUpdraftScale is the body's multiplier (1 = derived). It does not enter the weather (the field's window and the anvil take it, WeatherGenerator.CellUpdraftMs).
         public double CellBuoyancyNumber = 3.5e-4, CellUpdraftScale = 1.0;
 
+        // ---- levers of tuning round 7 (rain follows the rain clouds; the owner 2026-11-28: it rains only under rain clouds, and not under every rain cloud at every time). The values
+        // below are the round-7 values; Round6() restores the round-6 generator. ----
+        // R7a: stratiform rain falls only from a column the lift has saturated. Until round 6 its driver began 0.04 (RainSoftness) BELOW the stratiform threshold with a skirt of
+        // drizzle and reached its line 0.04 above it, which is exactly where the sky column saturates the levels above the mixed layer (SkyColumn: LiftSat01 = 1): the whole skirt rained
+        // from air that holds no deep cloud (a cover of 0.1 to 0.3), on about half of a Kerbin-like body at any time. true: no rain below that saturation; above it the rate rises
+        // smoothly over one RainSoftness to the line it had. false = round 6.
+        public bool RainFromRainCloud = true;
+        // R7b: inside the rain cloud it does not rain everywhere and always: a second drifting lattice, RainGapCells rain cells wide (the rain bands of a system; the rain cells'
+        // own lattice of two troposphere depths is finer than a texel of the weather maps and only varies the rate), leaves the places dry where its value lies below this number
+        // (a smooth step of +- RainCellDryEdge about it), so under one deck there are places and times without rain. 0 = none (round 6). The lattice's values are a smoothed uniform
+        // noise, bunched about one half [tuning; the rain's share of the planet measured by the map sky's dump, PRUEFPROTOKOLL 421; the real one is about a tenth of the time outside
+        // the convergence zones and the deserts, Trenberth and Zhang 2018, hourly data at 0.25 degrees].
+        public double RainCellDryShare = 0.66, RainCellDryEdge = 0.06, RainGapCells = 4.0;
+        // R7c: the nimbostratus' base comes down with its rain (WMO International Cloud Atlas, nimbostratus): the sky column's levels inside the mixed layer are saturated where the
+        // lift has saturated the column above AND the gap lattice lets rain fall (Weather.RainSheet01, a product of two smooth steps that is 1 where the first drop falls and 0 three
+        // RainCellDryEdge below the dry share). So the low sheet stands where it rains, with a narrow rim; a saturated deck that does not rain is the middle and high levels' sheet
+        // alone. Read only with RainFromRainCloud.
+
         // B (the new sky, SkyColumn): read only by SkyColumn.Derive; no existing output depends on them. All shares of the troposphere (TropopauseM).
         // Every one is a per-body lever (cfg GENERATOR { LEVERS { } }); the defaults are Earth-derived and written into Kerbin's cfg as well.
         // SkyStableShare [TUNING, per body]: the stable layer's share at the reference state (no net descent, full surface forcing): 0.18 = 2 km of an 11 km troposphere, the top of the
@@ -221,10 +239,19 @@ namespace AtmoSim.Core
         // whose clouds are of another substance states its own pair (and the temperature its t is counted from, CondensateZeroK).
         public double CondensateMagnusA = MoistAir.MagnusA, CondensateMagnusB = MoistAir.MagnusB, CondensateZeroK = MoistAir.ZeroCelsiusK;
 
-        // The round-5 generator: every lever of round 6 switched off (20 000-query hash 233D55A4D9EE2E43).
-        public BodyParams Round5()
+        // The round-6 generator: every lever of round 7 switched off.
+        public BodyParams Round6()
         {
             var p = Clone();
+            p.RainFromRainCloud = false;
+            p.RainCellDryShare = 0.0;
+            return p;
+        }
+
+        // The round-5 generator: every lever of round 6 and 7 switched off (20 000-query hash 233D55A4D9EE2E43).
+        public BodyParams Round5()
+        {
+            var p = Round6();
             p.CellInstabilityWeight = 0.0;
             return p;
         }
@@ -240,7 +267,7 @@ namespace AtmoSim.Core
         // The round-3 generator: every lever of round 4, 5 and 6 switched off (20 000-query hash A3F0491D2808765F).
         public BodyParams Round3()
         {
-            var p = Clone();
+            var p = Round6();
             p.StationaryCells = false;
             p.CellInstabilityWeight = 0.0;
             p.BodyScaledLengths = false;
@@ -252,7 +279,7 @@ namespace AtmoSim.Core
         // The round-2 generator: every lever of round 3 switched off (20 000-query hash D01F43163C7A1646).
         public BodyParams Round2()
         {
-            var p = Clone();
+            var p = Round6();
             p.StationaryCells = false;
             p.CellInstabilityWeight = 0.0;
             p.BodyScaledLengths = false;

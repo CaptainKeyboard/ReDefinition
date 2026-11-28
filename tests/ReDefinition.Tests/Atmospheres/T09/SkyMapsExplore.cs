@@ -142,6 +142,9 @@ namespace ReDefinition.Tests.Atmospheres.T09
                     MapSkyRegions.Parts p = MapSkyRegions.Plan(m0, cumuliform, tall);
                     Dump(folder, tag + "cover", s.Cover.Bytes);
                     Dump(folder, tag + "precip", s.Precip.Bytes);
+                    // the surface map (0 sea, 0.5 lowland, 1 high ground) and the near-surface humidity: whether the weather follows the land's shape
+                    Dump(folder, tag + "surface", s.Surface.Bytes);
+                    Dump(folder, tag + "humidity", s.Humidity.Bytes);
                     DumpShares(folder, tag + "part_rising", p.Rising);
                     DumpShares(folder, tag + "part_sc", p.Sc);
                     DumpShares(folder, tag + "part_ac", p.Ac);
@@ -165,7 +168,8 @@ namespace ReDefinition.Tests.Atmospheres.T09
                             WeatherMap raw = LayerMap(field, body, ut, CloudBridgeStack.MidHeightM(l));
                             fogC = new byte[n];
                             fogT = new byte[n];
-                            l.LowStratiform.Apply(raw.Bytes, s.Precip.Values, spread, wind.Values, fogC, fogT);
+                            // the fog part alone, as the module asks it (OwnCloudModule.MapSky.cs: the rain's sheet is the map sky's own low level)
+                            l.LowStratiform.Apply(raw.Bytes, s.Precip.Values, spread, wind.Values, fogC, fogT, 0f);
                             if (l.RainType < 1f)
                                 for (int i = 0; i < n; i++) fogT[i] = (byte)Math.Round(fogT[i] * l.RainType);
                         }

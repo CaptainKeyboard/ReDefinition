@@ -131,9 +131,13 @@ namespace ReDefinition.Atmospheres
             {
                 fogC = mapSkyFogCover[l] ?? (mapSkyFogCover[l] = new byte[n]);
                 fogT = mapSkyFogType[l] ?? (mapSkyFogType[l] = new byte[n]);
-                // The low stratiform rule as today, its rain and fog parts (from the field's precipitation level and dew-point spread maps): the field's low level lies below the convective base
-                // in the raining fronts (RhLow 0.96 under a saturated middle and high level at KSC), so without this the rain would fall from a sky with no low stratiform layer.
-                lowStratiformRule.Apply(rawCover, typeMap.Values, fogSpreadK, fogWind, fogC, fogT, CloudLookTuning.LowStratiformPrecipOf(def.Name), CloudLookTuning.LowStratiformFogOf(def.Name));
+                // The low stratiform rule's FOG part alone (the dew-point spread and the wind). Its rain part is not asked (the level handed is 0, unless the probe forces one):
+                // until 2026-11-28 the rule drew a sheet, with a floor, wherever the field's precipitation fell, because the field rained from columns without a low
+                // cloud (a skirt of drizzle under thin cloud, on half the planet): the cloud followed the rain. Now the rain follows the cloud at the source (the generator's
+                // round 7: rain only from a column the lift has saturated, and it saturates the low level where it falls), so the low sheet under rain is the map sky's own
+                // (MapSkyRegions: the saturated low level) and nothing is forced here (the owner: it rains only under rain clouds; clouds are like clouds).
+                float forcedLevel = CloudLookTuning.LowStratiformPrecipOf(def.Name);
+                lowStratiformRule.Apply(rawCover, typeMap.Values, fogSpreadK, fogWind, fogC, fogT, forcedLevel >= 0f ? forcedLevel : 0f, CloudLookTuning.LowStratiformFogOf(def.Name));
                 float lowStratiformRain = def.RainType;
                 if (lowStratiformRain < 1f)
                     for (int i = 0; i < n; i++) fogT[i] = (byte)Math.Round(fogT[i] * lowStratiformRain);

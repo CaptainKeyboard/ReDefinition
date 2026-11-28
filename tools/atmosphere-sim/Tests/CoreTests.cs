@@ -754,19 +754,57 @@ namespace AtmoSim.Tests
         [TestMethod]
         public void TheRoundSixGeneratorHasItsGoldenHashAndIsOrderIndependent()
         {
-            var g = new WeatherGenerator(BodyParams.KerbinLike(), 1);
+            var g = new WeatherGenerator(BodyParams.KerbinLike().Round6(), 1);
             var q = Timing.Queries(20000, 77, 3.0e7);
             ulong h = Timing.HashQueries(g, q, null, 0);
             Assert.AreEqual(GoldenRound6Hash, h);
             var order = new int[q.Length]; for (int i = 0; i < order.Length; i++) order[i] = i;
             var rr = new Rng(5);
             for (int i = order.Length - 1; i > 0; i--) { int k = (int)(rr.Uniform() * (i + 1)); int tmp = order[i]; order[i] = order[k]; order[k] = tmp; }
+            Assert.AreEqual(h, Timing.HashQueries(new WeatherGenerator(BodyParams.KerbinLike().Round6(), 1), q, order, 0));
+        }
+
+        // Round 7 (rain follows the rain clouds): stratiform rain falls only from a column the lift has saturated, and not from every one (RainFromRainCloud, RainCellDryShare).
+        // Before: 0x73D7A413FAF12D5E (Round6()).
+        [TestMethod]
+        public void TheRoundSevenGeneratorHasItsGoldenHashAndIsOrderIndependent()
+        {
+            var g = new WeatherGenerator(BodyParams.KerbinLike(), 1);
+            var q = Timing.Queries(20000, 77, 3.0e7);
+            ulong h = Timing.HashQueries(g, q, null, 0);
+            Assert.AreEqual(GoldenRound7Hash, h);
+            var order = new int[q.Length]; for (int i = 0; i < order.Length; i++) order[i] = i;
+            var rr = new Rng(5);
+            for (int i = order.Length - 1; i > 0; i--) { int k = (int)(rr.Uniform() * (i + 1)); int tmp = order[i]; order[i] = order[k]; order[k] = tmp; }
             Assert.AreEqual(h, Timing.HashQueries(new WeatherGenerator(BodyParams.KerbinLike(), 1), q, order, 0));
+        }
+
+        // Round 7: it rains only where the column's lift is at the saturation (the deck above stands), on a part of that area, and never below it.
+        [TestMethod]
+        public void StratiformRainFallsOnlyFromASaturatedColumnAndNotFromEveryOne()
+        {
+            var g = new WeatherGenerator(BodyParams.KerbinLike(), 1);
+            var rng = new Rng(11);
+            int deck = 0, deckRain = 0, below = 0, belowRain = 0;
+            for (int i = 0; i < 40000; i++)
+            {
+                double lat = Math.Asin(2.0 * rng.Uniform() - 1.0), lon = (2.0 * rng.Uniform() - 1.0) * Math.PI, ut = 1.0e6 + rng.Uniform() * g.Body.YearS;
+                Weather w;
+                g.Sample(lat, lon, 0.0, ut, out w, true);
+                double strat = w.PrecipMmH * (1.0 - w.ConvectiveShare);
+                if (w.LiftSat01 >= 1.0) { deck++; if (strat > 0.0) deckRain++; Assert.IsTrue(strat <= 0.0 || w.RainSheet01 >= 1.0 - 1e-12, "where stratiform rain falls the low sheet is closed"); }
+                else { below++; if (strat > 0.0) belowRain++; }
+            }
+            Console.WriteLine("saturated columns " + deck + ", of them raining " + deckRain + "; columns below the saturation " + below + ", of them with stratiform rain " + belowRain);
+            Assert.AreEqual(0, belowRain, "no stratiform rain from a column the lift has not saturated");
+            Assert.IsTrue(deck > 2000, "saturated columns " + deck);
+            Assert.IsTrue(deckRain > 0.2 * deck && deckRain < 0.7 * deck, "the raining share of the saturated columns: " + deckRain + " of " + deck);
         }
 
         // Round 5 (CBGEN): cells are born at any time of their bucket (StationaryCells). Before: 0x2D072A29599D4050 (Round4()).
         public const ulong GoldenRound5Hash = 0x233D55A4D9EE2E43UL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the levers of tuning round 5 (Round5())
-        public const ulong GoldenRound6Hash = 0x73D7A413FAF12D5EUL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the default levers of tuning round 6
+        public const ulong GoldenRound6Hash = 0x73D7A413FAF12D5EUL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the levers of tuning round 6 (Round6())
+        public const ulong GoldenRound7Hash = 0xC4D89354EFEF8630UL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the default levers of tuning round 7
 
         // Re-recorded by P1 (planet independence): the convective lengths, drifts and column heights follow the body's troposphere and jet speed (BodyDerived.CellLatticeM ...; the Kerbin-like set has a
         // troposphere of 11000 m against the calibration 10500 m: HeightScale 1.048). Before: 0x7CAF7C7A93CDAAB6. Rounds 1 to 3 and Signed() keep their hashes (BodyScaledLengths false).

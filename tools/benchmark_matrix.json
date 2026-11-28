@@ -291,7 +291,7 @@
     {
       "id": "weather-6",
       "name": "Own clouds numbers",
-      "description": "The number settings and the tuning keys of the own cloud system (stream T, package T10), one rendering for each value moved from the group's base, FSR 3 at raytracing Off without frame generation. The base is the own system drawing (cloudSource Ours, ownClouds on) at the table's defaults. The keys layers.* and light.* are tuning keys (ATMO_TUNING overrides): the probe routes the atmo. prefix to the table where it has the key and to the tuning overrides where it has not. The rows: the layer cap 2, the step growth 0, one scattering octave, no powder, no moon lights, the ambient taps with the reuse 2, the shadow floor 0.5, the reconstruction block 2 and 3 in Block mode, the coverage bound off, the light stride 1, the sun march cutoff 0, the empty-space leap 4 and the entry refinement at the budget 1.",
+      "description": "The number settings and the tuning keys of the own cloud system (stream T, package T10), one rendering for each value moved from the group's base, FSR 3 at raytracing Off without frame generation. The base is the own system drawing (cloudSource Ours, ownClouds on) at the table's defaults. The keys layers.* and light.* are tuning keys (ATMO_TUNING overrides): the probe routes the atmo. prefix to the table where it has the key and to the tuning overrides where it has not. The rows: the layer cap 2, the step growth 0, no moon lights, the ambient taps with the reuse 2, the shadow floor 0.5, the reconstruction block 2 and 3 in Block mode, the coverage bound off, the light stride 1, the sun march cutoff 0, the empty-space leap 4, the reconstructor on (4 x 4 block), the edge-adaptive resolution, the edge mask dilation 2 and the cloud shadow's fixed step count. The rows of the scattering octaves and the powder term went with the old light model (2026-11-28).",
       "scenes": ["pad"],
       "techniques": ["fsr3"],
       "raytracing": ["Off"],
@@ -364,7 +364,7 @@
     {
       "id": "weather-7",
       "name": "Own clouds look and far view",
-      "description": "The look fixes of the cloud light (T03v2) and the far view of the own clouds (T06), one rendering for each switch flipped from the group's base, FSR 3 at raytracing Off without frame generation. The base is the own system drawing (cloudSource Ours, ownClouds on) at the table's defaults: the short 4 km sun march, the white balance on, the diffusion decay 0.02, the far view off. The rows: the 9 km sun march, the white balance off, the diffusion decay 0 (the earlier saturating glow), the aerial perspective, the shape mean, 4 minimum samples, the march policy and the map fade on.",
+      "description": "The look fixes of the cloud light (T03v2) and the far view of the own clouds (T06), one rendering for each switch flipped from the group's base, FSR 3 at raytracing Off without frame generation. The base is the own system drawing (cloudSource Ours, ownClouds on) at the table's defaults: the short 4 km sun march, the white balance on, the far view off. The rows: the 9 km sun march, the white balance off, the aerial perspective, the shape mean, 4 minimum samples, the march policy and the map fade on.",
       "scenes": ["pad"],
       "techniques": ["fsr3"],
       "raytracing": ["Off"],
