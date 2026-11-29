@@ -36,10 +36,11 @@ def cam(elev, az):
     return np.array([math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)])
 
 
-def run(tau, sun_elev, photons, g1=0.85, g2=-0.3, w1=0.92, albedo=0.9999, seed=5, height=1200.0, batch=200000, sky=False):
+def run(tau, sun_elev, photons, g1=0.85, g2=-0.3, w1=0.92, albedo=0.9999, seed=5, height=1200.0, batch=200000, sky=False, droplet=0.0):
     """sky (master plan 47.1 A1, PRUEFPROTOKOLL 366): the slab under a uniform sky instead of the sun. The photons enter cosine-weighted over the upper hemisphere
     (the flux of a sky of radiance L_sky through the top is pi L_sky), and the radiances are over L_sky: what a white card facing up shows under that sky. L1 is
-    then the sky's light scattered once, L2 the rest; sun_elev is not used."""
+    then the sky's light scattered once, L2 the rest; sun_elev is not used.
+    droplet above 0: the droplets' phase of that diameter in um (light_mc_sphere.phase_droplet, WOLKEN-KONZEPT F7a) instead of the dual lobe; tau is the TRUE depth."""
     sigma = tau / height
     rng = np.random.default_rng(seed)
     mu0 = 1.0 if sky else math.sin(math.radians(sun_elev))
@@ -75,7 +76,7 @@ def run(tau, sun_elev, photons, g1=0.85, g2=-0.3, w1=0.92, albedo=0.9999, seed=5
             depth = (height - pos[:, 2]) * sigma
             dbin = np.clip(np.searchsorted(edges, depth, side="right") - 1, 0, NBINS - 1)
             for k, c in enumerate(cams):
-                p = S.phase(d @ c, g1, g2, w1)
+                p = S.phase_droplet(d @ c, droplet) if droplet > 0.0 else S.phase(d @ c, g1, g2, w1)
                 dist = (height - pos[:, 2]) / c[2] if c[2] > 0 else pos[:, 2] / -c[2]
                 t = np.exp(-sigma * dist)
                 val = albedo * p
@@ -85,25 +86,28 @@ def run(tau, sun_elev, photons, g1=0.85, g2=-0.3, w1=0.92, albedo=0.9999, seed=5
                 else:
                     L2[k] += s
                 jsum[k] += np.bincount(dbin, weights=val, minlength=NBINS)
-            cos_s = np.where(rng.uniform(size=len(pos)) < w1, S.sample_hg(g1, rng.uniform(size=len(pos))), S.sample_hg(g2, rng.uniform(size=len(pos))))
+            if droplet > 0.0:
+                cos_s = S.sample_droplet(droplet, rng, len(pos))
+            else:
+                cos_s = np.where(rng.uniform(size=len(pos)) < w1, S.sample_hg(g1, rng.uniform(size=len(pos))), S.sample_hg(g2, rng.uniform(size=len(pos))))
             d = S.rotate(d, cos_s, rng.uniform(size=len(pos)) * 2.0 * math.pi)
             d /= np.linalg.norm(d, axis=1, keepdims=True)
     mu_v = np.array([abs(c[2]) for c in cams])
     scale = math.pi * mu0 / photons
     # J (W per unit extinction): sum E mu0 / (N sigma dz) with dz = tau / NBINS / sigma -> E mu0 NBINS / (N tau)
     return dict(tau=tau, sun=sun_elev, L1=L1 * scale / mu_v, L2=L2 * scale / mu_v, jtab=jsum * math.pi * mu0 * NBINS / (photons * tau), edges=edges,
-                photons=photons, g1=g1, g2=g2, w1=w1, albedo=albedo)
+                photons=photons, g1=g1, g2=g2, w1=w1, albedo=albedo, droplet=droplet)
 
 
 def print_reference(res):
-    print("slab tau %g sun %g deg (a horizontal card shows %.3f W)   g %.2f %.2f %.2f   photons %d" % (res["tau"], res["sun"], math.sin(math.radians(res["sun"])), res["g1"], res["g2"],
-                                                                                                         res["w1"], res["photons"]))
+    medium = ("droplets %g um" % res["droplet"]) if res.get("droplet", 0.0) > 0.0 else ("g %.2f %.2f %.2f" % (res["g1"], res["g2"], res["w1"]))
+    print("slab tau %g sun %g deg (a horizontal card shows %.3f W)   %s   photons %d" % (res["tau"], res["sun"], math.sin(math.radians(res["sun"])), medium, res["photons"]))
     for k, (e, a) in enumerate(VIEWS):
         print("  view %4d %4d : %.3f W   (single scattering %.3f)" % (e, a, float(res["L1"][k] + res["L2"][k]), float(res["L1"][k])))
 
 
 def cmd_run(a):
-    res = run(a.tau, a.sun, a.photons, g1=a.g1, g2=a.g2, w1=a.w1, seed=a.seed, sky=a.sky)
+    res = run(a.tau, a.sun, a.photons, g1=a.g1, g2=a.g2, w1=a.w1, seed=a.seed, sky=a.sky, droplet=a.droplet)
     os.makedirs(a.out, exist_ok=True)
     if a.sky:
         # Its own name (not slab_*: show reads those as the sun's walks).
@@ -118,8 +122,9 @@ def cmd_run(a):
 def load(path):
     d = np.load(path)
     res = {k: d[k] for k in d.files}
-    for k in ("tau", "sun", "photons", "g1", "g2", "w1", "albedo"):
-        res[k] = float(res[k])
+    for k in ("tau", "sun", "photons", "g1", "g2", "w1", "albedo", "droplet"):
+        if k in res:
+            res[k] = float(res[k])
     return res
 
 
@@ -141,6 +146,7 @@ def main():
     r.add_argument("--w1", type=float, default=0.92)
     r.add_argument("--seed", type=int, default=5)
     r.add_argument("--sky", action="store_true", help="a uniform sky instead of the sun (the radiances over the sky's)")
+    r.add_argument("--droplet", type=float, default=0.0, help="the droplets' phase of this diameter in um (Jendersie and d'Eon 2023) instead of the dual lobe")
     r.add_argument("--out", required=True)
     c = sub.add_parser("show")
     c.add_argument("dir")

@@ -17,10 +17,11 @@ namespace ReDefinition.Atmospheres
         internal const double RingM = 3000.0;
         internal const int RingPoints = 8;
 
-        // The share of the diffuse flux a non-absorbing layer of vertical optical depth tau passes on (two-stream, AerialPerspectivePlan.TwoStreamDecay).
+        // The share of the diffuse flux a non-absorbing layer of vertical optical depth tau passes on (two-stream with the clouds' own medium, CloudShadowMath.DiffuseDecay;
+        // until 2026-11-29 a fixed 0.11, AerialPerspectivePlan.TwoStreamDecay).
         internal static double DiffuseShare(float tau)
         {
-            return CloudLightMath.OtherLayersTransmission(Mathf.Max(0f, tau), AerialPerspectivePlan.TwoStreamDecay);
+            return CloudLightMath.OtherLayersTransmission(Mathf.Max(0f, tau), CloudShadowMath.DiffuseDecay);
         }
 
         private static ReflectionProbe probe;

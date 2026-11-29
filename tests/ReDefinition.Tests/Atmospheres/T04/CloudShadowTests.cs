@@ -149,8 +149,8 @@ namespace ReDefinition.Tests
         [TestMethod]
         public void TheTwoStreamTransmissionFallsWithTheOpticalDepthAndNeverBelowTheDirectBeam()
         {
-            double g = CloudShadowMath.Asymmetry(0.85, -0.3, 0.92);
-            Assert.AreEqual(0.758, g, 1e-9);
+            double g = CloudLightMath.Droplets.G;
+            Assert.AreEqual(0.874, g, 1e-3);
             double previous = 1.0;
             foreach (double tau in new[] { 0.1, 0.5, 1.0, 5.0, 20.0 })
             {
@@ -165,21 +165,21 @@ namespace ReDefinition.Tests
         }
 
         [TestMethod]
-        public void TheFittedTransmissionFollowsTheSlabFluxReferenceWithinTwoPercentAndFallsWithTau()
+        public void TheDiffuseTransmissionFollowsTheDropletsSlabFluxWithinTwoPercentAndFallsWithTau()
         {
-            // tools/weather_metrics/parity_ref.py slab_sun_transmission with a single lobe g 0.85 and albedo 0.99999 (E40 look round 2): sun 45 degrees, 400000 photons a point
-            // (sampling error 0.1 % at most).
-            double[] taus = { 0.1, 1.0, 5.0, 20.0, 50.0, 100.0 };
-            double[] reference = { 0.9918, 0.9108, 0.6404, 0.313, 0.1544, 0.0833 };
+            // tools/weather_metrics/parity_ref.py slab_sun_transmission with the droplets' phase of 15 um (light_mc_sphere.sample_droplet; Jendersie and d'Eon 2023) and albedo
+            // 0.99999, the slab's TRUE depth the march's over 1 - F: sun 45 degrees, 400000 photons a point (sampling error 0.08 % at most; 2026-11-29, WOLKEN-KONZEPT F7a).
+            double[] taus = { 0.1, 1.0, 5.0, 20.0, 50.0 };
+            double[] reference = { 0.9858, 0.8500, 0.5138, 0.2111, 0.0961 };
             double previous = 1.0;
             for (int i = 0; i < taus.Length; i++)
             {
-                double fitted = CloudShadowMath.FittedTransmission(taus[i]);
-                Assert.AreEqual(reference[i], fitted, 0.02 * reference[i], "tau " + taus[i]);
-                Assert.IsTrue(fitted < previous);
-                previous = fitted;
+                double t = CloudShadowMath.DiffuseTransmission(taus[i]);
+                Assert.AreEqual(reference[i], t, 0.02 * reference[i], "march tau " + taus[i]);
+                Assert.IsTrue(t < previous);
+                previous = t;
             }
-            Assert.AreEqual(1.0, CloudShadowMath.FittedTransmission(0.0), 0.0);
+            Assert.AreEqual(1.0, CloudShadowMath.DiffuseTransmission(0.0), 0.0);
         }
 
         [TestMethod]
@@ -452,7 +452,7 @@ namespace ReDefinition.Tests
         {
             string folder = Environment.GetEnvironmentVariable("ATMO_T04_CAPTURE");
             if (string.IsNullOrEmpty(folder)) Assert.Inconclusive("A capture run: it runs only when ATMO_T04_CAPTURE is set.");
-            double asym = CloudShadowMath.Asymmetry(0.85, -0.3, 0.92);
+            double asym = CloudLightMath.Droplets.G;
 
             // R11-shadow-displacement and the profile of the reference's grid at 45 degrees.
             {

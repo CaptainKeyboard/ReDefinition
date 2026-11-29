@@ -49,6 +49,42 @@ def sample_hg(g, u):
     return (1.0 + g * g - s * s) / (2.0 * g)
 
 
+# THE DROPLETS' PHASE (WOLKEN-KONZEPT D14, F7a): Jendersie and d'Eon, "An Approximate Mie Scattering Function for Fog and Cloud Rendering" (SIGGRAPH 2023 Talks),
+# supplemental eq. 7 to 10 for droplet diameters 5 to 50 um: p = (1 - w_D) HG(g_HG) + w_D Draine(g_D, alpha), Draine = HG(g) (1 + alpha mu^2) / (1 + alpha (1 + 2 g^2) / 3).
+def droplet_params(d_um):
+    g_hg = math.exp(-0.0990567 / (d_um - 1.67154))
+    g_d = math.exp(-2.20679 / (d_um + 3.91029) - 0.428934)
+    alpha = math.exp(3.62489 - 8.29288 / (d_um + 5.52825))
+    w_d = math.exp(-0.599085 / (d_um - 0.641583) - 0.665888)
+    return g_hg, g_d, alpha, w_d
+
+
+def draine(mu, g, alpha):
+    return hg(mu, g) * (1.0 + alpha * mu * mu) / (1.0 + alpha * (1.0 + 2.0 * g * g) / 3.0)
+
+
+def phase_droplet(mu, d_um):
+    g_hg, g_d, alpha, w_d = droplet_params(d_um)
+    return (1.0 - w_d) * hg(mu, g_hg) + w_d * draine(mu, g_d, alpha)
+
+
+def sample_draine(g, alpha, rng, n):
+    """Rejection from HG(g): accept with (1 + alpha mu^2) / (1 + alpha), the Draine factor over its largest value."""
+    out = np.empty(n)
+    todo = np.arange(n)
+    while len(todo) > 0:
+        mu = sample_hg(g, rng.uniform(size=len(todo)))
+        ok = rng.uniform(size=len(todo)) * (1.0 + alpha) < 1.0 + alpha * mu * mu
+        out[todo[ok]] = mu[ok]
+        todo = todo[~ok]
+    return out
+
+
+def sample_droplet(d_um, rng, n):
+    g_hg, g_d, alpha, w_d = droplet_params(d_um)
+    return np.where(rng.uniform(size=n) < w_d, sample_draine(g_d, alpha, rng, n), sample_hg(g_hg, rng.uniform(size=n)))
+
+
 def rotate(d, cos_t, phi):
     """The direction at polar angle cos_t from d (N,3), azimuth phi."""
     sin_t = np.sqrt(np.maximum(1.0 - cos_t * cos_t, 0.0))

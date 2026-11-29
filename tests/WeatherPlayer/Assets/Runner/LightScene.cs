@@ -84,7 +84,7 @@ namespace ReDefinition.WeatherPlayer
         {
             if (job.useDefaults == 0)
             {
-                s.ForwardG = job.forwardG; s.BackG = job.backG; s.ForwardWeight = job.forwardWeight; s.Albedo = job.albedo;
+                s.Albedo = job.albedo;
                 s.AmbientGain = job.ambientGain;
                 s.SunStepsOverride = job.sunSteps; s.MoonSteps = job.moonSteps; s.UpSteps = job.upSteps;
                 s.TapRatio = job.tapRatio; s.CacheFillSteps = job.cacheFillSteps;

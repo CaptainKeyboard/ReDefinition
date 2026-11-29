@@ -4,35 +4,55 @@ using ReDefinition.Atmospheres;
 
 namespace ReDefinition.Tests
 {
-    // The pure parts of the cloud light (package T03): the phase function and its normalisation, the silver lining ratio, the tap layout of the
-    // light march, the sun's colour through the air, the ambient floor and the settings. The law of the sun's, the sky's and the ground's light
+    // The pure parts of the cloud light (package T03): the droplets' phase function and its normalisation, the silver lining ratio, the tap layout of the
+    // light march, the sun's colour through the air and the settings. The law of the sun's, the sky's and the ground's light
     // has its own tests (CloudLightLawTests). The shader mirrors these functions.
     [TestClass]
     public class CloudLightMathTests
     {
-        private const double G1 = 0.85, G2 = -0.3, W1 = 0.92;
+        private static readonly CloudLightMath.LightMedium D = CloudLightMath.Droplets;
 
-        [TestMethod]
-        public void ThePhaseFunctionIntegratesToOneOverTheSphereAtEveryEccentricity()
+        private static double At(double deg)
         {
-            foreach (double ecc in new[] { 1.0, 0.5, 0.25, 0.125 })
-                Assert.AreEqual(1.0, CloudLightMath.PhaseIntegral(G1, G2, W1, ecc, 200001), 0.01, "ecc " + ecc);
+            return CloudLightMath.Phase(Math.Cos(deg * Math.PI / 180.0), D);
         }
 
         [TestMethod]
-        public void TheForwardLobeBrightensDirectionsNearTheSunTwoToOneAtLeast()
+        public void TheDropletsPhaseIntegratesToOneOverTheSphere()
         {
-            double near = CloudLightMath.Phase(Math.Cos(10.0 * Math.PI / 180.0), G1, G2, W1, 1.0);
-            double far = CloudLightMath.Phase(Math.Cos(75.0 * Math.PI / 180.0), G1, G2, W1, 1.0);
-            Assert.IsTrue(near / far >= 2.0, "near " + near + " far " + far);
+            // the Draine lobe and the diffraction peak are normalised each (the peak of g 0.993 needs a fine grid)
+            Assert.AreEqual(1.0, CloudLightMath.PhaseIntegral(mu => CloudLightMath.Phase(mu, D), 2000001), 0.005);
+            Assert.AreEqual(1.0, CloudLightMath.PhaseIntegral(mu => CloudLightMath.Draine(mu, D.DraineG, D.DraineAlpha), 20001), 1e-4);
         }
 
         [TestMethod]
-        public void TheNegatedForwardLobeLosesTheSilverLining()
+        public void TheDropletsFitIsJendersieAndDEonsAtFifteenMicrometres()
         {
-            double near = CloudLightMath.Phase(Math.Cos(10.0 * Math.PI / 180.0), -G1, -G2, W1, 1.0);
-            double far = CloudLightMath.Phase(Math.Cos(75.0 * Math.PI / 180.0), -G1, -G2, W1, 1.0);
-            Assert.IsTrue(near / far < 2.0, "ratio " + near / far);
+            // supplemental eq. 7 to 10 at d = 15 um (computed by hand from the source, WOLKEN-KONZEPT D14)
+            Assert.AreEqual(0.9926, D.HgG, 1e-4);
+            Assert.AreEqual(0.5795, D.DraineG, 1e-4);
+            Assert.AreEqual(25.051, D.DraineAlpha, 1e-3);
+            Assert.AreEqual(0.4928, D.DraineW, 1e-4);
+            // the mean cosine of real cloud droplets (0.874; the dual lobe before had 0.758) and the backscatter 0.0116 / sr (before 0.0201)
+            Assert.AreEqual(0.8737, D.G, 5e-4);
+            Assert.AreEqual(0.0116, At(180.0), 2e-4);
+        }
+
+        [TestMethod]
+        public void TheDropletsScatterStronglyForwardAndLittleToTheSide()
+        {
+            // the silver lining (10 degrees against 75) and Mie's side minimum near 90 degrees, below the backscatter
+            Assert.IsTrue(At(10.0) / At(75.0) > 20.0, "near " + At(10.0) + " far " + At(75.0));
+            Assert.IsTrue(At(90.0) < 0.2 * At(180.0), "side " + At(90.0) + " back " + At(180.0));
+        }
+
+        [TestMethod]
+        public void TheDiffusePartsDecayIsTheDraineLobesAndMeetsTheTrueMediumsTwoStream()
+        {
+            // gamma K = 3 (1 - g_D) / 4 per unit of the march's depth; in the true depth ((1 - F) of it) within 4 % of 3 (1 - g) / 4 of the whole phase
+            Assert.AreEqual(0.75 * (1.0 - D.DraineMeanCos), D.DiffuseDecay, 1e-9);
+            Assert.AreEqual(0.75 * (1.0 - D.G), D.DiffuseDecay * (1.0 - D.F), 0.04 * 0.75 * (1.0 - D.G));
+            Assert.AreEqual(D.DiffuseDecay, CloudShadowMath.DiffuseDecay, 0.0);
         }
 
         [TestMethod]

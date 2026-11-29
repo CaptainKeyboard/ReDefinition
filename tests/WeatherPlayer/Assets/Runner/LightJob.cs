@@ -21,8 +21,8 @@ namespace ReDefinition.WeatherPlayer
         // 1: the light's numbers are the compiled defaults of CloudLightSettings (the cell, the extra lights and the cache still come from the job).
         public int useDefaults;
         public LayersJob layerJob;
-        // The phase function and the albedo.
-        public float forwardG = 0.85f, backG = -0.3f, forwardWeight = 0.92f, albedo = 0.999f;
+        // The albedo (the phase function is the droplets', CloudLightMath.Droplets, WOLKEN-KONZEPT F7a).
+        public float albedo = 0.999f;
         // The Cheap and Fog kinds' sky gain. (The octaves', the diffusion's and the powder's numbers went with that model, 2026-11-28: the light's law has none;
         // the floor, the tint and the per-layer scales went in WOLKEN-KONZEPT F7, 2026-11-29.)
         public float ambientGain = 1f;

@@ -20,14 +20,36 @@ namespace ReDefinition.Atmospheres
             return (1.0 - g * g) / (4.0 * Math.PI * Math.Pow(Math.Max(1.0 + g * g - 2.0 * g * mu, 1e-6), 1.5));
         }
 
-        // The dual-lobe phase function; ecc scales both lobes' g.
-        internal static double Phase(double mu, double forwardG, double backG, double forwardWeight, double ecc)
+        // Draine's phase function (Draine 2003): HG times (1 + alpha mu^2), normalised.
+        internal static double Draine(double mu, double g, double alpha)
         {
-            return forwardWeight * Hg(mu, forwardG * ecc) + (1.0 - forwardWeight) * Hg(mu, backG * ecc);
+            return Hg(mu, g) * (1.0 + alpha * mu * mu) / (1.0 + alpha * (1.0 + 2.0 * g * g) / 3.0);
         }
 
-        // The integral of the phase function over the sphere by the trapezoid rule on mu in [-1, 1]: 2 pi times the integral of p dmu.
-        internal static double PhaseIntegral(double forwardG, double backG, double forwardWeight, double ecc, int samples)
+        // THE DROPLETS' PHASE (WOLKEN-KONZEPT D14, F7a, 2026-11-29): Jendersie and d'Eon, "An Approximate Mie Scattering Function for Fog and Cloud Rendering"
+        // (SIGGRAPH 2023 Talks), the fit to Mie for water droplets of the diameter d (supplemental eq. 7 to 10, 5 um <= d <= 50 um): p = (1 - w_D) HG(g_HG)
+        // + w_D Draine(g_D, alpha). At 15 um (the middle of the cloud droplets' 10 to 20 um): g_HG 0.9926 (the diffraction peak, about a degree wide), g_D 0.5795,
+        // alpha 25.05, w_D 0.4928; the mean cosine 0.874 and the backscatter 0.0116 / sr. (Until 2026-11-29 a dual-lobe HG of 0.85 / -0.3 at 0.92: mean cosine
+        // 0.758, backscatter 0.0201, no Mie minimum at the side.)
+        internal const double DropletDiameterUm = 15.0;
+
+        internal static void DropletFit(double diameterUm, out double gHg, out double gDraine, out double alpha, out double wDraine)
+        {
+            double d = Math.Max(5.0, Math.Min(50.0, diameterUm));
+            gHg = Math.Exp(-0.0990567 / (d - 1.67154));
+            gDraine = Math.Exp(-2.20679 / (d + 3.91029) - 0.428934);
+            alpha = Math.Exp(3.62489 - 8.29288 / (d + 5.52825));
+            wDraine = Math.Exp(-0.599085 / (d - 0.641583) - 0.665888);
+        }
+
+        // The droplets' phase function of the medium.
+        internal static double Phase(double mu, LightMedium m)
+        {
+            return (1.0 - m.DraineW) * Hg(mu, m.HgG) + m.DraineW * Draine(mu, m.DraineG, m.DraineAlpha);
+        }
+
+        // The integral of a phase function over the sphere by the trapezoid rule on mu in [-1, 1]: 2 pi times the integral of p dmu.
+        internal static double PhaseIntegral(Func<double, double> phase, int samples)
         {
             double sum = 0;
             double h = 2.0 / (samples - 1);
@@ -35,7 +57,7 @@ namespace ReDefinition.Atmospheres
             {
                 double mu = -1.0 + i * h;
                 double w = (i == 0 || i == samples - 1) ? 0.5 : 1.0;
-                sum += w * Phase(mu, forwardG, backG, forwardWeight, ecc);
+                sum += w * phase(mu);
             }
             return 2.0 * Math.PI * sum * h;
         }
@@ -102,24 +124,49 @@ namespace ReDefinition.Atmospheres
 
         // ---- THE LAW (master plan 47.1 (A), the third design D3 with D3.10; the shader's LawStreams, LawLeak, LawSource, LawBeam, LawLight and LightSource's sky part) ----
         //
-        // The cloud is the delta-scaled medium (Joseph, Wiscombe, Weinman 1976): the forward peak's share f = g^2 of the scattering counts as not scattered, every optical
-        // depth is the scaled one (what the march sees through; the layers' extinctions are that medium's), g' = g / (1 + g), gamma = 3 (1 - g') / 4. The diffuse light is
-        // the Eddington two-stream's (Meador and Weaver 1980) with a transverse leak for a cloud of finite width; the beam the first scattering and the forward peak's.
-        // No fitted constant. Measured against photon walks that follow every scattering order (tools/weather_metrics/light_mc_slab.py, light_mc_sphere.py; the
-        // tests hold a table of them): decks' tops 0.93 to 1.09 of the walk, single clouds from the lit front to 120 degrees 0.86 to 1.48 (the model before: 0.5 to 9.3).
-
-        // The medium of a dual-lobe phase function: g the mean cosine, F the forward peak's share, Gs and Gamma the scaled medium's asymmetry and two-stream coefficient.
+        // THE MEDIUM (WOLKEN-KONZEPT F7a, 2026-11-29). The droplets' diffraction peak (the HG lobe, about a degree wide) counts as not scattered: its share F = 1 - w_D
+        // of the scattering leaves an image as it is, so the march's optical depth, the one seen through, is (1 - F) of the true one (the layers' extinctions are that
+        // depth). The beam is the first scattering by the Draine lobe and the diffraction peak's orders. The diffuse light is the Eddington two-stream (Meador and Weaver
+        // 1980) with a transverse leak for a cloud of finite width, written in the delta-scaled depth of the Draine lobe (Joseph, Wiscombe, Weinman 1976): every diffuse
+        // depth is K = 1 - chi2 of the march's (chi2 the lobe's second Legendre moment), its asymmetry Gs = (g_D - chi2) / (1 - chi2), gamma = 3 (1 - Gs) / 4. No
+        // fitted constant. One number reaches everything outside the pass that passes light down through clouds: DiffuseDecay = gamma K = 3 (1 - g_D) / 4 per unit of
+        // the march's depth (the cloud shadow, the scene's light under the clouds, the air's light). Measured against photon walks of the droplets' phase that follow
+        // every scattering order (tools/weather_metrics/light_mc_slab.py --droplet 15; the tests hold a table of them).
+        // (2026-11-28 to 29 the medium was the delta-scaled dual-lobe HG 0.85 / -0.3 at 0.92 with f = g^2: decks' tops 0.93 to 1.09 of its walks.)
         internal struct LightMedium
         {
-            public double G, F, Gs, Gamma, ForwardG, BackG, ForwardWeight;
+            // G the droplets' mean cosine; F the diffraction peak's share; Gs, Gamma, K the diffuse part's medium; the phase's numbers; DraineMeanCos the Draine lobe's g.
+            public double G, F, Gs, Gamma, K, HgG, DraineG, DraineAlpha, DraineW, DraineMeanCos;
+
+            internal double DiffuseDecay { get { return Gamma * K; } }
         }
 
-        internal static LightMedium MediumOf(double forwardG, double backG, double forwardWeight)
+        internal static LightMedium DropletMedium(double diameterUm)
         {
-            double g = forwardWeight * forwardG + (1.0 - forwardWeight) * backG;
-            double gs = g / (1.0 + g);
-            return new LightMedium { G = g, F = g * g, Gs = gs, Gamma = 0.75 * (1.0 - gs), ForwardG = forwardG, BackG = backG, ForwardWeight = forwardWeight };
+            double gHg, gD, alpha, w;
+            DropletFit(diameterUm, out gHg, out gD, out alpha, out w);
+            // the Draine lobe's first and second Legendre moments, numerically (the second has no short closed form)
+            const int n = 20001;
+            double h = 2.0 / (n - 1), s0 = 0.0, s1 = 0.0, s2 = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double mu = -1.0 + i * h, wt = (i == 0 || i == n - 1) ? 0.5 : 1.0;
+                double p = wt * Draine(mu, gD, alpha);
+                s0 += p;
+                s1 += p * mu;
+                s2 += p * 0.5 * (3.0 * mu * mu - 1.0);
+            }
+            double gDm = s1 / s0, chi2 = s2 / s0;
+            double gs = (gDm - chi2) / (1.0 - chi2);
+            return new LightMedium
+            {
+                G = (1.0 - w) * gHg + w * gDm, F = 1.0 - w, Gs = gs, Gamma = 0.75 * (1.0 - gs), K = 1.0 - chi2,
+                HgG = gHg, DraineG = gD, DraineAlpha = alpha, DraineW = w, DraineMeanCos = gDm
+            };
         }
+
+        // The medium of the clouds (the droplets of DropletDiameterUm), once.
+        internal static readonly LightMedium Droplets = DropletMedium(DropletDiameterUm);
 
         // The streams F+ (back toward the lit surface) and F- (onward) at the depth t of a cloud of the depth T under the incidence mu0 with the transverse leak, per unit
         // of the light's irradiance on a plane facing it: gamma1 = gamma + leak, gamma2 = gamma, gamma3 = (2 - 3 g' mu0) / 4, single-scattering albedo 1, F-(0) = 0,
@@ -168,16 +215,16 @@ namespace ReDefinition.Atmospheres
             return Math.Max((fp + fm) / (2.0 * Math.PI) + 3.0 * m.Gs * (fp - fm) * mView / (4.0 * Math.PI), 0.0);
         }
 
-        // The beam: the first scattering and the forward peak's scatterings. ts the optical depth toward the light, tr back along the ray; x = f (ts + tr) / (1 - f) the
-        // mean number of forward-peak scatterings on that way (Poisson); the orders 0 and 1 with the forward lobe at g1 and g1^2, the rest at g1^4; per unit extinction
-        // of the scaled medium (hence the 1 / (1 - f)).
+        // The beam: the first scattering and the diffraction peak's scatterings. ts the optical depth toward the light, tr back along the ray (the march's depths);
+        // x = F (ts + tr) / (1 - F) the mean number of diffraction-peak scatterings on that way (Poisson); the orders 0 and 1 with the peak at g1 and g1^2, the rest at
+        // g1^4; the Draine lobe's first scattering; per unit extinction of the march's medium (hence the 1 / (1 - F)).
         internal static double Beam(double mu, double ts, double tr, LightMedium m)
         {
             double x = m.F * (ts + tr) / (1.0 - m.F);
-            double g1 = m.ForwardG, g2 = g1 * g1;
+            double g1 = m.HgG, g2 = g1 * g1;
             double h3 = Hg(mu, g2 * g2);
             double forward = Math.Exp(-x) * (Hg(mu, g1) + x * Hg(mu, g2) - (1.0 + x) * h3) + h3;
-            return Math.Exp(-ts) * (m.ForwardWeight * forward + (1.0 - m.ForwardWeight) * Hg(mu, m.BackG)) / (1.0 - m.F);
+            return Math.Exp(-ts) * ((1.0 - m.DraineW) * forward + m.DraineW * Draine(mu, m.DraineG, m.DraineAlpha)) / (1.0 - m.F);
         }
 
         // The weight of the local incidence: the damping of the diffusion's second mode in a cloud of the optical half width ta (a cloud thinner than its transport
@@ -225,11 +272,13 @@ namespace ReDefinition.Atmospheres
                 beamShare = 1.0 + (p + (1.0 - p) * Math.Exp(-(4.0 / 3.0) * c.Ta) - 1.0) * c.FarW;
             }
             double beam = Beam(mu, tsBeam, tr, m) * beamShare;
-            double mie = 1.0 - IncidenceWeight(c.Ta, m) * (1.0 - mi);
-            double t = mie * tsOwn + sinE * tsOther;
-            double total = Math.Max(c.T, mie * tsOwn) + sinE * tsOther;
+            // the diffuse part in the Draine lobe's delta-scaled depth (K times the march's)
+            double k = m.K;
+            double mie = 1.0 - IncidenceWeight(k * c.Ta, m) * (1.0 - mi);
+            double t = k * (mie * tsOwn + sinE * tsOther);
+            double total = k * (Math.Max(c.T, mie * tsOwn) + sinE * tsOther);
             double fp, fm;
-            Streams(t, total, mie, Leak(c.Ta, m) * (1.0 - c.Cover), m, out fp, out fm);
+            Streams(t, total, mie, Leak(k * c.Ta, m) * (1.0 - c.Cover), m, out fp, out fm);
             double side = Math.Sqrt(Math.Max(0.0, 1.0 - c.Nu * c.Nu));
             double nb = Math.Max(-side, Math.Min(side, (mi - c.Nu * sinE) / cosE));
             double mView = -(c.Nu * dUp + nb * dSh);
@@ -238,13 +287,15 @@ namespace ReDefinition.Atmospheres
 
         // The sky's and the ground's light at a sample, as shares of the sky's and the ground's radiance (the radiance of a white card under each): the conservative
         // streams under a uniform sky at the vertical column through the sample, tuV the optical depth up to the cloud's surface, tb down to its base, dUp the ray's
-        // vertical component. Under equal radiances the two shares add up to 1 at every depth (the equilibrium of a conservative medium).
+        // vertical component (the march's depths; the diffuse decay is gamma K). Under equal radiances the two shares add up to 1 at every depth (the equilibrium of a
+        // conservative medium).
         internal static void SkyShares(double tuV, double tb, double dUp, LightMedium m, out double sky, out double ground)
         {
-            double inv = 1.0 / (1.0 + m.Gamma * (tuV + tb));
+            double gk = m.DiffuseDecay;
+            double inv = 1.0 / (1.0 + gk * (tuV + tb));
             double aniso = 0.75 * m.Gs * dUp * inv;
-            sky = Math.Max((0.5 + m.Gamma * tb) * inv + aniso, 0.0);
-            ground = Math.Max((0.5 + m.Gamma * tuV) * inv - aniso, 0.0);
+            sky = Math.Max((0.5 + gk * tb) * inv + aniso, 0.0);
+            ground = Math.Max((0.5 + gk * tuV) * inv - aniso, 0.0);
         }
     }
 }

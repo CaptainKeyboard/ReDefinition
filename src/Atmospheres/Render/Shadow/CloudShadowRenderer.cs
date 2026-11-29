@@ -22,7 +22,7 @@ namespace ReDefinition.Atmospheres
         // How the steps scale with a layer's interval (CloudShadowStepPolicy; the tuning key shadow.stepPolicy).
         public CloudShadowSteps StepPolicy = CloudShadowStepPolicy.Default;
         public float Floor;
-        // The weight of the light a cloud scatters down (CloudShadowMath.FittedTransmission of the vertical optical depth) in the mask: 1 lifts
+        // The weight of the light a cloud scatters down (CloudShadowMath.DiffuseTransmission of the vertical optical depth) in the mask: 1 lifts
         // the mask under a thick cloud to the diffuse share of the open ground's sun, 0 leaves the pure direct beam (the analytic checks).
         public float DiffuseShare = 1f;
         // Forward shading only: the share of the lit colour that is the sun's direct light (CloudShadowMath.DirectShare); the ambient share
@@ -77,7 +77,7 @@ namespace ReDefinition.Atmospheres
             IdReachCov = Shader.PropertyToID("_CsReachCov"), IdReachType = Shader.PropertyToID("_CsReachType"),
             IdDepthHalf = Shader.PropertyToID("_CsDepthHalf"),
             IdShadowHalf = Shader.PropertyToID("_CsShadowHalf"), IdNoiseD = Shader.PropertyToID("_CsNoiseD"), IdPlanetR = Shader.PropertyToID("_CsPlanetR"),
-            IdCovReach = Shader.PropertyToID("_CsCovReach"), IdFormP = Shader.PropertyToID("_CsFormP");
+            IdCovReach = Shader.PropertyToID("_CsCovReach"), IdFormP = Shader.PropertyToID("_CsFormP"), IdDecay = Shader.PropertyToID("_CsDecay");
 
         private readonly Vector4[] layerA = new Vector4[CloudLayerDef.MaxLayers], layerB = new Vector4[CloudLayerDef.MaxLayers],
             layerC = new Vector4[CloudLayerDef.MaxLayers], layerD = new Vector4[CloudLayerDef.MaxLayers],
@@ -244,6 +244,7 @@ namespace ReDefinition.Atmospheres
             if (noise) Noise.Bind(m, layerCount);
             m.SetVectorArray(IdNoiseD, noise ? noiseD : noiseOff);
             m.SetFloat(IdPlanetR, (float)(f.RadiusUnits * f.MetresPerUnit));
+            m.SetFloat(IdDecay, (float)CloudShadowMath.DiffuseDecay);
             m.SetVector(IdForced, new Vector4(Tuning.Get(TuneTestFactor, -1f), 0f, 0f, 0f));
             // The test switches' variant (CloudDevVariant): the noise's switches are on this material only while the noise is bound; without it the noise is not read. The forced
             // factor (shadow.testFactor) needs the variant with or without the noise (the bug hunt 309: it had no effect without the noise; the noise's amounts are 0 then).

@@ -45,27 +45,18 @@ namespace ReDefinition.Atmospheres
             return 1.0 / (1.0 + 0.75 * (1.0 - asymmetry) * tauVertical);
         }
 
-        // The asymmetry of the dual-lobe Henyey-Greenstein phase function (forward g, back g, forward weight): w g1 + (1 - w) g2.
-        internal static double Asymmetry(double forwardG, double backG, double forwardWeight)
-        {
-            return forwardWeight * forwardG + (1.0 - forwardWeight) * backG;
-        }
+        // The sun's energy that reaches the ground under a slab of vertical optical depth tauV (the march's, the clouds' extinction), beam and scattered light together,
+        // as a share of the open sky's: the two-stream form of the clouds' own medium, 1 / (1 + decay tauV), decay = 3 (1 - g_D) / 4 of the droplets' Draine lobe
+        // per unit of the march's depth (CloudLightMath.LightMedium.DiffuseDecay; WOLKEN-KONZEPT F7a, 2026-11-29, D14). The same number passes the light down in the
+        // cloud pass's own sky shares, the scene's light under the clouds (OwnCloudProbeLight) and the air's light (AerialPerspectivePlan): one medium everywhere.
+        // (Until 2026-11-29 a fixed 0.11 = 0.75 (1 - 0.85), a single lobe's, applied to the march's depth while the pass's law took 0.427: the ground under a cloud
+        // was 1.5 to 3.5 times brighter than the cloud's own base allowed.)
+        internal static double DiffuseDecay { get { return CloudLightMath.Droplets.DiffuseDecay; } }
 
-        // The sun's energy that reaches the ground under a slab of vertical optical depth tauV, beam and scattered light together, as a share of the open sky's, for a droplet's
-        // asymmetry of 0.85 and no absorption: 1 / T - 1 = 0.75 (1 - 0.85) tauV, the two-stream form above. The slab-flux photon walk of tools/weather_metrics/parity_ref.py
-        // (slab_sun_transmission, sun at 45 degrees, 400000 photons a point, a single lobe g 0.85, albedo 0.99999) gives 0.9918, 0.9108, 0.6404, 0.313, 0.1544 and 0.0833 for tau 0.1,
-        // 1, 5, 20, 50 and 100; the form follows them to 1.3 % at tau 1 and 2 % elsewhere. This is also what the cloud's own light showed from below (the slab check of the
-        // light model before 2026-11-28: the base's radiance over the sun's irradiance, 0.64 at tau 5, 0.29 at 25).
-        // E40 look round 2: the fit before (A 0.168, P 1.05) followed the same walk with the reference renderer's phase function (g 0.85 and -0.3 at weight 0.92, an asymmetry of 0.758)
-        // and its albedo of 0.999, which loses 0.1 % of the light at every scattering and leaves a thick cloud little: T at tau 100 was 0.018 (the walk) against 0.083 without the loss, and
-        // the fit's 0.045 beyond its last point of tau 20 was below both. The ground under a low stratiform rain layer of optical depth 66 got 0.075 of the sun where the layer's own base shows
-        // 0.17. [VERIFY] for suns other than 45 degrees: the reference was run there only.
-        internal const double FitA = 0.11, FitP = 1.0;
-
-        internal static double FittedTransmission(double tauVertical)
+        internal static double DiffuseTransmission(double tauVertical)
         {
             if (tauVertical <= 0.0) return 1.0;
-            return 1.0 / (1.0 + FitA * Math.Pow(tauVertical, FitP));
+            return 1.0 / (1.0 + DiffuseDecay * tauVertical);
         }
 
         // The sun's irradiance under a cloud as a share of the open sky's, with the diffuse floor: never below the direct beam along the sun
@@ -74,7 +65,7 @@ namespace ReDefinition.Atmospheres
         internal static double TotalTransmission(double tauAlongSun, double tauVertical)
         {
             double direct = DirectTransmission(tauAlongSun);
-            double total = FittedTransmission(tauVertical);
+            double total = DiffuseTransmission(tauVertical);
             return total < direct ? direct : total > 1.0 ? 1.0 : total;
         }
 

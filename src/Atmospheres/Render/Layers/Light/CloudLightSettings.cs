@@ -27,10 +27,11 @@ namespace ReDefinition.Atmospheres
     {
         internal const int MaxLights = 2, MaxBolts = 4;
 
-        // The dual-lobe phase function: forward g, back g, forward weight, and the single-scattering albedo.
-        public float ForwardG = 0.85f, BackG = -0.3f, ForwardWeight = 0.92f, Albedo = 0.999f;
-        // THE LAW of the sun's, the sky's and the ground's light (master plan 47.1; CloudLightMath.Light, SkyShares) has no number here: its medium follows from the
-        // phase function above (CloudLightMath.MediumOf). Until 2026-11-28 the model was octaves, a diffusion term, a cell diffusion and a powder factor, fitted to a
+        // The single-scattering albedo. The phase function is the droplets' (CloudLightMath.Droplets, WOLKEN-KONZEPT F7a; until 2026-11-29 a dual-lobe HG here).
+        internal const float DefaultAlbedo = 0.999f;
+        public float Albedo = DefaultAlbedo;
+        // THE LAW of the sun's, the sky's and the ground's light (master plan 47.1; CloudLightMath.Light, SkyShares) has no number here: its medium is the droplets'
+        // (CloudLightMath.Droplets). Until 2026-11-28 the model was octaves, a diffusion term, a cell diffusion and a powder factor, fitted to a
         // reference that stopped at scattering order 128: a thin cloud came out 4 to 9 times too bright, a thick top too dark.
         // Its three settings rows (Cloud Scattering Octaves, Cloud Powder Effect, Cloud Diffusion Decay) went with it (owner 2026-11-28).
         // The sky's and the ground's light reach the cloud as they are: no floor, no desaturation of the sky's hue, no per-layer factor (WOLKEN-KONZEPT F7,
@@ -94,7 +95,7 @@ namespace ReDefinition.Atmospheres
                 LightR = Shader.PropertyToID("_LightR"), LightS = Shader.PropertyToID("_LightS"), LightT = Shader.PropertyToID("_LightT"),
                 LightL = Shader.PropertyToID("_LightL"), MoonDir = Shader.PropertyToID("_MoonDir"), MoonCol = Shader.PropertyToID("_MoonCol"),
                 BoltPos = Shader.PropertyToID("_BoltPos"), BoltCol = Shader.PropertyToID("_BoltCol"), CellA = Shader.PropertyToID("_CellA"),
-                CellB = Shader.PropertyToID("_CellB"), LightU = Shader.PropertyToID("_LightU"), SunAir = Shader.PropertyToID("_SunAir"), LightV = Shader.PropertyToID("_LightV"), LightM = Shader.PropertyToID("_LightM"), PhaseP = Shader.PropertyToID("_PhaseP");
+                CellB = Shader.PropertyToID("_CellB"), LightU = Shader.PropertyToID("_LightU"), SunAir = Shader.PropertyToID("_SunAir"), LightV = Shader.PropertyToID("_LightV"), LightM = Shader.PropertyToID("_LightM"), PhaseP = Shader.PropertyToID("_PhaseP"), PhaseD = Shader.PropertyToID("_PhaseD");
         }
 
         private readonly Vector4[] layerM = new Vector4[CloudLayerDef.MaxLayers];
@@ -117,13 +118,21 @@ namespace ReDefinition.Atmospheres
             return s;
         }
 
-        // Writes the numbers into the material. The phase vector of the frame is replaced by this object's.
+        // The droplets' phase (_PhaseP: the diffraction peak's g, the Draine lobe's g, the peak's weight 1 - w_D, the albedo; _PhaseD: the Draine lobe's alpha, its
+        // normalisation, the diffuse depth scale K) and the law's medium (_LightP: Gs, gamma, the peak's share F and 1 / (1 - F)): CloudLightMath.Droplets, the one place.
+        internal static void UploadMedium(Material m, float albedo)
+        {
+            CloudLightMath.LightMedium medium = CloudLightMath.Droplets;
+            m.SetVector(Ids.PhaseP, new Vector4((float)medium.HgG, (float)medium.DraineG, (float)(1.0 - medium.DraineW), albedo));
+            m.SetVector(Ids.PhaseD, new Vector4((float)medium.DraineAlpha, (float)(1.0 / (1.0 + medium.DraineAlpha * (1.0 + 2.0 * medium.DraineG * medium.DraineG) / 3.0)),
+                                                (float)medium.K, 0f));
+            m.SetVector(Ids.LightP, new Vector4((float)medium.Gs, (float)medium.Gamma, (float)medium.F, (float)(1.0 / (1.0 - medium.F))));
+        }
+
+        // Writes the numbers into the material.
         internal void Upload(Material m)
         {
-            m.SetVector(Ids.PhaseP, new Vector4(ForwardG, BackG, ForwardWeight, Albedo));
-            // The law's medium (CloudLightMath.MediumOf): g', gamma, the forward peak's share f and 1 / (1 - f).
-            CloudLightMath.LightMedium medium = CloudLightMath.MediumOf(ForwardG, BackG, ForwardWeight);
-            m.SetVector(Ids.LightP, new Vector4((float)medium.Gs, (float)medium.Gamma, (float)medium.F, (float)(1.0 / (1.0 - medium.F))));
+            UploadMedium(m, Albedo);
             m.SetVector(Ids.LightR, new Vector4(0f, Mathf.Max(TapRatio, 1f), 0f, 0f));
             bool cache = Cache != null && Cache.Enabled;
             m.SetVector(Ids.LightS, new Vector4(Mathf.Clamp(MoonSteps, 1, 8), Mathf.Clamp(UpSteps, 1, 8), AmbientGain, cache ? 1f : 0f));

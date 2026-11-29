@@ -37,7 +37,7 @@
         float4 _MarchP;      // max steps per span, sun steps, unused, early-out transmittance
         float4 _StepP;       // shortest step in m, jitter 0..1, frame number, has surface (1) or gas giant (0)
         float4 _LimitP;      // ray length limit in m (<= 0: none), aid mode (0 natural, 1 optical depth, 2 layer colours), layer mask, use scene depth
-        float4 _PhaseP;      // g forward, g back, forward weight, albedo
+        float4 _PhaseP;      // the droplets' phase (CloudLightSettings.UploadMedium): the diffraction peak's g, the Draine lobe's g, the peak's weight, albedo
         float4 _OutP;        // display stage of the final composite (pass 4): exposure, 1 / gamma, white (the sun's display value), on (1)
         float4 _OutW;        // the white point's colour (E40 B3): the per-channel share of the white of a sunlit cloud (1, 1, 1: the white is grey); w unused
         // MARCH cost controls (package T01c; the march section below reads them, the density and light sections only the bound).

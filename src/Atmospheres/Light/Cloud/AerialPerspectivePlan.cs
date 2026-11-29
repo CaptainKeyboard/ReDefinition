@@ -159,10 +159,6 @@ namespace ReDefinition.Atmospheres
                              premultiplied.b * airTransmittance.z + alpha * b * (1f - airTransmittance.z), premultiplied.a);
         }
 
-        // The two-stream decay of a non-absorbing cloud's diffuse transmission, 1 / (1 + decay tau) (CloudLightMath.OtherLayersTransmission, decay 0.75 (1 - g); PRUEFPROTOKOLL 272):
-        // the share of the flux the air and the scene below the clouds get (OwnCloudProbeLight.DiffuseShare of the depth overhead, PRUEFPROTOKOLL 302).
-        internal const float TwoStreamDecay = 0.11f;
-
         // cloud.aerialPerspectiveSky (E40 H1 aerial perspective): 1 (the default) the colour a far cloud fades into is the radiance of the body's air along the cloud's own view ray (CloudHorizonSky), the short-path
         // colour the same medium's local source over its extinction; 0 the law of before (the sun's share and the Rayleigh power law of aerialPerspectiveBlue / aerialPerspectiveNearBlue, the body's aerialPerspectiveTint gain).
         internal const string TuneSky = "cloud.aerialPerspectiveSky";

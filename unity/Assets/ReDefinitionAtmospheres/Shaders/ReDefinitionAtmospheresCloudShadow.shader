@@ -128,6 +128,7 @@ Shader "ReDefinition/AtmospheresCloudShadow"
         // ---- the shape noise of the layer pass (the noise file reads these names of the layer shader) ----
         float4 _CsNoiseD[4];   // per layer: noise amount (0: the threshold alone), noise scale (1 / m), erosion (0 here: the shape alone), map shift (degrees)
         float _CsPlanetR;      // the sea-level radius in metres
+        float _CsDecay;        // the clouds' diffuse decay per unit of the march's optical depth (CloudLightMath.Droplets.DiffuseDecay, the one number)
         #define _LayerA _CsLayerA
         #define _LayerD _CsNoiseD
         #define _WorldToMap _CsWorldToMap
@@ -299,12 +300,12 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             return tau;
         }
 
-        // The sun's total irradiance under a slab of vertical optical depth tauV as a share of the open ground's, beam and scattered light
-        // together: 1 / (1 + A tauV^P) (CloudShadowMath.FittedTransmission: the two-stream form of a droplet's asymmetry 0.85 without absorption, which the slab-flux
-        // photon walk of the parity reference follows to 2 % from tau 0.1 to 100).
+        // The sun's total irradiance under a slab of vertical optical depth tauV (the march's) as a share of the open ground's, beam and scattered light together:
+        // the two-stream 1 / (1 + decay tauV) of the clouds' own medium (CloudShadowMath.DiffuseTransmission; WOLKEN-KONZEPT F7a: the droplets' decay, until
+        // 2026-11-29 a fixed 0.11).
         float DiffuseShare(float tauV)
         {
-            return tauV <= 0 ? 1.0 : 1.0 / (1.0 + 0.11 * tauV);
+            return tauV <= 0 ? 1.0 : 1.0 / (1.0 + _CsDecay * tauV);
         }
 
         // The sun's light that reaches a point (pc relative to the planet's centre, in metres): the mean of exp(-tau) over the taps across the

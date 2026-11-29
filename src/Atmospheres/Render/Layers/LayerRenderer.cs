@@ -26,9 +26,7 @@ namespace ReDefinition.Atmospheres
         public const float SunMarchShortM = 4000f, SunMarchLongM = 12000f;
         public float SunMarchM = SunMarchShortM;
         public int FrameNumber;
-        // The dual-lobe phase function and the single-scattering albedo: forward g, back g, forward weight, albedo. Light (package T03)
-        // writes its own over these when set; the light's numbers (octaves, powder, ambient, extra lights, cache) live there.
-        public Vector4 Phase = new Vector4(0.8f, -0.3f, 0.9f, 0.9f);
+        // (The frame's own phase vector went in WOLKEN-KONZEPT F7a: the phase is the droplets', uploaded by CloudLightSettings.UploadMedium, one place.)
         public CloudLightSettings Light = new CloudLightSettings();
         // The far view (package T06): the aerial perspective of the clouds and the shape noise's distance LOD; both off until the integration switches them on.
         public FarViewSettings Far = new FarViewSettings();
@@ -121,7 +119,7 @@ namespace ReDefinition.Atmospheres
             IdCovMaps = Shader.PropertyToID("_CovMaps"), IdTypeMaps = Shader.PropertyToID("_TypeMaps"), IdMapDim = Shader.PropertyToID("_MapDim"),
             IdSun = Shader.PropertyToID("_Sun"), IdSunColor = Shader.PropertyToID("_SunColor"), IdAmbientTop = Shader.PropertyToID("_AmbientTop"),
             IdAmbientBottom = Shader.PropertyToID("_AmbientBottom"), IdMarchP = Shader.PropertyToID("_MarchP"), IdStepP = Shader.PropertyToID("_StepP"),
-            IdLimitP = Shader.PropertyToID("_LimitP"), IdPhaseP = Shader.PropertyToID("_PhaseP"), IdSceneDepth = Shader.PropertyToID("_SceneDepth"),
+            IdLimitP = Shader.PropertyToID("_LimitP"), IdSceneDepth = Shader.PropertyToID("_SceneDepth"),
             IdMarchTex = Shader.PropertyToID("_MarchTex"), IdSkipP = Shader.PropertyToID("_SkipP"), IdCostP = Shader.PropertyToID("_CostP"),
             IdMarchTexel = Shader.PropertyToID("_MarchTex_TexelSize"), IdDitherP = Shader.PropertyToID("_DitherP");
 
@@ -477,7 +475,7 @@ namespace ReDefinition.Atmospheres
             m.SetVector(IdStepP, new Vector4(f.MinStepM, f.Jitter, f.FrameNumber, f.HasSurface ? 1f : 0f));
             UploadedLayerMask = f.DrawnMask;
             m.SetVector(IdLimitP, new Vector4(f.RayLimitM, f.AidMode, UploadedLayerMask, f.UseSceneDepth ? 1f : 0f));
-            m.SetVector(IdPhaseP, f.Phase);
+            if (f.Light == null) CloudLightSettings.UploadMedium(m, CloudLightSettings.DefaultAlbedo);
             m.SetVector(Shader.PropertyToID("_OutP"), new Vector4(Mathf.Max(0f, f.OutputExposure), 1f / Mathf.Max(1f, f.OutputGamma), Mathf.Max(1e-4f, f.OutputWhite), f.OutputGamma > 1.0001f ? 1f : 0f));
             m.SetVector(Shader.PropertyToID("_OutW"), new Vector4(f.OutputWhiteTint.r, f.OutputWhiteTint.g, f.OutputWhiteTint.b, 0f));
             m.SetVector(IdSkipP, new Vector4(Mathf.Max(1f, f.EmptyLeap), Mathf.Max(0f, f.LightCutoff), Mathf.Clamp01(f.CheapShare), Mathf.Clamp01(f.FogShare)));

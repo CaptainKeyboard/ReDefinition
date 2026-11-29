@@ -28,7 +28,8 @@
 // The light cache (decision prototype B): a camera-following atlas of tau towards the sun and straight up, read instead of the per-sample
 // march inside its box.
 #ifdef CLOUDLIGHT_DECLARE
-float4 _LightP;   // the law's medium (CloudLightMath.MediumOf): g', gamma, f, 1 / (1 - f)
+float4 _LightP;   // the law's medium (CloudLightMath.Droplets): the diffuse part's g' and gamma, the diffraction peak's share F, 1 / (1 - F)
+float4 _PhaseD;   // the droplets' Draine lobe: alpha, its normalisation 1 / (1 + alpha (1 + 2 g^2) / 3), the diffuse depth scale K (1 - its chi2), w unused
 float4 _LightR;   // x, z, w unused; y tap step ratio
 float4 _LightS;   // moon taps, up taps, the gain of the sky's radiance in the Cheap and Fog kinds' estimate, light cache (1 on)
 float4 _LightT;   // bolt count, sun tap count override (0: the march's own), light cache fill taps, how the column above a sample is found (0 from the type's profile and the cloud's body, no taps; 1 taps straight up at every lit sample, 2 taps reused with the sun march, 3 reused and moved by the ray's progress)
@@ -96,15 +97,16 @@ float Hg(float mu, float g)
     return (1.0 - g * g) / (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * mu, 1e-6), 1.5));
 }
 
-// The dual-lobe phase function (_PhaseP: g forward, g back, forward weight); ecc scales both lobes.
-float Phase(float mu, float ecc)
+// The droplets' Draine lobe (_PhaseP.y its g, _PhaseD.x alpha, _PhaseD.y its normalisation).
+float DraineLobe(float mu)
 {
-    return _PhaseP.z * Hg(mu, _PhaseP.x * ecc) + (1.0 - _PhaseP.z) * Hg(mu, _PhaseP.y * ecc);
+    return Hg(mu, _PhaseP.y) * (1.0 + _PhaseD.x * mu * mu) * _PhaseD.y;
 }
 
+// The droplets' phase function (WOLKEN-KONZEPT F7a; Jendersie and d'Eon 2023): the diffraction peak (_PhaseP.x its g, _PhaseP.z its weight) and the Draine lobe.
 float Phase(float mu)
 {
-    return Phase(mu, 1.0);
+    return _PhaseP.z * Hg(mu, _PhaseP.x) + (1.0 - _PhaseP.z) * DraineLobe(mu);
 }
 
 float Luma(float3 c)
@@ -276,14 +278,14 @@ float LawSource(float fp, float fm, float m)
     return max((fp + fm) * (0.5 / PI) + 3.0 * _LightP.x * (fp - fm) * m * (0.25 / PI), 0.0);
 }
 
-// The beam: the first scattering and the forward peak's scatterings. ts the optical depth toward the light, tr back along the ray; x = f (ts + tr) / (1 - f) is the
-// mean number of forward-peak scatterings on that way; the orders 0 and 1 with the forward lobe at g1 and g1^2, the rest at g1^4 (the back lobe is every order's).
+// The beam: the first scattering and the diffraction peak's scatterings. ts the optical depth toward the light, tr back along the ray; x = F (ts + tr) / (1 - F) is
+// the mean number of diffraction-peak scatterings on that way; the orders 0 and 1 with the peak at g1 and g1^2, the rest at g1^4 (the Draine lobe is every order's).
 // The lobes depend on the angle between the ray and the light alone: LawLobes once per ray and light (the march sets the sun's, gSunLobes, before its samples; four
-// powers a sample otherwise): the forward lobe at g1, g1^2, g1^4 and the back lobe.
+// powers a sample otherwise): the peak at g1, g1^2, g1^4 and the Draine lobe.
 float4 LawLobes(float mu)
 {
     float g1 = _PhaseP.x, g2 = g1 * g1;
-    return float4(Hg(mu, g1), Hg(mu, g2), Hg(mu, g2 * g2), Hg(mu, _PhaseP.y));
+    return float4(Hg(mu, g1), Hg(mu, g2), Hg(mu, g2 * g2), DraineLobe(mu));
 }
 static float4 gSunLobes = 0.0;
 // The far mean's two numbers of a ray and a light (mu the cosine between them): x the Lambert sphere's mean incidence at the phase angle, y the lit share of the
@@ -349,7 +351,8 @@ float LawLight(LawCloud c, float3 ldir, float3 d, float3 up, float ts, float tsO
     float t = mie * tsOwn + sinE * tsOther;
     float Tt = max(c.T, mie * tsOwn) + sinE * tsOther;
     float fp, fm;
-    LawStreams(t, Tt, mie, c.leak, fp, fm);
+    // the diffuse part in the Draine lobe's delta-scaled depth (K times the march's; c.w and c.leak are written in it already)
+    LawStreams(_PhaseD.z * t, _PhaseD.z * Tt, mie, c.leak, fp, fm);
     // The viewer's cosine to the lit normal n = nu up + nb sh (sh the light's horizontal direction); the normal's share across the light's plane is not known.
     float nb = clamp((mi - c.nu * sinE) / cosE, -sqrt(saturate(1.0 - c.nu * c.nu)), sqrt(saturate(1.0 - c.nu * c.nu)));
     float3 sh = (ldir - sinE * up) / cosE;
@@ -476,8 +479,8 @@ float3 LightSource(float3 pc, float3 d, float dens, int li, float t, float2 tauR
     c.T = lerp(lerp(TL, 2.0 * taBody, sb), 2.0 * taBody, farE);
     float gz = lin.bodyHv / lin.semiH, gx = lin.bodyXv / lin.semiR;
     c.nu = lerp(1.0, gz * rsqrt(max(gx * gx + gz * gz, 1e-12)), sb * (1.0 - farE));
-    c.w = 1.0 / (1.0 + (4.0 / 3.0) / ((1.0 - gs) * c.ta));
-    c.leak = LawLeak(c.ta) * (1.0 - lin.fc);
+    c.w = 1.0 / (1.0 + (4.0 / 3.0) / ((1.0 - gs) * _PhaseD.z * c.ta));
+    c.leak = LawLeak(_PhaseD.z * c.ta) * (1.0 - lin.fc);
     // THE LIGHTS: one call site of the law, the sun and the moons. A light's depth inside the sample's own cloud: in a deck the column above over the light's
     // sine, in a single cloud (and the far mean) what its march crossed of the own layer near the sample.
     ttau[0] = float2(tauSun, ownNear);
@@ -517,9 +520,10 @@ float3 LightSource(float3 pc, float3 d, float dens, int li, float t, float2 tauR
         tb = lerp(tb, colF - tuF, farE);
     }
     tuV += clamp(dot(up, sunDir), 0.0, 1.0) * max(tauSun - sunOwn, 0.0);
-    float inv = 1.0 / (1.0 + gam * (tuV + tb));
+    float gk = gam * _PhaseD.z;   // the diffuse decay per unit of the march's depth (CloudLightMath.LightMedium.DiffuseDecay)
+    float inv = 1.0 / (1.0 + gk * (tuV + tb));
     float aniso = 0.75 * gs * du * inv;
-    float skyShare = max((0.5 + gam * tb) * inv + aniso, 0.0), groundShare = max((0.5 + gam * tuV) * inv - aniso, 0.0);
+    float skyShare = max((0.5 + gk * tb) * inv + aniso, 0.0), groundShare = max((0.5 + gk * tuV) * inv - aniso, 0.0);
     // WOLKEN-KONZEPT F7 (2026-11-29): the sky's and the ground's light as they are (no desaturation of the sky's hue, no per-layer factor), and no
     // floor: a cloud has no light of its own (R6); a night is lit by the moons through the same law.
     float3 ambient = (_AmbientTop.rgb * skyShare + _AmbientBottom.rgb * groundShare) * day;

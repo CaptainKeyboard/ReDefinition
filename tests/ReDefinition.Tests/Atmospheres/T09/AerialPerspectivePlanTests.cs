@@ -48,10 +48,11 @@ Scatterer_atmosphere
         [TestMethod]
         public void TheProbeLightUnderADeckIsTheDiffuseShareOfTheDepthOverhead()
         {
-            // PRUEFPROTOKOLL 295: a clear sky keeps the probe, a deck of vertical tau 10 passes about half, a nimbostratus of tau 66 about an eighth
+            // PRUEFPROTOKOLL 295, with the droplets' medium (WOLKEN-KONZEPT F7a; the droplets' slab flux walk 0.514 at a march depth of 5, 0.211 at 20): a clear sky keeps
+            // the probe, a deck of the march's vertical depth 10 passes about a third, a nimbostratus of 66 under a tenth
             Assert.AreEqual(1.0, OwnCloudProbeLight.DiffuseShare(0f), 1e-9);
-            Assert.AreEqual(1.0 / (1.0 + 0.11 * 10.0), OwnCloudProbeLight.DiffuseShare(10f), 1e-6);
-            Assert.IsTrue(OwnCloudProbeLight.DiffuseShare(66f) < 0.13);
+            Assert.AreEqual(1.0 / (1.0 + CloudLightMath.Droplets.DiffuseDecay * 10.0), OwnCloudProbeLight.DiffuseShare(10f), 1e-6);
+            Assert.IsTrue(OwnCloudProbeLight.DiffuseShare(66f) < 0.08);
             Assert.AreEqual(1.0, OwnCloudProbeLight.DiffuseShare(-1f), 1e-9, "a negative depth is none");
         }
 
