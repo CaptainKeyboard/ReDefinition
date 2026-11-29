@@ -88,7 +88,7 @@ namespace ReDefinition.Atmospheres.Viewer
                 CloudLookTuning.TuneBulgeContrast, CloudLookTuning.TuneBulgeTop, CloudLookTuning.TuneBulgeFine,
                 CloudLookTuning.TuneBulgeFineFreq,
                 // M2c: the stratus undulations (variety undulatus: their amount and the wavelength in the layer's thickness).
-                OwnCloudOptions.TuneUndulatus, OwnCloudOptions.TuneUndulatusWavelengthShare);
+                OwnCloudOptions.TuneUndulatus, OwnCloudOptions.TuneUndulatusWavelengthShare, OwnCloudOptions.TuneTopRoughScale);
             Put(map, KeySection.Edge,
                 CloudLookTuning.TuneSoftness, CloudLookTuning.TuneFadeFar, CloudLookTuning.TuneFadeNearShare, CloudLookTuning.TuneAerialPerspective);
             Put(map, KeySection.Light,

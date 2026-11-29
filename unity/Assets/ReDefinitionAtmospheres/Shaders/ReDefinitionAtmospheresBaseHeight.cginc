@@ -95,7 +95,8 @@ bool HeightLocalBaseTop(int li, float3 pc, float2 uv, float b, float tp, float e
 // F6 (from the layer pass's LayersCore), so that the layer pass and the cloud shadow read the same slab. They need the noise include's _NoiseOffset and _NoiseAxis and
 // the includer's MAXT. ----
 float4 _TypeUndulatus[8];   // each type's undulatus depth (CloudTypeDef.UndulatusAmount): layer li's type t at slot li * MAXT + t, four to a vector
-float4 _UndulatusP;         // x the frame's switch (cloud.undulatus, 0: off), y the wavelength as a share of the layer's depth, z the top roughness' wavelength share
+float4 _UndulatusP;         // x the frame's switch (cloud.undulatus, 0: off), y the wavelength as a share of the layer's depth, z the top roughness' wavelength share,
+                            // w the top roughness' factor (cloud.topRoughScale, 1; 0 for the cost measurement: no read)
 float4 _TypeTopRough[8];    // master plan 43: each type's short-wave swing of its top (CloudTypeDef.TopRoughness), the same slots
 
 float TypeUndulatusOf(int li, int type)

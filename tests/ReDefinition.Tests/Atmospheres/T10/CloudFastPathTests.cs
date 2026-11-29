@@ -62,6 +62,7 @@ namespace ReDefinition.Tests.Atmospheres.T10
 
         // 2026-11-23 (the owner: the quality settings act per graphics profile, the picture of each tier stays): every tier's march and light as they were before the
         // settings acted: the shortest step 12 m with the fast path and 6 m without, 8 taps over 12 km towards the sun, the grid points of the tier's cloudSamples.
+        // Since 2026-11-29 22:1x (the owner's yes, PRUEFPROTOKOLL 450) the fast path's tiers take 6 taps and the Cheap layers a quarter of the steps.
         [TestMethod]
         public void EveryTiersMarchAndLightAreThoseOfBeforeTheSettingsActed()
         {
@@ -77,7 +78,9 @@ namespace ReDefinition.Tests.Atmospheres.T10
                 Assert.AreEqual(tier == QualityTier.Low ? 48 : 256, frame.MaxSteps, tier + " grid points");
                 var light = new CloudLightSettings();
                 OwnCloudOptions.Apply(light, TierSettings(tier));
-                Assert.AreEqual(8, light.SunStepsOverride, tier + " sun taps");
+                // the owner's yes of 2026-11-29 (PRUEFPROTOKOLL 450): the fast path's tiers take 6 taps, High and above keep 8
+                Assert.AreEqual(fast ? (int)CloudFastPath.SunSteps : 8, light.SunStepsOverride, tier + " sun taps");
+                Assert.AreEqual(fast ? CloudFastPath.CheapShare : 1f, frame.CheapShare, tier + " the Cheap layers' share of the steps");
             }
             CollectionAssert.Contains(TierRows.SetKeys, AtmospheresSettings.Keys.LayerStepQuality);
             Assert.IsFalse(TierRows.NotSet.ContainsKey(AtmospheresSettings.Keys.LayerStepQuality));

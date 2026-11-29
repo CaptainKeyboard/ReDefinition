@@ -27,10 +27,11 @@ namespace ReDefinition.Tests.Atmospheres.T01
         }
 
         [TestMethod]
-        public void TheLayerShaderHasItsNinePasses()
+        public void TheLayerShaderHasItsTenPasses()
         {
             string product = Read("ReDefinitionAtmospheresLayers.shader");
-            Assert.AreEqual(9, Regex.Matches(Passes(product), @"^\s*Pass\s*$", RegexOptions.Multiline).Count, "the nine passes (8: the own sky probe's face)");
+            Assert.AreEqual(LayerRenderer.PassFieldBlend + 1, Regex.Matches(Passes(product), @"^\s*Pass\s*$", RegexOptions.Multiline).Count,
+                            "the ten passes (8: the own sky probe's face, 9: the living field's blend, PRUEFPROTOKOLL 446)");
             StringAssert.Contains(product, "#include \"ReDefinitionAtmospheresLayersCore.cginc\"");
             StringAssert.Contains(product, "Shader \"" + LayerRenderer.ShaderName + "\"");
         }

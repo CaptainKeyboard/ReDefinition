@@ -159,7 +159,7 @@ namespace ReDefinition.Atmospheres
             { AtmospheresSettings.Keys.ForecastHorizonHours, "a length of time the player wants, not a size" },
             { AtmospheresSettings.Keys.LayerCap, "the tier mapping of the own clouds is not settled and waits for the owner's agreement to lower any default" },
             { AtmospheresSettings.Keys.CloudNoiseTier, "the tier mapping of the own clouds is not settled and waits for the owner's agreement to lower any default" },
-            { AtmospheresSettings.Keys.CloudLightQuality, "every tier keeps the default High (8 taps, the owner's look); a lower tier level waits for the owner's agreement to lower the default" },
+            { AtmospheresSettings.Keys.CloudLightQuality, "every tier keeps the default High; the fast path's tiers take at most 6 taps (CloudFastPath.SunSteps, the owner's yes of 2026-11-29)" },
             { AtmospheresSettings.Keys.CloudResolution, "a level above 1 lowers the cloud picture's resolution; a tier sets it only after the owner agrees to a lower default" },
             { AtmospheresSettings.Keys.CloudSkipEmpty, "starts no ray in tiles the maps prove empty; the bound is conservative but its saving and error are measured, and a tier sets it only after the owner agrees" },
             { AtmospheresSettings.Keys.CloudLayerCapDistance, "thins the layers beyond the nearest few from a distance, a quality reduction; a tier sets it only after the owner agrees to a lower default" }

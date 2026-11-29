@@ -26,13 +26,13 @@ namespace ReDefinition.Atmospheres
         internal static readonly string[] Arrays =
         {
             "_LayerA", "_LayerB", "_LayerC", "_LayerD", "_LayerE", "_DitherM", "_TypeUndulatus", "_TypeTopRough", "_NoiseOffset", "_NoiseLayer", "_NoiseStretch", "_NoiseAxis", "_LightM", "_LightL",
-            "_MoonDir", "_MoonCol", "_BoltPos", "_BoltCol", "_LayerH", "_LayerH2", "_CullL", "_StepV", "_FieldC", "_FieldO", "_CellE"
+            "_MoonDir", "_MoonCol", "_BoltPos", "_BoltCol", "_LayerH", "_LayerH2", "_CullL", "_StepV", "_FieldC", "_FieldC2", "_FieldO", "_CellE"
         };
 
         internal static readonly string[] Textures =
         {
             "_TypeProfile", "_TypeColumn", "_TypeInfo", "_CovMaps", "_TypeMaps", "_CovReach", "_SceneDepth", "_MarchTex", "_NoiseShape", "_NoiseDetail", "_NoiseCurl", "_NoiseFlow",
-            "_LightCache", "_HeightMaps", "_CullTiles", "_CullMax0", "_CullMax1", "_EdgeMask", "_CloudField", "_CloudField2"
+            "_LightCache", "_HeightMaps", "_CullTiles", "_CullMax0", "_CullMax1", "_EdgeMask", "_CloudField", "_CloudField2", "_CloudFieldNow"
         };
 
         // The variants of the layer pass: the test switches (multi_compile_local, CloudDevVariant.Keyword): the readout says for each whether the material has it on.

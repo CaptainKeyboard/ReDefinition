@@ -20,6 +20,9 @@ namespace ReDefinition.Atmospheres
         // LayerSwitches.MinStepMediumM), which a player may raise.
         // The cloud shadow marched at a quarter of the camera's size.
         internal const float ShadowResolution = 4f;
+        // The owner's yes of 2026-11-29 22:1x (PRUEFPROTOKOLL 449, 450: the dense sky from above at the 48 fps line, no exact step left): the march's taps toward the sun 6
+        // (High's 8 stay above Medium), and the Cheap layers (the cirrus: a thin sheet lit without a march) a quarter of the step budget.
+        internal const float SunSteps = 6f, CheapShare = 0.25f;
 
         // Whether the tier in force takes the fast path. The game's profile module installs the tier's answer (QualityProfileModule.Init); the weather player
         // installs its own (PlayerFastPath.cs); tests assign theirs. Until then the full path: no dependency here, so the player can link this file alone.

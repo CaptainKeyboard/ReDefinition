@@ -89,6 +89,13 @@ namespace ReDefinition.Atmospheres
                 case "und0":
                 case "und0b":
                 case "noragged":
+                case "norough":
+                case "eo2":
+                case "eo2b":
+                case "eo3":
+                case "cheap50":
+                case "cheap50b":
+                case "cheap25":
                 case "noheight":
                 case "bare":
                 case "shq3":
@@ -158,6 +165,7 @@ namespace ReDefinition.Atmospheres
                 case "r4n":
                 case "step12":
                 case "sun4":
+                case "sun6":
                 case "shadowlow":
                 case "r3td":
                 case "pre":
@@ -342,6 +350,7 @@ namespace ReDefinition.Atmospheres
                 //   combo      sun4 + r3td (the step growth key it also set is removed)
                 case "step12": ForceTuning(OwnCloudOptions.TuneMinStepM, 12f); break;
                 case "sun4": ForceTuning(OwnCloudOptions.TuneSunSteps, 4f); break;
+                case "sun6": ForceTuning(OwnCloudOptions.TuneSunSteps, 6f); break;   // PRUEFPROTOKOLL 440
                 case "shadowlow":
                     SetSetting(AtmospheresSettings.Keys.CloudShadowQuality, 0.0);
                     ForceTuning(OwnCloudOptions.TuneShadowResolution, 4f);
@@ -539,7 +548,15 @@ namespace ReDefinition.Atmospheres
                     ForceTuning(OwnCloudOptions.TuneUndulatus, 0f);
                     break;
                 case "noragged": SetSetting(AtmospheresSettings.Keys.BaseRagged, 0.0); break;
-                case "noheight": SetSetting(AtmospheresSettings.Keys.CloudBaseVariation, 0.0); break;
+                case "norough": ForceTuning(OwnCloudOptions.TuneTopRoughScale, 0f); break;   // PRUEFPROTOKOLL 442
+                // PRUEFPROTOKOLL 443: the march ends at a transmittance of 2 % or 3 % instead of 1 % (the rest counts as opaque, as it does now).
+                case "eo2":
+                case "eo2b": ForceTuning(OwnCloudOptions.TuneEarlyOut, 0.02f); break;
+                case "eo3": ForceTuning(OwnCloudOptions.TuneEarlyOut, 0.03f); break;
+                // PRUEFPROTOKOLL 447: the Cheap layers (the cirrus) with half or a quarter of the step budget.
+                case "cheap50":
+                case "cheap50b": ForceTuning(OwnCloudOptions.TuneCheapShare, 0.5f); break;
+                case "cheap25": ForceTuning(OwnCloudOptions.TuneCheapShare, 0.25f); break;                case "noheight": SetSetting(AtmospheresSettings.Keys.CloudBaseVariation, 0.0); break;
                 case "bare": ForceTuning(OwnCloudOptions.TuneCostDebug, 7f); break;
                 case "shq3": ForceTuning(OwnCloudOptions.TuneShadowResolution, 3f); break;
                 case "shq4": ForceTuning(OwnCloudOptions.TuneShadowResolution, 4f); break;

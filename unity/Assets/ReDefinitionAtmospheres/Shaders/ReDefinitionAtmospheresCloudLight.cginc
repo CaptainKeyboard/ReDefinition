@@ -200,6 +200,14 @@ float2 LightTau(float3 pc, float3 dir, int own, int steps, float t, int eroded, 
                 acc += LayerDensityEx(lj, q, length(q) - _PlanetR, t, i < eroded ? 2 : 1, qs, qr) * (edge - prev);   // the light path reads the shape only, not the erosion detail (T02), except the first taps (P3)
                 prev = edge;
                 gain *= r;
+                // OPT2 for the light (PRUEFPROTOKOLL 439): where the map is empty around an even tap, the next taps' midpoints within its empty reach are empty too and add
+                // nothing; they are skipped, as the march and the cloud shadow leap over theirs (the sum is the same). A reach that is not a number fails the test.
+                [branch] if (r == 1.0 && qr.emptyM > 0.0)
+                {
+                    int skip = (int)min(floor(qr.emptyM / max(len, 1.0)), 64.0);
+                    i += skip;
+                    prev += skip * len;
+                }
             }
             tau += float2(acc, lj == own ? acc : 0.0);
         }

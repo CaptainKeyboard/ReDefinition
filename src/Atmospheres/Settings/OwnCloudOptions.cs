@@ -136,6 +136,8 @@ namespace ReDefinition.Atmospheres
         // of the layer's depth (1: 1.68 km on Kerbin's low stratiform layers). Chosen on K-T2 perfNpic2560dlssqundulatusform (owner 2026-11-24: "so dass es echt und richtig aussieht und
         // bei uns reinpasst"): soft long swells of a closed deck without holes; 0.6 tore holes at the troughs, 4 x the depth drew shapeless swells.
         internal const string TuneUndulatus = "cloud.undulatus", TuneUndulatusWavelengthShare = "cloud.undulatusWavelengthShare";
+        // The top roughness' factor (1: the types' own; PRUEFPROTOKOLL 442's cost measurement sets 0).
+        internal const string TuneTopRoughScale = "cloud.topRoughScale";
         internal const float UndulatusDefault = 1f, UndulatusWavelengthShareDefault = 1f;
         internal const int DitherSequenceDefault = 3;
         // The per-pixel pattern of the step offset is read on the march target's own pixel grid (E40 F2).
@@ -281,12 +283,13 @@ namespace ReDefinition.Atmospheres
             f.SpanGrowthFromM = Mathf.Max(0f, Tuning.Get(TuneSpanGrowthFromM, 0f));
             f.LightCutoff = Mathf.Max(0f, Tuning.Get(TuneLightCutoff, CompiledFrame.LightCutoff));
             f.EmptyLeap = Mathf.Max(1f, Tuning.Get(TuneEmptyLeap, CompiledFrame.EmptyLeap));
-            f.CheapShare = Mathf.Clamp01(Tuning.Get(TuneCheapShare, CompiledFrame.CheapShare));
+            f.CheapShare = Mathf.Clamp01(Tuning.Get(TuneCheapShare, CloudFastPath.Pick(CloudFastPath.CheapShare, CompiledFrame.CheapShare)));
             f.FogShare = Mathf.Clamp01(Tuning.Get(TuneFogShare, CompiledFrame.FogShare));
             f.CostDebug = Mathf.Clamp(Mathf.RoundToInt(Tuning.Get(TuneCostDebug, 0f)), 0, 63);
             f.DitherSequence = Mathf.Clamp(Mathf.RoundToInt(Tuning.Get(TuneDitherSequence, DitherSequenceDefault)), 1, 3);
             f.Undulatus = Mathf.Clamp01(Tuning.Get(TuneUndulatus, UndulatusDefault));
             f.UndulatusWavelengthShare = Mathf.Clamp(Tuning.Get(TuneUndulatusWavelengthShare, UndulatusWavelengthShareDefault), 0.05f, 20f);
+            f.TopRoughScale = Mathf.Clamp(Tuning.Get(TuneTopRoughScale, 1f), 0f, 4f);
             Apply(f.Cull, v);
         }
 
@@ -300,8 +303,9 @@ namespace ReDefinition.Atmospheres
         internal static void Apply(CloudLightSettings s, Func<string, double> v)
         {
             CloudLightSettings q = CloudLightSettings.ForQuality((int)Level(v, AtmospheresSettings.Keys.CloudLightQuality));
-            s.SunStepsOverride = q.SunStepsOverride;
-            // The taps towards the sun are the light quality level's; layers.sunSteps above 0 replaces them (default 0).
+            // The taps towards the sun are the light quality level's, the fast path at most its own (CloudFastPath.SunSteps; a lower level the player chose stays);
+            // layers.sunSteps above 0 replaces them (default 0).
+            s.SunStepsOverride = CloudFastPath.On ? Math.Min(q.SunStepsOverride, (int)CloudFastPath.SunSteps) : q.SunStepsOverride;
             int sunSteps = Mathf.RoundToInt(Tuning.Get(TuneSunSteps, 0f));
             if (sunSteps > 0) s.SunStepsOverride = Math.Min(sunSteps, 64);
             s.MoonSteps = q.MoonSteps;

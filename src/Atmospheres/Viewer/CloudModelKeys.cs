@@ -33,8 +33,7 @@ namespace ReDefinition.Atmospheres.Viewer
             r.Flag(CloudLookTuning.TuneNoiseBlend, CloudLookTuning.NoiseBlendDefault > 0.5f, KeySection.Shape,
                 "hides the tiling of the shape and cumuliform volumes by blending four randomly offset and rotated reads per lattice cell (the layer pass and the cloud shadow); on: the untiling displacement is not applied to them");
             r.Key(CloudLookTuning.TuneFieldWind, 0f, KeySection.Shape,
-                "direction of the cloud streets in degrees from east, counter-clockwise in the map's frame", KeyLiveness.FrameHistory, KeyMarker.Live, -360f, 360f);
-            r.Key(CloudLookTuning.TuneCellBulge, -1f, KeySection.Shape,
+                "direction of the cloud streets in degrees from east, counter-clockwise in the map's frame", KeyLiveness.FrameHistory, KeyMarker.Live, -360f, 360f);            r.Key(CloudLookTuning.TuneCellBulge, -1f, KeySection.Shape,
                 "how far the bulges move a cloud's surface, as a share of its shorter semi-axis (0 the bare body; below 0 each layer's cellBulge)", KeyLiveness.FrameHistory, KeyMarker.Live, -1f, 2f);
             r.Key(CloudLookTuning.TuneCellBand, -1f, KeySection.Shape,
                 "width in m over which a cloud's share rises at its surface, narrow is a sharp outline (below 0 each layer's cellBand)", KeyLiveness.FrameHistory, KeyMarker.Live, -1f, 300f);

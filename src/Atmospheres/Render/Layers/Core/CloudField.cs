@@ -31,7 +31,8 @@ namespace ReDefinition.Atmospheres
         internal const double Slope = 8.0 / 3.0;
         internal const uint Seed = 0x51ED;
         // The classes of a type's cloud form by name (cfg key form); 0: none.
-        private static readonly string[] Names = { "none", "humilis", "mediocris", "congestus", "altocumulus", "stratocumulus", "calvus", "incus" };
+        private static readonly string[] Names = { "none", "humilis", "mediocris", "congestus", "altocumulus", "stratocumulus", "calvus", "incus",
+            "stratus", "nimbostratus", "fog", "cirrus", "cirrostratus", "anvil" };
 
         internal static int ClassOf(string name)
         {
@@ -41,24 +42,45 @@ namespace ReDefinition.Atmospheres
         }
 
         // The class table (x aspect: the dome's horizontal semi-axis over its height, y the top gain by the coarse channel, z the scale factor of the lookup (features 1 / z of the field's size),
-        // w the street stretch along the wind).
+        // w the street stretch along the wind, and the fifth number: 1 a SHEET, 0 CELLS (WOLKEN-KONZEPT F5). Cells: a body of bulges (CellBody) in place of the type's lift, erosion and noise, a
+        // top that follows the map's surplus, the heap's domes (the cumulus family, as built). A sheet: the field places it (its patches and gaps carry the map's share) and has no body: the
+        // field's distance from the outline raises the map value of the type's own map path from the threshold at the outline to the full map over aspect x the type's height inside (no domes:
+        // a merged sheet is flat; its lift, profile, pannus, erosion and noise shape it, and its rim is torn by its own noise): stratus fractus, fog banks, a frontal shield's rim, cirrus patches,
+        // the anvil around its towers (WMO atlas).
         internal static readonly float[][] Classes =
         {
-            new float[] { 1f, 0f, 1f, 1f },          // none
-            new float[] { 1.0f, 0.30f, 1.5f, 1f },   // humilis: as wide as tall, the smallest clouds
-            new float[] { 1.0f, 0.35f, 1.0f, 1f },   // mediocris
-            new float[] { 0.8f, 0.40f, 0.7f, 1f },   // congestus: taller than wide, towers
-            new float[] { 2.5f, 0.20f, 2.0f, 2f },   // altocumulus: small flat elements
-            new float[] { 4.0f, 0.15f, 0.8f, 3f },   // stratocumulus: flat, merged tessellations, rounded masses and rolls (WMO definition)
-            new float[] { 0.8f, 0.30f, 0.7f, 1f },   // calvus: round heads
-            new float[] { 0.7f, 0.30f, 0.5f, 1f }    // incus tower (the anvil is another type and has no form here)
+            new float[] { 1f, 0f, 1f, 1f, 0f },          // none
+            new float[] { 1.0f, 0.30f, 1.5f, 1f, 0f },   // humilis: as wide as tall, the smallest clouds
+            new float[] { 1.0f, 0.35f, 1.0f, 1f, 0f },   // mediocris
+            new float[] { 0.8f, 0.40f, 0.7f, 1f, 0f },   // congestus: taller than wide, towers
+            new float[] { 2.5f, 0.20f, 2.0f, 2f, 0f },   // altocumulus: small flat elements
+            new float[] { 4.0f, 0.15f, 0.8f, 3f, 0f },   // stratocumulus: flat, merged tessellations, rounded masses and rolls (WMO definition)
+            new float[] { 0.8f, 0.30f, 0.7f, 1f, 0f },   // calvus: round heads
+            new float[] { 0.7f, 0.30f, 0.5f, 1f, 0f },   // incus tower
+            // the sheets' rims (aspect x the type's height) are where a sheet frays, a few hundred m: a ramp wider than the field's small features blurs its ragged edge away
+            // and leaves the smooth level line of the large scales and the weather map's polygons (texels of 7.4 km; PRUEFPROTOKOLL 436), a much wider one is a half-thin veil
+            new float[] { 0.4f, 0f, 1.0f, 1f, 1f },      // stratus: a deck of 0.84 km frays over about 0.34 km; at a partial cover its fragments (fractus)
+            new float[] { 0.25f, 0f, 0.5f, 1f, 1f },     // nimbostratus: a 2 km shield frays over about 0.5 km, features of 0.8 to 40 km
+            new float[] { 1.5f, 0f, 1.0f, 1f, 1f },      // fog: banks of about 0.2 km depth with a rim of about 0.3 km
+            new float[] { 0.3f, 0f, 1.5f, 1f, 1f },      // cirrus: patches of 0.27 to 13 km fraying over 0.5 km, the filaments inside from the layer's stretched noise (the
+                                                         // field's stretch axis is the global street direction, not the layer's wind: 1)
+            new float[] { 0.4f, 0f, 0.5f, 1f, 1f },      // cirrostratus: a veil of 1.2 km frays over about 0.5 km
+            new float[] { 0.06f, 0f, 0.5f, 1f, 1f }      // anvil: the incus tower's scale and stretch, so its places are the towers' (it spreads around them); its type spans the
+                                                         // whole 9.3 km layer, so 0.06 is a rim of about 0.56 km
         };
+
+        // Whether a form's numbers (Form, Classes) are a sheet's (the fifth number; WOLKEN-KONZEPT F5).
+        internal static bool IsSheet(float[] form)
+        {
+            return form != null && form.Length > 4 && form[4] > 0.5f;
+        }
 
         // THE FORM NUMBERS ARE KEYS OF THE TYPE (master plan 47.U stage 2): a type names a class (cfg key form) and may set each of the four numbers itself (cfg keys formAspect,
         // formTopGain, formScale, formStretch). Every distinct set of four is a FORM SLOT (the shaders' _FieldC; slot 0: no form, slots 1 to 7 the classes as named); the type
         // tables carry the slot. Between two neighbouring types the form is the nearer type's, as the class was (a blend of the aspect and the top gain across
         // the transition changes the seven accepted types' looks there: it waits for the owner's pair, PRUEFPROTOKOLL 406).
-        internal const int FormSlots = 16;
+        // 24 (the shaders' FIELD_FORM_SLOTS): the 14 classes and room for the types' own numbers (16 until WOLKEN-KONZEPT F5 added the six sheet classes).
+        internal const int FormSlots = 24;
         // The slots: the classes first; a slot is written once, before the count that publishes it rises, so the readers (a per-sample path on worker threads) take no lock.
         private static readonly float[][] forms = InitialForms();
         private static volatile int formCount = Classes.Length;
@@ -86,12 +108,13 @@ namespace ReDefinition.Atmospheres
             bool ownAspect = aspect > 0f, ownTop = topGain >= 0f, ownScale = scale > 0f, ownStretch = stretch > 0f;
             if (!ownAspect && !ownTop && !ownScale && !ownStretch) return cls;
             float[] c = Classes[cls];
-            float[] own = { ownAspect ? aspect : c[0], ownTop ? topGain : c[1], ownScale ? scale : c[2], ownStretch ? stretch : c[3] };
+            // the sheet or cells of the class (none: cells)
+            float[] own = { ownAspect ? aspect : c[0], ownTop ? topGain : c[1], ownScale ? scale : c[2], ownStretch ? stretch : c[3], c[4] };
             lock (forms)
             {
                 int count = formCount;
                 for (int i = 1; i < count; i++)
-                    if (forms[i][0] == own[0] && forms[i][1] == own[1] && forms[i][2] == own[2] && forms[i][3] == own[3]) return i;
+                    if (forms[i][0] == own[0] && forms[i][1] == own[1] && forms[i][2] == own[2] && forms[i][3] == own[3] && forms[i][4] == own[4]) return i;
                 if (count >= FormSlots)
                 {
                     // The table is full: the type draws its class's own numbers (no class: no form).
@@ -395,15 +418,22 @@ namespace ReDefinition.Atmospheres
             LifeAt(field, px, py, cls[2], out fu, out fg, out fb);
             double dm = (fField - fu) / Math.Max(fg * cls[2] * 0.001, 1e-6);
             double coreF = Clamp(0.5 * (cov + coverage - 1.0) + 0.35, 0.15, 0.5) * (1.0 + cls[1] * (1.0 - 2.0 * fb));
-            double topF = Clamp(coreF / 0.5, 0.15, 1.0);
+            // a sheet's top is its type's (WOLKEN-KONZEPT F5): it does not grow with the map's surplus
+            bool sheet = IsSheet(cls);
+            double topF = sheet ? 1.0 : Clamp(coreF / 0.5, 0.15, 1.0);
             double semiH = Math.Max(topF * typeHeightM, 1.0), rC = cls[0] * semiH;
             // A HEAP IS ITS CLOUDS (WOLKEN-KONZEPT F2; the shader's FieldCloud): the outline from the share, the top from the domes at the threshold and
-            // the heap's saddle; a single cloud (share below the threshold) keeps its dome.
+            // the heap's saddle; a single cloud (share below the threshold) keeps its dome. A sheet has no domes: merged, it is flat-topped.
             double xvRegion = 1.0 - Clamp(dm / rC, -2.0, 1.0);
-            double dmT = (Math.Min(fField, Turret) - fu) / Math.Max(fg * cls[2] * 0.001, 1e-6);
-            double xvTurret = 1.0 - Clamp(dmT / rC, -2.0, 1.0);
-            double hs = HeapSaddle * Clamp((fField - Turret) / HeapMerge, 0.0, 1.0);
-            read.XBest = CloudCells.EdgeX * Math.Max(xvRegion, Math.Min(xvTurret, Math.Sqrt(1.0 - hs * hs)));
+            double xv = xvRegion;
+            if (!sheet)
+            {
+                double dmT = (Math.Min(fField, Turret) - fu) / Math.Max(fg * cls[2] * 0.001, 1e-6);
+                double xvTurret = 1.0 - Clamp(dmT / rC, -2.0, 1.0);
+                double hs = HeapSaddle * Clamp((fField - Turret) / HeapMerge, 0.0, 1.0);
+                xv = Math.Max(xvRegion, Math.Min(xvTurret, Math.Sqrt(1.0 - hs * hs)));
+            }
+            read.XBest = CloudCells.EdgeX * xv;
             read.RBest = rC / CloudCells.EdgeX;
             read.Core = coreF;
             read.Top = topF;
@@ -425,6 +455,14 @@ namespace ReDefinition.Atmospheres
             }
             read.Hv = hv;
             return 1;
+        }
+
+        // A SHEET's map value (WOLKEN-KONZEPT F5; the shader's FieldSheetCov), after Cloud returned 1: the field's distance from its outline raises the map value the type's map path
+        // reads, from cRim at the outline (no noise value passes) to covFull at the body's semi-axis inside (aspect x the type's height). No body (Body is not asked).
+        internal static double SheetCov(CloudCells.CellRead read, double cRim, double covFull)
+        {
+            double xv = read.XBest / CloudCells.EdgeX;
+            return cRim + (covFull - cRim) * Clamp(1.0 - xv, 0.0, 1.0);
         }
 
         // The equivalent height of an outline's width share w (1: the whole footprint, 0: closed): the height of the half ellipsoid at which it is as wide.

@@ -245,7 +245,7 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             // The undulations and the top's short waves swing the type's thickness, as in the pass's TypeSlab (BaseHeight.cginc; WOLKEN-KONZEPT F6).
             float undulatusAmount = _UndulatusP.x * lerp(TypeUndulatusOf(li, ta), TypeUndulatusOf(li, tb), f);
             [branch] if (undulatusAmount > 0.0) tp = b + (tp - b) * UndulatusFactor(li, pc, undulatusAmount, outer - inner);
-            float topRough = lerp(TypeTopRoughOf(li, ta), TypeTopRoughOf(li, tb), f);
+            float topRough = _UndulatusP.w * lerp(TypeTopRoughOf(li, ta), TypeTopRoughOf(li, tb), f);
             [branch] if (topRough > 0.0) tp = b + (tp - b) * TopRoughFactor(li, pc, topRough, outer - inner);
             if (share < b || share > tp || tp <= b) return 0;
             // The macro shape as the pass reads it: the type's LIFT lowers the map at this height by its share of the layer's headroom (the pass's cov -= lift * (coverage + noise bound + 0.5 edge);
@@ -260,12 +260,18 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             float4 form = TypeForm(TypeFormInfo(li, ta), TypeFormInfo(li, tb), f);
             [branch] if (form.x > 0.0 && slice >= 0)
             {
+                int formSlot = FormSlot(TypeFormInfo(li, ta), TypeFormInfo(li, tb), f);
                 // the clouds travel with their layer's wind (WOLKEN-KONZEPT F3): the same offset as the layer pass
-                if (FieldCloud(li, form, FormSlot(TypeFormInfo(li, ta), TypeFormInfo(li, tb), f), uvField, cov, _CsLayerB[li].y, edge, _CsNoiseD[li].x, 0.0, _CsPlanetR + 0.5 * (inner + outer), (tp - b) * (outer - inner)) == 0) return 0;
-                // The point's height in the body by the type's outline, as the layer pass takes it (master plan 47.U stage 3).
-                float hv = h / gFieldTop;
-                [branch] if (gFormOutline > 0.5) hv = TypeProfile(li, f < 0.5 ? ta : tb, min(hv, 1.0)).a + max(hv - 1.0, 0.0);
-                if (FieldBody(li, hv, (tp - b) * (outer - inner)) == 0) return 0;
+                if (FieldCloud(li, form, formSlot, uvField, cov, _CsLayerB[li].y, edge, _CsNoiseD[li].x, 0.0, _CsPlanetR + 0.5 * (inner + outer), (tp - b) * (outer - inner)) == 0) return 0;
+                // a sheet (WOLKEN-KONZEPT F5; the pass's ShapeShare): no body; the map path below at the map value the field's distance raises it to
+                [branch] if (FormSheet(formSlot)) cov = FieldSheetCov(1.0 - _CsLayerB[li].y - 0.5 * edge - typeBound, max(cov, 1.0));
+                else
+                {
+                    // The point's height in the body by the type's outline, as the layer pass takes it (master plan 47.U stage 3).
+                    float hv = h / gFieldTop;
+                    [branch] if (gFormOutline > 0.5) hv = TypeProfile(li, f < 0.5 ? ta : tb, min(hv, 1.0)).a + max(hv - 1.0, 0.0);
+                    if (FieldBody(li, hv, (tp - b) * (outer - inner)) == 0) return 0;
+                }
             }
             cov -= _CsParams2.z * pf.a * (_CsLayerB[li].y + typeBound + 0.5 * edge);
             // THE BODY of a cloud the field placed, where the field's read says a body draws, as the layer pass draws it (CellBody on the bulges' rank: the threshold at the noise's mean, a unit edge, the

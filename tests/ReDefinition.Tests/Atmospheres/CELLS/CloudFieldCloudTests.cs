@@ -83,6 +83,77 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
             Assert.IsTrue(same / (double)cloudy0 < 0.7, "a quarter period later other clouds: " + same + " of " + cloudy0 + " still inside");
         }
 
+        // WOLKEN-KONZEPT F5: the six sheet classes are sheets, the cumulus family's classes are cells, and a type's own numbers keep its class's kind.
+        [TestMethod]
+        public void TheSheetClassesAreSheetsAndTheCumulusFamilysAreCells()
+        {
+            foreach (string s in new[] { "stratus", "nimbostratus", "fog", "cirrus", "cirrostratus", "anvil" })
+                Assert.IsTrue(CloudField.IsSheet(CloudField.Classes[CloudField.ClassOf(s)]), s);
+            foreach (string c in new[] { "none", "humilis", "mediocris", "congestus", "altocumulus", "stratocumulus", "calvus", "incus" })
+                Assert.IsFalse(CloudField.IsSheet(CloudField.Classes[CloudField.ClassOf(c)]), c);
+            Assert.IsTrue(CloudField.IsSheet(CloudField.Form(CloudField.SlotOf("stratus", 5.5f, -1f, -1f, -1f))), "own numbers keep the sheet");
+            // the anvil reads the field where the incus towers do (the same scale and stretch: the same offsets), so it stands around them
+            float[] anvil = CloudField.Classes[CloudField.ClassOf("anvil")], tower = CloudField.Classes[CloudField.ClassOf("incus")];
+            Assert.AreEqual(tower[2], anvil[2]);
+            Assert.AreEqual(tower[3], anvil[3]);
+        }
+
+        // WOLKEN-KONZEPT F5: a sheet at a partial map is patches of the full sheet with gaps, not an even thin veil: the places inside a patch are the map's share, the map path
+        // inside reads the full map on most of a patch's area (the rest is the rim's ramp from the threshold), the top is the type's (no growth with the surplus), and a merged
+        // sheet has no domes (deep inside: the middle).
+        [TestMethod]
+        public void ASheetAtAPartialMapIsFullPatchesWithGapsAndFlatTopped()
+        {
+            float[] stratus = CloudField.Classes[CloudField.ClassOf("stratus")];
+            // the low stratiform rain layer's numbers (Clouds-Kerbin.cfg): coverage 0.5, edge 0.2, noise amount 0.3
+            const double heightM = 840.0, cvS = 0.5, edS = 0.2, amS = 0.3;
+            double cRim = 1.0 - cvS - 0.5 * edS - 0.5 * amS;
+            var fullShare = new System.Collections.Generic.List<double>();
+            foreach (double f in new[] { 0.3, 0.6, 0.9 })
+            {
+                double lo = 0.0, hi = 2.0;
+                for (int k = 0; k < 60; k++) { double mid = 0.5 * (lo + hi); if (CloudCells.Share(mid, cvS, edS, amS) < f) lo = mid; else hi = mid; }
+                double cov = 0.5 * (lo + hi);
+                var rng = new Random(29);
+                int n = 20000, inside = 0, full = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    CloudCells.CellRead read;
+                    if (CloudField.Cloud(FieldData, stratus, 1.0, 0.0, cov, cvS, edS, amS, rng.NextDouble(), 0.5 + (rng.NextDouble() - 0.5) * 0.1, Rm, heightM, out read) == 0) continue;
+                    Assert.AreEqual(1.0, read.Top, 1e-12, "a sheet's top is its type's");
+                    if (read.XBest / CloudCells.EdgeX >= 1.0) continue;
+                    inside++;
+                    // the map path's share at the raised map value: 1 where every noise value passes
+                    if (CloudCells.Share(CloudField.SheetCov(read, cRim, Math.Max(cov, 1.0)), cvS, edS, amS) >= 0.999) full++;
+                }
+                Assert.AreEqual(f, inside / (double)n, 0.04, "the patches' share, map share " + f);
+                fullShare.Add(full / (double)inside);
+            }
+            // the rest of a patch is its fraying rim (two thirds of the 0.34 km ramp: above the map value 0.75 every noise value passes), the larger share in the smaller
+            // fragments of a low cover (with a 1 km ramp, 11-29 10:0x: 0.40 / 0.55 / 0.71)
+            string text = "full shares " + string.Join(" / ", fullShare);
+            Assert.IsTrue(fullShare[0] > 0.6 && fullShare[1] > 0.7 && fullShare[2] > 0.8, text);
+            Assert.IsTrue(fullShare[0] < fullShare[1] && fullShare[1] < fullShare[2], "the larger the cover, the larger the patches: " + text);
+            // merged (a share past the heap's threshold): no domes; a place deep inside its region is the sheet's middle, whatever the turrets
+            var r = new Random(31);
+            double covM = CovOf(0.9);
+            int deep = 0, middle = 0;
+            for (int i = 0; i < 20000; i++)
+            {
+                CloudCells.CellRead read;
+                double u = r.NextDouble(), v = 0.5 + (r.NextDouble() - 0.5) * 0.1;
+                if (CloudField.Cloud(FieldData, stratus, 1.0, 0.0, covM, Coverage, Edge, Amount, u, v, Rm, heightM, out read) == 0) continue;
+                CloudCells.CellRead cells;
+                float[] asCells = (float[])stratus.Clone();
+                asCells[4] = 0f;
+                CloudField.Cloud(FieldData, asCells, 1.0, 0.0, covM, Coverage, Edge, Amount, u, v, Rm, heightM, out cells);
+                // the same place's region depth: where the cells' read would be its middle too, without the domes' lift of the place across the body
+                if (read.XBest <= 1e-9) { deep++; if (cells.XBest > 1e-9) middle++; }
+            }
+            Assert.IsTrue(deep > 300, "places deep inside the merged sheet (at least its rC, 5 km, from the outline): " + deep);
+            Assert.IsTrue(middle > 0, "the cells' heap would put domes and saddles where the sheet is flat: " + middle + " of " + deep);
+        }
+
         // Master plan 47.U stage 2: the four form numbers are keys of the type.
         [TestMethod]
         public void ATypeWithoutNumbersOfItsOwnHasItsClassesSlotAndOwnNumbersGetASlotOfTheirOwn()

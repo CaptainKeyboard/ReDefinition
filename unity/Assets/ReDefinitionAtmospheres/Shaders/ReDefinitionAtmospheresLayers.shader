@@ -169,5 +169,17 @@ Shader "ReDefinition/AtmospheresLayers"
             float4 frag(v2f i) : SV_Target { return SkyProbeFace(i); }
             ENDCG
         }
+
+        // Pass 9 (WOLKEN-KONZEPT F4, PRUEFPROTOKOLL 446): the living field at the life clock, blended once a frame into one texture (CloudFieldGpu: its mips are made after
+        // the blit; a mip of a sum is the sum of the mips), so every field read of the march, its light taps and the cloud shadow reads one texture instead of two.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 frag(v2f i) : SV_Target { return FieldBlend(i.uv); }
+            ENDCG
+        }
     }
 }

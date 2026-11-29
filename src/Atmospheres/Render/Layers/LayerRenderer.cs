@@ -88,6 +88,8 @@ namespace ReDefinition.Atmospheres
         // before; the tuning key cloud.undulatus), and the wavelength as a share of the layer's depth (cloud.undulatusWavelengthShare).
         public float Undulatus;
         public float UndulatusWavelengthShare = 1f;
+        // The top roughness' factor (cloud.topRoughScale; 1: the types' own; 0 only for the cost measurement, PRUEFPROTOKOLL 442).
+        public float TopRoughScale = 1f;
         // Package T16, the visibility culling (the switches are off until the owner agrees).
         public CullSettings Cull = new CullSettings();
 
@@ -104,6 +106,8 @@ namespace ReDefinition.Atmospheres
     {
         internal const string ShaderName = "ReDefinition/AtmospheresLayers";
         internal const int PassMarch = 0, PassComposite = 1, PassAux = 2, PassCompositeOut = 4, PassCullTile = 5;
+        // The living field's blend at the life clock (CloudFieldGpu; PRUEFPROTOKOLL 446).
+        internal const int PassFieldBlend = 9;
 
         // Probe only (T09ProbePin -t09PinLimits, the straight line before the horizon): the grid points per span in place of the frame's, up to the shader's 512 iterations
         // a span (the frame's own are capped at 256). 0, the default: the frame's. Kept outside this class: its static ids need Unity (the probe's tests reset it).
@@ -498,7 +502,7 @@ namespace ReDefinition.Atmospheres
             m.SetVector(IdSpacingP, new Vector4(0f, 0f, Mathf.Max(0f, f.LeapScales), Mathf.Max(0f, f.SpanGrowthFromM)));
             m.SetVector(IdReuseP, new Vector4(0f,Mathf.Max(0f, f.CostCutM), 0f, Mathf.Max(0f, f.SpanGrowthPerM)));
             m.SetVector(IdCostP,new Vector4(f.CoverageBound ? 1f : 0f, f.CostDebug, Mathf.Max(1, f.LightStride), Mathf.Max(0f, f.TransmittanceGrowth)));
-            undulatusP = new Vector4(Mathf.Clamp01(f.Undulatus), Mathf.Max(f.UndulatusWavelengthShare, 0.05f), CloudTypeDef.TopRoughnessWavelengthShare, 0f);
+            undulatusP = new Vector4(Mathf.Clamp01(f.Undulatus), Mathf.Max(f.UndulatusWavelengthShare, 0.05f), CloudTypeDef.TopRoughnessWavelengthShare, Mathf.Max(f.TopRoughScale, 0f));
             m.SetVector(IdUndulatusP, undulatusP);
             // The phase of the frame (the golden-ratio sequence) in double precision (a float product loses the fraction at the frame counts of a long session); the per-pixel
             // pattern stands still (z: the step offset's; y and w unused since the cone rotation and the pre-F2 grid went).
@@ -512,7 +516,7 @@ namespace ReDefinition.Atmospheres
             }
             if (f.Far != null) f.Far.Upload(m);
             if (f.Cull != null) f.Cull.Upload(m);
-            CloudFieldGpu.Apply();
+            CloudFieldGpu.Apply(material, PassFieldBlend);
             m.SetVectorArray(IdCullL, cullL);
             m.SetVectorArray(IdStepV, stepV);
             for (int l = 0; l < CloudLayerDef.MaxLayers; l++) cellE[l] = CloudLookTuning.CellBodyVector(l < layerCount ? cellLayer[l] : null);

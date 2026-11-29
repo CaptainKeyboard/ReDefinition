@@ -137,6 +137,8 @@ namespace ReDefinition.Atmospheres
             // FieldCloud). It needs the type and the height at the point; a caller without them, and the frames before the field is built, read the map's threshold below.
             int formType = 0;
             float[] form = field != null && table != null && !double.IsNaN(layerShare) ? table.FormAtTypeValue(typeValue, out formType) : null;
+            // A SHEET (WOLKEN-KONZEPT F5): the field places the sheet and raises the map value of the map path below from the threshold at its outline to the full map inside.
+            bool sheetPath = false;
             if (form != null)
             {
                 // The shaders' coverage bound, asked before the field is read: where even the noise's highest value cannot lift the map above the threshold there is no cloud
@@ -163,17 +165,28 @@ namespace ReDefinition.Atmospheres
                     int cloud = CloudField.Cloud(fieldLiving, form, fieldCos, fieldSin, covMap, layer.EffectiveCoverage,
                                                  Math.Max(layer.EffectiveEdgeSoftness, 1e-4f), layerAmount, u, v, layerRm[layerIndex],
                                                  (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM), out read, driftE, driftN);
-                    // The point's height in the body by the type's outline, then the body's reach (the shaders' FormHeight and FieldBody).
-                    if (cloud != 0)
+                    if (cloud == 0) return 0.0;
+                    // a sheet: no body; the map path below at the map value the field's distance raises it to (the shaders' FieldSheetCov)
+                    if (CloudField.IsSheet(form))
+                    {
+                        double cRim = 1.0 - layer.EffectiveCoverage - 0.5 * Math.Max(layer.EffectiveEdgeSoftness, 1e-4f) - 0.5 * Math.Abs(amount);
+                        covMap = CloudField.SheetCov(read, cRim, Math.Max(covMap, 1.0));
+                        sheetPath = true;
+                    }
+                    else
+                    {
+                        // The point's height in the body by the type's outline, then the body's reach (the shaders' FormHeight and FieldBody).
                         cloud = CloudField.Body(ref read, table.FormHeight(formType, (layerShare - b) / (tp - b) / read.Top), (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM),
                                                 CloudLookTuning.CellBulgeFor(layer), CloudLookTuning.CellBandFor(layer), CloudLookTuning.CellFineFor(layer));
-                    // The field carries every share of a type with a form (the closed layer too): outside every body nothing, inside one the body.
-                    return cloud == 0 ? 0.0 : BodyShare(layerIndex, layer, x, y, z, table, typeValue, layerShare, b, tp, amount, ref read);
+                        // The field carries every share of a type with a form (the closed layer too): outside every body nothing, inside one the body.
+                        return cloud == 0 ? 0.0 : BodyShare(layerIndex, layer, x, y, z, table, typeValue, layerShare, b, tp, amount, ref read);
+                    }
                 }
             }
             if (!noiseRead || !(amount > 0.0) || !(layer.EffectiveNoiseScaleM > 0f))
             {
-                if (!(lift > 0.0)) return -1.0;
+                // a sheet's map path is never the caller's plain threshold: the caller's map value is not raised to the full map
+                if (!(lift > 0.0) && !sheetPath) return -1.0;
                 double plain = LayerDensity.Shape(covMap - lift, layer.EffectiveCoverage, layer.EffectiveEdgeSoftness);
                 return CloudWater.Pow(plain, layer.EffectiveWaterPowerAt(table, typeValue));
             }

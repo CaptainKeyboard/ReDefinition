@@ -91,7 +91,15 @@ float CellBody(int li, float bulge, float2 fine, float typeHeightM)
 // _FieldP x on, yz the streets' direction, w the smallest feature in m; _FieldC the form slots (x aspect, y top gain, z scale, w street stretch; CloudField.SlotOf: the classes and the types' own numbers).
 sampler2D _CloudField;
 sampler2D _CloudField2;
+// The two at the life clock's phase, blended once a frame (the layer shader's pass 9, CloudFieldGpu; PRUEFPROTOKOLL 446): what FieldCloud reads.
+sampler2D _CloudFieldNow;
 float4 _FieldL;   // the living field's phase: x cos, y sin; z G's variance inside the 7-pixel box (CloudField.Living.BoxLossG); w unused
+
+// The blend of pass 9: the field at the life clock at a texel of the top level (the blit's texel centres).
+float4 FieldBlend(float2 uv)
+{
+    return _FieldL.x * tex2Dlod(_CloudField, float4(uv, 0, 0)) + _FieldL.y * tex2Dlod(_CloudField2, float4(uv, 0, 0));
+}
 float4 _FieldP;
 
 // The standard normal distribution and density (CloudField.Phi and Density: Abramowitz and Stegun 26.2.17).
@@ -102,12 +110,23 @@ float FieldPhi(float x)
     float q = 1.0 - 0.39894228 * exp(-0.5 * z * z) * p;
     return x >= 0.0 ? q : 1.0 - q;
 }
-float4 _FieldC[16];
-// THE CLOUDS TRAVEL WITH THE WIND (WOLKEN-KONZEPT F3, 2026-11-28): the field's offset of each layer (index layer x 16 + form slot) in the field's own
+// The form slots (CloudField.FormSlots): the classes and the types' own numbers. The arrays carry the number itself (the read-back list's test reads
+// declared vector arrays by a numeric size).
+#define FIELD_FORM_SLOTS 24
+float4 _FieldC[24];
+// The form slots' fifth number (CloudField.Classes): x 1 a SHEET, 0 CELLS (WOLKEN-KONZEPT F5; CloudField.IsSheet).
+float4 _FieldC2[24];
+
+// Whether a form slot is a sheet's.
+bool FormSheet(int slot)
+{
+    return slot > 0 && _FieldC2[slot].x > 0.5;
+}
+// THE CLOUDS TRAVEL WITH THE WIND (WOLKEN-KONZEPT F3, 2026-11-28): the field's offset of each layer (index layer x FIELD_FORM_SLOTS + form slot) in the field's own
 // texture coordinate, wrapped to one tile on the CPU (CloudFieldGpu: the layer's drift in m east and north, the wind of its height at the camera
 // integrated over time, the same drift the noise and the motion vectors take). The field is read at the place minus that offset, so its clouds move
 // with the wind while the map's share (the weather) moves with the weather systems.
-float4 _FieldO[64];
+float4 _FieldO[96];   // 4 layers x FIELD_FORM_SLOTS
 
 // The form slot of a layer's type (the nearer type's, as TypeForm takes it); FieldCloud reads the layer's offset of it (only where it reads the field).
 int FormSlot(float wa, float wb, float f)
@@ -159,11 +178,11 @@ static float gFieldF = -1.0, gFieldMean, gFieldSpread, gFieldG;
 // Until master plan 47.U stage 2 it was share x (1 - hv^2), every cloud a separate dome whatever the share: from space a field of a share of 0.8 to 1 was a third
 // thinner than the near view's merged bodies (PRUEFPROTOKOLL 401: the clouds' level C fell from 0.63 to 0.57 when the map's sheet no longer drew those shares).
 // hv is the point's height in the body by the type's outline (the caller's FormHeight): another outline closes the same share of the half width at its equivalent height.
-float FieldFarShare(float hv)
+float FieldFarShare(float hv, bool sheet)
 {
     if (gFieldF < 0.0 || hv >= 1.0) return 0.0;
-    // a heap (F2): above its saddle height only the domes at the threshold reach up
-    float fUse = hv < FieldHeapSaddle(gFieldF) ? gFieldF : min(gFieldF, FIELD_TURRET);
+    // a heap (F2): above its saddle height only the domes at the threshold reach up; a sheet (F5) has no domes
+    float fUse = sheet || hv < FieldHeapSaddle(gFieldF) ? gFieldF : min(gFieldF, FIELD_TURRET);
     float f = fUse - gFieldG * (1.0 - sqrt(saturate(1.0 - hv * hv)));
     return gFieldSpread > 1e-4 ? saturate((f - gFieldMean) / (2.0 * gFieldSpread) + 0.5) : step(gFieldMean, f);
 }
@@ -203,11 +222,12 @@ int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float cove
     float lat = (0.5 - uv.y) * 3.14159265;
     float xM = uv.x * 2.0 * 3.14159265 * rm * max(cos(lat), 0.02), yM = lat * rm;
     float along = (xM * _FieldP.y + yM * _FieldP.z) / fc.w, across = -xM * _FieldP.z + yM * _FieldP.y;
-    float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0) - _FieldO[li * 16 + formSlot].xy;
+    float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0) - _FieldO[li * FIELD_FORM_SLOTS + formSlot].xy;
     // A texel is CloudField.TileM / CloudField.Size / z = 100 / z m.
     float lod = foot > 0.0 ? max(log2(foot * fc.z / 100.0), 0.0) : 0.0;
-    // the living field (WOLKEN-KONZEPT F4): the two fields at the life clock's phase; the rank's mean over the footprint from G's mean and its residual variance there
-    float4 gL = _FieldL.x * tex2Dlod(_CloudField, float4(pF, 0, lod)) + _FieldL.y * tex2Dlod(_CloudField2, float4(pF, 0, lod));
+    // the living field (WOLKEN-KONZEPT F4): the two fields at the life clock's phase, blended once a frame (_CloudFieldNow); the rank's mean over the footprint from G's
+    // mean and its residual variance there
+    float4 gL = tex2Dlod(_CloudFieldNow, float4(pF, 0, lod));
     float lodW = min(lod, 10.999);
     int levelW = (int)floor(lodW);
     float resW = lerp(_FieldW[levelW], _FieldW[levelW + 1], lodW - levelW);
@@ -218,7 +238,9 @@ int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float cove
     float3 fv = float3(FieldPhi(gL.x * inv), 0.39894228 * invD * exp(-0.5 * gL.x * gL.x * invD * invD) * sqrt(dot(gL.yz, gL.yz) + 0.78539816 * resG), FieldPhi(gL.w));
     float dm = (fField - fv.x) / max(fv.y * fc.z * 0.001, 1e-6);
     float coreF = clamp(0.5 * (cov + coverage - 1.0) + 0.35, 0.15, 0.5) * (1.0 + fc.y * (1.0 - 2.0 * fv.z));
-    float topF = clamp(coreF / 0.5, 0.15, 1.0);
+    // a sheet's top is its type's (WOLKEN-KONZEPT F5): it does not grow with the map's surplus
+    bool sheet = FormSheet(formSlot);
+    float topF = sheet ? 1.0 : clamp(coreF / 0.5, 0.15, 1.0);
     float semiH = max(topF * typeHeightM, 1.0), rC = fc.x * semiH;
     // THE FAR VIEW'S MIDDLE STAGE (PRUEFPROTOKOLL 357): the share of the pixel's footprint that lies inside the clouds, {u < f}, is the field's own filtered picture.
     // fv.x is the field's mean over the footprint (the mip level of the footprint); inside it the field is spread about that mean by _FieldV at the level (taken as even
@@ -243,8 +265,8 @@ int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float cove
     if (fShare <= 0.0) return 0;
     // the outline from the share, the top from the domes at the threshold and the heap's saddle (F2); a single cloud (share below the threshold) keeps its dome
     gFieldXv = 1.0 - clamp(dm / rC, -2.0, 1.0);
-    // only a heap (the share past the threshold) does the domes' work
-    [branch] if (fField > FIELD_TURRET)
+    // only a heap (the share past the threshold) does the domes' work; a sheet has none (merged, it is flat-topped)
+    [branch] if (fField > FIELD_TURRET && !sheet)
     {
         float dmT = (FIELD_TURRET - fv.x) / max(fv.y * fc.z * 0.001, 1e-6);
         float xvTurret = 1.0 - clamp(dmT / rC, -2.0, 1.0);
@@ -257,6 +279,7 @@ int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float cove
 
 // The second step after FieldCloud returned 1 (the twin: CloudField.Body): the point's height in the body, hv (the caller's FormHeight at the point's height over
 // gFieldTop: the type's outline), and the body's reach. 0: outside the reach (the density is 0); 1: inside, with the cell read's globals set for CellBody.
+// Cells only: a sheet (WOLKEN-KONZEPT F5) has no body (FieldSheetCov).
 int FieldBody(int li, float hv, float typeHeightM)
 {
     float semiH = max(gFieldTop * typeHeightM, 1.0);
@@ -268,6 +291,15 @@ int FieldBody(int li, float hv, float typeHeightM)
     gCellCore = gFieldCore;
     gCellHv = hv;
     return 1;
+}
+
+// A SHEET's map value after FieldCloud returned 1 (WOLKEN-KONZEPT F5; the twin: CloudField.SheetCov): the field's distance from its outline raises the map value the type's map
+// path reads, from the threshold at the outline (cRim: no noise value passes) to the full map (covFull) at the body's semi-axis inside (aspect x the type's height), so the
+// sheet's rim is torn by the type's own noise and shaped in height by its own lift, profile and pannus. No geometric body: a lens of the outline drew vertical walls with an
+// outline and a dome's cap without one (PRUEFPROTOKOLL 435).
+float FieldSheetCov(float cRim, float covFull)
+{
+    return lerp(cRim, covFull, saturate(1.0 - gFieldXv));
 }
 
 #endif

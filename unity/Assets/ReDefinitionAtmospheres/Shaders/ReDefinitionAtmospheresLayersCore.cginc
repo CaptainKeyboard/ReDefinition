@@ -373,7 +373,7 @@
             float undulatusAmount = _UndulatusP.x * lerp(TypeUndulatusOf(li, ty.ta), TypeUndulatusOf(li, ty.tb), ty.f);
             [branch] if (undulatusAmount > 0.0) tp = b + (tp - b) * UndulatusFactor(li, pc, undulatusAmount, outer - inner);
             // Master plan 43: the top's short waves (0 for a type without topRoughness: the layer of before, bit for bit).
-            float topRough = lerp(TypeTopRoughOf(li, ty.ta), TypeTopRoughOf(li, ty.tb), ty.f);
+            float topRough = _UndulatusP.w * lerp(TypeTopRoughOf(li, ty.ta), TypeTopRoughOf(li, ty.tb), ty.f);
             [branch] if (topRough > 0.0) tp = b + (tp - b) * TopRoughFactor(li, pc, topRough, outer - inner);
             slabM = max(tp - b, 0.0) * (outer - inner);
             if (share < b || share > tp || tp <= b)
@@ -388,7 +388,8 @@
 
         // The share of the point that is cloud (0: none): the type's lift of the threshold, the field's clouds, the coverage bound, the shape noise and the erosion, the
         // cells' bodies. pf: the type's profile texel at the height (r the density, g the erosion gain, b the extra noise amount, a the lift); h the height share in the type.
-        float ShapeShare(int li, float3 pc, float share, float cov, float slice, float2 uvRaw, float inner, float outer, int light, TypeRead ty, out float4 pf, out float h)
+        // sheetCov: a sheet's map value at the point (WOLKEN-KONZEPT F5; -1 for every other type), for the light's hand-over.
+        float ShapeShare(int li, float3 pc, float share, float cov, float slice, float2 uvRaw, float inner, float outer, int light, TypeRead ty, out float4 pf, out float h, out float sheetCov)
         {
             float erosion = ty.erosionType * _LayerD[li].z;
             float coverage = _LayerB[li].y;
@@ -408,8 +409,11 @@
             // body's volume over its projected area along the ray (2/3 of its height seen from above, 4/3 of its horizontal semi-axis from the side). farShare is that extinction
             // over sigma_c (the caller multiplies by the layer's extinction and the profile).
             float farW = 0.0, farShare = 0.0;
+            // A SHEET (WOLKEN-KONZEPT F5): the field places the sheet and raises the map value of the map path below from the threshold at its outline to the full map inside.
+            sheetCov = -1.0;
             [branch] if (ty.form.x > 0.0 && slice >= 0)
             {
+                bool sheet = FormSheet(ty.formSlot);
                 float typeHeightM = (ty.tp - ty.b) * (outer - inner);
                 // The light march reads the clouds themselves (no footprint) while the pixel resolves them; where the far mean has begun it reads the mean too
                 // (PRUEFPROTOKOLL 356): a cloud below the pixel shades a sample or does not by chance, a grain from orbit; the mean extinction along the light's path
@@ -422,12 +426,13 @@
                 int fieldCloud = FieldCloud(li, ty.form, ty.formSlot, uvRaw, cov, coverage, edge, _LayerD[li].x, fieldFoot, _PlanetR + 0.5 * (inner + outer), typeHeightM);
                 // The point's height in the body by the type's OUTLINE (master plan 47.U stage 3): its height over the body's top where the type has no outline curve (the
                 // half ellipsoid: no read); with one, the curve's equivalent height there (the profile texture's channel a of the nearer type), carried on above the top.
-                float hv = h / gFieldTop;
-                [branch] if (gFormOutline > 0.5) hv = TypeProfile4(li, ty.f < 0.5 ? ty.ta : ty.tb, min(hv, 1.0)).a + max(hv - 1.0, 0.0);
+                // A sheet has no body's height shape (its lift and profile shape it): its far share is the footprint's share at every height.
+                float hv = sheet ? 0.0 : h / gFieldTop;
+                [branch] if (gFormOutline > 0.5 && !sheet) hv = TypeProfile4(li, ty.f < 0.5 ? ty.ta : ty.tb, min(hv, 1.0)).a + max(hv - 1.0, 0.0);
                 farW = gFieldFar;
                 [branch] if (farW > 0.0)
                 {
-                    float fh = FieldFarShare(hv);   // the footprint's share inside a cloud at this height: the near view's bodies counted over the footprint
+                    float fh = FieldFarShare(hv, sheet);   // the footprint's share inside a cloud at this height: the near view's bodies counted over the footprint
                     float semiH = max(gFieldTop * typeHeightM, 1.0), mu = saturate(gRayVertical);
                     float chord = (4.0 / 3.0) * gFieldRC * semiH / max(sqrt(gFieldRC * gFieldRC * mu * mu + semiH * semiH * (1.0 - mu * mu)) + gFieldRC * mu, 1e-3);
                     float tauC = _LayerB[li].x * pf.x * chord;
@@ -437,7 +442,13 @@
                     gFarW = farW;
                 }
                 if (fieldCloud == 0 || farW >= 1.0) return farW * farShare;
-                if (FieldBody(li, hv, typeHeightM) == 0) return farW * farShare;
+                // a sheet: no body; the map path below at the map value the field's distance raises it to (the field carries the share)
+                [branch] if (sheet)
+                {
+                    cov = FieldSheetCov(1.0 - coverage - 0.5 * edge - TypeNoiseBound(li, pf.b), max(cov, 1.0));
+                    sheetCov = cov;
+                }
+                else if (FieldBody(li, hv, typeHeightM) == 0) return farW * farShare;
             }
             cov -= pf.a * (coverage + TypeNoiseBound(li, pf.b) + 0.5 * edge);   // E40 CB step 0: the lift in units of the type's headroom at h (LayerTypeTable.LiftHeadroom), 1 closes every column
             // THE BODY of a cloud the field placed (CellBody), where the field's read says a body draws (every share of a type with a form, the closed layer too; not the far view's mean): its own height shape
@@ -520,15 +531,16 @@
             TypeRead ty = ReadType(li, m.typeValue);
             if (!TypeSlab(li, pc, m.uvRaw, heightOn, inner, outer, share, ty, ty.b, ty.tp, dr.slabGap, dr.slabM, dr.topAlt, dr.baseAlt)) return 0;
             float4 pf;
-            float h;
-            float s = ShapeShare(li, pc, share, m.cov, m.slice, m.uvRaw, inner, outer, light, ty, pf, h);
+            float h, sheetCov;
+            float s = ShapeShare(li, pc, share, m.cov, m.slice, m.uvRaw, inner, outer, light, ty, pf, h, sheetCov);
             if (s <= 0) return 0;
             // WHAT THE LIGHT'S LAW IS HANDED (master plan 47.1 D3.1, D3.10; LightSource), for the march's own sample only, and only in a lit layer (kind 0: the
             // Cheap, Fog and flat kinds never ask the law).
             if (own != 0 && _LayerB[li].w < 0.5)
             {
-                // The map's coverage shape without the noise: 1 inside a closed map, falling to 0 over the edge band.
-                float mapShape = saturate((m.cov + _LayerB[li].y - 1.0) / max(_LayerB[li].z, 1e-4) + 0.5);
+                // The map's coverage shape without the noise: 1 inside a closed map, falling to 0 over the edge band. A sheet's patch (WOLKEN-KONZEPT F5) is a piece of the full
+                // sheet: the map value the field raised it to there (full inside, falling toward its outline), not the map's share, which the field has turned into the patches.
+                float mapShape = saturate(((sheetCov >= 0.0 ? sheetCov : m.cov) + _LayerB[li].y - 1.0) / max(_LayerB[li].z, 1e-4) + 0.5);
                 float typeM = (ty.tp - ty.b) * (outer - inner);
                 // The column above and the whole column through a plane-parallel deck of the type (PRUEFPROTOKOLL 273, 307), read only where the layer is a deck
                 // (its cloud width, _LightM[li].w, at least four times the type's height). It is the closed deck's: at the deck's edge and in a gap of its map

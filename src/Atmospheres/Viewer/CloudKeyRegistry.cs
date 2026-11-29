@@ -328,6 +328,7 @@ namespace ReDefinition.Atmospheres.Viewer
             N(OwnCloudOptions.TuneDitherSequence, OwnCloudOptions.DitherSequenceDefault, KeyLiveness.FrameHistory, "1 hash, 2 gradient, 3 blue noise"),
             N(OwnCloudOptions.TuneUndulatus, OwnCloudOptions.UndulatusDefault, KeyLiveness.Frame, "M2c: the stratiform types' undulations across the wind (variety undulatus): the share of the types' own amount drawn (1 the default, 0 off)"),
             N(OwnCloudOptions.TuneUndulatusWavelengthShare, OwnCloudOptions.UndulatusWavelengthShareDefault, KeyLiveness.Frame, "M2c: the undulatus wavelength as a share of the layer's depth"),
+            N(OwnCloudOptions.TuneTopRoughScale, 1f, KeyLiveness.Frame, "master plan 43: the factor on the types' top roughness (1 their own, 0 none: the cost measurement of PRUEFPROTOKOLL 442)"),
             // The reconstruction (OwnCloudOptions.Apply(ReconSettings), LayerReconstructDriver.Configure).
             N(OwnCloudOptions.TuneAccumulate, OwnCloudOptions.AccumulateDefault, KeyLiveness.FrameHistory),
             N(OwnCloudOptions.TuneReconResolution, OwnCloudOptions.ReconResolutionDefault, KeyLiveness.FrameHistory),

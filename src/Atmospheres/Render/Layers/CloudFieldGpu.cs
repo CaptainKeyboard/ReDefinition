@@ -7,39 +7,79 @@ namespace ReDefinition.Atmospheres
     // log gives the time).
     internal static class CloudFieldGpu
     {
-        private static readonly int IdField = Shader.PropertyToID("_CloudField"), IdField2 = Shader.PropertyToID("_CloudField2"), IdP = Shader.PropertyToID("_FieldP"),
+        private static readonly int IdField = Shader.PropertyToID("_CloudField"), IdField2 = Shader.PropertyToID("_CloudField2"), IdNow = Shader.PropertyToID("_CloudFieldNow"),
+            IdP = Shader.PropertyToID("_FieldP"),
             IdC = Shader.PropertyToID("_FieldC"), IdV = Shader.PropertyToID("_FieldV"), IdW = Shader.PropertyToID("_FieldW"), IdO = Shader.PropertyToID("_FieldO"),
-            IdL = Shader.PropertyToID("_FieldL"), IdWG = Shader.PropertyToID("_FieldWG");
+            IdL = Shader.PropertyToID("_FieldL"), IdWG = Shader.PropertyToID("_FieldWG"), IdC2 = Shader.PropertyToID("_FieldC2");
         // The field's offsets of the layers' drifts (CloudFieldDrift, WOLKEN-KONZEPT F3): index layer x FormSlots + slot.
         private static readonly Vector4[] offsets = new Vector4[CloudFieldDrift.MaxLayers * CloudField.FormSlots];
         private static bool fullSaid;
         private static Texture2D texture, texture2;
+        // The two blended at the life clock, once a frame (the layer shader's pass 9; PRUEFPROTOKOLL 446): every field read reads this one texture. Its mips are made
+        // after the blit (a mip of the blend is the blend of the mips: the mean is linear).
+        private static RenderTexture now;
+        private static int nowFrame = -1;
+        private static Material ownBlend;
         private static CloudField.Living living;
         private static bool built;
         // The rank field's spread inside a texel of each mip level (CloudField.MipSpread of Phi(G); the shader's _FieldV) and G's residual variance there
         // (the shader's _FieldW: a level's mean of G is turned into the mean of the rank, Phi(m / sqrt(1 + w))).
         private static float[] spread, residual, residualGrad;
-        private static readonly Vector4[] classes = new Vector4[CloudField.FormSlots];
+        private static readonly Vector4[] classes = new Vector4[CloudField.FormSlots], classes2 = new Vector4[CloudField.FormSlots];
 
         // The living field on the CPU at the life clock (the twins' lookup); its arrays null until built.
         internal static CloudField.Living Field { get { return living.At(CloudFieldDrift.LifeSeconds); } }
 
         internal static bool Built { get { return built; } }
 
+        // The blend of the two fields at the life clock into the texture every field read takes (once a frame; the globals _CloudField, _CloudField2 and _FieldL set before).
+        private static void Blend(Material blend, int pass)
+        {
+            if (nowFrame == Time.frameCount && now != null && now.IsCreated()) return;
+            if (blend == null)
+            {
+                if (ownBlend == null)
+                {
+                    Shader shader = Shader.Find(LayerRenderer.ShaderName);
+                    if (shader == null) return;
+                    ownBlend = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+                }
+                blend = ownBlend;
+            }
+            if (blend.passCount <= pass) return;
+            if (now == null)
+            {
+                now = new RenderTexture(CloudField.Size, CloudField.Size, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                {
+                    name = "cloud field now", useMipMap = true, autoGenerateMips = true, filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Repeat,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                now.Create();
+            }
+            Graphics.Blit(null, now, blend, pass);
+            nowFrame = Time.frameCount;
+            Shader.SetGlobalTexture(IdNow, now);
+        }
+
         private static Texture2D Make(float[] data, string name)
         {
             // With mip levels: the shaders read the field at the march's spacing (FieldCloud), so a far sample takes the field's mean over its spacing instead of one texel.
-            var t = new Texture2D(CloudField.Size, CloudField.Size, TextureFormat.RGBAFloat, true, true)
+            // 16-bit floats (PRUEFPROTOKOLL 437: every sample of a cloud with a form and every light tap through it reads both fields; 32-bit texels were twice the data):
+            // G of unit variance to about 0.002 at |G| 2, its rank to about 0.001; the gradients per km and the coarse channel alike. The CPU twin keeps the 32-bit values.
+            var t = new Texture2D(CloudField.Size, CloudField.Size, TextureFormat.RGBAHalf, true, true)
             {
                 name = name, filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Repeat
             };
-            t.SetPixelData(data, 0);
+            var half = new ushort[data.Length];
+            for (int i = 0; i < data.Length; i++) half[i] = Mathf.FloatToHalf(data[i]);
+            t.SetPixelData(half, 0);
             t.Apply(true, true);
             return t;
         }
 
-        // Writes the globals for this frame; builds the textures when there are none.
-        internal static void Apply()
+        // Writes the globals for this frame; builds the textures when there are none. blend, pass: the layer material and its pass that blend the two fields at the
+        // life clock (null: a material of the layer shader of its own, for a caller that draws the shadow alone).
+        internal static void Apply(Material blend = null, int pass = LayerRenderer.PassFieldBlend)
         {
             if (texture == null)
             {
@@ -71,12 +111,15 @@ namespace ReDefinition.Atmospheres
                 double c, s;
                 CloudField.LifePhase(CloudFieldDrift.LifeSeconds, out c, out s);
                 Shader.SetGlobalVector(IdL, new Vector4((float)c, (float)s, (float)living.BoxLossG, 0f));
+                Blend(blend, pass);
                 for (int i = 0; i < classes.Length; i++)
                 {
                     float[] f = CloudField.Form(i);   // the form slots (the classes and the types' own numbers)
                     classes[i] = new Vector4(f[0], f[1], f[2], f[3]);
+                    classes2[i] = new Vector4(CloudField.IsSheet(f) ? 1f : 0f, 0f, 0f, 0f);   // the sheet or the cells (WOLKEN-KONZEPT F5)
                 }
                 Shader.SetGlobalVectorArray(IdC, classes);
+                Shader.SetGlobalVectorArray(IdC2, classes2);
                 double wc = System.Math.Cos(a), ws = System.Math.Sin(a);
                 for (int l = 0; l < CloudFieldDrift.MaxLayers; l++)
                 {
