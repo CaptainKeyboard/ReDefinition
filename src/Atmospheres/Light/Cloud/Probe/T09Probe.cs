@@ -408,6 +408,8 @@ namespace ReDefinition.Atmospheres
                 yield break;
             }
             int failedBefore = Failures.Count;
+            // the vessel as it stands on the pad: each sky's end puts it back there (SkyScenario), so the next sky's time jump finds it landed, as the single starts did
+            Game.RememberStartPose();
             foreach (Sky sky in skies)
             {
                 // a failed sky ends the start (its verdict is FAILED; the next sky would only add a part without fps lines)
@@ -581,6 +583,20 @@ namespace ReDefinition.Atmospheres
                 }
                 if (IsOwn(variant)) EmitVariantTotals(variant);
                 EndVariant();
+            }
+            if (skyName != null)
+            {
+                // -t09Skies: back on the pad before the hold lets go (let go in the air at the last view, the vessel fell and the next sky's time jump tore it from its clamps:
+                // 73 parts to 36, PRUEFPROTOKOLL 452), held kinematic as the viewer holds it after its restore, then given back to the physics and left to settle.
+                if (!Game.ReturnToStartPose())
+                {
+                    Fail("the vessel could not be put back on its start pose after the sky " + skyName + "; the next sky's views would show another vessel");
+                    Game.StopHold();
+                    yield break;
+                }
+                yield return ProbeWait.Frames(90);
+                Game.StopHold();
+                yield return ProbeWait.Frames(60);
             }
             Game.StopHold();
             Emit("T09.pictures.saved", picturesSaved);

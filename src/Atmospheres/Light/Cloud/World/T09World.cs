@@ -30,6 +30,10 @@ namespace ReDefinition.Atmospheres
         void PlaceVessel(double lat, double lon, double altitude);
         void StartHold();
         void StopHold();
+        // -t09Skies: the active vessel's root where it stands before the first placement (on the pad), and putting the placed vessel back there with its parts still held
+        // kinematic (StopHold lets them go some frames later). Without it a sky's end let the vessel go in the air and the next sky's time jump tore it apart (PRUEFPROTOKOLL 452).
+        void RememberStartPose();
+        bool ReturnToStartPose();
         // The sun's elevation over the vessel's horizon in degrees.
         double SunElevationDeg();
         // The cover of EVE's own volumetric layers (True Volumetric Clouds as shipped) over the site at the clock's time, 0 to 1; below 0 where EVE cannot be read.
@@ -292,6 +296,24 @@ namespace ReDefinition.Atmospheres
             Krakensbane.ResetVelocityFrame(true);
             vessel.SetWorldVelocity(body.getRFrmVel(vessel.GetWorldPos3D()));
             return true;
+        }
+
+        private RootPose startPose;
+        private Vessel startPoseVessel;
+
+        public void RememberStartPose()
+        {
+            startPoseVessel = GameGlobals.ActiveVessel;
+            startPose = ReadRoot(startPoseVessel);
+            AtmospheresLog.Say("vessel start pose: " + (startPose.Valid ? "read (" + startPoseVessel.vesselName + ", " + startPoseVessel.parts.Count + " parts, altitude "
+                + startPose.Altitude.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " m)" : "not readable"));
+        }
+
+        public bool ReturnToStartPose()
+        {
+            bool ok = startPoseVessel != null && ReferenceEquals(PlacedVessel, startPoseVessel) && startPose.Valid && RestoreVessel(startPose);
+            AtmospheresLog.Say("vessel start pose: " + (ok ? "put back (" + startPoseVessel.parts.Count + " parts)" : "could not be put back"));
+            return ok;
         }
 
         private void RemoveHoldCallbacks()
