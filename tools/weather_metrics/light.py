@@ -1,5 +1,5 @@
-"""The series of the cloud light (package T03), run through tools/build_weather_player.py --series T03-light (the judged table),
-T03-fit (the parameter sweep that fixes the look constants) and T03-views (the pictures):
+"""The series of the cloud light (package T03), run through tools/build_weather_player.py --series T03-light (the judged table) and
+T03-views (the pictures):
 
   The scene 'light' of the weather player draws the own cloud system's layer pass with the light of package T03 (the shader
   ReDefinition/AtmospheresLayers and its include ReDefinitionAtmospheresCloudLight.cginc) on the synthetic scenes of the parity harness.
@@ -17,8 +17,8 @@ Scenes: the harness's 'single-cloud' cell (an ellipsoid of 800 m radius with a f
 density field of both renderers is the same); the harness's slab scenes; the T01 view table for the pictures. The sun is pi (a white
 Lambertian surface lit head-on returns its albedo), the ambient the harness's environment (zenith 0.30, horizon 0.55, ground 0.12).
 
-Look constants: the octave numbers a, b, c, the multiple scattering brightness, the powder strength and length and the ambient occlusion are
-fixed by the sweep (T03-fit; at most three rounds) against the reference; MODEL below holds the result and CloudLightSettings carries the same.
+The light is the law of master plan 47.1 (2026-11-28, ReDefinitionAtmospheresCloudLight.cginc): no look constant is fitted; the rows judge it
+against the reference as they judged the fitted model before.
 """
 import json
 import math
@@ -46,7 +46,6 @@ BUILD = os.path.join(REPO, "build", "weather-series")
 SUN_MARCH_M = float(os.environ.get("T03_SUN_MARCH", "4000"))
 SUN_TAG = "" if SUN_MARCH_M == 4000.0 else "-m%d" % int(SUN_MARCH_M)
 INPUT = os.path.join(BUILD, "T03-in" + SUN_TAG)
-FIT_INPUT = os.path.join(BUILD, "T03-fit-in")
 VIEWS_INPUT = os.path.join(BUILD, "T03-views-in")
 OURS = os.path.join(BUILD, "T03-ours" + SUN_TAG)
 PICTURES = os.path.join(BUILD, "T03-pictures" + SUN_TAG)
@@ -56,10 +55,10 @@ SUN_E = math.pi
 ENV = pr.Environment(0.30, 0.55, 0.12)
 CELL_CENTRE = [0.0, 0.0, R + 2000.0]
 
-# The light's numbers as the parity run fixed them (CloudLightSettings holds the same values).
-MODEL = dict(forwardG=0.85, backG=-0.3, forwardWeight=0.92, albedo=0.999, octaves=4, octaveA=0.3081, octaveB=0.5482, octaveC=0.898, msBrightness=2.9358, diffusion=2.0, diffusionTau=25.0, diffusionDecay=0.08,
-             powder=0.8075, powderLength=400.0, ambientFloor=0.05, ambientOcclusion=1.2765, skyTint=0.7, ambientGain=0.25, sunSteps=4, moonSteps=2,
-             upSteps=2, tapRatio=2.0, cacheFillSteps=12, msIsotropy=0.7552)
+# The light's numbers the player's light job reads (LightJob): the reference renderer's phase function and albedo, the ambient's floor, tint and
+# gain, the march's taps. The light's law (2026-11-28) has no look constant beside them.
+MODEL = dict(forwardG=0.85, backG=-0.3, forwardWeight=0.92, albedo=0.999, ambientFloor=0.05, skyTint=0.7, ambientGain=0.25, sunSteps=4, moonSteps=2,
+             upSteps=2, tapRatio=2.0, cacheFillSteps=12)
 # The harness environment as the shader's ambient: the sky's mean over the sphere at the cell's top, the ground's share lower down.
 AMBIENT_TOP, AMBIENT_BOTTOM = 0.30, 0.15
 
@@ -158,43 +157,13 @@ def reference_numbers():
 
 
 # --------------------------------------------------------------------------------------------------------------------------------
-# The fit: the look constants against the reference (series T03-fit)
+# The image-level comparison with the reference images (used by the hold-out series, light_holdout.py). The fit of the old model's look
+# constants (series T03-fit) went with that model on 2026-11-28: the light's law has no constant to fit.
 # --------------------------------------------------------------------------------------------------------------------------------
-FIT_FIELDS = ("octaveA", "octaveB", "octaveC", "msBrightness", "powder", "powderLength", "ambientOcclusion", "ambientGain", "diffusion", "diffusionTau", "msIsotropy")
 FIT_CASES = (("near", 0.0, 8.0), ("far", 75.0, 8.0), ("side", 90.0, 50.0), ("back", 180.0, 35.0), ("ns", 0.0, 20.0))
-# The octaves may not scatter more than the perfect diffuser's radiance E / pi, which is 4 times the isotropic source E / 4 pi that their weights are
-# measured in (CloudLightMath.EnergyBound; FX-T03: the earlier fit had no bound, reached 6.6 and made a cloud towards the sun 2.4 times too bright).
-ENERGY_CAP = 4.0
-# The image-level views of the fit: the reference images (parity-ref-images) of these cases are compared region by region.
+# The image-level views: the reference images (parity-ref-images) of these cases are compared region by region.
 FIT_IMAGE_VIEWS = (("ns", "near-sun"), ("side", "side"), ("back", "behind"))
 FIT_W = 64
-
-
-def fit_jobs(sets, w=FIT_W):
-    jobs = []
-    for k, p in enumerate(sets):
-        for name, az, el in FIT_CASES:
-            jobs.append(cell_job("F%03d-%s" % (k, name), az, el, w=w, **p))
-    return jobs
-
-
-def octave_energy(p):
-    """The sum of the octave weights of a parameter set (CloudLightMath.OctaveEnergy)."""
-    return 1.0 + p["msBrightness"] * sum(p["octaveB"] ** n for n in range(1, int(MODEL["octaves"])))
-
-
-def fit_sets(n, seed, ranges):
-    rng = np.random.default_rng(seed)
-    sets = []
-    while len(sets) < n:
-        p = {f: float(rng.uniform(*ranges[f])) for f in FIT_FIELDS}
-        if octave_energy(p) <= ENERGY_CAP:
-            sets.append(p)
-    return sets
-
-
-FIT_RANGES = dict(octaveA=(0.2, 0.98), octaveB=(0.2, 0.9), octaveC=(0.1, 0.9), msBrightness=(0.2, 3.0), powder=(0.0, 1.0), powderLength=(50.0, 600.0),
-                  ambientOcclusion=(0.0, 2.5), ambientGain=(0.2, 3.0), diffusion=(0.0, 4.0), diffusionTau=(2.0, 40.0), msIsotropy=(0.0, 1.0))
 
 
 def _ref_image(view):
@@ -218,74 +187,6 @@ def region_means(alpha, lum, ref_alpha):
     return out
 
 
-def fit_scores(folder, sets, ref):
-    """Per set: the figures and the normalised violation (1 = on the edge of the tolerance; below 1 = inside) of the checks. FX-T03: the score
-    also holds the image-level comparison with the reference images (core, thirds and rim of the near-sun, side and behind views), so that
-    a set cannot be right at the four edge figures and wrong in the body (the earlier fit: 2.4 times too bright towards the sun)."""
-    out = []
-    refs = {case: _ref_image(view) for case, view in FIT_IMAGE_VIEWS}
-    for k, p in enumerate(sets):
-        imgs = {name: cell_img(folder, "F%03d-%s" % (k, name))[0] for name, _, _ in FIT_CASES}
-        near, far = run.edge_source(imgs["near"])[0], run.edge_source(imgs["far"])[0]
-        silver = near / max(far, 1e-12)
-        base, top = run.base_top(imgs["side"])
-        ratio = top / max(base, 1e-12)
-        e, i = run.powder_pair(imgs["back"])
-        dip = e / max(i, 1e-12)
-        v_silver = max(abs(silver - ref["silver"]) / (0.15 * ref["silver"]), (2.0 - silver) / 2.0)
-        v_base = abs(ratio - ref["base_top"]) / (0.20 * ref["base_top"])
-        v_powder = abs(dip - ref["powder"]) / (0.25 * ref["powder"])
-        levels = dict(top=top, base=base, silver_near=near, edge_j=e, interior_j=i)
-        v_level = max(abs(levels[k2] / ref[k2] - 1.0) / 0.25 for k2 in levels)
-        regions = {}
-        v_img = 0.0
-        for case, _ in FIT_IMAGE_VIEWS:
-            ra, rc = refs[case]
-            img = imgs[case]
-            rm = region_means(ra, rc, ra)
-            om = region_means(img.alpha, img.cloud, ra)
-            regions[case] = {r: om[r] / max(rm[r], 1e-9) for r in rm}
-            v_img = max(v_img, max(abs(v - 1.0) for v in regions[case].values()) / 0.25)
-        energy = octave_energy(p)
-        v_energy = max(0.0, energy / ENERGY_CAP - 1.0) * 10.0
-        out.append(dict(params=p, silver=silver, base_top=ratio, powder_dip=dip, levels=levels, regions=regions, energy=energy,
-                        violation=max(v_silver, v_base, v_powder, v_level, v_img, v_energy),
-                        parts=(v_silver, v_base, v_powder, v_level, v_img)))
-    return out
-
-
-def write_fit_inputs(sets, folder=FIT_INPUT):
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "sets.json"), "w", encoding="utf-8") as f:
-        json.dump(sets, f)
-    with open(os.path.join(folder, "jobs.json"), "w", encoding="utf-8") as f:
-        json.dump({"jobs": fit_jobs(sets)}, f)
-
-
-def fit_collect(ctx):
-    folder = ctx.folder("scene")
-    out = list(core.player_judged("scene")(ctx))
-    with open(os.path.join(FIT_INPUT, "sets.json"), encoding="utf-8") as f:
-        sets = json.load(f)
-    ref = reference_numbers()
-    scores = sorted(fit_scores(folder, sets, ref), key=lambda s: s["violation"])
-    with open(os.path.join(FIT_INPUT, "scores.json"), "w", encoding="utf-8") as f:
-        json.dump(scores, f, indent=1)
-    out.append(Metric.info("fit.reference.silver", ref.get("silver", float("nan"))))
-    out.append(Metric.info("fit.reference.base_top", ref.get("base_top", float("nan"))))
-    out.append(Metric.info("fit.reference.powder", ref.get("powder", float("nan"))))
-    for rank, s in enumerate(scores[:5]):
-        out.append(Metric.info("fit.best%d.violation" % rank, s["violation"]))
-    return out
-
-
-def fit_stages():
-    if not os.path.isfile(os.path.join(FIT_INPUT, "jobs.json")):
-        write_fit_inputs(fit_sets(2, 1, FIT_RANGES))
-    return [Stage("scene", ["-mode", "scene", "-scene", "light", "-in", FIT_INPUT], size=(1280, 720), proxy=False)]
-
-
-register_series("T03-fit", fit_stages(), fit_collect, exclusive=False, who="T03")
 
 
 # --------------------------------------------------------------------------------------------------------------------------------
@@ -342,9 +243,6 @@ def up_ratio(folder, vid):
     return float(a.mean()), float(ref[0].mean()), float(((r + g + b) / 3.0).mean() / ref[1].mean())
 AB_VARIANTS = (
     ("full", {}),
-    ("no-powder", dict(powder=0.0)),
-    ("powder", dict(powder=1.0)),
-    ("one-octave", dict(octaves=1)),
     ("steps1", dict(sunSteps=1)),
     ("steps2", dict(sunSteps=2)),
     ("steps8", dict(sunSteps=8)),
@@ -386,8 +284,6 @@ def build_jobs():
     jobs.append(slab_job("B-2h", 3.0, 2000.0))
     jobs.append(cell_job("BT", 90.0, 50.0, w=96))
     jobs.append(cell_job("PW", 180.0, 35.0, w=96))
-    jobs.append(cell_job("PW-off", 180.0, 35.0, w=96, powder=0.0))
-    jobs.append(cell_job("PW-one", 180.0, 35.0, w=96, octaves=1))
     # The sun's step response and the climb: each frame its own job (the pass keeps no state between frames).
     for i in range(SUN_STEP_FRAMES):
         jobs.append(cell_job("SS-%02d" % i, 0.0 if i < 4 else 5.0, 8.0, w=48))
@@ -504,9 +400,6 @@ def collect(ctx):
     d = cap_powder_ours(folder)
     d["ref_dip"] = ref["powder"]
     judge(spec, "R09-powder", d, out)
-    for tag in ("PW-off", "PW-one"):
-        c = cap_powder_ours(folder, tag)
-        out.append(Metric.info("R09-powder.%s" % tag, c["edge_j"] / c["interior_j"]))
     # The light response of the pass itself: it keeps no state between frames, so the new light is there at the first frame after the step.
     # The step must be a real change (the gates below): without one the settle count would be zero for any pass.
     seq = sequence(folder, "SS", SUN_STEP_FRAMES, start=4, channel="r")
@@ -690,14 +583,9 @@ COST_VARIANTS = (
     ("ao-taps", dict(aoTaps=1)),
     ("sun-air", dict(SUN_AIR)),
     ("steps3", dict(sunSteps=3)),
-    ("light-minimal", dict(octaves=1, ambientOcclusion=0.0, sunSteps=1, diffusion=0.0)),
     ("steps2", dict(sunSteps=2)),
-    ("octaves1", dict(octaves=1)),
-    ("octaves2", dict(octaves=2)),
-    ("no-ao", dict(ambientOcclusion=0.0)),
     ("taps1", dict(sunSteps=1)),
     ("cache", dict(cache=1)),
-    ("cache-octaves1-no-ao", dict(cache=1, octaves=1, ambientOcclusion=0.0)),
 )
 
 

@@ -62,8 +62,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 Assert.AreEqual(shipped.Meso.ScaleSystems, fixture.Meso.ScaleSystems, 1e-6f, n + " meso scale systems");
                 Assert.AreEqual(shipped.Meso.Scatter, fixture.Meso.Scatter, 1e-6f, n + " meso scatter");
                 Assert.AreEqual(shipped.Meso.ScatterDepths, fixture.Meso.ScatterDepths, 1e-6f, n + " meso scatter depths");
-                Assert.AreEqual(shipped.Meso.ScatterSoft, fixture.Meso.ScatterSoft, 1e-6f, n + " meso scatter soft");
-            }
+                Assert.AreEqual(shipped.Meso.ScatterSoft, fixture.Meso.ScatterSoft, 1e-6f, n + " meso scatter soft");            }
             Assert.AreEqual(shipped.LightAmbient, fixture.LightAmbient, 1e-6f, n + " light ambient");
             Assert.AreEqual(shipped.FilamentStretch, fixture.FilamentStretch, 1e-6f, n + " filament stretch");
             Assert.AreEqual(shipped.VerticalScale, fixture.VerticalScale, 1e-6f, n + " vertical scale");

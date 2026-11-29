@@ -73,6 +73,9 @@ namespace ReDefinition.Atmospheres
         {
             forceMaps = snapMaps = true;
             forceHeights = true;
+            // The field's clouds start from the pinned time's place (WOLKEN-KONZEPT F3): the drift a run gathered since its load (whose length differs from
+            // run to run) would put the clouds of two runs at different places and make their pictures incomparable.
+            CloudFieldDrift.Reset();
         }
 
         internal int HeightBuildsDone { get { return Stats.HeightBuilds; } }

@@ -431,6 +431,8 @@ namespace ReDefinition.Atmospheres
             }
             // cloud.motionScale (CloudMotion, default 1: unchanged) scales the clouds' drift for the cloud viewer; 0 holds them still.
             renderer.Noise.Advance(dt * CloudMotion.Scale);
+            // THE CLOUDS TRAVEL WITH THE WIND (WOLKEN-KONZEPT F3): the field's clouds by the same wind and time step as the noise and the motion vectors.
+            for (int l = 0; l < CloudFieldDrift.MaxLayers; l++) CloudFieldDrift.Advance(l, fieldWindEast[l], fieldWindNorth[l], dt * CloudMotion.Scale);
             if (!mapsPrimed)
             {
                 Stats.Why = "waiting for the first maps";
@@ -713,6 +715,8 @@ namespace ReDefinition.Atmospheres
             Stats.Layers = stack.LayerCount;
             forceMaps = forceHeights = snapMaps = true;
             mapsPrimed = false;
+            // a new stack (another body or other layers): the field's drift starts again (WOLKEN-KONZEPT F3)
+            CloudFieldDrift.Reset();
             EnsureRoundIdle();
             fetchStep = -1;
             heightJob.Cancel();
@@ -1831,8 +1835,16 @@ namespace ReDefinition.Atmospheres
                 WeatherSample s;
                 if (!WeatherHub.Sample(b.flightGlobalsIndex, lat, lon, CloudBridgeStack.MidHeightM(stack.LayerAt(l)), ut, out s)) continue;
                 renderer.Noise.SetMotion(l, new LayerNoiseMotion { DriftMs = east * s.WindWorld.x + north * s.WindWorld.y, RiseMs = Mathf.Clamp(s.WindWorld.z, -5f, 5f) });
+                if (l < fieldWindEast.Length)
+                {
+                    fieldWindEast[l] = s.WindWorld.x;
+                    fieldWindNorth[l] = s.WindWorld.y;
+                }
             }
         }
+
+        // The wind of each layer's height at the camera, m/s east and north (UpdateMotion), that carries the field's clouds (CloudFieldGpu.Advance in Run).
+        private readonly double[] fieldWindEast = new double[CloudFieldDrift.MaxLayers], fieldWindNorth = new double[CloudFieldDrift.MaxLayers];
 
         // --- Recording -----------------------------------------------------------------------------------------------------------------------
 

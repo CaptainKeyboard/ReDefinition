@@ -215,6 +215,9 @@ float NoiseDetailAt(int li, float3 q, float3 up, float scale, float freq)
 // The share of the column that is cloud at a point for one flow offset.
 float NoiseShareAt(int li, float3 pc, float scale, float3 flow, float cov, float coverage, float edge, float amount, float erosion, int light)
 {
+    // PERF, exact (WOLKEN-KONZEPT D9, 2026-11-29): where even the noise's lowest value leaves the share at 1 (inside a closed deck) the share is 1 and the
+    // erosion does not act (it acts only in the edge band below), so the reads change nothing. Not for a cumuliform type: its read also gives the cavity.
+    if (amount >= 0.0 && !(gCumuliformPreset > 0 && _CumuliformP.x > 0.5) && cov - 0.5 * amount + coverage - 1.0 >= 0.5 * edge) return 1.0;
     // OPT2: the untiling displacement (eight hashed corners at every sample) is worked out only where a read takes it: with the blend (cloud.noise.blend) the shape and cumuliform reads take the
     // undisplaced point and only the erosion detail of the rim band below takes the displaced one, so the light march, the cloud shadow and every sample outside the rim band skip it. The blend reads
     // q0 itself instead of (q0 + w) - w, which differs from it by the float rounding of the sum (centimetres at the planet's radius; the CPU twins have q0 exactly).
@@ -257,7 +260,11 @@ float NoiseShareAt(int li, float3 pc, float scale, float3 flow, float cov, float
     }
     // CLOUDR2 P2: the macro shape (shape or cumuliform volume) reads at ONE place; with cloud.noise.blend its taps are a loop over the Kuhn tetrahedron's corners (NoiseBlend: the lookup point is not
     // displaced, strain 1, the tile not repeated); the compile budget P4 freed is what pays for it.
-    [branch] if (DEV(_BlendP.x, 1.0) > 0.5)
+    // PERF (WOLKEN-KONZEPT D9, 2026-11-29): a light march's deeper taps (light 1) take the one plain read; the blended and the plain read are different
+    // functions point by point, so a tap there sees a slightly different cloud than the one drawn, which averages out over the deeper, longer path. The
+    // first taps at the surface (light 2) keep the blend: with the plain read there the lit faces showed grey blotches that did not follow the form
+    // (A/B PRUEFPROTOKOLL 423).
+    [branch] if (DEV(_BlendP.x, 1.0) > 0.5 && light != 1)
     {
         float2 bl = NoiseBlend(li, qb, periodUse, lodUse, chUse);
         n = bl.x;
@@ -272,7 +279,8 @@ float NoiseShareAt(int li, float3 pc, float scale, float3 flow, float cov, float
     else n = tex3Dlod(_NoiseShape, float4(q / periodUse, lodShape)).r;
     float s = saturate((cov + (n - 0.5) * amount + coverage - 1.0) / edge + 0.5);
     // The erosion acts only in the soft edge: a closed cloud layer (s = 1) keeps the share 1.
-    if (s <= 0 || erosion <= 0 || light != 0) return s;
+    // light 2: an eroded light tap (CloudLight's first taps) reads the erosion as the march's own sample does
+    if (s <= 0 || erosion <= 0 || light == 1) return s;
     if (s >= 1.0) return s;
     // The distance LOD: the sample spacing against the detail's finest cell; once the spacing exceeds the cell the detail is dropped (the volume's mean).
     float lod = 0;

@@ -23,6 +23,10 @@ namespace ReDefinition.Atmospheres
     {
         internal const int Size = 1024;
         internal const double TileM = 102400.0;
+        // A HEAP IS ITS CLOUDS (WOLKEN-KONZEPT F2; the shader's FIELD_TURRET, FIELD_HEAP_SADDLE, FIELD_HEAP_MERGE): the share at which the field's clouds
+        // touch (the percolation threshold of a two-dimensional random field), the heap's saddle height over the body's height at most, and the rank
+        // over which it rises.
+        internal const double Turret = 0.5, HeapSaddle = 0.5, HeapMerge = 0.2;
         internal const double LambdaMinM = 400.0, LambdaMaxM = 20000.0, CoarseSigmaM = 3000.0;
         internal const double Slope = 8.0 / 3.0;
         internal const uint Seed = 0x51ED;
@@ -251,8 +255,9 @@ namespace ReDefinition.Atmospheres
         // THE TWO STEPS (master plan 47.U stage 3, as the shaders' FieldCloud and FieldBody): Cloud reads the field (1: the map has a share here; the read holds the point's place
         // across the body, the body's size and its top); the caller then takes the point's height in the body from the type's outline at h / read.Top (LayerTypeTable.FormHeight;
         // without an outline curve that quotient itself: the half ellipsoid) and asks Body, which says whether the point lies within the body's reach.
+        // driftEastM, driftNorthM: the layer's drift (CloudFieldGpu.DriftOf; WOLKEN-KONZEPT F3): the field is read at the place minus it, as the shader reads it.
         internal static int Cloud(float[] field, int size, float[] cls, double windCos, double windSin, double cov, double coverage, double edge, double amount, double u, double v,
-                                  double rm, double typeHeightM, out CloudCells.CellRead read)
+                                  double rm, double typeHeightM, out CloudCells.CellRead read, double driftEastM = 0.0, double driftNorthM = 0.0)
         {
             read.XBest = -1.0;
             read.RBest = 0.0;
@@ -263,7 +268,7 @@ namespace ReDefinition.Atmospheres
             if (f <= 0.0) return 0;
             double fField = f + Math.Max(cov + coverage - 1.0 - 0.5 * (edge + Math.Abs(amount)), 0.0);
             double lat = (0.5 - v) * Math.PI;
-            double xM = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02), yM = lat * rm;
+            double xM = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02) - driftEastM, yM = lat * rm - driftNorthM;
             double along = (xM * windCos + yM * windSin) / cls[3], across = -xM * windSin + yM * windCos;
             double px = along * windCos - across * windSin, py = along * windSin + across * windCos;
             double fu = Sample(field, size, 0, px, py, cls[2]), fg = Sample(field, size, 1, px, py, cls[2]), fb = Sample(field, size, 2, px, py, cls[2]);
@@ -271,7 +276,13 @@ namespace ReDefinition.Atmospheres
             double coreF = Clamp(0.5 * (cov + coverage - 1.0) + 0.35, 0.15, 0.5) * (1.0 + cls[1] * (1.0 - 2.0 * fb));
             double topF = Clamp(coreF / 0.5, 0.15, 1.0);
             double semiH = Math.Max(topF * typeHeightM, 1.0), rC = cls[0] * semiH;
-            read.XBest = CloudCells.EdgeX * (1.0 - Clamp(dm / rC, -2.0, 1.0));
+            // A HEAP IS ITS CLOUDS (WOLKEN-KONZEPT F2; the shader's FieldCloud): the outline from the share, the top from the domes at the threshold and
+            // the heap's saddle; a single cloud (share below the threshold) keeps its dome.
+            double xvRegion = 1.0 - Clamp(dm / rC, -2.0, 1.0);
+            double dmT = (Math.Min(fField, Turret) - fu) / Math.Max(fg * cls[2] * 0.001, 1e-6);
+            double xvTurret = 1.0 - Clamp(dmT / rC, -2.0, 1.0);
+            double hs = HeapSaddle * Clamp((fField - Turret) / HeapMerge, 0.0, 1.0);
+            read.XBest = CloudCells.EdgeX * Math.Max(xvRegion, Math.Min(xvTurret, Math.Sqrt(1.0 - hs * hs)));
             read.RBest = rC / CloudCells.EdgeX;
             read.Core = coreF;
             read.Top = topF;

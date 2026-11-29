@@ -352,6 +352,7 @@
             float erosionType;
             float waterPow;
             float4 form;   // the type's form (TypeForm: x aspect, y top gain, z scale, w stretch; x 0: none)
+            int formSlot;   // the nearer type's form slot (FormSlot): FieldCloud reads the layer's wind offset of it (WOLKEN-KONZEPT F3)
         };
 
         // The type. Also sets the noise helpers' gNoiseSm, gCumuliformPreset and gCumuliformCavK for the shape read (their scratch globals).
@@ -372,10 +373,12 @@
             // CLOUDR1: the type's cumuliform preset (the nearer of the two types), the exponent of its density rim and its cavity strength; not read where no type has one.
             ty.waterPow = 1.0 + _CullL[li].z;   // the layer's water exponent (stored minus 1: 0 = none)
             ty.form = float4(0.0, 0.0, 0.0, 0.0);
+            ty.formSlot = 0;
             [branch] if (_CumuliformP.w > 0.5 || _FieldP.x > 0.5)
             {
                 float4 ja = TypeInfo2(li, ty.ta), jb = TypeInfo2(li, ty.tb);
                 ty.form = TypeForm(ja.w, jb.w, ty.f);
+                ty.formSlot = FormSlot(ja.w, jb.w, ty.f);
                 gCumuliformPreset = (int)(ty.f < 0.5 ? ja.x : jb.x);
                 gCumuliformCavK = lerp(ja.z, jb.z, ty.f);
                 ty.waterPow = lerp(ja.y > 0 ? ja.y : ty.waterPow, jb.y > 0 ? jb.y : ty.waterPow, ty.f);
@@ -454,8 +457,8 @@
                 // window begins (the idea check 358: a full footprint right at the edge read the clouds from a blurred mip level at once). The light's own far
                 // weight follows that footprint (FieldCloud), so it rises over the upper part of the window only (footprints 0.2 to 0.25 of the smallest feature, the
                 // view's over 0.125 to 0.25): meant, no step at either end; below it the light reads the clouds through the footprint's mip level (PRUEFPROTOKOLL 372).
-                float fieldFoot = light != 0 ? gNoiseFoot * saturate((gNoiseFoot - FIELD_FAR_FROM * _FieldP.w) / ((FIELD_FAR_TO - FIELD_FAR_FROM) * _FieldP.w)) : gNoiseFoot;
-                int fieldCloud = FieldCloud(li, ty.form, uvRaw, cov, coverage, edge, _LayerD[li].x, fieldFoot, _PlanetR + 0.5 * (inner + outer), typeHeightM);
+                float fieldFoot = light == 1 ? gNoiseFoot * saturate((gNoiseFoot - FIELD_FAR_FROM * _FieldP.w) / ((FIELD_FAR_TO - FIELD_FAR_FROM) * _FieldP.w)) : gNoiseFoot;
+                int fieldCloud = FieldCloud(li, ty.form, ty.formSlot, uvRaw, cov, coverage, edge, _LayerD[li].x, fieldFoot, _PlanetR + 0.5 * (inner + outer), typeHeightM);
                 // The point's height in the body by the type's OUTLINE (master plan 47.U stage 3): its height over the body's top where the type has no outline curve (the
                 // half ellipsoid: no read); with one, the curve's equivalent height there (the profile texture's channel a of the nearer type), carried on above the top.
                 float hv = h / gFieldTop;
@@ -507,7 +510,7 @@
                 // every tap of a march to a light after its first ones, CloudLight's LightTau). They are the body's detail as the erosion is the map path's, which those
                 // taps do not read either; a body read them at EVERY tap, about half of a tap's texture reads (PRUEFPROTOKOLL 401: the light march is what keeps a sky
                 // full of cloud below 48 fps).
-                float2 fine = _CellE[li].z > 0.0 && _NoiseP.x > 0.5 && light == 0 ? CellFineBulges(li, pc) : float2(0.0, 0.0);
+                float2 fine = _CellE[li].z > 0.0 && _NoiseP.x > 0.5 && light != 1 ? CellFineBulges(li, pc) : float2(0.0, 0.0);
                 s = CellBody(li, s, fine, (ty.tp - ty.b) * (outer - inner));
             }
             return lerp(s, farShare, farW);

@@ -1,4 +1,4 @@
-"""A photon walk through a sunlit plane-parallel slab, and the model's source function against it (E40 ML light).
+"""A photon walk through a sunlit plane-parallel slab: a reference of the cloud light (E40 ML light).
 
 The same reference as light_mc_sphere.py for the local question: what does the lit side of a thick cloud return, for a surface lit at an incidence angle and seen from a
 direction? A uniform slab of optical depth tau (infinite horizontally, thickness H m), a droplet's dual-lobe Henyey-Greenstein phase, no absorption (albedo 0.9999), a parallel sun at
@@ -7,12 +7,12 @@ elevation e0. Every collision sends its share to a set of cameras above and belo
     L(view)       the radiance leaving the top (the base) in W, the radiance of a white card facing the sun (irradiance pi W): the lit side of the cloud
     J(depth, view) the source function (radiance scattered towards the view per unit extinction, all orders) per optical depth below the top
 
-and the model's source function pi (octave sum + diffusion) of light_cpu at the same depth and view, with tau_sun = the optical depth to the top / sin(e0) (the model's light march
-is exact in a uniform slab). A view is named by its elevation and by its azimuth against the sun: 0 = the camera on the sun's side of the surface normal (the sun behind it),
-90 = side, 180 = the camera on the far side (it looks towards the sun: the forward lobe).
+A view is named by its elevation and by its azimuth against the sun: 0 = the camera on the sun's side of the surface normal (the sun behind it), 90 = side, 180 = the camera
+on the far side (it looks towards the sun: the forward lobe). The light's law is checked against these walks in C# (tests/ReDefinition.Tests/Atmospheres/T03/
+CloudLightLawTests.cs, the walk tables); the numpy mirror of the old light model this file compared with went with that model on 2026-11-28.
 
     python tools/weather_metrics/light_mc_slab.py run --tau 100 --sun 45 --photons 400000 --out DIR
-    python tools/weather_metrics/light_mc_slab.py compare DIR [--set key=value ...]
+    python tools/weather_metrics/light_mc_slab.py show DIR
 """
 import argparse
 import math
@@ -24,10 +24,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from weather_metrics import light_cpu as C  # noqa: E402
 from weather_metrics import light_mc_sphere as S  # noqa: E402
 
-INV4PI = 1.0 / (4.0 * math.pi)
 # (view elevation deg, azimuth against the sun deg); elevation > 0 above the top looking down, < 0 below the base looking up
 VIEWS = [(90, 0), (53, 0), (53, 90), (53, 180), (20, 0), (20, 90), (20, 180), (-53, 0), (-53, 180), (-90, 0)]
 NBINS = 12
@@ -97,81 +95,24 @@ def run(tau, sun_elev, photons, g1=0.85, g2=-0.3, w1=0.92, albedo=0.9999, seed=5
                 photons=photons, g1=g1, g2=g2, w1=w1, albedo=albedo)
 
 
-def view_mu(elev, az, sun_elev):
-    """The model's mu of a view: cosine between the direction to the camera and the travel direction of the sun's light."""
-    ldir = np.array([math.cos(math.radians(sun_elev)), 0.0, math.sin(math.radians(sun_elev))])
-    return float(-(cam(elev, az) @ ldir))
-
-
-def model_view(p, tau, sun_elev, elev, az, height=1200.0, n=200):
-    """The model's radiance (W) of the slab for a view: marched through the slab with the model's source (direct + floor, no sky)."""
-    sigma = tau / height
-    mu0 = math.sin(math.radians(sun_elev))
-    mv = abs(math.sin(math.radians(elev)))
-    mu = view_mu(elev, az, sun_elev)
-    up = elev < 0
-    ds = height / n / mv
-    ext = 1.0 - math.exp(-sigma * ds)
-    trans, acc = 1.0, 0.0
-    floor = max(p.ambientFloor, 0.0301) * math.pi * INV4PI
-    for i in range(n):
-        t = (i + 0.5) / n
-        z = t * height if up else (1.0 - t) * height
-        ts = sigma * (height - z) / mu0
-        first, ms, diffuse = S.octave_parts(p, mu, np.array([ts]))
-        src = math.pi * float(first[0] + ms[0] + diffuse[0]) * p.albedo + floor
-        acc += trans * src * ext
-        trans *= 1.0 - ext
-    return acc
-
-
 def print_reference(res):
     print("slab tau %g sun %g deg (a horizontal card shows %.3f W)   g %.2f %.2f %.2f   photons %d" % (res["tau"], res["sun"], math.sin(math.radians(res["sun"])), res["g1"], res["g2"],
                                                                                                          res["w1"], res["photons"]))
-
-
-def compare(res, overrides=None, verbose=True):
-    p = S.model_params(overrides)
-    rows = []
     for k, (e, a) in enumerate(VIEWS):
-        ref = float(res["L1"][k] + res["L2"][k])
-        mod = model_view(p, res["tau"], res["sun"], e, a)
-        rows.append((e, a, ref, mod, float(res["L1"][k])))
-    if verbose:
-        print("tau %g sun %g: radiance of the slab (W) walk / model; view = elevation, azimuth against the sun (0: sun behind the camera, 180: looking towards the sun)" % (res["tau"], res["sun"]))
-        for e, a, ref, mod, r1 in rows:
-            print("  view %4d %4d : walk %.3f  model %.3f  ratio %.2f   (single scattering of the walk %.3f)" % (e, a, ref, mod, mod / ref, r1))
-    return rows
-
-
-def compare_source(res, overrides=None):
-    p = S.model_params(overrides)
-    mid = 0.5 * (res["edges"][1:] + res["edges"][:-1])
-    mu0 = math.sin(math.radians(res["sun"]))
-    print("source function J (W per unit extinction) per optical depth below the top; tau_sun = depth / %.3f" % mu0)
-    print("  depth   " + " ".join("%6.2f" % m for m in mid))
-    for k, (e, a) in enumerate(VIEWS):
-        if e < 0:
-            continue
-        mu = view_mu(e, a, res["sun"])
-        mj = S.model_source(p, mu, mid / mu0)
-        print(" view %3d %3d (mu %+.2f)" % (e, a, mu))
-        print("   walk  " + " ".join("%6.3f" % v for v in res["jtab"][k]))
-        print("   model " + " ".join("%6.3f" % v for v in mj))
+        print("  view %4d %4d : %.3f W   (single scattering %.3f)" % (e, a, float(res["L1"][k] + res["L2"][k]), float(res["L1"][k])))
 
 
 def cmd_run(a):
     res = run(a.tau, a.sun, a.photons, g1=a.g1, g2=a.g2, w1=a.w1, seed=a.seed, sky=a.sky)
     os.makedirs(a.out, exist_ok=True)
     if a.sky:
-        # Its own name (not slab_*: compare reads those as the sun's walks).
+        # Its own name (not slab_*: show reads those as the sun's walks).
         np.savez(os.path.join(a.out, "sky_tau%g.npz" % a.tau), **res)
         print("tau %g under a uniform sky: radiance over the sky's (a white card facing up: 1); views %s" % (a.tau, VIEWS))
         print("  " + " ".join("%.4f" % v for v in (res["L1"] + res["L2"])))
         return
     np.savez(os.path.join(a.out, "slab_tau%g_sun%g.npz" % (a.tau, a.sun)), **res)
     print_reference(res)
-    compare(res)
 
 
 def load(path):
@@ -182,15 +123,10 @@ def load(path):
     return res
 
 
-def cmd_compare(a):
-    over = S.parse_set(a.set)
+def cmd_show(a):
     for f in sorted(os.listdir(a.dir)):
         if f.startswith("slab_") and f.endswith(".npz"):
-            res = load(os.path.join(a.dir, f))
-            print_reference(res)
-            compare(res, over)
-            if a.source:
-                compare_source(res, over)
+            print_reference(load(os.path.join(a.dir, f)))
 
 
 def main():
@@ -206,12 +142,10 @@ def main():
     r.add_argument("--seed", type=int, default=5)
     r.add_argument("--sky", action="store_true", help="a uniform sky instead of the sun (the radiances over the sky's)")
     r.add_argument("--out", required=True)
-    c = sub.add_parser("compare")
+    c = sub.add_parser("show")
     c.add_argument("dir")
-    c.add_argument("--set", nargs="*")
-    c.add_argument("--source", action="store_true")
     a = ap.parse_args()
-    {"run": cmd_run, "compare": cmd_compare}[a.cmd](a)
+    {"run": cmd_run, "show": cmd_show}[a.cmd](a)
 
 
 if __name__ == "__main__":

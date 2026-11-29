@@ -1,4 +1,4 @@
-"""A photon walk through a sunlit cumulus cell, and the model's light against it (E40 ML light).
+"""A photon walk through a sunlit cumulus cell: a reference of the cloud light (E40 ML light).
 
 The reference: a sphere of uniform extinction (radius R, optical depth of the diameter tau), a droplet's dual-lobe Henyey-Greenstein phase, no absorption
 (albedo 0.9999), lit by a parallel sun. Photons enter over the sunlit disc, are followed by delta tracking through every scattering order, and each collision
@@ -8,13 +8,13 @@ sends its share to a set of orthographic cameras (next event estimation: weight 
     image(alpha)   the radiance image of the sphere for a camera whose direction from the cell is alpha away from the sun (0 = the sun behind the camera, the sunlit front;
                    90 = side; 180 = the camera behind the cell, the silver lining), split into single scattering and the rest
     source(alpha)  the source function J (radiance scattered per unit extinction, all orders) per bin of the optical depth towards the sun as the model's light march
-                   reads it (4 taps, growing steps), for the same cameras: what the model's octave sum plus diffusion term has to equal
+                   reads it (4 taps, growing steps), for the same cameras
 
-The model's side: the shader's source function (light_cpu.octave_sum, the diffusion term, powder, floor) marched through the same sphere with the same cameras
-(orthographic), so a reference pixel and a model pixel are the same ray.
+The light's law is checked against these walks in C# (tests/ReDefinition.Tests/Atmospheres/T03/CloudLightLawTests.cs, the walk tables). The numpy mirror of the
+old light model that this file compared with (light_cpu.py and its fits) went with that model on 2026-11-28.
 
     python tools/weather_metrics/light_mc_sphere.py run --tau 50 --photons 200000 --out DIR      the reference of one optical depth
-    python tools/weather_metrics/light_mc_sphere.py compare DIR [--set key=value ...]            the model against it, per view angle
+    python tools/weather_metrics/light_mc_sphere.py show DIR                                     the stored references, per view angle
 """
 import argparse
 import math
@@ -25,8 +25,6 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-
-from weather_metrics import light_cpu as C  # noqa: E402
 
 RADIUS = 800.0                                     # m, the model's own units (powder length, sun march length are in m)
 INV4PI = 1.0 / (4.0 * math.pi)
@@ -160,59 +158,6 @@ def run(tau_diam, photons, g1=0.85, g2=-0.3, w1=0.92, albedo=0.9999, seed=11, ba
     return dict(tau=tau_diam, img1=img1, img2=img2, jtab=jtab, vol=vol, photons=photons, g1=g1, g2=g2, w1=w1, albedo=albedo)
 
 
-# ---- the model ----
-
-def model_params(overrides=None):
-    p = C.Params(ambientMs=0.0)
-    for k, v in (overrides or {}).items():
-        setattr(p, k, v)
-    return p
-
-
-def octave_parts(p, mu, tau):
-    """(octave 0 = single scattering, octaves 1.. = multiple scattering, diffusion) of the source in units of the sun's colour."""
-    first = C.phase(p, mu, 1.0) * np.exp(-tau)
-    total = C.octave_sum(p, mu, tau)
-    diffuse = p.diffusion * INV4PI * (1.0 - np.exp(-tau / max(p.diffusionTau, 1e-3))) / (1.0 + max(p.diffusionDecay, 0.0) * tau)
-    return first, total - first, diffuse
-
-
-def model_source(p, mu, tau):
-    first, ms, diffuse = octave_parts(p, mu, tau)
-    return math.pi * (first + ms + diffuse) * p.albedo
-
-
-def model_image(p, tau_diam, alpha_deg, steps=96, split=False):
-    """The model's march through the sphere for the orthographic camera, radiance in W per pixel on the reference's grid (floor included, no sky)."""
-    sigma = tau_diam / (2.0 * RADIUS)
-    c, e1, e2 = camera_axes(alpha_deg)
-    pix = 2.0 * RADIUS / NPIX
-    uu, vv = np.meshgrid((np.arange(NPIX) + 0.5) * pix - RADIUS, (np.arange(NPIX) + 0.5) * pix - RADIUS, indexing="ij")
-    uu, vv = uu.ravel(), vv.ravel()
-    r2 = uu * uu + vv * vv
-    ok = r2 < RADIUS * RADIUS
-    half = np.sqrt(np.maximum(RADIUS * RADIUS - r2, 0.0))
-    mu = float(c @ np.array([0.0, 0.0, -1.0]))   # the model's mu: the cosine between the direction to the camera and the sun's travel direction
-    rad = np.zeros(len(uu))
-    rad1 = np.zeros(len(uu))
-    T = np.ones(len(uu))
-    dt = 2.0 * half / steps
-    ext = 1.0 - np.exp(-sigma * dt)
-    floor = max(p.ambientFloor, 0.0301) * math.pi * INV4PI
-    for i in range(steps):
-        s = half - (i + 0.5) * dt             # the ray runs from the camera side (+c) inwards
-        pos = uu[:, None] * e1[None, :] + vv[:, None] * e2[None, :] + s[:, None] * c[None, :]
-        ts = tau_towards_sun(pos, sigma)
-        first, ms, diffuse = octave_parts(p, mu, ts)
-        src = math.pi * (first + ms + diffuse) * p.albedo + floor
-        add = T * src * ext
-        rad += np.where(ok, add, 0.0)
-        rad1 += np.where(ok, T * math.pi * first * p.albedo * ext, 0.0)
-        T = T * (1.0 - ext)
-    out = rad.reshape(NPIX, NPIX), rad1.reshape(NPIX, NPIX)
-    return out
-
-
 def stats(img, ref_disc=0.9):
     """The mean and the P90 of a radiance image over the pixels inside ref_disc of the radius."""
     pix = 2.0 * RADIUS / NPIX
@@ -244,57 +189,24 @@ def print_reference(res):
         print(" %5.0f   %.3f  %.3f  %.3f %.3f | %.2f" % (a, centre(tot), m, p90, mx, m1 / m))
 
 
-def parse_set(items):
-    out = {}
-    for it in items or []:
-        k, v = it.split("=")
-        out[k] = float(v)
-    return out
-
-
-def compare(res, overrides=None, verbose=True):
-    p = model_params(overrides)
-    rows = []
-    for k, a in enumerate(VIEWS):
-        tot = res["img1"][k] + res["img2"][k]
-        mi, mi1 = model_image(p, res["tau"], a)
-        r = stats(tot)
-        m = stats(mi)
-        rows.append((a, centre(tot), centre(mi), r[0], m[0], r[1], m[1], stats(res["img1"][k])[0], stats(mi1)[0]))
-    if verbose:
-        print("tau %g: model against the photon walk (W)   mean / P90 over the disc inside 0.9 R; single = the first order's mean" % res["tau"])
-        print(" alpha | centre ref model ratio | mean ref model ratio | P90 ref model ratio | single ref model")
-        for a, cr, cm, mr, mm, pr, pm, s1r, s1m in rows:
-            print(" %5.0f |  %.3f %.3f %5.2f |  %.3f %.3f %5.2f |  %.3f %.3f %5.2f |  %.3f %.3f" % (a, cr, cm, cm / cr, mr, mm, mm / mr, pr, pm, pm / pr, s1r, s1m))
-    return rows
-
-
-def compare_source(res, overrides=None):
-    """The source function per tau bin and view: the walk against the model's octave sum plus diffusion."""
-    p = model_params(overrides)
+def print_source(res):
+    """The source function per tau bin and view (W per unit extinction)."""
     mid = np.array([0.25, 0.75, 1.5, 3.0, 6.0, 12.0, 24.0, 48.0, 96.0])
-    print("source function J (W per unit extinction), walk / model, per optical depth towards the sun (bin centres %s)" % ", ".join("%g" % m for m in mid))
+    print("source function J (W per unit extinction) per optical depth towards the sun (bin centres %s)" % ", ".join("%g" % m for m in mid))
     for k, a in enumerate(VIEWS):
-        mu = float(camera_axes(a)[0] @ np.array([0.0, 0.0, -1.0]))
-        j = res["jtab"][k]
-        mj = model_source(p, mu, mid)
-        print(" alpha %3.0f  walk  %s" % (a, " ".join("%6.3f" % v for v in j)))
-        print("            model %s" % " ".join("%6.3f" % v for v in mj))
+        print(" alpha %3.0f  %s" % (a, " ".join("%6.3f" % v for v in res["jtab"][k])))
 
 
-def cmd_compare(a):
-    over = parse_set(a.set)
+def cmd_show(a):
     for f in sorted(os.listdir(a.dir)):
-        if f.endswith(".npz"):
+        if f.endswith(".npz") and f.startswith("mc_tau"):
             d = np.load(os.path.join(a.dir, f))
             res = {k: d[k] for k in d.files}
             for k in ("tau", "photons", "g1", "g2", "w1", "albedo"):
                 res[k] = float(res[k])
             res["photons"] = int(res["photons"])
             print_reference(res)
-            compare(res, over)
-            if a.source:
-                compare_source(res, over)
+            print_source(res)
 
 
 def main():
@@ -308,12 +220,10 @@ def main():
     r.add_argument("--w1", type=float, default=0.92)
     r.add_argument("--seed", type=int, default=11)
     r.add_argument("--out", required=True)
-    c = sub.add_parser("compare")
+    c = sub.add_parser("show")
     c.add_argument("dir")
-    c.add_argument("--set", nargs="*")
-    c.add_argument("--source", action="store_true")
     a = ap.parse_args()
-    {"run": cmd_run, "compare": cmd_compare}[a.cmd](a)
+    {"run": cmd_run, "show": cmd_show}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
-"""The hold-out check of the cloud light's look constants (task T03v2, series T03-holdout).
+"""The hold-out check of the cloud light (task T03v2, series T03-holdout). Since 2026-11-28 it checks the light's law (no fitted constant) on every
+cell: the FIT and HOLD-OUT names below are the sets of the old model's fit rounds, kept so that the tables compare with those runs.
 
 The review of wave 2 (T-05) found that the parity rows of T03 passed because the fit had minimised exactly those rows against the same reference
 on the same cell geometry. Here a constant is fitted on one set of scenes (the FIT set: the three image views of light.py, sun elevation 20 / 50 / 35
@@ -7,8 +8,8 @@ optical depths (extinction 0.005 .. 0.06 per m: a core of optical depth 8 to 96)
 brute-force reference renderer (parity_ref.py) at the full quality.
 
 The judged figure is the one of the fit's image-level part (light.region_means): the ratio of our mean radiance to the reference's over the cell's
-core, its top, middle and bottom thirds and its rim, each within 25 % of the reference, and the top/base ratio within 25 %. A variant (here: the
-decay of the diffusion term) is chosen on the FIT set and must pass on the HOLD-OUT set too; its numbers are reported for both.
+core, its top, middle and bottom thirds and its rim, each within 25 % of the reference, and the top/base ratio within 25 %; the numbers are
+reported for both sets.
 
   python tools/weather_metrics/light_holdout.py ref          renders the hold-out references (build/parity-ref-holdout, several minutes, all cores)
   python tools/weather_metrics/light_holdout.py jobs         writes the player jobs of the variants
@@ -60,32 +61,10 @@ def is_fit(spec):
     return spec[0] in FIT_EXTRA
 
 
-# The variants. Round 1: the decay of the diffusion term (0: the saturating term of FX-T03). Round 2: the diffusion term's strength, optical depth
-# scale and decay together (the term that decides the thin and the dense cell).
-if ROUND >= 6:
-    # Round 6: the one confirmation of the value between the two swept powder lengths that passes R06 (350 put the silver lining 0.7 points outside its 15 %).
-    VARIANTS = (("k002-L0400", dict(diffusion=1.3, diffusionDecay=0.02, powderLength=400.0)),)
-elif ROUND >= 5:
-    # Round 5 (the series T03-light showed that the thick stratus and the thin cirrus of the harness, views up at a layer, were not in the fit set: with the
-    # decay 0.15 the stratus came out at 0.37 of the reference, with the powder length 250 the cirrus at 0.69): both join the FIT set, and the decay and the
-    # powder length are fitted over cells, stratus and cirrus together.
-    VARIANTS = tuple(("k%03d-L%04d" % (int(round(k * 100)), int(round(L))), dict(diffusion=1.3, diffusionDecay=k, powderLength=L))
-                     for k in (0.0, 0.02, 0.05) for L in (460.0, 350.0, 250.0))
-elif ROUND >= 4:
-    # Round 4 (powder length 250 fixed: the rim is then right, the interior 10 to 25 % too dark): the occlusion of the ambient and the diffusion strength.
-    VARIANTS = tuple(("a%03d-d%03d" % (int(round(a * 100)), int(round(d * 100))),
-                      dict(powder=0.8075, powderLength=250.0, diffusionDecay=0.15, ambientOcclusion=a, diffusion=d))
-                     for a in (1.2765, 0.9, 0.5) for d in (0.8732, 1.3))
-elif ROUND >= 3:
-    # Round 3 (the rim was 15 to 25 % too bright and the interior 10 to 15 % too dark in all of round 2): the powder strength and length.
-    VARIANTS = tuple(("p%03d-L%04d" % (int(round(p * 100)), int(round(L))), dict(powder=p, powderLength=L, diffusionDecay=0.15))
-                     for p in (0.8075, 1.0) for L in (460.0, 250.0, 120.0, 60.0))
-elif ROUND >= 2:
-    VARIANTS = tuple(("d%03d-t%03d-k%03d" % (int(round(d * 100)), int(round(t)), int(round(k * 100))),
-                      dict(diffusion=d, diffusionTau=t, diffusionDecay=k))
-                     for d in (0.87, 1.3, 1.8) for t in (35.8, 60.0, 100.0) for k in (0.05, 0.15))
-else:
-    VARIANTS = tuple(("k%03d" % int(round(k * 100)), dict(diffusionDecay=k)) for k in (0.0, 0.03, 0.06, 0.10, 0.15))
+# The variants. Rounds 1 to 6 (2026-11-1x) swept the old model's look constants (the diffusion term, the powder term, the ambient occlusion); that
+# model went on 2026-11-28 and the light's law has no constant to fit, so the series checks the shipped light alone, on the fit and the hold-out cells
+# and the views up at the stratus and the cirrus.
+VARIANTS = (("law", {}),)
 
 
 def distance_scale(radius):
@@ -149,7 +128,7 @@ def up_layer_row(folder, jid, vid):
 
 def jobs():
     out = []
-    if ROUND >= 5:
+    if ROUND >= 2:
         for vname, over in VARIANTS:
             for vid in ("stratus", "cirrus"):
                 out.append(up_layer_job("%s-fit-%s" % (vname, vid), vid, **over))
@@ -186,7 +165,7 @@ def collect_scores(folder):
     out = {}
     for vname, _ in VARIANTS:
         rows = {}
-        if ROUND >= 5:
+        if ROUND >= 2:
             for vid in ("stratus", "cirrus"):
                 row = up_layer_row(folder, "%s-fit-%s" % (vname, vid), vid)
                 if row is not None:

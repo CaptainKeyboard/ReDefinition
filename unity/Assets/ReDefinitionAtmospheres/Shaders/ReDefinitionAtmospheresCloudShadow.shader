@@ -232,7 +232,8 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             float4 form = TypeForm(TypeFormInfo(li, ta), TypeFormInfo(li, tb), f);
             [branch] if (form.x > 0.0 && slice >= 0)
             {
-                if (FieldCloud(li, form, uvField, cov, _CsLayerB[li].y, edge, _CsNoiseD[li].x, 0.0, _CsPlanetR + 0.5 * (inner + outer), (tp - b) * (outer - inner)) == 0) return 0;
+                // the clouds travel with their layer's wind (WOLKEN-KONZEPT F3): the same offset as the layer pass
+                if (FieldCloud(li, form, FormSlot(TypeFormInfo(li, ta), TypeFormInfo(li, tb), f), uvField, cov, _CsLayerB[li].y, edge, _CsNoiseD[li].x, 0.0, _CsPlanetR + 0.5 * (inner + outer), (tp - b) * (outer - inner)) == 0) return 0;
                 // The point's height in the body by the type's outline, as the layer pass takes it (master plan 47.U stage 3).
                 float hv = h / gFieldTop;
                 [branch] if (gFormOutline > 0.5) hv = TypeProfile(li, f < 0.5 ? ta : tb, min(hv, 1.0)).a + max(hv - 1.0, 0.0);

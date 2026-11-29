@@ -7,7 +7,9 @@ namespace ReDefinition.Atmospheres
     internal static class CloudFieldGpu
     {
         private static readonly int IdField = Shader.PropertyToID("_CloudField"), IdP = Shader.PropertyToID("_FieldP"), IdC = Shader.PropertyToID("_FieldC"),
-            IdV = Shader.PropertyToID("_FieldV");
+            IdV = Shader.PropertyToID("_FieldV"), IdO = Shader.PropertyToID("_FieldO");
+        // The field's offsets of the layers' drifts (CloudFieldDrift, WOLKEN-KONZEPT F3): index layer x FormSlots + slot.
+        private static readonly Vector4[] offsets = new Vector4[CloudFieldDrift.MaxLayers * CloudField.FormSlots];
         private static bool fullSaid;
         private static Texture2D texture;
         private static float[] data;
@@ -46,6 +48,19 @@ namespace ReDefinition.Atmospheres
                     classes[i] = new Vector4(c[0], c[1], c[2], c[3]);
                 }
                 Shader.SetGlobalVectorArray(IdC, classes);
+                double wc = System.Math.Cos(a), ws = System.Math.Sin(a);
+                for (int l = 0; l < CloudFieldDrift.MaxLayers; l++)
+                {
+                    double dE, dN;
+                    CloudFieldDrift.Of(l, out dE, out dN);
+                    for (int i = 0; i < CloudField.FormSlots; i++)
+                    {
+                        double ox, oy;
+                        CloudFieldDrift.FieldOffset(dE, dN, CloudField.Form(i), wc, ws, out ox, out oy);
+                        offsets[l * CloudField.FormSlots + i] = new Vector4((float)ox, (float)oy, 0f, 0f);
+                    }
+                }
+                Shader.SetGlobalVectorArray(IdO, offsets);
                 if (CloudField.FormsFull && !fullSaid)
                 {
                     fullSaid = true;

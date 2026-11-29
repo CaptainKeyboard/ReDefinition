@@ -97,7 +97,7 @@ float NoiseShare(int li, float3 pc, float cov, float coverage, float edge, float
 {
     float scale = _LayerD[li].y > 0 ? 1.0 / _LayerD[li].y : 0;
     float lod = 0, mean = 0;
-    if (light == 0 && _FarD.x > 0.5 && gNoiseFoot > 0 && scale > 0 && amount > 0 && _NoiseP.x > 0.5)
+    if (light != 1 && _FarD.x > 0.5 && gNoiseFoot > 0 && scale > 0 && amount > 0 && _NoiseP.x > 0.5)
     {
         lod = saturate((gNoiseFoot - _FarD.y * scale) / max((_FarD.z - _FarD.y) * scale, 1e-3));
         mean = FarShareMean(cov, coverage, edge, amount, erosion);

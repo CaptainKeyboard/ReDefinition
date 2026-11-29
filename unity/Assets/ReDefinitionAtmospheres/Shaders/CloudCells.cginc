@@ -88,6 +88,17 @@ float CellBody(int li, float bulge, float2 fine, float typeHeightM)
 sampler2D _CloudField;
 float4 _FieldP;
 float4 _FieldC[16];
+// THE CLOUDS TRAVEL WITH THE WIND (WOLKEN-KONZEPT F3, 2026-11-28): the field's offset of each layer (index layer x 16 + form slot) in the field's own
+// texture coordinate, wrapped to one tile on the CPU (CloudFieldGpu: the layer's drift in m east and north, the wind of its height at the camera
+// integrated over time, the same drift the noise and the motion vectors take). The field is read at the place minus that offset, so its clouds move
+// with the wind while the map's share (the weather) moves with the weather systems.
+float4 _FieldO[64];
+
+// The form slot of a layer's type (the nearer type's, as TypeForm takes it); FieldCloud reads the layer's offset of it (only where it reads the field).
+int FormSlot(float wa, float wb, float f)
+{
+    return (int)(f < 0.5 ? wa : wb);
+}
 
 // The form at a place between two neighbouring types (the weight f of the second): the nearer type's four numbers (the twin: LayerTypeTable.FormAtTypeValue); x 0 where
 // the nearer type has none. wa, wb: what the type tables carry of the two types' forms (the slot, plus a half where the type has an outline curve;
@@ -100,6 +111,21 @@ float4 TypeForm(float wa, float wb, float f)
     gFormOutline = frac(w) > 0.25 ? 1.0 : 0.0;
     if (slot <= 0) return float4(0.0, 0.0, 0.0, 0.0);
     return _FieldC[slot];
+}
+
+// A HEAP IS ITS CLOUDS (WOLKEN-KONZEPT F2, 2026-11-28): the field's clouds touch where its share passes the percolation threshold of a two-dimensional
+// random field (one half: below it the cloudy places are separate islands, above it they connect). A heap keeps the domes of the clouds it grew from:
+// its outline is the share's (as before), its top the domes the field has at the threshold, and between them the merged mass stands up to a saddle
+// height that rises with how far the share is past the threshold (up to FIELD_HEAP_SADDLE of the body's height over FIELD_HEAP_MERGE of rank).
+// Below the threshold nothing changes: a single cloud is the dome it was. Until then a merged region was one plateau of the body's full height.
+#define FIELD_TURRET 0.5
+#define FIELD_HEAP_SADDLE 0.5
+#define FIELD_HEAP_MERGE 0.2
+// The heap's saddle height as a share of the body's height (0: no heap) at the field's share f. A function, not a global: a store to a static in the
+// density read costs every tap (PRUEFPROTOKOLL 419).
+float FieldHeapSaddle(float f)
+{
+    return FIELD_HEAP_SADDLE * saturate((f - FIELD_TURRET) / FIELD_HEAP_MERGE);
 }
 
 // The field's far view (master plan 46.4, PRUEFPROTOKOLL 340, 341, 344, 357), set by FieldCloud for the caller: gFieldFar the weight of the far mean (0: the clouds alone),
@@ -121,7 +147,9 @@ static float gFieldF = -1.0, gFieldMean, gFieldSpread, gFieldG;
 float FieldFarShare(float hv)
 {
     if (gFieldF < 0.0 || hv >= 1.0) return 0.0;
-    float f = gFieldF - gFieldG * (1.0 - sqrt(saturate(1.0 - hv * hv)));
+    // a heap (F2): above its saddle height only the domes at the threshold reach up
+    float fUse = hv < FieldHeapSaddle(gFieldF) ? gFieldF : min(gFieldF, FIELD_TURRET);
+    float f = fUse - gFieldG * (1.0 - sqrt(saturate(1.0 - hv * hv)));
     return gFieldSpread > 1e-4 ? saturate((f - gFieldMean) / (2.0 * gFieldSpread) + 0.5) : step(gFieldMean, f);
 }
 // The pixel's footprint, as a share of the field's smallest feature, from which the far mean begins (the feature spans 8 pixels) and at which it has taken over (4 pixels).
@@ -142,7 +170,7 @@ float _FieldV[FIELD_SPREAD_LEVELS];
 // spacing (foot): without it the field's 50 to 200 m texels alias into a speckle at distance.
 // Where the pixel's footprint (foot, 0: none) nears the field's smallest feature the clouds lie below the pixel: the caller blends by gFieldFar to the clumpy medium of
 // ShapeShare with FieldFarShare, the share of the footprint inside the clouds (the field's filtered picture, the middle stage below; the map's share where the footprint spans the whole field). Until 2026-11-26 the map's own value was handed to the threshold there, which drew the map's 7.4 km texels as the clouds (dots and blocks from orbit).
-int FieldCloud(int li, float4 fc, float2 uv, float cov, float coverage, float edge, float amount, float foot, float rm, float typeHeightM)
+int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float coverage, float edge, float amount, float foot, float rm, float typeHeightM)
 {
     float fShare = CellShare(cov, coverage, edge, amount);
     // THE FIELD CARRIES EVERY SHARE (master plan 47.U stage 2): the closed layer is the field at a share of 1, its clouds merged. Where the map lies above what a full
@@ -155,7 +183,7 @@ int FieldCloud(int li, float4 fc, float2 uv, float cov, float coverage, float ed
     float lat = (0.5 - uv.y) * 3.14159265;
     float xM = uv.x * 2.0 * 3.14159265 * rm * max(cos(lat), 0.02), yM = lat * rm;
     float along = (xM * _FieldP.y + yM * _FieldP.z) / fc.w, across = -xM * _FieldP.z + yM * _FieldP.y;
-    float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0);
+    float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0) - _FieldO[li * 16 + formSlot].xy;
     // A texel is CloudField.TileM / CloudField.Size / z = 100 / z m.
     float lod = foot > 0.0 ? max(log2(foot * fc.z / 100.0), 0.0) : 0.0;
     float3 fv = tex2Dlod(_CloudField, float4(pF, 0, lod)).xyz;
@@ -184,7 +212,16 @@ int FieldCloud(int li, float4 fc, float2 uv, float cov, float coverage, float ed
     }
     // No share of the region is cloud: nothing, whatever the field holds there (its lowest places are below any share above 0 only).
     if (fShare <= 0.0) return 0;
+    // the outline from the share, the top from the domes at the threshold and the heap's saddle (F2); a single cloud (share below the threshold) keeps its dome
     gFieldXv = 1.0 - clamp(dm / rC, -2.0, 1.0);
+    // only a heap (the share past the threshold) does the domes' work
+    [branch] if (fField > FIELD_TURRET)
+    {
+        float dmT = (FIELD_TURRET - fv.x) / max(fv.y * fc.z * 0.001, 1e-6);
+        float xvTurret = 1.0 - clamp(dmT / rC, -2.0, 1.0);
+        float hs = FieldHeapSaddle(fField);
+        gFieldXv = max(gFieldXv, min(xvTurret, sqrt(1.0 - hs * hs)));
+    }
     gFieldCore = coreF;
     return 1;
 }

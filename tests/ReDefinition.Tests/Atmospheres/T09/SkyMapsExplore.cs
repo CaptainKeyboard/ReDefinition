@@ -240,8 +240,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
                             case "rainMin": m.RainMin = v; break;
                             case "scatter": m.Scatter = v; break;
                             case "scatterDepths": m.ScatterDepths = v; break;
-                            case "scatterSoft": m.ScatterSoft = v; break;
-                            case "rainKeepFrom": m.RainKeepFrom = v; break;
+                            case "scatterSoft": m.ScatterSoft = v; break;                            case "rainKeepFrom": m.RainKeepFrom = v; break;
                             case "rainKeepFullAt": m.RainKeepFullAt = v; break;
                             case "rainMinFrom": m.RainMinFrom = v; break;
                             case "rainMinFullAt": m.RainMinFullAt = v; break;

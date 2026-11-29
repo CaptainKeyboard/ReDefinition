@@ -166,15 +166,18 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
                 Assert.IsFalse(none.Body);
                 double xOne = one.XBest / CloudCells.EdgeX, xMore = more.XBest / CloudCells.EdgeX;   // 0 the body's middle, 1 its edge
                 Assert.IsTrue(xOne <= 1.0 + 1e-9 && xMore <= xOne + 1e-9, "the surplus moves no place outward: " + xOne + " -> " + xMore);
+                Assert.IsTrue(xMore <= Math.Sqrt(1.0 - CloudField.HeapSaddle * CloudField.HeapSaddle) + 1e-9, "a closed heap has no pit: every place is cloud up to the saddle: " + xMore);
                 sumAtOne += xOne;
                 sumWithSurplus += xMore;
                 if (xOne > 0.8) nearEdgeAtOne++;
                 if (xMore > 0.8) nearEdgeWithSurplus++;
             }
-            // The field's gradient is not bounded, so a steep place can stay near an edge: the count falls to a small part, it is not asserted to be none.
-            Assert.IsTrue(nearEdgeAtOne > 20, "at a share of exactly 1 some places still lie at an edge: " + nearEdgeAtOne);
-            Assert.IsTrue(nearEdgeWithSurplus * 20 <= nearEdgeAtOne, "a map 0.3 above the full share leaves at most a twentieth of them: " + nearEdgeAtOne + " -> " + nearEdgeWithSurplus);
-            Assert.IsTrue(sumWithSurplus < 0.5 * sumAtOne, "the mean distance from the middle falls: " + sumAtOne / n + " -> " + sumWithSurplus / n);
+            // Since WOLKEN-KONZEPT F2 (2026-11-28) a closed layer is a heap: no place is a pit (every place is cloud at least up to the heap's saddle height),
+            // and the heap keeps the domes of its clouds instead of closing to one plateau (until then the surplus pushed every place to the full height).
+            double saddle = Math.Sqrt(1.0 - CloudField.HeapSaddle * CloudField.HeapSaddle);
+            Assert.IsTrue(sumWithSurplus <= sumAtOne + 1e-9, "the surplus moves no place outward on the mean: " + sumAtOne / n + " -> " + sumWithSurplus / n);
+            Assert.IsTrue(nearEdgeAtOne >= nearEdgeWithSurplus && saddle > 0.0, "the surplus brings no place nearer an edge: " + nearEdgeAtOne + " -> " + nearEdgeWithSurplus);
+            Assert.IsTrue(sumWithSurplus / n > 0.1, "the heap keeps its domes and saddles, it is not one plateau: mean " + sumWithSurplus / n);
         }
 
         // The map coordinate of a place given in metres east and north of the map's origin on the layer's sphere.

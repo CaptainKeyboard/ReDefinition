@@ -156,9 +156,12 @@ namespace ReDefinition.Atmospheres
                     double latDeg = Math.Asin(Math.Max(-1.0, Math.Min(1.0, z / r))) * (180.0 / Math.PI);
                     double lonDeg = Math.Atan2(y, x) * (180.0 / Math.PI);
                     double u = (lonDeg - layer.MapShiftDeg + 180.0) / 360.0, v = (90.0 - latDeg) / 180.0;
+                    // the clouds travel with their layer's wind (WOLKEN-KONZEPT F3): the sun at the vessel is dimmed by the cloud the picture shows there
+                    double driftE, driftN;
+                    CloudFieldDrift.Of(layerIndex, out driftE, out driftN);
                     int cloud = CloudField.Cloud(field, fieldSize, form, fieldCos, fieldSin, covMap, layer.EffectiveCoverage,
                                                  Math.Max(layer.EffectiveEdgeSoftness, 1e-4f), layerAmount, u, v, layerRm[layerIndex],
-                                                 (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM), out read);
+                                                 (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM), out read, driftE, driftN);
                     // The point's height in the body by the type's outline, then the body's reach (the shaders' FormHeight and FieldBody).
                     if (cloud != 0)
                         cloud = CloudField.Body(ref read, table.FormHeight(formType, (layerShare - b) / (tp - b) / read.Top), (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM),
