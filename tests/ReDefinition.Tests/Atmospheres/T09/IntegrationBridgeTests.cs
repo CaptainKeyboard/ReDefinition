@@ -87,7 +87,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
         private static CloudLayerSpec Spec(string name, float inner, float outer, string group = "")
         {
             var type = new CloudTypeSpec("Slab", 0f, 1f, 0.3f, new Curve(new[] { 0f, 1f }, new[] { 1f, 1f }));
-            return new CloudLayerSpec(name, inner, outer, 0.01f, LayerKind.Weather, group, 0.5f, 0.15f, 0f, float.PositiveInfinity, 1f, 0.3f, 1000f,
+            return new CloudLayerSpec(name, inner, outer, 0.01f, LayerKind.Weather, group, 0.5f, 0.15f, 0f, float.PositiveInfinity, 0.3f, 1000f,
                                       new[] { type });
         }
 

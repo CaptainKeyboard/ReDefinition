@@ -210,7 +210,6 @@ namespace ReDefinition.Atmospheres
             Coverage = 1f;
             EdgeSoftness = 0.15f;
             FadeFarM = float.PositiveInfinity;
-            ShadowStrength = 1f;
             CoverageMapHandle = -1;
             TypeMapHandle = -1;
         }
@@ -494,8 +493,6 @@ namespace ReDefinition.Atmospheres
         // The distance range over which the layer's density fades to zero, m (P64); Infinity: no fade.
         internal float FadeNearM { get; set; }
         internal float FadeFarM { get; set; }
-        // How strongly the layer shades the ground and the other layers, 0 to 1 (read by the cloud shadows).
-        internal float ShadowStrength { get; set; }
         // Handles of the coverage and the type map in the owner's map store (the painter's R8 targets); -1: no map (coverage 1 and the
         // first type everywhere).
         internal int CoverageMapHandle { get; set; }

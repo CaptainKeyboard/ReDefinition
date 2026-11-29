@@ -95,7 +95,7 @@ namespace ReDefinition.Atmospheres
             double x, y, z, sx, sy, sz;
             Position(c.Source.BodyRadiusM, lat, lon, out x, out y, out z);
             SunTowards(lat, lon, elevation, SunAzimuthDeg, out sx, out sy, out sz);
-            return c.Reference.LayerOpticalDepth(layer, x, y, z, sx, sy, sz, double.MaxValue) * c.Source.LayerAt(layer).ShadowStrength;
+            return c.Reference.LayerOpticalDepth(layer, x, y, z, sx, sy, sz, double.MaxValue);
         }
 
         // The five places of the brief round (lat0, lon0): under a broken field, at an edge, under a closed cloud layer, behind a layer pair, at the terminator. Each is the
@@ -274,9 +274,8 @@ namespace ReDefinition.Atmospheres
                 string line = "lat " + w[1].ToString("0.0") + " lon " + w[2].ToString("0.0") + " T field " + w[3].ToString("0.000") + " ray " + w[4].ToString("0.000");
                 for (int l = 0; l < pack.LayerCount; l++)
                 {
-                    CloudLayerDef def = source.LayerAt(pack.Entries[l].StackIndex);
-                    double field = reference.LayerOpticalDepth(pack.Entries[l].StackIndex, x, y, z, sx, sy, sz, double.MaxValue) * def.ShadowStrength;
-                    double rays = RtCloudRayMath.LayerTau(pack, l, x, y, z, sx, sy, sz, double.MaxValue) * def.ShadowStrength;
+                    double field = reference.LayerOpticalDepth(pack.Entries[l].StackIndex, x, y, z, sx, sy, sz, double.MaxValue);
+                    double rays = RtCloudRayMath.LayerTau(pack, l, x, y, z, sx, sy, sz, double.MaxValue);
                     float cover, type;
                     source.SampleMaps(pack.Entries[l].StackIndex, w[1], w[2], out cover, out type);
                     double packCover, tauFull, baseW, topW;

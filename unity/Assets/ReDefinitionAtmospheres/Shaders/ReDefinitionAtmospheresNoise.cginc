@@ -256,9 +256,9 @@ float NoiseShareAt(int li, float3 pc, float scale, float3 flow, float cov, float
     // displaced, strain 1, the tile not repeated); the compile budget P4 freed is what pays for it.
     // PERF (WOLKEN-KONZEPT D9, 2026-11-29): a light march's deeper taps (light 1) take the one plain read; the blended and the plain read are different
     // functions point by point, so a tap there sees a slightly different cloud than the one drawn, which averages out over the deeper, longer path. The
-    // first taps at the surface (light 2) keep the blend: they see the drawn cloud. The clean A/B (PRUEFPROTOKOLL 424) found no artefact with the
-    // plain read there, only some sunlit faces brighter; it is a measured option of +0.6 ms in the dense sky from above.
-    [branch] if (DEV(_BlendP.x, 1.0) > 0.5 && light != 1)
+    // first taps at the surface (light 2) take the plain read too since 2026-11-29 (PRUEFPROTOKOLL 424 and 430: the clean A/B found no artefact, only some
+    // sunlit faces brighter; +0.6 ms in the dense sky from above, the room the gate needed after F6); only the march's own sample (light 0) blends.
+    [branch] if (DEV(_BlendP.x, 1.0) > 0.5 && light == 0)
     {
         n = NoiseBlend(li, qb, periodUse, lodUse, chUse).x;
     }

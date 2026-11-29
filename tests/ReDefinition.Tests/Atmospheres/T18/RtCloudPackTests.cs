@@ -169,7 +169,6 @@ namespace ReDefinition.Tests.Atmospheres.T18
         public void EntriesCarryTheTightShellTheStrengthAndTheLiveFields()
         {
             var s = new LatLonSource(PackScenes.Kerbin).Add("low", 1000, 3000, 1.0, (a, b) => 1.0).Add("high", 7000, 8000, 0.5, (a, b) => 1.0);
-            s.LayerAt(1).ShadowStrength = 0.6f;
             s.LayerAt(1).HeightDownM = 50f;
             s.LayerAt(1).HeightUpM = 300f;
             RtCloudLayerEntry low = RtCloudPackDriver.EntryFor(s, 0), high = RtCloudPackDriver.EntryFor(s, 1);
@@ -177,7 +176,7 @@ namespace ReDefinition.Tests.Atmospheres.T18
             Assert.AreEqual(PackScenes.Kerbin + 3000, low.OuterRadiusM, 1e-3);
             Assert.AreEqual(PackScenes.Kerbin + 6950, high.InnerRadiusM, 1e-2, "the height variation widens the shell down");
             Assert.AreEqual(PackScenes.Kerbin + 8300, high.OuterRadiusM, 1e-2, "and up");
-            Assert.AreEqual(0.6f, high.ShadowStrength);
+            Assert.AreEqual(1f, high.ShadowStrength, "the header's strength slot is always 1 (no shadow factor, WOLKEN-KONZEPT F6a)");
             Assert.AreEqual(1f, low.ShadowStrength);
             Assert.AreEqual("high", high.Name);
             Assert.IsTrue(float.IsPositiveInfinity(low.FadeFarM), "no fade by default");
@@ -272,12 +271,10 @@ namespace ReDefinition.Tests.Atmospheres.T18
             driver.Tick(s, s.Tables(), settings);
             Assert.AreEqual(live, pack.LiveVersion, "nothing changed");
             s.LayerAt(0).MapShiftDeg = 12.5f;
-            s.LayerAt(0).ShadowStrength = 0.4f;
             driver.Tick(s, s.Tables(), settings);
             Assert.AreSame(pack, driver.Current, "no new pack");
             Assert.AreEqual(1, driver.Stats.BakesDone);
             Assert.AreEqual(12.5f, pack.Entries[0].MapShiftDeg);
-            Assert.AreEqual(0.4f, pack.Entries[0].ShadowStrength);
             Assert.IsTrue(pack.LiveVersion > live);
         }
 

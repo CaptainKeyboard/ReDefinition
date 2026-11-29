@@ -173,7 +173,7 @@ namespace ReDefinition.Atmospheres
 
         internal static void Live(RtCloudLayerEntry e, CloudLayerDef layer)
         {
-            e.ShadowStrength = layer.ShadowStrength;
+            // (e.ShadowStrength stays 1, its default: a layer has no shadow factor, WOLKEN-KONZEPT F6a; the header slot stays for the native reader until K5.)
             e.Coverage = layer.EffectiveCoverage;
             e.EdgeSoftness = layer.EffectiveEdgeSoftness;
             e.ClearSkyK = layer.ClearSkyK;
@@ -194,9 +194,9 @@ namespace ReDefinition.Atmospheres
             for (int i = 0; i < pack.LayerCount && i < source.LayerCount; i++)
             {
                 RtCloudLayerEntry e = pack.Entries[i];
-                float strength = e.ShadowStrength, shift = e.MapShiftDeg, near = e.FadeNearM, far = e.FadeFarM, coverage = e.Coverage, soft = e.EdgeSoftness, clearK = e.ClearSkyK, power = e.WaterPower;
+                float shift = e.MapShiftDeg, near = e.FadeNearM, far = e.FadeFarM, coverage = e.Coverage, soft = e.EdgeSoftness, clearK = e.ClearSkyK, power = e.WaterPower;
                 Live(e, source.LayerAt(e.StackIndex));
-                if (strength != e.ShadowStrength || shift != e.MapShiftDeg || near != e.FadeNearM || far != e.FadeFarM || coverage != e.Coverage
+                if (shift != e.MapShiftDeg || near != e.FadeNearM || far != e.FadeFarM || coverage != e.Coverage
                     || soft != e.EdgeSoftness || clearK != e.ClearSkyK || power != e.WaterPower) changed = true;
             }
             if (changed) pack.LiveVersion = ++counter;

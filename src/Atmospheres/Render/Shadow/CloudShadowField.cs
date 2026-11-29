@@ -35,17 +35,12 @@ namespace ReDefinition.Atmospheres
 
         internal ICloudLayerSource Source { get { return source; } }
 
-        // The optical depth along the ray o + t d for t from 0 to tMax, all layers, each scaled by its ShadowStrength. No distance fade:
-        // the fade belongs to the camera's picture, not to the sun.
-        internal double PathOpticalDepth(double ox, double oy, double oz, double dx, double dy, double dz, double tMax, bool withStrength = true)
+        // The optical depth along the ray o + t d for t from 0 to tMax, all layers: the clouds' own (WOLKEN-KONZEPT F6a: no per-layer shadow factor; until
+        // 2026-11-29 the cfg key shadowStrength scaled it, the cirrus' by 0.15). No distance fade: the fade belongs to the camera's picture, not to the sun.
+        internal double PathOpticalDepth(double ox, double oy, double oz, double dx, double dy, double dz, double tMax)
         {
             double tau = 0.0;
-            for (int i = 0; i < source.LayerCount; i++)
-            {
-                CloudLayerDef layer = source.LayerAt(i);
-                if (withStrength && layer.ShadowStrength <= 0f) continue;
-                tau += LayerOpticalDepth(i, ox, oy, oz, dx, dy, dz, tMax) * (withStrength ? layer.ShadowStrength : 1f);
-            }
+            for (int i = 0; i < source.LayerCount; i++) tau += LayerOpticalDepth(i, ox, oy, oz, dx, dy, dz, tMax);
             return tau;
         }
 
@@ -114,8 +109,7 @@ namespace ReDefinition.Atmospheres
             double la = latDeg * Math.PI / 180.0, lo = lonDeg * Math.PI / 180.0;
             double ux = Math.Cos(la) * Math.Cos(lo), uy = Math.Cos(la) * Math.Sin(lo), uz = Math.Sin(la);
             double r = source.BodyRadiusM + altitudeM;
-            // The physical optical depth: the layers' shadow strength is a look setting of the shadow and does not scale it.
-            return PathOpticalDepth(ux * r, uy * r, uz * r, ux, uy, uz, double.MaxValue, false);
+            return PathOpticalDepth(ux * r, uy * r, uz * r, ux, uy, uz, double.MaxValue);
         }
     }
 

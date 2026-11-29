@@ -109,7 +109,7 @@ namespace ReDefinition.Atmospheres
     internal sealed class CloudLayerSpec
     {
         internal CloudLayerSpec(string name, float innerAltitudeM, float outerAltitudeM, float sigmaPerM, LayerKind kind, string group, float coverage,
-            float edgeSoftness, float fadeNearM, float fadeFarM, float shadowStrength, float noiseAmount, float noiseScaleM, IEnumerable<CloudTypeSpec> types)
+            float edgeSoftness, float fadeNearM, float fadeFarM, float noiseAmount, float noiseScaleM, IEnumerable<CloudTypeSpec> types)
         {
             Name = name ?? "";
             InnerAltitudeM = innerAltitudeM;
@@ -121,7 +121,6 @@ namespace ReDefinition.Atmospheres
             EdgeSoftness = edgeSoftness;
             FadeNearM = fadeNearM;
             FadeFarM = fadeFarM;
-            ShadowStrength = shadowStrength;
             NoiseAmount = noiseAmount;
             NoiseScaleM = noiseScaleM;
             Types = SchemaList.Of(types);
@@ -139,7 +138,7 @@ namespace ReDefinition.Atmospheres
         internal float EdgeSoftness { get; }
         internal float FadeNearM { get; }
         internal float FadeFarM { get; }
-        internal float ShadowStrength { get; }
+        // (No shadow factor: a layer's shadow is its clouds' optical depth; the cfg key shadowStrength went in WOLKEN-KONZEPT F6a.)
         internal float NoiseAmount { get; }
         internal float NoiseScaleM { get; }
         // The type value of the layer where no precipitation falls (cfg key fairType, 0 to 1 over the type table; -1: the precipitation level itself, so the first type).
@@ -224,7 +223,6 @@ namespace ReDefinition.Atmospheres
                 EdgeSoftness = EdgeSoftness,
                 FadeNearM = FadeNearM,
                 FadeFarM = FadeFarM,
-                ShadowStrength = ShadowStrength,
                 NoiseAmount = NoiseAmount,
                 NoiseScaleM = NoiseScaleM,
                 FairType = FairType,

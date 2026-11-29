@@ -189,6 +189,15 @@ namespace ReDefinition.Atmospheres
         internal LayerMapStore Maps { get; } = new LayerMapStore();
         // The height maps of the layers (package T13); a neutral array until a layer has maps.
         internal HeightMapStore Heights { get; } = new HeightMapStore();
+
+        // The height variation's uniforms (BaseHeight.cginc: _LayerH, _LayerH2, _HeightMaps) on a material: the layer pass's own and the cloud shadow's (WOLKEN-KONZEPT F6b:
+        // the shadow reads the same heights through the same code).
+        internal void BindHeights(Material m)
+        {
+            m.SetVectorArray(IdLayerH, layerH);
+            m.SetVectorArray(IdLayerH2, layerH2);
+            if (Heights.Maps != null) m.SetTexture(IdHeightMaps, Heights.Maps);
+        }
         // The noise volumes and the shape model's numbers (package T02); the driver advances them once per frame (Noise.Advance).
         internal LayerNoise Noise { get; } = new LayerNoise();
 
@@ -452,9 +461,7 @@ namespace ReDefinition.Atmospheres
             m.SetVectorArray(IdLayerC, layerC);
             m.SetVectorArray(IdLayerD, layerD);
             m.SetVectorArray(IdLayerE, layerE);
-            m.SetVectorArray(IdLayerH, layerH);
-            m.SetVectorArray(IdLayerH2, layerH2);
-            if (Heights.Maps != null) m.SetTexture(IdHeightMaps, Heights.Maps);
+            BindHeights(m);
             if (Maps.Coverage != null)
             {
                 m.SetTexture(IdCovMaps, Maps.Coverage);

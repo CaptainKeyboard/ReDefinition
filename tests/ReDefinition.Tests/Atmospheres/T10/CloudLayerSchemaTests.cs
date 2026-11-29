@@ -198,7 +198,6 @@ namespace ReDefinition.Tests.Atmospheres.T10
                 Assert.AreEqual(spec.InnerAltitudeM, def.InnerAltitudeM);
                 Assert.AreEqual(spec.OuterAltitudeM, def.OuterAltitudeM);
                 Assert.AreEqual(spec.Types.Count, def.Types.Count);
-                Assert.AreEqual(spec.ShadowStrength, def.ShadowStrength);
                 Assert.AreEqual(spec.Coverage, def.Coverage);
                 float lo, hi;
                 def.TightAltitudes(out lo, out hi);
@@ -221,11 +220,11 @@ namespace ReDefinition.Tests.Atmospheres.T10
         }
 
         [TestMethod]
-        public void TheLayersAreOurOwnAndTheCirrusIsTheCheapKind()
+        public void TheLayersAreOurOwnAndTheCirrusIsTheCheapKindOfIce()
         {
             CloudLayerSpec cirrus = Kerbin().Layers.Single(l => l.Name == "Kerbin-cirrus");
             Assert.AreEqual(LayerKind.Cheap, cirrus.Kind);
-            Assert.IsTrue(cirrus.ShadowStrength < 0.5f, "thin ice cloud shades little");
+            Assert.IsTrue(cirrus.Ice, "cirrus is ice (its light: CloudLightMath.Ice)");
         }
 
         [TestMethod]

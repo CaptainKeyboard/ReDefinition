@@ -669,6 +669,7 @@ namespace ReDefinition.Atmospheres
             s.EmptyReachOn = f.EmptyReach && f.HasSurface;
             s.EmptyReach = renderer.Reach.Texture(f.EmptyReach);
             OwnCloudOptions.Apply(s, OwnCloudOptions.LiveSettings);
+            shadowRenderer.Pass = renderer;   // the region heights (WOLKEN-KONZEPT F6b)
             shadowRenderer.Upload(stack, renderer.Maps);
         }
 

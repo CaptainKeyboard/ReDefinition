@@ -88,10 +88,9 @@ namespace ReDefinition.Tests.Atmospheres.T18
             CloudShadowField closedLayerField = closedLayer.Field(16);
             Report(closedLayer, closedLayerPack, closedLayerField, new Place { Name = "p3 closed layer", Lat = 0.0, Lon = 0.0, Alt = 0.0, Elevation = 45.0, Azimuth = 90.0 });
 
-            // p4 behind a layer pair: the broken low layer and a high cloud layer of strength 0.8, one sun ray through both.
+            // p4 behind a layer pair: the broken low layer and a high cloud layer, one sun ray through both.
             var pair = new LatLonSource(PackScenes.Kerbin).Add("low", 1500, 3500, 1.5, PackScenes.Noise(11, 12))
                                                          .Add("high", 7000, 8000, 0.5, PackScenes.OnMap((lat, lon) => Math.Abs(lat) < 60 && Math.Abs(lon) < 60 ? 1.0 : 0.0));
-            pair.LayerAt(1).ShadowStrength = 0.8f;
             RtCloudPack pairPack = PackScenes.Bake(pair, pair.Tables());
             CloudShadowField pairField = pair.Field(16);
             Place p4 = Find(pair, pairField, "p4 layer pair", Lat0, 0.0, 20.0, 0.05, 45.0, 90.0, 0.2, 0.5);
@@ -213,12 +212,11 @@ namespace ReDefinition.Tests.Atmospheres.T18
         public void TheViewOpacityIsTheCloudsCoverageAlongARay()
         {
             var s = new LatLonSource(PackScenes.Kerbin).Add("low", 1500, 3500, 1.0, (a, b) => 1.0).Add("high", 7000, 8000, 0.5, (a, b) => 1.0);
-            s.LayerAt(0).ShadowStrength = 0.0f;
             RtCloudPack pack = PackScenes.Bake(s, s.Tables());
             double x, y, z, sx, sy, sz;
             s.Position(0.0, 0.0, 0.0, out x, out y, out z);
             LatLonSource.SunTowards(0.0, 0.0, 90.0, 0.0, out sx, out sy, out sz);
-            // The view ignores the shadow strength: both layers count.
+            // Both layers count.
             Assert.AreEqual(1.0 - Math.Exp(-1.5), RtCloudRayMath.ViewOpacity(pack, x, y, z, sx, sy, sz, double.MaxValue), 0.01);
             // Up to a distance that ends below the high layer: the low one only.
             Assert.AreEqual(1.0 - Math.Exp(-1.0), RtCloudRayMath.ViewOpacity(pack, x, y, z, sx, sy, sz, 5000.0), 0.01);

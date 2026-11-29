@@ -77,7 +77,12 @@ namespace ReDefinition.Atmospheres
             IdReachCov = Shader.PropertyToID("_CsReachCov"), IdReachType = Shader.PropertyToID("_CsReachType"),
             IdDepthHalf = Shader.PropertyToID("_CsDepthHalf"),
             IdShadowHalf = Shader.PropertyToID("_CsShadowHalf"), IdNoiseD = Shader.PropertyToID("_CsNoiseD"), IdPlanetR = Shader.PropertyToID("_CsPlanetR"),
-            IdCovReach = Shader.PropertyToID("_CsCovReach"), IdFormP = Shader.PropertyToID("_CsFormP"), IdDecay = Shader.PropertyToID("_CsDecay");
+            IdCovReach = Shader.PropertyToID("_CsCovReach"), IdFormP = Shader.PropertyToID("_CsFormP"), IdDecay = Shader.PropertyToID("_CsDecay"),
+            IdNoHeights = Shader.PropertyToID("_LayerH2");
+        private readonly Vector4[] noHeights = new Vector4[CloudLayerDef.MaxLayers];
+
+        // The layer pass whose region heights the shadow reads (WOLKEN-KONZEPT F6b; set by OwnCloudModule; null: no heights).
+        internal LayerRenderer Pass;
 
         private readonly Vector4[] layerA = new Vector4[CloudLayerDef.MaxLayers], layerB = new Vector4[CloudLayerDef.MaxLayers],
             layerC = new Vector4[CloudLayerDef.MaxLayers], layerD = new Vector4[CloudLayerDef.MaxLayers],
@@ -175,7 +180,7 @@ namespace ReDefinition.Atmospheres
                 float tightInner, tightOuter;
                 layer.TightAltitudes(out tightInner, out tightOuter);
                 layerA[l] = new Vector4(layer.InnerAltitudeM, layer.OuterAltitudeM, tightInner, tightOuter);
-                layerB[l] = new Vector4(layer.EffectiveSigmaPerM, layer.EffectiveCoverage, layer.EffectiveEdgeSoftness, layer.ShadowStrength);
+                layerB[l] = new Vector4(layer.EffectiveSigmaPerM, layer.EffectiveCoverage, layer.EffectiveEdgeSoftness, 0f);
                 layerC[l] = new Vector4(layer.ClearSkyK, layer.EffectiveWaterPower - 1f, layer.CoverageMapHandle < 0 && layer.TypeMapHandle < 0 ? -1f : l, table.Count);
                 layerD[l] = new Vector4(0f, 0f, 0f, layer.MapShiftDeg);
                 // The noise numbers as the layer pass has them (LayerRenderer: amount, 1 / scale, erosion, map shift), the erosion 0: the shape alone, as the pass's light march reads it.
@@ -200,8 +205,9 @@ namespace ReDefinition.Atmospheres
                     int cumuliform = table.CumuliformOfType(t);
                     if (cumuliform > 0 && Noise != null) Noise.RequestCumuliform();
                     info[l * CloudLayerDef.MaxTypes + t] = new Color(b, top, table.EdgeOfType(t), cumuliform);
-                    // w: the type's cloud form (CloudField.cs), as the layer pass's second row: the shadow draws the field's clouds where the pass does.
-                    info[(CloudLayerDef.MaxLayers + l) * CloudLayerDef.MaxTypes + t] = new Color(table.SmoothingOfType(t), 0f, 0f, table.FormInfoOfType(t));
+                    // w: the type's cloud form (CloudField.cs), as the layer pass's second row: the shadow draws the field's clouds where the pass does; y: the type's erosion
+                    // (the height variation's ragged base scales with it, WOLKEN-KONZEPT F6b).
+                    info[(CloudLayerDef.MaxLayers + l) * CloudLayerDef.MaxTypes + t] = new Color(table.SmoothingOfType(t), e, 0f, table.FormInfoOfType(t));
                 }
             }
             profileTexture.SetPixelData(profile, 0);
@@ -245,6 +251,9 @@ namespace ReDefinition.Atmospheres
             m.SetVectorArray(IdNoiseD, noise ? noiseD : noiseOff);
             m.SetFloat(IdPlanetR, (float)(f.RadiusUnits * f.MetresPerUnit));
             m.SetFloat(IdDecay, (float)CloudShadowMath.DiffuseDecay);
+            // The layer pass's region heights (WOLKEN-KONZEPT F6b); without the pass the layers have none here (_LayerH2.y 0).
+            if (Pass != null) Pass.BindHeights(m);
+            else m.SetVectorArray(IdNoHeights, noHeights);
             m.SetVector(IdForced, new Vector4(Tuning.Get(TuneTestFactor, -1f), 0f, 0f, 0f));
             // The test switches' variant (CloudDevVariant): the noise's switches are on this material only while the noise is bound; without it the noise is not read. The forced
             // factor (shadow.testFactor) needs the variant with or without the noise (the bug hunt 309: it had no effect without the noise; the noise's amounts are 0 then).

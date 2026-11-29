@@ -44,7 +44,7 @@ Shader "ReDefinition/AtmospheresCloudShadow"
         float4 _CsParams2;       // x: weight of the diffuse floor in the mask (0: the pure direct beam), y: share of the lit colour that is the sun's direct light (forward path), z: 1 where the shadow reads the pass's shape (the types' LIFT with the shape noise), 0 for the map alone,
                                  // w: 1 where the march leaps over the empty reach (OPT2: the layer pass's empty-reach maps are bound and the body has a surface), 0 every midpoint is read
         float4 _CsLayerA[4];     // inner altitude, outer altitude, tight inner altitude, tight outer altitude (m)
-        float4 _CsLayerB[4];     // sigma per m, coverage, edge softness, shadow strength
+        float4 _CsLayerB[4];     // sigma per m, coverage, edge softness, w unused (the shadow strength went, WOLKEN-KONZEPT F6a)
         float4 _CsLayerC[4];     // clear-sky K of the map value (0: off), water exponent minus 1, map slice (< 0: no map), type count
         float4 _CsLayerD[4];     // x steps per span of the layer, y, z unused, w map shift (degrees)
         sampler2D _CsTypeProfile;
@@ -135,6 +135,9 @@ Shader "ReDefinition/AtmospheresCloudShadow"
         #define _PlanetR _CsPlanetR
         #include "ReDefinitionAtmospheresNoise.cginc"
         #include "CloudCells.cginc"
+        // WOLKEN-KONZEPT F6b: the layer pass's own height code (T13: the region heights move a type's base and top; its uniforms _LayerH, _LayerH2 and _HeightMaps are
+        // the pass's, CloudShadowRenderer binds them from LayerRenderer), so the shadow is cast by the slab the sky shows. Its CPU twin HeightDensity has them too.
+        #include "ReDefinitionAtmospheresBaseHeight.cginc"
 
         // The layer pass's four profile channels (master plan 43): r the type's density profile at the height share h, g its noise scale factor, b its extra noise amount, a its LIFT
         // (the height-shaped threshold of the type, in units of the type's headroom).
@@ -156,6 +159,12 @@ Shader "ReDefinition/AtmospheresCloudShadow"
         float TypeSmoothing(int li, int type)
         {
             return tex2Dlod(_CsTypeInfo, float4((type + 0.5) / MAXT, (li + MAXL + 0.5) / (2.0 * MAXL), 0, 0)).x;
+        }
+
+        // y the type's erosion (the height variation's ragged base scales with it, as in the pass's TypeSlab; the shadow itself reads no erosion).
+        float TypeErosion(int li, int type)
+        {
+            return tex2Dlod(_CsTypeInfo, float4((type + 0.5) / MAXT, (li + MAXL + 0.5) / (2.0 * MAXL), 0, 0)).y;
         }
 
         // The type's form slot (the second row's w, CloudShadowRenderer; 0: none; TypeForm reads the slot's numbers): the CLOUD FIELD's clouds (CloudField.cs) as the layer pass draws them.
@@ -185,7 +194,11 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             gCellX = -1.0;
             float inner = _CsLayerA[li].x, outer = _CsLayerA[li].y;
             float share = (alt - inner) / (outer - inner);
-            if (share < 0 || share > 1) return 0;
+            // The height variation lets a base reach below the inner altitude and a top above the outer one (the pass's LayerDensityCore).
+            bool heightOn = _LayerH2[li].y > 0;
+            float reachDown = heightOn ? HeightReachDown(li) / (outer - inner) : 0.0;
+            float reachUp = heightOn ? HeightReachUp(li) / (outer - inner) : 0.0;
+            if (share < -reachDown || share > 1 + reachUp) return 0;
             float slice = _CsLayerC[li].z;
             float cov = 1.0, typeValue = 0.0;
             float edge = max(_CsLayerB[li].z, 1e-4);
@@ -220,6 +233,15 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             gCumuliformPreset = (int)(f < 0.5 ? ia.w : ib.w);
             gNoiseSm = lerp(TypeSmoothing(li, ta), TypeSmoothing(li, tb), f);
             float b = lerp(ia.x, ib.x, f), tp = lerp(ia.y, ib.y, f);
+            // The region heights move the type's base and top (the pass's TypeSlab; WOLKEN-KONZEPT F6b).
+            [branch] if (heightOn)
+            {
+                float2 uvH = slice >= 0 ? uvField : MapUv(pc, _CsLayerD[li].w);
+                float lb, lt;
+                if (!HeightLocalBaseTop(li, pc, uvH, b, tp, lerp(TypeErosion(li, ta), TypeErosion(li, tb), f), outer - inner, share, lb, lt)) return 0;
+                b = lb;
+                tp = lt;
+            }
             if (share < b || share > tp || tp <= b) return 0;
             // The macro shape as the pass reads it: the type's LIFT lowers the map at this height by its share of the layer's headroom (the pass's cov -= lift * (coverage + noise bound + 0.5 edge);
             // _CsParams2.z is 1 where the shadow reads the pass's shape, 0 for the map alone).
@@ -263,7 +285,8 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             return _CsLayerB[li].x * s * pf.x;
         }
 
-        // The optical depth along the ray o + t d (o relative to the planet's centre, metres) to tmax, all layers, each times its shadow strength.
+        // The optical depth along the ray o + t d (o relative to the planet's centre, metres) to tmax, all layers: the clouds' own (WOLKEN-KONZEPT F6a: no
+        // per-layer shadow factor; until 2026-11-29 the cfg key shadowStrength, _CsLayerB.w, scaled it).
         float PathTau(float3 o, float3 d, float tmax, float radius)
         {
             float tau = 0;
@@ -271,8 +294,6 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             [loop] for (int li = 0; li < MAXL; li++)
             {
                 if (li >= layers) break;
-                float strength = _CsLayerB[li].w;
-                if (strength <= 0) continue;
                 // The steps of a span of this layer (CloudShadowStepPolicy.Count on the CPU: the steps per span scaled by the widening of the layer's
                 // interval, up to MAXSTEPS), set per layer by the renderer.
                 int steps = max(1, (int)(_CsLayerD[li].x + 0.5));
@@ -295,7 +316,7 @@ Shader "ReDefinition/AtmospheresCloudShadow"
                         if (reachM > 0.0) i += (int)min(floor(reachM / dt), (float)MAXSTEPS);
                     }
                 }
-                tau += layerTau * strength;
+                tau += layerTau;
             }
             return tau;
         }

@@ -392,16 +392,14 @@ namespace ReDefinition.Tests
         }
 
         [TestMethod]
-        public void ALayersShadowStrengthScalesItsOpticalDepthOnTheSunPath()
+        public void ALayersShadowIsItsWholeOpticalDepthOnTheSunPath()
         {
+            // WOLKEN-KONZEPT F6a: no shadow factor; a slab of depth 2 under a sun at the zenith passes exp(-2) of the beam
             var s = ShadowScenes.Slab(2.0);
-            s.LayerAt(0).ShadowStrength = 0.5f;
             CloudShadowField f = ShadowScenes.Field(s, 1);
             double sx, sy, sz;
             ShadowScenes.SunEast(90.0, out sx, out sy, out sz);
-            Assert.AreEqual(Math.Exp(-1.0), ShadowScenes.Transmission(f, 0.0, 0.0, 0.0, sx, sy, sz), 1e-3);
-            s.LayerAt(0).ShadowStrength = 0f;
-            Assert.AreEqual(1.0, ShadowScenes.Transmission(f, 0.0, 0.0, 0.0, sx, sy, sz), 1e-12);
+            Assert.AreEqual(Math.Exp(-2.0), ShadowScenes.Transmission(f, 0.0, 0.0, 0.0, sx, sy, sz), 2e-3);
         }
 
         [TestMethod]

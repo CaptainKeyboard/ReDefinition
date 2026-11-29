@@ -109,7 +109,8 @@ namespace ReDefinition.Atmospheres
         public double InnerRadiusM, OuterRadiusM, MiddleRadiusM;
         // How far the height variation reaches below and above the type table's shell, m (already in the radii).
         public float HeightDownM, HeightUpM;
-        // How strongly the layer shades the ground and the other layers, 0 to 1 (the same number the cloud shadow of T04 reads).
+        // The header's strength slot: always 1 (a layer has no shadow factor since WOLKEN-KONZEPT F6a; the slot stays for the native reader until the RT pack's
+        // description is renewed in K5).
         public float ShadowStrength = 1f;
         // The coverage threshold and the edge softness the shape is formed with now (the layer's EffectiveCoverage and EffectiveEdgeSoftness: the runtime
         // coverage shift and the look knobs are in them).

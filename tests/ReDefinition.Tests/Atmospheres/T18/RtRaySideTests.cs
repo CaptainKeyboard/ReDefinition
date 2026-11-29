@@ -34,7 +34,6 @@ namespace ReDefinition.Tests.Atmospheres.T18
             var source = new LatLonSource(PackScenes.Kerbin)
                 .Add("low", 1500, 3000, 4.0, PackScenes.Broken(6, 4))
                 .Add("high", 6000, 7000, 2.0, PackScenes.Broken(3, 2));
-            source.LayerAt(1).ShadowStrength = 0.6f;
             source.LayerAt(1).MapShiftDeg = 12.5f;
             source.LayerAt(0).FadeFarM = 50000f;
             source.LayerAt(0).FadeNearM = 20000f;
@@ -60,7 +59,7 @@ namespace ReDefinition.Tests.Atmospheres.T18
             Assert.AreEqual(pack.Entries[0].FadeNearM, header[f0]);
             Assert.AreEqual(pack.Entries[0].FadeFarM, header[f0 + 1]);
             Assert.AreEqual(0f, header[f1 + 1], "no fade is written as far 0");
-            Assert.AreEqual(0.6f, header[(RayCloudLayout.GlobalTexels + RayCloudLayout.LayerTexels) * 2 + 2]);
+            Assert.AreEqual(1f, header[(RayCloudLayout.GlobalTexels + RayCloudLayout.LayerTexels) * 2 + 2], "the strength slot is always 1 (WOLKEN-KONZEPT F6a)");
             Assert.AreEqual(12.5f, header[(RayCloudLayout.GlobalTexels + RayCloudLayout.LayerTexels) * 2 + 7]);
         }
 
@@ -71,7 +70,6 @@ namespace ReDefinition.Tests.Atmospheres.T18
                 .Add("low", 1500, 3000, 6.0, PackScenes.Noise(3u, 12))
                 .Add("mid", 4000, 5500, 3.0, PackScenes.Noise(7u, 6))
                 .Add("high", 7000, 8000, 1.5, PackScenes.Broken(5, 3));
-            source.LayerAt(2).ShadowStrength = 0.5f;
             source.LayerAt(1).MapShiftDeg = 33f;
             RtCloudPack pack = PackScenes.Bake(source, source.Tables(), 256);
             var gpu = new ShaderPort(pack);
