@@ -57,10 +57,9 @@ namespace ReDefinition.WeatherPlayer
         public float flowAmplitude, rise;
         public int flowLooped;
         public float[] drift;
-        // The soft water content's per-layer numbers and the isotropic share of a Cheap or Fog layer (E40; the cfg keys softnessScale, waterPower, lightIsotropy).
-        public float softnessScale = 1f, waterPower = 2f, lightIsotropy;
-        // The side and back plateau of a Cheap or Fog layer's phase (the cfg key lightPlateau; 0: none).
-        public float lightPlateau;
+        // The soft water content's per-layer numbers (E40; the cfg keys softnessScale, waterPower) and the layer's ice (cfg key ice: 1 the ice's phase).
+        public float softnessScale = 1f, waterPower = 2f;
+        public int ice;
         // The width of the layer's cells for the sun's diffusion (E40 LM2; the cfg key lightCellWidth; 0: none).
         public float lightCellWidth;
         // The body of a cloud (the cfg keys cellBulge, cellBand, cellFine; below 0: the defaults of CloudLayerDef).
@@ -182,8 +181,6 @@ namespace ReDefinition.WeatherPlayer
         public LayersJobNoise noise;
         // The light of the pictures: sun colour, ambient above and below (rgb each).
         public float[] sunColour, ambientTop, ambientBottom;
-        // ambientGain above 0 replaces the gain of the sky radiance in the Cheap and Fog kinds' estimate (CloudLightSettings.AmbientGain).
-        public float ambientGain;
         // The backdrop of the colour pictures (the look sheet): sky colour at the horizon and at the zenith, the lit ground's albedo colour, the
         // exposure of the tone map (0: the default 1.2) and space (1: rays that miss the planet are black with a thin blue limb glow). Missing: the
         // fixed daylight backdrop.

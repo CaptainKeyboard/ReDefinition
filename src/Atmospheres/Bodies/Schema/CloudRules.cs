@@ -275,15 +275,10 @@ namespace ReDefinition.Atmospheres
         internal float SoftnessScale { get; set; } = 1f;
         // The exponent of the water content in the density: the layer's cfg key waterPower (2: the density grows with the square of the water; 1: thin sheets have no core).
         internal float WaterPower { get; set; } = 2f;
-        // The share of the sun's single scattering that a Cheap or Fog layer sends equally in all directions (cfg key lightIsotropy, 0 to 1, 0 = the water-drop phase of the
-        // global fit). Ice crystals scatter far more to the sides and back than a water drop does, which is why a thin cirrus sheet is bright seen from above; the shader's
-        // _LightL.w carries it (CloudLightSettings.LayerIsotropy). The lit kinds (Weather) take the light's law and ignore it.
-        internal float LightIsotropy { get; set; }
-        // The side and back plateau of a Cheap or Fog layer's phase function, in units of the isotropic phase (cfg key lightPlateau, 0 = none; the shader's _LightM.z), added to the lobes of
-        // the global fit after lightIsotropy has taken its share. An ice crystal scatters far more to the sides and back than the drop of the global fit (whose phase is 0.17 of the
-        // isotropic one at 120 degrees) and keeps its forward lobe: the isotropic share alone gives the plateau only by taking the forward lobe away in the same measure
-        // (E40 L6 light, the cirrus sweep: lightIsotropy 0.5 to 1 made a veil seen from above brighter by 37 % and the same veil toward the sun dimmer by 52 %).
-        internal float LightPlateau { get; set; }
+        // The layer is made of ice (cfg key ice): its medium is CloudLightMath.Ice (rough crystals: a featureless phase of the asymmetry 0.76, much side scattering;
+        // WOLKEN-KONZEPT F7c), the shader's _LightL.x (CloudLightSettings.LayerIce). (Until 2026-11-29 the keys lightIsotropy and lightPlateau bent the droplets'
+        // phase toward an ice crystal's by fitted shares.)
+        internal bool Ice { get; set; }
         // (The sky's light inside a lit layer's clouds is the light's law's, CloudLightMath.SkyShares: the cfg keys ambientMs and ambientDecay went with the model before, 2026-11-28.)
         // The width of the layer's clouds in m for the light's law in a lit (Weather) layer (cfg key lightCellWidth; the shader's _LightM.w): where a sample has no body of
         // its own (a type without a form, a field closed into a sheet) the cloud's optical half width is the extinction times half this, and a cloud of finite width loses

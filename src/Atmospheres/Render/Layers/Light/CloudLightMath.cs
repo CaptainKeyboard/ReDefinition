@@ -168,6 +168,34 @@ namespace ReDefinition.Atmospheres
         // The medium of the clouds (the droplets of DropletDiameterUm), once.
         internal static readonly LightMedium Droplets = DropletMedium(DropletDiameterUm);
 
+        // THE ICE (WOLKEN-KONZEPT F7c, 2026-11-29): cirrus' crystals are rough; their phase function is featureless (no 22 and 46 degree halos, much side
+        // scattering: Baran et al. 2015, ACP 15, 1105) with the asymmetry 0.75 to 0.78 (Cole et al. 2014, ACP 14, 3739: the global mean 0.77, the median 0.75 at
+        // 0.865 um; van Diedenhoven et al. 2014 as quoted by Baran: medians 0.76 to 0.78). The medium: one HG lobe of 0.76, nothing counted as unscattered (F 0:
+        // the march's depth is the true one), the diffuse part its delta-Eddington (f = g^2: K 1 - g^2, Gs g / (1 + g)); its decay 3 (1 - g) / 4.
+        internal const double IceAsymmetry = 0.76;
+
+        internal static LightMedium IceMedium(double g)
+        {
+            double gs = g / (1.0 + g);
+            return new LightMedium { G = g, F = 0.0, Gs = gs, Gamma = 0.75 * (1.0 - gs), K = 1.0 - g * g, HgG = g, DraineW = 0.0, DraineMeanCos = g };
+        }
+
+        internal static readonly LightMedium Ice = IceMedium(IceAsymmetry);
+
+        // A thin sheet's light without a light march (the shader's SheetLight; the Cheap kind): the depth toward the light inside the sheet is the nominal extinction
+        // times the height above the sample over the light's sine (master plan D3.10 A6), the beam is the medium's single scattering through it, the diffuse part the
+        // conservative streams of the sheet along the vertical; per unit of the light's irradiance. tn the vertical depth above the sample, T the sheet's, mView the
+        // ray's cosine to the vertical (toward the viewer: -dUp), ice the medium's phase is the one HG lobe.
+        internal static double SheetLight(double tn, double T, double sinE, double mu, double mView, double tr, LightMedium m)
+        {
+            sinE = Math.Max(1e-3, Math.Min(1.0, sinE));
+            double ts = tn / sinE;
+            double beam = m.DraineW > 0.0 ? Beam(mu, ts, tr, m) : Math.Exp(-ts) * Hg(mu, m.HgG);
+            double fp, fm;
+            Streams(m.K * tn, m.K * Math.Max(T, tn), sinE, 0.0, m, out fp, out fm);
+            return Source(fp, fm, mView, m) + beam;
+        }
+
         // The streams F+ (back toward the lit surface) and F- (onward) at the depth t of a cloud of the depth T under the incidence mu0 with the transverse leak, per unit
         // of the light's irradiance on a plane facing it: gamma1 = gamma + leak, gamma2 = gamma, gamma3 = (2 - 3 g' mu0) / 4, single-scattering albedo 1, F-(0) = 0,
         // F+(T) = 0. Without a leak (k T below 0.01) the conservative closed form (the general solution divides by k there).

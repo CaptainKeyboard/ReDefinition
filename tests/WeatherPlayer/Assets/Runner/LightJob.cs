@@ -23,9 +23,8 @@ namespace ReDefinition.WeatherPlayer
         public LayersJob layerJob;
         // The albedo (the phase function is the droplets', CloudLightMath.Droplets, WOLKEN-KONZEPT F7a).
         public float albedo = 0.999f;
-        // The Cheap and Fog kinds' sky gain. (The octaves', the diffusion's and the powder's numbers went with that model, 2026-11-28: the light's law has none;
-        // the floor, the tint and the per-layer scales went in WOLKEN-KONZEPT F7, 2026-11-29.)
-        public float ambientGain = 1f;
+        // (The octaves', the diffusion's and the powder's numbers went with that model, 2026-11-28: the light's law has none; the floor, the tint, the per-layer
+        // scales and the Cheap kind's sky gain went in WOLKEN-KONZEPT F7, 2026-11-29.)
         // The light march: taps towards the sun, the step ratio, taps for the moons and straight up.
         public int sunSteps = 3, moonSteps = 2, upSteps = 2;
         public float tapRatio = 2f;

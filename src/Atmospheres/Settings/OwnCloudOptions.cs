@@ -154,10 +154,8 @@ namespace ReDefinition.Atmospheres
             return share > 0f && moonLuma < share * Mathf.Max(sunLuma, 1e-4f);
         }
 
-        // The tuning keys of the light's look constants (T03); the compiled defaults are the fields of CloudLightSettings.
-        // (The light's law has no fitted constant, master plan 47.1: the keys of the octaves, the diffusion, the cell diffusion and the sky's opening went with them;
-        // WOLKEN-KONZEPT F7 2026-11-29: the sky tint and the ambient floor went too.)
-        internal const string TuneAmbientGain = "light.ambientGain";
+        // (The light's look constants have no tuning keys left: the light's law has no fitted constant, master plan 47.1, and the sky tint, the ambient floor and the
+        // Cheap kind's sky gain light.ambientGain went in WOLKEN-KONZEPT F7, 2026-11-29.)
 
         private static readonly CloudLightSettings Compiled = new CloudLightSettings();
         private static readonly LayerFrame CompiledFrame = new LayerFrame();
@@ -313,7 +311,6 @@ namespace ReDefinition.Atmospheres
             s.SunAirWhiteBalance = On(v, AtmospheresSettings.Keys.CloudSunWhiteBalance);
             s.UpReuse = (int)v(AtmospheresSettings.Keys.CloudAmbientReuse);
             if (s.Cache != null) s.Cache.Enabled = On(v, AtmospheresSettings.Keys.CloudLightCache);
-            s.AmbientGain = Tuning.Get(TuneAmbientGain, Compiled.AmbientGain);
             LimitMoonLights(s, v);
         }
 

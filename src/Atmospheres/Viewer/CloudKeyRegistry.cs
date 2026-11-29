@@ -247,7 +247,6 @@ namespace ReDefinition.Atmospheres.Viewer
     // the literal is repeated here; CloudKeyRegistryTests checks that every key the source reads is listed.
     internal static class CloudKeyRegistry
     {
-        private static readonly CloudLightSettings Light = new CloudLightSettings();
         private static readonly LayerFrame Frame0 = new LayerFrame();
         private static readonly CullSettings Cull = new CullSettings();
 
@@ -344,7 +343,6 @@ namespace ReDefinition.Atmospheres.Viewer
             N(EdgeSettings.TunePersist, EdgeSettings.PersistDefault),
             // The light (OwnCloudOptions.Apply(CloudLightSettings), LightWriter).
             N(OwnCloudOptions.TuneMoonMinShare, OwnCloudOptions.MoonMinShareDefault),
-            N(OwnCloudOptions.TuneAmbientGain, Light.AmbientGain, note: "the Cheap and Fog kinds' sky light"),
             N(LightWriter.TuneSunDimWeight, LightWriter.SunDimWeightDefault, note: "sun dimming by the clouds"),
             N(LightWriter.TuneSunDimWeightEve, LightWriter.SunDimWeightEveDefault, note: "the same with an EVE layer"),
             N(LightWriter.TuneTestSunScale, 1f, note: "measurement: the scene's sun under the own clouds times this"),

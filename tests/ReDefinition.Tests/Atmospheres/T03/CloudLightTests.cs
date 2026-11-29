@@ -87,11 +87,27 @@ namespace ReDefinition.Tests
         }
 
         [TestMethod]
-        public void TheCheapKindsAmbientGainIsAQuarterAndTheStructsWhiteBalanceStaysForTheFixtures()
+        public void TheStructsWhiteBalanceStaysForTheFixtures()
         {
             var d = new CloudLightSettings();
-            Assert.AreEqual(0.25f, d.AmbientGain, 1e-6f);
             Assert.IsTrue(d.SunAirWhiteBalance, "the struct's own default; the game's comes from the setting, which is off");
+        }
+
+        [TestMethod]
+        public void TheIceIsAFeaturelessLobeOfTheMeasuredAsymmetryAndItsSheetIsTheLaw()
+        {
+            // Cole et al. 2014 (mean 0.77, median 0.75 at 0.865 um), van Diedenhoven et al. 2014 (medians 0.76 to 0.78): 0.76
+            CloudLightMath.LightMedium ice = CloudLightMath.Ice;
+            Assert.AreEqual(0.76, ice.G, 1e-12);
+            Assert.AreEqual(0.0, ice.F, 0.0, "nothing counted as unscattered: the march's depth is the true one");
+            Assert.AreEqual(0.75 * (1.0 - 0.76), ice.DiffuseDecay, 1e-12);
+            // more side scattering than the droplets (Mie's side minimum), less straight ahead
+            double side = Math.Cos(100.0 * Math.PI / 180.0);
+            Assert.IsTrue(CloudLightMath.Hg(side, ice.HgG) > 3.0 * CloudLightMath.Phase(side, CloudLightMath.Droplets));
+            // a sheet: no light below nothing, the sheet brighter from above the thicker it is (the backscatter of more ice), and toward the sun the beam
+            double thin = CloudLightMath.SheetLight(0.0, 0.3, 0.7, -0.6, 1.0, 0.0, ice), thick = CloudLightMath.SheetLight(0.0, 3.0, 0.7, -0.6, 1.0, 0.0, ice);
+            Assert.IsTrue(thick > thin && thin > 0.0, "thin " + thin + " thick " + thick);
+            Assert.IsTrue(CloudLightMath.SheetLight(0.1, 0.3, 0.7, 0.95, -1.0, 0.0, ice) > 3.0 * thin, "the sheet toward the sun is far brighter");
         }
 
         [TestMethod]

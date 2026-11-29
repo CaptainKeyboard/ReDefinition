@@ -64,8 +64,8 @@ namespace ReDefinition.Tests.Atmospheres.Viewer
             Assert.AreEqual(-1f, sentinel.Default);
             Assert.AreEqual(-1f, sentinel.Min, "a sentinel default starts the range");
             Assert.IsTrue(sentinel.RangeEstimated);
-            CloudKey sky = CloudKeyRegistry.Find(OwnCloudOptions.TuneAmbientGain);
-            Assert.IsTrue(sky.Min <= sky.Default && sky.Default <= sky.Max, "the default is on the slider");
+            CloudKey moon = CloudKeyRegistry.Find(OwnCloudOptions.TuneMoonMinShare);
+            Assert.IsTrue(moon.Min <= moon.Default && moon.Default <= moon.Max, "the default is on the slider");
         }
 
         [TestMethod]

@@ -96,7 +96,7 @@ namespace ReDefinition.Atmospheres.Viewer
                 OwnCloudModule.TuneWhiteAltitudeM, OwnCloudModule.TuneMoonGain, OwnCloudModule.TuneSunAirWithScatterer,
                 AerialPerspectivePlan.TuneAirSource, AerialPerspectivePlan.TuneColour, AerialPerspectivePlan.TuneShare, AerialPerspectivePlan.TuneR, AerialPerspectivePlan.TuneG, AerialPerspectivePlan.TuneB, AerialPerspectivePlan.TuneSky,
                 CloudLookTuning.TuneAerialPerspectiveStrength,
-                OwnCloudOptions.TuneMoonMinShare, OwnCloudOptions.TuneAmbientGain,
+                OwnCloudOptions.TuneMoonMinShare,
                 LightWriter.TuneSunDimWeight, LightWriter.TuneSunDimWeightEve,
                 LightWriter.TuneTestSunScale, LightWriter.TuneTestAmbientScale, CloudShadowRenderer.TuneTestFactor, TestLightTerms.TuneShScale, TestLightTerms.TuneProbeScale, LightWriter.TuneTestScatterExposure, TestLightTerms.TuneDefaultReflection, ReflectionCameraWatch.TuneLog, OwnProbeTest.TuneOn, OwnCloudSkyProbe.TuneCubeDirs, OwnCloudSkyProbe.TuneDump, OwnCloudSkyProbe.TuneBelowWhite,
                 CloudShadowStepPolicy.TuneKey, CloudShadowShapeNoise.TuneKey, OwnCloudOptions.TuneShadowResolution, OwnCloudOptions.TuneShadowTaps);

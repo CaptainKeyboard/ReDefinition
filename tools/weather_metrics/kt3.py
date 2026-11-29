@@ -95,7 +95,6 @@ def build_expect():
     add("stepq_low_g", "step", SAVES)
     add("stepq_high_g", "step", ADDS)
     add("growth0_g", "step", ADDS)
-    add("amb0_g", "light", FREE, "changes")
     # T16 culling (horizon, sky3), the keys on top of all six switches, T06 far view
     add("skip_empty_h", "cull", SAVES, "same", note="cloudSkipEmpty claims to be exact")
     add("cull_all_h", "cull", SAVES)

@@ -164,7 +164,7 @@ namespace ReDefinition.Atmospheres
         private Material material;
         private Texture2D profileTexture, infoTexture, columnTexture;
         private static readonly int IdTypeColumn = Shader.PropertyToID("_TypeColumn");
-        private readonly float[] layerIsotropy = new float[CloudLayerDef.MaxLayers];
+        private readonly bool[] layerIce = new bool[CloudLayerDef.MaxLayers];
         private readonly Vector4[] layerSkyMs = new Vector4[CloudLayerDef.MaxLayers];
         // The cloud motion's per-layer numbers (E40 MVCLOUD, ReDefinitionAtmospheresCloudMotion.cginc): the vertical optical depth of a full column per layer, and the arrays BindMotion fills.
         private readonly float[] layerTau = new float[CloudLayerDef.MaxLayers];
@@ -334,8 +334,8 @@ namespace ReDefinition.Atmospheres
                 layerC[l] = new Vector4(layer.EffectiveFadeNearM, float.IsPositiveInfinity(layer.EffectiveFadeFarM) ? 0f : layer.EffectiveFadeFarM,
                                         layer.CoverageMapHandle < 0 && layer.TypeMapHandle < 0 ? -1f : l, table.Count);
                 layerD[l] = new Vector4(layer.EffectiveNoiseAmount, layer.EffectiveNoiseScaleM > 0f ? 1f / layer.EffectiveNoiseScaleM : 0f, 1f, layer.MapShiftDeg);
-                layerIsotropy[l] = layer.LightIsotropy;
-                layerSkyMs[l] = new Vector4(0f, 0f, layer.LightPlateau, layer.LightCellWidth);
+                layerIce[l] = layer.Ice;
+                layerSkyMs[l] = new Vector4(0f, 0f, 0f, layer.LightCellWidth);
                 HeightTuning height = source.Heights.TuningOf(l);
                 HeightMaps heightMaps = source.Heights.MapsOf(l);
                 layerH[l] = height == null ? Vector4.zero
@@ -493,7 +493,7 @@ namespace ReDefinition.Atmospheres
             m.SetVector(IdDitherP, new Vector4((float)(phase - Math.Floor(phase)), 0f, Mathf.Clamp(f.DitherSequence, 1, 3), 0f));
             if (f.Light != null)
             {
-                for (int l = 0; l < layerIsotropy.Length && l < f.Light.LayerIsotropy.Length; l++) f.Light.LayerIsotropy[l] = l < layerCount ? layerIsotropy[l] : 0f;
+                for (int l = 0; l < layerIce.Length && l < f.Light.LayerIce.Length; l++) f.Light.LayerIce[l] = l < layerCount && layerIce[l];
                 for (int l = 0; l < layerSkyMs.Length && l < f.Light.LayerM.Length; l++) f.Light.LayerM[l] = l < layerCount ? layerSkyMs[l] : Vector4.zero;
                 f.Light.Upload(m);
             }

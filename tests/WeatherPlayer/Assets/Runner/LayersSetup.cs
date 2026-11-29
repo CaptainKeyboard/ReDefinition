@@ -72,8 +72,7 @@ namespace ReDefinition.WeatherPlayer
                     AnvilSeconds = jl.anvilSeconds,
                     AnvilUpdraftMs = jl.anvilUpdraftMs,
                     AnvilScale = jl.anvilScale,
-                    LightIsotropy = jl.lightIsotropy,
-                    LightPlateau = jl.lightPlateau,
+                    Ice = jl.ice != 0,
                     LightCellWidth = jl.lightCellWidth,
                     CellBulge = jl.cellBulge >= 0f ? jl.cellBulge : CloudLayerDef.DefaultCellBulge,
                     CellBandM = jl.cellBand >= 0f ? jl.cellBand : CloudLayerDef.DefaultCellBandM,
@@ -136,7 +135,6 @@ namespace ReDefinition.WeatherPlayer
             }
             // The cost controls keep the product's default (the LayerFrame's) where the job does not name a value.
             frame.CostDebug = job.costDebug;
-            if (job.ambientGain > 0f) frame.Light.AmbientGain = job.ambientGain;
             if (job.productCost != 0) frame.UseProductCost();
             frame.LeapScales = Mathf.Max(0f, job.leapScale);
             frame.FrameNumber = job.frameNumber;

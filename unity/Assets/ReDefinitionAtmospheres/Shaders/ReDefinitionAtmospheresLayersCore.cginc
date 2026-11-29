@@ -702,7 +702,6 @@
             }
             float T = 1.0;
             float mu = dot(_Sun.xyz, d);
-            float ph = Phase(mu);
             gSunLobes = LawLobes(mu);   // the law's lobes toward the sun and the far mean's numbers: the same for every sample of the ray
             gSunFar = LawFar(mu);
             // The step offset: the pixel keeps one offset (the blue-noise tile; the interleaved gradient noise puts a few percent of its power into single spatial lines, which show) and every frame adds the golden ratio to it
@@ -909,14 +908,23 @@
                     }
                     else
                     {
-                        // Cheap and fog layers: no march towards the light (a local estimate and a fixed share).
+                        // Cheap and fog layers: no march towards the light; THE SAME LAW as a thin sheet (SheetLight, WOLKEN-KONZEPT F7c: the depth toward the sun
+                        // and the column from the nominal extinction times the height in the type, the layer's medium: the droplets' or, cfg key ice, the ice's).
+                        // (Until 2026-11-29 a local estimate: exp(-4 x the step's depth) toward the sun, a fixed 0.25 inside fog, the sky's light times 0.25, the
+                        // phase half isotropic plus a plateau of 0.5.)
                         float3 sunAirHere = SunAir(pc, _Sun.xyz);
-                        // the sky's light as it is: no desaturation, no per-layer factor, no floor (WOLKEN-KONZEPT F7; the estimate itself goes in F7c)
-                        float3 sky = lerp(_AmbientBottom.rgb, _AmbientTop.rgb, saturate(share));
-                        sky = sky * _LightS.z * DayShare(sunAirHere);
-                        ambPart = sky * _PhaseP.w;
-                        float lit = kind < 1.5 ? exp(-dens * (spanG > 0.0 ? dtv : dt) * 4.0) : 0.25;
-                        dirPart = _SunColor.rgb * sunAirHere * lit * (lerp(ph, LIGHT_INV4PI, _LightL[li].w) + _LightM[li].z * LIGHT_INV4PI) * _PhaseP.w;
+                        float3 upC = pc * rsqrt(max(dot(pc, pc), 1.0));
+                        float snC = gLawSn > 0.0 ? gLawSn * spanF : dens;
+                        float tnC = snC * max(topAlt.x - alt, 0.0), tbC = snC * max(alt - topAlt.y, 0.0);
+                        bool iceC = _LightL[li].x > 0.5;
+                        float duC = dot(d, upC);
+                        float lightC = SheetLight(tnC, tnC + tbC, dot(upC, _Sun.xyz), mu, -duC, r.tau, gSunLobes, iceC);
+                        dirPart = _SunColor.rgb * sunAirHere * lightC * _PhaseP.w;
+                        // the sky's and the ground's light: the conservative streams of the column (LightSource's sky shares, the medium's decay)
+                        float gkC = iceC ? _PhaseI.z * _PhaseI.w : _LightP.y * _PhaseD.z, gsC = iceC ? _PhaseI.y : _LightP.x;
+                        float invC = 1.0 / (1.0 + gkC * (tnC + tbC)), anisoC = 0.75 * gsC * duC * invC;
+                        float skyC = max((0.5 + gkC * tbC) * invC + anisoC, 0.0), groundC = max((0.5 + gkC * tnC) * invC - anisoC, 0.0);
+                        ambPart = (_AmbientTop.rgb * skyC + _AmbientBottom.rgb * groundC) * DayShare(sunAirHere) * _PhaseP.w;
                         src = dirPart + ambPart;
                     }
                     // WOLKEN-KONZEPT F7 (2026-11-29): no factor on the light that is not scattering: the bulge shading (PUFF), the crease darkening (CLOUDR1

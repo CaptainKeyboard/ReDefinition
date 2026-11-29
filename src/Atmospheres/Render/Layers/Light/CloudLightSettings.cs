@@ -36,10 +36,9 @@ namespace ReDefinition.Atmospheres
         // Its three settings rows (Cloud Scattering Octaves, Cloud Powder Effect, Cloud Diffusion Decay) went with it (owner 2026-11-28).
         // The sky's and the ground's light reach the cloud as they are: no floor, no desaturation of the sky's hue, no per-layer factor (WOLKEN-KONZEPT F7,
         // 2026-11-29: a cloud has no light of its own; until then a floor of 5 % of the sun's isotropic share, a tint of 0.7 and the cfg key lightAmbient).
-        // The gain of the sky radiance as an isotropic source in the Cheap and Fog kinds' estimate (the lit kinds take the law's sky shares).
-        public float AmbientGain = 0.25f;
-        // Per layer (the shader's _LightM): z the plateau of a Cheap or Fog layer's phase (cfg key lightPlateau); w the width in m of the layer's clouds where a sample
-        // has no body of its own (cfg key lightCellWidth: the law's optical half width; 0: endless, a deck). x, y unused.
+        // (The Cheap kind's sky gain 0.25, its phase's isotropic share and plateau went in WOLKEN-KONZEPT F7c: its sheet takes the law and the layer's medium.)
+        // Per layer (the shader's _LightM): w the width in m of the layer's clouds where a sample has no body of its own (cfg key lightCellWidth: the law's optical
+        // half width; 0: endless, a deck). x, y, z unused.
         public readonly Vector4[] LayerM = new Vector4[CloudLayerDef.MaxLayers];
         // How the column above a sample is found: false (default) from the type's profile and the cloud's body, with no taps; true: UpSteps taps
         // straight up (kept as a switch for the cost table; 0.9 to 2.4 ms more at 1707 x 960).
@@ -74,8 +73,8 @@ namespace ReDefinition.Atmospheres
         // reused with the sun march's reuse, 2 it is reused and moved by what the ray has crossed since (look against the per-sample taps: mean
         // tone-mapped difference at most 0.0091 with the step growth, 0.0071 alone, on the six views of the table).
         public int UpReuse;
-        // Per layer: the isotropic share of the Cheap and Fog kinds' single scattering (0 = the global phase; the shader's _LightL.w).
-        public readonly float[] LayerIsotropy = new float[CloudLayerDef.MaxLayers];
+        // Per layer: the layer is ice (cfg key ice; the shader's _LightL.x: its sheet takes CloudLightMath.Ice).
+        public readonly bool[] LayerIce = new bool[CloudLayerDef.MaxLayers];
         // The extra lights and the lightning bolts.
         public readonly CloudLight[] Lights = new CloudLight[MaxLights];
         public readonly CloudBolt[] Bolts = new CloudBolt[MaxBolts];
@@ -95,7 +94,7 @@ namespace ReDefinition.Atmospheres
                 LightR = Shader.PropertyToID("_LightR"), LightS = Shader.PropertyToID("_LightS"), LightT = Shader.PropertyToID("_LightT"),
                 LightL = Shader.PropertyToID("_LightL"), MoonDir = Shader.PropertyToID("_MoonDir"), MoonCol = Shader.PropertyToID("_MoonCol"),
                 BoltPos = Shader.PropertyToID("_BoltPos"), BoltCol = Shader.PropertyToID("_BoltCol"), CellA = Shader.PropertyToID("_CellA"),
-                CellB = Shader.PropertyToID("_CellB"), LightU = Shader.PropertyToID("_LightU"), SunAir = Shader.PropertyToID("_SunAir"), LightV = Shader.PropertyToID("_LightV"), LightM = Shader.PropertyToID("_LightM"), PhaseP = Shader.PropertyToID("_PhaseP"), PhaseD = Shader.PropertyToID("_PhaseD");
+                CellB = Shader.PropertyToID("_CellB"), LightU = Shader.PropertyToID("_LightU"), SunAir = Shader.PropertyToID("_SunAir"), LightV = Shader.PropertyToID("_LightV"), LightM = Shader.PropertyToID("_LightM"), PhaseP = Shader.PropertyToID("_PhaseP"), PhaseD = Shader.PropertyToID("_PhaseD"), PhaseI = Shader.PropertyToID("_PhaseI");
         }
 
         private readonly Vector4[] layerM = new Vector4[CloudLayerDef.MaxLayers];
@@ -127,6 +126,9 @@ namespace ReDefinition.Atmospheres
             m.SetVector(Ids.PhaseD, new Vector4((float)medium.DraineAlpha, (float)(1.0 / (1.0 + medium.DraineAlpha * (1.0 + 2.0 * medium.DraineG * medium.DraineG) / 3.0)),
                                                 (float)medium.K, 0f));
             m.SetVector(Ids.LightP, new Vector4((float)medium.Gs, (float)medium.Gamma, (float)medium.F, (float)(1.0 / (1.0 - medium.F))));
+            // The ice (_PhaseI: g, Gs, gamma, K; CloudLightMath.Ice, WOLKEN-KONZEPT F7c) for the layers whose cfg key ice is set.
+            CloudLightMath.LightMedium ice = CloudLightMath.Ice;
+            m.SetVector(Ids.PhaseI, new Vector4((float)ice.HgG, (float)ice.Gs, (float)ice.Gamma, (float)ice.K));
         }
 
         // Writes the numbers into the material.
@@ -135,7 +137,7 @@ namespace ReDefinition.Atmospheres
             UploadMedium(m, Albedo);
             m.SetVector(Ids.LightR, new Vector4(0f, Mathf.Max(TapRatio, 1f), 0f, 0f));
             bool cache = Cache != null && Cache.Enabled;
-            m.SetVector(Ids.LightS, new Vector4(Mathf.Clamp(MoonSteps, 1, 8), Mathf.Clamp(UpSteps, 1, 8), AmbientGain, cache ? 1f : 0f));
+            m.SetVector(Ids.LightS, new Vector4(Mathf.Clamp(MoonSteps, 1, 8), Mathf.Clamp(UpSteps, 1, 8), 0f, cache ? 1f : 0f));
             // The up term's mode: 0 the local density (no taps), 1 taps at every lit sample, 2 taps reused with the sun march, 3 reused and moved by the ray's progress.
             float upMode = AmbientOcclusionTaps ? 1f + Mathf.Clamp(UpReuse, 0, 2) : 0f;
             m.SetVector(Ids.LightT, new Vector4(Mathf.Clamp(BoltCount, 0, MaxBolts), Mathf.Clamp(SunStepsOverride, 0, 64), Mathf.Clamp(CacheFillSteps, 1, 64), upMode));
@@ -150,7 +152,7 @@ namespace ReDefinition.Atmospheres
             m.SetVectorArray(Ids.LightM, layerM);
             for (int i = 0; i < layerL.Length; i++)
             {
-                layerL[i] = new Vector4(1f, 1f, 1f, i < LayerIsotropy.Length ? Mathf.Clamp01(LayerIsotropy[i]) : 0f);
+                layerL[i] = new Vector4(i < LayerIce.Length && LayerIce[i] ? 1f : 0f, 0f, 0f, 0f);
             }
             m.SetVectorArray(Ids.LightL, layerL);
             for (int i = 0; i < MaxLights; i++)

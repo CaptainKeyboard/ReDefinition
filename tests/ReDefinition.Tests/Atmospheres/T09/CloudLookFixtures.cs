@@ -137,8 +137,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
             // Thin sheets have no core: a softer rim and the water content enters the density linearly (the cfg's numbers).
             cirrus.Types[0].DensityScale = 2.5f;
             cirrus.Types[1].DensityScale = 4f;
-            cirrus.LightIsotropy = 0.5f;
-            cirrus.LightPlateau = 0.5f;
+            cirrus.Ice = true;
             cirrus.SoftnessScale = 2f;
             cirrus.WaterPower = 1f;
             cirrus.FilamentStretch = 6f;

@@ -109,7 +109,6 @@ namespace ReDefinition.Tests.Atmospheres.T10
             Assert.AreEqual(lightExpected.SunAirHeightM, light.SunAirHeightM);
             Assert.AreEqual(lightExpected.AmbientOcclusionTaps, light.AmbientOcclusionTaps);
             Assert.AreEqual(lightExpected.UpReuse, light.UpReuse);
-            Assert.AreEqual(lightExpected.AmbientGain, light.AmbientGain);
             Assert.AreEqual(8, light.SunStepsOverride, "the owner's look: 8 taps towards the sun (the default light quality High)");
 
             var shadow = new CloudShadowFrame();
@@ -293,13 +292,12 @@ namespace ReDefinition.Tests.Atmospheres.T10
         }
 
         [TestMethod]
-        public void TheTuningKeysMoveTheCostControlsAndTheLookConstants()
+        public void TheTuningKeysMoveTheCostControls()
         {
             Tuning.SetOverride(OwnCloudOptions.TuneLightStride, 1f);
             Tuning.SetOverride(OwnCloudOptions.TuneCoverageBound, 0f);
             Tuning.SetOverride(OwnCloudOptions.TuneLightCutoff, 0f);
             Tuning.SetOverride(OwnCloudOptions.TuneEmptyLeap, 4f);
-            Tuning.SetOverride(OwnCloudOptions.TuneAmbientGain, 0.2f);
             NextFrame();
             var frame = new LayerFrame();
             OwnCloudOptions.Apply(frame, Defaults());
@@ -307,9 +305,6 @@ namespace ReDefinition.Tests.Atmospheres.T10
             Assert.IsFalse(frame.CoverageBound);
             Assert.AreEqual(0f, frame.LightCutoff);
             Assert.AreEqual(4f, frame.EmptyLeap);
-            var light = new CloudLightSettings();
-            OwnCloudOptions.Apply(light, Defaults());
-            Assert.AreEqual(0.2f, light.AmbientGain);
             Tuning.ClearOverrides();
             NextFrame();
             OwnCloudOptions.Apply(frame, Defaults());

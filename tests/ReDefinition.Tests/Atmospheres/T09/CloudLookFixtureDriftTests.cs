@@ -76,8 +76,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
             Assert.AreEqual(shipped.AnvilUpdraftMs, fixture.AnvilUpdraftMs, 1e-6f, n + " anvil updraft");
             Assert.AreEqual(shipped.AnvilScale, fixture.AnvilScale, 1e-6f, n + " anvil scale");
             Assert.AreEqual(shipped.AnvilClusterScale, fixture.AnvilClusterScale, 1e-6f, n + " anvil cluster scale");
-            Assert.AreEqual(shipped.LightIsotropy, fixture.LightIsotropy, 1e-6f, n + " light isotropy");
-            Assert.AreEqual(shipped.LightPlateau, fixture.LightPlateau, 1e-6f, n + " light plateau");
+            Assert.AreEqual(shipped.Ice, fixture.Ice, n + " ice");
             Assert.AreEqual(shipped.LightCellWidth, fixture.LightCellWidth, 1e-3f, n + " cell width");
             Assert.AreEqual(shipped.Group, fixture.Group, n + " group");
             Assert.AreEqual(shipped.Kind, fixture.Kind, n + " kind");

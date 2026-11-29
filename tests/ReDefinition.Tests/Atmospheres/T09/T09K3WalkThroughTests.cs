@@ -197,7 +197,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 Assert.AreEqual(r.World.Saved.Count, r.World.Saved.Distinct().Count(), s.Key + ": unique picture names");
                 windows += s.Value.Length;
             }
-            Assert.AreEqual(100, windows);
+            Assert.AreEqual(99, windows);
         }
 
         [TestMethod]
@@ -232,7 +232,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 if (v.Off) Assert.AreEqual(0, v.Tunes.Count + v.Sets.Count(s => s.Key != AtmospheresSettings.Keys.ForceLevel && s.Key != AtmospheresSettings.Keys.ForceType), id + ": an off window changes nothing but the rain");
                 if (v.Special == K3Special.Storm) Assert.IsTrue(v.Sets.Any(s => s.Key == AtmospheresSettings.Keys.Lightning && s.Value == 1.0), id + " switches the lightning on");
             }
-            Assert.IsTrue(K3Variants.AllIds.Count >= 84, "the table holds " + K3Variants.AllIds.Count);
+            Assert.IsTrue(K3Variants.AllIds.Count >= 83, "the table holds " + K3Variants.AllIds.Count);
         }
     }
 }

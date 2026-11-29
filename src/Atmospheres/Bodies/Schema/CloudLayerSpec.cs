@@ -149,10 +149,8 @@ namespace ReDefinition.Atmospheres
         // exponent of the water content in the density. The starting values are [UNKNOWN]: they are judged on pictures.
         internal float SoftnessScale { get; set; } = 1f;
         internal float WaterPower { get; set; } = 2f;
-        // The isotropic share of a Cheap or Fog layer's single scattering (cfg key lightIsotropy; CloudLayerDef.LightIsotropy).
-        internal float LightIsotropy { get; set; }
-        // The side and back plateau of a Cheap or Fog layer's phase (cfg key lightPlateau; CloudLayerDef.LightPlateau).
-        internal float LightPlateau { get; set; }
+        // The layer is made of ice (cfg key ice; CloudLayerDef.Ice).
+        internal bool Ice { get; set; }
         // The width of the layer's clouds for the light's law (cfg key lightCellWidth; CloudLayerDef.LightCellWidth).
         internal float LightCellWidth { get; set; }
         // The type value of the layer at full precipitation (cfg key rainType; 1: the last type of the table). With fairType the type value runs from fairType at no precipitation to
@@ -233,8 +231,7 @@ namespace ReDefinition.Atmospheres
                 LowStratiform = LowStratiform,
                 SoftnessScale = SoftnessScale,
                 WaterPower = WaterPower,
-                LightIsotropy = LightIsotropy,
-                LightPlateau = LightPlateau,
+                Ice = Ice,
                 LightCellWidth = LightCellWidth,
                 RainType = RainType,
                 FilamentStretch = FilamentStretch,

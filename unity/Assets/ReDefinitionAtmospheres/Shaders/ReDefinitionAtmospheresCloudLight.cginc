@@ -30,14 +30,15 @@
 #ifdef CLOUDLIGHT_DECLARE
 float4 _LightP;   // the law's medium (CloudLightMath.Droplets): the diffuse part's g' and gamma, the diffraction peak's share F, 1 / (1 - F)
 float4 _PhaseD;   // the droplets' Draine lobe: alpha, its normalisation 1 / (1 + alpha (1 + 2 g^2) / 3), the diffuse depth scale K (1 - its chi2), w unused
+float4 _PhaseI;   // the ice (CloudLightMath.Ice, WOLKEN-KONZEPT F7c): g, the diffuse part's g' and gamma, K
 float4 _LightR;   // x, z, w unused; y tap step ratio
-float4 _LightS;   // moon taps, up taps, the gain of the sky's radiance in the Cheap and Fog kinds' estimate, light cache (1 on)
+float4 _LightS;   // moon taps, up taps, z unused (the Cheap kind's sky gain went, WOLKEN-KONZEPT F7c), light cache (1 on)
 float4 _LightT;   // bolt count, sun tap count override (0: the march's own), light cache fill taps, how the column above a sample is found (0 from the type's profile and the cloud's body, no taps; 1 taps straight up at every lit sample, 2 taps reused with the sun march, 3 reused and moved by the ray's progress)
 float4 _SunAir;   // the sun's colour through the air (FX-T03): extinction rgb along the zenith path at sea level, scale height in m (w <= 0: the frame's sun colour as is); the aerosol component is _LightV.zw
 float4 _LightU;   // x, y, z unused; w the sun air's white balance (1: only the air path beyond the zenith reddens)
 float4 _LightV;   // x, y unused; z, w the sun air's second component (grey extinction along the zenith path at sea level, scale height in m)
-float4 _LightM[4];  // per layer: x, y unused; z the side and back plateau of a Cheap or Fog layer's phase (ice) in units of the isotropic phase, added to the water drop's lobes; w the width in m of the layer's clouds where a sample has no body of its own (the law's optical half width; 0: endless, a deck)
-float4 _LightL[4];  // per layer: x, y unused; z the ambient scale; w the isotropic share of the Cheap and Fog kinds' single scattering (ice crystals, E40 look round 2)
+float4 _LightM[4];  // per layer: x, y, z unused (z was the Cheap kind's phase plateau, gone with the ice's real phase, WOLKEN-KONZEPT F7c); w the width in m of the layer's clouds where a sample has no body of its own (the law's optical half width; 0: endless, a deck)
+float4 _LightL[4];  // per layer: x 1 the layer is ice (cfg key ice: the Cheap kind's sheet takes _PhaseI), y, z, w unused
 float4 _MoonDir[2], _MoonCol[2];   // towards the light; colour times intensity (rgb, 0: off)
 float4 _BoltPos[4], _BoltCol[4];   // planet frame position and range (w); colour times intensity
 float4 _CellA;    // parity test cell: centre (planet frame) and horizontal radius (w > 0: the cell replaces the layers' density)
@@ -302,6 +303,27 @@ float LawBeam(float4 lobes, float ts, float tr)
     float x = _LightP.z * (ts + tr) * _LightP.w;
     float forward = exp(-x) * (lobes.x + x * lobes.y - (1.0 + x) * lobes.z) + lobes.z;
     return exp(-ts) * (_PhaseP.z * forward + (1.0 - _PhaseP.z) * lobes.w) * _LightP.w;
+}
+
+// A thin sheet's light without a light march (the Cheap kind; CloudLightMath.SheetLight is the twin; WOLKEN-KONZEPT F7c): the depth toward the light inside the
+// sheet is the nominal extinction times the height above the sample over the light's sine (D3.10 A6); the beam the medium's (the droplets' LawBeam, the ice's one
+// HG lobe); the diffuse part the conservative streams of the sheet along the vertical (LawStreams' closed form, the medium's g', gamma and K). tn the vertical depth
+// above the sample, T the sheet's, sinE the light's sine, mu the cosine between the ray and the light, mView the ray's cosine to the viewer side of the vertical,
+// tr the ray's depth so far; per unit of the light's irradiance.
+float SheetLight(float tn, float T, float sinE, float mu, float mView, float tr, float4 lobes, bool ice)
+{
+    sinE = clamp(sinE, 1e-3, 1.0);
+    float ts = tn / sinE;
+    float beam = ice ? exp(-ts) * Hg(mu, _PhaseI.x) : LawBeam(lobes, ts, tr);
+    float4 med = ice ? _PhaseI : float4(_PhaseP.x, _LightP.x, _LightP.y, _PhaseD.z);   // g, g', gamma, K
+    float gs = med.y, gam = med.z;
+    float t = med.w * tn, TT = med.w * max(T, tn);
+    float g3 = 0.25 * (2.0 - 3.0 * gs * sinE), im = 1.0 / sinE, e = exp(-t * im);
+    float kk = gam * sinE - g3;
+    float c = -sinE * ((1.0 + kk) - kk * exp(-TT * im)) / (1.0 + gam * TT);
+    float fp = gam * c * t - sinE * kk * e + c + sinE * (1.0 + kk);
+    float fm = fp - (sinE * e + c);
+    return max((fp + fm) * (0.5 / PI) + 3.0 * gs * (fp - fm) * mView * (0.25 / PI), 0.0) + beam;
 }
 
 // What the march hands the law about its sample (DensityRead's part and the ray's): see LightSource.

@@ -270,33 +270,32 @@ namespace ReDefinition.Tests.Atmospheres.T10
         }
 
         [TestMethod]
-        public void TheLayersLightIsotropyReadsFromTheLayerNodeAndTheLightFactorKeyIsGone()
+        public void TheLayersIceReadsFromTheLayerNodeAndTheLightFactorKeysAreGone()
         {
-            BodyParseResult r = Parse("LAYER{name = A;innerAltitudeM = 100;outerAltitudeM = 900;lightIsotropy = 0.5;" + GoodType + "}"
+            BodyParseResult r = Parse("LAYER{name = A;innerAltitudeM = 100;outerAltitudeM = 900;ice = true;" + GoodType + "}"
                 + "LAYER{name = B;innerAltitudeM = 100;outerAltitudeM = 900;" + GoodType + "}");
             Assert.AreEqual(0, r.Warnings.Count, string.Join("; ", r.Warnings));
             CloudLayerSpec a = r.Climate.Clouds.Layers.Single(l => l.Name == "A"), b = r.Climate.Clouds.Layers.Single(l => l.Name == "B");
-            Assert.AreEqual(0.5f, a.LightIsotropy, 1e-6f);
-            Assert.AreEqual(0f, b.LightIsotropy);
-            CloudLayerDef built = a.Build(1);
-            Assert.AreEqual(0.5f, built.LightIsotropy, 1e-6f);
-            // WOLKEN-KONZEPT F7: a layer has no factor on its light (lightAmbient): the key is unknown and warned about.
-            BodyParseResult old = Parse("LAYER{name = A;innerAltitudeM = 100;outerAltitudeM = 900;lightAmbient = 0.6;" + GoodType + "}");
-            Assert.IsTrue(old.Warnings.Any(w => w.Contains("lightAmbient")), string.Join("; ", old.Warnings));
+            Assert.IsTrue(a.Ice);
+            Assert.IsFalse(b.Ice);
+            Assert.IsTrue(a.Build(1).Ice);
+            // WOLKEN-KONZEPT F7: a layer has no factor on its light and no bent phase (lightAmbient, lightIsotropy, lightPlateau): the keys are unknown and warned about.
+            foreach (string key in new[] { "lightAmbient", "lightIsotropy", "lightPlateau" })
+            {
+                BodyParseResult old = Parse("LAYER{name = A;innerAltitudeM = 100;outerAltitudeM = 900;" + key + " = 0.6;" + GoodType + "}");
+                Assert.IsTrue(old.Warnings.Any(w => w.Contains(key)), string.Join("; ", old.Warnings));
+            }
         }
 
-        // The layer's light keys: the plateau of a Cheap or Fog layer's phase and the width of the layer's clouds for the light's law.
+        // The width of the layer's clouds for the light's law.
         [TestMethod]
-        public void ThePlateauAndTheCloudWidthReadFromTheLayerNode()
+        public void TheCloudWidthReadsFromTheLayerNode()
         {
-            BodyParseResult r = Parse("LAYER{name = A;innerAltitudeM = 100;outerAltitudeM = 900;lightPlateau = 0.6;lightCellWidth = 1500;" + GoodType + "}"
+            BodyParseResult r = Parse("LAYER{name = A;innerAltitudeM = 100;outerAltitudeM = 900;lightCellWidth = 1500;" + GoodType + "}"
                 + "LAYER{name = B;innerAltitudeM = 100;outerAltitudeM = 900;" + GoodType + "}");
             Assert.AreEqual(0, r.Warnings.Count, string.Join("; ", r.Warnings));
             CloudLayerSpec a = r.Climate.Clouds.Layers.Single(l => l.Name == "A"), b = r.Climate.Clouds.Layers.Single(l => l.Name == "B");
             CloudLayerDef built = a.Build(1);
-            Assert.AreEqual(0.6f, a.LightPlateau, 1e-6f);
-            Assert.AreEqual(0f, b.LightPlateau);
-            Assert.AreEqual(0.6f, built.LightPlateau, 1e-6f);
             // the width of the layer's clouds; none (0: endless) where the node has no key
             Assert.AreEqual(1500f, built.LightCellWidth, 1e-3f);
             Assert.AreEqual(0f, b.LightCellWidth);

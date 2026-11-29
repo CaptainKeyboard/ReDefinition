@@ -263,7 +263,7 @@ namespace ReDefinition.Atmospheres
                     r.Float("fadeFarM", float.PositiveInfinity, 0f, float.PositiveInfinity), r.Float("shadowStrength", 1f, 0f, 1f),
                     r.Float("noiseAmount", 0.3f, 0f, 1f), (float)Length(r, "noiseScaleM", "noiseScaleDepths", horizontalDepthM, 8000.0, 1.0, 1.0e7, horizontalScale), types) { FairType = r.Float("fairType", -1f, -1f, 1f), LowStratiform = LowStratiformRule(r),
                     SoftnessScale = r.Float("softnessScale", 1f, 0.1f, 10f), WaterPower = r.Float("waterPower", 2f, 0.5f, 6f),
-                    LightIsotropy = r.Float("lightIsotropy", 0f, 0f, 1f), LightPlateau = r.Float("lightPlateau", 0f, 0f, 4f),
+                    Ice = r.Bool("ice", false),
                     LightCellWidth = (float)Length(r, "lightCellWidth", "lightCellWidthDepths", horizontalDepthM, 0.0, 0.0, 1.0e6, horizontalScale),
                     RainType = r.Float("rainType", 1f, 0f, 1f), FilamentStretch = r.Float("filamentStretch", 1f, 1f, 50f), VerticalScale = r.Float("verticalScale", 0f, 0f, 1f),
                     ShapeSmoothing = r.Float("shapeSmoothing", 0f, 0f, 8f),
