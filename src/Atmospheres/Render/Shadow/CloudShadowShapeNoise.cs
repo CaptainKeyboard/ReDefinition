@@ -25,8 +25,8 @@ namespace ReDefinition.Atmospheres
         private int layers;
         // CLOUD FIELD: the field's channels (CloudField.Build; null: not built yet, the types with a form read the map's threshold until it is), its size, and the street direction of
         // this frame (CloudLookTuning.FieldWindDeg), as the shader's _CloudField and _FieldP have them.
-        private float[] field;
-        private int fieldSize;
+        private float[] field;   // the living field's first array (null: none yet); fieldLiving the whole (WOLKEN-KONZEPT F4)
+        private CloudField.Living fieldLiving;
         private double fieldCos = 1.0, fieldSin;
 
         // The radius of each layer's middle in m (the field's map place in metres: the shaders' _PlanetR + half of inner + outer).
@@ -45,10 +45,10 @@ namespace ReDefinition.Atmospheres
         private bool pending;
 
         // Takes the numbers of this frame from the layer pass's noise: the parameters of each layer (scale, offset, drift, seed), the volume, and the frame's rotation. on: the switch.
-        // fieldData: the cloud field's channels (CloudFieldGpu.Data; null until the field is built).
-        internal void Update(LayerNoise noise, ICloudLayerSource source, float[] worldToMapRows, bool on, float[] fieldData)
+        // living: the living cloud field at the life clock (CloudFieldGpu.Field; its arrays null until the field is built).
+        internal void Update(LayerNoise noise, ICloudLayerSource source, float[] worldToMapRows, bool on, CloudField.Living living)
         {
-            SetField(fieldData, CloudField.Size, CloudLookTuning.FieldWindDeg);
+            SetField(living, CloudLookTuning.FieldWindDeg);
             layers = source == null ? 0 : Math.Min(source.LayerCount, CloudLayerDef.MaxLayers);
             for (int l = 0; l < layers; l++)
             {
@@ -82,11 +82,12 @@ namespace ReDefinition.Atmospheres
             if (worldToMapRows != null) Array.Copy(worldToMapRows, worldToMap, 9);
         }
 
-        // The cloud field for the types with a form: its channels (size x size x 4; null: none), and the street direction in degrees from east.
-        internal void SetField(float[] fieldData, int size, double windDeg)
+        // The living cloud field for the types with a form (its arrays null: none), and the street direction in degrees from east.
+        internal void SetField(CloudField.Living living, double windDeg)
         {
-            field = fieldData != null && size > 0 && fieldData.Length >= size * size * 4 ? fieldData : null;
-            fieldSize = size;
+            bool ok = living.F1 != null && living.F2 != null && living.N > 0 && living.F1.Length >= living.N * living.N * 4 && living.F2.Length >= living.N * living.N * 4;
+            field = ok ? living.F1 : null;
+            fieldLiving = living;
             double a = windDeg * Math.PI / 180.0;
             fieldCos = Math.Cos(a);
             fieldSin = Math.Sin(a);
@@ -159,7 +160,7 @@ namespace ReDefinition.Atmospheres
                     // the clouds travel with their layer's wind (WOLKEN-KONZEPT F3): the sun at the vessel is dimmed by the cloud the picture shows there
                     double driftE, driftN;
                     CloudFieldDrift.Of(layerIndex, out driftE, out driftN);
-                    int cloud = CloudField.Cloud(field, fieldSize, form, fieldCos, fieldSin, covMap, layer.EffectiveCoverage,
+                    int cloud = CloudField.Cloud(fieldLiving, form, fieldCos, fieldSin, covMap, layer.EffectiveCoverage,
                                                  Math.Max(layer.EffectiveEdgeSoftness, 1e-4f), layerAmount, u, v, layerRm[layerIndex],
                                                  (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM), out read, driftE, driftN);
                     // The point's height in the body by the type's outline, then the body's reach (the shaders' FormHeight and FieldBody).

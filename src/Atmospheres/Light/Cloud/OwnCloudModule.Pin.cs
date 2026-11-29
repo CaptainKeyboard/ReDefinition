@@ -65,7 +65,7 @@ namespace ReDefinition.Atmospheres
             if (tau >= 0f) loggedTau = tau;
             AtmospheresLog.Say("own clouds: cpu light at the camera: sun transmission " + sunT.ToString("0.000") + ", optical depth overhead " + (tau < 0f ? "not read" : tau.ToString("0.00"))
                                + ", diffuse share " + share.ToString("0.000") + ", space factor " + space.ToString("0.000") + ", forms from "
-                               + (CloudFieldGpu.Data != null ? "the cloud field" : "the map (the field is not built yet)") + ", shape noise " + (shadowNoise.NoiseReady ? "ready" : "not ready"));
+                               + (CloudFieldGpu.Built ? "the cloud field" : "the map (the field is not built yet)") + ", shape noise " + (shadowNoise.NoiseReady ? "ready" : "not ready"));
         }
 
         // Asks for a map round with a snap and a height build at once (the clock was just pinned: the next maps and heights are those of the pinned time).

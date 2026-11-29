@@ -83,10 +83,25 @@ float CellBody(int li, float bulge, float2 fine, float typeHeightM)
     return saturate(q / band + 0.5);
 }
 
-// CLOUD FIELD (CloudField.cs, CloudFieldGpu.cs; globals for the layer pass and the cloud shadow alike): _CloudField r the rank-uniform multi-scale field u, g its gradient (rank per km), b its
-// coarse rank; _FieldP x on, yz the streets' direction, w the smallest feature in m; _FieldC the form slots (x aspect, y top gain, z scale, w street stretch; CloudField.SlotOf: the classes and the types' own numbers).
+// CLOUD FIELD (CloudField.cs, CloudFieldGpu.cs; globals for the layer pass and the cloud shadow alike). THE CLOUDS LIVE (WOLKEN-KONZEPT F4, 2026-11-29): _CloudField and
+// _CloudField2 are two independent Gaussian fields of the same spectrum (x G of unit variance, yz its gradient per km, w the coarse field of unit variance; CloudField.BuildLife);
+// the field at the life clock is _FieldL.x x the first + _FieldL.y x the second (cos and sin of its phase: at every time a Gaussian field of the same spectrum, so the
+// share {u < f} with u = Phi(G) stays f while each cloud grows, merges, splits and dissolves). _FieldW: G's residual variance inside a texel of each mip level (a level's mean
+// m of G is the rank's mean Phi(m / sqrt(1 + w))). Until then one ranked field (r u, g the rank's gradient, b the coarse rank), fixed in time.
+// _FieldP x on, yz the streets' direction, w the smallest feature in m; _FieldC the form slots (x aspect, y top gain, z scale, w street stretch; CloudField.SlotOf: the classes and the types' own numbers).
 sampler2D _CloudField;
+sampler2D _CloudField2;
+float4 _FieldL;   // the living field's phase: x cos, y sin; z G's variance inside the 7-pixel box (CloudField.Living.BoxLossG); w unused
 float4 _FieldP;
+
+// The standard normal distribution and density (CloudField.Phi and Density: Abramowitz and Stegun 26.2.17).
+float FieldPhi(float x)
+{
+    float z = abs(x), t = 1.0 / (1.0 + 0.2316419 * z);
+    float p = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+    float q = 1.0 - 0.39894228 * exp(-0.5 * z * z) * p;
+    return x >= 0.0 ? q : 1.0 - q;
+}
 float4 _FieldC[16];
 // THE CLOUDS TRAVEL WITH THE WIND (WOLKEN-KONZEPT F3, 2026-11-28): the field's offset of each layer (index layer x 16 + form slot) in the field's own
 // texture coordinate, wrapped to one tile on the CPU (CloudFieldGpu: the layer's drift in m east and north, the wind of its height at the camera
@@ -158,6 +173,11 @@ float FieldFarShare(float hv)
 // The field's spread inside a texel of each mip level (CloudFieldGpu, CloudField.MipSpread): the half width of the field's values about the texel's mean.
 #define FIELD_SPREAD_LEVELS 12
 float _FieldV[FIELD_SPREAD_LEVELS];
+// The living field's G: its residual variance inside a texel of each mip level (WOLKEN-KONZEPT F4: a level's mean m of G is the rank's mean Phi(m / sqrt(1 + w))).
+float _FieldW[FIELD_SPREAD_LEVELS];
+// And its gradient's variance inside a texel of each level (per km squared, both components; the 7-pixel box's own loss included): the gradient's size over the
+// footprint is the root mean square sqrt(|the level's mean|^2 + this) (CloudField.Living.BoxLoss).
+float _FieldWG[FIELD_SPREAD_LEVELS];
 
 // A puffy type's cloud from the field, the one code of the layer pass and the cloud shadow (its twin on the CPU, number for number: CloudField.Cloud in CloudField.cs; a change here is a change there,
 // judged by the weather player's scene cloud-shadow -shadownoise 3). The cloud is where the field u(x) is below the map's local share f ({u < f} has the map's cover
@@ -186,7 +206,16 @@ int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float cove
     float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0) - _FieldO[li * 16 + formSlot].xy;
     // A texel is CloudField.TileM / CloudField.Size / z = 100 / z m.
     float lod = foot > 0.0 ? max(log2(foot * fc.z / 100.0), 0.0) : 0.0;
-    float3 fv = tex2Dlod(_CloudField, float4(pF, 0, lod)).xyz;
+    // the living field (WOLKEN-KONZEPT F4): the two fields at the life clock's phase; the rank's mean over the footprint from G's mean and its residual variance there
+    float4 gL = _FieldL.x * tex2Dlod(_CloudField, float4(pF, 0, lod)) + _FieldL.y * tex2Dlod(_CloudField2, float4(pF, 0, lod));
+    float lodW = min(lod, 10.999);
+    int levelW = (int)floor(lodW);
+    float resW = lerp(_FieldW[levelW], _FieldW[levelW + 1], lodW - levelW);
+    float resG = lerp(_FieldWG[levelW], _FieldWG[levelW + 1], lodW - levelW);
+    // the rank's gradient over the footprint (CloudField.LifeAt, the twin; as the 7-pixel box's mean of phi(G) |grad G| was before): the density's mean over G's
+    // spread there (phi(m / sqrt(1 + w)) / sqrt(1 + w), w at least the box's own: _FieldL.z) times the gradient's mean size sqrt(|m|^2 + pi / 4 x its spread)
+    float inv = rsqrt(1.0 + resW), invD = rsqrt(1.0 + max(resW, _FieldL.z));
+    float3 fv = float3(FieldPhi(gL.x * inv), 0.39894228 * invD * exp(-0.5 * gL.x * gL.x * invD * invD) * sqrt(dot(gL.yz, gL.yz) + 0.78539816 * resG), FieldPhi(gL.w));
     float dm = (fField - fv.x) / max(fv.y * fc.z * 0.001, 1e-6);
     float coreF = clamp(0.5 * (cov + coverage - 1.0) + 0.35, 0.15, 0.5) * (1.0 + fc.y * (1.0 - 2.0 * fv.z));
     float topF = clamp(coreF / 0.5, 0.15, 1.0);

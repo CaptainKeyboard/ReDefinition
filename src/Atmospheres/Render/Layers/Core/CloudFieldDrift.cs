@@ -11,6 +11,15 @@ namespace ReDefinition.Atmospheres
         internal const int MaxLayers = 4;
         private static readonly double[] driftEastM = new double[MaxLayers], driftNorthM = new double[MaxLayers];
 
+        // THE LIFE CLOCK (WOLKEN-KONZEPT F4): the seconds the clouds have lived (the game's time times CloudMotion.Scale, advanced with the drift and reset with it,
+        // so the probe's pinned pictures show the same clouds); CloudField.LifePhase turns it into the living field's phase.
+        internal static double LifeSeconds { get; private set; }
+
+        internal static void AdvanceLife(double dt)
+        {
+            if (dt > 0.0) LifeSeconds += dt;
+        }
+
         // Advances a layer's drift by its wind (m/s east and north) over dt seconds. Kept in double: the offset the GPU gets is wrapped to one tile
         // (FieldOffset), so a drift of 1e9 m keeps 1e-7 m of precision.
         internal static void Advance(int layer, double windEastMs, double windNorthMs, double dt)
@@ -32,6 +41,7 @@ namespace ReDefinition.Atmospheres
         internal static void Reset()
         {
             for (int l = 0; l < MaxLayers; l++) driftEastM[l] = driftNorthM[l] = 0.0;
+            LifeSeconds = 0.0;
         }
 
         // The field's offset of a drift in a form slot's texture coordinate, wrapped to one tile (the shader's FieldCloud subtracts it): the drift rotated

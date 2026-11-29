@@ -45,7 +45,7 @@ namespace ReDefinition.WeatherPlayer
                         {
                             var sn = new CloudShadowShapeNoise();
                             // The map frame of the scene: up is world +y, east +x (SetSun's matrix: rows 0 1 0, 1 0 0, 0 0 1).
-                            sn.Update(noise, currentSource, new[] { 0f, 1f, 0f, 1f, 0f, 0f, 0f, 0f, 1f }, true, CloudFieldGpu.Data);
+                            sn.Update(noise, currentSource, new[] { 0f, 1f, 0f, 1f, 0f, 0f, 0f, 0f, 1f }, true, CloudFieldGpu.Field);
                             cpu.ShapeNoise = sn;
                         }
                         double e = elevation * Math.PI / 180.0;
@@ -117,7 +117,7 @@ namespace ReDefinition.WeatherPlayer
             SetMacroCloud(form);
             // The field's texture and uniforms are the layer pass's globals (CloudFieldGpu.Apply in LayerRenderer.Apply); this scene draws the shadow alone.
             if (form > 0) CloudFieldGpu.Apply();
-            Sink.Flag("field_ready", form <= 0 || CloudFieldGpu.Data != null);
+            Sink.Flag("field_ready", form <= 0 || CloudFieldGpu.Built);
             SetSun(elevation);
             double e = elevation * Math.PI / 180.0;
             double sx = Math.Sin(e), sy = Math.Cos(e);
@@ -130,7 +130,7 @@ namespace ReDefinition.WeatherPlayer
                 RowRatio(out xs, out ratio);
                 var cpu = new CloudShadowField(currentSource, currentSource.Tables()) { StepsPerSpan = frame.StepsPerSpan, StepPolicy = frame.StepPolicy, DiscSamples = 1 };
                 var sn = new CloudShadowShapeNoise();
-                sn.Update(noise, currentSource, new[] { 0f, 1f, 0f, 1f, 0f, 0f, 0f, 0f, 1f }, true, CloudFieldGpu.Data);
+                sn.Update(noise, currentSource, new[] { 0f, 1f, 0f, 1f, 0f, 0f, 0f, 0f, 1f }, true, CloudFieldGpu.Field);
                 cpu.ShapeNoise = sn;
                 var diffs = new List<double>();
                 double mean = 0.0;

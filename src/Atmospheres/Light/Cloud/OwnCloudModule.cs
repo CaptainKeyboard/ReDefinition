@@ -433,6 +433,8 @@ namespace ReDefinition.Atmospheres
             renderer.Noise.Advance(dt * CloudMotion.Scale);
             // THE CLOUDS TRAVEL WITH THE WIND (WOLKEN-KONZEPT F3): the field's clouds by the same wind and time step as the noise and the motion vectors.
             for (int l = 0; l < CloudFieldDrift.MaxLayers; l++) CloudFieldDrift.Advance(l, fieldWindEast[l], fieldWindNorth[l], dt * CloudMotion.Scale);
+            // THE CLOUDS LIVE (WOLKEN-KONZEPT F4): the living field's clock, on the same time step.
+            CloudFieldDrift.AdvanceLife(dt * CloudMotion.Scale);
             if (!mapsPrimed)
             {
                 Stats.Why = "waiting for the first maps";
@@ -653,7 +655,7 @@ namespace ReDefinition.Atmospheres
             // The CPU readers of the stack (the hook's field) take the pass's shape noise whether or not the shadow is drawn; the rotation is the frame's.
             for (int r = 0; r < 3; r++)
                 for (int k = 0; k < 3; k++) worldToMapRows[r * 3 + k] = f.WorldToMap[r, k];
-            shadowNoise.Update(renderer.Noise, stack, worldToMapRows, OwnCloudOptions.ShadowShapeNoise, CloudFieldGpu.Data);
+            shadowNoise.Update(renderer.Noise, stack, worldToMapRows, OwnCloudOptions.ShadowShapeNoise, CloudFieldGpu.Field);
             if (shadowIntegration == null) return;
             bool on = OwnCloudOptions.ShadowActive(OwnCloudOptions.LiveSettings,CloudSourceKind.ReDefinition, stack != null ? stack.LayerCount : 0);
             shadowIntegration.Enabled = on;

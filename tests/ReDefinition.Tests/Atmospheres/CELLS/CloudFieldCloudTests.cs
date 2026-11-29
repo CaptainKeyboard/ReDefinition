@@ -11,7 +11,7 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
     {
         private const int Size = 256;
         private const double Rm = 604000.0, Coverage = 0.35, Edge = 0.15, Amount = 1.0, TypeHeightM = 1200.0, Bulge = 0.5, Band = 10.0, Fine = 1.0;
-        private static readonly float[] FieldData = CloudField.Build(Size);
+        private static readonly CloudField.Living FieldData = CloudField.Living.Build(Size);
         private static readonly float[] Mediocris = CloudField.Classes[CloudField.ClassOf("mediocris")];
 
         // The map value whose cover share (CloudCells.Share) is f, by bisection (the share rises with the map value).
@@ -28,9 +28,59 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
 
         private static int At(double cov, double u, double v, double h, out CloudCells.CellRead read)
         {
+            return At(FieldData, cov, u, v, h, out read);
+        }
+
+        private static int At(CloudField.Living field, double cov, double u, double v, double h, out CloudCells.CellRead read)
+        {
             // The two steps of the readers: the field's read, then the body's reach at the point's height in the body (no outline curve: the height over the body's top).
-            if (CloudField.Cloud(FieldData, Size, Mediocris, 1.0, 0.0, cov, Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out read) == 0) return 0;
+            if (CloudField.Cloud(field, Mediocris, 1.0, 0.0, cov, Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out read) == 0) return 0;
             return CloudField.Body(ref read, h / read.Top, TypeHeightM, Bulge, Band, Fine);
+        }
+
+        // THE CLOUDS LIVE (WOLKEN-KONZEPT F4): at every time of the life clock the share of the places inside a footprint is the map's (the field stays Gaussian of
+        // unit variance), a short time moves the clouds a little (no pop), and a quarter of the period later other clouds stand there.
+        [TestMethod]
+        public void TheLivingFieldKeepsTheMapsShareAtEveryTimeAndItsCloudsChangeSmoothly()
+        {
+            double cov = CovOf(0.5);
+            foreach (double t in new[] { 0.0, 777.0, 0.25 * CloudField.LifePeriodS, 3333.0 })
+            {
+                CloudField.Living field = FieldData.At(t);
+                var rng = new Random(13);
+                int inside = 0, n = 20000;
+                for (int i = 0; i < n; i++)
+                {
+                    CloudCells.CellRead read;
+                    int c = At(field, cov, rng.NextDouble(), 0.5 + (rng.NextDouble() - 0.5) * 0.1, 0.0, out read);
+                    if (c > 0 && read.XBest / CloudCells.EdgeX < 1.0) inside++;
+                }
+                Assert.AreEqual(0.5, inside / (double)n, 0.03, "share at t " + t);
+            }
+            // A place's footprint coordinate over 30 s moves little; over a quarter period the cloudy places are nearly a new set (the correlation cos(pi / 2) = 0).
+            var r2 = new Random(17);
+            int same = 0, cloudy0 = 0, m = 4000;
+            var steps = new System.Collections.Generic.List<double>();
+            for (int i = 0; i < m; i++)
+            {
+                double u = r2.NextDouble(), v = 0.5 + (r2.NextDouble() - 0.5) * 0.1;
+                CloudCells.CellRead a, b, q;
+                int ca = At(FieldData.At(0.0), cov, u, v, 0.0, out a);
+                At(FieldData.At(1.0), cov, u, v, 0.0, out b);
+                int cq = At(FieldData.At(0.25 * CloudField.LifePeriodS), cov, u, v, 0.0, out q);
+                double xa = a.XBest / CloudCells.EdgeX, xb = b.XBest / CloudCells.EdgeX;
+                // (XBest below 0 is Body's marker "outside the body's reach", where the density is 0 on both sides: no place in a cloud to compare)
+                if (a.XBest >= 0.0 && b.XBest >= 0.0 && xa < 1.5 && xb < 1.5) steps.Add(Math.Abs(xa - xb));
+                bool in0 = ca > 0 && xa < 1.0, inQ = cq > 0 && q.XBest / CloudCells.EdgeX < 1.0;
+                if (in0) { cloudy0++; if (inQ) same++; }
+            }
+            steps.Sort();
+            double p99 = steps[(int)(0.99 * (steps.Count - 1))], mean = 0.0;
+            foreach (double d in steps) mean += d;
+            mean /= steps.Count;
+            Assert.IsTrue(p99 < 0.02 && mean < 0.002 && steps[steps.Count - 1] < 0.1, "1 s moves a place's place in its cloud by " + mean + " on the mean, " + p99 + " at the 99th percentile, " + steps[steps.Count - 1]
+                                                       + " at most (of the body's half width)");
+            Assert.IsTrue(same / (double)cloudy0 < 0.7, "a quarter period later other clouds: " + same + " of " + cloudy0 + " still inside");
         }
 
         // Master plan 47.U stage 2: the four form numbers are keys of the type.
@@ -193,7 +243,7 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
             double u, v, a = windDeg * Math.PI / 180.0;
             Place(xM, yM, out u, out v);
             CloudCells.CellRead read;
-            int cloud = CloudField.Cloud(FieldData, Size, cls, Math.Cos(a), Math.Sin(a), CovOf(0.5), Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out read);
+            int cloud = CloudField.Cloud(FieldData, cls, Math.Cos(a), Math.Sin(a), CovOf(0.5), Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out read);
             if (cloud != 0) cloud = CloudField.Body(ref read, 0.0, TypeHeightM, Bulge, 1e6, Fine);
             Assert.AreEqual(1, cloud, "with a band this wide every place is within a body's reach");
             return read;
@@ -246,7 +296,8 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
             for (int i = 0; i < 300; i++)
             {
                 double x = (rng.NextDouble() - 0.5) * 80000.0, y = (rng.NextDouble() - 0.5) * 30000.0;
-                double coarse = CloudField.Sample(FieldData, Size, 2, x, y, 1.0);
+                double fu, fg, coarse;
+                CloudField.LifeAt(FieldData, x, y, 1.0, out fu, out fg, out coarse);
                 double want = flat * (1.0 + gained[1] * (1.0 - 2.0 * coarse));
                 Assert.AreEqual(want, ReadAt(gained, 0.0, x, y).Core, 1e-9, "place " + i);
                 lo = Math.Min(lo, want);

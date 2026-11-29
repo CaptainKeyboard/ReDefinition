@@ -151,39 +151,158 @@ namespace ReDefinition.Atmospheres
             return rank;
         }
 
-        // The field's four channels (r u, g the gradient in rank per km, b the coarse rank, a unused 0) as size * size * 4 floats.
-        internal static float[] Build(int size = Size)
+        // (Until WOLKEN-KONZEPT F4, 2026-11-29, one ranked field Build: r u, g the rank's gradient per km, b the coarse rank; now the living field, BuildLife below.)
+        // The rank field of one living field's G (channel 0 as Phi(G), the rest 0): the far mean's spread is taken from it (MipSpread), as from the ranked field before.
+        internal static float[] RankOf(float[] life, int size)
         {
-            float[] u = Rank(Gaussian(size, TileM, Slope, LambdaMinM, LambdaMaxM, Seed, 0.0));
-            float[] c = Rank(Gaussian(size, TileM, Slope, LambdaMinM, LambdaMaxM, Seed, CoarseSigmaM));
+            var o = new float[size * size * 4];
+            for (int k = 0; k < size * size; k++) o[k * 4] = (float)Phi(life[k * 4]);
+            return o;
+        }
+
+        // ---- THE CLOUDS' LIFE (WOLKEN-KONZEPT F4, 2026-11-29) ----
+        // Two independent Gaussian fields G1, G2 of the same spectrum (two phase seeds); the field at the time t is G = cos(w t) G1 + sin(w t) G2: at every t a Gaussian
+        // field of the SAME spectrum and unit variance, so the share {u < f} with u = Phi(G) stays f exactly (the weather's amount) while every cloud, an excursion set,
+        // grows, merges, splits and dissolves continuously (no pop). The correlation of the field over a time d is cos(w d): it falls to a half in a sixth of the period.
+        // LifePeriodS: 90 minutes, a half-correlation of 15 minutes: the lifetimes of shallow cumulus in large-eddy simulations with tracking run from minutes to about
+        // two hours, most of them short (Dawe and Austin 2012, ACP 12, 1101, the lifetime histogram's axis 0 to 60 minutes; Heus and Seifert 2013, GMD 6, 1261, its
+        // axis 0 to 120 minutes); the papers' mean was not read (their text extraction failed; the figures' ranges only): the number is set from those ranges.
+        // Each field's channels: x G (unit variance), y and z its gradient per km (smoothed over 7 pixels, as the rank's gradient was), w the coarse field (smoothed
+        // over CoarseSigmaM, unit variance). Every channel combines linearly: the shaders and Cloud below combine the two at the phase (c, s).
+        internal const double LifePeriodS = 5400.0;
+        internal const uint Seed2 = 0x7A3C;
+        // The mean size of a gradient spread about its mean m: sqrt(|m|^2 + pi / 4 x its variance), exact for m = 0 (a two-dimensional Gaussian vector's mean size is
+        // sqrt(pi / 4) of its root mean square: the Rayleigh distribution) and for a spread small against m: the box's mean SIZE the rank's gradient was before.
+        internal const double MeanSizeShare = Math.PI / 4.0;
+
+        internal static float[] BuildLife(uint seed, int size = Size)
+        {
+            double[] g = Gaussian(size, TileM, Slope, LambdaMinM, LambdaMaxM, seed, 0.0);
+            double[] c = Gaussian(size, TileM, Slope, LambdaMinM, LambdaMaxM, seed, CoarseSigmaM);
+            Normalise(g);
+            Normalise(c);
             double px = TileM / size;
-            // The gradient of the rank, per km, then smoothed by a box of 7 pixels (the edge's distance is read from its slope, not from the finest octave's).
-            float[] g = new float[size * size];
+            var gx = new double[size * size];
+            var gy = new double[size * size];
             for (int j = 0; j < size; j++)
                 for (int i = 0; i < size; i++)
                 {
-                    double dx = (u[j * size + (i + 1) % size] - u[j * size + (i + size - 1) % size]) / (2.0 * px);
-                    double dy = (u[((j + 1) % size) * size + i] - u[((j + size - 1) % size) * size + i]) / (2.0 * px);
-                    g[j * size + i] = (float)(Math.Sqrt(dx * dx + dy * dy) * 1000.0);
+                    gx[j * size + i] = (g[j * size + (i + 1) % size] - g[j * size + (i + size - 1) % size]) / (2.0 * px) * 1000.0;
+                    gy[j * size + i] = (g[((j + 1) % size) * size + i] - g[((j + size - 1) % size) * size + i]) / (2.0 * px) * 1000.0;
                 }
-            float[] gs = new float[size * size];
-            const int R = 3;
+            double[] sx = Box(gx, size, 3), sy = Box(gy, size, 3);
+            lastBoxLoss = VarianceOf(gx) + VarianceOf(gy) - VarianceOf(sx) - VarianceOf(sy);
+            lastBoxLossG = 1.0 - VarianceOf(Box(g, size, 3));
+            float[] o = new float[size * size * 4];
+            for (int k = 0; k < size * size; k++)
+            {
+                o[k * 4] = (float)g[k];
+                o[k * 4 + 1] = (float)sx[k];
+                o[k * 4 + 2] = (float)sy[k];
+                o[k * 4 + 3] = (float)c[k];
+            }
+            return o;
+        }
+
+        // The phase of the clouds' life at the life clock t (s): (cos, sin) of 2 pi t / LifePeriodS.
+        internal static void LifePhase(double t, out double c, out double s)
+        {
+            double a = 2.0 * Math.PI * t / LifePeriodS;
+            c = Math.Cos(a);
+            s = Math.Sin(a);
+        }
+
+        // The standard normal distribution and density (Abramowitz and Stegun 26.2.17 for the distribution, |error| < 7.5e-8; the shader's FieldPhi takes the same).
+        internal static double Phi(double x)
+        {
+            double z = Math.Abs(x), t = 1.0 / (1.0 + 0.2316419 * z);
+            double p = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+            double q = 1.0 - Density(z) * p;
+            return x >= 0.0 ? q : 1.0 - q;
+        }
+
+        internal static double Density(double x)
+        {
+            return 0.3989422804014327 * Math.Exp(-0.5 * x * x);
+        }
+
+        // The gradient's variance the 7-pixel box took away (both components) in the last BuildLife: the box keeps the vector's mean, the size of the gradient
+        // inside the box comes back as sqrt(|mean|^2 + this) (Living.BoxLoss).
+        [ThreadStatic] private static double lastBoxLoss;
+        // And G's own variance inside the box (1 less the boxed field's variance): the box's mean of the density phi(G) is phi(G / sqrt(1 + this)) / sqrt(1 + this)
+        // (a Gaussian spread about the point's G), as the rank's gradient before was the box's mean of phi(G) |grad G| (Living.BoxLossG).
+        [ThreadStatic] private static double lastBoxLossG;
+
+        private static double VarianceOf(double[] v)
+        {
+            return Variance(v, v.Length);
+        }
+
+        private static void Normalise(double[] v)
+        {
+            double sum = 0.0, squares = 0.0;
+            for (int k = 0; k < v.Length; k++) { sum += v[k]; squares += v[k] * v[k]; }
+            double mean = sum / v.Length, sd = Math.Sqrt(Math.Max(squares / v.Length - mean * mean, 1e-300));
+            for (int k = 0; k < v.Length; k++) v[k] = (v[k] - mean) / sd;
+        }
+
+        private static double[] Box(double[] v, int size, int r)
+        {
+            var o = new double[size * size];
             for (int j = 0; j < size; j++)
                 for (int i = 0; i < size; i++)
                 {
                     double s = 0;
-                    for (int dj = -R; dj <= R; dj++)
-                        for (int di = -R; di <= R; di++) s += g[((j + dj + size) % size) * size + (i + di + size) % size];
-                    gs[j * size + i] = (float)(s / ((2 * R + 1) * (2 * R + 1)));
+                    for (int dj = -r; dj <= r; dj++)
+                        for (int di = -r; di <= r; di++) s += v[((j + dj + size) % size) * size + (i + di + size) % size];
+                    o[j * size + i] = s / ((2 * r + 1) * (2 * r + 1));
                 }
-            float[] o = new float[size * size * 4];
-            for (int k = 0; k < size * size; k++)
-            {
-                o[k * 4] = u[k];
-                o[k * 4 + 1] = gs[k];
-                o[k * 4 + 2] = c[k];
-            }
             return o;
+        }
+
+        // The living field: its two fields (BuildLife of Seed and Seed2), their size and the phase (cos, sin) of its life clock (At).
+        internal struct Living
+        {
+            public float[] F1, F2;
+            public int N;
+            public double C, S;
+            // The gradient's variance inside the 7-pixel box (per km squared, both components): the size of the gradient at a point is sqrt(|the box's mean|^2 + this), the
+            // root mean square over the box. It keeps the size where the box's mean vector cancels (at an extreme or a saddle of G, where the distance to a cloud's edge,
+            // (f - u) over the gradient, would run away), as the rank's gradient before was the box's mean SIZE, never 0.
+            public double BoxLoss;
+            // G's variance inside the box (lastBoxLossG): the density phi is the box's mean over it.
+            public double BoxLossG;
+
+            internal static Living Build(int size = Size)
+            {
+                float[] f1 = BuildLife(Seed, size);
+                double loss = lastBoxLoss, lossG = lastBoxLossG;
+                return new Living { F1 = f1, F2 = BuildLife(Seed2, size), N = size, C = 1.0, S = 0.0, BoxLoss = loss, BoxLossG = lossG };
+            }
+
+            // The same field at the life clock t (s; CloudFieldDrift.LifeSeconds).
+            internal Living At(double t)
+            {
+                Living l = this;
+                LifePhase(t, out l.C, out l.S);
+                return l;
+            }
+        }
+
+        // The rank field u, its gradient's size in rank per km and the coarse rank at a point of the living field (the two fields' channels at the phase c, s).
+        internal static void LifeAt(Living field, double xM, double yM, double scale, out double u, out double grad, out double coarse)
+        {
+            float[] f1 = field.F1, f2 = field.F2;
+            int size = field.N;
+            double c = field.C, s = field.S;
+            double g = c * Sample(f1, size, 0, xM, yM, scale) + s * Sample(f2, size, 0, xM, yM, scale);
+            double gx = c * Sample(f1, size, 1, xM, yM, scale) + s * Sample(f2, size, 1, xM, yM, scale);
+            double gy = c * Sample(f1, size, 2, xM, yM, scale) + s * Sample(f2, size, 2, xM, yM, scale);
+            double cc = c * Sample(f1, size, 3, xM, yM, scale) + s * Sample(f2, size, 3, xM, yM, scale);
+            u = Phi(g);
+            double inv = 1.0 / Math.Sqrt(1.0 + field.BoxLossG);
+            grad = Density(g * inv) * inv * Math.Sqrt(gx * gx + gy * gy + MeanSizeShare * field.BoxLoss);
+            coarse = Phi(cc);
         }
 
         // ---- the field's spread inside a footprint (master plan 46.4, the far view's middle stage) ----
@@ -256,7 +375,7 @@ namespace ReDefinition.Atmospheres
         // across the body, the body's size and its top); the caller then takes the point's height in the body from the type's outline at h / read.Top (LayerTypeTable.FormHeight;
         // without an outline curve that quotient itself: the half ellipsoid) and asks Body, which says whether the point lies within the body's reach.
         // driftEastM, driftNorthM: the layer's drift (CloudFieldGpu.DriftOf; WOLKEN-KONZEPT F3): the field is read at the place minus it, as the shader reads it.
-        internal static int Cloud(float[] field, int size, float[] cls, double windCos, double windSin, double cov, double coverage, double edge, double amount, double u, double v,
+        internal static int Cloud(Living field, float[] cls, double windCos, double windSin, double cov, double coverage, double edge, double amount, double u, double v,
                                   double rm, double typeHeightM, out CloudCells.CellRead read, double driftEastM = 0.0, double driftNorthM = 0.0)
         {
             read.XBest = -1.0;
@@ -271,7 +390,9 @@ namespace ReDefinition.Atmospheres
             double xM = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02) - driftEastM, yM = lat * rm - driftNorthM;
             double along = (xM * windCos + yM * windSin) / cls[3], across = -xM * windSin + yM * windCos;
             double px = along * windCos - across * windSin, py = along * windSin + across * windCos;
-            double fu = Sample(field, size, 0, px, py, cls[2]), fg = Sample(field, size, 1, px, py, cls[2]), fb = Sample(field, size, 2, px, py, cls[2]);
+            // the living field (WOLKEN-KONZEPT F4): the rank, its gradient and the coarse rank at the life clock's phase
+            double fu, fg, fb;
+            LifeAt(field, px, py, cls[2], out fu, out fg, out fb);
             double dm = (fField - fu) / Math.Max(fg * cls[2] * 0.001, 1e-6);
             double coreF = Clamp(0.5 * (cov + coverage - 1.0) + 0.35, 0.15, 0.5) * (1.0 + cls[1] * (1.0 - 2.0 * fb));
             double topF = Clamp(coreF / 0.5, 0.15, 1.0);

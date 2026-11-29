@@ -13,7 +13,7 @@ namespace ReDefinition.Tests
         private const int FieldSize = 256;
         private const double Rm = 602000.0;
         private static readonly NoiseVolumeSet Volumes = NoiseVolumeSet.Generate(NoiseSizes.ForLevel(0), 5u);
-        private static readonly float[] FieldData = CloudField.Build(FieldSize);
+        private static readonly CloudField.Living FieldData = CloudField.Living.Build(FieldSize);
 
         private static NoiseLayerParams Params()
         {
@@ -29,7 +29,7 @@ namespace ReDefinition.Tests
         {
             var n = new CloudShadowShapeNoise();
             n.Set(Volumes, new[] { Params() }, null);
-            n.SetField(field ? FieldData : null, FieldSize, 0.0);
+            n.SetField(field ? FieldData : default(CloudField.Living), 0.0);
             return n;
         }
 
@@ -81,7 +81,7 @@ namespace ReDefinition.Tests
                     double r = Math.Sqrt(x * x + y * y + z * z);
                     double u = (Math.Atan2(y, x) * 180.0 / Math.PI - layer.MapShiftDeg + 180.0) / 360.0, v = (90.0 - Math.Asin(z / r) * 180.0 / Math.PI) / 180.0;
                     CloudCells.CellRead read;
-                    int cloud = CloudField.Cloud(FieldData, FieldSize, CloudField.Classes[form], 1.0, 0.0, layer.ClearSkyMap(cov), coverage, edge, layer.EffectiveNoiseAmount, u, v, Rm,
+                    int cloud = CloudField.Cloud(FieldData, CloudField.Classes[form], 1.0, 0.0, layer.ClearSkyMap(cov), coverage, edge, layer.EffectiveNoiseAmount, u, v, Rm,
                                                  typeHeightM, out read);
                     if (cloud > 0) cloud = CloudField.Body(ref read, (layerShare - b) / (tp - b) / read.Top, typeHeightM, bulge, band, 0.0);
                     double want = 0.0;
@@ -158,7 +158,7 @@ namespace ReDefinition.Tests
             Assert.AreEqual(-1.0, none.Share(0, layer, Rm, 0.0, 0.0, 0.62, table, 0.0, 0.3));
             var noise = new CloudShadowShapeNoise();
             noise.Set(null, new[] { Params() }, null);
-            noise.SetField(FieldData, FieldSize, 0.0);
+            noise.SetField(FieldData, 0.0);
             Assert.IsTrue(noise.Active, "the field alone");
             double b, tp;
             table.InterpolatedHeights(0.0, out b, out tp);
@@ -179,7 +179,7 @@ namespace ReDefinition.Tests
                 double u = (Math.Atan2(y, x) * 180.0 / Math.PI - layer.MapShiftDeg + 180.0) / 360.0, v = (90.0 - Math.Asin(z / r) * 180.0 / Math.PI) / 180.0;
                 CloudCells.CellRead read;
                 // The noise amount 0 in the field's read (the share of the region that is cloud is the map's alone), the rank 0.5 in the body.
-                int cloud = CloudField.Cloud(FieldData, FieldSize, CloudField.Classes[form], 1.0, 0.0, layer.ClearSkyMap(cov), coverage, edge, 0.0, u, v, Rm,
+                int cloud = CloudField.Cloud(FieldData, CloudField.Classes[form], 1.0, 0.0, layer.ClearSkyMap(cov), coverage, edge, 0.0, u, v, Rm,
                                              typeHeightM, out read);
                 if (cloud > 0) cloud = CloudField.Body(ref read, (layerShare - b) / (tp - b) / read.Top, typeHeightM, bulge, band, 0.0);
                 double want = 0.0;

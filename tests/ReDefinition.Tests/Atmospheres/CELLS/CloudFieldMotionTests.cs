@@ -11,11 +11,11 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
     {
         private const int Size = 256;
         private const double Rm = 604000.0, Coverage = 0.35, Edge = 0.15, Amount = 1.0, TypeHeightM = 1200.0;
-        private static readonly float[] FieldData = CloudField.Build(Size);
+        private static readonly CloudField.Living FieldData = CloudField.Living.Build(Size);
 
         private static int Read(float[] cls, double windCos, double windSin, double u, double v, double driftE, double driftN, out CloudCells.CellRead read)
         {
-            return CloudField.Cloud(FieldData, Size, cls, windCos, windSin, 0.6, Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out read, driftE, driftN);
+            return CloudField.Cloud(FieldData, cls, windCos, windSin, 0.6, Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out read, driftE, driftN);
         }
 
         [TestMethod]
@@ -75,7 +75,7 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
                 double u = 0.1 + 0.00005 * k;
                 CloudCells.CellRead r;
                 // cov 2.0: a share far past the threshold (a closed heap)
-                if (CloudField.Cloud(FieldData, Size, cls, 1.0, 0.0, 2.0, Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out r) == 0) continue;
+                if (CloudField.Cloud(FieldData, cls, 1.0, 0.0, 2.0, Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out r) == 0) continue;
                 inside++;
                 double xv = r.XBest / CloudCells.EdgeX;
                 if (xv < 1e-6) plateau++;
