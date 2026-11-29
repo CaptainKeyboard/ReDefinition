@@ -300,7 +300,6 @@ namespace ReDefinition.Atmospheres.Viewer
             N(CloudCoverShift.TuneShift, 0f, KeyLiveness.Change),
             N(CloudCoverShift.TuneShiftRain, 0f, KeyLiveness.Change),
             // The bulge detail (CloudLookTuning; read in LayerNoise.Bind every frame).
-            N(CloudLookTuning.TuneBulgeLight, 0f, KeyLiveness.FrameHistory, "bulge shading of the direct light, 0 off"),
             N(CloudLookTuning.TuneBulgeContrast, 1f, KeyLiveness.FrameHistory, "contrast of the erosion detail about its mean"),
             N(CloudLookTuning.TuneBulgeTop, 0f, KeyLiveness.FrameHistory, "erosion gain toward the cloud's top"),
             N(CloudLookTuning.TuneBulgeFine, -1f, KeyLiveness.FrameHistory, "weight of the fine octave, -1 compiled"),
@@ -346,8 +345,6 @@ namespace ReDefinition.Atmospheres.Viewer
             // The light (OwnCloudOptions.Apply(CloudLightSettings), LightWriter).
             N(OwnCloudOptions.TuneMoonMinShare, OwnCloudOptions.MoonMinShareDefault),
             N(OwnCloudOptions.TuneAmbientGain, Light.AmbientGain, note: "the Cheap and Fog kinds' sky light"),
-            N(OwnCloudOptions.TuneSkyTint, Light.SkyTint),
-            N(OwnCloudOptions.TuneAmbientFloor, Light.AmbientFloor),
             N(LightWriter.TuneSunDimWeight, LightWriter.SunDimWeightDefault, note: "sun dimming by the clouds"),
             N(LightWriter.TuneSunDimWeightEve, LightWriter.SunDimWeightEveDefault, note: "the same with an EVE layer"),
             N(LightWriter.TuneTestSunScale, 1f, note: "measurement: the scene's sun under the own clouds times this"),

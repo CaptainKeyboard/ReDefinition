@@ -33,8 +33,8 @@ namespace ReDefinition.Atmospheres
         // phase function above (CloudLightMath.MediumOf). Until 2026-11-28 the model was octaves, a diffusion term, a cell diffusion and a powder factor, fitted to a
         // reference that stopped at scattering order 128: a thin cloud came out 4 to 9 times too bright, a thick top too dark.
         // Its three settings rows (Cloud Scattering Octaves, Cloud Powder Effect, Cloud Diffusion Decay) went with it (owner 2026-11-28).
-        // The ambient: the floor as a share of the sun's isotropic share (never below 3 %) and the tint (0 grey, 1 the sky's own hue).
-        public float AmbientFloor = 0.05f, SkyTint = 0.7f;
+        // The sky's and the ground's light reach the cloud as they are: no floor, no desaturation of the sky's hue, no per-layer factor (WOLKEN-KONZEPT F7,
+        // 2026-11-29: a cloud has no light of its own; until then a floor of 5 % of the sun's isotropic share, a tint of 0.7 and the cfg key lightAmbient).
         // The gain of the sky radiance as an isotropic source in the Cheap and Fog kinds' estimate (the lit kinds take the law's sky shares).
         public float AmbientGain = 0.25f;
         // Per layer (the shader's _LightM): z the plateau of a Cheap or Fog layer's phase (cfg key lightPlateau); w the width in m of the layer's clouds where a sample
@@ -73,8 +73,6 @@ namespace ReDefinition.Atmospheres
         // reused with the sun march's reuse, 2 it is reused and moved by what the ray has crossed since (look against the per-sample taps: mean
         // tone-mapped difference at most 0.0091 with the step growth, 0.0071 alone, on the six views of the table).
         public int UpReuse;
-        // Per layer (index = layer): z the ambient scale (cfg key lightAmbient); x, y unused (they scaled the multiple scattering and the powder).
-        public readonly Vector3[] LayerScale = { Vector3.one, Vector3.one, Vector3.one, Vector3.one };
         // Per layer: the isotropic share of the Cheap and Fog kinds' single scattering (0 = the global phase; the shader's _LightL.w).
         public readonly float[] LayerIsotropy = new float[CloudLayerDef.MaxLayers];
         // The extra lights and the lightning bolts.
@@ -92,7 +90,7 @@ namespace ReDefinition.Atmospheres
         // The shader property ids, read on the first upload (a static field here would need Unity's native code when the settings are only built).
         private static class Ids
         {
-            internal static readonly int LightP = Shader.PropertyToID("_LightP"), LightQ = Shader.PropertyToID("_LightQ"),
+            internal static readonly int LightP = Shader.PropertyToID("_LightP"),
                 LightR = Shader.PropertyToID("_LightR"), LightS = Shader.PropertyToID("_LightS"), LightT = Shader.PropertyToID("_LightT"),
                 LightL = Shader.PropertyToID("_LightL"), MoonDir = Shader.PropertyToID("_MoonDir"), MoonCol = Shader.PropertyToID("_MoonCol"),
                 BoltPos = Shader.PropertyToID("_BoltPos"), BoltCol = Shader.PropertyToID("_BoltCol"), CellA = Shader.PropertyToID("_CellA"),
@@ -119,11 +117,6 @@ namespace ReDefinition.Atmospheres
             return s;
         }
 
-        // The floor never drops below 3 % of the sun's isotropic share (the parity gate R08-ambient-floor) whatever the caller sets; the 0.1 %
-        // above it keeps the measured share, a sum of many float steps, from reading just under the gate.
-        internal const float MinimumFloor = 0.0301f;
-        internal float EffectiveFloor { get { return Mathf.Max(AmbientFloor, MinimumFloor); } }
-
         // Writes the numbers into the material. The phase vector of the frame is replaced by this object's.
         internal void Upload(Material m)
         {
@@ -131,8 +124,7 @@ namespace ReDefinition.Atmospheres
             // The law's medium (CloudLightMath.MediumOf): g', gamma, the forward peak's share f and 1 / (1 - f).
             CloudLightMath.LightMedium medium = CloudLightMath.MediumOf(ForwardG, BackG, ForwardWeight);
             m.SetVector(Ids.LightP, new Vector4((float)medium.Gs, (float)medium.Gamma, (float)medium.F, (float)(1.0 / (1.0 - medium.F))));
-            m.SetVector(Ids.LightQ, new Vector4(0f, 0f, EffectiveFloor, 0f));
-            m.SetVector(Ids.LightR, new Vector4(0f, Mathf.Max(TapRatio, 1f), Mathf.Clamp01(SkyTint), 0f));
+            m.SetVector(Ids.LightR, new Vector4(0f, Mathf.Max(TapRatio, 1f), 0f, 0f));
             bool cache = Cache != null && Cache.Enabled;
             m.SetVector(Ids.LightS, new Vector4(Mathf.Clamp(MoonSteps, 1, 8), Mathf.Clamp(UpSteps, 1, 8), AmbientGain, cache ? 1f : 0f));
             // The up term's mode: 0 the local density (no taps), 1 taps at every lit sample, 2 taps reused with the sun march, 3 reused and moved by the ray's progress.
@@ -149,8 +141,7 @@ namespace ReDefinition.Atmospheres
             m.SetVectorArray(Ids.LightM, layerM);
             for (int i = 0; i < layerL.Length; i++)
             {
-                Vector3 s = i < LayerScale.Length ? LayerScale[i] : Vector3.one;
-                layerL[i] = new Vector4(s.x, s.y, s.z, i < LayerIsotropy.Length ? Mathf.Clamp01(LayerIsotropy[i]) : 0f);
+                layerL[i] = new Vector4(1f, 1f, 1f, i < LayerIsotropy.Length ? Mathf.Clamp01(LayerIsotropy[i]) : 0f);
             }
             m.SetVectorArray(Ids.LightL, layerL);
             for (int i = 0; i < MaxLights; i++)

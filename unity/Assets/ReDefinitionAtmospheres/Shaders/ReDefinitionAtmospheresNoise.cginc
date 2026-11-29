@@ -29,12 +29,11 @@ sampler3D _NoiseShape;   // the shape volume (R8); once a type asks for a cumuli
 sampler3D _NoiseDetail;
 sampler3D _NoiseCurl;
 sampler2D _NoiseFlow;
-sampler2D _NoiseColour;
 float4 _NoiseP;          // x: volumes ready (1), y: untiling, z: curl, w unused (the vertical scale of the lattice is per layer, _NoiseStretch.y)
 float4 _NoiseQ;          // warp amplitude, warp cell, curl amplitude (in noise scales), flow phase 0..1
 float4 _NoiseR;          // shape period, detail period, cumuliform period (in noise scales), w the share of the untiling displacement's horizontal part the cumuliform lookup keeps (CumuliformModel.WarpShare)
 float4 _NoiseOffset[4];  // per layer: xyz the offset of the lookup in m (seed and drift), w the layer's seed
-float4 _NoiseLayer[4];   // per layer: x flow amplitude in m (0: no flow map), y flow looped (1) or one phase (0), z colour map strength, w rise of the detail in m
+float4 _NoiseLayer[4];   // per layer: x flow amplitude in m (0: no flow map), y flow looped (1) or one phase (0), z unused (the colour map went: a cloud has no colour of its own, WOLKEN-KONZEPT F7), w rise of the detail in m
 
 float4 _NoiseStretch[4]; // per layer: x 1 - 1 / k of the layer's filament stretch k (0: isotropic), y the vertical scale of the layer's lattice (1: isotropic; E40 L5 shape), zw free
 float4 _NoiseAxis[4];    // per layer: xyz the unit axis of the filament stretch in world space (the layer's wind, the pole where there is none)
@@ -45,21 +44,16 @@ float4 _NoiseS;          // distance LOD of the erosion detail: x the detail's f
 float4 _NoiseT;          // fine octave of the erosion detail (stream T): x its weight (0: off), y its frequency over the first read, z unused,
                          // w log2 of the shape volume's voxels per noise scale (the mip level of a smoothing of s scales is log2(s) + w; E40 L6 shape)
 
-float4 _BulgeP;         // bulge detail (package PUFF; all 0 = the model as it was): x the bulge shading of the direct light (the march scales a sample's direct light by 1 + 2 x (d - mean), d the erosion detail's value there: the bumps catch the light, the crevices between them are shaded; 0: off), y the detail's contrast about
+float4 _BulgeP;         // bulge detail (package PUFF; all 0 = the model as it was): x unused (the bulge shading of the direct light went, WOLKEN-KONZEPT F7: a crease is darker by its optical depth alone), y the detail's contrast about
                          // its mean minus 1 (d' = mean + (d - mean) (1 + y)), z the erosion's gain toward the cloud's top (erosion (1 + z h), h the height in the cloud 0..1), w unused
 
 float4 _BlendP;          // CLOUDR1: x the macro shape (shape and cumuliform volume) hides its tiling by blending instead of the untiling displacement (cloud.noise.blend; 0: the displacement), y the exponent of the blend weights, z the lattice cell in periods, w the number of the sun march's first taps that read the eroded density (cloud.light.erosion; 0: the shape only, as it was)
 float4 _CumuliformP;           // CLOUDR1: x the cumuliform volume is built (0: every type reads the shape volume), y bit 0 the march's spacing raises the cumuliform's mip level (cloud.cumuliform.footLod), bit 1 the cumuliform is read at the lattice's true vertical scale (cloud.cumuliform.iso), z log2 of the cumuliform's voxels per noise scale, w a type has a cumuliform, an edge exponent or a cavity (0: the type info 2 is not read)
 
-// The cumuliform preset (1, 2; 0: the shape volume) of the type at the last point LayerDensity was asked for, and the cavity channel and strength there (the march copies them right after its own density read).
+// The cumuliform preset (1, 2; 0: the shape volume) of the type at the last point LayerDensity was asked for.
 static int gCumuliformPreset = 0;
 // The untiling displacement of the last NoiseShareAt (m; zero without the warp and with the blend, which reads the undisplaced point): the cumuliform read takes its radial part out and keeps a share of the rest.
 static float3 gNoiseWarp = 0;
-static float gCumuliformCav = 1;
-static float gCumuliformCavK = 0;
-
-// The erosion detail's value at the last point LayerDensity was asked for (the detail's mean where it was not read; PUFF: the march copies it right after its own density read, like gTopAlt).
-static float gNoiseD = 0.5;
 // The march's sample spacing in m at the current sample (set by the march per layer span; 0: unknown, no distance LOD).
 static float gNoiseFoot = 0;
 // The width in noise scales the shape volume is averaged over at the current sample (the type's shapeSmoothing from the type info texture's alpha, set by LayerDensity; 0: not at all; E40 L6 shape).
@@ -262,19 +256,16 @@ float NoiseShareAt(int li, float3 pc, float scale, float3 flow, float cov, float
     // displaced, strain 1, the tile not repeated); the compile budget P4 freed is what pays for it.
     // PERF (WOLKEN-KONZEPT D9, 2026-11-29): a light march's deeper taps (light 1) take the one plain read; the blended and the plain read are different
     // functions point by point, so a tap there sees a slightly different cloud than the one drawn, which averages out over the deeper, longer path. The
-    // first taps at the surface (light 2) keep the blend: with the plain read there the lit faces showed grey blotches that did not follow the form
-    // (A/B PRUEFPROTOKOLL 423).
+    // first taps at the surface (light 2) keep the blend: they see the drawn cloud. The clean A/B (PRUEFPROTOKOLL 424) found no artefact with the
+    // plain read there, only some sunlit faces brighter; it is a measured option of +0.6 ms in the dense sky from above.
     [branch] if (DEV(_BlendP.x, 1.0) > 0.5 && light != 1)
     {
-        float2 bl = NoiseBlend(li, qb, periodUse, lodUse, chUse);
-        n = bl.x;
-        if (isCumuliform) gCumuliformCav = chUse == 1 ? bl.y : 1.0;
+        n = NoiseBlend(li, qb, periodUse, lodUse, chUse).x;
     }
     else if (isCumuliform)
     {
         float4 hv = tex3Dlod(_NoiseShape, float4(qh / periodUse, lodUse));
         n = chUse == 1 ? hv.g : hv.b;
-        gCumuliformCav = chUse == 1 ? hv.a : 1.0;   // the cavity of preset 2 is not on the GPU (one alpha channel)
     }
     else n = tex3Dlod(_NoiseShape, float4(q / periodUse, lodShape)).r;
     float s = saturate((cov + (n - 0.5) * amount + coverage - 1.0) / edge + 0.5);
@@ -320,7 +311,6 @@ float NoiseShareAt(int li, float3 pc, float scale, float3 flow, float cov, float
     }
     // PUFF: the detail's contrast about its mean (0: as it was).
     d = saturate(_NoiseS.w + (d - _NoiseS.w) * (1.0 + _BulgeP.y));
-    gNoiseD = d;
     float er = erosion * (1.0 - d);
     float c = saturate((s - er) / max(1.0 - er, 1e-3));
     return c;
@@ -371,14 +361,6 @@ float NoiseShareNearEx(int li, float3 pc, float cov, float coverage, float edge,
 float NoiseShareNear(int li, float3 pc, float cov, float coverage, float edge, float amount, float erosion)
 {
     return NoiseShareNearEx(li, pc, cov, coverage, edge, amount, erosion, 0);
-}
-
-// The colour a layer's cloud is tinted with at a point (the colour map, 1 = none).
-float3 NoiseTint(int li, float3 pc)
-{
-    float k = _NoiseLayer[li].z;
-    if (k <= 0) return float3(1, 1, 1);
-    return lerp(float3(1, 1, 1), tex2Dlod(_NoiseColour, float4(MapUv(pc, _LayerD[li].w), 0, 0)).rgb, k);
 }
 
 #endif

@@ -43,7 +43,7 @@
       ,
       "variants": [
         "off_g", "plain_g", "lightq_low_g", "lightq_med_g", "suntint_off_g", "moon0_g", "aotaps_g", "aoreuse2_g", "wb_off_g", "sun4_g",
-        "shadows_off_g", "shq_low_g", "shq_high_g", "shfloor_g", "stepq_low_g", "stepq_high_g", "growth0_g", "amb0_g", "floor_hi_g", "skytint0_g"
+        "shadows_off_g", "shq_low_g", "shq_high_g", "shfloor_g", "stepq_low_g", "stepq_high_g", "growth0_g", "amb0_g"
       ],
       "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-redefinitionProbe", "-redefinitionProbeStay", "-redefinitionProbeClouds", "-redefinitionGpuProfile", "-screen-width", "1707", "-screen-height", "960", "-screen-fullscreen", "0", "-atmoProbe", "T09Probe" ]

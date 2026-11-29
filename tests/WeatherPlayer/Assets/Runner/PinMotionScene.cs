@@ -244,7 +244,7 @@ namespace ReDefinition.WeatherPlayer
                         {
                             LayersJobLayer jl = job.layers[l];
                             Vector3 w = jl.wind != null && jl.wind.Length >= 3 ? LayersSetup.V(jl.wind) : Vector3.zero;
-                            noise.SetMotion(l, new LayerNoiseMotion { FlowAmplitudeM = jl.flowAmplitude, FlowLooped = jl.flowLooped != 0, ColourStrength = jl.colourStrength, DriftMs = w * wind });
+                            noise.SetMotion(l, new LayerNoiseMotion { FlowAmplitudeM = jl.flowAmplitude, FlowLooped = jl.flowLooped != 0, DriftMs = w * wind });
                         }
                         recon.DriftSeconds = dt;
                         recon.DriftPerFrame = noise.DriftOf(0) * dt;

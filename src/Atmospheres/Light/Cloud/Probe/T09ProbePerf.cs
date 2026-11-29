@@ -126,9 +126,6 @@ namespace ReDefinition.Atmospheres
                 case "sl2":
                 case "sl3":
                 case "sl4":
-                case "st0":
-                case "st0a30":
-                case "st35a30":
                 case "sig425":
                 case "ls1":
                 case "lc0":
@@ -307,7 +304,6 @@ namespace ReDefinition.Atmospheres
                         ForceTuning(OwnCloudOptions.TuneCatmull, 0f);
                         ForceTuning(CloudLookTuning.TuneCumuliformLayer + cumulus, 0f);
                         ForceTuning(CloudLookTuning.TuneEdgePowerLayer + cumulus, 2f);
-                        ForceTuning(CloudLookTuning.TuneCavityLayer + cumulus, 0f);
                         SetSetting(AtmospheresSettings.Keys.CloudSamples, 48.0);
                         break;
                     }
@@ -441,11 +437,7 @@ namespace ReDefinition.Atmospheres
                 case "sl2": ForceTuning(CloudLookTuning.TuneSoloLayer, 2f); break;
                 case "sl3": ForceTuning(CloudLookTuning.TuneSoloLayer, 3f); break;
                 case "sl4": ForceTuning(CloudLookTuning.TuneSoloLayer, 4f); break;
-                // PRUEFPROTOKOLL 411 (the cloud tops are bluish from space at every air level, N 0.17 to 0.20 against under 0.1): the sky light's tint on the clouds
-                // (light.skyTint, 0.7) at 0 with the default air, and at 0 and 0.35 with the air's level at 0.3.
-                case "st0": ForceTuning(OwnCloudOptions.TuneSkyTint, 0f); break;
-                case "st0a30": ForceTuning(OwnCloudOptions.TuneSkyTint, 0f); SetSetting(AtmospheresSettings.Keys.SpaceAirLevel, 0.3); break;
-                case "st35a30": ForceTuning(OwnCloudOptions.TuneSkyTint, 0.35f); SetSetting(AtmospheresSettings.Keys.SpaceAirLevel, 0.3); break;
+                // (The variants st0, st0a30, st35a30 of PRUEFPROTOKOLL 411 forced the sky tint, which went in WOLKEN-KONZEPT F7.)
                 // Master plan 47.1 D3.8 (the light's law is written in the optical depth that is seen through): the layers' extinctions read as the droplets' TRUE ones,
                 // what is seen through is 1 - f = 0.425 of them (thin cloud more see-through; the types were set to the true optical depths of their kinds).
                 case "sig425": ForceTuning(CloudLookTuning.TuneSigma, 0.425f); break;

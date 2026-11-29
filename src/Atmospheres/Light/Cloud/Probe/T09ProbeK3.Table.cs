@@ -140,8 +140,6 @@ namespace ReDefinition.Atmospheres
             Add("stepq_high_g", Ground, "step").Set(K.LayerStepQuality, 2);
             Add("growth0_g", Ground, "step").Set(K.LayerStepGrowth, 0);
             Add("amb0_g", Ground, "light").Tune(OwnCloudOptions.TuneAmbientGain, 0f);
-            Add("floor_hi_g", Ground, "light").Tune(OwnCloudOptions.TuneAmbientFloor, 0.15f);
-            Add("skytint0_g", Ground, "light").Tune(OwnCloudOptions.TuneSkyTint, 0f);
 
             // --- Start k3far: the culling (T16) and the far view (T06) at the horizon, the skip under the stack (sky3) ---
             Add("skip_empty_h", Horizon, "cull").Set(K.CloudSkipEmpty, 1);

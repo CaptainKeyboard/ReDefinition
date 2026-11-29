@@ -155,8 +155,9 @@ namespace ReDefinition.Atmospheres
         }
 
         // The tuning keys of the light's look constants (T03); the compiled defaults are the fields of CloudLightSettings.
-        // (The light's law has no fitted constant, master plan 47.1: the keys of the octaves, the diffusion, the cell diffusion and the sky's opening went with them.)
-        internal const string TuneAmbientGain = "light.ambientGain", TuneSkyTint = "light.skyTint", TuneAmbientFloor = "light.ambientFloor";
+        // (The light's law has no fitted constant, master plan 47.1: the keys of the octaves, the diffusion, the cell diffusion and the sky's opening went with them;
+        // WOLKEN-KONZEPT F7 2026-11-29: the sky tint and the ambient floor went too.)
+        internal const string TuneAmbientGain = "light.ambientGain";
 
         private static readonly CloudLightSettings Compiled = new CloudLightSettings();
         private static readonly LayerFrame CompiledFrame = new LayerFrame();
@@ -313,9 +314,6 @@ namespace ReDefinition.Atmospheres
             s.UpReuse = (int)v(AtmospheresSettings.Keys.CloudAmbientReuse);
             if (s.Cache != null) s.Cache.Enabled = On(v, AtmospheresSettings.Keys.CloudLightCache);
             s.AmbientGain = Tuning.Get(TuneAmbientGain, Compiled.AmbientGain);
-            s.SkyTint = Tuning.Get(TuneSkyTint, Compiled.SkyTint);
-            // The floor is read through EffectiveFloor, which never lets it fall below the parity gate's 3 percent.
-            s.AmbientFloor = Tuning.Get(TuneAmbientFloor, Compiled.AmbientFloor);
             LimitMoonLights(s, v);
         }
 

@@ -44,8 +44,6 @@ namespace ReDefinition.Atmospheres
         public float FlowAmplitudeM;
         // The looped flow blends two phases half a loop apart; false: one phase that grows with the loop time (no wrap).
         public bool FlowLooped;
-        // P15: the strength of the colour map's tint, 0 to 1; 0: none.
-        public float ColourStrength;
     }
 
     // The noise volumes on the GPU and the per-frame numbers of the shape model (package T02): generates the three tileable volumes at load
@@ -57,7 +55,7 @@ namespace ReDefinition.Atmospheres
         internal const double FlowLoopSeconds = 120.0;
 
         private static readonly int IdShape = Shader.PropertyToID("_NoiseShape"), IdDetail = Shader.PropertyToID("_NoiseDetail"),
-            IdCurl = Shader.PropertyToID("_NoiseCurl"), IdFlow = Shader.PropertyToID("_NoiseFlow"), IdColour = Shader.PropertyToID("_NoiseColour"),
+            IdCurl = Shader.PropertyToID("_NoiseCurl"), IdFlow = Shader.PropertyToID("_NoiseFlow"),
             IdP = Shader.PropertyToID("_NoiseP"), IdQ = Shader.PropertyToID("_NoiseQ"), IdR = Shader.PropertyToID("_NoiseR"), IdS = Shader.PropertyToID("_NoiseS"),
             IdOffset = Shader.PropertyToID("_NoiseOffset"), IdLayer = Shader.PropertyToID("_NoiseLayer"), IdStretch = Shader.PropertyToID("_NoiseStretch"), IdAxis = Shader.PropertyToID("_NoiseAxis"),
             IdBulge = Shader.PropertyToID("_BulgeP"), IdCumuliformP = Shader.PropertyToID("_CumuliformP"), IdBlendP = Shader.PropertyToID("_BlendP");
@@ -87,7 +85,7 @@ namespace ReDefinition.Atmospheres
         private bool cumuliformWanted;
         internal const int CumuliformSeedOffset = 3;
         private Texture3D shapeTexture, detailTexture, curlTexture;
-        private Texture2D flowTexture, colourTexture, defaultFlow, defaultColour;
+        private Texture2D flowTexture, defaultFlow;
         private double flowTime;
         private int sizeLevelBuilt = -1;
         private uint seedBuilt;
@@ -283,16 +281,11 @@ namespace ReDefinition.Atmospheres
             return texture;
         }
 
-        // The flow map (P16: red = east, green = north, 0.5 = still; an equirectangular map like the coverage maps) and the colour map (P15:
-        // the tint, white = none) of the body; null: none.
+        // The flow map (P16: red = east, green = north, 0.5 = still; an equirectangular map like the coverage maps) of the body; null: none.
+        // The colour map (P15) went in WOLKEN-KONZEPT F7 (2026-11-29): a cloud has no colour of its own; its colour is the light's.
         internal void SetFlowMap(Texture2D map)
         {
             flowTexture = map;
-        }
-
-        internal void SetColourMap(Texture2D map)
-        {
-            colourTexture = map;
         }
 
         // The motion of a layer; takes effect at the next Advance.
@@ -475,8 +468,8 @@ namespace ReDefinition.Atmospheres
                                                 Switches.DistanceLod ? (float)NoiseModel.DetailLodOffFootCells : 0f, (float)detailMean));
             material.SetVector(Shader.PropertyToID("_NoiseT"), new Vector4(Switches.FineDetail ? CloudLookTuning.BulgeFine((float)NoiseModel.FineDetailWeight) : 0f,
                                                                            CloudLookTuning.BulgeFineFreq((float)NoiseModel.FineDetailFrequency), 0f, ShapeVoxelsLog2()));
-            // PUFF: the bulge detail's keys (all neutral at 0: the light tap, the contrast minus 1, the gain toward the top).
-            material.SetVector(IdBulge, new Vector4(CloudLookTuning.BulgeLight,CloudLookTuning.BulgeContrast - 1f, CloudLookTuning.BulgeTop, 0f));
+            // PUFF: the bulge detail's keys (neutral at 0: x unused since the bulge shading went, WOLKEN-KONZEPT F7; the contrast minus 1, the gain toward the top).
+            material.SetVector(IdBulge, new Vector4(0f, CloudLookTuning.BulgeContrast - 1f, CloudLookTuning.BulgeTop, 0f));
             // CLOUDR1: the cumuliform volume (x: it is built, y: bit 0 the march's spacing raises its mip level, bit 1 the cumuliform is read at the lattice's true vertical scale, z: log2 of its voxels per noise scale like _NoiseT.w).
             material.SetVector(IdBlendP, new Vector4(CloudLookTuning.NoiseBlend ? 1f : 0f, CloudLookTuning.NoiseBlendExp, CloudLookTuning.NoiseBlendCell, CloudLookTuning.LightErosionTaps));
             material.SetVector(IdCumuliformP, new Vector4(shapeHasCumuliform ? 1f : 0f, (CloudLookTuning.CumuliformFootLod ? 1f : 0f) + (CloudLookTuning.CumuliformIso ? 2f : 0f), (float)Math.Log(ShapeSize() / CumuliformModel.PeriodScales, 2.0), ExtrasUsed ? 1f : 0f));
@@ -484,7 +477,6 @@ namespace ReDefinition.Atmospheres
             material.SetTexture(IdDetail, detailTexture);
             material.SetTexture(IdCurl, curlTexture);
             material.SetTexture(IdFlow, flowTexture != null ? flowTexture : defaultFlow);
-            material.SetTexture(IdColour, colourTexture != null ? colourTexture : defaultColour);
             for (int l = 0; l < CloudLayerDef.MaxLayers; l++)
             {
                 double bx, by, bz;
@@ -492,7 +484,7 @@ namespace ReDefinition.Atmospheres
                 // The pattern moves along the drift, so the lookup moves against it.
                 offsets[l] = new Vector4((float)(bx - driftX[l]), (float)(by - driftY[l]), (float)(bz - driftZ[l]), NoiseSeeds.LayerSeed(Switches.Seed, l));
                 LayerNoiseMotion m = motion[l];
-                layerData[l] = new Vector4(flowTexture != null ? m.FlowAmplitudeM : 0f, m.FlowLooped ? 1f : 0f, colourTexture != null ? m.ColourStrength : 0f, (float)rise[l]);
+                layerData[l] = new Vector4(flowTexture != null ? m.FlowAmplitudeM : 0f, m.FlowLooped ? 1f : 0f, 0f, (float)rise[l]);
                 stretchData[l] = new Vector4((float)(1.0 - 1.0 / stretch[l]), vertical[l] > 0.0 ? (float)vertical[l] : Switches.SphereScale, 0f, 0f);
                 axisData[l] = new Vector4(axis[l].x, axis[l].y, axis[l].z, 0f);
             }
@@ -509,12 +501,6 @@ namespace ReDefinition.Atmospheres
                 defaultFlow = new Texture2D(1, 1, TextureFormat.RGBA32, false, true) { name = "cloud noise flow default", hideFlags = HideFlags.HideAndDontSave };
                 defaultFlow.SetPixel(0, 0, new Color(0.5f, 0.5f, 0.5f, 1f));
                 defaultFlow.Apply(false);
-            }
-            if (defaultColour == null)
-            {
-                defaultColour = new Texture2D(1, 1, TextureFormat.RGBA32, false, true) { name = "cloud noise colour default", hideFlags = HideFlags.HideAndDontSave };
-                defaultColour.SetPixel(0, 0, Color.white);
-                defaultColour.Apply(false);
             }
             // The 3D textures must exist for the shader to compile its samplers: 1x1x1 stand-ins until the real ones are there.
             if (!Ready && shapeTexture == null)
@@ -538,9 +524,8 @@ namespace ReDefinition.Atmospheres
             Destroy(detailTexture);
             Destroy(curlTexture);
             Destroy(defaultFlow);
-            Destroy(defaultColour);
             shapeTexture = detailTexture = curlTexture = null;
-            defaultFlow = defaultColour = null;
+            defaultFlow = null;
             Ready = false;
             task = null;
         }

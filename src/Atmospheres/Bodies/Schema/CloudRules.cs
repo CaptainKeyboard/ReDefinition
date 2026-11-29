@@ -90,8 +90,6 @@ namespace ReDefinition.Atmospheres
         // CLOUDR1 P1: the exponent of the type's density rim (cfg key edgePower; 0: the layer's waterPower). Below 1 the rim turns opaque within a short distance (a crisp outline), above
         // it the rim is a long translucent ramp. The water content at the outline (CloudLayerDef.SoftClosed) and every reader of the share follow it.
         internal float EdgePower { get; set; }
-        // CLOUDR1 P3: how strongly the cumuliform volume's cavity channel darkens the creases between lobes (cfg key cavity, 0 to 1; 0: off): the light factors are cavity^(4 x this).
-        internal float Cavity { get; set; }
         // CLOUD FIELD: the cloud form of the type (cfg key form = humilis | mediocris | congestus | altocumulus | stratocumulus | calvus | incus | none; CloudField.ClassOf): the weather map's
         // share is drawn as clouds of this class placed by the cloud field (flat base, a dome of the class's aspect, the bulges of the cumuliform preset); 0: the type has no form (the map's threshold).
         // The value is the form's SLOT (CloudField.SlotOf): the class as named, or a slot of its own where the type sets one of the four form numbers itself (cfg keys formAspect: the
@@ -277,9 +275,6 @@ namespace ReDefinition.Atmospheres
         internal float SoftnessScale { get; set; } = 1f;
         // The exponent of the water content in the density: the layer's cfg key waterPower (2: the density grows with the square of the water; 1: thin sheets have no core).
         internal float WaterPower { get; set; } = 2f;
-        // The layer's light response (cfg key lightAmbient; 1 = the global fit): a factor on the sky's fill. CloudLightSettings.LayerScale carries it to the shader's _LightL
-        // (whose x and y, the factors on the multiple-scattering brightness and on the powder term, are 1: the keys lightMs and lightPowder are gone).
-        internal float LightAmbient { get; set; } = 1f;
         // The share of the sun's single scattering that a Cheap or Fog layer sends equally in all directions (cfg key lightIsotropy, 0 to 1, 0 = the water-drop phase of the
         // global fit). Ice crystals scatter far more to the sides and back than a water drop does, which is why a thin cirrus sheet is bright seen from above; the shader's
         // _LightL.w carries it (CloudLightSettings.LayerIsotropy). The lit kinds (Weather) take the light's law and ignore it.

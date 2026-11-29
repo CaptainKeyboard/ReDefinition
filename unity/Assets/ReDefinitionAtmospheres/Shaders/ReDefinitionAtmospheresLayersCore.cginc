@@ -247,11 +247,6 @@
             // the sample was made empty before (the map, the layer's reach): the march then takes the layer's thinnest slab (_CullL[li].x). Below 0: minus the thickness of the
             // slab the gap leads to, where the height variation made the sample empty before the slab test (read by the steep view's landing only, master plan 46.4).
             float slabM;
-            // What the noise and cell helpers left at the point (their own scratch globals, copied once in LayerDensityEx): the erosion detail's value (PUFF's bulge light),
-            // the cumuliform volume's cavity channel and its type strength (CLOUDR1 P3).
-            float noiseD;
-            float cavity;
-            float cavityK;
             // The field's far mean at the point (master plan 46.4, ShapeShare): its weight (0: the clouds alone). The light of a far sample is that of one of the
             // field's clouds, not of a thin medium: the law takes the nominal extinction (gLawSn) and the field's body there.
             float farW;
@@ -380,7 +375,6 @@
                 ty.form = TypeForm(ja.w, jb.w, ty.f);
                 ty.formSlot = FormSlot(ja.w, jb.w, ty.f);
                 gCumuliformPreset = (int)(ty.f < 0.5 ? ja.x : jb.x);
-                gCumuliformCavK = lerp(ja.z, jb.z, ty.f);
                 ty.waterPow = lerp(ja.y > 0 ? ja.y : ty.waterPow, jb.y > 0 ? jb.y : ty.waterPow, ty.f);
             }
             ty.erosionType = lerp(ia.z, ib.z, ty.f);
@@ -527,16 +521,10 @@
             dr.slabGap = 0;
             dr.slabM = 0;
             // The helpers' values: LayerDensityEx copies them after this returns.
-            dr.noiseD = 0;
-            dr.cavity = 1;
-            dr.cavityK = 0;
             dr.farW = 0;
             gFarW = 0.0;
             gCellX = -1.0;
-            gNoiseD = _NoiseS.w;
             gCumuliformPreset = 0;
-            gCumuliformCav = 1;
-            gCumuliformCavK = 0;
             float inner = _LayerA[li].x, outer = _LayerA[li].y;
             dr.topAlt = outer;
             dr.baseAlt = inner;
@@ -614,9 +602,6 @@
         float LayerDensityEx(int li, float3 pc, float alt, float t, int light, out float share, out DensityRead dr)
         {
             float density = LayerDensityCore(li, pc, alt, t, light, 0, share, dr);
-            dr.noiseD = gNoiseD;
-            dr.cavity = gCumuliformCav;
-            dr.cavityK = gCumuliformCavK;
             dr.farW = gFarW;
             return density;
         }
@@ -627,9 +612,6 @@
             gLawSn = 0.0; gLawFc = 1.0; gLawColumn = 0.0; gLawColumnAll = 0.0;
             gLawBodyQ = -1.0; gLawBodyXv = 0.0; gLawBodyHv = 0.0; gLawSemiR = 1.0; gLawSemiH = 1.0;
             float density = LayerDensityCore(li, pc, alt, t, 0, 1, share, dr);
-            dr.noiseD = gNoiseD;
-            dr.cavity = gCumuliformCav;
-            dr.cavityK = gCumuliformCavK;
             dr.farW = gFarW;
             return density;
         }
@@ -812,10 +794,6 @@
                     float capStep = _StepV[li].x > 0.0 ? max(_StepV[li].x * (dr.slabM != 0.0 ? abs(dr.slabM) : _StepV[li].y) / vertical, dt) : 1e30;
                     float2 topAlt = float2(dr.topAlt, dr.baseAlt);   // the type's top and base at the sample
                     float slabM = dr.slabM > 0.0 ? dr.slabM : _CullL[li].x;
-                    float bulgeD = dr.noiseD;
-                    // CLOUDR1 P3: the cumuliform volume's cavity channel at the sample to the type's strength: 1 on tops and flat parts, below 1 in the creases between lobes (the light below takes it).
-                    float cavity = 1.0;
-                    [branch] if (dr.cavityK > 0.0) cavity = pow(max(dr.cavity, 0.02), 4.0 * dr.cavityK);
                     r.steps += 1;
                     if (!(dens > 0))
                     {
@@ -933,26 +911,17 @@
                     {
                         // Cheap and fog layers: no march towards the light (a local estimate and a fixed share).
                         float3 sunAirHere = SunAir(pc, _Sun.xyz);
+                        // the sky's light as it is: no desaturation, no per-layer factor, no floor (WOLKEN-KONZEPT F7; the estimate itself goes in F7c)
                         float3 sky = lerp(_AmbientBottom.rgb, _AmbientTop.rgb, saturate(share));
-                        sky = lerp(Luma(sky).xxx, sky, _LightR.z) * _LightS.z * _LightL[li].z * DayShare(sunAirHere);
-                        ambPart = max(sky * _PhaseP.w, (_LightQ.z * Luma(_SunColor.rgb) * LIGHT_INV4PI).xxx);
+                        sky = sky * _LightS.z * DayShare(sunAirHere);
+                        ambPart = sky * _PhaseP.w;
                         float lit = kind < 1.5 ? exp(-dens * (spanG > 0.0 ? dtv : dt) * 4.0) : 0.25;
                         dirPart = _SunColor.rgb * sunAirHere * lit * (lerp(ph, LIGHT_INV4PI, _LightL[li].w) + _LightM[li].z * LIGHT_INV4PI) * _PhaseP.w;
                         src = dirPart + ambPart;
                     }
-                    // PUFF (_BulgeP.x): bulge shading, a sample's direct light follows the erosion detail there (the bumps catch the light, the crevices between them are shaded).
-                    float bulgeShade = saturate(1.0 + _BulgeP.x * 2.0 * (bulgeD - _NoiseS.w));
-                    src += dirPart * (bulgeShade - 1.0);
-                    dirPart *= bulgeShade;
-                    // The colour map's tint of the layer (P15; one when the layer has none).
-                    // CLOUDR1 P3: the creases between lobes are lit less, by the direct light and by the sky's fill (a factor, no extra light path).
-                    src += (dirPart + ambPart) * (cavity - 1.0);
-                    dirPart *= cavity;
-                    ambPart *= cavity;
-                    float3 tint = NoiseTint(li, pc);
-                    src *= tint;
-                    dirPart *= tint;
-                    ambPart *= tint;
+                    // WOLKEN-KONZEPT F7 (2026-11-29): no factor on the light that is not scattering: the bulge shading (PUFF), the crease darkening (CLOUDR1
+                    // P3, the cavity) and the colour map's tint (P15) are gone. A crease is darker by its optical depth to the sun and the sky, which the
+                    // law computes; a cloud has no colour of its own (R6).
                     r.direct += T * dirPart * ext;
                     r.ambient += T * ambPart * ext;
                     r.rgb += T * src * ext;

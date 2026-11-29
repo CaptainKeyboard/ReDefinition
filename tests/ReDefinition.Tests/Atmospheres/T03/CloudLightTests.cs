@@ -101,12 +101,6 @@ namespace ReDefinition.Tests
         }
 
         [TestMethod]
-        public void TheAmbientFloorIsAShareOfTheSunsIsotropicLight()
-        {
-            Assert.AreEqual(0.03 * 3.0 / (4.0 * Math.PI), CloudLightMath.AmbientFloor(0.03, 3.0), 1e-12);
-        }
-
-        [TestMethod]
         public void ACloudPassesTheTwoStreamShareOfALightsFluxAsDiffuseLight()
         {
             // PRUEFPROTOKOLL 271: a non-absorbing cloud of tau 2 / 10 passes 1 / (1 + decay tau) of the flux, not exp(-tau)
@@ -120,15 +114,6 @@ namespace ReDefinition.Tests
     [TestClass]
     public class CloudLightSettingsTests
     {
-        [TestMethod]
-        public void TheAmbientFloorNeverDropsBelowThreePercent()
-        {
-            var s = new CloudLightSettings { AmbientFloor = 0f };
-            Assert.IsTrue(s.EffectiveFloor >= 0.03f && s.EffectiveFloor <= 0.031f);
-            s.AmbientFloor = 0.1f;
-            Assert.AreEqual(0.1f, s.EffectiveFloor, 1e-6f);
-        }
-
         [TestMethod]
         public void TheQualityLevelsRaiseTheTaps()
         {

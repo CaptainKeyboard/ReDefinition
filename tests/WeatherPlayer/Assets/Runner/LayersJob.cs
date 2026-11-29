@@ -33,10 +33,10 @@ namespace ReDefinition.WeatherPlayer
         public float topClose = -1f;
         // How much a tower of the type feeds an anvil (E40 CB; the cfg key outflow).
         public float outflow;
-        // The type's cumuliform volume, rim exponent and cavity (CLOUDR1; the cfg keys cumuliform, edgePower, cavity): as the game's type has them, so the replay draws the types the game draws
+        // The type's cumuliform volume and rim exponent (CLOUDR1; the cfg keys cumuliform, edgePower): as the game's type has them, so the replay draws the types the game draws
         // (before CELLS the jobs set them for a whole layer through the tuning keys cloud.cumuliform.layer.<name>, which also gave stratocumulus and altocumulus the cumuliform).
         public string cumuliform = "none";
-        public float edgePower, cavity;
+        public float edgePower;
     }
 
     [Serializable]
@@ -52,13 +52,13 @@ namespace ReDefinition.WeatherPlayer
         public float noiseAmount, noiseScale, shift;
         public float[] emission;
         public LayersJobType[] types;
-        // The noise model's per-layer numbers (package T02): the flow map's largest displacement in m (0: none) and whether it loops, the
-        // colour map's strength, the distance the detail has risen in m, the drift of the pattern in world space (m, applied as one step).
-        public float flowAmplitude, colourStrength, rise;
+        // The noise model's per-layer numbers (package T02): the flow map's largest displacement in m (0: none) and whether it loops,
+        // the distance the detail has risen in m, the drift of the pattern in world space (m, applied as one step).
+        public float flowAmplitude, rise;
         public int flowLooped;
         public float[] drift;
-        // The soft water content's per-layer numbers and the layer's light response (E40; the cfg keys softnessScale, waterPower, lightAmbient).
-        public float softnessScale = 1f, waterPower = 2f, lightAmbient = 1f, lightIsotropy;
+        // The soft water content's per-layer numbers and the isotropic share of a Cheap or Fog layer (E40; the cfg keys softnessScale, waterPower, lightIsotropy).
+        public float softnessScale = 1f, waterPower = 2f, lightIsotropy;
         // The side and back plateau of a Cheap or Fog layer's phase (the cfg key lightPlateau; 0: none).
         public float lightPlateau;
         // The width of the layer's cells for the sun's diffusion (E40 LM2; the cfg key lightCellWidth; 0: none).
@@ -115,7 +115,7 @@ namespace ReDefinition.WeatherPlayer
         public uint seed;
         public int sizeLevel = 1;
         // Raw RGBA8 maps (mapWidth x mapHeight, row 0 = north) next to jobs.json; empty: none.
-        public string flowMap, colourMap;
+        public string flowMap;
         public int mapWidth, mapHeight;
         // The flow map's time in seconds (the loop is 120 s).
         public float flowTime;

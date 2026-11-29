@@ -29,8 +29,7 @@
 // march inside its box.
 #ifdef CLOUDLIGHT_DECLARE
 float4 _LightP;   // the law's medium (CloudLightMath.MediumOf): g', gamma, f, 1 / (1 - f)
-float4 _LightQ;   // x, y, w unused; z the ambient floor (share of the sun share)
-float4 _LightR;   // x, w unused; y tap step ratio, z sky tint multiplier (0 grey .. 1 sky hue)
+float4 _LightR;   // x, z, w unused; y tap step ratio
 float4 _LightS;   // moon taps, up taps, the gain of the sky's radiance in the Cheap and Fog kinds' estimate, light cache (1 on)
 float4 _LightT;   // bolt count, sun tap count override (0: the march's own), light cache fill taps, how the column above a sample is found (0 from the type's profile and the cloud's body, no taps; 1 taps straight up at every lit sample, 2 taps reused with the sun march, 3 reused and moved by the ray's progress)
 float4 _SunAir;   // the sun's colour through the air (FX-T03): extinction rgb along the zenith path at sea level, scale height in m (w <= 0: the frame's sun colour as is); the aerosol component is _LightV.zw
@@ -521,14 +520,11 @@ float3 LightSource(float3 pc, float3 d, float dens, int li, float t, float2 tauR
     float inv = 1.0 / (1.0 + gam * (tuV + tb));
     float aniso = 0.75 * gs * du * inv;
     float skyShare = max((0.5 + gam * tb) * inv + aniso, 0.0), groundShare = max((0.5 + gam * tuV) * inv - aniso, 0.0);
-    float3 skyTop = lerp(Luma(_AmbientTop.rgb).xxx, _AmbientTop.rgb, _LightR.z);
-    float3 skyBottom = lerp(Luma(_AmbientBottom.rgb).xxx, _AmbientBottom.rgb, _LightR.z);
-    float3 ambient = (skyTop * skyShare + skyBottom * groundShare) * _LightL[li].z * day;
-    // The floor is a share of the isotropic light of all lights, so a night lit by a moon is not black either.
-    float lightLuma = Luma(sunCol) + Luma(_MoonCol[0].rgb) + Luma(_MoonCol[1].rgb);
-    float3 floorLight = _LightQ.z * lightLuma * LIGHT_INV4PI;
+    // WOLKEN-KONZEPT F7 (2026-11-29): the sky's and the ground's light as they are (no desaturation of the sky's hue, no per-layer factor), and no
+    // floor: a cloud has no light of its own (R6); a night is lit by the moons through the same law.
+    float3 ambient = (_AmbientTop.rgb * skyShare + _AmbientBottom.rgb * groundShare) * day;
     dirPart = direct * _PhaseP.w;
-    ambPart = max(ambient * _PhaseP.w, floorLight.xxx);
+    ambPart = ambient * _PhaseP.w;
     return dirPart + ambPart + BoltLight(pc) * _PhaseP.w;
 }
 #endif

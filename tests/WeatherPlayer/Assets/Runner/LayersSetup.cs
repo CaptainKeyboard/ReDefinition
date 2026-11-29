@@ -46,8 +46,7 @@ namespace ReDefinition.WeatherPlayer
                         TopClose = jt.topClose >= 0f ? jt.topClose : CloudTypeDef.DefaultTopClose,
                         Outflow = jt.outflow,
                         Cumuliform = CumuliformModel.PresetOf(string.IsNullOrEmpty(jt.cumuliform) ? "none" : jt.cumuliform),
-                        EdgePower = jt.edgePower,
-                        Cavity = jt.cavity
+                        EdgePower = jt.edgePower
                     });
                 }
                 var def = new CloudLayerDef(jl.name, 0, jl.inner, jl.outer, types, jl.sigma, (LayerKind)jl.kind)
@@ -61,7 +60,6 @@ namespace ReDefinition.WeatherPlayer
                     MapShiftDeg = jl.shift,
                     SoftnessScale = jl.softnessScale,
                     WaterPower = jl.waterPower,
-                    LightAmbient = jl.lightAmbient,
                     FilamentStretch = jl.filamentStretch,
                     VerticalScale = jl.verticalScale,
                     ShapeSmoothing = jl.shapeSmoothing,
@@ -176,7 +174,6 @@ namespace ReDefinition.WeatherPlayer
             LayerNoise noise = renderer.Noise;
             LayersJobNoise n = job.noise;
             noise.SetFlowMap(null);
-            noise.SetColourMap(null);
             if (n != null)
             {
                 NoiseSwitches sw = noise.Switches;
@@ -192,12 +189,11 @@ namespace ReDefinition.WeatherPlayer
                 sw.SizeLevel = n.sizeLevel;
                 noise.FlowTimeSeconds = n.flowTime;
                 if (!string.IsNullOrEmpty(n.flowMap)) noise.SetFlowMap(NoiseMaps.FromBytes(n.mapWidth, n.mapHeight, File.ReadAllBytes(Path.Combine(input, n.flowMap)), "flow map"));
-                if (!string.IsNullOrEmpty(n.colourMap)) noise.SetColourMap(NoiseMaps.FromBytes(n.mapWidth, n.mapHeight, File.ReadAllBytes(Path.Combine(input, n.colourMap)), "colour map"));
             }
             for (int l = 0; l < job.layers.Length; l++)
             {
                 LayersJobLayer jl = job.layers[l];
-                noise.SetMotion(l, new LayerNoiseMotion { FlowAmplitudeM = jl.flowAmplitude, FlowLooped = jl.flowLooped != 0, ColourStrength = jl.colourStrength,
+                noise.SetMotion(l, new LayerNoiseMotion { FlowAmplitudeM = jl.flowAmplitude, FlowLooped = jl.flowLooped != 0,
                                                           DriftMs = jl.wind != null && jl.wind.Length >= 3 ? V(jl.wind) : Vector3.zero });
                 noise.SnapAxis(l);
                 if (jl.axis != null && jl.axis.Length >= 3) noise.SetAxis(l, V(jl.axis));

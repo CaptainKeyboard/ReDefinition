@@ -22,7 +22,7 @@ namespace ReDefinition.Tests.Atmospheres.Viewer
         {
             string[] global =
             {
-                CloudLookTuning.TuneCumuliform, CloudLookTuning.TuneEdgePower, CloudLookTuning.TuneCavity, CloudLookTuning.TuneCumuliformFootLod, CloudLookTuning.TuneCumuliformIso,
+                CloudLookTuning.TuneCumuliform, CloudLookTuning.TuneEdgePower, CloudLookTuning.TuneCumuliformFootLod, CloudLookTuning.TuneCumuliformIso,
                 CloudLookTuning.TuneNoiseBlend, CloudLookTuning.TuneNoiseBlendExp, CloudLookTuning.TuneNoiseBlendCell, CloudLookTuning.TuneCumuliformDetail
             };
             foreach (string key in global)
@@ -53,9 +53,9 @@ namespace ReDefinition.Tests.Atmospheres.Viewer
             Assert.AreEqual((float)CumuliformModel.PresetCount, cumuliform.Max);
             Assert.IsFalse(cumuliform.RangeEstimated);
             Assert.AreEqual(KeySection.Edge, Key(CloudLookTuning.TuneEdgePowerLayer + "Laythe-cirrus").Section);
-            Assert.AreEqual(1f, Key(CloudLookTuning.TuneCavityLayer + "x").Max);
+            Assert.AreEqual(6f, Key(CloudLookTuning.TuneEdgePowerLayer + "x").Max);
             List<CloudKey> keys = CloudKeyRegistry.Expand(new[] { "Kerbin-cumulus" });
-            Assert.AreEqual(1, keys.Count(k => k.Key == CloudLookTuning.TuneCavityLayer + "Kerbin-cumulus"));
+            Assert.AreEqual(1, keys.Count(k => k.Key == CloudLookTuning.TuneEdgePowerLayer + "Kerbin-cumulus"));
         }
 
         [TestMethod]
@@ -100,15 +100,14 @@ namespace ReDefinition.Tests.Atmospheres.Viewer
             OptionSet set = ViewerPresetBook.FromSlot(before, layers);
             Assert.AreEqual(0f, set.Overrides[CloudLookTuning.TuneCumuliformLayer + "Kerbin-cumulus"]);
             Assert.AreEqual(2f, set.Overrides[CloudLookTuning.TuneEdgePowerLayer + "Kerbin-cumulus"]);
-            Assert.AreEqual(0f, set.Overrides[CloudLookTuning.TuneCavityLayer + "Kerbin-cumulus"]);
             Assert.IsFalse(set.Overrides.ContainsKey(CloudLookTuning.TuneCumuliformLayer + "Kerbin-cumulonimbus"), "the cumulonimbus layer does not end with cumulus");
-            Assert.AreEqual(6, set.Overrides.Count, "three layer keys and the blend, the erosion and the Catmull key");
+            Assert.AreEqual(5, set.Overrides.Count, "two layer keys and the blend, the erosion and the Catmull key");
 
             // The keys the viewer lists for these layers; loading a look and then Today leaves no override.
             List<string> names = CloudKeyRegistry.Expand(layers).Select(k => k.Key).ToList();
             var store = new FakeViewerRig.Store();
             set.ApplyTo(store, names);
-            Assert.AreEqual(6, store.Overrides.Count);
+            Assert.AreEqual(5, store.Overrides.Count);
             OptionSet today = ViewerPresetBook.BuiltIn(new[] { AtmospheresSettings.Keys.OwnClouds, AtmospheresSettings.Keys.CloudSource, AtmospheresSettings.Keys.CloudSoftness }, k => 0.5, layers)[0].Make();
             today.ApplyTo(store, names);
             Assert.AreEqual(0, store.Overrides.Count, "Today undoes every key of the new model");

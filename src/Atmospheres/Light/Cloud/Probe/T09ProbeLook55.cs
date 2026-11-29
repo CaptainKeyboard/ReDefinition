@@ -9,7 +9,7 @@ namespace ReDefinition.Atmospheres
     // and the grain start (T09ProbeGrain.cs). Everything at the Medium profile, the own pass at its defaults (recon.accumulate 0.2) unless a frame forces a key.
     //   low cover, ground view   off, off2, then
     //     (a) colour    the frames caDt0 (the default), cair (the sun's
-    //                   path through Scatterer's air), ce14 (exposure 1.4), csky0 / csky1 (light.skyTint 0 / 1 against 0.7), caDt0b (the repeat of caDt0: the floor)
+    //                   path through Scatterer's air), ce14 (exposure 1.4), caDt0b (the repeat of caDt0: the floor)
     //     (d) fog rule  set C5 with layer 0 alone (wC5o0) and all layers (kC5), each with cloud.typeFair.<low stratiform rain layer> 0.5 forced (...f), the optical depth of the layer-alone pair
     //     (c) grain     the variants gacc (the default) and gleapacc (layers.gridFine 4 + layers.emptyLeap 4), three frames each (T09ProbeGrain.DiagLookG, rows grain_*)
     //     cost windows  35 s each of off / plain / leap / shape0 (shadow.shapeNoise 0) between "T09 view begin / end" lines: the GPU profiler's reports are read by kt2.py
@@ -42,15 +42,13 @@ namespace ReDefinition.Atmospheres
             return new Look55Frame { Tag = tag, Keys = keys };
         }
 
-        // (a) the colour frames. The default; the sun's path through Scatterer's air; exposure 1.4; the sky tint of the ambient. (The frame ca02t0, light.ambientOcclusion
-        // 0.02, went with that key: the sky's light is the light's law's.)
+        // (a) the colour frames. The default; the sun's path through Scatterer's air; exposure 1.4. (The frame ca02t0, light.ambientOcclusion 0.02, went with that key: the
+        // sky's light is the light's law's; csky0 / csky1 went with the sky tint, WOLKEN-KONZEPT F7.)
         private static readonly Look55Frame[] Look55Colours =
         {
             F55("caDt0"),
             F55("cair", Key(OwnCloudModule.TuneSunAirWithScatterer, 1f)),
             F55("ce14", Key(OwnCloudModule.TuneExposure, 1.4f)),
-            F55("csky0", Key(OwnCloudOptions.TuneSkyTint, 0f)),
-            F55("csky1", Key(OwnCloudOptions.TuneSkyTint, 1f)),
             F55("caDt0b")
         };
 

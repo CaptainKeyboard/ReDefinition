@@ -166,8 +166,6 @@ namespace ReDefinition.Atmospheres
         private Material material;
         private Texture2D profileTexture, infoTexture, columnTexture;
         private static readonly int IdTypeColumn = Shader.PropertyToID("_TypeColumn");
-        // Each layer's light response (CloudLayerDef.LightAmbient; the shader's _LightL.x and .y stay 1), handed to the light settings of the frame (E40 B3).
-        private readonly Vector3[] layerLight = { Vector3.one, Vector3.one, Vector3.one, Vector3.one };
         private readonly float[] layerIsotropy = new float[CloudLayerDef.MaxLayers];
         private readonly Vector4[] layerSkyMs = new Vector4[CloudLayerDef.MaxLayers];
         // The cloud motion's per-layer numbers (E40 MVCLOUD, ReDefinitionAtmospheresCloudMotion.cginc): the vertical optical depth of a full column per layer, and the arrays BindMotion fills.
@@ -215,7 +213,7 @@ namespace ReDefinition.Atmospheres
                 filterMode = FilterMode.Bilinear,
                 wrapMode = TextureWrapMode.Clamp
             };
-            // The first MaxLayers rows: base, top, erosion and smoothing of each type; the next MaxLayers rows (CLOUDR1): the cumuliform preset, the exponent of the density rim and the cavity.
+            // The first MaxLayers rows: base, top, erosion and smoothing of each type; the next MaxLayers rows (CLOUDR1): the cumuliform preset, the exponent of the density rim, z unused (the cavity went, WOLKEN-KONZEPT F7) and the form info.
             infoTexture = new Texture2D(CloudLayerDef.MaxTypes, 2 * CloudLayerDef.MaxLayers, TextureFormat.RGBAFloat, false, true)
             {
                 name = "layer type info",
@@ -338,7 +336,6 @@ namespace ReDefinition.Atmospheres
                 layerC[l] = new Vector4(layer.EffectiveFadeNearM, float.IsPositiveInfinity(layer.EffectiveFadeFarM) ? 0f : layer.EffectiveFadeFarM,
                                         layer.CoverageMapHandle < 0 && layer.TypeMapHandle < 0 ? -1f : l, table.Count);
                 layerD[l] = new Vector4(layer.EffectiveNoiseAmount, layer.EffectiveNoiseScaleM > 0f ? 1f / layer.EffectiveNoiseScaleM : 0f, 1f, layer.MapShiftDeg);
-                layerLight[l] = new Vector3(1f, 1f, layer.LightAmbient);
                 layerIsotropy[l] = layer.LightIsotropy;
                 layerSkyMs[l] = new Vector4(0f, 0f, layer.LightPlateau, layer.LightCellWidth);
                 HeightTuning height = source.Heights.TuningOf(l);
@@ -393,7 +390,7 @@ namespace ReDefinition.Atmospheres
                     int cumuliform = table.CumuliformOfType(t);
                     if (cumuliform > 0) Noise.RequestCumuliform();
                     if (cumuliform > 0 || table.EdgeOfType(t) > 0f) extras = true;
-                    info[(CloudLayerDef.MaxLayers + l) * CloudLayerDef.MaxTypes + t] = new Color(cumuliform, table.EdgeOfType(t), table.CavityOfType(t), table.FormInfoOfType(t));
+                    info[(CloudLayerDef.MaxLayers + l) * CloudLayerDef.MaxTypes + t] = new Color(cumuliform, table.EdgeOfType(t), 0f, table.FormInfoOfType(t));
                     int slot = l * CloudLayerDef.MaxTypes + t;
                     typeUndulatus[slot >> 2][slot & 3] = t < layer.Types.Count ? layer.Types[t].UndulatusAmount : 0f;
                     typeTopRough[slot >> 2][slot & 3] = t < layer.Types.Count ? layer.Types[t].TopRoughness : 0f;
@@ -498,7 +495,6 @@ namespace ReDefinition.Atmospheres
             m.SetVector(IdDitherP, new Vector4((float)(phase - Math.Floor(phase)), 0f, Mathf.Clamp(f.DitherSequence, 1, 3), 0f));
             if (f.Light != null)
             {
-                for (int l = 0; l < layerLight.Length && l < f.Light.LayerScale.Length; l++) f.Light.LayerScale[l] = l < layerCount ? layerLight[l] : Vector3.one;
                 for (int l = 0; l < layerIsotropy.Length && l < f.Light.LayerIsotropy.Length; l++) f.Light.LayerIsotropy[l] = l < layerCount ? layerIsotropy[l] : 0f;
                 for (int l = 0; l < layerSkyMs.Length && l < f.Light.LayerM.Length; l++) f.Light.LayerM[l] = l < layerCount ? layerSkyMs[l] : Vector4.zero;
                 f.Light.Upload(m);

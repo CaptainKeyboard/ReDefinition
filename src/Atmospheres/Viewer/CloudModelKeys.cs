@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace ReDefinition.Atmospheres.Viewer
 {
     // The keys and look presets of the new cloud model (package CLOUDR1) for the viewer's tables, registered through the CloudKeySource mechanism: the cumuliform volume (round lobes in a cascade),
-    // the crisp rim, the cavity, the hidden tiling, the first-hit experiment and the looks (Model Parts Off for A/B, 96 and 128 Steps). This is the one place the looks are defined (the viewer's preset list shows them
+    // the crisp rim, the hidden tiling, the first-hit experiment and the looks (Model Parts Off for A/B, 96 and 128 Steps). This is the one place the looks are defined (the viewer's preset list shows them
     // next to Today; no cfg file holds a second copy). Every range is the clamp of the reader (CloudLookTuning); the markers say when a change shows (read at the reader named in each note).
     internal static class CloudModelKeys
     {
@@ -23,9 +23,6 @@ namespace ReDefinition.Atmospheres.Viewer
             r.Key(CloudLookTuning.TuneEdgePower, 0f, KeySection.Edge,
                 "exponent of the density rim for every type of a soft layer: 0 each type's key, below 1 a crisper rim",
                 KeyLiveness.Change, KeyMarker.Live, 0f, 6f);
-            r.Key(CloudLookTuning.TuneCavity, -1f, KeySection.Shape,
-                "cavity strength (darkens the creases between lobes): -1 each type's key, 0 off; acts only on a type that reads a cumuliform",
-                KeyLiveness.Change, KeyMarker.Live, -1f, 1f);
             // Read every frame (LayerNoise.Bind: _CumuliformP and _NoiseR).
             r.Flag(CloudLookTuning.TuneCumuliformFootLod, true, KeySection.Shape,
                 "the march's sample spacing raises the cumuliform volume's mip level; off: only the smoothing does", KeyLiveness.FrameHistory);
@@ -89,21 +86,19 @@ namespace ReDefinition.Atmospheres.Viewer
                 "width of the history's colour clip in standard deviations of the new samples around the pixel (999: no clip)",
                 KeyLiveness.FrameHistory, KeyMarker.Live, 0f, 999f, () => OwnCloudOptions.ClipSigmaDefaultNow);
 
-            // The same three per layer (the layer's name after the prefix): the layer's value wins over the global key.
+            // The same two per layer (the layer's name after the prefix): the layer's value wins over the global key.
             r.LayerKey(CloudLookTuning.TuneCumuliformLayer, "", -1f, KeySection.Shape, "cumuliform preset of the layer (-1 the global key, 0 none, 1 bulge, 2 rough)",
                 min: -1f, max: presets);
             r.LayerKey(CloudLookTuning.TuneEdgePowerLayer, "", 0f, KeySection.Edge, "rim exponent of the layer (0 the global key; below 1 a crisper rim)", min: 0f, max: 6f);
-            r.LayerKey(CloudLookTuning.TuneCavityLayer, "", -1f, KeySection.Shape, "cavity strength of the layer (-1 the global key, 0 off)", min: -1f, max: 1f);
 
             // The looks. A key a look does not name goes back to its default when the look is loaded (the viewer clears every key a set does not hold), so Today (the shipped defaults: the new model
             // on, the grid points of the Medium profile) undoes all of them; none touches ownClouds or cloudSource. The grid points are the setting cloudSamples, a look names it absolute.
             var before = new List<PresetLayerValue>
             {
                 new PresetLayerValue(CloudLookTuning.TuneCumuliformLayer, "", "cumulus", 0f),
-                new PresetLayerValue(CloudLookTuning.TuneEdgePowerLayer, "", "cumulus", 2f),
-                new PresetLayerValue(CloudLookTuning.TuneCavityLayer, "", "cumulus", 0f)
+                new PresetLayerValue(CloudLookTuning.TuneEdgePowerLayer, "", "cumulus", 2f)
             };
-            r.Preset(LookPartsOff, "the cloud model's parts off, for A/B against Today (the clouds stay where the field puts them): no cumuliform volume, the rim exponent 2 (the layer's waterPower), no cavity, the tiling hidden by the untiling displacement, no eroded sun taps, 48 grid points",
+            r.Preset(LookPartsOff, "the cloud model's parts off, for A/B against Today (the clouds stay where the field puts them): no cumuliform volume, the rim exponent 2 (the layer's waterPower), the tiling hidden by the untiling displacement, no eroded sun taps, 48 grid points",
                 new Dictionary<string, float> { { CloudLookTuning.TuneNoiseBlend, 0f }, { CloudLookTuning.TuneLightErosion, 0f }, { OwnCloudOptions.TuneCatmull, 0f } },
                 new Dictionary<string, double> { { AtmospheresSettings.Keys.CloudSamples, 48 } }, before);
             r.Preset(Look96, "Today's look with 96 grid points (the Medium profile; +1.2 ms against 48 at 1080p)", null, new Dictionary<string, double> { { AtmospheresSettings.Keys.CloudSamples, 96 } });

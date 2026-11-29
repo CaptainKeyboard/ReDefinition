@@ -73,7 +73,6 @@ namespace ReDefinition.Atmospheres.Viewer
             { CloudLookTuning.TuneAerialPerspective, new[] { -1f, 2f } },
             { CloudLookTuning.TuneCellLat, new[] { -90f, 90f } },
             { CloudLookTuning.TuneCellLon, new[] { -360f, 360f } },
-            { CloudLookTuning.TuneBulgeLight, new[] { 0f, 8f } },
             { CloudLookTuning.TuneBulgeContrast, new[] { 0f, 8f } },
             { CloudLookTuning.TuneBulgeTop, new[] { 0f, 8f } },
             { CloudLookTuning.TuneSoloLayer, new[] { 0f, (float)CloudLayerDef.MaxLayers } },
@@ -86,7 +85,7 @@ namespace ReDefinition.Atmospheres.Viewer
             var map = new Dictionary<string, KeySection>(StringComparer.Ordinal);
             Put(map, KeySection.Shape,
                 CloudLookTuning.TuneSigma, CloudLookTuning.TuneNoiseSize,
-                CloudLookTuning.TuneBulgeLight, CloudLookTuning.TuneBulgeContrast, CloudLookTuning.TuneBulgeTop, CloudLookTuning.TuneBulgeFine,
+                CloudLookTuning.TuneBulgeContrast, CloudLookTuning.TuneBulgeTop, CloudLookTuning.TuneBulgeFine,
                 CloudLookTuning.TuneBulgeFineFreq,
                 // M2c: the stratus undulations (variety undulatus: their amount and the wavelength in the layer's thickness).
                 OwnCloudOptions.TuneUndulatus, OwnCloudOptions.TuneUndulatusWavelengthShare);
@@ -98,7 +97,7 @@ namespace ReDefinition.Atmospheres.Viewer
                 AerialPerspectivePlan.TuneAirSource, AerialPerspectivePlan.TuneColour, AerialPerspectivePlan.TuneShare, AerialPerspectivePlan.TuneR, AerialPerspectivePlan.TuneG, AerialPerspectivePlan.TuneB, AerialPerspectivePlan.TuneSky,
                 CloudLookTuning.TuneAerialPerspectiveStrength,
                 OwnCloudOptions.TuneMoonMinShare, OwnCloudOptions.TuneAmbientGain,
-                OwnCloudOptions.TuneSkyTint, OwnCloudOptions.TuneAmbientFloor, LightWriter.TuneSunDimWeight, LightWriter.TuneSunDimWeightEve,
+                LightWriter.TuneSunDimWeight, LightWriter.TuneSunDimWeightEve,
                 LightWriter.TuneTestSunScale, LightWriter.TuneTestAmbientScale, CloudShadowRenderer.TuneTestFactor, TestLightTerms.TuneShScale, TestLightTerms.TuneProbeScale, LightWriter.TuneTestScatterExposure, TestLightTerms.TuneDefaultReflection, ReflectionCameraWatch.TuneLog, OwnProbeTest.TuneOn, OwnCloudSkyProbe.TuneCubeDirs, OwnCloudSkyProbe.TuneDump, OwnCloudSkyProbe.TuneBelowWhite,
                 CloudShadowStepPolicy.TuneKey, CloudShadowShapeNoise.TuneKey, OwnCloudOptions.TuneShadowResolution, OwnCloudOptions.TuneShadowTaps);
             Put(map, KeySection.Quality,

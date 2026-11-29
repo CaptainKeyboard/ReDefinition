@@ -60,7 +60,6 @@ namespace ReDefinition.Tests
         [TestMethod]
         public void TheKeysAreNeutralAtTheirDefaults()
         {
-            Assert.AreEqual(0f, CloudLookTuning.BulgeLight);
             Assert.AreEqual(1f, CloudLookTuning.BulgeContrast);
             Assert.AreEqual(0f, CloudLookTuning.BulgeTop);
             Assert.AreEqual(0.4f, CloudLookTuning.BulgeFine(0.4f));

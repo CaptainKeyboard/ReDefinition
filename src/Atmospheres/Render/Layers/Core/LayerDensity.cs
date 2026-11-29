@@ -90,8 +90,8 @@ namespace ReDefinition.Atmospheres
         // The width in noise scales the shape noise is smoothed over where each type is drawn (E40 L6 shape): the type's own key, the layer's where it has none.
         private readonly float[] smoothing;
 
-        // CLOUDR1: the type's cumuliform preset (0: none), the exponent of its density rim (0: the layer's) and its cavity strength, with the tuning overrides of CloudLookTuning applied: what the shader's
-        // second type info texture holds.
+        // CLOUDR1: the type's cumuliform preset (0: none) and the exponent of its density rim (0: the layer's), with the tuning overrides of CloudLookTuning applied: what the shader's
+        // second type info texture holds (its z, the cavity strength, went in WOLKEN-KONZEPT F7: no light factor that is not scattering).
         internal int CumuliformOfType(int type)
         {
             int forced = CloudLookTuning.CumuliformOverrideFor(layer.Name);
@@ -106,14 +106,6 @@ namespace ReDefinition.Atmospheres
             float forced = CloudLookTuning.EdgePowerOverrideFor(layer.Name);
             if (forced <= 0f && layer.Types[type].EdgePower <= 0f && layer.Types[type].Form > 0) return 0.5f;
             return forced > 0f ? forced : layer.Types[type].EdgePower;
-        }
-
-        internal float CavityOfType(int type)
-        {
-            if (CumuliformOfType(type) <= 0) return 0f;
-            float forced = CloudLookTuning.CavityOverrideFor(layer.Name);
-            if (forced < 0f && layer.Types[type].Cavity <= 0f && layer.Types[type].Form > 0) return 0.35f;
-            return forced >= 0f ? forced : layer.Types[type].Cavity;
         }
 
         // The cumuliform preset at a type value: the nearer of the two neighbouring types (a preset cannot be blended; the shader takes the same one).

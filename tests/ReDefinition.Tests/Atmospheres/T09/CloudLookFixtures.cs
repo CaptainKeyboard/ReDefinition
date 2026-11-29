@@ -106,7 +106,6 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 new CloudTypeDef("Incus", 0f, 1f, C(0f, 0f, 0.72f, 0f, 0.8f, 1f, 0.9f, 0.9f, 1f, 0f), 0.7f));
             cb.LowStratiform = new WeatherLowStratiformRule { Fog = false, PrecipType = 0f };
             foreach (CloudTypeDef t in cb.Types) t.RiseShare = 0.3f;
-            cb.LightAmbient = 0.8f;
             cb.Types[1].Outflow = 1f;
             cb.Types[2].DensityScale = 0.5f;
             cb.Types[2].TopClose = 0.12f;
@@ -138,7 +137,6 @@ namespace ReDefinition.Tests.Atmospheres.T09
             // Thin sheets have no core: a softer rim and the water content enters the density linearly (the cfg's numbers).
             cirrus.Types[0].DensityScale = 2.5f;
             cirrus.Types[1].DensityScale = 4f;
-            cirrus.LightAmbient = 1.3f;
             cirrus.LightIsotropy = 0.5f;
             cirrus.LightPlateau = 0.5f;
             cirrus.SoftnessScale = 2f;

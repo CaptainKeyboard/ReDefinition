@@ -46,7 +46,7 @@ namespace ReDefinition.Atmospheres
         private static long seenVersion = -1;
         private static float sigma = 1f, softness = 1f, noiseSize = 1f, combine = DefaultCoverCombine, fadeFar, fadeNearShare = 0.5f, aerialPerspective = -1f, aerialPerspectiveStrength = 1f;
         private static float cellKm, cellLat, cellLon;
-        private static float cumuliformForce = -1f, edgeForce, cavityForce = -1f, cumuliformFoot = 1f, cumuliformIso = 1f;
+        private static float cumuliformForce = -1f, edgeForce, cumuliformFoot = 1f, cumuliformIso = 1f;
         private static long stamp;
         private static readonly Dictionary<string, float> LayerShift = new Dictionary<string, float>(StringComparer.Ordinal);
         private static readonly Dictionary<string, float> TypeFairByName = new Dictionary<string, float>(StringComparer.Ordinal);
@@ -96,13 +96,12 @@ namespace ReDefinition.Atmospheres
             float hs = Clean(Tuning.Get(TuneAerialPerspectiveStrength, 1f), 1f, 0f, 100f);
             float ck = Clean(Tuning.Get(TuneCellKm, 0f), 0f, 0f, 1e5f), cla = Clean(Tuning.Get(TuneCellLat, 0f), 0f, -90f, 90f), clo = Clean(Tuning.Get(TuneCellLon, 0f), 0f, -360f, 360f);
             float hf = Clean(Tuning.Get(TuneCumuliform, -1f), -1f, -1f, CumuliformModel.PresetCount), ef = Clean(Tuning.Get(TuneEdgePower, 0f), 0f, 0f, 6f);
-            float cf = Clean(Tuning.Get(TuneCavity, -1f), -1f, -1f, 1f), ft = Clean(Tuning.Get(TuneCumuliformFootLod, 1f), 1f, 0f, 1f), hi = Clean(Tuning.Get(TuneCumuliformIso, 1f), 1f, 0f, 1f);
+            float ft = Clean(Tuning.Get(TuneCumuliformFootLod, 1f), 1f, 0f, 1f), hi = Clean(Tuning.Get(TuneCumuliformIso, 1f), 1f, 0f, 1f);
             hf = hf < 0f ? -1f : (float)Math.Round(hf);
-            bool changed = hf != cumuliformForce || ef != edgeForce || cf != cavityForce || ft != cumuliformFoot || hi != cumuliformIso;
+            bool changed = hf != cumuliformForce || ef != edgeForce || ft != cumuliformFoot || hi != cumuliformIso;
             cumuliformIso = hi;
             cumuliformForce = hf;
             edgeForce = ef;
-            cavityForce = cf;
             cumuliformFoot = ft;
             changed |= s != sigma || e != softness || z != noiseSize || c != combine || f != fadeFar || n != fadeNearShare
                            || h != aerialPerspective || hs != aerialPerspectiveStrength || ck != cellKm || cla != cellLat || clo != cellLon;
@@ -127,7 +126,6 @@ namespace ReDefinition.Atmospheres
             changed |= Reread(LowStratiformFogByName, TuneLowStratiformFog, -1f, -1f, 1f);
             changed |= Reread(CumuliformByName, TuneCumuliformLayer, -1f, -1f, CumuliformModel.PresetCount);
             changed |= Reread(EdgeByName, TuneEdgePowerLayer, 0f, 0f, 6f);
-            changed |= Reread(CavityByName, TuneCavityLayer, -1f, -1f, 1f);
             changed |= Reread(SigmaByName, TuneSigma + ".", 1f, 0.01f, 100f);
             changed |= Reread(SoftnessByName, TuneSoftness + ".", 1f, 0.01f, 100f);
             changed |= Reread(NoiseSizeByName, TuneNoiseSize + ".", 1f, 0.01f, 100f);
@@ -200,16 +198,14 @@ namespace ReDefinition.Atmospheres
         internal static float CellLon { get { Refresh(); return cellLon; } }
 
         // --- Bulge detail (package PUFF): the small-scale detail of the cloud's surface. Every key is neutral at its default, so the pass is as it was. ---------------------------------
-        //   cloud.bulge.light        above 0: bulge shading, a sample's direct light is scaled by 1 + 2 x this x (d - mean), d the erosion detail's value at the sample (the bumps catch the light,
-        //                             the crevices are shaded; no extra density read, which would put a second copy of the erosion into the shader and crash its compiler) (0: off)
+        //   (cloud.bulge.light, the bulge shading of the direct light, went in WOLKEN-KONZEPT F7, 2026-11-29: a crease is darker by its optical depth alone.)
         //   cloud.bulge.contrast     the erosion detail's contrast about its mean (1)
         //   cloud.bulge.top          the erosion's gain toward the cloud's top: erosion x (1 + gain x height in the cloud) (0)
         //   cloud.bulge.fine         the weight of the fine octave of the detail (-1: the compiled NoiseModel.FineDetailWeight)
         //   cloud.bulge.fineFreq     the fine octave's frequency over the first read (-1: the compiled NoiseModel.FineDetailFrequency)
-        internal const string TuneBulgeLight = "cloud.bulge.light", TuneBulgeContrast = "cloud.bulge.contrast", TuneBulgeTop = "cloud.bulge.top",
+        internal const string TuneBulgeContrast = "cloud.bulge.contrast", TuneBulgeTop = "cloud.bulge.top",
             TuneBulgeFine = "cloud.bulge.fine", TuneBulgeFineFreq = "cloud.bulge.fineFreq";
 
-        internal static float BulgeLight { get { return Clean(Tuning.Get(TuneBulgeLight, 0f), 0f, 0f, 8f); } }
         internal static float BulgeContrast { get { return Clean(Tuning.Get(TuneBulgeContrast, 1f), 1f, 0f, 8f); } }
         internal static float BulgeTop { get { return Clean(Tuning.Get(TuneBulgeTop, 0f), 0f, 0f, 8f); } }
 
@@ -227,19 +223,18 @@ namespace ReDefinition.Atmospheres
             return v > 0f ? v : compiled;
         }
 
-        // --- The cumuliform volume (package CLOUDR1): global overrides of the per-type cfg keys cumuliform, edgePower and cavity, for the A/B of the player and the viewer. Every key is neutral at its default. ---
+        // --- The cumuliform volume (package CLOUDR1): global overrides of the per-type cfg keys cumuliform and edgePower, for the A/B of the player and the viewer. Every key is neutral at its default. ---
         //   cloud.cumuliform            -1: each type's cfg key cumuliform; 0: no cumuliform anywhere (the shape volume of today); 1, 2: that preset for every type
         //   cloud.edgePower       0: each type's cfg key edgePower (else the layer's waterPower); above 0: this exponent of the density rim for every type of a soft layer
-        //   cloud.cavity          -1: each type's cfg key cavity; 0 to 1: this strength for every type that reads a cumuliform
-        //   cloud.cumuliform.iso        1: the cumuliform is read at the lattice's true vertical scale, so a layer's verticalScale does not stretch the rounded mounds into columns; 0: as the shape volume is read
+        //   (cloud.cavity, the crease darkening, went in WOLKEN-KONZEPT F7, 2026-11-29: no light factor that is not scattering.)
+        //   cloud.cumuliform.iso       1: the cumuliform is read at the lattice's true vertical scale, so a layer's verticalScale does not stretch the rounded mounds into columns; 0: as the shape volume is read
         //   cloud.cumuliform.footLod    1: the march's sample spacing raises the cumuliform volume's mip level (an octave is dropped only where it is below the footprint); 0: only the smoothing does
-        internal const string TuneCumuliform = "cloud.cumuliform", TuneEdgePower = "cloud.edgePower", TuneCavity = "cloud.cavity", TuneCumuliformFootLod = "cloud.cumuliform.footLod", TuneCumuliformIso = "cloud.cumuliform.iso", TuneCumuliformDetail = "cloud.cumuliform.detail", TuneNoiseBlend = "cloud.noise.blend", TuneNoiseBlendExp = "cloud.noise.blendExp", TuneNoiseBlendCell = "cloud.noise.blendCell";
+        internal const string TuneCumuliform = "cloud.cumuliform", TuneEdgePower = "cloud.edgePower", TuneCumuliformFootLod = "cloud.cumuliform.footLod", TuneCumuliformIso = "cloud.cumuliform.iso", TuneCumuliformDetail = "cloud.cumuliform.detail", TuneNoiseBlend = "cloud.noise.blend", TuneNoiseBlendExp = "cloud.noise.blendExp", TuneNoiseBlendCell = "cloud.noise.blendCell";
 
         // The same per layer (the layer's name after the prefix): the layer's own value wins over the global key, so a look can be tried on one layer (the cumulus layer) and the low stratiform layers stay as they were.
-        internal const string TuneCumuliformLayer = "cloud.cumuliform.layer.", TuneEdgePowerLayer = "cloud.edgePower.layer.", TuneCavityLayer = "cloud.cavity.layer.";
+        internal const string TuneCumuliformLayer = "cloud.cumuliform.layer.", TuneEdgePowerLayer = "cloud.edgePower.layer.";
         private static readonly Dictionary<string, float> CumuliformByName = new Dictionary<string, float>(StringComparer.Ordinal);
         private static readonly Dictionary<string, float> EdgeByName = new Dictionary<string, float>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, float> CavityByName = new Dictionary<string, float>(StringComparer.Ordinal);
 
         internal static int CumuliformOverrideFor(string layerName)
         {
@@ -253,15 +248,8 @@ namespace ReDefinition.Atmospheres
             return v > 0f ? v : EdgePowerOverride;
         }
 
-        internal static float CavityOverrideFor(string layerName)
-        {
-            float v = Named(CavityByName, TuneCavityLayer, layerName, -1f, -1f, 1f);
-            return v >= 0f ? v : CavityOverride;
-        }
-
         internal static int CumuliformOverride { get { Refresh(); return (int)cumuliformForce; } }
         internal static float EdgePowerOverride { get { Refresh(); return edgeForce; } }
-        internal static float CavityOverride { get { Refresh(); return cavityForce; } }
         internal static bool CumuliformFootLod { get { Refresh(); return cumuliformFoot > 0.5f; } }
         // cloud.cumuliform.detail: the Hurst exponent of the erosion detail volume's octaves (2^(-H k): the cumuliform's cascade continued; 0: the compiled weights, whose finest octave is the heaviest). Read when the
         // volumes are generated (the first frame of a scene), not live.

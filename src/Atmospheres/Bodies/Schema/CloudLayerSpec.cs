@@ -54,10 +54,9 @@ namespace ReDefinition.Atmospheres
         internal CloudClimateSpec Climate { get; set; }
         // The type's own smoothing of the shape noise (cfg key shapeSmoothing; below 0: the layer's): see CloudTypeDef.ShapeSmoothing.
         internal float ShapeSmoothing { get; set; } = -1f;
-        // CLOUDR1: the cumuliform preset (cfg key cumuliform), the exponent of the density rim (edgePower, 0: the layer's waterPower) and the cavity strength (cavity): see CloudTypeDef.
+        // CLOUDR1: the cumuliform preset (cfg key cumuliform) and the exponent of the density rim (edgePower, 0: the layer's waterPower): see CloudTypeDef.
         internal int Cumuliform { get; set; }
         internal float EdgePower { get; set; }
-        internal float Cavity { get; set; }
         // CLOUD FIELD: the cloud form of the type (cfg key form): see CloudTypeDef.Form.
         internal int Form { get; set; }
         // The share of the type's height over which its top closes (cfg key topClose): see CloudTypeDef.TopClose.
@@ -100,7 +99,7 @@ namespace ReDefinition.Atmospheres
             {
                 BaseGain = BaseGain, RiseShare = RiseShare, DensityScale = DensityScale,
                 Lift = Lift, Climate = Climate,
-                ShapeSmoothing = ShapeSmoothing, TopClose = TopClose, Outflow = Outflow, UndulatusAmount = UndulatusAmount, TopRoughness = TopRoughness, Cumuliform = Cumuliform, EdgePower = EdgePower, Cavity = Cavity, Form = Form,
+                ShapeSmoothing = ShapeSmoothing, TopClose = TopClose, Outflow = Outflow, UndulatusAmount = UndulatusAmount, TopRoughness = TopRoughness, Cumuliform = Cumuliform, EdgePower = EdgePower, Form = Form,
                 PannusProfile = PannusProfile, PannusLift = PannusLift, PannusErosion = PannusErosion, PannusAmount = PannusAmount, Outline = Outline, FormErosion = FormErosion, FormAmount = FormAmount
             };
         }
@@ -150,9 +149,6 @@ namespace ReDefinition.Atmospheres
         // exponent of the water content in the density. The starting values are [UNKNOWN]: they are judged on pictures.
         internal float SoftnessScale { get; set; } = 1f;
         internal float WaterPower { get; set; } = 2f;
-        // The layer's light response (cfg key lightAmbient): a factor on the sky's fill of the layer; 1 is the global fit. It reaches the shader through _LightL
-        // (CloudLightSettings.LayerScale).
-        internal float LightAmbient { get; set; } = 1f;
         // The isotropic share of a Cheap or Fog layer's single scattering (cfg key lightIsotropy; CloudLayerDef.LightIsotropy).
         internal float LightIsotropy { get; set; }
         // The side and back plateau of a Cheap or Fog layer's phase (cfg key lightPlateau; CloudLayerDef.LightPlateau).
@@ -237,7 +233,6 @@ namespace ReDefinition.Atmospheres
                 LowStratiform = LowStratiform,
                 SoftnessScale = SoftnessScale,
                 WaterPower = WaterPower,
-                LightAmbient = LightAmbient,
                 LightIsotropy = LightIsotropy,
                 LightPlateau = LightPlateau,
                 LightCellWidth = LightCellWidth,

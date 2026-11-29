@@ -19,7 +19,7 @@ namespace ReDefinition.Atmospheres
             "_PlanetCenter", "_CamPos", "_CamForward", "_CamRight", "_CamUp", "_MapDim", "_Sun", "_SunColor", "_AmbientTop", "_AmbientBottom", "_MarchP", "_StepP", "_LimitP",
             "_PhaseP", "_OutP", "_OutW", "_SkipP", "_SpacingP", "_ReuseP", "_LeapP", "_CostP", "_DitherP", "_UndulatusP", "_SkyProbeP", "_ReconP", "_ReconD", "_MarchTex_TexelSize",
             "_NoiseP", "_NoiseQ", "_NoiseR", "_NoiseS", "_NoiseT", "_BulgeP", "_CumuliformP", "_BlendP", "_MapReachCov", "_MapReachType",
-            "_LightP", "_LightQ", "_LightR", "_LightS", "_LightT", "_SunAir", "_LightU", "_LightV", "_CellA", "_CellB", "_CacheA", "_CacheX", "_CacheY", "_CacheZ", "_CacheH", "_CacheSlice",
+            "_LightP", "_LightR", "_LightS", "_LightT", "_SunAir", "_LightU", "_LightV", "_CellA", "_CellB", "_CacheA", "_CacheX", "_CacheY", "_CacheZ", "_CacheH", "_CacheSlice",
             "_FarA", "_FarB", "_FarC", "_FarE", "_FarD", "_CullA", "_CullB", "_CullD", "_CullT", "_EdgeP", "_FieldP"
         };
 
@@ -32,7 +32,7 @@ namespace ReDefinition.Atmospheres
         internal static readonly string[] Textures =
         {
             "_TypeProfile", "_TypeColumn", "_TypeInfo", "_CovMaps", "_TypeMaps", "_CovReach", "_SceneDepth", "_MarchTex", "_NoiseShape", "_NoiseDetail", "_NoiseCurl", "_NoiseFlow",
-            "_NoiseColour", "_LightCache", "_HeightMaps", "_CullTiles", "_CullMax0", "_CullMax1", "_EdgeMask", "_CloudField"
+            "_LightCache", "_HeightMaps", "_CullTiles", "_CullMax0", "_CullMax1", "_EdgeMask", "_CloudField"
         };
 
         // The variants of the layer pass: the test switches (multi_compile_local, CloudDevVariant.Keyword): the readout says for each whether the material has it on.

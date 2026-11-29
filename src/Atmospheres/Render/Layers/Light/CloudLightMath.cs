@@ -55,12 +55,6 @@ namespace ReDefinition.Atmospheres
             return edges;
         }
 
-        // The ambient floor in the units of the source function: a share of the sun's light scattered isotropically (sun luminance / 4 pi).
-        internal static double AmbientFloor(double floorShare, double sunLuminance)
-        {
-            return floorShare * sunLuminance * InvFourPi;
-        }
-
         // The share of the sun's light that reaches a point after the air above it (mirrors SunAir of the shader): Beer-Lambert with the extinction
         // tauZenith (per channel, at sea level along the zenith), the airmass of Kasten and Young (1989, Applied Optics 28: 1 / (sin h +
         // 0.50572 (h + 6.07995 deg)^-1.6364)) and the air thinning exponentially with the altitude. Zero for a sun below the horizon.

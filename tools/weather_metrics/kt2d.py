@@ -207,7 +207,7 @@ def order_profile(frames, get, add, notes, pre, head):
             notes.append("%-12s order profile %s band %d: %s" % (head, name, k, "; ".join(line)))
 
 
-COLOUR55 = ("caDt0", "cair", "ce14", "csky0", "csky1", "caDt0b")
+COLOUR55 = ("caDt0", "cair", "ce14", "caDt0b")
 GRAIN55 = ("gacc", "gleapacc")
 FOG55 = ("wC5o0", "wC5o0f", "kC5", "kC5f")
 NOISE55 = re.compile(r"^f\d+s\d+$")
