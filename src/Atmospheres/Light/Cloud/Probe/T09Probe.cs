@@ -341,6 +341,14 @@ namespace ReDefinition.Atmospheres
         internal const string SkiesSwitch = "-t09Skies";
         private string[] skyArgs;
         private IList<string> skyVariants;
+        // The sky's name in the pictures' names (the four skies share their view and variant names; without it a later sky's picture replaces an earlier one).
+        private string skyName;
+
+        // The start in the pictures' names: the start, and the sky when -t09Skies runs.
+        private string PictureStart
+        {
+            get { return skyName == null ? StartId : StartId + "-" + skyName; }
+        }
 
         protected override string[] Args()
         {
@@ -399,10 +407,14 @@ namespace ReDefinition.Atmospheres
                 Fail("-t09Skies is malformed (name@ut@near|far@variant+variant;...): " + skiesText);
                 yield break;
             }
+            int failedBefore = Failures.Count;
             foreach (Sky sky in skies)
             {
+                // a failed sky ends the start (its verdict is FAILED; the next sky would only add a part without fps lines)
+                if (Failures.Count > failedBefore) break;
                 skyArgs = sky.Args;
                 skyVariants = sky.Variants;
+                skyName = sky.Name;
                 // the per-sky state the scenario keeps (the first own variant's map settle, EVE's wait, the drawn choice)
                 ownVariantSeen = false;
                 tvcMapsWaited = false;
@@ -412,6 +424,7 @@ namespace ReDefinition.Atmospheres
             }
             skyArgs = null;
             skyVariants = null;
+            skyName = null;
         }
 
         private IEnumerable<ProbeWait> SkyScenario()
@@ -903,7 +916,7 @@ namespace ReDefinition.Atmospheres
             // render size, before the upscaler, so only this one shows what DLSS on Direct3D 12 hands back.
             if (CommandLine.Has(Args(), "-t09Screen", true) && !picturesStopped)
             {
-                string screenName = T09Pictures.Name(StartId, view.Name, variant, Game.ScreenWidth, Game.ScreenHeight, "screen", false);
+                string screenName = T09Pictures.Name(PictureStart, view.Name, variant, Game.ScreenWidth, Game.ScreenHeight, "screen", false);
                 // -t09HideUi (the owner's cloud comparison 2026-11-19): the flight UI is hidden for the screen picture (navball and stage stack would cover the clouds).
                 bool hideUi = CommandLine.Has(Args(), "-t09HideUi", true);
                 KSP.UI.UIMasterController ui = hideUi ? KSP.UI.UIMasterController.Instance : null;
@@ -959,7 +972,7 @@ namespace ReDefinition.Atmospheres
             string fault = null;
             bool started = false;
             bool half = !T09Pictures.FullSize(view.Name, variant);
-            string name = T09Pictures.Name(StartId, view.Name, variant, Game.ScreenWidth, Game.ScreenHeight, kind, half);
+            string name = T09Pictures.Name(PictureStart, view.Name, variant, Game.ScreenWidth, Game.ScreenHeight, kind, half);
             // The pose of the camera the picture is read from (the flight camera the pass and the timing use), at the moment the read starts.
             // The pose has to have been stable for a stretch of frames: wait for it (at most 60 frames) rather than read a vessel that is still settling.
             for (int i = 0; i < 12 && Game.HoldReached && !Game.HoldStable; i++) yield return ProbeWait.Frames(5);
