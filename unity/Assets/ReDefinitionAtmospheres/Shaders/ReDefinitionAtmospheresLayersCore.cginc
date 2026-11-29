@@ -156,41 +156,8 @@
             return 0.5 * _LayerD[li].x * (1.0 + b);
         }
 
-        // ---- M2c: the undulations of the stratiform types (variety undulatus) ----
-        float4 _TypeUndulatus[8];   // each type's undulatus depth (CloudTypeDef.UndulatusAmount): layer li's type t at slot li * MAXT + t, four to a vector
-        float4 _UndulatusP;         // x the frame's switch (cloud.undulatus, 0: off), y the wavelength as a share of the layer's depth, z the top roughness' wavelength share
-        float4 _TypeTopRough[8];    // master plan 43: each type's short-wave swing of its top (CloudTypeDef.TopRoughness), the same slots
-
-        float TypeUndulatusOf(int li, int type)
-        {
-            int slot = li * MAXT + type;
-            return _TypeUndulatus[slot >> 2][slot & 3];
-        }
-
-        float TypeTopRoughOf(int li, int type)
-        {
-            int slot = li * MAXT + type;
-            return _TypeTopRough[slot >> 2][slot & 3];
-        }
-
-        // Master plan 43, the form from above: the thickness factor of the top's short waves (WMO, stratus from an aircraft: "undulations (usually of short wavelengths)"), a
-        // two-octave value noise (HeightRagged, -1 to 1) with features of _UndulatusP.z of the layer's depth, moving with the layer's offset; amount the share the thickness swings by.
-        float TopRoughFactor(int li, float3 pc, float amount, float depthM)
-        {
-            float len = max(_UndulatusP.z * depthM, 1.0);
-            return max(1.0 + amount * HeightRagged((pc + _NoiseOffset[li].xyz) / len, (uint)_NoiseOffset[li].w + 9173u), 0.0);
-        }
-
-        // The thickness factor of the undulations at a point: long waves across the level's wind (_NoiseAxis, the layer's wind; the waves move with the layer's offset like
-        // its pattern), their crests bent by a value noise of twice their wavelength so that no crest is a straight line; amount the share the thickness swings by.
-        float UndulatusFactor(int li, float3 pc, float amount, float depthM)
-        {
-            float len = max(_UndulatusP.y * depthM, 1.0);
-            float3 q = pc + _NoiseOffset[li].xyz;
-            float bend = HeightValueNoise(q / (2.0 * len), (uint)_NoiseOffset[li].w + 7019u);
-            float phase = dot(q, _NoiseAxis[li].xyz) / len + 1.5 * bend;
-            return max(1.0 + amount * sin(6.2831853 * phase), 0.0);
-        }
+        // ---- M2c: the undulations of the stratiform types and master plan 43's top roughness: in ReDefinitionAtmospheresBaseHeight.cginc since WOLKEN-KONZEPT F6
+        // (the cloud shadow reads the same slab) ----
 
         // ---- the type table ----
         float TypeProfile(int li, int type, float h)

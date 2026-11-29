@@ -242,6 +242,11 @@ Shader "ReDefinition/AtmospheresCloudShadow"
                 b = lb;
                 tp = lt;
             }
+            // The undulations and the top's short waves swing the type's thickness, as in the pass's TypeSlab (BaseHeight.cginc; WOLKEN-KONZEPT F6).
+            float undulatusAmount = _UndulatusP.x * lerp(TypeUndulatusOf(li, ta), TypeUndulatusOf(li, tb), f);
+            [branch] if (undulatusAmount > 0.0) tp = b + (tp - b) * UndulatusFactor(li, pc, undulatusAmount, outer - inner);
+            float topRough = lerp(TypeTopRoughOf(li, ta), TypeTopRoughOf(li, tb), f);
+            [branch] if (topRough > 0.0) tp = b + (tp - b) * TopRoughFactor(li, pc, topRough, outer - inner);
             if (share < b || share > tp || tp <= b) return 0;
             // The macro shape as the pass reads it: the type's LIFT lowers the map at this height by its share of the layer's headroom (the pass's cov -= lift * (coverage + noise bound + 0.5 edge);
             // _CsParams2.z is 1 where the shadow reads the pass's shape, 0 for the map alone).

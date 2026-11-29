@@ -190,14 +190,19 @@ namespace ReDefinition.Atmospheres
         // The height maps of the layers (package T13); a neutral array until a layer has maps.
         internal HeightMapStore Heights { get; } = new HeightMapStore();
 
-        // The height variation's uniforms (BaseHeight.cginc: _LayerH, _LayerH2, _HeightMaps) on a material: the layer pass's own and the cloud shadow's (WOLKEN-KONZEPT F6b:
-        // the shadow reads the same heights through the same code).
+        // The slab's uniforms (BaseHeight.cginc: the height variation's _LayerH, _LayerH2, _HeightMaps, the undulations' and the top roughness' _TypeUndulatus,
+        // _TypeTopRough, _UndulatusP) on a material: the layer pass's own and the cloud shadow's (WOLKEN-KONZEPT F6: the shadow reads the same slab through the same code).
         internal void BindHeights(Material m)
         {
             m.SetVectorArray(IdLayerH, layerH);
             m.SetVectorArray(IdLayerH2, layerH2);
             if (Heights.Maps != null) m.SetTexture(IdHeightMaps, Heights.Maps);
+            m.SetVectorArray(IdTypeUndulatus, typeUndulatus);
+            m.SetVectorArray(IdTypeTopRough, typeTopRough);
+            m.SetVector(IdUndulatusP, undulatusP);
         }
+
+        private Vector4 undulatusP;
         // The noise volumes and the shape model's numbers (package T02); the driver advances them once per frame (Noise.Advance).
         internal LayerNoise Noise { get; } = new LayerNoise();
 
@@ -493,7 +498,8 @@ namespace ReDefinition.Atmospheres
             m.SetVector(IdSpacingP, new Vector4(0f, 0f, Mathf.Max(0f, f.LeapScales), Mathf.Max(0f, f.SpanGrowthFromM)));
             m.SetVector(IdReuseP, new Vector4(0f,Mathf.Max(0f, f.CostCutM), 0f, Mathf.Max(0f, f.SpanGrowthPerM)));
             m.SetVector(IdCostP,new Vector4(f.CoverageBound ? 1f : 0f, f.CostDebug, Mathf.Max(1, f.LightStride), Mathf.Max(0f, f.TransmittanceGrowth)));
-            m.SetVector(IdUndulatusP, new Vector4(Mathf.Clamp01(f.Undulatus), Mathf.Max(f.UndulatusWavelengthShare, 0.05f), CloudTypeDef.TopRoughnessWavelengthShare, 0f));
+            undulatusP = new Vector4(Mathf.Clamp01(f.Undulatus), Mathf.Max(f.UndulatusWavelengthShare, 0.05f), CloudTypeDef.TopRoughnessWavelengthShare, 0f);
+            m.SetVector(IdUndulatusP, undulatusP);
             // The phase of the frame (the golden-ratio sequence) in double precision (a float product loses the fraction at the frame counts of a long session); the per-pixel
             // pattern stands still (z: the step offset's; y and w unused since the cone rotation and the pre-F2 grid went).
             double phase = StepPhase.Of(f.FrameNumber);
