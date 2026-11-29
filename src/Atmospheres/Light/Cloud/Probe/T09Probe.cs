@@ -334,11 +334,88 @@ namespace ReDefinition.Atmospheres
             preludeOk = true;
         }
 
+        // ONE START FOR SEVERAL SKIES (the owner 2026-11-29: "Alles andere MUSS in einem Lauf einstellbar sein"; one KSP start per test, only the DX12 bridge may need
+        // a restart): -t09Skies "name@ut@near|far@variant+variant;..." runs the standard scenario once per sky in this one start. Each sky's switches (-t09Ut, and
+        // -t09DrawnCover -t09DrawnMin 0.4 for a near sky or -t09FarViews for a far one) stand in front of the command line while it runs (Args), its variants replace
+        // the start's, and the log marks it ("T09 sky: <name>", the row T09.sky) so the reader (tools/fps_gate.py) splits the one log by sky.
+        internal const string SkiesSwitch = "-t09Skies";
+        private string[] skyArgs;
+        private IList<string> skyVariants;
+
+        protected override string[] Args()
+        {
+            string[] args = base.Args();
+            if (skyArgs == null) return args;
+            var both = new string[skyArgs.Length + args.Length];
+            skyArgs.CopyTo(both, 0);
+            args.CopyTo(both, skyArgs.Length);
+            return both;
+        }
+
+        // One sky of -t09Skies: its name, the switches put in front of the command line and its variants. Null where the entry is malformed.
+        internal sealed class Sky
+        {
+            internal string Name;
+            internal string[] Args;
+            internal string[] Variants;
+        }
+
+        internal static List<Sky> ParseSkies(string text)
+        {
+            var skies = new List<Sky>();
+            if (string.IsNullOrEmpty(text)) return skies;
+            foreach (string entry in text.Split(';'))
+            {
+                string[] p = entry.Trim().Split('@');
+                double ut;
+                if (p.Length != 4 || p[0].Length == 0 || !double.TryParse(p[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ut) || ut <= 0.0) return null;
+                bool far = p[2] == "far";
+                if (!far && p[2] != "near") return null;
+                string[] variants = p[3].Split('+');
+                if (variants.Length == 0 || Array.Exists(variants, v => v.Trim().Length == 0)) return null;
+                skies.Add(new Sky
+                {
+                    Name = p[0],
+                    Args = far ? new[] { "-t09Ut", p[1], "-t09FarViews" } : new[] { "-t09Ut", p[1], "-t09DrawnCover", "-t09DrawnMin", "0.4" },
+                    Variants = variants
+                });
+            }
+            return skies;
+        }
+
         private IEnumerator<ProbeWait> StandardScenario()
         {
             foreach (ProbeWait w in Prelude()) yield return w;
             if (!preludeOk) yield break;
+            string skiesText = CommandLine.After(base.Args(), SkiesSwitch, true);
+            if (skiesText == null)
+            {
+                foreach (ProbeWait w in SkyScenario()) yield return w;
+                yield break;
+            }
+            List<Sky> skies = ParseSkies(skiesText);
+            if (skies == null || skies.Count == 0)
+            {
+                Fail("-t09Skies is malformed (name@ut@near|far@variant+variant;...): " + skiesText);
+                yield break;
+            }
+            foreach (Sky sky in skies)
+            {
+                skyArgs = sky.Args;
+                skyVariants = sky.Variants;
+                // the per-sky state the scenario keeps (the first own variant's map settle, EVE's wait, the drawn choice)
+                ownVariantSeen = false;
+                tvcMapsWaited = false;
+                AtmospheresLog.Say("T09 sky: " + sky.Name + " (" + string.Join(" ", sky.Args) + "; variants " + string.Join(",", sky.Variants) + ")");
+                EmitText("T09.sky", sky.Name);
+                foreach (ProbeWait w in SkyScenario()) yield return w;
+            }
+            skyArgs = null;
+            skyVariants = null;
+        }
 
+        private IEnumerable<ProbeWait> SkyScenario()
+        {
             double siteLat = Game.VesselLatitude, siteLon = Game.VesselLongitude;
             foreach (ProbeWait w in ChooseUt(Game.BodyIndex, siteLat, siteLon)) yield return w;
             if (!utOk)
@@ -370,7 +447,7 @@ namespace ReDefinition.Atmospheres
                                + "; the maps are waited for with each variant's cloud source on");
             CheckPicturesFolder();
 
-            foreach (string variant in Variants)
+            foreach (string variant in skyVariants ?? Variants)
             {
                 if (variant == "tvc")
                 {

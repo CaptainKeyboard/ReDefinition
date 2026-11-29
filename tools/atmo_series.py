@@ -1275,6 +1275,14 @@ def cmd_run(args):
         print_report({"series": defn["name"], "table": table, "warnings": ["dry: " + w for w in warnings], "notes": notes,
                       "unlisted": sorted({r["metric"] for r in results if r["metric"] not in listed})}, defn)
         return 0 if ok else 1
+    # ONE KSP START PER TEST (the owner 2026-11-29: "verboten, KSP während einer Prüfung mehrmals neu zu starten ... Alles andere MUSS in einem Lauf einstellbar
+    # sein"; "Ja, blockiere das so"): a run starts exactly one start of the series; everything a test needs is switched inside that start (the probe's variants and
+    # its -t09Skies). The hook .claude/hooks/one_game_start.py blocks the same at the command line.
+    selected = [s["id"] for s in defn["starts"] if start_selected(args.start, s["id"])]
+    if len(selected) != 1:
+        print("REFUSED: one KSP start per test; --start must select exactly one start (selected: %s). Switch everything inside that start." %
+              (", ".join(selected) if selected else "none"))
+        return 2
     ksp = args.ksp or os.environ.get("KspRoot") or DEFAULT_KSP
     mainrepo = gpu_lock.main_repo()
     who = args.who or "series-" + defn["name"]

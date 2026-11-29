@@ -1,16 +1,19 @@
 """The fps gate (owner 2026-11-27): every view of every sky kind holds 48 fps, before every commit that touches the cloud pass.
 
-    python tools/fps_gate.py run [--who <id>]      keeps the pictures of the runs before, runs the gate's starts one after the other, prints the table
-    python tools/fps_gate.py report                the table from the newest log of each start (no run)
-    python tools/fps_gate.py record <commit>       appends the newest logs' numbers to the history under that commit (after the commit is made)
+    python tools/fps_gate.py run [--who <id>]      keeps the pictures of the runs before, runs the gate's ONE start, prints the table
+    python tools/fps_gate.py report                the table from the newest log of the start (no run)
+    python tools/fps_gate.py record <commit>       appends the newest log's numbers to the history under that commit (after the commit is made)
 
-The starts are those of series K-T2 that hold one sky kind each: the standard sky, the dense sky under rain, the storm, the view from space. A package that was
-measured on one of them alone is not measured: between 2026-11-23 and 2026-11-26 the dense sky fell from 54 to 40 fps and nobody saw it for four days, because
-every change was run on the standard sky only.
+ONE KSP START (the owner 2026-11-29: "Ich hatte schon mal gesagt, dass es verboten ist, KSP während einer Prüfung mehrmals neu zu starten ... Alles andere MUSS
+in einem Lauf einstellbar sein"): the start perfNpic2560dlssq48gate of series K-T2 runs the four sky kinds one after another in the one game (the probe's
+-t09Skies: the standard sky, the dense sky under rain, the storm, the view from space; plain and plain2 each), and this tool splits its log by the lines
+"T09 sky: <name>". Until 2026-11-29 the gate started KSP four times, one start per sky. A package measured on one sky alone is not measured: between 2026-11-23
+and 2026-11-26 the dense sky fell from 54 to 40 fps and nobody saw it for four days, because every change was run on the standard sky only.
 
-The table holds, per start: the fps of every view of every variant (FAIL below 48), the cloud pass's GPU time (the mean of "ReDefinition clouds" over the GPU
-profiler's FLIGHT windows) and that time at the last recorded commit, so a rise shows on the day it comes. Exit code 0 only if every view holds 48 fps and every
-start's probe passed. The history is .local/work/fps-gate-history.jsonl (one line per commit and start). Stdlib only.
+The table holds, per sky: the fps of every view of every variant (FAIL below 48), the cloud pass's GPU time (the mean of "ReDefinition clouds" over the GPU
+profiler's FLIGHT windows in that sky's part of the log) and that time at the last recorded commit, so a rise shows on the day it comes. Exit code 0 only if
+every view holds 48 fps, every sky was measured and the start's probe passed. The history is .local/work/fps-gate-history.jsonl (one line per commit and sky).
+Stdlib only.
 """
 import argparse
 import glob
@@ -24,13 +27,15 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERIES = "K-T2"
-# The sky kinds, one start each.
-STARTS = (
-    ("standard", "perfNpic2560dlssq48mshadow"),
-    ("dense under rain", "perfNpic2560dlssq48mdeck"),
-    ("storm", "perfNpic2560dlssq48mstorm"),
-    ("from space", "dist2560dlssqair2"),
+# The gate's one start, and its sky kinds: (the probe's sky name, the table's name, the former start of that sky, whose history lines stand until the new ones exist).
+START = "perfNpic2560dlssq48gate"
+SKIES = (
+    ("standard", "standard", "perfNpic2560dlssq48mshadow"),
+    ("dense", "dense under rain", "perfNpic2560dlssq48mdeck"),
+    ("storm", "storm", "perfNpic2560dlssq48mstorm"),
+    ("space", "from space", "dist2560dlssqair2"),
 )
+SKY_LINE = re.compile(r"T09 sky: (\S+)")
 MIN_FPS = 48.0
 HISTORY = os.path.join(REPO, ".local", "work", "fps-gate-history.jsonl")
 PICTURES = os.path.join(REPO, ".local", "work", "series-pictures", SERIES)
@@ -49,32 +54,47 @@ def newest_log(start):
 
 
 def read_log(path):
-    """(fps by variant in the order run: {variant: [(view, fps)]}, cloud pass ms or None, FLIGHT windows counted)."""
-    fps, order = {}, []
-    clouds, windows, pending = [], 0, 0
+    """Per sky of the log (the lines "T09 sky: <name>" begin a sky's part): {sky: (fps by variant in the order run: [(variant, [(view, fps)])], cloud pass ms or
+    None, FLIGHT windows counted)}."""
+    parts, sky = {}, None
+    state = None
+
+    def begin(name):
+        return {"fps": {}, "order": [], "clouds": [], "windows": 0, "pending": 0}
+
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            m = SKY_LINE.search(line)
+            if m:
+                sky = m.group(1)
+                state = parts.setdefault(sky, begin(sky))
+                continue
+            if state is None:
+                continue
             m = FPS.search(line)
             if m:
                 view, value, variant = m.group(1), float(m.group(2)), m.group(3)
-                if variant not in fps:
-                    fps[variant] = []
-                    order.append(variant)
-                fps[variant].append((view, value))
+                if variant not in state["fps"]:
+                    state["fps"][variant] = []
+                    state["order"].append(variant)
+                state["fps"][variant].append((view, value))
                 continue
             if FLIGHT in line:
-                windows += 1
-                pending = 16   # the table's rows follow within a few lines
+                state["windows"] += 1
+                state["pending"] = 16   # the table's rows follow within a few lines
                 continue
-            if pending:
-                pending -= 1
+            if state["pending"]:
+                state["pending"] -= 1
                 m = CLOUDS.match(line)
                 if m:
-                    clouds.append(float(m.group(1)))
-                    pending = 0
-    # The first window of a start holds the placement, as the runs of 2026-11-27 were read: windows 2 to 19.
-    used = clouds[1:19] if len(clouds) > 2 else clouds
-    return [(v, fps[v]) for v in order], (sum(used) / len(used) if used else None), windows
+                    state["clouds"].append(float(m.group(1)))
+                    state["pending"] = 0
+    out = {}
+    for name, s in parts.items():
+        # The first window of a sky holds the time jump and the placement (as the runs of 2026-11-27 were read): from the second window on.
+        used = s["clouds"][1:19] if len(s["clouds"]) > 2 else s["clouds"]
+        out[name] = ([(v, s["fps"][v]) for v in s["order"]], (sum(used) / len(used) if used else None), s["windows"])
+    return out
 
 
 def probe_verdict(start):
@@ -94,35 +114,44 @@ def probe_verdict(start):
     return None
 
 
-def last_recorded(start):
-    """(commit, cloud pass ms, lowest fps) of the start's newest history line, or None."""
+def last_recorded(keys):
+    """The newest history line of the first of the keys that has one (the sky's key in the one start, then its former start), or None."""
     if not os.path.exists(HISTORY):
         return None
-    last = None
+    last = {}
     with open(HISTORY, encoding="utf-8") as f:
         for line in f:
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
-            if d.get("start") == start:
-                last = d
-    return last
+            if d.get("start") in keys:
+                last[d.get("start")] = d
+    for k in keys:
+        if k in last:
+            return last[k]
+    return None
 
 
 def table():
-    """Prints the gate's table from the newest logs; returns (ok, rows for the history)."""
+    """Prints the gate's table from the newest log of the one start; returns (ok, rows for the history)."""
     ok, rows = True, []
     print("%-18s %-10s %-44s %-9s %-22s %s" % ("sky", "variant", "fps by view", "lowest", "cloud pass ms (last)", "verdict"))
-    for kind, start in STARTS:
-        log = newest_log(start)
-        if not log:
-            print("%-18s %-10s no log of %s" % (kind, "-", start))
+    log = newest_log(START)
+    if not log:
+        print("no log of %s" % START)
+        print("FPS GATE: FAIL")
+        return False, rows
+    skies = read_log(log)
+    verdict = probe_verdict(START)
+    for sky, kind, former in SKIES:
+        key = START + "/" + sky
+        if sky not in skies:
+            print("%-18s %-10s not measured in %s" % (kind, "-", os.path.basename(log)))
             ok = False
             continue
-        variants, clouds, windows = read_log(log)
-        verdict = probe_verdict(start)
-        last = last_recorded(start)
+        variants, clouds, windows = skies[sky]
+        last = last_recorded([key, former])
         lowest_all = None
         if not variants:
             print("%-18s %-10s no fps line in %s" % (kind, "-", os.path.basename(log)))
@@ -139,13 +168,14 @@ def table():
                 if last and last.get("cloud_pass_ms") is not None:
                     pass_text += " (%.2f at %s)" % (last["cloud_pass_ms"], last.get("commit", "?"))
             print("%-18s %-10s %-44s %-9.1f %-22s %s" % (kind if i == 0 else "", variant, text, low, pass_text, "ok" if good else "BELOW %g" % MIN_FPS))
-        # The log's own time: a start that was not run again shows an old one (a number of another build).
-        print("%-18s %-10s from %s, %d flight windows" % ("", "", time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(log))), windows))
-        if verdict != "PASSED":
-            print("%-18s %-10s the probe's verdict: %s" % ("", "", verdict))
-            ok = False
-        rows.append({"start": start, "sky": kind, "log": os.path.basename(log), "cloud_pass_ms": None if clouds is None else round(clouds, 3),
+        print("%-18s %-10s %d flight windows" % ("", "", windows))
+        rows.append({"start": key, "sky": kind, "log": os.path.basename(log), "cloud_pass_ms": None if clouds is None else round(clouds, 3),
                      "lowest_fps": lowest_all, "fps": {variant: {view: v for view, v in views} for variant, views in variants}, "windows": windows})
+    # The log's own time: a start that was not run again shows an old one (a number of another build).
+    print("one start %s from %s" % (START, time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(log)))))
+    if verdict != "PASSED":
+        print("the probe's verdict: %s" % verdict)
+        ok = False
     print("FPS GATE: %s" % ("PASS" if ok else "FAIL"))
     return ok, rows
 
@@ -154,7 +184,7 @@ def keep_pictures():
     """Copies the pictures of the gate's starts that exist now into a folder of their own: a run overwrites them by name."""
     if not os.path.isdir(PICTURES):
         return None
-    names = [n for n in os.listdir(PICTURES) if any(("-%s-" % start) in n for _, start in STARTS)]
+    names = [n for n in os.listdir(PICTURES) if ("-%s-" % START) in n]
     if not names:
         return None
     target = os.path.join(KEPT, time.strftime("%Y%m%d-%H%M") + "-before-gate")
@@ -168,18 +198,17 @@ def cmd_run(args):
     kept = keep_pictures()
     if kept:
         print("pictures of the runs before kept in %s" % kept)
-    for kind, start in STARTS:
-        print("run %s (%s) ..." % (start, kind), flush=True)
-        out = os.path.join(REPO, ".local", "work", "fps-gate-%s.log" % start)
-        with open(out, "w", encoding="utf-8") as f:
-            # The runner's exit code is 1 when rows of other starts have no line: the probe's verdict and the fps decide here.
-            subprocess.call([sys.executable, os.path.join(REPO, "tools", "atmo_series.py"), "run", SERIES, "--start", start, "--who", args.who], cwd=REPO, stdout=f,
-                            stderr=subprocess.STDOUT)
-        with open(out, encoding="utf-8", errors="replace") as f:
-            text = f.read()
-        if "REFUSED" in text:
-            print("REFUSED: %s (see %s); the gate stops, nothing is run after a refusal" % (start, out))
-            return 2
+    print("run %s (one KSP start, the four skies in it) ..." % START, flush=True)
+    out = os.path.join(REPO, ".local", "work", "fps-gate-%s.log" % START)
+    with open(out, "w", encoding="utf-8") as f:
+        # The runner's exit code is 1 when rows of other starts have no line: the probe's verdict and the fps decide here.
+        subprocess.call([sys.executable, os.path.join(REPO, "tools", "atmo_series.py"), "run", SERIES, "--start", START, "--who", args.who], cwd=REPO, stdout=f,
+                        stderr=subprocess.STDOUT)
+    with open(out, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    if "REFUSED" in text:
+        print("REFUSED: %s (see %s); nothing was run" % (START, out))
+        return 2
     ok, _ = table()
     return 0 if ok else 1
 
