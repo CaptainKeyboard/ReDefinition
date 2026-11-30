@@ -9,6 +9,8 @@ namespace AtmoSim.Core
     {
         public readonly int NLon, NLat;
         public readonly double[] Ocean, TerrainM, Moist;
+        // The body's ocean share over its area (cell areas by the cosine of the latitude), set by BuildMoist from Ocean: how much water the body has to evaporate.
+        public double WaterShare { get; private set; }
 
         public HeightGrid(int nlon, int nlat)
         {
@@ -61,6 +63,13 @@ namespace AtmoSim.Core
         // Fills Moist from Ocean with a box blur of the given radius in degrees of arc.
         public void BuildMoist(double radiusDeg)
         {
+            double area = 0.0, water = 0.0;
+            for (int j = 0; j < NLat; j++)
+            {
+                double c = DMath.Cos(LatDeg(j) * DMath.Pi / 180.0);
+                for (int i = 0; i < NLon; i++) { water += Ocean[j * NLon + i] * c; area += c; }
+            }
+            WaterShare = area > 0.0 ? water / area : 0.0;
             int rj = Math.Max(1, (int)(radiusDeg / (180.0 / NLat)));
             var tmp = new double[NLon * NLat];
             for (int j = 0; j < NLat; j++)

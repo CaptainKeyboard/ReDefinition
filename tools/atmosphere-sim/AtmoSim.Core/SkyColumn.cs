@@ -170,7 +170,7 @@ namespace AtmoSim.Core
             // which part of the humidity background is shallow cumulus: the instability where the layer has depth below its cap (ramped over the inversion's width), on the part of
             // the ground the low stratiform layer leaves in the sun (the layer's own cover by the field's cover law 1 - exp(-3 water); under a low stratiform layer no surface-driven cumulus, stack rule S7)
             double bg = w.CloudBackground > 0.0 ? w.CloudBackground : 0.0, dyn = w.CloudDynamic > 0.0 ? w.CloudDynamic : 0.0, conv = w.CloudConvective > 0.0 ? w.CloudConvective : 0.0;
-            double ramp = DMath.SmoothStep(0.0, b.SkyInversionWidth * zi, depth);
+            double ramp = DMath.SmoothStep(0.0, b.SkyShallowRampShare * zi, depth);
             double shallow = x * ramp * DMath.Exp(-3.0 * dyn);
             double cumuliformW = conv + bg * shallow, total = cumuliformW + dyn + bg * (1.0 - shallow);
             double cover = DMath.Clamp(w.Coverage, 0.0, 1.0);
@@ -202,7 +202,7 @@ namespace AtmoSim.Core
         public static double HumidityAt(BodyParams b, ref Weather w, ref SkyColumn s, double share)
         {
             double h = b.TropopauseM, z = share * h, zi = s.StableM;
-            double wi = b.SkyInversionWidth * zi;
+            double wi = b.SkyEntrainmentZoneShare * zi;
             double mixed = 1.0 - DMath.SmoothStep(zi - wi, zi + wi, z);
             double rhMixed = mixed > 0.0 ? MoistAir.MixedLayerHumidity(b, w.SurfaceTempK, s.SurfaceDewPointK, z) : 0.0;
             double r = FreeHumidity(ref w);

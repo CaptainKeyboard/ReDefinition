@@ -804,7 +804,9 @@ namespace AtmoSim.Tests
         // Round 5 (CBGEN): cells are born at any time of their bucket (StationaryCells). Before: 0x2D072A29599D4050 (Round4()).
         public const ulong GoldenRound5Hash = 0x233D55A4D9EE2E43UL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the levers of tuning round 5 (Round5())
         public const ulong GoldenRound6Hash = 0x73D7A413FAF12D5EUL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the levers of tuning round 6 (Round6())
-        public const ulong GoldenRound7Hash = 0xC4D89354EFEF8630UL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the default levers of tuning round 7
+        // WOLKEN-KONZEPT F1-D8 (2026-11-29: the cloud's presence by the relative humidity, the land's moisture floor, the rain rate by the water, the deck's wider rim, the dry slot
+        // on the cover and the rain; the land floor on the lift only, not on the surface humidity). Before: 0xC4D89354EFEF8630.
+        public const ulong GoldenRound7Hash = 0xC6E1C68815599209UL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the default levers of tuning round 7 with D8
 
         // Re-recorded by P1 (planet independence): the convective lengths, drifts and column heights follow the body's troposphere and jet speed (BodyDerived.CellLatticeM ...; the Kerbin-like set has a
         // troposphere of 11000 m against the calibration 10500 m: HeightScale 1.048). Before: 0x7CAF7C7A93CDAAB6. Rounds 1 to 3 and Signed() keep their hashes (BodyScaledLengths false).
@@ -846,6 +848,7 @@ namespace AtmoSim.Tests
             var offBody = BodyParams.KerbinLike(); offBody.MatureStructure = false;
             var off = new WeatherGenerator(offBody, 1);
             int tested = 0, withSlot = 0, withArm = 0;
+            var seen = new System.Text.StringBuilder();
             for (int day = 3; day < 30 && tested < 8; day++)
                 for (int h = 0; h < 2 && tested < 8; h++)
                     for (int s = 0; s < WeatherGenerator.MaxSlots && tested < 8; s++)
@@ -854,22 +857,24 @@ namespace AtmoSim.Tests
                         if (!on.SystemInfo(h, s, ut, out lat, out lon, out amp, out mat, out rsp, out ang) || mat < 0.5 || amp < 2500.0) continue;
                         if (on.Grid.MoistAt(lat, lon) < 0.6) continue;
                         // the cloud cover with the structure minus the cover without it, over the disc of 1.2 spiral radii
-                        double dmin = 9.0, dmax = -9.0;
+                        double dmin = 9.0, dmax = -9.0, onAt = 0.0, offAt = 0.0;
                         for (int ir = 1; ir <= 6; ir++)
                             for (int k = 0; k < 48; k++)
                             {
                                 double rr = ir * 0.2 * rsp * 1000.0 / on.Body.RadiusM, az = k * Math.PI / 24.0;
                                 double la = lat + rr * Math.Sin(az), lo = lon + rr * Math.Cos(az) / Math.Cos(lat);
                                 Weather a, b; on.Sample(la, lo, 0.0, ut, out a); off.Sample(la, lo, 0.0, ut, out b);
-                                dmin = Math.Min(dmin, a.Coverage - b.Coverage); dmax = Math.Max(dmax, a.Coverage - b.Coverage);
+                                if (a.Coverage - b.Coverage < dmin) { dmin = a.Coverage - b.Coverage; onAt = a.Coverage; offAt = b.Coverage; }
+                                dmax = Math.Max(dmax, a.Coverage - b.Coverage);
                             }
+                        seen.Append(" [lat " + (lat * 180.0 / Math.PI).ToString("0") + ", min " + dmin.ToString("0.00") + " (" + onAt.ToString("0.00") + " against " + offAt.ToString("0.00") + "), max " + dmax.ToString("0.00") + "]");
                         tested++;
                         if (dmin < -0.15) withSlot++;
                         if (dmax > 0.03) withArm++;
                     }
             Assert.IsTrue(tested >= 3, "mature systems over moist surface found: " + tested);
-            Assert.IsTrue(withSlot >= 0.6 * tested, "dry slots (cover reduced by 0.15 or more): " + withSlot + " of " + tested);
-            Assert.IsTrue(withArm >= tested / 2, "spiral arms (cover raised): " + withArm + " of " + tested);
+            Assert.IsTrue(withSlot >= 0.6 * tested, "dry slots (cover reduced by 0.15 or more): " + withSlot + " of " + tested + seen);
+            Assert.IsTrue(withArm >= tested / 2, "spiral arms (cover raised): " + withArm + " of " + tested + seen);
         }
 
         // Tuning round 2: the lattice noise is periodic in longitude (no seam at the date line) and smooth.

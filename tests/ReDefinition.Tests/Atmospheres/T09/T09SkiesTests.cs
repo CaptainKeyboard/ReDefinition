@@ -42,7 +42,8 @@ namespace ReDefinition.Tests.Atmospheres.T09
             Assert.IsTrue(m.Success, "the gate start and its -t09Skies");
             List<T09Probe.Sky> skies = T09Probe.ParseSkies(m.Groups[1].Value);
             CollectionAssert.AreEqual(new[] { "standard", "dense", "storm", "space" }, skies.Select(s => s.Name).ToArray());
-            CollectionAssert.AreEqual(new[] { "1486800", "1767600", "3171600", "1486800" }, skies.Select(s => s.Args[1]).ToArray());
+            // the storm's time since WOLKEN-KONZEPT F1-D8's weather (the former 3171600 put a low stratus over KSC; PRUEFPROTOKOLL 452)
+            CollectionAssert.AreEqual(new[] { "1486800", "1767600", "2091600", "1486800" }, skies.Select(s => s.Args[1]).ToArray());
             Assert.IsTrue(skies[3].Args.Contains("-t09FarViews") && skies.Take(3).All(s => s.Args.Contains("-t09DrawnCover")));
         }
     }

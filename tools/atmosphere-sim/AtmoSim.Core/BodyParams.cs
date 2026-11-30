@@ -79,7 +79,16 @@ namespace AtmoSim.Core
         // L3: the snow window as a fraction of the body's year (0 = the signed 160 steps of 6 h).
         public double SnowWindowYearFraction = 40.0 / 365.25;
         // L4: share of the cloud and stratiform driver that does not depend on the temperature (0 = the signed H = h_T Hrel).
-        public double LiftSaturationFloor = 0.20;
+        // WOLKEN-KONZEPT F1-D8 (2026-11-29): 1, the cloud's presence by the relative-humidity proxy alone (lift saturates air at any temperature; the water it holds follows
+        // the temperature through the rain rate); 0.20 up to round 7 (Round6() restores it).
+        public double LiftSaturationFloor = 1.0;
+        // F1-D8: the moisture source's floor over land (ha = floor + (1 - floor) sea share): 0.30, so the inland air holds enough moisture for the storm tracks' decks over the
+        // continents (TUNING, no source; general knowledge: the mid-latitude storm tracks are among the cloudiest places over land as over the sea); 0.04 up to round 7. The floor
+        // is the water the oceans carry inland, so it scales with the body's ocean share (full from half the surface, none on a body without water: the generator's criterion
+        // 12 asks a body without ocean for a mean cover of at most 0.05).
+        public double LandMoistureFloor = 0.30;
+        // F1-D8: the mature system's dry slot takes the cover itself, not only the cloud water (false up to round 7).
+        public bool DrySlotClearsCover = true;
         public double StratThreshold = 0.065; // 0.08 in round 2 (Round2() restores it), 0.075 in round 1 (Round1() restores it)
         public double CellRainThreshold = 0.02;
         // L4 (c): convergence lift of the moist belt (0 = signed) and the shift of the belt centre by a longitude wave (rad).
@@ -232,6 +241,14 @@ namespace AtmoSim.Core
         // cumulus ramp and the humidity blends); no source. SkyFrontSurfaceWidth [TUNING]: the depth, as a share of the troposphere, over which a level passes from below to above the
         // frontal surface; no source.
         public double SkyInversionWidth = 0.2, SkyFrontSurfaceWidth = 0.08;
+        // SkyShallowRampShare [TUNING, WOLKEN-KONZEPT F1-D8]: the depth of the convective layer over which the shallow cumulus share of the background rises from 0 (the inversion on
+        // the base: a capped deck) to full, as a share of the mixed layer's depth; no source. The inversion's own width (0.2) made the split between cumulus and sheet a step of up
+        // to 0.35 between neighbouring map texels once cold humid air saturates (PRUEFPROTOKOLL 451): a capped deck passes into a cumulus field over tens of km, not one texel.
+        public double SkyShallowRampShare = 0.6;
+        // SkyEntrainmentZoneShare [TUNING, WOLKEN-KONZEPT F1-D8]: the half depth, as a share of the mixed layer's depth, over which a level's humidity passes from the mixed layer's to
+        // the free air's (the entrainment zone at the layer's top; general knowledge, NOT READ: 0.2 to 0.4 of the depth). It was the inversion's width (0.2); with the free air
+        // saturated by the lift over a dry mixed layer, 0.2 made the low level a step of 0.49 between neighbouring texels whose layer tops differ by 0.014 of the troposphere.
+        public double SkyEntrainmentZoneShare = 0.4;
         // The low, middle and high level of the humidity profile [TUNING, per body; derived from Earth]: the middles of the WMO etages in the temperate zone (low 0 to 2 km, middle 2 to
         // 7 km, high 5 to 13 km, ICA Table 6) over the top of the high etage (13 km): 1/13, 4.5/13, 9/13.
         public double SkyLevelLowShare = 1.0 / 13.0, SkyLevelMidShare = 4.5 / 13.0, SkyLevelHighShare = 9.0 / 13.0;
@@ -239,12 +256,15 @@ namespace AtmoSim.Core
         // whose clouds are of another substance states its own pair (and the temperature its t is counted from, CondensateZeroK).
         public double CondensateMagnusA = MoistAir.MagnusA, CondensateMagnusB = MoistAir.MagnusB, CondensateZeroK = MoistAir.ZeroCelsiusK;
 
-        // The round-6 generator: every lever of round 7 switched off.
+        // The round-6 generator: every lever of round 7 (and of F1-D8, which extends it) switched off.
         public BodyParams Round6()
         {
             var p = Clone();
             p.RainFromRainCloud = false;
             p.RainCellDryShare = 0.0;
+            p.LiftSaturationFloor = 0.20;
+            p.LandMoistureFloor = 0.04;
+            p.DrySlotClearsCover = false;
             return p;
         }
 

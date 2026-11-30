@@ -713,10 +713,16 @@ namespace AtmoSim.Core
                 else itczM = DMath.Clamp(0.45 + 0.55 * (0.6 * DMath.Sin(3.0 * lonRad + f.Ph3) + 0.4 * DMath.Sin(5.0 * lonRad + f.Ph5)), 0.0, 1.0);
             }
             double beltMoist = r2itcz ? 0.2 + 0.8 * itczM : 0.5 + 0.5 * itczM;
-            double ha = 0.04 + 0.96 * moist, hb = Body.ItczLift > 0.0 ? 1.0 + 1.2 * belt * beltMoist : 1.0 + 1.2 * belt, hc = 1.0 - 0.55 * sub;
+            // ha: the surface's moisture source (0.04 over the driest land, the round-7 line); haLift: the moisture the lift works on, with the land floor of F1-D8 (the oceans' water
+            // carried inland to the storm tracks' decks). The floor acts on the cloud driver only: in the surface humidity (the humidity map, read as the relative humidity by the fog
+            // rule's dew-point spread, the instability, the moisture index) it put the coastal tropics at 0.91 and daytime fog on the whole launch site (PRUEFPROTOKOLL 452).
+            double landFloor = Body.LandMoistureFloor * (Body.Grid != null ? DMath.SmoothStep(0.0, 0.5, Body.Grid.WaterShare) : 1.0);
+            // (the lift's floor goes to 0 on a body without water: the surface's 0.04 left a dry world's cover at 0.058 with the temperature no longer damping the lift, criterion 12)
+            double ha = 0.04 + 0.96 * moist, haLift = landFloor + (1.0 - landFloor) * moist;
+            double hb = Body.ItczLift > 0.0 ? 1.0 + 1.2 * belt * beltMoist : 1.0 + 1.2 * belt, hc = 1.0 - 0.55 * sub;
             double humidity = DMath.Clamp(hT * ha * hb * hc, 0.0, 1.0);
             double hLift = Body.LiftSaturationFloor == 0.0 ? humidity
-                : DMath.Clamp(ha * hb * hc * (Body.LiftSaturationFloor + (1.0 - Body.LiftSaturationFloor) * hT), 0.0, 1.0);
+                : DMath.Clamp(haLift * hb * hc * (Body.LiftSaturationFloor + (1.0 - Body.LiftSaturationFloor) * hT), 0.0, 1.0);
 
             // uplift, cloud water, rain
             double aref = 0.8 * D.PressureAmpPa;
@@ -812,6 +818,8 @@ namespace AtmoSim.Core
                 {
                     deckSat = DMath.SmoothStep(0.0, sw, zc);
                     pStrat = StratRateMmH * (zc + sw + hLift * UpliftGain * itczRainExtra) * deckSat;
+                    // EXPERIMENT D8 (11-29 23:xx): the rate follows the water the air holds (cold air: a closed deck, little rain)
+                    pStrat *= 0.2 + 0.8 * hT;
                     if (gaps) pStrat *= DMath.SmoothStep(dryS - dryE, dryS + dryE, ng);
                     if (pStrat > 0.001 && Body.RainCellAmp > 0.0)
                     {
@@ -839,6 +847,15 @@ namespace AtmoSim.Core
             }
             else pStrat = xdyn > Body.StratThreshold ? StratRateMmH * (xdyn - Body.StratThreshold) : 0.0;
             double pConv = cs > Body.CellRainThreshold ? ConvRateMmH * (cs - Body.CellRainThreshold) / (1.0 - Body.CellRainThreshold) : 0.0;
+            // F1-D8: the dry slot's clear share of the cover (applied to the cover below). The rain stops where the slot opens the deck below half (rain falls only from a rain cloud,
+            // R7a; MapSkyRainTests counts a cover of half as the rain cloud): before the precipitation's kinds and levels are made from it.
+            double slotClear = Body.DrySlotClearsCover && drySlot > 0.0 ? 1.0 - (drySlot > 0.95 ? 0.95 : drySlot) : 1.0;
+            if (slotClear < 1.0)
+            {
+                double rainKeep = DMath.SmoothStep(0.5, 1.0, slotClear);
+                pStrat *= rainKeep;
+                pConv *= rainKeep;
+            }
             double precip = (pStrat + pConv) * Body.PrecipBodyFactor;
 
             // wind
@@ -952,13 +969,19 @@ namespace AtmoSim.Core
             w.Coverage = 1.0 - DMath.Exp(-3.0 * cw);
             // R7: a column the lift has saturated through its depth is overcast (the cover law of the cloud water alone gave 0.3 to 0.6 there: a rain cloud with gaps to the
             // ground): the cover rises to 1 with the saturation, so the saturated bands of a system are closed decks and the rain falls from a closed sky.
-            if (deckSat > 0.0) w.Coverage += (1.0 - w.Coverage) * deckSat;
+            // EXPERIMENT D8 (11-29 23:xx): the deck closes over a wider ramp than the rain starts (two softnesses below the saturation up to one above it), so a shield's
+            // rim spans texels and is no step of one texel (the lift in cold air is steep once the temperature no longer damps it)
+            double deckCover = Body.RainFromRainCloud ? DMath.SmoothStep(-2.0 * Body.RainSoftness, Body.RainSoftness, xdyn - (Body.StratThreshold + Body.RainSoftness)) : deckSat;
+            if (deckCover > 0.0) w.Coverage += (1.0 - w.Coverage) * deckCover;
+            // F1-D8: the dry slot is descending dry air and clear whatever the humidity was: it takes the cover itself (the water's share above, xdyn and bg times dry, left the cover
+            // law 1 - exp(-3 water) saturated once the cloud's presence no longer follows the temperature: 6 of 8 mature systems had no slot, AMatureSystemHasSpiralArmsAndADrySlot).
+            if (slotClear < 1.0) w.Coverage *= slotClear;
             w.PrecipMmH = precip; w.ConvectiveShare = precip > 0.0 ? pConv * Body.PrecipBodyFactor / precip : 0.0;
             w.LayerBaseM = zb; w.LayerThicknessM = th2; w.LayerAmount = bg + xdyn; w.CellTopM = top;
             // R7: the column's stratiform layer closes with the cover (its own cover is 1 - exp(-3 amount), LayerCoupling): its amount rises to the cloud water's cap with the
             // saturation, so the layer maps read by height (EVE's layers under the cloud source Eve or Both, the own pass in a round without the map sky, the alto maps) show
             // the closed deck the field's cover shows.
-            if (deckSat > 0.0 && w.LayerAmount < 1.5) w.LayerAmount += (1.5 - w.LayerAmount) * deckSat;
+            if (deckCover > 0.0 && w.LayerAmount < 1.5) w.LayerAmount += (1.5 - w.LayerAmount) * deckCover;
             w.Density3D = 0.0;
             w.WindEast = windE; w.WindNorth = windN; w.WindSpeed = wind; w.GustFactor = gust;
             w.CellPhase = cs > 0.0 ? cellPhase : 0.0; w.CellLifeS = cs > 0.0 ? cellLife : 0.0; w.HeightScale = D.HeightScale; w.CellUpdraftMs = CellUpdraftMs;

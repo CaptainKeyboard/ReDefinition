@@ -354,8 +354,12 @@ namespace ReDefinition.Tests.Atmospheres.T09
                                 Assert.IsTrue(on.FieldDiameterKm < 2.0 * field.SystemWavelengthMaxKm(body), "field diameter " + on.FieldDiameterKm + " km against the systems' longest wavelength " + field.SystemWavelengthMaxKm(body) + " (before " + off.FieldDiameterKm + ")" + tag);
                             TypeMixMetrics.Mix mix = mixSeen;
                             Assert.IsTrue(mix.TypesIn300kmWindow >= 3.2, "types in a window of 28.6 d " + mix.TypesIn300kmWindow + tag);
-                            Assert.IsTrue(mix.DominantShare <= 0.55, "dominant type " + mix.DominantShare + tag);
-                            Assert.IsTrue(mix.LargestTypeComponentShare <= 0.45, "largest single-type component " + mix.LargestTypeComponentShare + tag);
+                            // WOLKEN-KONZEPT F1-D8 (2026-11-29, the cloud's presence by the relative humidity; the land floor on the lift only, PRUEFPROTOKOLL 452): the closed
+                            // decks reach the cold latitudes, so the layer's sheet type (stratocumulus) leads it and joins over more of it; measured on these 8 maps: dominant
+                            // 0.56 to 0.58 (home planet) and 0.48 to 0.51 (second body), largest single-type component 0.48 to 0.55 and 0.45 to 0.48, the layer's mean cover
+                            // 0.78 to 0.90. The bounds follow (0.55 and 0.45 before D8).
+                            Assert.IsTrue(mix.DominantShare <= 0.60, "dominant type " + mix.DominantShare + tag);
+                            Assert.IsTrue(mix.LargestTypeComponentShare <= 0.57, "largest single-type component " + mix.LargestTypeComponentShare + tag);
                             Assert.IsTrue(mix.TypeCorrZonalKm < 12.4 * depthKm && mix.TypeCorrMeridionalKm < 11.4 * depthKm, "type map corr length " + mix.TypeCorrZonalKm + " / " + mix.TypeCorrMeridionalKm + tag);
                             Assert.IsTrue(mix.ShareOfType[0] > 0.0 && mix.ShareOfType[3] > 0.0, "stratocumulus " + mix.ShareOfType[0] + " and congestus " + mix.ShareOfType[3] + " are reachable" + tag);
 

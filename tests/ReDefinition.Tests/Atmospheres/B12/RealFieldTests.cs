@@ -215,9 +215,18 @@ namespace ReDefinition.Tests.Atmospheres.B12
                 if (double.IsNaN(brute)) { none++; continue; }
                 crossings++;
                 if (result.ActiveAtStart) active++;
+                if (!double.IsNaN(bruteClear) && bruteClear - brute < EtaCoarse && Math.Abs(result.ThresholdEtaUt - brute) > 1.0)
+                {
+                    // A first rain shorter than the 300-s coarse step lies between two samples of the search, as a short dip does (below): the ETA it reports is a later
+                    // rain, never an earlier one (measured 2026-11-29 with the weather of WOLKEN-KONZEPT F1-D8: a first rain of 223 s at case 12).
+                    shortDips++;
+                    Assert.IsTrue(result.ThresholdEtaUt > brute, "ETA " + result.ThresholdEtaUt + " before the short first rain at " + brute);
+                    continue;
+                }
                 int error = (int)Math.Ceiling(Math.Abs(result.ThresholdEtaUt - brute));
                 if (error > worst) worst = error;
-                Assert.IsTrue(Math.Abs(result.ThresholdEtaUt - brute) <= 1.0, "ETA " + result.ThresholdEtaUt + " against brute force " + brute + " at case " + cases);
+                Assert.IsTrue(Math.Abs(result.ThresholdEtaUt - brute) <= 1.0, "ETA " + result.ThresholdEtaUt + " against brute force " + brute + " at case " + cases
+                    + " (the first rain lasts " + (double.IsNaN(bruteClear) ? "to the horizon" : (bruteClear - brute) + " s") + ", the coarse step " + EtaCoarse + " s)");
                 if (!double.IsNaN(bruteClear) && !double.IsNaN(dip) && dip < EtaCoarse && Math.Abs(result.ClearUt - bruteClear) > 1.0)
                 {
                     // A dip shorter than the 300-s coarse step lies between two samples of the search: the clearing it reports is a later,

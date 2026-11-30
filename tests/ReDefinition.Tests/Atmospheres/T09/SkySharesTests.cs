@@ -145,7 +145,10 @@ namespace ReDefinition.Tests.Atmospheres.T09
             Console.WriteLine("SKYSHARES field " + fieldCover.ToString("0.000") + ", the layers' union before " + before.ToString("0.000") + ", after " + after.ToString("0.000"));
             // The union stands above the field (every layer map carries a good part of the field's cover): 0.25 and more until the generator's round 6, 0.23 since round 7
             // (the field's cover and the column's layer close together where the lift saturates the column; measured 0.534 against 0.761, after the combination 0.436).
-            Assert.IsTrue(before > fieldCover + 0.15, "the maps as the generator makes them show " + before.ToString("0.00") + " of the sky where the field says " + fieldCover.ToString("0.00"));
+            // Since WOLKEN-KONZEPT F1-D8 (2026-11-29: the cloud's presence by the relative humidity, not the temperature) the field covers 0.85 of this seed's sky, and a union
+            // can stand at most 0.15 above it: the margin is judged as the share of the clear sky the field leaves that the layers fill (0.49 at round 7, 0.8 with D8).
+            Assert.IsTrue(fieldCover < 1.0 && (before - fieldCover) / (1.0 - fieldCover) > 0.3,
+                          "the maps as the generator makes them show " + before.ToString("0.00") + " of the sky where the field says " + fieldCover.ToString("0.00"));
             Assert.AreEqual(fieldCover, after, 0.1, "brought to the field the layers show " + after.ToString("0.00") + " of the sky, the field says " + fieldCover.ToString("0.00"));
         }
 
