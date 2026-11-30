@@ -5,6 +5,8 @@ into the dump's camera, beside the picture.
 Usage:
   python tools/space_view.py measure <picture> [<picture> ...]          the measures of each picture (the disc found by its brightness against black space)
   python tools/space_view.py sheet <dump dir> <picture> <out.png>        the dump's layer maps (type, cover) projected into the dump's camera beside the picture
+  python tools/space_view.py maps <pass.json> <cover pattern>            the layer covers ({layer} in the pattern) seen from that camera: mean cover per layer, the
+                                                                         opaque layers' union as clear / partial / closed shares (offline maps: SkyMapsExplore)
 
 The measures over the planet's disc (pixels brighter than space), from the colour of each pixel:
   white   share of the disc that is bright and nearly grey: an opaque, sunlit cloud body (luminance above 0.62 of the disc's 99th percentile, saturation below 0.25)
@@ -69,6 +71,55 @@ def measures(path):
             "surface": round(float(surface), 3), "contrast": round(contrast, 3), "slope": round(slope, 2)}
 
 
+def project(d, W, H):
+    """The map texel (ix, iy) each pixel of the dump's camera sees on the planet (2 km up), and where the planet is hit."""
+    cam = d["camera"]
+    pos, fw, rt, up = (np.array(cam[k]) for k in ("position", "forward", "right", "up"))
+    R = d["planetRadius"] + 2000.0
+    m = np.array(d["worldToMap"])[:3, :3]
+    tanY = math.tan(math.radians(cam["fov"]) / 2)
+    tanX = tanY * cam["width"] / cam["height"]
+    X, Y = np.meshgrid((np.arange(W) + 0.5) / W * 2 - 1, 1 - (np.arange(H) + 0.5) / H * 2)
+    dirs = fw[None, None, :] + X[..., None] * tanX * rt[None, None, :] + Y[..., None] * tanY * up[None, None, :]
+    dirs /= np.linalg.norm(dirs, axis=2, keepdims=True)
+    b = dirs @ pos
+    disc = b * b - (pos @ pos - R * R)
+    hit = disc > 0
+    t = -b - np.sqrt(np.where(hit, disc, 0))
+    hit &= t > 0
+    n = (pos[None, None, :] + dirs * t[..., None]) @ m.T
+    n /= np.linalg.norm(n, axis=2, keepdims=True)
+    lat = np.degrees(np.arcsin(np.clip(n[..., 2], -1, 1)))
+    lon = np.degrees(np.arctan2(n[..., 1], n[..., 0]))
+    ix = np.clip((((lon + 180) / 360) % 1.0 * 512).astype(int), 0, 511)
+    iy = np.clip(((90 - lat) / 180 * 256).astype(int), 0, 255)
+    return ix, iy, hit
+
+
+def maps(passjson, pattern):
+    """The layer covers (pattern with {layer}: a path of a u8 512 x 256 map) seen from the dump's camera: per layer the mean cover over the visible disc, and the
+    union of the layers that are opaque bodies (all but the cirrus) as clear (< 0.1), partial and closed (> 0.9) shares; the cirrus on its own."""
+    d = json.load(open(passjson))
+    ix, iy, hit = project(d, 854, 480)
+    res, union = {}, None
+    for layer in d["layers"]:
+        name = layer["name"]
+        try:
+            a = np.fromfile(pattern.format(layer=name), dtype=np.uint8).reshape(256, 512) / 255.0
+        except (IOError, ValueError):
+            continue
+        v = a[iy, ix][hit]
+        res[name] = round(float(v.mean()), 3)
+        if "cirrus" not in name:
+            union = v if union is None else 1.0 - (1.0 - union) * (1.0 - v)
+    if union is not None:
+        res["opaque_clear"] = round(float((union < 0.1).mean()), 3)
+        res["opaque_partial"] = round(float(((union >= 0.1) & (union <= 0.9)).mean()), 3)
+        res["opaque_closed"] = round(float((union > 0.9).mean()), 3)
+        res["opaque_mean"] = round(float(union.mean()), 3)
+    return res
+
+
 def sheet(dump, pic, out):
     d = json.load(open(dump + "/pass.json"))
     cam = d["camera"]
@@ -123,6 +174,8 @@ def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "measure":
         for p in sys.argv[2:]:
             print(json.dumps(measures(p)))
+    elif len(sys.argv) == 4 and sys.argv[1] == "maps":
+        print(json.dumps(maps(sys.argv[2], sys.argv[3])))
     elif len(sys.argv) == 5 and sys.argv[1] == "sheet":
         sheet(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
