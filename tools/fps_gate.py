@@ -200,10 +200,24 @@ def keep_pictures():
     return target
 
 
+def machine_load():
+    """The processes that take the CPU right now (a two-second sample), printed before the run (WOLKEN-KONZEPT ORDER 11-30 item 0, measurement hygiene):
+    on 2026-11-30 Windows Defender took a core and the same build lost 9 fps from space between two runs (PRUEFPROTOKOLL 457)."""
+    ps = ("$c = Get-Counter '\\Process(*)\\% Processor Time' -SampleInterval 2 -MaxSamples 1; "
+          "$c.CounterSamples | Where-Object { $_.InstanceName -ne '_total' -and $_.InstanceName -ne 'idle' } | "
+          "Sort-Object CookedValue -Descending | Select-Object -First 5 | ForEach-Object { '{0} {1:0}%' -f $_.InstanceName, $_.CookedValue }")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        out = "not read (%s)" % e
+    return " / ".join(line.strip() for line in out.splitlines() if line.strip())
+
+
 def cmd_run(args):
     kept = keep_pictures()
     if kept:
         print("pictures of the runs before kept in %s" % kept)
+    print("machine load before the run (one core = 100 %%): %s" % machine_load(), flush=True)
     print("run %s (one KSP start, the four skies in it) ..." % START, flush=True)
     out = os.path.join(REPO, ".local", "work", "fps-gate-%s.log" % START)
     with open(out, "w", encoding="utf-8") as f:
