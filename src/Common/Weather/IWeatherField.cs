@@ -59,7 +59,33 @@ namespace ReDefinition.Core
         // The share of the sky the low stratiform layer of the dynamic lift and the fronts covers, 0 to 1; a part of StratiformAmount.
         LowStratiformAmount = 21,
         // The top of the mixed layer (the stable layer) as a share of the troposphere, 0 to 1.
-        StableShare = 22
+        StableShare = 22,
+        // N1 (the flow field): the whole wind (m/s, east and north) of three height bands: the top of the friction layer (Low), the middle troposphere (Mid), the jet level
+        // (High) (AtmoSim.Core.FlowField.BandHeights).
+        FlowLowEast = 23,
+        FlowLowNorth = 24,
+        FlowMidEast = 25,
+        FlowMidNorth = 26,
+        FlowHighEast = 27,
+        FlowHighNorth = 28,
+        // The relative vorticity of each band's wind (1/s; positive = counter-clockwise seen from above: cyclonic in the north, anticyclonic in the south).
+        VorticityLow = 29,
+        VorticityMid = 30,
+        VorticityHigh = 31,
+        // The horizontal divergence of each band's wind (1/s; negative = convergence).
+        DivergenceLow = 32,
+        DivergenceMid = 33,
+        DivergenceHigh = 34,
+        // The total deformation of each band's wind (1/s, 0 or more) and its dilatation axis (radians from east toward north, -pi/2 to pi/2): the direction a pattern is stretched along.
+        DeformationLow = 35,
+        DeformationMid = 36,
+        DeformationHigh = 37,
+        DeformationAxisLow = 38,
+        DeformationAxisMid = 39,
+        DeformationAxisHigh = 40,
+        // The vertical wind shear: the jet-level wind minus the wind at the top of the friction layer (m/s, east and north).
+        ShearEast = 41,
+        ShearNorth = 42
     }
 
     // A provider of weather at a place, besides the field: another mod's weather or a test source. Providers are asked in the

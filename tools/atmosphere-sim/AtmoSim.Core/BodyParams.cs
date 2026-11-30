@@ -87,6 +87,8 @@ namespace AtmoSim.Core
         // is the water the oceans carry inland, so it scales with the body's ocean share (full from half the surface, none on a body without water: the generator's criterion
         // 12 asks a body without ocean for a mean cover of at most 0.05).
         public double LandMoistureFloor = 0.30;
+        // F1-D8: whether the floor scales with the ocean share (false up to round 7: the floor 0.04 stood everywhere).
+        public bool LandFloorByWater = true;
         // F1-D8: the mature system's dry slot takes the cover itself, not only the cloud water (false up to round 7).
         public bool DrySlotClearsCover = true;
         public double StratThreshold = 0.065; // 0.08 in round 2 (Round2() restores it), 0.075 in round 1 (Round1() restores it)
@@ -264,7 +266,11 @@ namespace AtmoSim.Core
             p.RainCellDryShare = 0.0;
             p.LiftSaturationFloor = 0.20;
             p.LandMoistureFloor = 0.04;
+            p.LandFloorByWater = false;
             p.DrySlotClearsCover = false;
+            // the round-6 sky column: the shallow cumulus ramp and the entrainment zone's blend were the inversion width (review of 8a1207c3)
+            p.SkyShallowRampShare = p.SkyInversionWidth;
+            p.SkyEntrainmentZoneShare = p.SkyInversionWidth;
             return p;
         }
 

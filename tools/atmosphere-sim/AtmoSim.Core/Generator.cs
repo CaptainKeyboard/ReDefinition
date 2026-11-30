@@ -66,6 +66,11 @@ namespace AtmoSim.Core
         // The parts of CloudWater before its cap at 1.5: the humidity background (bg), the dynamic lift and fronts (stratiform, the low stratiform layer), the convective cells (0.7 x strength) plus the
         // trade-wind cumulus. CloudWater = min(1.5, sum).
         public double CloudBackground, CloudDynamic, CloudConvective;
+        // N1 (the flow field): the parts of the ground wind the wind of every height is made of (WeatherGenerator.WindAt): the pressure systems' wind (FlowSysE/N), the cells'
+        // zonal-mean circulation with the hemisphere sign applied (FlowZonE/N), the low-level flow toward the sub-solar point (FlowSsE/N), the sector's warmth -1 to 1, the
+        // shifted absolute latitude, the season's lag and the hemisphere sign. Filled by every Sample; not in the hash.
+        public double FlowSysE, FlowSysN, FlowZonE, FlowZonN, FlowSsE, FlowSsN, FlowWarmth, FlowLa, FlowDLag;
+        public int FlowHs;
 
         // Cloud density (0..1.5) at an altitude of this column: a stratiform layer with a sin^2 profile plus towering cells.
         public double DensityAt(double altM)
@@ -716,7 +721,7 @@ namespace AtmoSim.Core
             // ha: the surface's moisture source (0.04 over the driest land, the round-7 line); haLift: the moisture the lift works on, with the land floor of F1-D8 (the oceans' water
             // carried inland to the storm tracks' decks). The floor acts on the cloud driver only: in the surface humidity (the humidity map, read as the relative humidity by the fog
             // rule's dew-point spread, the instability, the moisture index) it put the coastal tropics at 0.91 and daytime fog on the whole launch site (PRUEFPROTOKOLL 452).
-            double landFloor = Body.LandMoistureFloor * (Body.Grid != null ? DMath.SmoothStep(0.0, 0.5, Body.Grid.WaterShare) : 1.0);
+            double landFloor = Body.LandMoistureFloor * (Body.LandFloorByWater && Body.Grid != null ? DMath.SmoothStep(0.0, 0.5, Body.Grid.WaterShare) : 1.0);
             // (the lift's floor goes to 0 on a body without water: the surface's 0.04 left a dry world's cover at 0.058 with the temperature no longer damping the lift, criterion 12)
             double ha = 0.04 + 0.96 * moist, haLift = landFloor + (1.0 - landFloor) * moist;
             double hb = Body.ItczLift > 0.0 ? 1.0 + 1.2 * belt * beltMoist : 1.0 + 1.2 * belt, hc = 1.0 - 0.55 * sub;
@@ -882,6 +887,17 @@ namespace AtmoSim.Core
             double alt = altM < 0.0 ? 0.0 : altM;
             double htrop = Body.TropopauseM;
             double windE, windN;
+            // N1: the parts every height's wind is made of (WindAt); the same numbers both branches use
+            double flowSsE = 0.0, flowSsN = 0.0;
+            if (ssw > 0.001)
+            {
+                flowSsE = 6.0 * ssw * cosDs * DMath.Sin(dLon);
+                flowSsN = 6.0 * ssw * (cosLat * sinDs - sinLat * cosDs * cosDl);
+            }
+            double flowWarm = tAnom / D.FrontAmpK;
+            flowWarm = flowWarm > 1.0 ? 1.0 : (flowWarm < -1.0 ? -1.0 : flowWarm);
+            w.FlowSysE = us; w.FlowSysN = vs; w.FlowZonE = uz; w.FlowZonN = hs * vz; w.FlowSsE = flowSsE; w.FlowSsN = flowSsN;
+            w.FlowWarmth = flowWarm; w.FlowLa = la; w.FlowDLag = f.DLag; w.FlowHs = hs;
             if (Body.HeightWind)
             {
                 // Round 4 (E43): the wind of the height `alt` above the ground from HeightWind (friction layer, thermal wind, jet, return flow aloft)
@@ -1027,6 +1043,30 @@ namespace AtmoSim.Core
             }
             // last: DensityAt needs every field assigned (it reads only the layer and cell fields above)
             w.Density3D = w.DensityAt(alt);
+        }
+
+        // N1 (the flow field): the whole wind (east, north, m/s) at a height above the ground of the column a Sample made, from the parts it kept (Weather.Flow*): the same wind
+        // Sample gives at that height (the pressure systems, the cells' circulation, the jet, the sub-solar flow), without a second Sample.
+        public void WindAt(ref Weather w, double altM, out double east, out double north)
+        {
+            double alt = altM < 0.0 ? 0.0 : altM;
+            if (Body.HeightWind)
+            {
+                HeightWind.Wind(D, Body, alt, w.FlowHs, w.FlowLa, w.FlowDLag, w.FlowSysE, w.FlowSysN, w.FlowZonE, w.FlowZonN, w.FlowWarmth, w.FlowSsE, w.FlowSsN, out east, out north);
+                return;
+            }
+            double htrop = Body.TropopauseM;
+            double e = w.FlowSysE + w.FlowZonE + w.FlowSsE, n = w.FlowSysN + w.FlowZonN + w.FlowSsN;
+            double windScale = 1.0 + 1.2 * DMath.Min(1.0, alt / (0.5 * htrop));
+            e *= windScale; n *= windScale;
+            if (alt > 0.4 * htrop && D.SubSolarWeight < 0.5)
+            {
+                double la = w.FlowLa, hs = w.FlowHs;
+                double jl = D.JetLat0 + 0.22 * hs * w.FlowDLag;
+                double jp = DMath.Exp(-((la - jl) * (la - jl)) / 0.09);
+                e += D.JetSpeed0 * (1.0 - 0.3 * DMath.Clamp(hs * w.FlowDLag / 0.4084, -1.0, 1.0)) * jp * DMath.SmoothStep(0.4 * htrop, htrop, alt);
+            }
+            east = e; north = n;
         }
 
         // The large-scale wind of a height at a point: the zonal-mean circulation, the jet and the sub-solar flow without the wind of the pressure systems (round 4, E43).

@@ -72,6 +72,34 @@ namespace ReDefinition.Atmospheres
                 StableShare = new float[Width * Height];
                 ConvectiveAmount = new float[Width * Height];
             }
+
+            // N1 (the flow field): the maps of the kinds FlowLowEast to ShearNorth, in the order of the kinds; null until a reader asked for one of them (IsFlowKind).
+            internal float[][] Flow;
+
+            internal bool HasFlow
+            {
+                get { return Flow != null; }
+            }
+
+            internal void EnsureFlow()
+            {
+                if (HasFlow) return;
+                Flow = new float[FlowKinds][];
+                for (int k = 0; k < FlowKinds; k++) Flow[k] = new float[Width * Height];
+            }
+
+            internal float[] FlowOf(WeatherMapKind kind)
+            {
+                return Flow == null ? null : Flow[(int)kind - (int)WeatherMapKind.FlowLowEast];
+            }
+        }
+
+        // N1: the number of the flow field's kinds (FlowLowEast to ShearNorth).
+        internal const int FlowKinds = WeatherMapKind.ShearNorth - WeatherMapKind.FlowLowEast + 1;
+
+        internal static bool IsFlowKind(WeatherMapKind kind)
+        {
+            return kind >= WeatherMapKind.FlowLowEast && kind <= WeatherMapKind.ShearNorth;
         }
 
         // The kinds of the new sky's maps (made only once one of them was asked for).
@@ -134,6 +162,8 @@ namespace ReDefinition.Atmospheres
             internal bool WantsCover;
             // Set by the first read of a map of the new sky; from then on the weather render fills those maps too.
             internal bool WantsSky;
+            // N1: set by the first read of a flow map; from then on the weather render fills the flow maps too.
+            internal bool WantsFlow;
             internal long LastAskedMs, LastWeatherMs = long.MinValue / 2, LastCoverMs = long.MinValue / 2;
             internal SurfaceSite[] Sites;
             internal bool[] SiteSea;
@@ -194,7 +224,7 @@ namespace ReDefinition.Atmospheres
             GeneratorState state = field.StateOf(bodyIndex);
             if (state == null || state.Broken || double.IsNaN(ut) || double.IsInfinity(ut)) return false;
             bool surfaceMap = kind == WeatherMapKind.SnowCover || kind == WeatherMapKind.IceFraction || kind == WeatherMapKind.IceThickness;
-            bool sky = IsSkyKind(kind);
+            bool sky = IsSkyKind(kind), flow = IsFlowKind(kind);
             Body b = BodyOf(bodyIndex);
             if (kind == WeatherMapKind.Surface)
             {
@@ -211,9 +241,10 @@ namespace ReDefinition.Atmospheres
                 b.LastAskedMs = clock.ElapsedMilliseconds;
                 if (surfaceMap) b.WantsCover = true;
                 if (sky) b.WantsSky = true;
+                if (flow) b.WantsFlow = true;
             }
             wake.Set();
-            if (Synchronous && (surfaceMap ? b.CoverCurrent == null : (b.Current == null || (sky && !b.Current.HasSky))))
+            if (Synchronous && (surfaceMap ? b.CoverCurrent == null : (b.Current == null || (sky && !b.Current.HasSky) || (flow && !b.Current.HasFlow))))
             {
                 if (surfaceMap) RenderCoverNow(bodyIndex, ut);
                 else RenderNow(bodyIndex, ut);
@@ -252,7 +283,10 @@ namespace ReDefinition.Atmospheres
                     case WeatherMapKind.CellReach: values = w.CellReach; break;
                     case WeatherMapKind.LowStratiformAmount: values = w.LowStratiformAmount; break;
                     case WeatherMapKind.StableShare: values = w.StableShare; break;
-                    default: return false;
+                    default:
+                        if (!flow) return false;
+                        values = w.FlowOf(kind);
+                        break;
                 }
                 // a map of the new sky before the first render that makes it
                 if (values == null) return false;
@@ -511,7 +545,7 @@ namespace ReDefinition.Atmospheres
             {
                 Body b;
                 double ut;
-                bool cover, sky;
+                bool cover, sky, flow;
                 long now = clock.ElapsedMilliseconds;
                 lock (gate)
                 {
@@ -522,9 +556,10 @@ namespace ReDefinition.Atmospheres
                     ut = b.WantedUt;
                     cover = b.WantsCover;
                     sky = b.WantsSky;
+                    flow = b.WantsFlow;
                     if (double.IsNaN(ut) || now - b.LastAskedMs > IdleMs) continue;
                 }
-                bool weatherDue = now - b.LastWeatherMs >= MinIntervalMs && (b.Current == null || b.Current.Ut != ut || (sky && !b.Current.HasSky));
+                bool weatherDue = now - b.LastWeatherMs >= MinIntervalMs && (b.Current == null || b.Current.Ut != ut || (sky && !b.Current.HasSky) || (flow && !b.Current.HasFlow));
                 if (weatherDue) RenderNow(index, ut);
                 bool coverDue = cover && (b.CoverCurrent == null || now - b.LastCoverMs >= CoverIntervalMs || Math.Abs(ut - b.CoverCurrent.Ut) > CoverJumpS);
                 if (coverDue) RenderCoverNow(index, ut);
@@ -597,15 +632,17 @@ namespace ReDefinition.Atmospheres
             lock (b.WeatherRender)
             {
                 Weather2D target;
-                bool sky;
+                bool sky, flow;
                 lock (b.Lock)
                 {
                     target = b.Spare;
                     sky = b.WantsSky;
+                    flow = b.WantsFlow;
                 }
                 lock (target)
                 {
                     if (sky) target.EnsureSky();
+                    if (flow) target.EnsureFlow();
                     if (!RenderWeather(s, ut, target)) return false;
                     target.Version = field.Version;
                 }
@@ -625,8 +662,18 @@ namespace ReDefinition.Atmospheres
             WeatherGenerator g = s.Generator;
             float[] bands = s.Bands;
             Weather w;
-            bool sky = into.HasSky;
+            bool sky = into.HasSky, flow = into.HasFlow;
             SkyColumn column;
+            double lowM = 0.0, midM = 0.0, highM = 0.0;
+            float[] lowE = null, lowN = null, midE = null, midN = null, highE = null, highN = null, shearE = null, shearN = null;
+            if (flow)
+            {
+                FlowField.BandHeights(g.Body, out lowM, out midM, out highM);
+                lowE = into.FlowOf(WeatherMapKind.FlowLowEast); lowN = into.FlowOf(WeatherMapKind.FlowLowNorth);
+                midE = into.FlowOf(WeatherMapKind.FlowMidEast); midN = into.FlowOf(WeatherMapKind.FlowMidNorth);
+                highE = into.FlowOf(WeatherMapKind.FlowHighEast); highN = into.FlowOf(WeatherMapKind.FlowHighNorth);
+                shearE = into.FlowOf(WeatherMapKind.ShearEast); shearN = into.FlowOf(WeatherMapKind.ShearNorth);
+            }
             for (int j = 0; j < Height; j++)
             {
                 double lat = (90.0 - (j + 0.5) * 180.0 / Height) * (Math.PI / 180.0);
@@ -647,6 +694,22 @@ namespace ReDefinition.Atmospheres
                     into.Humidity[k] = (float)w.Humidity;
                     into.SurfaceTemperature[k] = (float)w.SurfaceTempK;
                     into.WindSpeed[k] = (float)w.WindSpeed;
+                    if (flow)
+                    {
+                        double e0, n0, e1, n1, e2, n2;
+                        g.WindAt(ref w, lowM, out e0, out n0);
+                        g.WindAt(ref w, midM, out e1, out n1);
+                        g.WindAt(ref w, highM, out e2, out n2);
+                        if (!IsFinite(e0) || !IsFinite(n0) || !IsFinite(e1) || !IsFinite(n1) || !IsFinite(e2) || !IsFinite(n2))
+                        {
+                            s.Trip();
+                            return false;
+                        }
+                        lowE[k] = (float)e0; lowN[k] = (float)n0;
+                        midE[k] = (float)e1; midN[k] = (float)n1;
+                        highE[k] = (float)e2; highN[k] = (float)n2;
+                        shearE[k] = (float)(e2 - e0); shearN[k] = (float)(n2 - n0);
+                    }
                     if (!sky) continue;
                     SkyColumn.Derive(g.Body, ref w, out column);
                     if (!IsFinite(column.CumuliformAmount) || !IsFinite(column.StratiformAmount) || !IsFinite(column.BaseShare) || !IsFinite(column.TopShare) || !IsFinite(column.RhLow)
@@ -669,6 +732,16 @@ namespace ReDefinition.Atmospheres
                     into.LowStratiformAmount[k] = (float)column.LowStratiformAmount;
                     into.StableShare[k] = (float)column.StableShare;
                 }
+            }
+            if (flow)
+            {
+                double a = g.Body.RadiusM;
+                FlowField.Derive(lowE, lowN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityLow), into.FlowOf(WeatherMapKind.DivergenceLow),
+                    into.FlowOf(WeatherMapKind.DeformationLow), into.FlowOf(WeatherMapKind.DeformationAxisLow));
+                FlowField.Derive(midE, midN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityMid), into.FlowOf(WeatherMapKind.DivergenceMid),
+                    into.FlowOf(WeatherMapKind.DeformationMid), into.FlowOf(WeatherMapKind.DeformationAxisMid));
+                FlowField.Derive(highE, highN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityHigh), into.FlowOf(WeatherMapKind.DivergenceHigh),
+                    into.FlowOf(WeatherMapKind.DeformationHigh), into.FlowOf(WeatherMapKind.DeformationAxisHigh));
             }
             into.Ut = ut;
             return true;
