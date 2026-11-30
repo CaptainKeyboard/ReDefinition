@@ -10,7 +10,29 @@ namespace ReDefinition.Atmospheres
         private static readonly int IdField = Shader.PropertyToID("_CloudField"), IdField2 = Shader.PropertyToID("_CloudField2"), IdNow = Shader.PropertyToID("_CloudFieldNow"),
             IdP = Shader.PropertyToID("_FieldP"),
             IdC = Shader.PropertyToID("_FieldC"), IdV = Shader.PropertyToID("_FieldV"), IdW = Shader.PropertyToID("_FieldW"), IdO = Shader.PropertyToID("_FieldO"),
-            IdL = Shader.PropertyToID("_FieldL"), IdWG = Shader.PropertyToID("_FieldWG"), IdC2 = Shader.PropertyToID("_FieldC2");
+            IdL = Shader.PropertyToID("_FieldL"), IdWG = Shader.PropertyToID("_FieldWG"), IdC2 = Shader.PropertyToID("_FieldC2"),
+            IdFlow = Shader.PropertyToID("_CloudFlow"), IdFlowP = Shader.PropertyToID("_CloudFlowP");
+        // N3: the flow texture of the last map round (CloudFlow; its data for the CPU twins: CloudFlow.Current).
+        private static Texture2D flowTexture;
+
+        // Uploads a map round's flow (CloudFlow.Build's data; called on the main thread).
+        internal static void SetFlow(float[] data)
+        {
+            if (data == null || data.Length != CloudFlow.Width * CloudFlow.Height * 4) return;
+            if (flowTexture == null)
+            {
+                flowTexture = new Texture2D(CloudFlow.Width, CloudFlow.Height, TextureFormat.RGBAHalf, false, true)
+                {
+                    name = "cloud flow", filterMode = FilterMode.Bilinear, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+            }
+            var half = new ushort[data.Length];
+            for (int i = 0; i < data.Length; i++) half[i] = Mathf.FloatToHalf(data[i]);
+            flowTexture.SetPixelData(half, 0);
+            flowTexture.Apply(false, false);
+            CloudFlow.Current = (float[])data.Clone();
+        }
         // The field's offsets of the layers' drifts (CloudFieldDrift, WOLKEN-KONZEPT F3): index layer x FormSlots + slot.
         private static readonly Vector4[] offsets = new Vector4[CloudFieldDrift.MaxLayers * CloudField.FormSlots];
         private static bool fullSaid;
@@ -103,6 +125,9 @@ namespace ReDefinition.Atmospheres
             // x on, yz the street direction, w the smallest feature the field draws in m (a pixel footprint between an eighth and a quarter of it hands over to the field's
             // filtered share: FieldCloud's far view).
             Shader.SetGlobalVector(IdP, new Vector4(texture != null ? 1f : 0f, (float)System.Math.Cos(a), (float)System.Math.Sin(a), 1500f));
+            if (flowTexture != null) Shader.SetGlobalTexture(IdFlow, flowTexture);
+            CloudFlow.BorderShare = CloudLookTuning.FlowBorder;
+            Shader.SetGlobalVector(IdFlowP, new Vector4(flowTexture != null && CloudLookTuning.FlowOn ? 1f : 0f, (float)CloudFlow.BorderShare, 0f, 0f));
             if (texture != null)
             {
                 Shader.SetGlobalTexture(IdField, texture);
@@ -116,7 +141,8 @@ namespace ReDefinition.Atmospheres
                 {
                     float[] f = CloudField.Form(i);   // the form slots (the classes and the types' own numbers)
                     classes[i] = new Vector4(f[0], f[1], f[2], f[3]);
-                    classes2[i] = new Vector4(CloudField.IsSheet(f) ? 1f : 0f, 0f, 0f, 0f);   // the sheet or the cells (WOLKEN-KONZEPT F5)
+                    // the sheet or the cells (WOLKEN-KONZEPT F5), the band whose flow orients the stretch (N3)
+                    classes2[i] = new Vector4(CloudField.IsSheet(f) ? 1f : 0f, CloudField.BandOf(f), 0f, 0f);
                 }
                 Shader.SetGlobalVectorArray(IdC, classes);
                 Shader.SetGlobalVectorArray(IdC2, classes2);
@@ -128,8 +154,10 @@ namespace ReDefinition.Atmospheres
                     for (int i = 0; i < CloudField.FormSlots; i++)
                     {
                         double ox, oy;
-                        CloudFieldDrift.FieldOffset(dE, dN, CloudField.Form(i), wc, ws, out ox, out oy);
-                        offsets[l * CloudField.FormSlots + i] = new Vector4((float)ox, (float)oy, 0f, 0f);
+                        float[] form = CloudField.Form(i);
+                        CloudFieldDrift.FieldOffset(dE, dN, form, wc, ws, out ox, out oy);
+                        // zw: the drift in m wrapped to the anchors' period (N3's anchored read)
+                        offsets[l * CloudField.FormSlots + i] = new Vector4((float)ox, (float)oy, (float)CloudFlow.WrapDrift(dE, form[2]), (float)CloudFlow.WrapDrift(dN, form[2]));
                     }
                 }
                 Shader.SetGlobalVectorArray(IdO, offsets);

@@ -47,27 +47,37 @@ namespace ReDefinition.Atmospheres
         // field's distance from the outline raises the map value of the type's own map path from the threshold at the outline to the full map over aspect x the type's height inside (no domes:
         // a merged sheet is flat; its lift, profile, pannus, erosion and noise shape it, and its rim is torn by its own noise): stratus fractus, fog banks, a frontal shield's rim, cirrus patches,
         // the anvil around its towers (WMO atlas).
+        // The sixth number (WOLKEN-KONZEPT N3): the height band whose flow orients the stretch (0 the low band, 1 the high band; CloudFlow). A stretch above 1 is the stretch where the
+        // band's flow is strong (streets in a fresh wind, frontal bands where the flow deforms, cirrus streaks under the jet); where it is calm the class is round (CloudFlow.Strength).
+        // The stretches of N3 (TUNING toward the reference pictures; streets 2 to 3 times as long as their spacing and more, Etling and Brown 1993): humilis 3, mediocris 2,
+        // nimbostratus 3, cirrus 4, cirrostratus 2; altocumulus 2 and stratocumulus 3 as before. Congestus, calvus and the incus tower stay round, the anvil keeps the tower's
+        // stretch and scale (its places are the towers').
         internal static readonly float[][] Classes =
         {
-            new float[] { 1f, 0f, 1f, 1f, 0f },          // none
-            new float[] { 1.0f, 0.30f, 1.5f, 1f, 0f },   // humilis: as wide as tall, the smallest clouds
-            new float[] { 1.0f, 0.35f, 1.0f, 1f, 0f },   // mediocris
-            new float[] { 0.8f, 0.40f, 0.7f, 1f, 0f },   // congestus: taller than wide, towers
-            new float[] { 2.5f, 0.20f, 2.0f, 2f, 0f },   // altocumulus: small flat elements
-            new float[] { 4.0f, 0.15f, 0.8f, 3f, 0f },   // stratocumulus: flat, merged tessellations, rounded masses and rolls (WMO definition)
-            new float[] { 0.8f, 0.30f, 0.7f, 1f, 0f },   // calvus: round heads
-            new float[] { 0.7f, 0.30f, 0.5f, 1f, 0f },   // incus tower
+            new float[] { 1f, 0f, 1f, 1f, 0f, 0f },          // none
+            new float[] { 1.0f, 0.30f, 1.5f, 3f, 0f, 0f },   // humilis: as wide as tall, the smallest clouds; in streets in a fresh wind
+            new float[] { 1.0f, 0.35f, 1.0f, 2f, 0f, 0f },   // mediocris
+            new float[] { 0.8f, 0.40f, 0.7f, 1f, 0f, 0f },   // congestus: taller than wide, towers
+            new float[] { 2.5f, 0.20f, 2.0f, 2f, 0f, 0f },   // altocumulus: small flat elements
+            new float[] { 4.0f, 0.15f, 0.8f, 3f, 0f, 0f },   // stratocumulus: flat, merged tessellations, rounded masses and rolls (WMO definition)
+            new float[] { 0.8f, 0.30f, 0.7f, 1f, 0f, 0f },   // calvus: round heads
+            new float[] { 0.7f, 0.30f, 0.5f, 1f, 0f, 0f },   // incus tower
             // the sheets' rims (aspect x the type's height) are where a sheet frays, a few hundred m: a ramp wider than the field's small features blurs its ragged edge away
             // and leaves the smooth level line of the large scales and the weather map's polygons (texels of 7.4 km; PRUEFPROTOKOLL 436), a much wider one is a half-thin veil
-            new float[] { 0.4f, 0f, 1.0f, 1f, 1f },      // stratus: a deck of 0.84 km frays over about 0.34 km; at a partial cover its fragments (fractus)
-            new float[] { 0.25f, 0f, 0.5f, 1f, 1f },     // nimbostratus: a 2 km shield frays over about 0.5 km, features of 0.8 to 40 km
-            new float[] { 1.5f, 0f, 1.0f, 1f, 1f },      // fog: banks of about 0.2 km depth with a rim of about 0.3 km
-            new float[] { 0.3f, 0f, 1.5f, 1f, 1f },      // cirrus: patches of 0.27 to 13 km fraying over 0.5 km, the filaments inside from the layer's stretched noise (the
-                                                         // field's stretch axis is the global street direction, not the layer's wind: 1)
-            new float[] { 0.4f, 0f, 0.5f, 1f, 1f },      // cirrostratus: a veil of 1.2 km frays over about 0.5 km
-            new float[] { 0.06f, 0f, 0.5f, 1f, 1f }      // anvil: the incus tower's scale and stretch, so its places are the towers' (it spreads around them); its type spans the
-                                                         // whole 9.3 km layer, so 0.06 is a rim of about 0.56 km
+            new float[] { 0.4f, 0f, 1.0f, 1f, 1f, 0f },      // stratus: a deck of 0.84 km frays over about 0.34 km; at a partial cover its fragments (fractus)
+            new float[] { 0.25f, 0f, 0.5f, 3f, 1f, 0f },     // nimbostratus: a 2 km shield frays over about 0.5 km, features of 0.8 to 40 km; in bands along a front
+            new float[] { 1.5f, 0f, 1.0f, 1f, 1f, 0f },      // fog: banks of about 0.2 km depth with a rim of about 0.3 km
+            new float[] { 0.3f, 0f, 1.5f, 4f, 1f, 1f },      // cirrus: patches of 0.27 to 13 km fraying over 0.5 km, streaks along the upper wind
+            new float[] { 0.4f, 0f, 0.5f, 2f, 1f, 1f },      // cirrostratus: a veil of 1.2 km frays over about 0.5 km
+            new float[] { 0.06f, 0f, 0.5f, 1f, 1f, 1f }      // anvil: the incus tower's scale and stretch, so its places are the towers' (it spreads around them); its type spans the
+                                                             // whole 9.3 km layer, so 0.06 is a rim of about 0.56 km
         };
+
+        // The band of a form (the sixth number; 0 where a form has none).
+        internal static int BandOf(float[] form)
+        {
+            return form != null && form.Length > 5 && form[5] > 0.5f ? 1 : 0;
+        }
 
         // Whether a form's numbers (Form, Classes) are a sheet's (the fifth number; WOLKEN-KONZEPT F5).
         internal static bool IsSheet(float[] form)
@@ -109,12 +119,12 @@ namespace ReDefinition.Atmospheres
             if (!ownAspect && !ownTop && !ownScale && !ownStretch) return cls;
             float[] c = Classes[cls];
             // the sheet or cells of the class (none: cells)
-            float[] own = { ownAspect ? aspect : c[0], ownTop ? topGain : c[1], ownScale ? scale : c[2], ownStretch ? stretch : c[3], c[4] };
+            float[] own = { ownAspect ? aspect : c[0], ownTop ? topGain : c[1], ownScale ? scale : c[2], ownStretch ? stretch : c[3], c[4], c[5] };
             lock (forms)
             {
                 int count = formCount;
                 for (int i = 1; i < count; i++)
-                    if (forms[i][0] == own[0] && forms[i][1] == own[1] && forms[i][2] == own[2] && forms[i][3] == own[3] && forms[i][4] == own[4]) return i;
+                    if (forms[i][0] == own[0] && forms[i][1] == own[1] && forms[i][2] == own[2] && forms[i][3] == own[3] && forms[i][4] == own[4] && forms[i][5] == own[5]) return i;
                 if (count >= FormSlots)
                 {
                     // The table is full: the type draws its class's own numbers (no class: no form).
@@ -315,16 +325,29 @@ namespace ReDefinition.Atmospheres
         // The rank field u, its gradient's size in rank per km and the coarse rank at a point of the living field (the two fields' channels at the phase c, s).
         internal static void LifeAt(Living field, double xM, double yM, double scale, out double u, out double grad, out double coarse)
         {
+            double g, gx, gy, cc;
+            LifeChannels(field, xM, yM, scale, out g, out gx, out gy, out cc);
+            Ranks(field, g, gx * gx + gy * gy, cc, out u, out grad, out coarse);
+        }
+
+        // The living field's raw channels at a point: G, its gradient (per km) and the coarse G at the phase c, s (the shader's _CloudFieldNow texel).
+        internal static void LifeChannels(Living field, double xM, double yM, double scale, out double g, out double gx, out double gy, out double cc)
+        {
             float[] f1 = field.F1, f2 = field.F2;
             int size = field.N;
             double c = field.C, s = field.S;
-            double g = c * Sample(f1, size, 0, xM, yM, scale) + s * Sample(f2, size, 0, xM, yM, scale);
-            double gx = c * Sample(f1, size, 1, xM, yM, scale) + s * Sample(f2, size, 1, xM, yM, scale);
-            double gy = c * Sample(f1, size, 2, xM, yM, scale) + s * Sample(f2, size, 2, xM, yM, scale);
-            double cc = c * Sample(f1, size, 3, xM, yM, scale) + s * Sample(f2, size, 3, xM, yM, scale);
+            g = c * Sample(f1, size, 0, xM, yM, scale) + s * Sample(f2, size, 0, xM, yM, scale);
+            gx = c * Sample(f1, size, 1, xM, yM, scale) + s * Sample(f2, size, 1, xM, yM, scale);
+            gy = c * Sample(f1, size, 2, xM, yM, scale) + s * Sample(f2, size, 2, xM, yM, scale);
+            cc = c * Sample(f1, size, 3, xM, yM, scale) + s * Sample(f2, size, 3, xM, yM, scale);
+        }
+
+        // The rank, its gradient's size and the coarse rank from G, the square of its gradient's size and the coarse G.
+        internal static void Ranks(Living field, double g, double gradSq, double cc, out double u, out double grad, out double coarse)
+        {
             u = Phi(g);
             double inv = 1.0 / Math.Sqrt(1.0 + field.BoxLossG);
-            grad = Density(g * inv) * inv * Math.Sqrt(gx * gx + gy * gy + MeanSizeShare * field.BoxLoss);
+            grad = Density(g * inv) * inv * Math.Sqrt(gradSq + MeanSizeShare * field.BoxLoss);
             coarse = Phi(cc);
         }
 
@@ -398,8 +421,11 @@ namespace ReDefinition.Atmospheres
         // across the body, the body's size and its top); the caller then takes the point's height in the body from the type's outline at h / read.Top (LayerTypeTable.FormHeight;
         // without an outline curve that quotient itself: the half ellipsoid) and asks Body, which says whether the point lies within the body's reach.
         // driftEastM, driftNorthM: the layer's drift (CloudFieldGpu.DriftOf; WOLKEN-KONZEPT F3): the field is read at the place minus it, as the shader reads it.
+        // flowX, flowY (WOLKEN-KONZEPT N3): the class's band's doubled-angle vector at the point (CloudFlow.Sample); NaN: no flow texture (the global street direction above).
+        // A class with a stretch above 1 is then read about its anchors (CloudFlow.AnchoredChannels), the drift wrapped to the anchors' period.
         internal static int Cloud(Living field, float[] cls, double windCos, double windSin, double cov, double coverage, double edge, double amount, double u, double v,
-                                  double rm, double typeHeightM, out CloudCells.CellRead read, double driftEastM = 0.0, double driftNorthM = 0.0)
+                                  double rm, double typeHeightM, out CloudCells.CellRead read, double driftEastM = 0.0, double driftNorthM = 0.0,
+                                  double flowX = double.NaN, double flowY = 0.0)
         {
             read.XBest = -1.0;
             read.RBest = 0.0;
@@ -410,12 +436,25 @@ namespace ReDefinition.Atmospheres
             if (f <= 0.0) return 0;
             double fField = f + Math.Max(cov + coverage - 1.0 - 0.5 * (edge + Math.Abs(amount)), 0.0);
             double lat = (0.5 - v) * Math.PI;
-            double xM = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02) - driftEastM, yM = lat * rm - driftNorthM;
-            double along = (xM * windCos + yM * windSin) / cls[3], across = -xM * windSin + yM * windCos;
-            double px = along * windCos - across * windSin, py = along * windSin + across * windCos;
-            // the living field (WOLKEN-KONZEPT F4): the rank, its gradient and the coarse rank at the life clock's phase
             double fu, fg, fb;
-            LifeAt(field, px, py, cls[2], out fu, out fg, out fb);
+            if (!double.IsNaN(flowX) && cls[3] > 1f)
+            {
+                // N3: the anchored read along the place's axis
+                double xA = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02) - CloudFlow.WrapDrift(driftEastM, cls[2]), yA = lat * rm - CloudFlow.WrapDrift(driftNorthM, cls[2]);
+                double ac, asn, st;
+                CloudFlow.Axis(flowX, flowY, cls[3], out ac, out asn, out st);
+                double g, gradG, cc;
+                CloudFlow.AnchoredChannels(field, xA, yA, cls[2], ac, asn, st, out g, out gradG, out cc);
+                Ranks(field, g, gradG * gradG, cc, out fu, out fg, out fb);
+            }
+            else
+            {
+                double xM = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02) - driftEastM, yM = lat * rm - driftNorthM;
+                double along = (xM * windCos + yM * windSin) / cls[3], across = -xM * windSin + yM * windCos;
+                double px = along * windCos - across * windSin, py = along * windSin + across * windCos;
+                // the living field (WOLKEN-KONZEPT F4): the rank, its gradient and the coarse rank at the life clock's phase
+                LifeAt(field, px, py, cls[2], out fu, out fg, out fb);
+            }
             double dm = (fField - fu) / Math.Max(fg * cls[2] * 0.001, 1e-6);
             double coreF = Clamp(0.5 * (cov + coverage - 1.0) + 0.35, 0.15, 0.5) * (1.0 + cls[1] * (1.0 - 2.0 * fb));
             // a sheet's top is its type's (WOLKEN-KONZEPT F5): it does not grow with the map's surplus

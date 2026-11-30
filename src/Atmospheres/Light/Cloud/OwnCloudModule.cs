@@ -1030,6 +1030,8 @@ namespace ReDefinition.Atmospheres
                 fetchStep = -1;
                 return;
             }
+            // N3: the round's flow texture (built on the worker, uploaded here on the main thread)
+            ApplyFlow();
             if (!roundDelivered) return;
             for (int l = 0; l < stack.LayerCount; l++)
                 if (attachType[l] != null) stackMaps.AttachBack(stack, l);
@@ -1065,6 +1067,7 @@ namespace ReDefinition.Atmospheres
                 roundDelivered = true;
                 return;
             }
+            ApplyFlow();
             stepMaps = true;
             Stats.MapFetches++;
             if (roundAfterSwap) WeatherRebuild.MapsFetched();
@@ -1092,6 +1095,8 @@ namespace ReDefinition.Atmospheres
                 FetchFogInputs(b, field, ut);
                 // The map sky: the package B maps and the layers' parts of this round (OwnCloudModule.MapSky.cs).
                 FetchMapSky(b, field, ut);
+                // N3: the flow of the bands, the forms' axes (OwnCloudModule.MapSky.cs)
+                FetchFlow(b, field, ut);
                 return;
             }
             int l = step - 3;

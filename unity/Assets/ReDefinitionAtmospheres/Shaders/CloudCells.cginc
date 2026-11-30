@@ -126,7 +126,77 @@ bool FormSheet(int slot)
 // texture coordinate, wrapped to one tile on the CPU (CloudFieldGpu: the layer's drift in m east and north, the wind of its height at the camera
 // integrated over time, the same drift the noise and the motion vectors take). The field is read at the place minus that offset, so its clouds move
 // with the wind while the map's share (the weather) moves with the weather systems.
-float4 _FieldO[96];   // 4 layers x FIELD_FORM_SLOTS
+float4 _FieldO[96];   // 4 layers x FIELD_FORM_SLOTS; zw (WOLKEN-KONZEPT N3): the drift in m wrapped to the anchors' period (CloudFlow.WrapDrift)
+
+// THE FORMS' ORIENTATION FROM THE LOCAL FLOW (WOLKEN-KONZEPT N3; the twin: CloudFlow.cs): _CloudFlow per weather texel the axis of each band as a doubled angle times a
+// strength (xy the low band, zw the high band); _CloudFlowP.x 1 while it holds a round's flow. A class with a stretch above 1 is stretched along its band's axis by
+// 1 + (stretch - 1) x the strength, read about anchor cells (FieldReadAnchored).
+sampler2D _CloudFlow;
+// x 1: the flow is on; y the anchor cells' border half width as a share of a cell (CloudFlow.BorderShare)
+float4 _CloudFlowP;
+#define FIELD_ANCHOR_CELL 0.5
+#define FIELD_ANCHOR_PERIOD 64
+
+// The axis (cos, sin) and the effective stretch of a form slot at a layer map's coordinate (without the flow: the global street direction and the class's stretch).
+void FieldAxis(float2 uv, int formSlot, float stretch, out float2 ax, out float st)
+{
+    ax = _FieldP.yz;
+    st = stretch;
+    [branch] if (_CloudFlowP.x > 0.5 && stretch > 1.0)
+    {
+        float4 fl = tex2Dlod(_CloudFlow, float4(uv, 0, 0));
+        float2 d = _FieldC2[formSlot].y > 0.5 ? fl.zw : fl.xy;
+        float s = length(d);
+        // calm air: no axis (atan2(0, 0) is undefined on the GPU: a NaN drew the calm texels as blocks, PRUEFPROTOKOLL 454); round
+        float a = s > 1e-4 ? 0.5 * atan2(d.y, d.x) : 0.0;
+        ax = float2(cos(a), sin(a));
+        st = 1.0 + (stretch - 1.0) * saturate(s);
+    }
+}
+
+// An anchor cell's hashed offset as shares of a tile (CloudFlow.AnchorOffset: the same integer hash, the cell index taken modulo the period).
+float2 FieldAnchorOffset(float2 cell)
+{
+    int2 ci = int2(cell) & (FIELD_ANCHOR_PERIOD - 1);
+    uint h = ((uint)ci.x * 0x8DA6B343u) ^ ((uint)ci.y * 0xD8163841u) ^ 0x51EDu;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    h *= 0x297A2D39u;
+    h ^= h >> 15;
+    return float2((float)(h & 0xFFFFu), (float)(h >> 16)) / 65536.0;
+}
+
+// The field's texel (G, the gradient's size in y, 0, the coarse G) read about the anchors of a place pM (m, the drift off) with the axis ax and the stretch st: the
+// cells' Gaussian values blended and divided by sqrt(sum w^2) (CloudFlow.AnchoredChannels). scale: the class's lookup scale; lod: the mip level.
+float4 FieldReadAnchored(float2 pM, float2 ax, float st, float scale, float lod)
+{
+    float tile = 102400.0 / scale, cellM = FIELD_ANCHOR_CELL * tile;
+    float2 q = pM / cellM - 0.5;
+    float2 i0 = floor(q);
+    float2 w1 = smoothstep(0.5 - _CloudFlowP.y, 0.5 + _CloudFlowP.y, q - i0);
+    float sg = 0.0, sc = 0.0, sgrad = 0.0, sw2 = 0.0;
+    [unroll] for (int k = 0; k < 4; k++)
+    {
+        float2 o = float2(k & 1, k >> 1);
+        float w = (o.x > 0.5 ? w1.x : 1.0 - w1.x) * (o.y > 0.5 ? w1.y : 1.0 - w1.y);
+        [branch] if (w > 0.0)
+        {
+            float2 cell = i0 + o;
+            float2 c = (cell + 0.5) * cellM;
+            float2 r = pM - c;
+            float al = dot(r, ax) / st, ac = -r.x * ax.y + r.y * ax.x;
+            float2 pf = c + float2(al * ax.x - ac * ax.y, al * ax.y + ac * ax.x) + FieldAnchorOffset(cell) * tile;
+            float4 g = tex2Dlod(_CloudFieldNow, float4(pf / tile, 0, lod));
+            sg += w * g.x;
+            sc += w * g.w;
+            sgrad += w * w * dot(g.yz, g.yz);
+            sw2 += w * w;
+        }
+    }
+    float inv = rsqrt(max(sw2, 1e-12));
+    return float4(sg * inv, sqrt(sgrad) * inv, 0.0, sc * inv);
+}
 
 // The form slot of a layer's type (the nearer type's, as TypeForm takes it); FieldCloud reads the layer's offset of it (only where it reads the field).
 int FormSlot(float wa, float wb, float f)
@@ -221,13 +291,25 @@ int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float cove
     gFieldFar = (foot > 0.0 ? saturate((foot - FIELD_FAR_FROM * _FieldP.w) / ((FIELD_FAR_TO - FIELD_FAR_FROM) * _FieldP.w)) : 0.0);
     float lat = (0.5 - uv.y) * 3.14159265;
     float xM = uv.x * 2.0 * 3.14159265 * rm * max(cos(lat), 0.02), yM = lat * rm;
-    float along = (xM * _FieldP.y + yM * _FieldP.z) / fc.w, across = -xM * _FieldP.z + yM * _FieldP.y;
-    float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0) - _FieldO[li * FIELD_FORM_SLOTS + formSlot].xy;
     // A texel is CloudField.TileM / CloudField.Size / z = 100 / z m.
     float lod = foot > 0.0 ? max(log2(foot * fc.z / 100.0), 0.0) : 0.0;
     // the living field (WOLKEN-KONZEPT F4): the two fields at the life clock's phase, blended once a frame (_CloudFieldNow); the rank's mean over the footprint from G's
     // mean and its residual variance there
-    float4 gL = tex2Dlod(_CloudFieldNow, float4(pF, 0, lod));
+    float4 gL;
+    [branch] if (_CloudFlowP.x > 0.5 && fc.w > 1.0)
+    {
+        // N3: a stretched class along its band's local axis, read about the anchors
+        float2 ax;
+        float st;
+        FieldAxis(uv, formSlot, fc.w, ax, st);
+        gL = FieldReadAnchored(float2(xM, yM) - _FieldO[li * FIELD_FORM_SLOTS + formSlot].zw, ax, st, fc.z, lod);
+    }
+    else
+    {
+        float along = (xM * _FieldP.y + yM * _FieldP.z) / fc.w, across = -xM * _FieldP.z + yM * _FieldP.y;
+        float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0) - _FieldO[li * FIELD_FORM_SLOTS + formSlot].xy;
+        gL = tex2Dlod(_CloudFieldNow, float4(pF, 0, lod));
+    }
     float lodW = min(lod, 10.999);
     int levelW = (int)floor(lodW);
     float resW = lerp(_FieldW[levelW], _FieldW[levelW + 1], lodW - levelW);

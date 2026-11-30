@@ -39,6 +39,54 @@ namespace ReDefinition.Atmospheres
         // The state the pass asks for, in the form of LastRoundMapSky: the sky from the weather map.
         internal const int MapSkyWanted = 1;
 
+        // N3 (WOLKEN-KONZEPT, the forms' orientation from the local flow): the flow maps of a round, in CloudFlow.Build's order; the texture keeps the last round's flow until
+        // the field has the maps (the first rounds after a body change: the global street direction).
+        private static readonly WeatherMapKind[] FlowKinds =
+        {
+            WeatherMapKind.FlowLowEast, WeatherMapKind.FlowLowNorth, WeatherMapKind.FlowHighEast, WeatherMapKind.FlowHighNorth,
+            WeatherMapKind.DeformationLow, WeatherMapKind.DeformationAxisLow, WeatherMapKind.DeformationHigh, WeatherMapKind.DeformationAxisHigh
+        };
+
+        private readonly WeatherMap[] flowMaps = new WeatherMap[8];
+        // Two buffers: the round (on the map round's worker thread) builds one while the main thread may still upload the other; the texture is made and written on the
+        // main thread only (ApplyFlow; a Texture2D touched from the worker crashed Unity, PRUEFPROTOKOLL 454).
+        private readonly float[][] flowBuffers = new float[2][];
+        private int flowNext;
+        private volatile float[] flowPending;
+        private string flowState;
+
+        // Main thread: uploads the flow the last round built.
+        private void ApplyFlow()
+        {
+            float[] data = flowPending;
+            if (data == null) return;
+            flowPending = null;
+            CloudFieldGpu.SetFlow(data);
+        }
+
+        private void FetchFlow(CelestialBody b, IWeatherField field, double ut)
+        {
+            string why = null;
+            for (int k = 0; why == null && k < FlowKinds.Length; k++)
+            {
+                WeatherMap m = flowMaps[k] ?? (flowMaps[k] = new WeatherMap());
+                if (!field.GetMap(b.flightGlobalsIndex, FlowKinds[k], ut, m) || m.Width != CloudFlow.Width || m.Height != CloudFlow.Height) why = "the field has no " + FlowKinds[k] + " map yet";
+            }
+            if (why != null)
+            {
+                if (flowState != why) AtmospheresLog.Say("own clouds: the forms' flow waits (" + why + ")");
+                flowState = why;
+                return;
+            }
+            int slot = flowNext;
+            flowNext ^= 1;
+            flowBuffers[slot] = CloudFlow.Build(flowMaps[0].Values, flowMaps[1].Values, flowMaps[2].Values, flowMaps[3].Values, flowMaps[4].Values, flowMaps[5].Values,
+                flowMaps[6].Values, flowMaps[7].Values, flowBuffers[slot]);
+            flowPending = flowBuffers[slot];
+            if (flowState != "on") AtmospheresLog.Say("own clouds: the forms' flow is on (" + b.bodyName + ")");
+            flowState = "on";
+        }
+
         private void MapSkyRoundEnded()
         {
             LastRoundMapSky = mapSkyRound && mapSkyParts != null ? MapSkyWanted : -1;

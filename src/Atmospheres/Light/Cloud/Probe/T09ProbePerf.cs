@@ -119,6 +119,8 @@ namespace ReDefinition.Atmospheres
                 case "ceilvis8c7":
                 case "nolayers":
                 case "plain2":
+                case "noflow":
+                case "fb08":
                 case "noshell":
                 case "noshell2":
                 case "nocloud":
@@ -422,6 +424,10 @@ namespace ReDefinition.Atmospheres
                 // path off each (CloudFastPath): fpnorot the 4 x 4 rotation (recon.rotate 0: the setting's own), fpnohist the march's distance history (trueDistance, age,
                 // distanceReject, clipSigma back to their full-path values), fpnosg the points by distance, fpshfull the full cloud shadow.
                 case "fpnorot": ForceTuning(OwnCloudOptions.TuneReconRotate, 0f); break;
+                // WOLKEN-KONZEPT N3 (PRUEFPROTOKOLL 454): the same sky with the forms' axes from the local flow off (the global street direction), against plain.
+                case "noflow": ForceTuning(CloudLookTuning.TuneFlow, 0f); break;
+                // the anchor cells' border at 0.08 of a cell instead of 0.15 (fewer cells read; the seams' look)
+                case "fb08": ForceTuning(CloudLookTuning.TuneFlowBorder, 0.08f); break;
                 // Master plan 46.2 (the eight default-off player features, each to become the default with pictures and fps): one feature on each. rain / rain2 force
                 // rain at the vessel (the control); fwet, fdrops, fbolt the same rain with the feature on (lightning needs a storm, PrecipType.Rain at a storm's rate).
                 // Master plan 46.4 (the own clouds from orbit): noshell the 2D shell hidden (the near march alone), noprecip the precipitation's draw left out

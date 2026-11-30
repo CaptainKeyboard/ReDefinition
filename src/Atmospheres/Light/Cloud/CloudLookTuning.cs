@@ -270,6 +270,12 @@ namespace ReDefinition.Atmospheres
         // "ICH WILL DIE RAUS HABEN"). The first placement (a lattice of discs: cloud.cells, cellPitch) and the switch cloud.field went with master plan 47.U stage 1 (owner 2026-11-27:
         // no code for one kind of cloud only; the lattice was a test tool since 2026-11-22).
         // cloud.field.wind: the direction of the streets in degrees from east, counter-clockwise, in the map's frame (the class's stretch lengthens the field along it).
+        // WOLKEN-KONZEPT N3: cloud.flow 0 reads the field along the global street direction (the forms' axes from the local flow off); the probe's comparison noflow.
+        internal const string TuneFlow = "cloud.flow";
+        internal static bool FlowOn { get { return Tuning.Get(TuneFlow, 1f) > 0.5f; } }
+        // The anchor cells' border half width as a share of a cell (CloudFlow.BorderShare).
+        internal const string TuneFlowBorder = "cloud.flowBorder";
+        internal static float FlowBorder { get { return Clean(Tuning.Get(TuneFlowBorder, (float)CloudFlow.DefaultBorderShare), (float)CloudFlow.DefaultBorderShare, 0.02f, 0.5f); } }
         internal const string TuneFieldWind = "cloud.field.wind";
         internal static float FieldWindDeg { get { return Clean(Tuning.Get(TuneFieldWind, 0f), 0f, -360f, 360f); } }        // The body of a cloud in the viewer (CloudLayerDef.CellBulge, CellBandM, CellFine): cloud.cellBulge, cloud.cellBand and cloud.cellFine set it on every layer where
         // they are set (below 0, the default: each layer's own). Read every frame (LayerRenderer.Apply and CloudShadowRenderer, _CellE).

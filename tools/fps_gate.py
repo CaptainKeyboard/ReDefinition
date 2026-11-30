@@ -37,9 +37,15 @@ SKIES = (
 )
 SKY_LINE = re.compile(r"T09 sky: (\S+)")
 MIN_FPS = 48.0
-HISTORY = os.path.join(REPO, ".local", "work", "fps-gate-history.jsonl")
-PICTURES = os.path.join(REPO, ".local", "work", "series-pictures", SERIES)
-KEPT = os.path.join(REPO, ".local", "work", "series-pictures", SERIES + "-kept")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gpu_lock  # noqa: E402
+
+# The history and the pictures live in the MAIN repository (the runner collects the pictures there, the worktrees have no .local; until 2026-11-30 they
+# were looked for in the run worktree, so the pictures of the runs before were never kept and were overwritten, PRUEFPROTOKOLL 454).
+MAIN = gpu_lock.main_repo()
+HISTORY = os.path.join(MAIN, ".local", "work", "fps-gate-history.jsonl")
+PICTURES = os.path.join(MAIN, ".local", "work", "series-pictures", SERIES)
+KEPT = os.path.join(MAIN, ".local", "work", "series-pictures", SERIES + "-kept")
 
 FPS = re.compile(r'"metric":"T09\.view\.([a-z0-9_]+)\.fps","value":([0-9.]+),"variant":"([a-z0-9]+)"')
 FLIGHT = "GPU profiler: FLIGHT"

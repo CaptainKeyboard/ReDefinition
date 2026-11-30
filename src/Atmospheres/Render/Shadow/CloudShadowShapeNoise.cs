@@ -162,9 +162,13 @@ namespace ReDefinition.Atmospheres
                     // the clouds travel with their layer's wind (WOLKEN-KONZEPT F3): the sun at the vessel is dimmed by the cloud the picture shows there
                     double driftE, driftN;
                     CloudFieldDrift.Of(layerIndex, out driftE, out driftN);
+                    // the form's axis from the local flow (WOLKEN-KONZEPT N3), as the shaders read it
+                    double flowX = double.NaN, flowY = 0.0;
+                    float[] flow = CloudFlow.Current;
+                    if (flow != null && CloudLookTuning.FlowOn) CloudFlow.Sample(flow, u, v, CloudField.BandOf(form), out flowX, out flowY);
                     int cloud = CloudField.Cloud(fieldLiving, form, fieldCos, fieldSin, covMap, layer.EffectiveCoverage,
                                                  Math.Max(layer.EffectiveEdgeSoftness, 1e-4f), layerAmount, u, v, layerRm[layerIndex],
-                                                 (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM), out read, driftE, driftN);
+                                                 (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM), out read, driftE, driftN, flowX, flowY);
                     if (cloud == 0) return 0.0;
                     // a sheet: no body; the map path below at the map value the field's distance raises it to (the shaders' FieldSheetCov)
                     if (CloudField.IsSheet(form))
