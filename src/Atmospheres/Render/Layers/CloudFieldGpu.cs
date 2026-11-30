@@ -11,27 +11,36 @@ namespace ReDefinition.Atmospheres
             IdP = Shader.PropertyToID("_FieldP"),
             IdC = Shader.PropertyToID("_FieldC"), IdV = Shader.PropertyToID("_FieldV"), IdW = Shader.PropertyToID("_FieldW"), IdO = Shader.PropertyToID("_FieldO"),
             IdL = Shader.PropertyToID("_FieldL"), IdWG = Shader.PropertyToID("_FieldWG"), IdC2 = Shader.PropertyToID("_FieldC2"),
-            IdFlow = Shader.PropertyToID("_CloudFlow"), IdFlowP = Shader.PropertyToID("_CloudFlowP");
-        // N3: the flow texture of the last map round (CloudFlow; its data for the CPU twins: CloudFlow.Current).
-        private static Texture2D flowTexture;
+            IdFlow = Shader.PropertyToID("_CloudFlow"), IdFlowP = Shader.PropertyToID("_CloudFlowP"),
+            IdWind = Shader.PropertyToID("_CloudWind"), IdPhase0 = Shader.PropertyToID("_CloudPhase0"), IdPhase1 = Shader.PropertyToID("_CloudPhase1");
+        // N3: the flow texture of the last map round (CloudFlow; its data for the CPU twins: CloudFlow.Current). N2: the band winds' texture (CloudFlow.CurrentWind).
+        private static Texture2D flowTexture, windTexture;
 
-        // Uploads a map round's flow (CloudFlow.Build's data; called on the main thread).
-        internal static void SetFlow(float[] data)
+        // Uploads a map round's flow (CloudFlow.Build's data) and band winds (CloudFlow.BuildWind's; null: none yet); called on the main thread.
+        internal static void SetFlow(float[] data, float[] wind = null)
         {
             if (data == null || data.Length != CloudFlow.Width * CloudFlow.Height * 4) return;
-            if (flowTexture == null)
+            Upload(ref flowTexture, data, "cloud flow");
+            CloudFlow.Current = (float[])data.Clone();
+            if (wind == null || wind.Length != data.Length) return;
+            Upload(ref windTexture, wind, "cloud wind");
+            CloudFlow.CurrentWind = (float[])wind.Clone();
+        }
+
+        private static void Upload(ref Texture2D t, float[] data, string name)
+        {
+            if (t == null)
             {
-                flowTexture = new Texture2D(CloudFlow.Width, CloudFlow.Height, TextureFormat.RGBAHalf, false, true)
+                t = new Texture2D(CloudFlow.Width, CloudFlow.Height, TextureFormat.RGBAHalf, false, true)
                 {
-                    name = "cloud flow", filterMode = FilterMode.Bilinear, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp,
+                    name = name, filterMode = FilterMode.Bilinear, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp,
                     hideFlags = HideFlags.HideAndDontSave
                 };
             }
             var half = new ushort[data.Length];
             for (int i = 0; i < data.Length; i++) half[i] = Mathf.FloatToHalf(data[i]);
-            flowTexture.SetPixelData(half, 0);
-            flowTexture.Apply(false, false);
-            CloudFlow.Current = (float[])data.Clone();
+            t.SetPixelData(half, 0);
+            t.Apply(false, false);
         }
         // The field's offsets of the layers' drifts (CloudFieldDrift, WOLKEN-KONZEPT F3): index layer x FormSlots + slot.
         private static readonly Vector4[] offsets = new Vector4[CloudFieldDrift.MaxLayers * CloudField.FormSlots];
@@ -53,6 +62,9 @@ namespace ReDefinition.Atmospheres
         internal static CloudField.Living Field { get { return living.At(CloudFieldDrift.LifeSeconds); } }
 
         internal static bool Built { get { return built; } }
+
+        // Whether the last Apply carried the field by the band winds (WOLKEN-KONZEPT N2): the motion vectors then take the wind at the place (LayerRenderer.BindMotion).
+        internal static bool Carrying { get; private set; }
 
         // The blend of the two fields at the life clock into the texture every field read takes (once a frame; the globals _CloudField, _CloudField2 and _FieldL set before).
         private static void Blend(Material blend, int pass)
@@ -127,7 +139,15 @@ namespace ReDefinition.Atmospheres
             Shader.SetGlobalVector(IdP, new Vector4(texture != null ? 1f : 0f, (float)System.Math.Cos(a), (float)System.Math.Sin(a), 1500f));
             if (flowTexture != null) Shader.SetGlobalTexture(IdFlow, flowTexture);
             CloudFlow.BorderShare = CloudLookTuning.FlowBorder;
-            Shader.SetGlobalVector(IdFlowP, new Vector4(flowTexture != null && CloudLookTuning.FlowOn ? 1f : 0f, (float)CloudFlow.BorderShare, 0f, 0f));
+            // z (N2): the field is carried by the band winds (two phases, _CloudPhase0 and 1: age s, weight, offset in anchor cells east and north)
+            if (windTexture != null) Shader.SetGlobalTexture(IdWind, windTexture);
+            bool carry = windTexture != null && CloudLookTuning.CarryOn;
+            Carrying = carry;
+            Shader.SetGlobalVector(IdFlowP, new Vector4(flowTexture != null && CloudLookTuning.FlowOn ? 1f : 0f, (float)CloudFlow.BorderShare, carry ? 1f : 0f, 0f));
+            CloudFlow.ForceFade = CloudLookTuning.CarryFadeForced;
+            CloudFlow.Phases ph = CloudFlow.PhasesAt(CloudFieldDrift.LifeSeconds);
+            Shader.SetGlobalVector(IdPhase0, new Vector4((float)ph.Tau0, (float)ph.W0, (float)ph.Ox0, (float)ph.Oy0));
+            Shader.SetGlobalVector(IdPhase1, new Vector4((float)ph.Tau1, (float)ph.W1, (float)ph.Ox1, (float)ph.Oy1));
             if (texture != null)
             {
                 Shader.SetGlobalTexture(IdField, texture);

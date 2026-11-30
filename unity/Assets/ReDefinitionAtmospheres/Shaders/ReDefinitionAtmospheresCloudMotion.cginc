@@ -12,8 +12,14 @@
 #include "MapSlew.cginc"
 
 float4 _MvA[4];      // x: radius of the layer's middle sphere (m from the planet's centre), y: the layer's coverage, z: its edge softness, w: its coverage map slice (< 0: no map, the layer fills the pixel)
-float4 _MvB[4];      // x: vertical optical depth of a full column, y: the map's longitude shift (degrees), z: the clear-sky K of the map value (0: none), w: 0
-float4 _MvD[4];      // xyz: the layer's drift over one frame (m, planet frame), w: 0
+float4 _MvB[4];      // x: vertical optical depth of a full column, y: the map's longitude shift (degrees), z: the clear-sky K of the map value (0: none), w: the band (N2)
+float4 _MvD[4];      // xyz: the layer's drift over one frame (m, planet frame), w: the frame's carry time in s (WOLKEN-KONZEPT N2; 0: the drift xyz)
+// N2 (F10): where the clouds are carried by the local wind, a layer's cloud moved over the frame by its band's wind at the place (_CloudWind; _MvB.w the band: 0 low, 1 high)
+#ifndef CLOUD_WIND_DECLARED
+#define CLOUD_WIND_DECLARED
+sampler2D _CloudWind;
+#define CLOUD_WIND_LOD(uv) tex2Dlod(_CloudWind, float4(uv, 0, 0))
+#endif
 float4 _MvN;         // x: the layers to blend (0: the caller takes the first layer's shell), y: the planet's radius (m), z: the previous camera exists (1) or not (0), w: 0
 float4 _MvMap;       // the coverage maps' width and height
 float4 _MvReach;     // the coverage maps' slew reach per layer (MapSlew.cginc)
@@ -44,6 +50,22 @@ float MvPresence(int l, float3 pc)
     float cov = SlewedMap(UNITY_SAMPLE_TEX2DARRAY_LOD(_MvCov, float3(uv, slice), 0).rg, _MvReach, slice);
     cov = min(cov, 2.0 * cov - _MvB[l].z);
     return saturate((cov + _MvA[l].y - 1.0) / max(_MvA[l].z, 1e-4) + 0.5);
+}
+
+// A layer's cloud's move over the frame at pc (planet frame): the layer's drift, or (N2, _MvD.w > 0) its band's wind at the place (the layer map's coordinate, as FieldCloud
+// reads _CloudWind) times the frame's carry time, turned from the map frame (east, north) back to the planet frame.
+float3 MvDrift(int l, float3 pc)
+{
+    if (_MvD[l].w <= 0.0) return _MvD[l].xyz;
+    float3 n = normalize(mul((float3x3)_MvWorldToMap, pc));
+    float lat = asin(clamp(n.z, -1.0, 1.0));
+    float lon = atan2(n.y, n.x);
+    float2 uv = float2((lon * 57.29577951 - _MvB[l].y + 180.0) / 360.0, (90.0 - lat * 57.29577951) / 180.0);
+    float4 wv = CLOUD_WIND_LOD(uv);
+    float2 w = _MvB[l].w > 0.5 ? wv.zw : wv.xy;
+    float sl = sin(lat), cl = cos(lat), so = sin(lon), co = cos(lon);
+    float3 dMap = (w.x * float3(-so, co, 0.0) + w.y * float3(-sl * co, -sl * so, cl)) * _MvD[l].w;
+    return mul(transpose((float3x3)_MvWorldToMap), dMap);
 }
 
 // The previous place (uv, not limited to the picture) of the cloud seen along the ray from o (planet-relative) in direction d, and the weighted distance along the ray. False where
@@ -79,7 +101,7 @@ bool CloudPrevious(float3 o, float3 d, out float2 puv, out float depth)
         t[l] = th;
         p[l] = MvPresence(l, pc);
         a[l] = 1.0 - exp(-_MvB[l].x / max(abs(dot(d, pc)) / r, 0.05));
-        float3 v = pc - _MvD[l].xyz - _PrevPos.xyz;
+        float3 v = pc - MvDrift(l, pc) - _PrevPos.xyz;
         float f = dot(v, _PrevF.xyz);
         fv[l] = PrevSees(v) ? f : 0.0;   // only a place the previous camera saw counts (PrevSees)
         pu[l] = float2(dot(v, _PrevR.xyz), dot(v, _PrevU.xyz)) / max(f, 1e-3) * 0.5 + 0.5;

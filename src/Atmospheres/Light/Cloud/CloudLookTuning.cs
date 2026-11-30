@@ -276,6 +276,12 @@ namespace ReDefinition.Atmospheres
         // The anchor cells' border half width as a share of a cell (CloudFlow.BorderShare).
         internal const string TuneFlowBorder = "cloud.flowBorder";
         internal static float FlowBorder { get { return Clean(Tuning.Get(TuneFlowBorder, (float)CloudFlow.DefaultBorderShare), (float)CloudFlow.DefaultBorderShare, 0.02f, 0.5f); } }
+        // WOLKEN-KONZEPT N2: cloud.flowCarry 0 moves the field by the layer's drift (the wind at the camera) instead of carrying it by the band's wind at each place; the
+        // probe's comparison nocarry. cloud.flowCarryFade 1 holds both phases at an even blend (the worst case of the cost: two reads everywhere, always); the probe's carryfade.
+        internal const string TuneCarry = "cloud.flowCarry";
+        internal static bool CarryOn { get { return Tuning.Get(TuneCarry, 1f) > 0.5f; } }
+        internal const string TuneCarryFade = "cloud.flowCarryFade";
+        internal static bool CarryFadeForced { get { return Tuning.Get(TuneCarryFade, 0f) > 0.5f; } }
         internal const string TuneFieldWind = "cloud.field.wind";
         internal static float FieldWindDeg { get { return Clean(Tuning.Get(TuneFieldWind, 0f), 0f, -360f, 360f); } }        // The body of a cloud in the viewer (CloudLayerDef.CellBulge, CellBandM, CellFine): cloud.cellBulge, cloud.cellBand and cloud.cellFine set it on every layer where
         // they are set (below 0, the default: each layer's own). Read every frame (LayerRenderer.Apply and CloudShadowRenderer, _CellE).

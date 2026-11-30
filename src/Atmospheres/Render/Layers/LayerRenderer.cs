@@ -173,6 +173,21 @@ namespace ReDefinition.Atmospheres
         // The cloud motion's per-layer numbers (E40 MVCLOUD, ReDefinitionAtmospheresCloudMotion.cginc): the vertical optical depth of a full column per layer, and the arrays BindMotion fills.
         private readonly float[] layerTau = new float[CloudLayerDef.MaxLayers];
         private readonly Vector4[] motionA = new Vector4[CloudLayerDef.MaxLayers], motionB = new Vector4[CloudLayerDef.MaxLayers], motionD = new Vector4[CloudLayerDef.MaxLayers];
+        // WOLKEN-KONZEPT N2 (F10): the band whose wind carries a layer's clouds in the motion vectors (0 low, 1 high): the band most of its types with a form are read with.
+        private readonly float[] layerBand = new float[CloudLayerDef.MaxLayers];
+
+        internal static float BandOfLayer(CloudLayerDef layer)
+        {
+            int high = 0, low = 0;
+            if (layer != null && layer.Types != null)
+                foreach (CloudTypeDef t in layer.Types)
+                {
+                    if (t == null || t.Form <= 0) continue;
+                    if (CloudField.BandOf(CloudField.Form(t.Form)) == 1) high++;
+                    else low++;
+                }
+            return high > low ? 1f : 0f;
+        }
         private static readonly int IdMvA = Shader.PropertyToID("_MvA"), IdMvB = Shader.PropertyToID("_MvB"), IdMvD = Shader.PropertyToID("_MvD"), IdMvN = Shader.PropertyToID("_MvN"),
             IdMvMap = Shader.PropertyToID("_MvMap"), IdMvWorldToMap = Shader.PropertyToID("_MvWorldToMap"), IdMvCov = Shader.PropertyToID("_MvCov"),
             IdMvReach = Shader.PropertyToID("_MvReach"), IdMapReachCov = Shader.PropertyToID("_MapReachCov"), IdMapReachType = Shader.PropertyToID("_MapReachType");
@@ -367,6 +382,7 @@ namespace ReDefinition.Atmospheres
                                                      layer.OuterAltitudeM - layer.InnerAltitudeM, height == null ? 0f : height.MinThicknessM),
                                        layer.ClearSkyK, layer.EffectiveWaterPower - 1f, 0f);
                 cellLayer[l] = layer;
+                layerBand[l] = BandOfLayer(layer);
                 layerTau[l] = (float)CullMath.MeanVerticalTau(layer.EffectiveSigmaPerM, layer.OuterAltitudeM - layer.InnerAltitudeM, table.Count,
                     t => { float tb, tt, te; table.Info(t, out tb, out tt, out te); return Math.Max(tt - tb, 0f); },
                     t => { double sum = 0; for (int i = 0; i < LayerTypeTable.ProfileSamples; i++) sum += table.ProfileData[t * LayerTypeTable.ProfileSamples + i]; return sum / LayerTypeTable.ProfileSamples; });
@@ -628,9 +644,10 @@ namespace ReDefinition.Atmospheres
                     continue;
                 }
                 motionA[l] = new Vector4((float)radius + 0.5f * (layerA[l].x + layerA[l].y), layerB[l].y, Mathf.Max(layerB[l].z, 1e-4f), layerC[l].z);
-                motionB[l] = new Vector4(layerTau[l], layerD[l].w, cullL[l].y, 0f);
+                motionB[l] = new Vector4(layerTau[l], layerD[l].w, cullL[l].y, layerBand[l]);
                 Vector3 drift = Noise.DriftOf(l) * driftSeconds;
-                motionD[l] = new Vector4(drift.x, drift.y, drift.z, 0f);
+                // N2 (F10): carried by the band's wind at the place over the frame's carry time (the same time the field's life clock advanced)
+                motionD[l] = new Vector4(drift.x, drift.y, drift.z, CloudFieldGpu.Carrying ? driftSeconds : 0f);
             }
             m.SetVectorArray(IdMvA, motionA);
             m.SetVectorArray(IdMvB, motionB);

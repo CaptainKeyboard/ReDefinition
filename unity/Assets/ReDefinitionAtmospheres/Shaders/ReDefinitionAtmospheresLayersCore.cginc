@@ -688,6 +688,8 @@
             // strata instead of by chance (the cloud's entry, its light at the sample's depth and the hit or miss of a thin rim all depend on that offset).
             float jitterValue = frac((DEV(_DitherP.z, 3.0) < 1.5 ? DitherHash(pixel) : (DEV(_DitherP.z, 3.0) < 2.5 ? Ign(pixel, 0.0) : DitherBlue(pixel))) + _DitherP.x);
             float jitter = lerp(0.5, jitterValue, _StepP.y);
+            // the carried field's phase of this pixel in a fade (WOLKEN-KONZEPT N2, FieldCloud): its own sequence (the interleaved gradient noise by frame), not the step's
+            gPhasePick = frac(Ign(pixel, _StepP.z));
             int maxSteps = (int)_MarchP.x;
             float leapMax = max(_SkipP.x, 1.0);
             float lightCut = _SkipP.y;

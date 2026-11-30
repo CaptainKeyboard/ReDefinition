@@ -166,9 +166,14 @@ namespace ReDefinition.Atmospheres
                     double flowX = double.NaN, flowY = 0.0;
                     float[] flow = CloudFlow.Current;
                     if (flow != null && CloudLookTuning.FlowOn) CloudFlow.Sample(flow, u, v, CloudField.BandOf(form), out flowX, out flowY);
+                    // carried by the band's wind at the place (WOLKEN-KONZEPT N2), as the shaders read it
+                    double windE = double.NaN, windN = 0.0;
+                    float[] wind = CloudFlow.CurrentWind;
+                    if (wind != null && CloudLookTuning.CarryOn) CloudFlow.Sample(wind, u, v, CloudField.BandOf(form), out windE, out windN);
                     int cloud = CloudField.Cloud(fieldLiving, form, fieldCos, fieldSin, covMap, layer.EffectiveCoverage,
                                                  Math.Max(layer.EffectiveEdgeSoftness, 1e-4f), layerAmount, u, v, layerRm[layerIndex],
-                                                 (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM), out read, driftE, driftN, flowX, flowY);
+                                                 (tp - b) * (layer.OuterAltitudeM - layer.InnerAltitudeM), out read, driftE, driftN, flowX, flowY,
+                                                 windE, windN, CloudFieldDrift.LifeSeconds);
                     if (cloud == 0) return 0.0;
                     // a sheet: no body; the map path below at the map value the field's distance raises it to (the shaders' FieldSheetCov)
                     if (CloudField.IsSheet(form))

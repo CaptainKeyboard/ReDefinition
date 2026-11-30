@@ -131,7 +131,8 @@ float4 _FieldO[96];   // 4 layers x FIELD_FORM_SLOTS; zw (WOLKEN-KONZEPT N3): th
 // THE FORMS' ORIENTATION FROM THE LOCAL FLOW (WOLKEN-KONZEPT N3; the twin: CloudFlow.cs): _CloudFlow per weather texel the axis of each band as a doubled angle times a
 // strength (xy the low band, zw the high band); _CloudFlowP.x 1 while it holds a round's flow. A class with a stretch above 1 is stretched along its band's axis by
 // 1 + (stretch - 1) x the strength, read about anchor cells (FieldReadAnchored).
-sampler2D _CloudFlow;
+// declared with its sampler apart: the band winds' texture (N2) reads with this sampler (the layer shader holds 16 samplers, the most d3d11 allows)
+UNITY_DECLARE_TEX2D(_CloudFlow);
 // x 1: the flow is on; y the anchor cells' border half width as a share of a cell (CloudFlow.BorderShare)
 float4 _CloudFlowP;
 #define FIELD_ANCHOR_CELL 0.5
@@ -144,7 +145,7 @@ void FieldAxis(float2 uv, int formSlot, float stretch, out float2 ax, out float 
     st = stretch;
     [branch] if (_CloudFlowP.x > 0.5 && stretch > 1.0)
     {
-        float4 fl = tex2Dlod(_CloudFlow, float4(uv, 0, 0));
+        float4 fl = UNITY_SAMPLE_TEX2D_LOD(_CloudFlow, uv, 0);
         float2 d = _FieldC2[formSlot].y > 0.5 ? fl.zw : fl.xy;
         float s = length(d);
         // calm air: no axis (atan2(0, 0) is undefined on the GPU: a NaN drew the calm texels as blocks, PRUEFPROTOKOLL 454); round
@@ -196,6 +197,31 @@ float4 FieldReadAnchored(float2 pM, float2 ax, float st, float scale, float lod)
     }
     float inv = rsqrt(max(sw2, 1e-12));
     return float4(sg * inv, sqrt(sgrad) * inv, 0.0, sc * inv);
+}
+
+// THE CLOUDS CARRIED BY THE LOCAL FLOW (WOLKEN-KONZEPT N2; the twin: CloudFlow.CarriedChannels): _CloudWind per weather texel each band's wind (m/s; xy the low band east
+// and north, zw the high band); _CloudFlowP.z 1 while it is on. The field is read at the place minus the band's wind times a phase's age plus the phase's offset, of one
+// of two phases (_CloudPhase0, 1: age s, weight, offset in anchor cells east and north; CloudFlow.PhasesAt on the CPU). In a fade each pixel takes ONE phase, phase 0
+// where its pick (gPhasePick, a per-pixel sequence over the frames set by the march) is below phase 0's weight: the history blends the two (a dissolve). Two reads blended
+// (sum(w G) / sqrt(sum w^2), the first build) cost the dense sky 1.1 ms even where unused (PRUEFPROTOKOLL 455). Callers without a pixel (the shadow pass) keep the pick
+// 0.5: the phase with the larger weight, as the CPU twin (CloudFlow.CarriedChannels).
+// The winds' texture has no sampler of its own: it reads with _CloudFlow's (the same filter and wrap; the layer shader is at d3d11's 16 samplers).
+#ifndef CLOUD_WIND_DECLARED
+#define CLOUD_WIND_DECLARED
+UNITY_DECLARE_TEX2D_NOSAMPLER(_CloudWind);
+#define CLOUD_WIND_LOD(uv) UNITY_SAMPLE_TEX2D_SAMPLER_LOD(_CloudWind, _CloudFlow, uv, 0)
+#endif
+float4 _CloudPhase0, _CloudPhase1;
+
+static float gPhasePick = 0.5;
+
+// The carried place of pM (m) for a class of the lookup scale (its anchor cell sets the offset's unit): the pixel's phase, its offset added and its band's wind (band:
+// the high band) at the layer map's coordinate uv times the phase's age taken off.
+float2 FieldCarriedPlace(float2 pM, float2 uv, bool band, float scale)
+{
+    float4 ph = gPhasePick < _CloudPhase0.y ? _CloudPhase0 : _CloudPhase1;
+    float4 wv = CLOUD_WIND_LOD(uv);
+    return pM + ph.zw * (FIELD_ANCHOR_CELL * 102400.0 / scale) - (band ? wv.zw : wv.xy) * ph.x;
 }
 
 // The form slot of a layer's type (the nearer type's, as TypeForm takes it); FieldCloud reads the layer's offset of it (only where it reads the field).
@@ -295,6 +321,17 @@ int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float cove
     float lod = foot > 0.0 ? max(log2(foot * fc.z / 100.0), 0.0) : 0.0;
     // the living field (WOLKEN-KONZEPT F4): the two fields at the life clock's phase, blended once a frame (_CloudFieldNow); the rank's mean over the footprint from G's
     // mean and its residual variance there
+    // N3: a stretched class along its band's local axis, read about the anchors; N2: carried by the band's wind at the place (two phases); without the carry the
+    // layer's drift (_FieldO: zw in m for the anchors, xy in texture coordinates for the global read) and one phase
+    // N2: the place carried by its band's wind (FieldCarriedPlace: the pixel's phase; drift 0), or the layer's drift (_FieldO: zw in m for the anchors, xy in texture
+    // coordinates for the global read). The read itself is N3's, unchanged: a second read or a loop here cost the dense sky 1.1 ms even unused (PRUEFPROTOKOLL 455).
+    float2 pM = float2(xM, yM);
+    float4 drift = _FieldO[li * FIELD_FORM_SLOTS + formSlot];
+    [branch] if (_CloudFlowP.z > 0.5)
+    {
+        pM = FieldCarriedPlace(pM, uv, _FieldC2[formSlot].y > 0.5, fc.z);
+        drift = 0.0;
+    }
     float4 gL;
     [branch] if (_CloudFlowP.x > 0.5 && fc.w > 1.0)
     {
@@ -302,12 +339,12 @@ int FieldCloud(int li, float4 fc, int formSlot, float2 uv, float cov, float cove
         float2 ax;
         float st;
         FieldAxis(uv, formSlot, fc.w, ax, st);
-        gL = FieldReadAnchored(float2(xM, yM) - _FieldO[li * FIELD_FORM_SLOTS + formSlot].zw, ax, st, fc.z, lod);
+        gL = FieldReadAnchored(pM - drift.zw, ax, st, fc.z, lod);
     }
     else
     {
-        float along = (xM * _FieldP.y + yM * _FieldP.z) / fc.w, across = -xM * _FieldP.z + yM * _FieldP.y;
-        float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0) - _FieldO[li * FIELD_FORM_SLOTS + formSlot].xy;
+        float along = (pM.x * _FieldP.y + pM.y * _FieldP.z) / fc.w, across = -pM.x * _FieldP.z + pM.y * _FieldP.y;
+        float2 pF = float2(along * _FieldP.y - across * _FieldP.z, along * _FieldP.z + across * _FieldP.y) * (fc.z / 102400.0) - drift.xy;
         gL = tex2Dlod(_CloudFieldNow, float4(pF, 0, lod));
     }
     float lodW = min(lod, 10.999);

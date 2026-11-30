@@ -51,6 +51,9 @@ namespace ReDefinition.Atmospheres
         // Two buffers: the round (on the map round's worker thread) builds one while the main thread may still upload the other; the texture is made and written on the
         // main thread only (ApplyFlow; a Texture2D touched from the worker crashed Unity, PRUEFPROTOKOLL 454).
         private readonly float[][] flowBuffers = new float[2][];
+        // N2 (WOLKEN-KONZEPT, the clouds carried by the local flow): the band winds of the same round (CloudFlow.BuildWind), written before flowPending and taken with it.
+        private readonly float[][] windBuffers = new float[2][];
+        private volatile float[] windPending;
         private int flowNext;
         private volatile float[] flowPending;
         private string flowState;
@@ -61,7 +64,9 @@ namespace ReDefinition.Atmospheres
             float[] data = flowPending;
             if (data == null) return;
             flowPending = null;
-            CloudFieldGpu.SetFlow(data);
+            float[] wind = windPending;
+            windPending = null;
+            CloudFieldGpu.SetFlow(data, wind);
         }
 
         private void FetchFlow(CelestialBody b, IWeatherField field, double ut)
@@ -82,6 +87,8 @@ namespace ReDefinition.Atmospheres
             flowNext ^= 1;
             flowBuffers[slot] = CloudFlow.Build(flowMaps[0].Values, flowMaps[1].Values, flowMaps[2].Values, flowMaps[3].Values, flowMaps[4].Values, flowMaps[5].Values,
                 flowMaps[6].Values, flowMaps[7].Values, flowBuffers[slot]);
+            windBuffers[slot] = CloudFlow.BuildWind(flowMaps[0].Values, flowMaps[1].Values, flowMaps[2].Values, flowMaps[3].Values, windBuffers[slot]);
+            windPending = windBuffers[slot];
             flowPending = flowBuffers[slot];
             if (flowState != "on") AtmospheresLog.Say("own clouds: the forms' flow is on (" + b.bodyName + ")");
             flowState = "on";

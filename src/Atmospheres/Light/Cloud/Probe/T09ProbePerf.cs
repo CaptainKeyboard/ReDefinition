@@ -428,6 +428,10 @@ namespace ReDefinition.Atmospheres
                 case "noflow": ForceTuning(CloudLookTuning.TuneFlow, 0f); break;
                 // the anchor cells' border at 0.08 of a cell instead of 0.15 (fewer cells read; the seams' look)
                 case "fb08": ForceTuning(CloudLookTuning.TuneFlowBorder, 0.08f); break;
+                // WOLKEN-KONZEPT N2: the field moved by the layer's drift instead of carried by the local wind (nocarry), and both phases held at an even blend (carryfade:
+                // the cost's worst case, two field reads everywhere)
+                case "nocarry": ForceTuning(CloudLookTuning.TuneCarry, 0f); break;
+                case "carryfade": ForceTuning(CloudLookTuning.TuneCarryFade, 1f); break;
                 // Master plan 46.2 (the eight default-off player features, each to become the default with pictures and fps): one feature on each. rain / rain2 force
                 // rain at the vessel (the control); fwet, fdrops, fbolt the same rain with the feature on (lightning needs a storm, PrecipType.Rain at a storm's rate).
                 // Master plan 46.4 (the own clouds from orbit): noshell the 2D shell hidden (the near march alone), noprecip the precipitation's draw left out

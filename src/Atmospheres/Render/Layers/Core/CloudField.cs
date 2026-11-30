@@ -423,9 +423,11 @@ namespace ReDefinition.Atmospheres
         // driftEastM, driftNorthM: the layer's drift (CloudFieldGpu.DriftOf; WOLKEN-KONZEPT F3): the field is read at the place minus it, as the shader reads it.
         // flowX, flowY (WOLKEN-KONZEPT N3): the class's band's doubled-angle vector at the point (CloudFlow.Sample); NaN: no flow texture (the global street direction above).
         // A class with a stretch above 1 is then read about its anchors (CloudFlow.AnchoredChannels), the drift wrapped to the anchors' period.
+        // windE, windN (WOLKEN-KONZEPT N2): the class's band's wind at the point (m/s, CloudFlow.CurrentWind); NaN: none (the drift above). Given, the field is carried by it in
+        // two phases at the life clock lifeT (CloudFieldDrift.LifeSeconds) and the drift is not used.
         internal static int Cloud(Living field, float[] cls, double windCos, double windSin, double cov, double coverage, double edge, double amount, double u, double v,
                                   double rm, double typeHeightM, out CloudCells.CellRead read, double driftEastM = 0.0, double driftNorthM = 0.0,
-                                  double flowX = double.NaN, double flowY = 0.0)
+                                  double flowX = double.NaN, double flowY = 0.0, double windE = double.NaN, double windN = 0.0, double lifeT = 0.0)
         {
             read.XBest = -1.0;
             read.RBest = 0.0;
@@ -437,7 +439,18 @@ namespace ReDefinition.Atmospheres
             double fField = f + Math.Max(cov + coverage - 1.0 - 0.5 * (edge + Math.Abs(amount)), 0.0);
             double lat = (0.5 - v) * Math.PI;
             double fu, fg, fb;
-            if (!double.IsNaN(flowX) && cls[3] > 1f)
+            if (!double.IsNaN(windE))
+            {
+                // N2: carried by the band's wind at the place, two phases (CloudFlow.CarriedChannels); a stretched class with the flow about its anchors (N3)
+                double xP = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02), yP = lat * rm;
+                bool anchored = !double.IsNaN(flowX) && cls[3] > 1f;
+                double ac = 1.0, asn = 0.0, st = 1.0;
+                if (anchored) CloudFlow.Axis(flowX, flowY, cls[3], out ac, out asn, out st);
+                double g, gradG, cc;
+                CloudFlow.CarriedChannels(field, xP, yP, cls, windE, windN, CloudFlow.PhasesAt(lifeT), anchored, ac, asn, st, windCos, windSin, out g, out gradG, out cc);
+                Ranks(field, g, gradG * gradG, cc, out fu, out fg, out fb);
+            }
+            else if (!double.IsNaN(flowX) && cls[3] > 1f)
             {
                 // N3: the anchored read along the place's axis
                 double xA = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02) - CloudFlow.WrapDrift(driftEastM, cls[2]), yA = lat * rm - CloudFlow.WrapDrift(driftNorthM, cls[2]);

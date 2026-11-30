@@ -38,7 +38,12 @@ namespace ReDefinition.Atmospheres.Viewer
             r.Flag(CloudLookTuning.TuneFlow, true, KeySection.Shape,
                 "streets, streaks and frontal bands lie along the local wind and the flow's deformation of their height band; off: one direction everywhere (cloud.field.wind)");
             r.Key(CloudLookTuning.TuneFlowBorder, (float)CloudFlow.DefaultBorderShare, KeySection.Shape,
-                "half width of the blend between the field's anchor cells, as a share of a cell", KeyLiveness.FrameHistory, KeyMarker.Live, 0.02f, 0.5f);            r.Key(CloudLookTuning.TuneCellBulge, -1f, KeySection.Shape,
+                "half width of the blend between the field's anchor cells, as a share of a cell", KeyLiveness.FrameHistory, KeyMarker.Live, 0.02f, 0.5f);
+            // WOLKEN-KONZEPT N2: the clouds carried by the local wind (CloudFlow.CarriedChannels; read by CloudFieldGpu.Apply every frame)
+            r.Flag(CloudLookTuning.TuneCarry, true, KeySection.Shape,
+                "the clouds travel with the wind of their height band at their own place (round a low, along a front); off: all move with the wind at the camera");
+            r.Flag(CloudLookTuning.TuneCarryFade, false, KeySection.Shape,
+                "test: holds the carried field's two phases at an even blend everywhere (the cost's worst case)");            r.Key(CloudLookTuning.TuneCellBulge, -1f, KeySection.Shape,
                 "how far the bulges move a cloud's surface, as a share of its shorter semi-axis (0 the bare body; below 0 each layer's cellBulge)", KeyLiveness.FrameHistory, KeyMarker.Live, -1f, 2f);
             r.Key(CloudLookTuning.TuneCellBand, -1f, KeySection.Shape,
                 "width in m over which a cloud's share rises at its surface, narrow is a sharp outline (below 0 each layer's cellBand)", KeyLiveness.FrameHistory, KeyMarker.Live, -1f, 300f);

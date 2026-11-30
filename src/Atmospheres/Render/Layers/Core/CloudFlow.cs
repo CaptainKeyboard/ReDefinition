@@ -184,6 +184,108 @@ namespace ReDefinition.Atmospheres
             grad = Math.Sqrt(sgrad) * inv;
         }
 
+        // ---- N2 (WOLKEN-KONZEPT, the clouds carried by the local flow) ----
+        //
+        // The field is read at the place minus the band's wind at the place times a phase's age, plus the phase's offset: p - v_b(p) tau_i + O_i, for two phases half a
+        // period apart. A phase lives (0.5 + FadeShare) of the period: it fades in over FadeShare, is alone for 0.5 - FadeShare, fades out over FadeShare while the other
+        // fades in. Each new cycle reads an independent part of the field (its offset). In a fade each pixel reads ONE phase (TakesPhase0: its pick against the weight), the
+        // history blends them: a dissolve that keeps the cover's share. (Two reads blended as sum(w G) / sqrt(sum w^2) cost the dense sky 1.1 ms even where unused,
+        // PRUEFPROTOKOLL 455.) A place's age is at most (0.5 + FadeShare) x PeriodS: the flow's deformation (1e-5 to 1e-4 1/s) stretches a cloud by under half over it.
+        // Without the wind texture: the layer's drift (the wind at the camera) as before.
+        // TUNING (toward real clouds: cumulus live 15 to 60 min, sheets hours; F4's life runs on top of this): the period and the fade's share of it.
+        internal const double PeriodS = 7200.0, FadeShare = 0.125;
+
+        // The two phases' numbers at the life clock t (s): age (s), weight 0 to 1, offset in anchor cells (east, north).
+        internal struct Phases
+        {
+            public double Tau0, W0, Ox0, Oy0, Tau1, W1, Ox1, Oy1;
+        }
+
+        // The test of the cost's worst case (cloud.flowCarryFade; CloudFieldGpu.Apply sets it): both phases at an even blend always.
+        internal static bool ForceFade { get; set; }
+
+        internal static Phases PhasesAt(double t)
+        {
+            var p = new Phases();
+            Phase(t, 0, out p.Tau0, out p.W0, out p.Ox0, out p.Oy0);
+            Phase(t, 1, out p.Tau1, out p.W1, out p.Ox1, out p.Oy1);
+            if (ForceFade) p.W0 = p.W1 = 0.5;
+            return p;
+        }
+
+        // One phase: its cycle n starts at (n - i / 2) x PeriodS; the cycles of both phases in order are k = 2 n + i, and neighbours (the two phases alive together)
+        // differ by 1, so their offsets differ: (37 k mod 64, 23 k mod 64) whole cells (37 and 23 odd: consecutive k never share a value) plus a fraction (golden steps),
+        // which also moves the plain read (its tile is two cells).
+        internal static void Phase(double t, int i, out double tau, out double w, out double ox, out double oy)
+        {
+            double c = t / PeriodS + 0.5 * i;
+            double n = Math.Floor(c), a = c - n;
+            tau = a * PeriodS;
+            double fadeIn = SmoothStep(0.0, FadeShare, a), fadeOut = SmoothStep(0.5, 0.5 + FadeShare, a);
+            w = a < 0.5 ? fadeIn : 1.0 - fadeOut;
+            long k = 2L * (long)n + i;
+            long km = ((k % PeriodCells) + PeriodCells) % PeriodCells;
+            ox = (37L * km) % PeriodCells + Frac(0.6180339887 * km);
+            oy = (23L * km) % PeriodCells + Frac(0.7548776662 * km);
+        }
+
+        private static double Frac(double x)
+        {
+            return x - Math.Floor(x);
+        }
+
+        // The band winds' texture data (Width x Height x 4, row 0 at the north: low band east, north, high band east, north, m/s) from N1's maps; into may be reused.
+        internal static float[] BuildWind(float[] lowE, float[] lowN, float[] highE, float[] highN, float[] into = null)
+        {
+            int n = Width * Height;
+            if (into == null || into.Length != n * 4) into = new float[n * 4];
+            for (int k = 0; k < n; k++)
+            {
+                into[k * 4] = lowE[k];
+                into[k * 4 + 1] = lowN[k];
+                into[k * 4 + 2] = highE[k];
+                into[k * 4 + 3] = highN[k];
+            }
+            return into;
+        }
+
+        // The last map round's band winds for the CPU twins (CloudFieldGpu.SetFlow sets it with the texture), null until a round had them.
+        private static volatile float[] currentWind;
+
+        internal static float[] CurrentWind
+        {
+            get { return currentWind; }
+            set { currentWind = value; }
+        }
+
+        // The phase a pixel takes in a fade (the shader's FieldCarriedPlace): phase 0 where its pick (0 to 1) is below phase 0's weight. Over the pixels and frames the share
+        // of phase 0 is its weight, and the history blends the two (a dissolve). A reader without a pixel (the CPU twins, the shadow pass) takes the pick 0.5.
+        internal static bool TakesPhase0(Phases p, double pick)
+        {
+            return pick < p.W0;
+        }
+
+        // The carried read (the shader's FieldCarriedPlace and FieldCloud's read): G, its gradient's size and the coarse G of a class at a place (m, no drift) with its band's
+        // wind (m/s) in the phase the pick takes. anchored: the class is read about its anchors along (axCos, axSin) with the stretch st; otherwise the global read (the
+        // street direction windCos, windSin, the class's stretch).
+        internal static void CarriedChannels(CloudField.Living field, double xM, double yM, float[] cls, double windE, double windN, Phases p, bool anchored,
+                                             double axCos, double axSin, double st, double windCos, double windSin, out double g, out double grad, out double coarse,
+                                             double pick = 0.5)
+        {
+            bool first = TakesPhase0(p, pick);
+            double cell = CellM(cls[2]), tau = first ? p.Tau0 : p.Tau1;
+            double px = xM - windE * tau + (first ? p.Ox0 : p.Ox1) * cell, py = yM - windN * tau + (first ? p.Oy0 : p.Oy1) * cell;
+            if (anchored)
+            {
+                AnchoredChannels(field, px, py, cls[2], axCos, axSin, st, out g, out grad, out coarse);
+                return;
+            }
+            double along = (px * windCos + py * windSin) / cls[3], across = -px * windSin + py * windCos;
+            double gx, gy;
+            CloudField.LifeChannels(field, along * windCos - across * windSin, along * windSin + across * windCos, cls[2], out g, out gx, out gy, out coarse);
+            grad = Math.Sqrt(gx * gx + gy * gy);
+        }
+
         private static double SmoothStep(double a, double b, double x)
         {
             double t = Math.Min(Math.Max((x - a) / (b - a), 0.0), 1.0);
