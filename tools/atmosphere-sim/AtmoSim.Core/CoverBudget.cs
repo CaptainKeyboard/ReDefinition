@@ -9,6 +9,9 @@ namespace AtmoSim.Core
     {
         public const int Low = 0, Mid = 1, High = 2;
 
+        // The moisture index below which the ascent's humidity gain shrinks in proportion (PRUEFPROTOKOLL 525)
+        public const double DryAirM = 0.5;
+
         // The law's numbers per level (TUNING starting values of 1a section 3; BodyParams may override them per body).
         public struct Coefficients
         {
@@ -38,12 +41,17 @@ namespace AtmoSim.Core
 
         // The relative humidity of a level: the free troposphere's r0 min(1, M) (1 - D), raised by the ascent as cooling (+ c A, c = (1 - r0) / ASat),
         // capped at saturation. moisture: the generator's MoistureIndex (it exceeds 1 in the moist belt, so it is capped); descent01 in 0..1.
-        public static double Humidity(in Coefficients k, int level, double moisture, double descent01, double ascent)
+        // liftMoisture: the water the lifted air holds (the generator's lift moisture, the land floor's carried sea water included); negative: the moisture itself
+        public static double Humidity(in Coefficients k, int level, double moisture, double descent01, double ascent, double liftMoisture = -1.0)
         {
+            double lm = liftMoisture < 0.0 ? moisture : liftMoisture;
             double r0 = k.R0(level);
             double r = r0 * DMath.Clamp(moisture, 0.0, 1.0) * (1.0 - DMath.Clamp(descent01, 0.0, 1.0));
             double c = (1.0 - r0) / k.ASat(level);
-            return DMath.Min(1.0, r + c * DMath.Max(0.0, ascent));
+            // (12-01, PRUEFPROTOKOLL 525: the ascent's cooling raises the humidity only as far as the air holds water: full from a moisture index of DryAirM up, less
+            // below it in proportion: additive alone, it made a half covered low deck out of desert air (M 0.15 under a descent of 0.79) wherever a template lifted,
+            // and there the fraction answered the ascent fourfold, 0.08 in 10 s of UT where a dry slot's edge passed; min(1, M) itself took C_total to 0.31, land 0.14)
+            return DMath.Min(1.0, r + c * DMath.Max(0.0, ascent) * DMath.Clamp(lm / DryAirM, 0.0, 1.0));
         }
 
         // The level's cloud fraction: 0 at or below the critical humidity, 1 at saturation, a smoothstep between (finite slope at saturation, so the
@@ -53,9 +61,9 @@ namespace AtmoSim.Core
             return DMath.SmoothStep(k.Rhc(level), 1.0, humidity);
         }
 
-        public static double LevelFraction(in Coefficients k, int level, double moisture, double descent01, double ascent)
+        public static double LevelFraction(in Coefficients k, int level, double moisture, double descent01, double ascent, double liftMoisture = -1.0)
         {
-            return Fraction(k, level, Humidity(k, level, moisture, descent01, ascent));
+            return Fraction(k, level, Humidity(k, level, moisture, descent01, ascent, liftMoisture));
         }
 
         // THE TEXEL'S MEAN FRACTION (the suite's slew test, 11-30): the budget answers the ascent steeply (a 0.2 band of humidity is 0.27 of ascent), so a smooth
@@ -67,19 +75,19 @@ namespace AtmoSim.Core
 
         // The level's humidity as the texel's mean over the same spread (B-1: the maps hold texel means; the humidity maps stepped by 0.11 in 10 s where a band's
         // edge passed, 11-30).
-        public static double HumidityMean(in Coefficients k, int level, double moisture, double descent01, double ascent, double spread)
+        public static double HumidityMean(in Coefficients k, int level, double moisture, double descent01, double ascent, double spread, double liftMoisture = -1.0)
         {
-            if (!(spread > 1e-6)) return Humidity(k, level, moisture, descent01, ascent);
+            if (!(spread > 1e-6)) return Humidity(k, level, moisture, descent01, ascent, liftMoisture);
             double h = 1.7320508075688772 * spread, sum = 0.0;
-            for (int i = 0; i < 5; i++) sum += GlW[i] * Humidity(k, level, moisture, descent01, DMath.Max(0.0, ascent + h * GlX[i]));
+            for (int i = 0; i < 5; i++) sum += GlW[i] * Humidity(k, level, moisture, descent01, DMath.Max(0.0, ascent + h * GlX[i]), liftMoisture);
             return 0.5 * sum;
         }
 
-        public static double LevelFractionMean(in Coefficients k, int level, double moisture, double descent01, double ascent, double spread)
+        public static double LevelFractionMean(in Coefficients k, int level, double moisture, double descent01, double ascent, double spread, double liftMoisture = -1.0)
         {
-            if (!(spread > 1e-6)) return LevelFraction(k, level, moisture, descent01, ascent);
+            if (!(spread > 1e-6)) return LevelFraction(k, level, moisture, descent01, ascent, liftMoisture);
             double h = 1.7320508075688772 * spread, sum = 0.0;
-            for (int i = 0; i < 5; i++) sum += GlW[i] * LevelFraction(k, level, moisture, descent01, DMath.Max(0.0, ascent + h * GlX[i]));
+            for (int i = 0; i < 5; i++) sum += GlW[i] * LevelFraction(k, level, moisture, descent01, DMath.Max(0.0, ascent + h * GlX[i]), liftMoisture);
             return 0.5 * sum;
         }
 

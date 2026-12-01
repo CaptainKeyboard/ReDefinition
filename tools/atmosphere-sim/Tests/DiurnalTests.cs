@@ -79,7 +79,7 @@ namespace AtmoSim.Tests
             var g = new WeatherGenerator(body, 3);
             double rate = body.Omega - 2.0 * Math.PI / body.YearS;
             var rng = new Rng(9);
-            double fogDawn = 0.0, fogNoon = 0.0, tDawn = 0.0, tNoon = 0.0, tAft = 0.0, wDawn = 0.0, wNoon = 0.0; int n = 0;
+            double fogDawn = 0.0, fogNoon = 0.0, tDawn = 0.0, tNoon = 0.0, tAft = 0.0, wDawn = 0.0, wNoon = 0.0, dDawn = 0.0, dNoon = 0.0; int n = 0;
             for (int i = 0; i < 4000; i++)
             {
                 double ut0 = 86400.0 * 30.0 + rng.Uniform() * body.YearS;
@@ -99,11 +99,13 @@ namespace AtmoSim.Tests
                 tNoon += w.SurfaceTempK; tAft += a.SurfaceTempK;
                 fogNoon += Fog(w);
                 wNoon += Math.Max(w.FogDawn01, w.RainSheet01);
+                dNoon += w.FogDawn01;
                 double fd = 0.0, wd = 0.0;
                 for (int k = -2; k <= 2; k++)
                 {
                     Weather d = at(hRise + k * 0.5 * Math.PI / 12.0);
                     fd += Fog(d) / 5.0; wd += Math.Max(d.FogDawn01, d.RainSheet01) / 5.0;
+                    dDawn += d.FogDawn01 / 5.0;
                     if (k == 0) tDawn += d.SurfaceTempK;
                 }
                 fogDawn += fd; wDawn += wd;
@@ -111,7 +113,11 @@ namespace AtmoSim.Tests
             Console.WriteLine("land, " + n + " places: fog weight at sunrise +- 1 h " + (wDawn / n).ToString("0.000") + ", at noon " + (wNoon / n).ToString("0.000")
                 + "; fog air (the rule x the weight) " + (fogDawn / n).ToString("0.0000") + " / " + (fogNoon / n).ToString("0.0000")
                 + "; surface temperature sunrise " + (tDawn / n).ToString("0.0") + " K, noon " + (tNoon / n).ToString("0.0") + " K, 15:00 " + (tAft / n).ToString("0.0") + " K");
-            Assert.IsTrue(wDawn >= 3.0 * wNoon, "the fog weight at sunrise at least three times noon");
+            // (12-01, PRUEFPROTOKOLL 534: the day's part of the weight, FogDawn01; the weight's rain part has no hour: with the planet's rain frequency raised to the
+            // sourced climatology (Ellis et al. 2009) it lies at 0.10-0.14 at both hours over land and diluted the ratio of the whole weight to 2.3-2.7)
+            Console.WriteLine("the day's part: sunrise " + (dDawn / n).ToString("0.000") + ", noon " + (dNoon / n).ToString("0.000"));
+            Assert.IsTrue(dDawn >= 3.0 * dNoon, "the fog weight's day part at sunrise at least three times noon");
+            Assert.IsTrue(wDawn > wNoon, "the whole fog weight is larger at sunrise than at noon");
             // NOT ASSERTED (12-01, PRUEFPROTOKOLL 478): the fog air itself is rare at both hours, because the humidity map is the generator's moisture index (mean 0.19 at
             // noon over land), not the relative humidity its WeatherMapKind promises: the fog rule's spread is rarely under 2.8 K. An open point of its own (it also sets
             // the height maps' cloud base); the weight above is what 5a adds.

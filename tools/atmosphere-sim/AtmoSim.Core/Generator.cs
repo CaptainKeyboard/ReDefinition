@@ -1055,6 +1055,11 @@ namespace AtmoSim.Core
             ConvectiveSystems(latRad, lonRad, ut, out sysL, out sysM, out sysH);
             double asc = DMath.Min(1.4, tOut.AscentLow * eqwT * keep + sysL);
             double ascMid = DMath.Min(1.4, tOut.AscentMid * eqwT * keep + sysM);
+            // (12-01, PRUEFPROTOKOLL 522: the rain's surplus reads the raining parts' ascent; the systems' broad weak ascent makes cloud, not rain)
+            // (PRUEFPROTOKOLL 532: and the envelope's ascent at its rain share, damped by the subtropical descent: the cyclone's wide shield rains lightly over much
+            // of the storm track (Ellis et al. 2009: above 0.2 of the time poleward of 40), the subtropics stay dry)
+            double envRain = SynopticTemplate.EnvelopeRainShare * tOut.EnvelopeAscentMid * (1.0 - DMath.Min(1.0, sub));
+            double ascMidRain = DMath.Min(1.4, DMath.Max(tOut.RainAscentMid, envRain) * eqwT * keep + sysM);
             // the descent, in every sample (a high, the subtropical descent, the dry slot, and the polar descent over ice land: the caps' clear areas, 1a section 3)
             // (1b F7: the pressure never feeds the descent; the descent is the named parts: the subtropical descent, the dry slot, the polar descent)
             double desc = sub;
@@ -1067,6 +1072,8 @@ namespace AtmoSim.Core
             }
             if (desc > 1.0) desc = 1.0;
             double moistIdx = ha * hb * hc;
+            // (12-01, PRUEFPROTOKOLL 526: the water the LIFTED air holds, with the land floor's sea water carried inland: the budget's ascent term scales by it)
+            double moistLift = haLift * hb * hc;
 
             // convective cells
             double warm = tAnom > 0.0 ? DMath.Min(1.0, tAnom / D.FrontAmpK) : 0.0;
@@ -1229,9 +1236,9 @@ namespace AtmoSim.Core
                 sH = g * Spread(DMath.Max(tOut.AscentHigh * k, sysH), DMath.Max(oE.AscentHigh * k, eH), DMath.Max(oW.AscentHigh * k, wH), DMath.Max(oN.AscentHigh * k, nH),
                     DMath.Max(oS.AscentHigh * k, xH));
             }
-            double fLow = CoverBudget.LevelFractionMean(kc, CoverBudget.Low, moistIdx, desc, asc, sL);
-            double fMid = CoverBudget.LevelFractionMean(kc, CoverBudget.Mid, moistIdx, descMid, ascMid, sM);
-            double fHigh = CoverBudget.LevelFractionMean(kc, CoverBudget.High, moistIdx, descHigh, ascHigh, sH);
+            double fLow = CoverBudget.LevelFractionMean(kc, CoverBudget.Low, moistIdx, desc, asc, sL, moistLift);
+            double fMid = CoverBudget.LevelFractionMean(kc, CoverBudget.Mid, moistIdx, descMid, ascMid, sM, moistLift);
+            double fHigh = CoverBudget.LevelFractionMean(kc, CoverBudget.High, moistIdx, descHigh, ascHigh, sH, moistLift);
             // the sea's temperature: the zonal sea, cooled off a west coast by upwelling (the eastern side of a basin, in the subtropics; 5a's Sst, built in 1a by C3)
             double sstDef = 0.0;
             if (Body.UpwellingK > 0.0 && oc > 0.0 && sub > 0.0 && Body.Grid != null)
@@ -1248,7 +1255,11 @@ namespace AtmoSim.Core
             // (12-01, PRUEFPROTOKOLL 467: and mostly in the systems' cold sectors, the cold air streaming over the sea (the cold-air outbreaks' stratocumulus); by
             // the sea's temperature alone it was one uniform sheet with a straight latitude edge, which the reference never shows)
             double coldSea = DMath.SmoothStep(279.0, 269.0, tSurf) * (0.1 + 0.9 * tOut.ColdSector);
-            double fSc = oc * DMath.Max(DMath.SmoothStep(0.3, 0.8, stab) * DMath.SmoothStep(0.5, 2.5, sstDef), 0.8 * coldSea);
+            // (12-01, PRUEFPROTOKOLL 520-521: 1a's C_total was 0.32 against 0.60-0.70: the sea's stratocumulus stood only off the upwelling coasts and over seas
+            // colder than 279 K. Now (1) under a stable cap over ANY sea a broken deck of Body.MarineScBase, closed toward the upwelling's cool water, and (2) in the
+            // systems' cold sectors over the sea the cold air's cells (the reference's southern ocean: wide textured fields behind the fronts) at Body.ColdAirCells)
+            double scStable = DMath.SmoothStep(0.3, 0.8, stab) * (Body.MarineScBase + (1.0 - Body.MarineScBase) * DMath.SmoothStep(0.5, 2.5, sstDef));
+            double fSc = oc * DMath.Max(DMath.Max(scStable, 0.8 * coldSea), Body.ColdAirCells * tOut.ColdSector * eqwT);
             // (5a step 1: the marine deck thins in the afternoon as the sun decouples it, thick at dawn; the 0.25 is not read at a source)
             fSc *= 1.0 - 0.25 * landForcing;
             if (fSc > fLow) fLow = fSc;
@@ -1274,7 +1285,7 @@ namespace AtmoSim.Core
             double rMid = kc.R0Mid * DMath.Min(1.0, moistIdx) * (1.0 - desc);
             // (coarse calibration 11-30: the rain starts a little before the middle level's full saturation, RainSurplusOffset of humidity, so a closed deck rains over
             // most of its area as the game's climate tests ask: 5 to 25 % of the planet, 4 to 25 % in the cold season)
-            double surplus = rMid + (1.0 - kc.R0Mid) / kc.ASatMid * ascMid - 1.0 + Body.RainSurplusOffset;
+            double surplus = rMid + (1.0 - kc.R0Mid) / kc.ASatMid * ascMidRain - 1.0 + Body.RainSurplusOffset;
             double deckSat = closedDeck, rainSheet = 0.0;
             {
                 double sw = Body.RainSoftness;
@@ -1305,7 +1316,9 @@ namespace AtmoSim.Core
                 // half a minute, a rim of half a kilometre, 0.13 of the low level's humidity in 13 s at 30 N)
                 // (and as the texel's share of the deck, min(low, middle), not through the rain's gate: that gate, 0.75 to 0.9 of the texel, amplifies the levels' change
                 // tenfold, and a gate of 0.45 to 0.9 still threefold; the sheet raised the low level's humidity map by 0.27 and 0.11 in 10 s at 16 S, B-1)
-                if (sky && surplus > -0.3) rainSheet = DMath.Min(fLow, fMid) * DMath.SmoothStep(-0.3, 0.0, surplus);
+                // (12-01, PRUEFPROTOKOLL 523, 534: the rim over 0.6 of surplus: with the templates' envelope at 1.2 the deck is closed beyond the band, and a rim of 0.3
+                // lay on it at the band's edge: the low humidity changed by 0.085 to 0.104 in 10 s of UT, the slew allows 0.08)
+                if (sky && surplus > -0.6) rainSheet = DMath.Min(fLow, fMid) * DMath.SmoothStep(-0.6, 0.0, surplus);
             }
             double pConv = cs > Body.CellRainThreshold ? ConvRateMmH * (cs - Body.CellRainThreshold) / (1.0 - Body.CellRainThreshold) : 0.0;
             // (1a, R7: rain only from a rain cloud) a shower needs its cumulus over the place: no rain where the cumuliform fraction is a few percent
@@ -1445,9 +1458,9 @@ namespace AtmoSim.Core
             w.LayerAmount = stratCover >= 0.989 ? 1.5 : DMath.Min(1.5, -DMath.Log(1.0 - stratCover) / 3.0);
             w.AscentLow = asc; w.AscentMid = ascMid; w.AscentHigh = ascHigh;
             // (the texel means, as the levels' fractions: B-1)
-            w.RhBudgetLow = CoverBudget.HumidityMean(kc, CoverBudget.Low, moistIdx, desc, asc, sL);
-            w.RhBudgetMid = CoverBudget.HumidityMean(kc, CoverBudget.Mid, moistIdx, descMid, ascMid, sM);
-            w.RhBudgetHigh = CoverBudget.HumidityMean(kc, CoverBudget.High, moistIdx, descHigh, ascHigh, sH);
+            w.RhBudgetLow = CoverBudget.HumidityMean(kc, CoverBudget.Low, moistIdx, desc, asc, sL, moistLift);
+            w.RhBudgetMid = CoverBudget.HumidityMean(kc, CoverBudget.Mid, moistIdx, descMid, ascMid, sM, moistLift);
+            w.RhBudgetHigh = CoverBudget.HumidityMean(kc, CoverBudget.High, moistIdx, descHigh, ascHigh, sH, moistLift);
             w.LevelLow = fLow; w.LevelMid = fMid; w.LevelHigh = fHigh; w.CumuliformFraction = fCu;
             w.Stability01 = stab; w.SeaTempK = tSurf - sstDef;
             w.MidSheetKind = tOut.MidSheetKind; w.HighSheetKind = tOut.HighSheetKind; w.ColdSector01 = tOut.ColdSector * eqwT;

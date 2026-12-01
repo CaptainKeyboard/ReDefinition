@@ -9,6 +9,22 @@ namespace AtmoSim.Core
     {
         [global::System.ThreadStatic] private static double[] WsScratch;
 
+        // The broad weak ascent's share of the amplitude; a static for the calibration measures of 1a's acceptance, set before any template is built.
+        // (12-01, PRUEFPROTOKOLL 522-534: 1.2, was 0.6 since the coarse calibration of 11-30: with it the planet's C_total was 0.32-0.36 against ISCCP's 0.675
+        // (1a: 0.60-0.70), the storm tracks 0.33-0.36; at 1.2 with its own rain channel (EnvelopeAscentMid, EnvelopeRainShare) and the other parts of rows 521-534:
+        // C_total 0.563, ocean 0.646, land 0.474, the sea raining 0.133 of the time)
+        public static double EnvelopeShareDefault = 1.2;
+
+        // The slabs' texture contrast (1: the factor 0.25 to 1.75 since 11-30); a static for the calibration measures. (12-01, PRUEFPROTOKOLL 529-531: 4: with the
+        // envelope at 1.2 the cumulus layer's type field correlated over 112-176 km against TypeMixTests' 130 / 120; at 4 53-81 km, and the factor reaches 0
+        // over part of the lattice, clear gaps in the envelope)
+        public static double TextureContrast = 4.0;
+
+        // The share of the envelope's middle-level ascent that counts for the rain, damped by the subtropical descent in the generator (PRUEFPROTOKOLL 531-532:
+        // 0 left the storm tracks' sea raining 0.056-0.074 of the time, Ellis et al. 2009 measure above 0.2 poleward of 40 degrees and 0.109 over the whole sea;
+        // 0.25: the sea 0.130, the ITCZ zone 0.203, the northern subtropics 0.034, the storm-track zones 0.096-0.120); a static for the calibration measures
+        public static double EnvelopeRainShare = 0.25;
+
         // One system, set up once per generation (SetupHemisphere). Lengths in metres, angles in radians; the frame is x east, y poleward (hemisphere-mirrored).
         public struct System
         {
@@ -33,7 +49,7 @@ namespace AtmoSim.Core
             public ulong Seed;                            // the system's own texture (it travels with the system)
             public double W;                              // the life window 0..1 (the fronts' nearness fades with it)
             public double WsMean;                         // the warm sector's mean share under the temperature envelope (the anomaly is centred on it)
-            public double EnvelopeShare;                  // the broad weak ascent's share of the amplitude (0.6; a test sets 0 to see the parts alone)
+            public double EnvelopeShare;                  // the broad weak ascent's share of the amplitude (EnvelopeShareDefault; a test sets 0 to see the parts alone)
             public double RadiusM, CullCos;               // the body's radius and the cosine of the cull distance's arc (Evaluate's cheap first test)
         }
 
@@ -133,7 +149,7 @@ namespace AtmoSim.Core
                     if (n > 0.0 && d < 0.0) sws += env;
                 }
             s.WsMean = sw > 0.0 ? sws / sw : 0.25;
-            s.EnvelopeShare = 0.6;
+            s.EnvelopeShare = EnvelopeShareDefault;
             s.RadiusM = radiusM;
             SetCull(ref s);
             return s;
@@ -189,6 +205,11 @@ namespace AtmoSim.Core
         public struct Output
         {
             public double AscentLow, AscentMid, AscentHigh;  // the slabs' ascent per level
+            // the middle level's ascent of the raining parts (the band, the shield, the head, the waves); the system's broad weak ascent is EnvelopeAscentMid, which
+            // rains only at a damped share (12-01, PRUEFPROTOKOLL 522, 532: counted in full it gave the planet 0.17 to 0.28 against about 0.1)
+            public double RainAscentMid;
+            // the envelope's own middle-level ascent (the generator lets it rain at a share damped by the subtropical descent, PRUEFPROTOKOLL 532)
+            public double EnvelopeAscentMid;
             public double Descent;                           // the dry slot (all levels)
             public double DryMid, DryHigh;                   // the sectors' drying aloft (middle and high level only)
             public double ColdSector, ColdFront, WarmFront;  // 0..1
@@ -199,7 +220,7 @@ namespace AtmoSim.Core
 
             public void Clear()
             {
-                AscentLow = AscentMid = AscentHigh = Descent = DryMid = DryHigh = 0.0;
+                AscentLow = AscentMid = AscentHigh = Descent = DryMid = DryHigh = RainAscentMid = EnvelopeAscentMid = 0.0;
                 ColdSector = ColdFront = WarmFront = 0.0;
                 MidSheetKind = HighSheetKind = MidSheetWeight = HighSheetWeight = 0.0;
                 P = DpdE = DpdN = TAnom = 0.0;
@@ -213,6 +234,8 @@ namespace AtmoSim.Core
                 AscentLow = DMath.Max(w * AscentLow, v * other.AscentLow);
                 AscentMid = DMath.Max(w * AscentMid, v * other.AscentMid);
                 AscentHigh = DMath.Max(w * AscentHigh, v * other.AscentHigh);
+                RainAscentMid = DMath.Max(w * RainAscentMid, v * other.RainAscentMid);
+                EnvelopeAscentMid = DMath.Max(w * EnvelopeAscentMid, v * other.EnvelopeAscentMid);
                 Descent = DMath.Max(w * Descent, v * other.Descent);
                 DryMid = DMath.Max(w * DryMid, v * other.DryMid);
                 DryHigh = DMath.Max(w * DryHigh, v * other.DryHigh);
@@ -268,26 +291,33 @@ namespace AtmoSim.Core
         // the texture's factor on a slab's amount at the point being evaluated (set by Evaluate; mean 1)
         // (computed on the first slab that needs it: the texture is three value-noise octaves, and most evaluated templates give a place no slab or one below the
         // level's present maximum even at the texture's largest factor 1.75; the timing gate 12-01)
-        [global::System.ThreadStatic] private static double texFactor, texU, texV;
+        [global::System.ThreadStatic] private static double texNoise, texU, texV;
         [global::System.ThreadStatic] private static ulong texSeed;
         [global::System.ThreadStatic] private static bool texReady;
 
-        private static void Slab(ref Output o, double a, double b, double t, double zL, double zM, double zH)
+        // envelope: the system's broad weak ascent (its middle-level ascent goes to EnvelopeAscentMid, not to the raining parts' RainAscentMid)
+        private static void Slab(ref Output o, double a, double b, double t, double zL, double zM, double zH, bool envelope = false)
         {
             if (!(a > 0.0)) return;
-            double top = 1.75 * a;
-            if (top <= o.AscentLow && top <= o.AscentMid && top <= o.AscentHigh) return;
+            // (the texture's largest factor: 1.75 at contrast 1, 1 + 0.75 c at the envelope's contrast c; a bound below it skipped slabs that would win, a step where
+            // the maxima crossed it, PRUEFPROTOKOLL 533)
+            double top = (1.0 + 0.75 * (envelope ? TextureContrast : 1.0)) * a;
+            if (top <= o.AscentLow && top <= o.AscentMid && top <= o.AscentHigh && top <= (envelope ? o.EnvelopeAscentMid : o.RainAscentMid)) return;
             if (!texReady)
             {
-                texFactor = 0.25 + 1.5 * (0.5 * Lattice(texU, texV, texSeed) + 0.3 * Lattice(2.03 * texU + 17.1, 2.03 * texV - 5.3, texSeed ^ 0x51UL)
-                    + 0.2 * Lattice(4.1 * texU - 9.7, 4.1 * texV + 3.1, texSeed ^ 0xA7UL));
+                texNoise = 0.5 * Lattice(texU, texV, texSeed) + 0.3 * Lattice(2.03 * texU + 17.1, 2.03 * texV - 5.3, texSeed ^ 0x51UL)
+                    + 0.2 * Lattice(4.1 * texU - 9.7, 4.1 * texV + 3.1, texSeed ^ 0xA7UL);
                 texReady = true;
             }
-            a *= texFactor;
+            // (12-01, PRUEFPROTOKOLL 533: the texture's contrast on the ENVELOPE alone (its gaps between fields); the bands, shields and heads keep the factor 0.25
+            // to 1.75 of 11-30: with the contrast on them their measured widths and edges left the 1b tests' bounds)
+            a *= DMath.Max(0.0, 1.0 + (envelope ? TextureContrast : 1.0) * 1.5 * (texNoise - 0.5));
             double aL = a * Window(b, t, zL), aM = a * Window(b, t, zM), aH = a * Window(b, t, zH);
             if (aL > o.AscentLow) o.AscentLow = aL;
             if (aM > o.AscentMid) o.AscentMid = aM;
             if (aH > o.AscentHigh) o.AscentHigh = aH;
+            if (envelope) { if (aM > o.EnvelopeAscentMid) o.EnvelopeAscentMid = aM; }
+            else if (aM > o.RainAscentMid) o.RainAscentMid = aM;
         }
 
         private static void Kinds(ref Output o, double aM, double depth, double aH, double cs)
@@ -472,13 +502,14 @@ namespace AtmoSim.Core
             }
 
             // ---- the system's broad weak ascent (coarse calibration 11-30): a cyclone lifts a wide area weakly, not only its bands and head, so broken cloud fields
-            // stand around it (the storm tracks are cloudy far beyond the fronts); 0.35 of the amplitude over 1.8 L, low and middle levels ----
+            // stand around it (the storm tracks are cloudy far beyond the fronts); EnvelopeShare of the amplitude (1.2 since 12-01) over 2.5 L, low and middle levels,
+            // textured at TextureContrast, raining only through its own damped channel (EnvelopeAscentMid) ----
             if (headOn > 0.0 || frontsOn > 0.0)
             {
                 // (tapered to zero by 3.8 L, inside the cull at 4 L or more: the Gaussian alone was still 0.08 of the amplitude there, a step of 0.027 of ascent in one
                 // second where a system's cull radius passed a place, TheSkyMapsLeaveTheOtherMapsAsTheyWere... 11-30)
                 double env = DMath.Exp(-(rho * rho) / (6.25 * L * L)) * (1.0 - DMath.SmoothStep(2.5 * L, 3.8 * L, rho)) * DMath.Max(headOn, frontsOn);
-                Slab(ref o, s.EnvelopeShare * s.Amp * env, 0.05, 0.7, zL, zM, zH);
+                Slab(ref o, s.EnvelopeShare * s.Amp * env, 0.05, 0.7, zL, zM, zH, true);
             }
 
             // ---- dry slot: a wedge from T along its axis, opening away from T ----

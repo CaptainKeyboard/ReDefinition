@@ -190,6 +190,9 @@ namespace AtmoSim.Core
         // (coarse calibration 11-30: a flat-topped life window, rising and falling over 0.3 of the life each, so a system is near full strength for most of its
         // life; the sin^2 window left most systems at a third of their strength at any time, PrintAmplitudes 11-30)
         public double WindowRise = 0.3;
+        // Item 1a's non-ascent cloud (PRUEFPROTOKOLL 521): the share of a stable sea under its cap that holds a broken stratocumulus deck away from the upwelling (which
+        // closes it toward 1), and the share of a system's cold sector over the sea that the cold air's cells cover. 0 / 0: the state before (C_total 0.32).
+        public double MarineScBase = 0.5, ColdAirCells = 0.6;
         public double SystemPoleFadeLo = 1.0, SystemPoleFadeHi = 1.35;
         // R3b: mature-stage structure of a system as a function of its life phase: a cloud spiral around the low (windings grow with the age) and a dry slot (a clear wedge between
         // the cold-front band and the cloud head). Amplitudes are shares of the available moisture; the spiral radius is SpiralRadiusFactor times the half-length of the system.
