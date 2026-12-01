@@ -958,8 +958,14 @@ namespace AtmoSim.Core
             double fWarm = 0, fCold = 0, fSurf = 0, fAmp = 0;
             // Item 1b: the synoptic templates of this hemisphere (the parents and their children): ascent per level, the dry slot and the sectors' drying aloft, the
             // fronts, the kinds of the sheets, and the pressure and temperature (the wind and the front strength only)
+            // the convergence belt and the subtropical descent (before the templates: the descent cuts the systems' envelope, PRUEFPROTOKOLL 538)
+            double belt, sub, itczM;
+            BeltTerms(f, latRad, lonRad, la, sinLat, cosLat, moist, out belt, out sub, out itczM);
+            // (linear in the descent: a smooth step 0.25-0.75 of it gave the storm tracks' rain 0.14-0.21 but steepened the cut's edge, LowStratiformAmount
+            // 0.082 in 10 s, PRUEFPROTOKOLL 539)
+            double envCut = DMath.Min(1.0, sub);
             var tOut = TemplateScratch;
-            tOut.Clear();
+            tOut.Clear(envCut);
             // (12-01, the owner's red box on ref-cmp-1: a hemisphere's templates hand over to the other's across the equator, own weight
             // smoothstep(-0.1, 0.1, |lat|), the other's its complement, so both sides of the equator see the same blend; taken from the sample's hemisphere
             // alone, a system's parts that reach across the equator (its dry slot, its sectors, its pressure, which the equator fade eqwT does not cover)
@@ -978,7 +984,7 @@ namespace AtmoSim.Core
             }
             if (blendEq)
             {
-                var tOther = new SynopticTemplate.Output(); tOther.Clear();
+                var tOther = new SynopticTemplate.Output(); tOther.Clear(envCut);
                 for (int jj = 0; jj < nT; jj++)
                 {
                     ref SynopticTemplate.System ts = ref f.Tmpl[tOtherBase + jj];
@@ -1014,8 +1020,6 @@ namespace AtmoSim.Core
             double e = DMath.Exp(0.07 * (tSurf - Body.SurfaceMeanK));
             double hT = e / (1.0 + e);
             bool r2itcz = Body.Round2Itcz;
-            double belt, sub, itczM;
-            BeltTerms(f, latRad, lonRad, la, sinLat, cosLat, moist, out belt, out sub, out itczM);
             double beltMoist = r2itcz ? 0.2 + 0.8 * itczM : 0.5 + 0.5 * itczM;
             // Hrel: the relative-humidity proxy from the moisture source (lift brings air to saturation at any temperature);
             // the amount of water follows the temperature through h_T. humidity = h_T Hrel feeds the instability, dust and the profile;
@@ -1058,7 +1062,8 @@ namespace AtmoSim.Core
             // (12-01, PRUEFPROTOKOLL 522: the rain's surplus reads the raining parts' ascent; the systems' broad weak ascent makes cloud, not rain)
             // (PRUEFPROTOKOLL 532: and the envelope's ascent at its rain share, damped by the subtropical descent: the cyclone's wide shield rains lightly over much
             // of the storm track (Ellis et al. 2009: above 0.2 of the time poleward of 40), the subtropics stay dry)
-            double envRain = SynopticTemplate.EnvelopeRainShare * tOut.EnvelopeAscentMid * (1.0 - DMath.Min(1.0, sub));
+            // (the envelope's ascent is cut by the subtropical descent already, Output.EnvelopeCut)
+            double envRain = SynopticTemplate.EnvelopeRainShare * tOut.EnvelopeAscentMid;
             double ascMidRain = DMath.Min(1.4, DMath.Max(tOut.RainAscentMid, envRain) * eqwT * keep + sysM);
             // the descent, in every sample (a high, the subtropical descent, the dry slot, and the polar descent over ice land: the caps' clear areas, 1a section 3)
             // (1b F7: the pressure never feeds the descent; the descent is the named parts: the subtropical descent, the dry slot, the polar descent)
@@ -1178,16 +1183,16 @@ namespace AtmoSim.Core
             if (tOut.AscentLow + tOut.AscentMid + tOut.AscentHigh + sysL + sysM + sysH > 1e-4)
             {
                 double texel = DMath.TwoPi * a / 512.0, dd = 0.5 * texel;
-                var oE = new SynopticTemplate.Output(); oE.Clear();
-                var oN = new SynopticTemplate.Output(); oN.Clear();
-                var oW = new SynopticTemplate.Output(); oW.Clear();
-                var oS = new SynopticTemplate.Output(); oS.Clear();
+                var oE = new SynopticTemplate.Output(); oE.Clear(envCut);
+                var oN = new SynopticTemplate.Output(); oN.Clear(envCut);
+                var oW = new SynopticTemplate.Output(); oW.Clear(envCut);
+                var oS = new SynopticTemplate.Output(); oS.Clear(envCut);
                 double hLat = dd / a, hLon = dd / (a * DMath.Max(cosLat, 0.05));
                 double sinN = DMath.Sin(latRad + hLat), cosN = DMath.Cos(latRad + hLat), sinS = DMath.Sin(latRad - hLat), cosS = DMath.Cos(latRad - hLat);
-                var pE = new SynopticTemplate.Output(); pE.Clear();
-                var pN = new SynopticTemplate.Output(); pN.Clear();
-                var pW = new SynopticTemplate.Output(); pW.Clear();
-                var pS = new SynopticTemplate.Output(); pS.Clear();
+                var pE = new SynopticTemplate.Output(); pE.Clear(envCut);
+                var pN = new SynopticTemplate.Output(); pN.Clear(envCut);
+                var pW = new SynopticTemplate.Output(); pW.Clear(envCut);
+                var pS = new SynopticTemplate.Output(); pS.Clear(envCut);
                 for (int pass = 0; pass < (blendEq ? 2 : 1); pass++)
                 {
                     int b0 = pass == 0 ? tBase : tOtherBase;

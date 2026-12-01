@@ -13,7 +13,11 @@ namespace AtmoSim.Core
         // (12-01, PRUEFPROTOKOLL 522-534: 1.2, was 0.6 since the coarse calibration of 11-30: with it the planet's C_total was 0.32-0.36 against ISCCP's 0.675
         // (1a: 0.60-0.70), the storm tracks 0.33-0.36; at 1.2 with its own rain channel (EnvelopeAscentMid, EnvelopeRainShare) and the other parts of rows 521-534:
         // C_total 0.563, ocean 0.646, land 0.474, the sea raining 0.133 of the time)
-        public static double EnvelopeShareDefault = 1.2;
+        // (PRUEFPROTOKOLL 538-539: 1.6 since the subtropical descent cuts the envelope (Output.EnvelopeCut): the cut took C_total to 0.485; 2.2 gave 0.598 but
+        // its taper between 2.5 and 3.8 L, twice as steep in absolute ascent, raised the low level's budget 0.09 in 10 s where a system passed (the map smoothness
+        // test's bound 0.08); at 1.6 C_total 0.542, ocean 0.615, land 0.463, the high cloud's tropical mean (30 S-30 N) about 0.27 against ISCCP's 0.244 and
+        // MODIS' 0.260 (Wright et al. 2020), the subtropics 20-40 its minimum 0.12-0.18)
+        public static double EnvelopeShareDefault = 1.6;
 
         // The slabs' texture contrast (1: the factor 0.25 to 1.75 since 11-30); a static for the calibration measures. (12-01, PRUEFPROTOKOLL 529-531: 4: with the
         // envelope at 1.2 the cumulus layer's type field correlated over 112-176 km against TypeMixTests' 130 / 120; at 4 53-81 km, and the factor reaches 0
@@ -23,7 +27,8 @@ namespace AtmoSim.Core
         // The share of the envelope's middle-level ascent that counts for the rain, damped by the subtropical descent in the generator (PRUEFPROTOKOLL 531-532:
         // 0 left the storm tracks' sea raining 0.056-0.074 of the time, Ellis et al. 2009 measure above 0.2 poleward of 40 degrees and 0.109 over the whole sea;
         // 0.25: the sea 0.130, the ITCZ zone 0.203, the northern subtropics 0.034, the storm-track zones 0.096-0.120); a static for the calibration measures
-        public static double EnvelopeRainShare = 0.25;
+        // (PRUEFPROTOKOLL 538-539: 0.1875 = 0.25 x 1.2 / 1.6 with the envelope at 1.6: the same rain drive, the sea raining 0.132 of the time; 0.25 at 1.8 gave 0.187)
+        public static double EnvelopeRainShare = 0.1875;
 
         // One system, set up once per generation (SetupHemisphere). Lengths in metres, angles in radians; the frame is x east, y poleward (hemisphere-mirrored).
         public struct System
@@ -218,8 +223,13 @@ namespace AtmoSim.Core
             public double P, DpdE, DpdN;                     // pressure anomaly (Pa) and its gradient (Pa/m, east and north)
             public double TAnom;                             // temperature anomaly (K)
 
-            public void Clear()
+            // an INPUT to the evaluation: the share of the envelope's ascent the place's subtropical descent removes (0 to 1; the generator's 1 - sub damping,
+            // PRUEFPROTOKOLL 538: the broad weak ascent of a cyclone does not happen inside the subtropical highs' subsidence; set by Clear)
+            public double EnvelopeCut;
+
+            public void Clear(double envelopeCut = 0.0)
             {
+                EnvelopeCut = envelopeCut < 0.0 ? 0.0 : (envelopeCut > 1.0 ? 1.0 : envelopeCut);
                 AscentLow = AscentMid = AscentHigh = Descent = DryMid = DryHigh = RainAscentMid = EnvelopeAscentMid = 0.0;
                 ColdSector = ColdFront = WarmFront = 0.0;
                 MidSheetKind = HighSheetKind = MidSheetWeight = HighSheetWeight = 0.0;
@@ -298,6 +308,7 @@ namespace AtmoSim.Core
         // envelope: the system's broad weak ascent (its middle-level ascent goes to EnvelopeAscentMid, not to the raining parts' RainAscentMid)
         private static void Slab(ref Output o, double a, double b, double t, double zL, double zM, double zH, bool envelope = false)
         {
+            if (envelope) a *= 1.0 - o.EnvelopeCut;
             if (!(a > 0.0)) return;
             // (the texture's largest factor: 1.75 at contrast 1, 1 + 0.75 c at the envelope's contrast c; a bound below it skipped slabs that would win, a step where
             // the maxima crossed it, PRUEFPROTOKOLL 533)
@@ -502,7 +513,7 @@ namespace AtmoSim.Core
             }
 
             // ---- the system's broad weak ascent (coarse calibration 11-30): a cyclone lifts a wide area weakly, not only its bands and head, so broken cloud fields
-            // stand around it (the storm tracks are cloudy far beyond the fronts); EnvelopeShare of the amplitude (1.2 since 12-01) over 2.5 L, low and middle levels,
+            // stand around it (the storm tracks are cloudy far beyond the fronts); EnvelopeShare of the amplitude (1.6 since 12-01, cut by the subtropical descent) over 2.5 L, low and middle levels,
             // textured at TextureContrast, raining only through its own damped channel (EnvelopeAscentMid) ----
             if (headOn > 0.0 || frontsOn > 0.0)
             {

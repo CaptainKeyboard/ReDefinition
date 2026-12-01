@@ -137,6 +137,9 @@ namespace ReDefinition.Tests.Atmospheres.T09
             var zc = new double[7]; var zw = new double[7];
             var hist = new double[10]; double histW = 0;
             var zo = new double[7]; var zr = new double[7];
+            var bo = new double[18]; var br = new double[18]; var bc = new double[18]; var bw = new double[18]; var bv = new double[18];
+            var bl = new double[18]; var bm = new double[18]; var bh = new double[18]; var bu = new double[18];
+            var bsl = new double[18]; var bsc = new double[18];
             double all = 0, cov = 0, ocW = 0, ocC = 0, laW = 0, laC = 0, lo = 0, mi = 0, hi = 0, cu = 0, op = 0;
             for (int k = 0; k < 12; k++)
             {
@@ -156,6 +159,11 @@ namespace ReDefinition.Tests.Atmospheres.T09
                         laW += wgt * (1 - w.OceanFraction); laC += wgt * (1 - w.OceanFraction) * w.Coverage;
                         zc[z] += wgt * w.Coverage; zw[z] += wgt;
                         if (w.OceanFraction > 0.5) { zo[z] += wgt; if (w.PrecipMmH > 0.1) zr[z] += wgt; }
+                        int b10 = Math.Min(17, (int)((latDeg + 90.0) / 10.0));
+                        if (w.OceanFraction > 0.5) { bo[b10] += wgt; if (w.PrecipMmH > 0.1) { br[b10] += wgt; if (w.ConvectiveShare > 0.5) bv[b10] += wgt; } }
+                        bc[b10] += wgt * w.Coverage; bw[b10] += wgt;
+                        bl[b10] += wgt * w.LevelLow; bm[b10] += wgt * w.LevelMid; bh[b10] += wgt * w.LevelHigh; bu[b10] += wgt * w.CumuliformFraction;
+                        if (w.OceanFraction > 0.5) { bsl[b10] += wgt * w.LevelLow; bsc[b10] += wgt * w.Coverage; }
                         if (Math.Abs(latDeg) > 35.0 && Math.Abs(latDeg) < 60.0) { hist[Math.Min(9, (int)(w.Coverage * 10.0))] += wgt; histW += wgt; }
                     }
                 }
@@ -171,6 +179,19 @@ namespace ReDefinition.Tests.Atmospheres.T09
             var rz = new System.Text.StringBuilder();
             double ro = 0, rr = 0;
             for (int z = 0; z < 7; z++) { rz.Append(edges[z] + ".." + edges[z + 1] + ": " + (zo[z] > 0 ? zr[z] / zo[z] : 0).ToString("F3") + "  "); ro += zo[z]; rr += zr[z]; }
+            var bands = new System.Text.StringBuilder();
+            for (int q = 0; q < 18; q++) bands.Append((q * 10 - 90) + ": " + (bo[q] > 0 ? br[q] / bo[q] : 0).ToString("F2") + "/" + (bw[q] > 0 ? bc[q] / bw[q] : 0).ToString("F2") + "  ");
+            tc.WriteLine("by 10 degrees from 90 S (sea rain frequency / all-surface cover): " + bands);
+            var conv = new System.Text.StringBuilder();
+            for (int q = 0; q < 18; q++) conv.Append((q * 10 - 90) + ": " + (bo[q] > 0 ? bv[q] / bo[q] : 0).ToString("F2") + "  ");
+            tc.WriteLine("by 10 degrees, the sea's convective rain frequency (convective share > 0.5): " + conv);
+            var lev = new System.Text.StringBuilder();
+            for (int q = 0; q < 18; q++)
+                lev.Append((q * 10 - 90) + ": " + (bl[q] / bw[q]).ToString("F2") + "/" + (bm[q] / bw[q]).ToString("F2") + "/" + (bh[q] / bw[q]).ToString("F2") + "/" + (bu[q] / bw[q]).ToString("F2") + "  ");
+            tc.WriteLine("by 10 degrees, low / middle / high / cumuliform: " + lev);
+            var sea = new System.Text.StringBuilder();
+            for (int q = 0; q < 18; q++) sea.Append((q * 10 - 90) + ": " + (bo[q] > 0 ? bsl[q] / bo[q] : 0).ToString("F2") + "/" + (bo[q] > 0 ? bsc[q] / bo[q] : 0).ToString("F2") + "  ");
+            tc.WriteLine("by 10 degrees over the sea, low / total: " + sea);
             tc.WriteLine("rain frequency over the sea (> 0.1 mm/h) by zone: " + rz + "; all the sea " + (rr / ro).ToString("F3") + " (Ellis et al. 2009: 0.109, rain alone 0.087; above 0.2 in the ITCZ and poleward of 40)");
         }
 

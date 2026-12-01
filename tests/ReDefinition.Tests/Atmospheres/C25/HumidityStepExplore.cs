@@ -30,7 +30,13 @@ namespace ReDefinition.Tests.Atmospheres.C25
                 SkyColumn.Derive(g.Body, ref w, out c);
                 TestContext.WriteLine("ut " + ut + ": rh low " + c.RhLow.ToString("F4") + ", level low " + w.LevelLow.ToString("F4") + " mid " + w.LevelMid.ToString("F4")
                     + ", descent " + w.Descent01.ToString("F4") + ", rain sheet " + w.RainSheet01.ToString("F4") + ", precip " + w.PrecipMmH.ToString("F4") + ", uplift "
-                    + w.Uplift.ToString("F4") + ", cover " + w.Coverage.ToString("F4") + ", lift sat " + w.LiftSat01.ToString("F4"));
+                    + w.Uplift.ToString("F4") + ", cover " + w.Coverage.ToString("F4") + ", lift sat " + w.LiftSat01.ToString("F4")
+                    + ", ascent low " + w.AscentLow.ToString("F4") + " mid " + w.AscentMid.ToString("F4"));
+                var parts = new double[64];
+                g.DebugTemplateAscents(lat, lon, ut, parts);
+                var sb = new System.Text.StringBuilder();
+                for (int k = 0; k < parts.Length; k++) if (parts[k] > 1e-3) sb.Append(k + ":" + parts[k].ToString("F4") + " ");
+                TestContext.WriteLine("   templates' low ascent (uncut): " + sb);
             }
         }
     }

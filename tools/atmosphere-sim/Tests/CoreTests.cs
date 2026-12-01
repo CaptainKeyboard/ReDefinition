@@ -720,7 +720,8 @@ namespace AtmoSim.Tests
         public const ulong GoldenRound6Hash = 0x73D7A413FAF12D5EUL; // 20 000 queries (77, 3.0e7), Kerbin-like set, seed 1, the levers of tuning round 6 (Round6())
         // WOLKEN-KONZEPT F1-D8 (2026-11-29: the cloud's presence by the relative humidity, the land's moisture floor, the rain rate by the water, the deck's wider rim, the dry slot
         // on the cover and the rain; the land floor on the lift only, not on the surface humidity). Before: 0xC4D89354EFEF8630.
-        public const ulong GoldenRound7Hash = 0x1620F4E201E1756EUL; // (12-01: 1a's cover and rain toward sourced climatology: the templates' envelope 1.2 raining at 0.25 damped
+        public const ulong GoldenRound7Hash = 0x562ED3E9F87047E5UL; // (12-01, PRUEFPROTOKOLL 538-539: the subtropical descent cuts the envelope, the envelope 1.6 raining at 0.1875;
+        // before: 0x1620F4E201E1756E) (12-01: 1a's cover and rain toward sourced climatology: the templates' envelope 1.2 raining at 0.25 damped
         // by the subtropical descent, the texture contrast 4 on the envelope alone with its slabs' true bound, the sea's stratocumulus under any stable cap and the cold air's cells, the rain sheet's rim 0.6, the
         // ascent term by the lifted air's water, PRUEFPROTOKOLL 521-532; before 0xE663DE9A963C4F7A from 1b's comma head winding inward, k 0.16 to 0.26, 2 pi / 3.5 pi, ridges 0.25 r + 1.5 texels; before
         // 0x797AB4D023B8D762 from item 9 step 3, the convective systems frozen at birth and found whole by the per-row co-moving index; before
