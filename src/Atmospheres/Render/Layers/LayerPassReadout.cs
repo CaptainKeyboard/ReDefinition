@@ -62,10 +62,22 @@ namespace ReDefinition.Atmospheres
                 m = material;
             }
 
-            public float Float(string name) { return m.GetFloat(name); }
-            public Vector4 Vector(string name) { return m.GetVector(name); }
-            public Vector4[] Array(string name) { return m.GetVectorArray(name); }
-            public Matrix4x4 Matrix(string name) { return m.GetMatrix(name); }
+            // The shader reads a uniform from the material where the material holds it, else from the globals (Shader.SetGlobal*: the cloud field's _FieldP,
+            // _FieldHL, the sun map's ...). The material's getters return 0 for a uniform set only globally, so until 12-01 every global read back as 0 with no
+            // failure named (PRUEFPROTOKOLL 496: _FieldP and _FieldHL stood at 0 in every dump and looked like a field switched off). Now a material value of 0
+            // (or none) is read again from the globals: a uniform set to exactly 0 on the material while a global holds another value reads the global's
+            // (the material's getters cannot tell "set to 0" from "not set"; the pass sets none of its uniforms both ways).
+            public float Float(string name) { float v = m.GetFloat(name); return v != 0f ? v : Shader.GetGlobalFloat(name); }
+            public Vector4 Vector(string name) { Vector4 v = m.GetVector(name); return v != Vector4.zero ? v : Shader.GetGlobalVector(name); }
+            public Vector4[] Array(string name)
+            {
+                Vector4[] v = null;
+                // an array never set on the material throws in the engine: the global's then (a throw there is named in readFailures by the caller)
+                try { v = m.GetVectorArray(name); }
+                catch (System.Exception) { }
+                return v ?? Shader.GetGlobalVectorArray(name);
+            }
+            public Matrix4x4 Matrix(string name) { Matrix4x4 v = m.GetMatrix(name); return v != Matrix4x4.zero ? v : Shader.GetGlobalMatrix(name); }
             public bool KeywordOn(string name)
             {
                 return m.IsKeywordEnabled(name);
@@ -74,7 +86,7 @@ namespace ReDefinition.Atmospheres
 
             public string Texture(string name)
             {
-                Texture t = m.GetTexture(name);
+                Texture t = m.GetTexture(name) ?? Shader.GetGlobalTexture(name);
                 if (t == null) return null;
                 var t3 = t as Texture3D;
                 var ta = t as Texture2DArray;

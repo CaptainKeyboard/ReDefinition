@@ -1050,12 +1050,15 @@ namespace ReDefinition.Atmospheres
             return T09Environment.Read();
         }
 
+        internal const string TuneAidMode = "layers.aidMode";
+
         // The layer shader's aid picture 1 (optical depth as a heat map over the scene); the module fills the frame's other fields every frame but not this one.
         public bool AidOn()
         {
             OwnCloudModule m = OwnCloudModule.Current;
             if (m == null || m.Renderer == null || !m.Renderer.Ready || m.Stats.Mode == "off") return false;
-            m.Frame.AidMode = 1;
+            // layers.aidMode (PRUEFPROTOKOLL 498): 1 the optical depth's heat map (the default), 3 the pass's opacity 1 - T as an opaque grey (the probe's aidalpha)
+            m.Frame.AidMode = (int)Tuning.Get(TuneAidMode, 1f);
             return true;
         }
 

@@ -180,6 +180,8 @@ namespace ReDefinition.Atmospheres
                     ForceTuning(EdgeSettings.TuneEdgeAdaptive, 1f);
                     break;
                 case "heightoff":
+                // PRUEFPROTOKOLL 494: the same switches in every view (heightoff is measured inside only): does the height variation's reach draw the grey wall at the horizon?
+                case "heightall":
                     UseOwn();
                     SetSetting(AtmospheresSettings.Keys.CloudBaseVariation, 0.0);
                     SetSetting(AtmospheresSettings.Keys.CloudBasePhysics, 0.0);

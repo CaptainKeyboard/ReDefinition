@@ -142,6 +142,7 @@ namespace ReDefinition.Atmospheres
                 case "sunread":
                 case "sundiff":
                 case "sunmarch":
+                case "aidalpha":
                 case "ls3":
                 case "ls4":
                 case "lc10":
@@ -478,6 +479,8 @@ namespace ReDefinition.Atmospheres
                 case "sundiff": ForceTuning(SunMap.TuneReadKey, 2f); break;
                 // the ground's shadow marched per pixel as before the read became the default (12-01)
                 case "sunmarch": ForceTuning(SunMap.TuneReadKey, 0f); break;
+                // PRUEFPROTOKOLL 498: the aid picture as the pass's opacity 1 - T (opaque grey, no light): the rendered cover against the maps' share
+                case "aidalpha": ForceTuning(KspT09World.TuneAidMode, 3f); break;
                 case "ls3": ForceTuning(OwnCloudOptions.TuneLightStride, 3f); break;
                 case "ls4": ForceTuning(OwnCloudOptions.TuneLightStride, 4f); break;
                 case "lc10": ForceTuning(OwnCloudOptions.TuneLightCutoff, 0.10f); break;                // PRUEFPROTOKOLL 345, 346 (the planet tile without cloud at 300 km after the far views): noshell with the scene's depth not limiting the march. Cloud in the

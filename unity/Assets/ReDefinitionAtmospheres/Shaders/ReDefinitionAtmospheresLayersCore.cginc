@@ -489,7 +489,11 @@
                 // every tap of a march to a light after its first ones, CloudLight's LightTau). They are the body's detail as the erosion is the map path's, which those
                 // taps do not read either; a body read them at EVERY tap, about half of a tap's texture reads (PRUEFPROTOKOLL 401: the light march is what keeps a sky
                 // full of cloud below 48 fps).
-                float2 fine = _CellE[li].z > 0.0 && _NoiseP.x > 0.5 && light != 1 ? CellFineBulges(li, pc) : float2(0.0, 0.0);
+                // ITEM 3.4's named fallback (konzepte/3.md; 2b, 12-01: I1 cost 0.6 to 1.3 ms over the estimate): the fine bulges are dropped where the pixel's footprint
+                // exceeds half the finer octave's size, 0.137 x the cumuliform period / 2 (below the pixel they are the history's noise, not a shape)
+                float finePeriod = _NoiseR.z * (_LayerD[li].y > 0 ? 1.0 / _LayerD[li].y : 250.0);
+                bool fineSeen = gNoiseFoot < 0.0685 * finePeriod;
+                float2 fine = _CellE[li].z > 0.0 && _NoiseP.x > 0.5 && light != 1 && fineSeen ? CellFineBulges(li, pc) : float2(0.0, 0.0);
                 s = CellBody(li, s, fine, (ty.tp - ty.b) * (outer - inner));
             }
             return lerp(s, farShare, farW);
@@ -710,8 +714,11 @@
             // strata instead of by chance (the cloud's entry, its light at the sample's depth and the hit or miss of a thin rim all depend on that offset).
             float jitterValue = frac((DEV(_DitherP.z, 3.0) < 1.5 ? DitherHash(pixel) : (DEV(_DitherP.z, 3.0) < 2.5 ? Ign(pixel, 0.0) : DitherBlue(pixel))) + _DitherP.x);
             float jitter = lerp(0.5, jitterValue, _StepP.y);
-            // the carried field's phase of this pixel in a fade (WOLKEN-KONZEPT N2, FieldCloud): its own sequence (the interleaved gradient noise by frame), not the step's
-            gPhasePick = frac(Ign(pixel, _StepP.z));
+            // the carried field's phase in a fade (WOLKEN-KONZEPT N2, FieldCloud): ONE pick a frame for every pixel, the golden ratio's sequence over the frames, so
+            // the history blends the two phases in time as it blends the step's jitter. A per-pixel pick leaves a screen pattern wherever the two phases differ and
+            // the reconstruction's and the upscaler's neighbourhood clamp keep it: the interleaved gradient noise stood as a diagonal HATCH (the storm sky's
+            // cumulonimbus layer from above, PRUEFPROTOKOLL 494), the blue-noise tile as a DOT GRID (PRUEFPROTOKOLL 497)
+            gPhasePick = frac(0.61803399 * _StepP.z + 0.5);
             int maxSteps = (int)_MarchP.x;
             float leapMax = max(_SkipP.x, 1.0);
             float lightCut = _SkipP.y;
@@ -1071,6 +1078,8 @@
                 return float4(c / s * r.alpha, r.alpha);
             }
             if (aid > 0.5 && aid < 1.5) return float4(Heat((log10(max(r.tau, 1e-4)) + 3.0) / 4.5) * step(1e-4, r.tau), r.alpha);
+            // aid 3 (PRUEFPROTOKOLL 498): the pass's opacity 1 - T as an opaque grey, no scene and no light: the rendered cover per pixel against the maps' share
+            if (aid > 2.5 && aid < 3.5) return float4(r.alpha.xxx, 1.0);
             if (r.weightSum > 1e-9) dist = r.distSum / r.weightSum;
             return float4(r.rgb, r.alpha);
         }
