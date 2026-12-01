@@ -41,6 +41,9 @@ namespace AtmoSim.Tests
             var s = Mature();
             // (the band alone: since the coarse calibration 11-30 the system's broad weak ascent, textured up to 1.05 of the amplitude, lies under all parts)
             s.EnvelopeShare = 0.0;
+            // (and without the comma head: since 12-01 its spiral winds 2 pi when mature, and its outer arm crosses the band's first L, which the width measure took for
+            // the band)
+            s.PhiMax = 0.0;
             // walk along the band's straight direction and find, at each distance, the across-band extent where the band (ColdFront) exceeds 0.5
             double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
             double lastOn = 0.0, maxWidth = 0.0, offsetNear = double.NaN, offsetFar = double.NaN;

@@ -90,15 +90,20 @@ namespace AtmoSim.Core
             s.C = 0.15 + 0.2 * h[6];
             s.Lw = 1.2 * L;
             s.X0 = (0.3 + 0.3 * h[7]) * s.Lw;
-            // comma head: the low moves poleward-west of T with the age; the spiral winds up (pi when mature, 2.5 pi occluded and in decay)
+            // comma head: the low moves poleward-west of T with the age; the spiral winds up (2 pi when mature, 3.5 pi occluded and in decay)
+            // (12-01, owner on the far1000 picture "einen richtigen Wirbel mit mehreren Armen seh ich noch keinen"; the offline maps showed every head as ONE fat
+            // C of constant radius around a dark hole: k 0.08 to 0.15 shrank a winding only to 0.4 to 0.6 of its radius, and ridges 0.25 r + 3 texels wide filled
+            // the gap, over half a turn when mature. The reference's southern-ocean vortices wind 1.5 to 2 turns of thin bands with dark gaps between. Now k 0.16
+            // to 0.26 (a winding 0.2 to 0.37 of the one outside it), ridges 0.25 r + 1.5 texels (LogSpiral), 2 pi mature, 3.5 pi occluded: a head of 12 to 21
+            // texels shows two windings with a gap on the 512 map; the smallest heads (7 texels) stay one curl, below the map's resolution.)
             double gHeadOld = s.GO + s.GD;
             s.Cx = L * (-0.15 * s.GM - 0.3 * gHeadOld);
             s.Cy = L * (0.15 * s.GM + 0.35 * gHeadOld);
             if (headOnly) { s.Cx = 0.0; s.Cy = 0.0; }
             s.Rh = L * (0.35 + 0.25 * h[8]);
-            s.K = 0.11 * (0.7 + 0.7 * h[9]);
+            s.K = 0.2 * (0.8 + 0.5 * h[9]);
             s.Phi0 = DMath.Atan2(s.CosTw, s.SinTw);   // the warm front's direction as a math angle (x east, y poleward)
-            s.PhiMax = headOnly ? 2.5 * DMath.Pi : DMath.Pi * s.GM + 2.5 * DMath.Pi * (s.GO + s.GD);
+            s.PhiMax = headOnly ? 3.5 * DMath.Pi : 2.0 * DMath.Pi * s.GM + 3.5 * DMath.Pi * (s.GO + s.GD);
             // dry slot: the bisector of the band's direction and the direction from T to the low
             double ax = -s.SinTc, ay = -s.CosTc;
             double cl = DMath.Sqrt(s.Cx * s.Cx + s.Cy * s.Cy);
@@ -226,7 +231,7 @@ namespace AtmoSim.Core
         public static double MinWidthM(double radiusM) { return 3.0 * DMath.TwoPi * radiusM / 512.0; }
 
         // A log spiral's ridge nearness at a point given in polar coordinates about its centre: the ridge is r = rh exp(-k phi) for phi in [0, phiMax], phi counted
-        // counter-clockwise from phi0; up to three windings are tested and the nearest kept. Returns 0..1 (1 on the ridge), with the ridge's width 0.25 r + minW and a
+        // counter-clockwise from phi0; up to three windings are tested and the nearest kept. Returns 0..1 (1 on the ridge), with the ridge's width 0.25 r + minW / 2 and a
         // fade over the last half turn. Shared with item 9's cyclone bands (I9).
         public static double LogSpiral(double r, double psi, double rh, double k, double phi0, double phiMax, double minW)
         {
@@ -239,7 +244,10 @@ namespace AtmoSim.Core
                 double phi = phiBase + n * DMath.TwoPi;
                 if (phi > phiMax) break;
                 double rr = rh * DMath.Exp(-k * phi);
-                double w = 0.25 * rr + minW;
+                // (12-01: 0.25 r + half the minimum width, 1.5 texels: the 0.25 r + 3 texels before filled the gap between two windings, comma head above; 0.15
+                // and 0.2 r took the head's outer arm, where its rain falls, below the planet's rain share of 0.05 at UT 1767600, MapSkyRainTests (0.0493, 0.0498);
+                // with a winding 0.2 to 0.37 of the one outside, the gap stays open for heads beyond about 12 texels)
+                double w = 0.25 * rr + 0.5 * minW;
                 double dr = (r - rr) / w;
                 // (the start ramp is 0 at phi = 0: the ray psi = phi0 is where a winding begins, and a ramp that started above 0 put a step along that ray)
                 double v = DMath.Exp(-dr * dr) * (1.0 - DMath.SmoothStep(phiMax - DMath.Pi, phiMax, phi)) * DMath.SmoothStep(0.0, 0.5, phi);

@@ -24,7 +24,10 @@ namespace ReDefinition.Tests.Atmospheres.T09
             BodyParams p = s.Parameters;
             TestContext.WriteLine("ConvSystemShare " + p.ConvSystemShare + ", RowDepths " + p.ConvSystemRowDepths + ", TropopauseM " + p.TropopauseM + ", RadiusM " + p.RadiusM
                 + ", BucketS " + p.ConvSystemBucketS + ", ItczLift " + p.ItczLift);
-            foreach (double ut in new[] { 1450463.0, 2048041.0 })
+            string utText = Environment.GetEnvironmentVariable("SKYMAPS_UTS");
+            double[] uts = string.IsNullOrEmpty(utText) ? new[] { 1450463.0, 2048041.0 }
+                : Array.ConvertAll(utText.Split(','), x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture));
+            foreach (double ut in uts)
             {
                 var into = new GeneratorMaps.Weather2D();
                 into.EnsureSky();
@@ -49,7 +52,9 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 if (!string.IsNullOrEmpty(folder))
                 {
                     System.IO.Directory.CreateDirectory(folder);
-                    foreach (var pair in new[] { Tuple.Create("towers", into.TowerShare), Tuple.Create("stage", into.TowerStage), Tuple.Create("weight", into.SystemWeight), Tuple.Create("cumuliform", into.ConvectiveAmount), Tuple.Create("reach", into.CellReach) })
+                    foreach (var pair in new[] { Tuple.Create("towers", into.TowerShare), Tuple.Create("stage", into.TowerStage), Tuple.Create("weight", into.SystemWeight), Tuple.Create("cumuliform", into.ConvectiveAmount), Tuple.Create("reach", into.CellReach),
+                        Tuple.Create("descent", into.Descent), Tuple.Create("levelLow", into.LevelLow), Tuple.Create("levelMid", into.LevelMid), Tuple.Create("levelHigh", into.LevelHigh),
+                        Tuple.Create("coverage", into.Coverage) })
                     {
                         var bytes = new byte[pair.Item2.Length];
                         for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)Math.Round(255.0 * Math.Max(0f, Math.Min(1f, pair.Item2[i])));
