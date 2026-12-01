@@ -510,6 +510,17 @@ namespace AtmoSim.Core
                     Slab(ref o, s.Amp * arm, 0.05, 1.0, zL, zM, zH);
                     if (!ascentOnly) Kinds(ref o, s.Amp * arm, 0.95, s.Amp * arm, 1.0);
                 }
+                // THE DRY SPIRAL (PRUEFPROTOKOLL 510, 542): the dry intrusion wraps into the head between its cloud arms: the same log spiral half a winding
+                // inward (its ridge at r exp(-k pi), midway in log between two windings of the cloud), as descent 0.9 of the head's stage; the reference's
+                // vortices show dark arms between the bright ones. (Built 12-01 and held back while the planet's rain share sat at the floor; the rain is at the
+                // sourced level since f5501500.)
+                if (!ascentOnly && s.PhiMax > DMath.Pi)
+                {
+                    // (its ridge at least 2 minW wide, as the dry slot's rim: the dry air dries every level at once and the budget answers steeply; with the cloud
+                    // arms' 0.5 minW the map's StratiformAmount changed 0.099 in 10 s where an inner winding passed a texel)
+                    double dryArm = LogSpiral(hr, psi, s.Rh * DMath.Exp(-s.K * DMath.Pi), s.K, s.Phi0, s.PhiMax - DMath.Pi, 4.0 * minW) * headOn * 0.9;
+                    if (dryArm > o.Descent) o.Descent = dryArm;
+                }
             }
 
             // ---- the system's broad weak ascent (coarse calibration 11-30): a cyclone lifts a wide area weakly, not only its bands and head, so broken cloud fields

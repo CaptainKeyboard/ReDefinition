@@ -127,7 +127,12 @@ namespace ReDefinition.Tests.Atmospheres.T09
             if (!string.IsNullOrEmpty(envText)) SynopticTemplate.EnvelopeShareDefault = double.Parse(envText, System.Globalization.CultureInfo.InvariantCulture);
             string envRainText = Environment.GetEnvironmentVariable("COVER_ENVRAIN");
             if (!string.IsNullOrEmpty(envRainText)) SynopticTemplate.EnvelopeRainShare = double.Parse(envRainText, System.Globalization.CultureInfo.InvariantCulture);
-            try { MeasureCover(g, TestContext); } finally { SynopticTemplate.EnvelopeShareDefault = envKeep; SynopticTemplate.EnvelopeRainShare = rainKeep; }
+            // COVER_CONTRAST=<c>: the envelope's texture contrast (SynopticTemplate.TextureContrast)
+            double contrastKeep = SynopticTemplate.TextureContrast;
+            string contrastText = Environment.GetEnvironmentVariable("COVER_CONTRAST");
+            if (!string.IsNullOrEmpty(contrastText)) SynopticTemplate.TextureContrast = double.Parse(contrastText, System.Globalization.CultureInfo.InvariantCulture);
+            try { MeasureCover(g, TestContext); }
+            finally { SynopticTemplate.EnvelopeShareDefault = envKeep; SynopticTemplate.EnvelopeRainShare = rainKeep; SynopticTemplate.TextureContrast = contrastKeep; }
         }
 
         private static void MeasureCover(WeatherGenerator g, TestContext tc)
