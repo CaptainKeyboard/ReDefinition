@@ -63,6 +63,8 @@ namespace AtmoSim.Core
         public double Descent01, Heating01, LiftSat01, MoistureIndex, MoistureSource, CellEnergy01, CellReach01;
         // sky only: how far the air below a rain cloud is moistened by its rain (0 to 1; 1 where stratiform rain can fall: the nimbostratus' low sheet, round 7)
         public double RainSheet01;
+        // Item 5a: the dawn fog weight, 0 to 1 (land, calm, clear, the second half of the night, gone as the day heats; konzepte/5a.md 3.2)
+        public double FogDawn01;
         // The parts of CloudWater before its cap at 1.5: the humidity background (bg), the dynamic lift and fronts (stratiform, the low stratiform layer), the convective cells (0.7 x strength) plus the
         // trade-wind cumulus. CloudWater = min(1.5, sum).
         public double CloudBackground, CloudDynamic, CloudConvective;
@@ -684,6 +686,64 @@ namespace AtmoSim.Core
             return DMath.Sqrt(dx * dx + dy * dy);
         }
 
+        // ITEM 5a, the day's heat at a place (konzepte/5a.md 3.2): h the hour angle (h > 0 afternoon), h0 the sunrise's; Q(h) = sinLat sinDs (h - h0) +
+        // cosLat cosDs (sin h - sin h0), the integral of the sun's height since sunrise; DayHeat01 = Q(h) / Q(-h0) by day, 1 after sunset until midnight,
+        // 0 from midnight to sunrise; polar night 0, polar day the integral over the whole day.
+        public static double DayHeat01(double sinLat, double cosLat, double sinDs, double cosDs, double h)
+        {
+            h = DMath.WrapPi(h);
+            double tanProd = cosLat > 1e-9 && cosDs > 1e-9 ? (sinLat / cosLat) * (sinDs / cosDs) : (sinLat * sinDs > 0.0 ? 1e9 : -1e9);
+            double c = -tanProd;
+            if (c >= 1.0) return 0.0;                         // polar night
+            double h0 = c <= -1.0 ? -DMath.Pi : -DMath.Acos(c);
+            double a = sinLat * sinDs, b = cosLat * cosDs, sinH0 = DMath.Sin(h0);
+            double full = a * (-2.0 * h0) + b * (-2.0 * sinH0);
+            if (!(full > 1e-12)) return 0.0;
+            if (h <= h0) return 0.0;
+            if (h >= -h0) return 1.0;
+            return DMath.Clamp((a * (h - h0) + b * (DMath.Sin(h) - sinH0)) / full, 0.0, 1.0);
+        }
+
+        // ITEM 5a: the land's thermal drive, sqrt(DayHeat01) x sunSin^0.5 with a smooth lower end under a sun height of 0.1 (konzepte/5a.md 3.2)
+        public static double LandDrive(double dayHeat, double sunSin)
+        {
+            return sunSin > 0.0 ? DMath.Sqrt(dayHeat) * DMath.Sqrt(sunSin) * DMath.SmoothStep(0.0, 0.1, sunSin) : 0.0;
+        }
+
+        // ITEM 5a: the daily mean of min(1, 1.25 x the land's thermal drive) at the equinox on the equator (DiurnalTests measures it: 0.312; 30 degrees in
+        // summer 0.357, in winter 0.205, 45 degrees at the equinox 0.263)
+        public const double LandDriveMean = 0.312;
+
+        // ITEM 5a, n(h): the share of the night gone (0 at sunset, 1 at sunrise; 1 by day; polar night 0.5, no dawn).
+        public static double NightShareGone(double sinLat, double cosLat, double sinDs, double cosDs, double h)
+        {
+            h = DMath.WrapPi(h);
+            double tanProd = cosLat > 1e-9 && cosDs > 1e-9 ? (sinLat / cosLat) * (sinDs / cosDs) : (sinLat * sinDs > 0.0 ? 1e9 : -1e9);
+            double c = -tanProd;
+            if (c >= 1.0) return 0.5;
+            if (c <= -1.0) return 1.0;
+            double h0 = -DMath.Acos(c);
+            if (h >= h0 && h <= -h0) return 1.0;
+            double x = h < h0 ? h + DMath.TwoPi : h;           // from sunset -h0 to the next sunrise h0 + 2 pi
+            return DMath.Clamp((x + h0) / (2.0 * (DMath.Pi + h0)), 0.0, 1.0);
+        }
+
+        // ITEM 5a, the shape of the day's surface temperature, -1 to 1 (konzepte/5a.md 3.2): -1 at sunrise h0, rising as -cos to +1 at 15:00 local (h = pi/4),
+        // then falling as a cosine through the evening and the night to -1 at the next sunrise. Polar night and polar day: 0 (no daily swing to speak of).
+        public static double DiurnalShape(double sinLat, double cosLat, double sinDs, double cosDs, double h)
+        {
+            h = DMath.WrapPi(h);
+            double tanProd = cosLat > 1e-9 && cosDs > 1e-9 ? (sinLat / cosLat) * (sinDs / cosDs) : (sinLat * sinDs > 0.0 ? 1e9 : -1e9);
+            double c = -tanProd;
+            if (c >= 1.0 || c <= -1.0) return 0.0;
+            double h0 = -DMath.Acos(c);
+            const double hp = DMath.Pi / 4.0;
+            if (hp <= h0 + 0.1) return 0.0;
+            if (h >= h0 && h <= hp) return -DMath.Cos(DMath.Pi * (h - h0) / (hp - h0));
+            double x = h < h0 ? h + DMath.TwoPi : h;
+            return DMath.Cos(DMath.Pi * (x - hp) / (h0 + DMath.TwoPi - hp));
+        }
+
         // Positions of the active systems of one hemisphere at a time (for the tracker tests, the forecast's system list and the sheets): since item 1b the parent
         // template of each slot, at its triple point (the low's centre), with its pressure amplitude (Pa). The slot's old wave is no longer drawn by the field.
         public int ActiveSystems(int hemi, double ut, double[] latLonAmp)
@@ -981,7 +1041,15 @@ namespace AtmoSim.Core
 
             // convective cells
             double warm = tAnom > 0.0 ? DMath.Min(1.0, tAnom / D.FrontAmpK) : 0.0;
-            double solar = sunSin > 0.0 ? sunSin * (1.0 - 0.6 * moist) : 0.0;
+            // ITEM 5a STEP 1, THE DIURNAL CYCLE (konzepte/5a.md 3.2, R-I16's sign): the ground's heat since sunrise, DayHeat01 = Q(h) / Q(-h0) (the day's
+            // integral of the sun's height so far), and the thermal drive ConvForcing01 = sqrt(DayHeat01) x sunSin^0.5 over land: it peaks after noon (the
+            // cumulus of the afternoon), not at noon as the sun's height alone did; over the sea the drive stays the sun's (no diurnal land heating).
+            double dayHeat = DayHeat01(sinLat, cosLat, sinDs, cosDs, -dLon);
+            // (sunSin^0.5 has an infinite slope at sunset: the cumulus at 50 degrees went from 0.032 to 0 in 20 s, SkyColumnTests; the smooth lower end lets them
+            // fade over the last half hour of the sun's height under 0.1)
+            double landForcing = LandDrive(dayHeat, sunSin);
+            double convForcing = moist * (sunSin > 0.0 ? sunSin : 0.0) + (1.0 - moist) * landForcing;
+            double solar = convForcing * (1.0 - 0.6 * moist);
             double inst = DMath.Clamp(1.3 * humidity + 0.3 * warm + 0.25 * solar - 0.3, 0.0, 1.0);
             // convective initiation in the storm-track latitudes needs a trigger (lift along a front); free convection in the Hadley cell,
             // on bodies without a storm track and in the sub-solar regime (L5)
@@ -996,6 +1064,12 @@ namespace AtmoSim.Core
             }
             // the three drivers of the presence probability: the front, the buoyancy of the surface air above the trigger threshold, the convergence lift (the sum keeps its order)
             double cellFront = Body.CellFrontTerm * frontCell, cellBuoyancy = trig * 0.9 * DMath.Max(0.0, inst - 0.35), cellConvergence = trig * 0.3 * uplift;
+            // (5a step 1: over land the buoyancy is the day's heating: most in the afternoon, a night share of 0.3 for the convection that outlives the day; the
+            // fronts' and the convergence's cells keep no hour)
+            // (the day REDISTRIBUTES the land's convection: the hour-free term was the day's mean, so the drive is divided by its daily mean at the equinox on the
+            // equator, LandDriveMean; the seasons and the latitudes keep their own means below or above it)
+            double landDay = DMath.Min(1.0, 1.25 * landForcing) / LandDriveMean;
+            cellBuoyancy *= moist + (1.0 - moist) * (0.3 + 0.7 * landDay);
             double pcell = Body.CellsEnabled ? DMath.Clamp(cellFront + cellBuoyancy + cellConvergence, 0.0, 0.95) : 0.0;
             // Item 1b: no storms under a high's descent over land (the deserts are clear by the sinking air, not by their dryness alone)
             pcell *= 1.0 - desc * (1.0 - oc);
@@ -1023,6 +1097,9 @@ namespace AtmoSim.Core
                 // trade-wind cumulus: a patchy field (value noise on a lattice of about 8 degrees, drifting west with the trades) that is strongest in the subtropical dry zone and
                 // over moist surfaces; it adds cloud where the lift terms leave the sky clear, so the dry zone is a field of patches and not a clear line
                 double amp = Body.FairWeatherCloud * (0.35 + 0.65 * sub) * ha * (1.0 - DMath.SmoothStep(0.75, 1.15, la));
+                // (5a step 1: the trades' cumulus is the sea's; over land the same patches are the day's fair-weather cumulus and follow the thermal drive, by the
+                // point's own land share: the cumulus field of a summer day ends at the coast)
+                amp *= oc + (1.0 - oc) * landDay;
                 if (amp > 0.01 && cw < 0.25)
                 {
                     // the pattern turns rigidly (one angular speed for all latitudes: the speed of the trades at 25 degrees); a drift that follows 1 / cos(latitude) would shear it into stripes
@@ -1143,9 +1220,14 @@ namespace AtmoSim.Core
             // the sea's temperature alone it was one uniform sheet with a straight latitude edge, which the reference never shows)
             double coldSea = DMath.SmoothStep(279.0, 269.0, tSurf) * (0.1 + 0.9 * tOut.ColdSector);
             double fSc = oc * DMath.Max(DMath.SmoothStep(0.3, 0.8, stab) * DMath.SmoothStep(0.5, 2.5, sstDef), 0.8 * coldSea);
+            // (5a step 1: the marine deck thins in the afternoon as the sun decouples it, thick at dawn; the 0.25 is not read at a source)
+            fSc *= 1.0 - 0.25 * landForcing;
             if (fSc > fLow) fLow = fSc;
             // the cumuliform fraction from its water (cells, trade cumulus, and the shallow cumulus the instability drives where the air does not sink)
-            double shallowW = Body.ShallowCuGain * DMath.Max(0.0, inst - 0.35) * DMath.Min(1.0, moistIdx) * (1.0 - desc);
+            // (5a step 1: over land the shallow cumulus are the day's heating's own clouds: their water follows the thermal drive, none by night, most in the
+            // afternoon; over the sea they stay (the sea's supply has no day); 1.25 x the drive is 1 near its afternoon peak; the point's land share)
+            double shallowW = Body.ShallowCuGain * DMath.Max(0.0, inst - 0.35) * DMath.Min(1.0, moistIdx) * (1.0 - desc)
+                * (oc + (1.0 - oc) * landDay);
             double wCu = cw + shallowW;
             double fCu = 1.0 - DMath.Exp(-3.0 * wCu);
             // the column: the union of the levels' inside sets with the drawn layers' overlap (R-I15); opaque without the high veils
@@ -1285,8 +1367,14 @@ namespace AtmoSim.Core
 
             // temperature: diurnal term, then altitude
             double diurnalAmp = Body.DiurnalLandAmpK * (1.0 - 0.7 * moist) * (1.0 - 0.5 * DMath.Min(1.0, 1.0 - DMath.Exp(-3.0 * cw)));
-            double hour = cosLat * cosDs * DMath.Cos(dLon - 0.5);
+            // (5a step 1, R-I16's sign: the former cos(dLon - 0.5) peaked near 10:00 local; the day's curve now has its minimum at sunrise and its maximum
+            // near 15:00, konzepte/5a.md 3.2)
+            double hour = cosLat * cosDs * DiurnalShape(sinLat, cosLat, sinDs, cosDs, -dLon);
             double tSurfFinal = tSurf + diurnalAmp * hour;
+            // (5a step 1: the air's vapour does not follow the hour, its dew point stays: the relative humidity rises as the air cools at night (Magnus, WMO
+            // CIMO Guide 2008, as HeightModel), so the fog rule's dew-point spread closes toward sunrise and opens in the afternoon)
+            double tmC = tSurf - 273.15, tfC = tSurfFinal - 273.15;
+            double humidityAtHour = DMath.Min(1.0, humidity * DMath.Exp(17.62 * (tmC / (243.12 + tmC) - tfC / (243.12 + tfC))));
             double drop = Body.LapseKPerM * (alt < htrop ? alt : htrop);
             if (drop > 0.4 * tSurfFinal) drop = 0.4 * tSurfFinal;
             double tAir = tSurfFinal - drop;
@@ -1318,7 +1406,7 @@ namespace AtmoSim.Core
             double th2 = D.HeightScale * (1200.0 + 3500.0 * DMath.Min(1.2, uplift));
             double top = 0.35 * htrop + 0.65 * htrop * tower;
 
-            w.TempK = tAir; w.TempMeanK = tSurf - DMath.Min(Body.LapseKPerM * (alt < htrop ? alt : htrop), 0.4 * tSurf); w.SurfaceTempK = tSurfFinal; w.PressureAnomPa = p; w.Humidity = humidity; w.Uplift = uplift;
+            w.TempK = tAir; w.TempMeanK = tSurf - DMath.Min(Body.LapseKPerM * (alt < htrop ? alt : htrop), 0.4 * tSurf); w.SurfaceTempK = tSurfFinal; w.PressureAnomPa = p; w.Humidity = humidityAtHour; w.Uplift = uplift;
             w.FrontKPer100Km = frontK100; w.Instability = inst; w.CloudWater = cw;
             // Item 1a: the cover is the budget's union (C_total); the stratiform layer's amount is its union written in the layer's own cover law 1 - exp(-3 amount) (LayerCoupling),
             // so the layer maps read by height show the same sheets the column has
@@ -1363,6 +1451,14 @@ namespace AtmoSim.Core
                 w.CellEnergy01 = cellEnergy01;
                 w.CellReach01 = cellReach;
                 w.RainSheet01 = rainSheet;
+                // 5a step 1, the dawn fog weight (konzepte/5a.md 3.2): radiation fog over land under a clear, calm sky in the second half of the night, at its most
+                // at sunrise and gone as the day heats; the fog rule's share is multiplied by max(this, the rain's fog)
+                // (n(h), the share of the night gone, carries it from 0 at sunset to 1 at sunrise. The concept's
+                // 1 - sqrt(DayHeat01) left 0.29 at noon; a radiation fog lifts within two to three hours after sunrise, so the weight ends at 0.15 of the day's
+                // heat, about 09:00 at the equinox, PRUEFPROTOKOLL 478)
+                // (by night n(h) alone, by day the morning's heat alone: DayHeat01 jumps from 1 to 0 at midnight, and with both factors the weight jumped there)
+                double fogHour = sunSin >= 0.0 ? 1.0 - DMath.SmoothStep(0.0, 0.15, dayHeat) : NightShareGone(sinLat, cosLat, sinDs, cosDs, -dLon);
+                w.FogDawn01 = (1.0 - oc) * DMath.SmoothStep(3.0, 1.0, wind) * (1.0 - coverTotal) * fogHour;
                 // the old parts of the cloud water, kept as views of the budget: no background, the stratiform amount, the cumuliform water
                 w.CloudBackground = 0.0;
                 w.CloudDynamic = w.LayerAmount;
@@ -1371,7 +1467,7 @@ namespace AtmoSim.Core
             else
             {
                 w.WarmFront01 = 0.0; w.ColdFront01 = 0.0; w.FrontAmp01 = 0.0; w.FrontSurfaceShare = 0.0;
-                w.RainSheet01 = 0.0;
+                w.RainSheet01 = 0.0; w.FogDawn01 = 0.0;
                 w.Heating01 = 0.0; w.LiftSat01 = 0.0; w.MoistureSource = 0.0; w.CellEnergy01 = 0.0; w.CellReach01 = 0.0;
                 w.CloudBackground = 0.0; w.CloudDynamic = 0.0; w.CloudConvective = 0.0;
             }

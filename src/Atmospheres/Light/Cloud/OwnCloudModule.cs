@@ -114,8 +114,8 @@ namespace ReDefinition.Atmospheres
         // The layer maps at the mid-level sheet's height and at the fair-weather type's height (E40 L2 D1, CloudLookTuning.ApplyAlto).
         private readonly WeatherMap altoMidMap = new WeatherMap(), altoLowMap = new WeatherMap();
         // The low stratiform rule's inputs (FetchFogInputs) and its per-layer results (WeatherLowStratiformRule.Apply).
-        private readonly WeatherMap humidityMap = new WeatherMap(), temperatureMap = new WeatherMap(), windMap = new WeatherMap();
-        private float[] spreadScratch, fogSpreadK, fogWind;
+        private readonly WeatherMap humidityMap = new WeatherMap(), temperatureMap = new WeatherMap(), windMap = new WeatherMap(), fogWeightMap = new WeatherMap();
+        private float[] spreadScratch, fogSpreadK, fogWind, fogWeight;
         // E40 L3 (CloudMesoStage): the inputs of the types picked from their climate, and the stage's per-layer results.
         private byte[] climateHumidity, climateSurface;
         private readonly WeatherMap surfaceMap = new WeatherMap();
@@ -1199,7 +1199,7 @@ namespace ReDefinition.Atmospheres
                 byte[] ruleType = lowStratiformType[l] ?? (lowStratiformType[l] = new byte[n]);
                 if (ruleCover.Length != n) lowStratiformCover[l] = ruleCover = new byte[n];
                 if (ruleType.Length != n) lowStratiformType[l] = ruleType = new byte[n];
-                lowStratiformRule.Apply(cover, typeMap.Values, fogSpreadK, fogWind, ruleCover, ruleType, CloudLookTuning.LowStratiformPrecipOf(layerName), CloudLookTuning.LowStratiformFogOf(layerName));
+                lowStratiformRule.Apply(cover, typeMap.Values, fogSpreadK, fogWind, ruleCover, ruleType, CloudLookTuning.LowStratiformPrecipOf(layerName), CloudLookTuning.LowStratiformFogOf(layerName), fogWeight);
                 // E40 CB: a layer with the low stratiform rule whose table goes on past its rain types (the cumulonimbus layer's anvil sheet) ends its precipitation axis at rainType, as the other layers do.
                 float lowStratiformRain = stack.LayerAt(l).RainType;
                 if (lowStratiformRain < 1f)
@@ -1372,6 +1372,7 @@ namespace ReDefinition.Atmospheres
             for (int k = 0; k < stack.LayerCount && !needed; k++) needed = CloudLookTuning.LowStratiformRuleOf(stack.LayerAt(k).Name, stack.LayerAt(k).LowStratiform) != null;
             fogSpreadK = null;
             fogWind = null;
+            fogWeight = null;
             // E40 L3: the humidity and the surface as bytes for the types picked from their climate (CloudMesoStage); a map the field cannot give leaves the input null (neutral).
             climateHumidity = climateSurface = null;
             bool climate = false;
@@ -1401,6 +1402,8 @@ namespace ReDefinition.Atmospheres
                 fogSpreadK = spread;
             }
             if (field.GetMap(b.flightGlobalsIndex, WeatherMapKind.WindSpeed, ut, windMap) && windMap.Width == MapWidth && windMap.Height == MapHeight) fogWind = windMap.Values;
+            // 5a step 1: the dawn's and the rain's weight on the fog share (a field without the map: none, the old all-day fog rule)
+            if (field.GetMap(b.flightGlobalsIndex, WeatherMapKind.FogWeight, ut, fogWeightMap) && fogWeightMap.Width == MapWidth && fogWeightMap.Height == MapHeight) fogWeight = fogWeightMap.Values;
         }
 
         // The height maps of the layers (T13): at a slow rhythm, after a switch changed and after the stack was built. The build runs on a worker

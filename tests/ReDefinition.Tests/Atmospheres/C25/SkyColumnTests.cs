@@ -347,7 +347,9 @@ namespace ReDefinition.Tests.Atmospheres.C25
                             }
                             Assert.IsTrue(step < 0.2 && fine < 0.5 * step, latDeg + " step " + k + ": " + step + " in 20 s, " + fine + " in 2 s");
                         }
-                        Assert.IsTrue(Math.Abs(s.TopShare - before.TopShare) < 0.03 && Math.Abs(s.BaseShare - before.BaseShare) < 0.01 && Math.Abs(s.CumuliformAmount - before.CumuliformAmount) < 0.03, latDeg + " step " + k);
+                        Assert.IsTrue(Math.Abs(s.TopShare - before.TopShare) < 0.03 && Math.Abs(s.BaseShare - before.BaseShare) < 0.01 && Math.Abs(s.CumuliformAmount - before.CumuliformAmount) < 0.03, latDeg + " step " + k
+                            + ": top " + before.TopShare.ToString("0.000") + " -> " + s.TopShare.ToString("0.000") + ", base " + before.BaseShare.ToString("0.000") + " -> " + s.BaseShare.ToString("0.000")
+                            + ", cumuliform " + before.CumuliformAmount.ToString("0.000") + " -> " + s.CumuliformAmount.ToString("0.000"));
                     }
                     before = s;
                 }

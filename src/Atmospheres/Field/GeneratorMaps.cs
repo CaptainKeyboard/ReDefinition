@@ -43,6 +43,8 @@ namespace ReDefinition.Atmospheres
             internal readonly float[] Humidity = new float[Width * Height];
             internal readonly float[] SurfaceTemperature = new float[Width * Height];
             internal readonly float[] WindSpeed = new float[Width * Height];
+            // Item 5a: the weight on the fog rule's share (map kind 48)
+            internal readonly float[] FogWeight = new float[Width * Height];
             // The maps of the new sky (package B, SkyColumn): null until a reader asked for one of their kinds (IsSkyKind), so a body nobody asks them for renders as before.
             // The cumuliform family's and the sheets' sky shares (SkyColumn.CumuliformAmount, StratiformAmount; their sum is the Coverage map), base and top as shares of the troposphere, instability
             // 0 to 1, uplift 0 to 1.4; all continuous in the UT, so the painters' slew limit applies as to coverage.
@@ -282,6 +284,7 @@ namespace ReDefinition.Atmospheres
                     case WeatherMapKind.Humidity: values = w.Humidity; break;
                     case WeatherMapKind.SurfaceTemperature: values = w.SurfaceTemperature; break;
                     case WeatherMapKind.WindSpeed: values = w.WindSpeed; break;
+                    case WeatherMapKind.FogWeight: values = w.FogWeight; break;
                     case WeatherMapKind.ConvectiveAmount: values = w.ConvectiveAmount; break;
                     case WeatherMapKind.StratiformAmount: values = w.StratiformAmount; break;
                     case WeatherMapKind.ConvectiveBase: values = w.ConvectiveBase; break;
@@ -766,6 +769,7 @@ namespace ReDefinition.Atmospheres
                     into.Humidity[k] = (float)w.Humidity;
                     into.SurfaceTemperature[k] = (float)w.SurfaceTempK;
                     into.WindSpeed[k] = (float)w.WindSpeed;
+                    into.FogWeight[k] = (float)Math.Max(w.FogDawn01, w.RainSheet01);
                     if (flow)
                     {
                         double e0, n0, e1, n1, e2, n2;

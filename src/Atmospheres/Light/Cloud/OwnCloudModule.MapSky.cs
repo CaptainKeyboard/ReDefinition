@@ -195,7 +195,7 @@ namespace ReDefinition.Atmospheres
                 // round 7: rain only from a column the lift has saturated, and it saturates the low level where it falls), so the low sheet under rain is the map sky's own
                 // (MapSkyRegions: the saturated low level) and nothing is forced here (the owner: it rains only under rain clouds; clouds are like clouds).
                 float forcedLevel = CloudLookTuning.LowStratiformPrecipOf(def.Name);
-                lowStratiformRule.Apply(rawCover, typeMap.Values, fogSpreadK, fogWind, fogC, fogT, forcedLevel >= 0f ? forcedLevel : 0f, CloudLookTuning.LowStratiformFogOf(def.Name));
+                lowStratiformRule.Apply(rawCover, typeMap.Values, fogSpreadK, fogWind, fogC, fogT, forcedLevel >= 0f ? forcedLevel : 0f, CloudLookTuning.LowStratiformFogOf(def.Name), fogWeight);
                 float lowStratiformRain = def.RainType;
                 if (lowStratiformRain < 1f)
                     for (int i = 0; i < n; i++) fogT[i] = (byte)Math.Round(fogT[i] * lowStratiformRain);

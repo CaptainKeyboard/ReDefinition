@@ -116,13 +116,16 @@ namespace ReDefinition.Atmospheres
 
         // The coverage and type bytes of a layer from the field's maps: cover (0 to 255 per texel) times the activity; the type value as bytes. spread may be null (no humidity map:
         // no fog); wind may be null (calm). All arrays have the same length. forcePrecip and forceFog (0 to 1; negative: the field's) replace the level and the fog share everywhere.
-        internal void Apply(byte[] cover, float[] level, float[] spreadK, float[] windMs, byte[] outCover, byte[] outType, float forcePrecip = -1f, float forceFog = -1f)
+        // fogWeight (item 5a; may be null: weight 1, the field without the map) multiplies the fog share: the dawn's radiation fog and the fog in rain, not a fog all day.
+        internal void Apply(byte[] cover, float[] level, float[] spreadK, float[] windMs, byte[] outCover, byte[] outType, float forcePrecip = -1f, float forceFog = -1f,
+            float[] fogWeight = null)
         {
             for (int i = 0; i < cover.Length; i++)
             {
                 float a, t;
                 float lv = forcePrecip >= 0f ? forcePrecip : level[i];
-                float fog = forceFog >= 0f ? forceFog : Fog ? FogShare(spreadK != null ? spreadK[i] : 1000f, windMs != null ? windMs[i] : 0f) : 0f;
+                float fog = forceFog >= 0f ? forceFog : Fog ? FogShare(spreadK != null ? spreadK[i] : 1000f, windMs != null ? windMs[i] : 0f)
+                    * (fogWeight != null ? Math.Max(0f, Math.Min(1f, fogWeight[i])) : 1f) : 0f;
                 Combine(lv, fog, out a, out t);
                 double c = Math.Max(cover[i] * a, FloorOf(lv) * 255.0);
                 outCover[i] = (byte)Math.Min(255.0, Math.Max(0.0, Math.Round(c, MidpointRounding.ToEven)));

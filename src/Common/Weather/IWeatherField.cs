@@ -93,7 +93,10 @@ namespace ReDefinition.Core
         LevelHigh = 45,
         // Item 1b: the kind of the middle sheet (0 altocumulus, 0.5 altostratus translucidus, 1 altostratus opacus) and of the high sheet (0 cirrus, 1 cirrostratus), 0 to 1.
         MidSheetKind = 46,
-        HighSheetKind = 47
+        HighSheetKind = 47,
+        // Item 5a: the weight on the fog rule's share, 0 to 1: the larger of the dawn fog weight (land, calm, clear, the second half of the night until the
+        // morning's heat) and the rain sheet (the fog in rain).
+        FogWeight = 48
     }
 
     // A provider of weather at a place, besides the field: another mod's weather or a test source. Providers are asked in the
