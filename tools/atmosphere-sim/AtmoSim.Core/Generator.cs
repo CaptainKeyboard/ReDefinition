@@ -803,6 +803,22 @@ namespace AtmoSim.Core
             return c;
         }
 
+        // A slot's parent template at a time (for the probe's choice of a time with a vortex in view): its triple point (rad), scale L (m), the comma head's winding
+        // (rad; 0 in the wave stage) and its radius (m). False where the slot has none.
+        // cloudAmp: the template's cloud amplitude times its life window (a system in decay winds fully but holds little cloud); headShare: its head's stage weight
+        // (mature + occluded + decay; the decay part alone fades the head).
+        public bool SystemHead(int hemi, int slot, double ut, out double latT, out double lonT, out double scaleM, out double windingRad, out double headRadiusM,
+            out double cloudAmp, out double decayShare)
+        {
+            Frame f = GetFrame(ut);
+            if (hemi == 0 ? !f.Ready0 : !f.Ready1) SetupHemisphere(f, hemi);
+            SynopticTemplate.System t = f.Tmpl[(hemi * MaxSlots + slot) * TemplatesPerSlot];
+            latT = t.LatT; lonT = t.LonT; scaleM = t.L; windingRad = t.PhiMax; headRadiusM = t.Rh; cloudAmp = t.Amp; decayShare = t.GD;
+            return t.Valid;
+        }
+
+        public const int SlotsPerHemisphere = MaxSlots;
+
         // The scale L (m) of a slot's parent template at a time, 0 where the slot has none.
         public double SystemScaleM(int hemi, int slot, double ut)
         {

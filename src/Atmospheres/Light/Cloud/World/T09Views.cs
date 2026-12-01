@@ -47,6 +47,13 @@ namespace ReDefinition.Atmospheres
             new T09View { Name = "far10000", AglM = 10000000.0, PitchDeg = double.NaN, HeadingDeg = 90.0, CameraDistM = 150.0, HeldToleranceM = 1000.0, PlaceAttempts = 2 }
         };
 
+        // The down views (12-01, the probe's -t09DownViews with -t09Site): the site straight below from 1,500 and 3,000 km, so a vortex over it shows its arms whole
+        internal static readonly T09View[] Down =
+        {
+            new T09View { Name = "down1500", AglM = 1500000.0, PitchDeg = -89.0, HeadingDeg = 0.0, CameraDistM = 150.0, HeldToleranceM = 1000.0, PlaceAttempts = 2 },
+            new T09View { Name = "down3000", AglM = 3000000.0, PitchDeg = -89.0, HeadingDeg = 0.0, CameraDistM = 150.0, HeldToleranceM = 1000.0, PlaceAttempts = 2 }
+        };
+
         // The approach views (master plan 46.4, the probe's -t09ApproachViews; the owner: nothing may pop on the approach): one place seen 60 degrees below the
         // horizontal from 400 km down to 130 km, the centre ray's distance from about 460 km to 150 km: through the band in which the field's far mean gives way
         // to the clouds (312 to 156 km of distance at 1707 x 960).

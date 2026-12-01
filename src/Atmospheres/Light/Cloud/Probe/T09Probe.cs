@@ -434,6 +434,19 @@ namespace ReDefinition.Atmospheres
         private IEnumerable<ProbeWait> SkyScenario()
         {
             double siteLat = Game.VesselLatitude, siteLon = Game.VesselLongitude;
+            // -t09Site <lat>,<lon> (degrees; 12-01, the owner's vortex: the far views over a place the weather chose, VortexTimeExplore) in place of the vessel's
+            string siteText = CommandLine.After(Args(), "-t09Site", true);
+            if (!string.IsNullOrEmpty(siteText))
+            {
+                string[] ll = siteText.Split(',');
+                double la, lo;
+                if (ll.Length == 2 && double.TryParse(ll[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out la)
+                    && double.TryParse(ll[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lo))
+                {
+                    siteLat = la; siteLon = lo;
+                    LogLine("Probe: the site is " + la.ToString("F2") + ", " + lo.ToString("F2") + " (-t09Site)");
+                }
+            }
             foreach (ProbeWait w in ChooseUt(Game.BodyIndex, siteLat, siteLon)) yield return w;
             if (!utOk)
             {
@@ -538,7 +551,9 @@ namespace ReDefinition.Atmospheres
                 {
                     // -t09FarViews (master plan 46.4): the distance views (300 to 10,000 km) in the place of the series' five.
                     // -t09ApproachViews: one place from 400 km down to 130 km (the band of the field's far mean).
-                    foreach (View baseView in CommandLine.Has(Args(), "-t09FarViews", true) ? T09Views.Far : CommandLine.Has(Args(), "-t09ApproachViews", true) ? T09Views.Approach : Views)
+                    // -t09DownViews (12-01): the site seen straight down from 1,500 and 3,000 km (a vortex's whole arms in view)
+                    foreach (View baseView in CommandLine.Has(Args(), "-t09DownViews", true) ? T09Views.Down : CommandLine.Has(Args(), "-t09FarViews", true) ? T09Views.Far
+                             : CommandLine.Has(Args(), "-t09ApproachViews", true) ? T09Views.Approach : Views)
                     {
                         // -t09HeadingOffset / the drawn choice's heading turns every view (the orbit view looks at the limb whatever the heading).
                         View view = Turned(baseView);
