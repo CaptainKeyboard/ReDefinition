@@ -35,6 +35,27 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 var list = new System.Collections.Generic.List<ConvectiveSystem>();
                 s.Generator.Systems(ut, list);
                 TestContext.WriteLine("  systems alive " + list.Count);
+                // item 9 step 4.2: the tower maps (SKYMAPS_OUT: written as bytes, 512 x 256, row 0 north)
+                double sum = 0.0; int touched = 0; float most = 0f, weightMax = 0f;
+                for (int i = 0; i < into.TowerShare.Length; i++)
+                {
+                    sum += into.TowerShare[i];
+                    if (into.TowerShare[i] > 0f) touched++;
+                    most = Math.Max(most, into.TowerShare[i]);
+                    weightMax = Math.Max(weightMax, into.SystemWeight[i]);
+                }
+                TestContext.WriteLine("  tower texels " + touched + ", summed share " + sum.ToString("F1") + ", largest " + most.ToString("F2") + ", largest weight " + weightMax.ToString("F2"));
+                string folder = Environment.GetEnvironmentVariable("SKYMAPS_OUT");
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    System.IO.Directory.CreateDirectory(folder);
+                    foreach (var pair in new[] { Tuple.Create("towers", into.TowerShare), Tuple.Create("stage", into.TowerStage), Tuple.Create("weight", into.SystemWeight), Tuple.Create("cumuliform", into.ConvectiveAmount), Tuple.Create("reach", into.CellReach) })
+                    {
+                        var bytes = new byte[pair.Item2.Length];
+                        for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)Math.Round(255.0 * Math.Max(0f, Math.Min(1f, pair.Item2[i])));
+                        System.IO.File.WriteAllBytes(System.IO.Path.Combine(folder, "u" + (long)ut + "-" + pair.Item1 + ".u8"), bytes);
+                    }
+                }
             }
         }
     }

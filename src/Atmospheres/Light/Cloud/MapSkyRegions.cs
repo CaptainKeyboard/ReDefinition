@@ -52,6 +52,8 @@ namespace ReDefinition.Atmospheres
             internal float[] Cover, Cumuliform, Stratiform, LowStratiform, BaseShare, TopShare, StableShare, LevelLow, LevelMid, LevelHigh, Reach, PrecipLevel;
             // Item 1b: the sheets' kinds (null: altocumulus and the climate's cirrus type)
             internal float[] MidSheetKind, HighSheetKind;
+            // Item 9 step 4.2 (null: none): the systems' towers as area shares, their largest life stage per texel, the systems' weight (1 inside their reach)
+            internal float[] TowerShare, TowerStage, SystemWeight;
             internal double TropopauseM, Ut;
         }
 
@@ -61,6 +63,8 @@ namespace ReDefinition.Atmospheres
             internal int N;
             // The cumuliform as rising cumulus (cumuliform layer) and in the tall layer, the depth they are drawn with (m), the base (m).
             internal float[] Rising, Tall, DepthM, BaseM;
+            // Item 9 step 4.2: the depth the tall layer draws its towers with (m): the systems' towers' where they make the tall share, else DepthM
+            internal float[] TallDepthM;
             // The cumuliform layer's connected sheets: Stratocumulus (capped cumuliform and the unsaturated sheet of rules A / B) and Altocumulus (the middle level).
             internal float[] Sc, Ac;
             // Item 1b: the middle sheet's kind (0 Ac, 0.5 As translucidus, 1 As opacus) and the high sheet's (0 Ci, 1 Cs); -1 where the weather sets none.
@@ -133,6 +137,7 @@ namespace ReDefinition.Atmospheres
                 High = new float[n], Nimbo = new bool[n]
             };
             if (p.MidKind == null || p.MidKind.Length != n) { p.MidKind = new float[n]; p.HighKind = new float[n]; }
+            if (p.TallDepthM == null || p.TallDepthM.Length != n) p.TallDepthM = new float[n];
             for (int i = 0; i < n; i++)
             {
                 p.MidKind[i] = m.MidSheetKind != null ? m.MidSheetKind[i] : -1f;
@@ -167,6 +172,19 @@ namespace ReDefinition.Atmospheres
                 float toTall = tall != null ? (cumuliform == null ? 1f : Saturate((depth - handFrom) / (handTo - handFrom))) : 0f;
                 p.Tall[i] = rising * toTall;
                 p.Rising[i] = rising * (1f - toTall);
+                p.TallDepthM[i] = (float)depth;
+                // ITEM 9 STEP 4.2: inside the organised systems' reach the tall share is their towers' area share (each tower glides across the texels; the cells'
+                // tall share put a tower into the single texel whose centre a cell's footprint reached: the speckles from space), outside it the cells' as before
+                // (single systems outside the belt are step 4.3). A texel where the towers make the larger part draws the deepest tower's height: its stage of
+                // the depth from the base to the tropopause (SkyColumn.CellTopShare at full energy).
+                if (tall != null && m.TowerShare != null && m.SystemWeight != null)
+                {
+                    float wgt = Saturate(m.SystemWeight[i]), tower = Saturate(m.TowerShare[i]);
+                    float cells = p.Tall[i] * (1f - wgt);
+                    p.Tall[i] = 1f - (1f - cells) * (1f - tower);
+                    if (tower > cells && m.TowerStage != null)
+                        p.TallDepthM[i] = (float)Math.Max(0.0, (h - zb) * m.TowerStage[i]);
+                }
                 // Item 1a: the sheets are the cover budget's level fractions themselves (no saturated-level rule, no rule B: the levels are separate quantities); the
                 // nimbostratus is a closed low and middle deck that rains (A3: min(f_L, f_M) >= 0.9 plus rain)
                 float lowS = Saturate(m.LevelLow[i]), ac = Saturate(m.LevelMid[i]), highS = Saturate(m.LevelHigh[i]);
@@ -229,7 +247,8 @@ namespace ReDefinition.Atmospheres
                     for (int i = 0; i < n; i++)
                     {
                         cover[i] = Byte(p.Tall[i]);
-                        type[i] = Byte(WeatherMapSky.TypeForThickness(l, 0, last, p.DepthM[i] / l.ThicknessM));
+                        float tallDepth = p.TallDepthM != null ? p.TallDepthM[i] : p.DepthM[i];
+                        type[i] = Byte(WeatherMapSky.TypeForThickness(l, 0, last, tallDepth / l.ThicknessM));
                     }
                     return true;
                 }

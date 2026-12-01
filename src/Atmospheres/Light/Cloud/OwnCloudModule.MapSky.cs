@@ -17,6 +17,8 @@ namespace ReDefinition.Atmospheres
         };
 
         private readonly WeatherMap[] mapSkyMaps = new WeatherMap[12];
+        // item 9 step 4.2: the towers' share, their stage and the systems' weight (GeneratorField.GetTowerMaps)
+        private readonly WeatherMap[] mapSkyTowerMaps = new WeatherMap[3];
         private readonly MapSkyRegions.Inputs mapSkyInputs = new MapSkyRegions.Inputs();
         private MapSkyRegions.Parts mapSkyParts;
         // Whether this round draws the map sky (decided at its fog step), and the parts' time.
@@ -154,6 +156,13 @@ namespace ReDefinition.Atmospheres
             m0.MidSheetKind = mapSkyMaps[10].Values;
             m0.HighSheetKind = mapSkyMaps[11].Values;
             m0.PrecipLevel = typeMap.Values;
+            // item 9 step 4.2: the systems' towers (null where the field has none yet: the cells' tall share alone, as before)
+            for (int k = 0; k < mapSkyTowerMaps.Length; k++) if (mapSkyTowerMaps[k] == null) mapSkyTowerMaps[k] = new WeatherMap();
+            bool towers = gf.GetTowerMaps(b.flightGlobalsIndex, ut, mapSkyTowerMaps[0], mapSkyTowerMaps[1], mapSkyTowerMaps[2]) && mapSkyTowerMaps[0].Width == MapWidth
+                          && mapSkyTowerMaps[0].Height == MapHeight;
+            m0.TowerShare = towers ? mapSkyTowerMaps[0].Values : null;
+            m0.TowerStage = towers ? mapSkyTowerMaps[1].Values : null;
+            m0.SystemWeight = towers ? mapSkyTowerMaps[2].Values : null;
             m0.TropopauseM = gs.Parameters.TropopauseM;
             m0.Ut = ut;
             CloudLayerDef cumuliform = null, tall = null;

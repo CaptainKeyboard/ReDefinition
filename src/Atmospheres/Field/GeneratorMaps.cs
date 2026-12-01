@@ -55,6 +55,10 @@ namespace ReDefinition.Atmospheres
             internal float[] LevelLow, LevelMid, LevelHigh;
             // Item 1b: the sheets' kinds (map kinds 46, 47).
             internal float[] MidSheetKind, HighSheetKind;
+            // Item 9 step 4.2 (not map kinds of IWeatherField; GeneratorField.GetTowerMaps): the systems' towers as each one's area share of a texel (TowerPainter), the
+            // largest life stage of the towers in a texel, and the weight of the systems at a texel (0 outside their reach, 1 inside: where their towers replace the
+            // cells' tall share).
+            internal float[] TowerShare, TowerStage, SystemWeight;
 
             internal bool HasSky
             {
@@ -81,6 +85,9 @@ namespace ReDefinition.Atmospheres
                 LevelHigh = new float[Width * Height];
                 MidSheetKind = new float[Width * Height];
                 HighSheetKind = new float[Width * Height];
+                TowerShare = new float[Width * Height];
+                TowerStage = new float[Width * Height];
+                SystemWeight = new float[Width * Height];
                 ConvectiveAmount = new float[Width * Height];
             }
 
@@ -317,6 +324,32 @@ namespace ReDefinition.Atmospheres
 
         // The coverage map of the cloud layer at a height (E43): the last finished render of the layer, asked for the time given. The switches of the layered
         // clouds are read here, on the caller's thread, and travel with the request. False until the first render of the layer is there.
+        // Item 9 step 4.2: the towers' area share, their stage and the systems' weight of the last sky round (the round the weather maps of `ut` come from; asks for the sky
+        // maps like a sky kind). False until a sky round was made.
+        internal bool GetTowerMaps(int bodyIndex, double ut, WeatherMap share, WeatherMap stage, WeatherMap weight)
+        {
+            if (share == null || stage == null || weight == null) return false;
+            GeneratorState state = field.StateOf(bodyIndex);
+            if (state == null || state.Broken || double.IsNaN(ut) || double.IsInfinity(ut)) return false;
+            Body b = BodyOf(bodyIndex);
+            lock (b.Lock)
+            {
+                b.WantedUt = ut;
+                b.LastAskedMs = clock.ElapsedMilliseconds;
+                b.WantsSky = true;
+            }
+            wake.Set();
+            lock (b.Lock)
+            {
+                Weather2D w = b.Current;
+                if (w == null || !w.HasSky) return false;
+                Hand(share, WeatherMapKind.Coverage, bodyIndex, w.Ut, w.Version, Width, Height, w.TowerShare);
+                Hand(stage, WeatherMapKind.Coverage, bodyIndex, w.Ut, w.Version, Width, Height, w.TowerStage);
+                Hand(weight, WeatherMapKind.Coverage, bodyIndex, w.Ut, w.Version, Width, Height, w.SystemWeight);
+                return true;
+            }
+        }
+
         internal bool GetLayer(int bodyIndex, double ut, double heightM, WeatherMap target)
         {
             if (target == null || double.IsNaN(heightM) || double.IsInfinity(heightM) || double.IsNaN(ut) || double.IsInfinity(ut)) return false;
@@ -742,9 +775,19 @@ namespace ReDefinition.Atmospheres
                 FlowField.Derive(highE, highN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityHigh), into.FlowOf(WeatherMapKind.DivergenceHigh),
                     into.FlowOf(WeatherMapKind.DeformationHigh), into.FlowOf(WeatherMapKind.DeformationAxisHigh));
             }
+            if (sky)
+            {
+                // item 9 step 4.2: the systems' towers as area shares (TowerPainter; about 240 towers on Kerbin, a few ms on this thread)
+                var towers = new List<ConvectiveTower>(256);
+                g.Towers(ut, towers, new List<ConvectiveSystem>(64));
+                TowerPainter.Paint(towers, g.Body.RadiusM, Width, Height, into.TowerShare, into.TowerStage);
+            }
             into.Ut = ut;
             return true;
         }
+
+        // Item 9 step 4.2: the systems' middle-level ascent over which their weight rises from 0 to 1 (a system's core ascent is 1.3 x 0.75 to 1.25 x its envelope)
+        internal const double SystemWeightLo = 0.05, SystemWeightHi = 0.4;
 
         // The threads of a map round (see RenderWeather): the processors less two, at least one, at most four.
         private static readonly int MapThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount - 2));
@@ -800,6 +843,11 @@ namespace ReDefinition.Atmospheres
                     into.CellReach[k] = (float)w.CellReach01;
                     into.LowStratiformAmount[k] = (float)column.LowStratiformAmount;
                     into.StableShare[k] = (float)column.StableShare;
+                    // item 9 step 4.2: the systems' weight by their middle level's ascent (the core and the trailing region, where the towers stand: three outflow
+                    // steps reach about one radius, where the middle level holds half the core's ascent)
+                    double sysL, sysM, sysH;
+                    g.SystemAscent(lat, lon, ut, out sysL, out sysM, out sysH);
+                    into.SystemWeight[k] = (float)DMath.SmoothStep(SystemWeightLo, SystemWeightHi, sysM);
                     into.LevelLow[k] = (float)column.LevelLow;
                     into.LevelMid[k] = (float)column.LevelMid;
                     into.LevelHigh[k] = (float)column.LevelHigh;

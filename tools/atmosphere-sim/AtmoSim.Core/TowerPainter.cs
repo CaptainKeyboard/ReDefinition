@@ -19,11 +19,14 @@ namespace AtmoSim.Core
             return t.RadiusM * Math.Sqrt(Math.Max(0.0, Math.Min(1.0, t.Envelope)));
         }
 
-        // Paints the towers' union into `share` (cleared first). radiusM: the body's radius. Returns the number of towers drawn.
-        public static int Paint(IList<ConvectiveTower> towers, double radiusM, int width, int height, float[] share)
+        // Paints the towers' union into `share` (cleared first) and, where `stage` is given, the largest life stage (SkyColumn.CellStage of the envelope: the
+        // share of its full height a tower stands at) of the towers in each texel (0 where none). radiusM: the body's radius. Returns the number of towers drawn.
+        public static int Paint(IList<ConvectiveTower> towers, double radiusM, int width, int height, float[] share, float[] stage = null)
         {
             if (share == null || share.Length < width * height) throw new ArgumentException("share");
+            if (stage != null && stage.Length < width * height) throw new ArgumentException("stage");
             Array.Clear(share, 0, width * height);
+            if (stage != null) Array.Clear(stage, 0, width * height);
             if (towers == null) return 0;
             // the union is kept as the product of the clear parts (1 - share)
             for (int i = 0; i < width * height; i++) share[i] = 1f;
@@ -35,6 +38,7 @@ namespace AtmoSim.Core
                 double r = DrawnRadiusM(t);
                 if (!(r > 0.0)) continue;
                 drawn++;
+                float st = (float)SkyColumn.CellStage(t.Envelope);
                 double r2 = r * r;
                 double latR = r / radiusM;
                 int y0 = Math.Max(0, (int)Math.Floor((0.5 * Math.PI - (t.LatRad + latR)) / dLat));
@@ -70,6 +74,7 @@ namespace AtmoSim.Core
                         if (inside == 0) continue;
                         double a = inside / (double)(Sub * Sub);
                         share[y * width + x] *= (float)(1.0 - a);
+                        if (stage != null && st > stage[y * width + x]) stage[y * width + x] = st;
                     }
                 }
             }
