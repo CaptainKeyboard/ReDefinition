@@ -106,6 +106,27 @@ namespace ReDefinition.Atmospheres
             Shader.SetGlobalFloat(IdPixAngle, pixelAngle);
         }
 
+        // The read's globals for a frame's space (the scene's before its cameras, the disc's before the scaled camera): the anchored plane turned from the
+        // body's frame into that space (metres, relative to the planet's centre), each level's focus, the readable levels, the arrays. False where the map
+        // holds nothing yet (no anchor, no textures): the caller then switches the read off for that camera.
+        internal bool SetReadGlobals(CloudShadowFrame f)
+        {
+            if (anchor == null || texT == null) return false;
+            Matrix4x4 toWorld = f.WorldToMap.transpose;
+            Shader.SetGlobalTexture(IdT, texT);
+            Shader.SetGlobalTexture(IdC, texC);
+            Shader.SetGlobalTexture(IdS, texS);
+            Shader.SetGlobalVector(IdN0, toWorld.MultiplyVector(new Vector3((float)anchor.N0[0], (float)anchor.N0[1], (float)anchor.N0[2])));
+            Shader.SetGlobalVector(IdP0, toWorld.MultiplyVector(new Vector3((float)anchor.P0[0], (float)anchor.P0[1], (float)anchor.P0[2])));
+            Shader.SetGlobalVector(IdE1, toWorld.MultiplyVector(new Vector3((float)anchor.U[0], (float)anchor.U[1], (float)anchor.U[2])));
+            Shader.SetGlobalVector(IdE2, toWorld.MultiplyVector(new Vector3((float)anchor.V[0], (float)anchor.V[1], (float)anchor.V[2])));
+            for (int k = 0; k < focusArray.Length; k++) focusArray[k] = new Vector4((float)lastFocusU, (float)lastFocusV, 0f, 0f);
+            Shader.SetGlobalVectorArray(IdFocus, focusArray);
+            Shader.SetGlobalFloat(IdValid, schedule.ValidBits());
+            Shader.SetGlobalFloat(IdLevels, Levels);
+            return true;
+        }
+
         // Every level invalid (a load, a vessel switch, a jump of the clock): the map fills again, coarse to fine.
         internal void Cut() { schedule.Cut(); }
 
@@ -138,19 +159,8 @@ namespace ReDefinition.Atmospheres
             double fu, fv, fd;
             anchor.Project(focus, sun, out fu, out fv, out fd);
             lastFocusU = fu; lastFocusV = fv;
-            // the read's globals (step 3; the readable levels as they stand before this frame's fill: a band filled now is read next frame)
-            Vector3 n0 = toWorld.MultiplyVector(new Vector3((float)anchor.N0[0], (float)anchor.N0[1], (float)anchor.N0[2]));
-            Shader.SetGlobalTexture(IdT, texT);
-            Shader.SetGlobalTexture(IdC, texC);
-            Shader.SetGlobalTexture(IdS, texS);
-            Shader.SetGlobalVector(IdN0, n0);
-            Shader.SetGlobalVector(IdP0, toWorld.MultiplyVector(new Vector3((float)anchor.P0[0], (float)anchor.P0[1], (float)anchor.P0[2])));
-            Shader.SetGlobalVector(IdE1, toWorld.MultiplyVector(new Vector3((float)anchor.U[0], (float)anchor.U[1], (float)anchor.U[2])));
-            Shader.SetGlobalVector(IdE2, toWorld.MultiplyVector(new Vector3((float)anchor.V[0], (float)anchor.V[1], (float)anchor.V[2])));
-            for (int k = 0; k < focusArray.Length; k++) focusArray[k] = new Vector4((float)fu, (float)fv, 0f, 0f);
-            Shader.SetGlobalVectorArray(IdFocus, focusArray);
-            Shader.SetGlobalFloat(IdValid, schedule.ValidBits());
-            Shader.SetGlobalFloat(IdLevels, Levels);
+            // the read's globals in the scene's frame (step 3; the readable levels as they stand before this frame's fill: a band filled now is read next frame)
+            SetReadGlobals(f);
             List<SunMapSchedule.Region> regions = schedule.Plan(fu, fv, skyNow, dS, VMaxMs, BudgetTexels);
             LastRegions = regions.Count;
             LastTexels = 0;

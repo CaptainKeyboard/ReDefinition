@@ -50,7 +50,9 @@ namespace ReDefinition.Tests.Atmospheres.T09
             // (the storm at 2188400 stood at night, sun -38.9 degrees, and 2395400 at 68.9 degrees, out of the probe's band: 3301200, a whole number of
             // 21600 s solar days after 1486800 (the sun at its 45.5 degrees), 5.4 mm/h convective, reach 0.42)
             // (the space sky at 2048000 since 12-01: at 1486800 the Space Centre's sky had 0.17 cover, below the probe's "the sky is covered" check)
-            CollectionAssert.AreEqual(new[] { "2048000", "2004800", "3301200", "2048000" }, skies.Select(s => s.Args[1]).ToArray());
+            // (the space sky at 1983600 since 12-01 07:4x: after 5a step 1's day the Space Centre's cover at 2048000 was 0.28; 1983600 = 1486800 + 23 days, the same sun,
+            // cover 0.85, MapSkySearchExplore, PRUEFPROTOKOLL 483)
+            CollectionAssert.AreEqual(new[] { "2048000", "2004800", "3301200", "1983600" }, skies.Select(s => s.Args[1]).ToArray());
             Assert.IsTrue(skies[3].Args.Contains("-t09FarViews") && skies.Take(3).All(s => s.Args.Contains("-t09DrawnCover")));
         }
     }

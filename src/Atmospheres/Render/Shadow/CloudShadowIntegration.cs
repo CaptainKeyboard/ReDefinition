@@ -126,6 +126,11 @@ namespace ReDefinition.Atmospheres
             if (role == CloudShadowRole.Disc)
             {
                 renderer.Apply(DiscFrame);
+                // item 4 step 3: the disc reads the map too, the anchor turned into the disc's space (the scaled camera renders before the scene's, whose
+                // fill sets the scene's frame again); the map is the scene's fill, so a disc without a scene this frame reads the last fill
+                float discRead = Mathf.Round(Tuning.Get(SunMap.TuneReadKey, SunMap.ReadDefault));
+                bool discMap = discRead > 0f && SunMap != null && SunMap.SetReadGlobals(DiscFrame);
+                SunMap.SetRead(discMap ? 1f : 0f, 2f * Mathf.Tan(0.5f * camera.fieldOfView * Mathf.Deg2Rad) / Mathf.Max(1, h));
                 if (!discRecorded) { renderer.RecordDiscBuffer(discBuffer); discRecorded = true; }
                 camera.AddCommandBuffer(CameraEvent.AfterForwardOpaque, discBuffer);
                 attachedCamera = camera;

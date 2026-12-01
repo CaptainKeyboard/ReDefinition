@@ -651,6 +651,12 @@ Shader "ReDefinition/AtmospheresCloudShadow"
                 float raw = _CameraDepthTexture.SampleLevel(cs_point_clamp_sampler, i.uv, 0).r;
                 if (!IsSky(raw) && length(WorldPosFromDepth(i.uv, raw) - _WorldSpaceCameraPos) < t0 * 0.99) return 1.0;
                 float3 pc = (o + d * t0) * _CsSun.w;
+                // item 4 step 3: the disc from the sun map too (the anchor in the disc's frame, set before this camera); a point no level holds is marched
+                [branch] if (_SunMapRead > 0.5)
+                {
+                    float fm;
+                    if (SunMapFactor(pc, _CsPlanet.w * _CsSun.w, t0 * _CsSun.w, fm)) return fm.xxxx;
+                }
                 return SunFactor(pc, _CsPlanet.w * _CsSun.w).xxxx;
             }
             ENDCG
