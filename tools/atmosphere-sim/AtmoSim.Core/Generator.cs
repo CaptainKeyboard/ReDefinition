@@ -42,6 +42,20 @@ namespace AtmoSim.Core
         public double LatRad, LonRad, AgeS, Envelope;
     }
 
+    // One tower (a child) of an organised convective system (item 9 N7 step 4.1, konzepte/9.md "Children"; WeatherGenerator.Towers). Generation g of its system is
+    // born at T0 + g x the system's generation step; a child lives 30 to 60 min with a sin^2 envelope; its place is the system's centre plus the outflow offsets of
+    // its last three generations (the lineage), fixed in the system's co-moving frame.
+    public struct ConvectiveTower
+    {
+        // its system (row, column, birth bucket), its generation and index in it
+        public long SystemRow, SystemCol, SystemBucket;
+        public int Generation, Index;
+        public double BirthS, LifeS, AgeS, Envelope;
+        public double LatRad, LonRad;
+        // the tower's radius (m) and its strength now (the system's strength at the child's birth x the child's draw x its envelope)
+        public double RadiusM, Strength;
+    }
+
     public enum PrecipKind { None = 0, Rain = 1, Sleet = 2, Snow = 3, Dust = 4 }
 
     public enum PrecipLevel { None = 0, Flurries = 1, Light = 2, Moderate = 3, Heavy = 4, Blizzard = 5 }
@@ -1864,6 +1878,98 @@ namespace AtmoSim.Core
                     sy.LatRad = e.Lat;
                     sy.LonRad = DMath.WrapPi(e.LonL + row.Rate * ut);
                     into.Add(sy);
+                    added++;
+                }
+            }
+            return added;
+        }
+
+        // ---- item 9 step 4.1: the children (towers) of the systems ---------------------------------------------------------------------------------------
+        // (konzepte/9.md section 3 "Children": generations over the whole life, a 15 to 25 min step, each child 30 to 60 min with a sin^2 envelope; the cluster
+        // lineage: a child's parent is drawn from the generation before, its place the system's centre plus the outflow offsets of its last three generations, so
+        // the lineage stays bounded; at most about 16 alive. The LINE mode (on the gust front along an axis) needs the shear and the front at birth: 4.1b.)
+        public const double ChildStepMinS = 900.0, ChildStepSpanS = 600.0, ChildLifeMinS = 1800.0, ChildLifeSpanS = 1800.0;
+        // (at most 3 a generation: a child lives up to 60 min plus 0.3 steps, so up to 5 generations of a 15-min step live at once, 15 children: the concept's
+        // "about 16")
+        public const int ChildrenMax = 3, LineageDepth = 3;
+        // the outflow step of a generation as a share of the system's radius (three steps reach about one radius: the towers stay in the core)
+        public const double OutflowShare = 0.35;
+
+        private ulong SystemHash(long row, long col, long bucket) { return Hash.Of(Seed ^ 0x70E35C11UL, row, col, bucket); }
+
+        // The system's life envelope at a share u of its life
+        private static double SystemEnvelope(double u) { return u <= 0.0 || u >= 1.0 ? 0.0 : DMath.SmoothStep(0.0, 0.25, u) * (1.0 - DMath.SmoothStep(0.75, 1.0, u)); }
+
+        // The number of children generation g has: 1 to ChildrenMax by the system's envelope at the generation's time
+        private int ChildCount(ConvectiveSystem sy, ulong hs, double step, long g)
+        {
+            double env = SystemEnvelope((g + 0.5) * step / sy.LifeS);
+            if (env <= 0.0) return 0;
+            int n = 1 + (int)DMath.Floor((ChildrenMax - 1) * env + Hash.Draw(Hash.Of(hs, g, 0, 1), 0));
+            return n > ChildrenMax ? ChildrenMax : n;
+        }
+
+        // The towers of the systems alive at ut, added to `into` (not cleared); `systems` is a scratch list (cleared). Returns the number added.
+        public int Towers(double ut, List<ConvectiveTower> into, List<ConvectiveSystem> systems)
+        {
+            if (into == null || systems == null) return 0;
+            systems.Clear();
+            Systems(ut, systems);
+            int added = 0;
+            for (int s = 0; s < systems.Count; s++) added += TowersOf(systems[s], ut, into);
+            return added;
+        }
+
+        private int TowersOf(ConvectiveSystem sy, double ut, List<ConvectiveTower> into)
+        {
+            ulong hs = SystemHash(sy.Row, sy.Col, sy.Bucket);
+            double step = ChildStepMinS + ChildStepSpanS * Hash.Draw(hs, 0);
+            double age = ut - sy.T0S;
+            long gLast = (long)DMath.Floor(age / step);
+            long gMax = (long)DMath.Floor(sy.LifeS / step);
+            if (gLast > gMax) gLast = gMax;
+            // (a child of generation g is born within 0.3 steps after g x step and lives at most ChildLifeMinS + ChildLifeSpanS)
+            long gFirst = (long)DMath.Floor((age - ChildLifeMinS - ChildLifeSpanS - 0.3 * step) / step);
+            if (gFirst < 0) gFirst = 0;
+            double outflow = OutflowShare * sy.RadiusM;
+            double cosLat = DMath.Cos(sy.LatRad);
+            int added = 0;
+            for (long g = gFirst; g <= gLast; g++)
+            {
+                int n = ChildCount(sy, hs, step, g);
+                for (int i = 0; i < n; i++)
+                {
+                    ulong hc = Hash.Of(hs, g, i, 2);
+                    double birth = sy.T0S + (g + 0.3 * Hash.Draw(hc, 0)) * step;
+                    double life = ChildLifeMinS + ChildLifeSpanS * Hash.Draw(hc, 1);
+                    double a0 = ut - birth;
+                    if (a0 <= 0.0 || a0 >= life) continue;
+                    double sa = DMath.Sin(DMath.Pi * a0 / life);
+                    double env = sa * sa;
+                    // the lineage: the outflow offsets of this child and its parents, LineageDepth generations at most
+                    double east = 0.0, north = 0.0;
+                    long gg = g; int ii = i;
+                    for (int k = 0; k < LineageDepth && gg >= 0; k++)
+                    {
+                        ulong hl = Hash.Of(hs, gg, ii, 3);
+                        double dir = DMath.TwoPi * Hash.Draw(hl, 0), len = outflow * (0.6 + 0.4 * Hash.Draw(hl, 1));
+                        east += len * DMath.Cos(dir); north += len * DMath.Sin(dir);
+                        if (gg == 0) break;
+                        int np = ChildCount(sy, hs, step, gg - 1);
+                        if (np <= 0) break;
+                        ii = (int)DMath.Floor(Hash.Draw(hl, 2) * np);
+                        if (ii >= np) ii = np - 1;
+                        gg--;
+                    }
+                    double envBirth = SystemEnvelope((birth - sy.T0S) / sy.LifeS);
+                    into.Add(new ConvectiveTower
+                    {
+                        SystemRow = sy.Row, SystemCol = sy.Col, SystemBucket = sy.Bucket, Generation = (int)g, Index = i,
+                        BirthS = birth, LifeS = life, AgeS = a0, Envelope = env,
+                        LatRad = sy.LatRad + north / a, LonRad = DMath.WrapPi(sy.LonRad + east / (a * DMath.Max(cosLat, 1e-3))),
+                        RadiusM = 0.3 * D.CellLatticeM * (0.75 + 0.5 * Hash.Draw(hc, 2)),
+                        Strength = sy.Strength * envBirth * (0.7 + 0.3 * Hash.Draw(hc, 3)) * env
+                    });
                     added++;
                 }
             }
