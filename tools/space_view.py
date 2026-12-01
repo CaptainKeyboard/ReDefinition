@@ -26,7 +26,21 @@ from PIL import Image, ImageDraw, ImageFont
 
 def disc_mask(rgb):
     lum = rgb.mean(axis=2)
-    return lum > 0.06 * np.percentile(lum, 99.5)
+    m = lum > 0.06 * np.percentile(lum, 99.5)
+    # (item 2 step 1: the disc alone: eroded by 3 px and its largest connected part kept, so stars, the rain streaks drawn in space and the black sky
+    # around do not count; a photo filled with the surface keeps its whole frame)
+    try:
+        from scipy import ndimage
+        e = ndimage.binary_erosion(m, iterations=3)
+        lab, n = ndimage.label(e)
+        if n > 1:
+            sizes = ndimage.sum(e, lab, range(1, n + 1))
+            e = lab == (int(np.argmax(sizes)) + 1)
+        if e.sum() > 0.2 * m.sum():
+            m = e
+    except ImportError:
+        pass
+    return m
 
 
 def measures(path):
@@ -67,8 +81,36 @@ def measures(path):
                 ps.append(math.log(f[sel].mean() + 1e-12))
         if len(ks) >= 4:
             slope = float(np.polyfit(ks, ps, 1)[0])
+    # item 2 step 1 (G1): the thick tops against the open sea, in LINEAR luminance (sRGB decoded, so a photo and ours compare): the mean of the brightest
+    # tenth of the white (cloud body) pixels over the mean of the darkest tenth of the surface pixels
+    lin = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    llum = 0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]
+    cloud_px = llum[(rel > 0.7) & (sat < 0.25) & mask]
+    sea_px = llum[((rel < 0.3) | (sat >= 0.25)) & mask]
+    topsea = float("nan")
+    if cloud_px.size >= 50 and sea_px.size >= 50:
+        top_t = cloud_px[cloud_px >= np.percentile(cloud_px, 90)].mean()
+        sea_d = sea_px[sea_px <= np.percentile(sea_px, 10)].mean()
+        topsea = float(top_t / max(sea_d, 1e-4))
+    # the same by WINDOWS (the concept's crops, found automatically): windows of 2 % of the disc's width wholly inside the disc; the brightest grey one
+    # (a thick top) over the darkest one (open sea); single pixels, JPEG black and the limb weigh less than in the deciles above
+    topsea_w = float("nan")
+    try:
+        from scipy import ndimage
+        ys, xs = np.nonzero(mask)
+        if ys.size > 1000:
+            win = max(6, int(0.02 * (xs.max() - xs.min())))
+            inside = ndimage.uniform_filter(mask.astype(np.float32), win) > 0.999
+            mean_l = ndimage.uniform_filter(llum, win)
+            mean_s = ndimage.uniform_filter(sat.astype(np.float32), win)
+            tops = mean_l[inside & (mean_s < 0.2)]
+            seas = mean_l[inside]
+            if tops.size and seas.size:
+                topsea_w = float(tops.max() / max(seas.min(), 1e-4))
+    except ImportError:
+        pass
     return {"picture": path, "disc_px": int(mask.sum()), "white": round(float(white), 3), "milky": round(float(milky), 3),
-            "surface": round(float(surface), 3), "contrast": round(contrast, 3), "slope": round(slope, 2)}
+            "surface": round(float(surface), 3), "contrast": round(contrast, 3), "slope": round(slope, 2), "topsea": round(topsea, 1), "topsea_w": round(topsea_w, 1)}
 
 
 def project(d, W, H):
