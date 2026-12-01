@@ -14,6 +14,83 @@ namespace ReDefinition.Tests.Atmospheres.T09
     {
         public TestContext TestContext { get; set; }
 
+        // The planet's rain share over time (the generator's precipitation above 0.1 mm/h on a 128 x 64 grid, area-weighted), 60 times 7 hours apart: its mean,
+        // its lowest and its spread (the Earth's is about 0.1 and steady, Trenberth and Zhang 2018)
+        [TestMethod, TestCategory("Explore")]
+        public void ThePlanetsRainShareOverTime()
+        {
+            BodyClimate climate;
+            GeneratorField field = SkyMapsExplore.KerbinField(664216370, out climate);
+            WeatherGenerator g = field.StateOf(FieldFixture.BodyIndex).Generator;
+            // RAINSHARE_SLOTS=<n>: the same body with n template slots a hemisphere (a calibration measure)
+            // RAINSHARE_SPACING=<s>: the occupancy's spacing (TemplateSpacing)
+            string slotsText = Environment.GetEnvironmentVariable("RAINSHARE_SLOTS"), spacingText = Environment.GetEnvironmentVariable("RAINSHARE_SPACING");
+            if (!string.IsNullOrEmpty(slotsText) || !string.IsNullOrEmpty(spacingText))
+            {
+                BodyParams p = field.StateOf(FieldFixture.BodyIndex).Parameters.Clone();
+                if (!string.IsNullOrEmpty(slotsText)) p.TemplateSlots = int.Parse(slotsText);
+                if (!string.IsNullOrEmpty(spacingText)) p.TemplateSpacing = double.Parse(spacingText, System.Globalization.CultureInfo.InvariantCulture);
+                g = new WeatherGenerator(p, field.StateOf(FieldFixture.BodyIndex).Seed);
+            }
+            double sum = 0, sum2 = 0, lo = 1, hi = 0, coverSum = 0, tropSum = 0, midRain = 0, midDeck = 0, midDeckRain = 0; int n = 0;
+            for (int k = 0; k < 60; k++)
+            {
+                double ut = 1450000.0 + k * 25200.0, rain = 0, all = 0, rainConv = 0, rainTrop = 0, allTrop = 0, allMid = 0, deckMid = 0, deckRainMid = 0, rainMid = 0;
+                for (int j = 0; j < 64; j++)
+                {
+                    double lat = (90.0 - (j + 0.5) * 180.0 / 64) * Math.PI / 180.0, wgt = Math.Cos(lat);
+                    for (int i = 0; i < 128; i++)
+                    {
+                        Weather w;
+                        g.Sample(lat, (-180.0 + (i + 0.5) * 360.0 / 128) * Math.PI / 180.0, 0.0, ut, out w, true);
+                        all += wgt;
+                        bool tropics = Math.Abs(lat) < 20.0 * Math.PI / 180.0;
+                        if (tropics) allTrop += wgt;
+                        else
+                        {
+                            allMid += wgt;
+                            if (w.LiftSat01 > 0.5) deckMid += wgt;
+                            if (w.LiftSat01 > 0.5 && w.PrecipMmH > 0.1) deckRainMid += wgt;
+                            if (w.PrecipMmH > 0.1) rainMid += wgt;
+                        }
+                        if (w.PrecipMmH > 0.1)
+                        {
+                            rain += wgt;
+                            if (w.ConvectiveShare > 0.5) rainConv += wgt;
+                            if (tropics) rainTrop += wgt;
+                        }
+                        coverSum += wgt * w.Coverage;
+                    }
+                }
+                double share = rain / all;
+                int active = 0; double ampSum = 0.0;
+                for (int hemi = 0; hemi < 2; hemi++)
+                    for (int slot = 0; slot < WeatherGenerator.SlotsPerHemisphere; slot++)
+                    {
+                        double la, lo2, L, wind, rh, amp, decay;
+                        if (g.SystemHead(hemi, slot, ut, out la, out lo2, out L, out wind, out rh, out amp, out decay)) { active++; ampSum += amp; }
+                    }
+                int emptyN = 0, yieldN = 0, betweenN = 0; double wSum = 0.0;
+                for (int hemi = 0; hemi < 2; hemi++)
+                {
+                    int sl, em, yi, be; double ws;
+                    g.TemplateCensus(hemi, ut, out sl, out em, out yi, out be, out ws);
+                    emptyN += em; yieldN += yi; betweenN += be; wSum += ws;
+                }
+                tropSum += rainTrop / allTrop;
+                midRain += rainMid / allMid; midDeck += deckMid / allMid; midDeckRain += deckMid > 0 ? deckRainMid / deckMid : 0.0;
+                TestContext.WriteLine("ut " + ut + ": rain share " + share.ToString("F3") + ", convective " + (rainConv / all).ToString("F3") + ", tropics' own " + (rainTrop / allTrop).ToString("F3") + ", systems " + active + ", amplitude sum " + ampSum.ToString("F2")
+                    + ", empty " + emptyN + ", yielded " + yieldN + ", between " + betweenN + ", window sum " + wSum.ToString("F2"));
+                sum += share; sum2 += share * share; n++;
+                lo = Math.Min(lo, share); hi = Math.Max(hi, share);
+            }
+            double mean = sum / n, sd = Math.Sqrt(Math.Max(0.0, sum2 / n - mean * mean));
+            TestContext.WriteLine("rain share over 60 times: mean " + mean.ToString("F3") + ", sd " + sd.ToString("F3") + ", lowest " + lo.ToString("F3") + ", highest " + hi.ToString("F3")
+                + "; cover mean " + (coverSum / (n * 128.0 * 64.0 * 0.6366)).ToString("F3") + " (approx., area-weighted); the tropics' (|lat| < 20) own rain share "
+                + (tropSum / n).ToString("F3") + "; the extratropics' rain share " + (midRain / n).ToString("F3") + ", closed deck " + (midDeck / n).ToString("F3")
+                + ", of the closed deck raining " + (midDeckRain / n).ToString("F3"));
+        }
+
         // The systems at the rain test's two times (MapSkyRainTests: 0.139 and 0.050 of the planet rain): their count, stages and cloud amplitudes
         [TestMethod, TestCategory("Explore")]
         public void TheSystemsAtTheRainTestsTimes()

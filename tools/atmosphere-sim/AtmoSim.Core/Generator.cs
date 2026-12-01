@@ -819,6 +819,32 @@ namespace AtmoSim.Core
 
         public const int SlotsPerHemisphere = MaxSlots;
 
+        // A census of one hemisphere's template slots at a time (a calibration measure, PRUEFPROTOKOLL 511): the slots in use, the generations empty by their draw,
+        // those that yield to an occupied lower slot, those between two generations (window below 1e-3), and the windows' sum of the ones drawn.
+        public void TemplateCensus(int h, double ut, out int slots, out int empty, out int yielded, out int between, out double windowSum)
+        {
+            slots = Body.WavesEnabled ? (Body.TemplateSlots > 0 ? Math.Min(MaxSlots, Body.TemplateSlots) : D.SlotsPerHemisphere) : 0;
+            empty = yielded = between = 0; windowSum = 0.0;
+            double lifeMin = Body.SystemLifeMinDays * 86400.0, lifeMax = Body.SystemLifeMaxDays * 86400.0;
+            for (int j = 0; j < slots; j++)
+            {
+                ulong hj = Hash.Of(Seed, h * 64 + j, 0, 11);
+                double life = lifeMin + (lifeMax - lifeMin) * Hash.Draw(hj, 0);
+                double off = Hash.Draw(hj, 1) * life;
+                double tt = ut - off;
+                double gen = DMath.Floor(tt / life);
+                double u = tt / life - gen;
+                double sw = DMath.Sin(DMath.Pi * u);
+                double w = Body.WindowRise > 0.0 ? DMath.SmoothStep(0.0, Body.WindowRise, u) * DMath.SmoothStep(1.0, 1.0 - Body.WindowRise, u) : sw * sw;
+                if (w < 1e-3) { between++; continue; }
+                double lifeT, offT, tmT, latT, lonT, omT, scT; bool hoT, emT;
+                TemplateTrack(h, j, gen, out lifeT, out offT, out tmT, out latT, out lonT, out omT, out scT, out hoT, out emT);
+                if (emT) { empty++; continue; }
+                if (TemplateYields(h, j, gen)) { yielded++; continue; }
+                windowSum += w;
+            }
+        }
+
         // The scale L (m) of a slot's parent template at a time, 0 where the slot has none.
         public double SystemScaleM(int hemi, int slot, double ut)
         {
