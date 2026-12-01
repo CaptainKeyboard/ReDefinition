@@ -99,7 +99,7 @@ namespace ReDefinition.Atmospheres.Viewer
                 OwnCloudOptions.TuneMoonMinShare,
                 LightWriter.TuneSunDimWeight, LightWriter.TuneSunDimWeightEve,
                 LightWriter.TuneTestSunScale, LightWriter.TuneTestAmbientScale, CloudShadowRenderer.TuneTestFactor, TestLightTerms.TuneShScale, TestLightTerms.TuneProbeScale, LightWriter.TuneTestScatterExposure, TestLightTerms.TuneDefaultReflection, ReflectionCameraWatch.TuneLog, OwnProbeTest.TuneOn, OwnCloudSkyProbe.TuneCubeDirs, OwnCloudSkyProbe.TuneDump, OwnCloudSkyProbe.TuneBelowWhite,
-                CloudShadowStepPolicy.TuneKey, CloudShadowShapeNoise.TuneKey, OwnCloudOptions.TuneShadowResolution, OwnCloudOptions.TuneShadowTaps);
+                CloudShadowStepPolicy.TuneKey, CloudShadowShapeNoise.TuneKey, OwnCloudOptions.TuneShadowResolution, OwnCloudOptions.TuneShadowTaps, SunMap.TuneKey);
             Put(map, KeySection.Quality,
                 OwnCloudModule.TuneAfterScatterer, OwnCloudModule.TuneCameraEvent,
                 CloudDevVariant.TuneForce, OwnCloudOptions.TuneCoverageBound, OwnCloudOptions.TuneEmptyReach, OwnCloudOptions.TuneLeapScale,

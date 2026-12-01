@@ -358,6 +358,7 @@ namespace ReDefinition.Atmospheres.Viewer
             N(OwnCloudSkyProbe.TuneBelowWhite, 0f, note: "measurement (with layers.devVariant 1): 1 fills the sky probe white below the horizon, 2 the whole probe"),
             N(OwnCloudSkyProbe.TuneCubeDirs, 0f, note: "measurement: 1 (with layers.devVariant 1) draws the sky probe's ray directions as colours"),
             N(CloudShadowRenderer.TuneTestFactor, -1f, note: "measurement: the cloud shadow's factor forced everywhere (below 0: none)"),
+            N(SunMap.TuneKey, 0f, note: "item 4 step 2: 1 fills the sun transmittance clipmap (nothing reads it until step 3)"),
             // The culling (OwnCloudOptions.Apply(CullSettings)).
             N(OwnCloudOptions.TuneFootScale, Cull.FootScale),
             N(OwnCloudOptions.TuneCapKeep, Cull.CapKeepSpans),

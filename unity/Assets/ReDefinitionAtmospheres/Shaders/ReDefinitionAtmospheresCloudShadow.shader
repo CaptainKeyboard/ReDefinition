@@ -607,6 +607,105 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             }
             ENDCG
         }
+
+        Pass // 6: ITEM 4 STEP 2, THE SUN MAP'S FILL (konzepte/4.md section 3; SunMap.cs records it, SunMapMath is its CPU twin). One texel of one clipmap level:
+             // the ray along the sun through the texel's point on the anchored plane, from the sun-side ground hit (or, where the ray misses the planet, from
+             // where it enters the clouds' shell on the far side) toward the sun, marched per layer with the shadow's own extinction (the march PathTau makes,
+             // so the map casts what today's shadow casts). Per layer: the transmittance and the depth moments of its optical depth, depths in metres along
+             // the ray RELATIVE TO THE START (negative above the ground), so the half floats keep metres. Three targets: T, the centroids, the spreads.
+        {
+            ZTest Always ZWrite Off Cull Off
+            CGPROGRAM
+            #pragma vertex vertSm
+            #pragma fragment fragSm
+            #pragma target 4.0
+            #pragma multi_compile_local _ CLOUD_DEV
+
+            float4 _SmP0, _SmE1, _SmE2;   // the anchored plane in the shader's frame relative to the planet's centre (metres): its point, its u and v axes
+            float4 _SmLevel;              // x the level's texel (m), y, z its lowest global texel on u and v, w N
+            float4 _SmRegion;             // the region in ring texels: x, y its lower corner, z, w its size (SunMapSchedule.Region)
+
+            struct v2fSm { float4 pos : SV_POSITION; };
+            // the region as two triangles over the whole slice: the fragment's pixel row is then the ring row on every API (D3D's rows start at the top,
+            // GL's at the bottom; a viewport rect would be mirrored on one of them), and a reader samples ring row iy at v = (iy + 0.5) / N
+            v2fSm vertSm(uint id : SV_VertexID)
+            {
+                v2fSm o;
+                uint c = id < 3 ? id : id - 2;          // 0 1 2, 1 2 3: the quad's corners
+                float2 corner = float2(c & 1, c >> 1);
+                float2 px = _SmRegion.xy + corner * _SmRegion.zw;
+                float2 cl = px / _SmLevel.w * 2.0 - 1.0;
+#if UNITY_UV_STARTS_AT_TOP
+                cl.y = -cl.y;
+#endif
+                o.pos = float4(cl, 0.5, 1.0);
+                return o;
+            }
+
+            struct SmOut { float4 t : SV_Target0; float4 c : SV_Target1; float4 s : SV_Target2; };
+
+            SmOut fragSm(v2fSm i)
+            {
+                SmOut o;
+                o.t = 1.0; o.c = 0.0; o.s = 0.0;
+                float n = _SmLevel.w;
+                float ix = floor(i.pos.x), iy = floor(i.pos.y);
+                // the global texel this ring texel holds: the one in [base, base + N) with the same remainder
+                float gu = _SmLevel.y + fmod(fmod(ix - _SmLevel.y, n) + n, n);
+                float gv = _SmLevel.z + fmod(fmod(iy - _SmLevel.z, n) + n, n);
+                float3 q = _SmP0.xyz + ((gu + 0.5) * _SmLevel.x) * _SmE1.xyz + ((gv + 0.5) * _SmLevel.x) * _SmE2.xyz;
+                float3 s = _CsSun.xyz;
+                float radius = _CsPlanet.w * _CsSun.w;
+                int layers = (int)_CsParams.w;
+                float topM = 0;
+                [loop] for (int lt = 0; lt < MAXL; lt++) { if (lt >= layers) break; topM = max(topM, _CsLayerA[lt].y); }
+                // the height variation lets tops stand above the outer altitude (the pass's LayerDensityCore): a margin
+                topM += 15000.0;
+                float a0, a1;
+                if (!HitSphere(q, s, radius + topM, a0, a1)) return o;
+                float g0, g1;
+                float tStart = HitSphere(q, s, radius, g0, g1) ? g1 : a0;
+                float3 org = q + s * tStart;
+                float tmax = a1 - tStart;
+                float tauSum[4] = { 0, 0, 0, 0 }, tauD[4] = { 0, 0, 0, 0 }, tauD2[4] = { 0, 0, 0, 0 };
+                [loop] for (int li = 0; li < MAXL; li++)
+                {
+                    if (li >= layers) break;
+                    int steps = max(1, (int)(_CsLayerD[li].x + 0.5));
+                    float4 sp;
+                    LayerSpans(li, org, s, tmax, radius, sp);
+                    float lt0 = 0, ld = 0, ld2 = 0;
+                    [loop] for (int k = 0; k < 2; k++)
+                    {
+                        float a = k == 0 ? sp.x : sp.z, b = k == 0 ? sp.y : sp.w;
+                        if (b <= a) continue;
+                        float dt = (b - a) / steps;
+                        [loop] for (int j = 0; j < MAXSTEPS; j++)
+                        {
+                            if (j >= steps) break;
+                            float tj = a + dt * (j + 0.5);
+                            float3 pj = org + s * tj;
+                            float reachM;
+                            float tau = LayerExtinction(li, pj, length(pj) - radius, reachM) * dt;
+                            // depth along the ray from the sun, relative to the start: -tj
+                            lt0 += tau; ld += tau * -tj; ld2 += tau * tj * tj;
+                            if (reachM > 0.0) j += (int)min(floor(reachM / dt), (float)MAXSTEPS);
+                        }
+                    }
+                    tauSum[li] = lt0; tauD[li] = ld; tauD2[li] = ld2;
+                }
+                [unroll] for (int m = 0; m < 4; m++)
+                {
+                    float tsum = tauSum[m];
+                    o.t[m] = exp(-tsum);
+                    float c = tsum > 1e-6 ? tauD[m] / tsum : 0.0;
+                    o.c[m] = c;
+                    o.s[m] = tsum > 1e-6 ? sqrt(max(0.0, tauD2[m] / tsum - c * c)) : 0.0;
+                }
+                return o;
+            }
+            ENDCG
+        }
     }
     Fallback Off
 }

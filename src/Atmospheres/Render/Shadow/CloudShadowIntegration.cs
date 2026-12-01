@@ -138,6 +138,8 @@ namespace ReDefinition.Atmospheres
             bool deferred = camera.actualRenderingPath == RenderingPath.DeferredShading;
             if (!deferred && AutoForwardShare) Frame.ForwardDirectShare = ForwardShare(camera);
             renderer.Apply(Frame);
+            // Item 4 step 2: the sun map's fill with the material just applied (once a frame; nothing reads it until step 3)
+            if (Tuning.Get(SunMap.TuneKey, 0f) > 0.5f) FillSunMap(camera);
             int mode = deferred ? 1 : 2;
             if (recordedWidth != w || recordedHeight != h || recordedMode != mode || recordedDivisor != Frame.Divisor)
             {
@@ -173,6 +175,35 @@ namespace ReDefinition.Atmospheres
             }
             // The shadow carries the scene's sun for this frame: published only where it is attached to the shadow camera (PRUEFPROTOKOLL 291).
             OwnCloudSceneLight.Publish();
+        }
+
+        // Item 4 step 2: the sun map (null until the tuning key first asks for it).
+        internal SunMap SunMap { get; private set; }
+
+        private void FillSunMap(Camera camera)
+        {
+            CelestialBody body = FlightGlobals.currentMainBody;
+            if (body == null) return;
+            if (SunMap == null) SunMap = new SunMap();
+            SunMap.Fill(renderer.Material, Frame, body.flightGlobalsIndex, Focus(camera), Planetarium.GetUniversalTime(), TimeWarp.CurrentRate);
+            if (SunMap.Problem != null) { AtmospheresLog.Say("own clouds: " + SunMap.Problem); Tuning.SetOverride(SunMap.TuneKey, 0f); }
+        }
+
+        // The view's focus (konzepte/4.md): the ground point of the camera's centre ray, or its nadir where that ray misses the ground or meets it
+        // more than ten altitudes away (a view along the horizon).
+        private Vector3 Focus(Camera camera)
+        {
+            Vector3 c = Frame.PlanetCenter;
+            Vector3 o = camera.transform.position - c;
+            float r = (float)Frame.RadiusUnits;
+            float alt = Mathf.Max(1f, o.magnitude - r);
+            Vector3 nadir = c + o.normalized * r;
+            Vector3 d = camera.transform.forward;
+            float b = Vector3.Dot(o, d), cc = o.sqrMagnitude - r * r, disc = b * b - cc;
+            if (disc <= 0f) return nadir;
+            float t = -b - Mathf.Sqrt(disc);
+            if (t <= 0f || t > 10f * alt) return nadir;
+            return c + o + d * t;
         }
 
         // Whether the forward path reads the share of the colour that is the sun's from the scene's light and ambient each frame (the default)

@@ -163,6 +163,43 @@ namespace ReDefinition.Tests.Atmospheres.SunMap
         }
 
         // The level: the footprint's level, coarser where the finer level does not hold the point; the blend toward the next level only near the edge.
+        // Step 2's anchor: the plane is fixed in the body's frame. Under the sun's turn (Kerbin: 2 pi / 21600 s rad/s in the body's frame) a ground point
+        // keeps its place exactly, a cloud at 3 km moves by its real shadow's motion (3 km x the turn), and a cloud and its shadow on the ground still
+        // share one place; a basis through the planet's centre would carry the same ground point at |p| x omega.
+        [TestMethod]
+        public void TheAnchoredPlaneMovesAPointOnlyAsItsShadowMoves()
+        {
+            const double R = 600000.0, omega = 2.0 * Math.PI / 21600.0;
+            double z = 40.0 * Math.PI / 180.0;
+            Func<double, double[]> sunAt = t => new[] { Math.Sin(z) * Math.Cos(omega * t), Math.Sin(z) * Math.Sin(omega * t), Math.Cos(z) };
+            double[] ground = { 0.0, 0.0, R };
+            var a = new SunMapMath.Anchor(ground, sunAt(0.0));
+            double u0, v0, d0, u1, v1, d1;
+            a.Project(ground, sunAt(0.0), out u0, out v0, out d0);
+            a.Project(ground, sunAt(60.0), out u1, out v1, out d1);
+            Assert.AreEqual(0.0, Math.Sqrt((u1 - u0) * (u1 - u0) + (v1 - v0) * (v1 - v0)), 1e-6, "the anchor point on the ground stays");
+            // a cloud 3 km above the ground point, and the ground point its shadow falls on now
+            double h = 3000.0;
+            double[] cloud = { 0.0, 0.0, R + h };
+            double[] s60 = sunAt(60.0);
+            // the shadow of the cloud on the sphere (the ray from the cloud away from the sun; near the anchor the sphere is the tangent plane to 1e-4)
+            double tHit = h / s60[2];
+            double[] shadow = { cloud[0] - s60[0] * tHit, cloud[1] - s60[1] * tHit, cloud[2] - s60[2] * tHit };
+            double cu, cv, cd, su, sv, sd;
+            a.Project(cloud, s60, out cu, out cv, out cd);
+            a.Project(shadow, s60, out su, out sv, out sd);
+            Assert.AreEqual(cu, su, 1e-6); Assert.AreEqual(cv, sv, 1e-6);
+            Assert.IsTrue(sd > cd, "the shadow lies deeper along the ray than its cloud");
+            // the cloud's own drift in the map over a minute: its shadow's motion, h tan(z) x the turn, metres; not the 175 m/s of a centred basis
+            double cu0, cv0, cd0;
+            a.Project(cloud, sunAt(0.0), out cu0, out cv0, out cd0);
+            double drift = Math.Sqrt((cu - cu0) * (cu - cu0) + (cv - cv0) * (cv - cv0));
+            double physical = h * Math.Tan(z) * omega * 60.0;
+            Console.WriteLine("a cloud at 3 km in a minute: " + drift.ToString("0.0") + " m on the anchored plane (its shadow's motion " + physical.ToString("0.0") + " m); centred basis " + (R * Math.Sin(z) * omega * 60.0).ToString("0") + " m");
+            Assert.IsTrue(drift < 2.0 * physical + 1.0, "the drift is the shadow's own");
+            Assert.IsTrue(a.TurnRad(sunAt(60.0)) < SunMapMath.MaxTurnRad, "a minute's turn keeps the anchor");
+        }
+
         [TestMethod]
         public void TheLevelFollowsTheFootprintAndTheReach()
         {

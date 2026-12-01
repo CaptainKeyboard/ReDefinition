@@ -204,6 +204,8 @@ namespace ReDefinition.Atmospheres
         private readonly SceneWhiteBalance sceneWhiteBalance = new SceneWhiteBalance();
         private CloudShadowRenderer shadowRenderer;
         private CloudShadowIntegration shadowIntegration;
+        // Item 4 step 2: the sun map (null until shadow.sunMap first asked for it; the probe's dev view dumps it)
+        internal SunMap SunMap { get { return shadowIntegration != null ? shadowIntegration.SunMap : null; } }
         // The pass's shape noise for the CPU readers of the stack (the hook's field: sun dimming, the weather driver): updated every frame in FillShadow.
         private readonly CloudShadowShapeNoise shadowNoise = new CloudShadowShapeNoise();
         private readonly float[] worldToMapRows = new float[9];
@@ -1846,6 +1848,7 @@ namespace ReDefinition.Atmospheres
             Vector3 north = (Vector3)b.GetWorldSurfacePosition(lat + 0.02, lon, 0.0) - centre;
             east = (east - up * Vector3.Dot(east, up)).normalized;
             north = (north - up * Vector3.Dot(north, up)).normalized;
+            double vMax = 0.0;
             for (int l = 0; l < stack.LayerCount; l++)
             {
                 WeatherSample s;
@@ -1856,7 +1859,12 @@ namespace ReDefinition.Atmospheres
                     fieldWindEast[l] = s.WindWorld.x;
                     fieldWindNorth[l] = s.WindWorld.y;
                 }
+                vMax = Math.Max(vMax, Math.Sqrt(s.WindWorld.x * s.WindWorld.x + s.WindWorld.y * s.WindWorld.y));
             }
+            // Item 4 step 2: the sun map refills a level when the fastest layer has carried its clouds a quarter texel (PRUEFPROTOKOLL 479: a fixed
+            // 30 m/s spent the whole texel budget every frame)
+            SunMap map = SunMap;
+            if (map != null) map.VMaxMs = Math.Max(2.0, vMax);
         }
 
         // The wind of each layer's height at the camera, m/s east and north (UpdateMotion), that carries the field's clouds (CloudFieldGpu.Advance in Run).

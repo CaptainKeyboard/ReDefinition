@@ -32,6 +32,39 @@ namespace ReDefinition.Atmospheres
             pu = Dot(p, u); pv = Dot(p, v); ps = Dot(p, w);
         }
 
+        // ITEM 4 STEP 2, THE ANCHOR: the map's plane is fixed in the BODY's frame (the frame the clouds stand still in): through a point P0 (the focus when it
+        // was anchored) with the normal n0 = the sun's direction then, and u, v on it. A point p is projected onto the plane along the CURRENT sun s
+        // (oblique once s has turned): its texel then moves only as its real shadow moves, height x the sun's turn. Projected from the planet's centre
+        // instead, a cloud would cross |p| x omega of sun space, about 175 m/s on Kerbin, and level 0 would be refilled several times a second.
+        // depth: the signed distance along the ray from the plane, growing toward the ground (-t for p = q + t s).
+        internal sealed class Anchor
+        {
+            internal readonly double[] P0, N0, U, V;
+            internal Anchor(double[] p0, double[] sunToward)
+            {
+                P0 = (double[])p0.Clone();
+                double[] w;
+                Basis(sunToward[0], sunToward[1], sunToward[2], out U, out V, out w);
+                N0 = new[] { -w[0], -w[1], -w[2] };
+            }
+
+            // The point's place on the plane (u, v) and its depth, for the current sun s (unit, toward the sun).
+            internal void Project(double[] p, double[] s, out double pu, out double pv, out double depth)
+            {
+                double[] d = { p[0] - P0[0], p[1] - P0[1], p[2] - P0[2] };
+                double t = Dot(d, N0) / Dot(s, N0);
+                double[] q = { d[0] - s[0] * t, d[1] - s[1] * t, d[2] - s[2] * t };
+                pu = Dot(q, U); pv = Dot(q, V); depth = -t;
+            }
+
+            // The angle (rad) the current sun stands from the anchor's normal: the map anchors anew past MaxTurnRad (a cut), as the oblique projection
+            // stretches the texels by 1 / cos of it.
+            internal double TurnRad(double[] s) { return Math.Acos(Math.Max(-1.0, Math.Min(1.0, Dot(s, N0)))); }
+        }
+
+        // The sun's turn after which the map anchors anew (rad): 2 degrees, a stretch of 0.06 %; on Kerbin every 2 minutes of game time at 1x.
+        internal const double MaxTurnRad = 2.0 * Math.PI / 180.0;
+
         internal static double LevelTexelM(int k) { return TexelM * Math.Pow(2.0, k); }
 
         // The level's origin (its lower-left corner in sun space) for a focus: snapped to whole texels, so the content of a texel never depends on the focus.

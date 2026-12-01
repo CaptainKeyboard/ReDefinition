@@ -73,6 +73,27 @@ namespace ReDefinition.Tests.Atmospheres.SunMap
             Assert.IsTrue(r.Where(x => x.Level == 0).Sum(x => x.Texels) < N * N / 100, "a strip, not the level");
         }
 
+        [TestMethod]
+        public void ARefillByMotionGoesInBandsWithinTheBudgetAndTheLevelStaysReadable()
+        {
+            var s = FilledAt(0.0, 0.0);
+            const int budget = 1 << 17;   // 128 rows a frame
+            int frames = 0, texels = 0;
+            double now = 0.0;
+            // 20 m/s: level 0's quarter texel (9.75 m) passes after half a second
+            for (int f = 0; f < 200; f++)
+            {
+                now += 0.05;
+                List<SunMapSchedule.Region> r = s.Plan(0.0, 0.0, now, 0.05, 20.0, budget);
+                Assert.IsTrue(r.Sum(x => x.Texels) <= budget, "frame " + f + " within the budget");
+                Assert.IsTrue(s.Valid(0), "level 0 stays readable while it is refilled");
+                int l0 = r.Where(x => x.Level == 0).Sum(x => x.Texels);
+                if (l0 > 0) { frames++; texels += l0; }
+            }
+            Assert.IsTrue(texels >= N * N, "level 0 refilled at least once");
+            Assert.IsTrue(frames >= 8, "in bands over " + frames + " frames, not at once");
+        }
+
         private static SunMapSchedule FilledAt(double fu, double fv)
         {
             var s = new SunMapSchedule(7);

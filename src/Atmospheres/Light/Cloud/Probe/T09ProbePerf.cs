@@ -138,6 +138,7 @@ namespace ReDefinition.Atmospheres
                 case "sig425":
                 case "ls1":
                 case "lc0":
+                case "sunmap":
                 case "ls3":
                 case "ls4":
                 case "lc10":
@@ -468,6 +469,8 @@ namespace ReDefinition.Atmospheres
                 // to the sun at every lit step, lc0 no reuse of the sun's light by a step's weight.
                 case "ls1": ForceTuning(OwnCloudOptions.TuneLightStride, 1f); break;
                 case "lc0": ForceTuning(OwnCloudOptions.TuneLightCutoff, 0f); break;
+                // Item 4 step 2: the sun map filled (nothing reads it yet): its cost against plain, and its dump (T09Probe: the levels 0, 2, 4 after the views)
+                case "sunmap": ForceTuning(SunMap.TuneKey, 1f); break;
                 case "ls3": ForceTuning(OwnCloudOptions.TuneLightStride, 3f); break;
                 case "ls4": ForceTuning(OwnCloudOptions.TuneLightStride, 4f); break;
                 case "lc10": ForceTuning(OwnCloudOptions.TuneLightCutoff, 0.10f); break;                // PRUEFPROTOKOLL 345, 346 (the planet tile without cloud at 300 km after the far views): noshell with the scene's depth not limiting the march. Cloud in the

@@ -928,6 +928,19 @@ namespace ReDefinition.Atmospheres
             AtmospheresLog.Say("T09 capture begin: " + view.Name + " " + variant + " " + size);
             naturalPixels = null;
             foreach (ProbeWait w in Shoot(view, variant, T09Pictures.Natural)) yield return w;
+            // Item 4 step 2's dev view: the sun map's levels 0, 2 and 4 beside the view's pictures (read back, written when they arrive)
+            if (variant == "sunmap")
+            {
+                SunMap map = OwnCloudModule.Current != null ? OwnCloudModule.Current.SunMap : null;
+                if (map == null) Warn("sunmap_missing", view.Name + ": the variant sunmap ran but no sun map exists (the shadow off, or the fill failed)");
+                else
+                {
+                    AtmospheresLog.Say("T09 sun map: " + view.Name + " regions " + map.LastRegions + ", texels " + map.LastTexels + " the last frame; valid levels 0x" + map.Schedule.ValidBits().ToString("X") + "; v_max " + map.VMaxMs.ToString("0.0") + " m/s");
+                    foreach (int k in new[] { 0, 2, 4 })
+                        map.Dump(k, System.IO.Path.Combine(SeriesPictures.Folder, "t09-" + PictureStart + "_" + view.Name + "-sunmap-level" + k), AtmospheresLog.Say);
+                    yield return ProbeWait.Frames(10);
+                }
+            }
             // -t09Screen (K-T2 2026-11-18): the screen as the player sees it besides, at the display size: the natural picture is the camera's target at the
             // render size, before the upscaler, so only this one shows what DLSS on Direct3D 12 hands back.
             if (CommandLine.Has(Args(), "-t09Screen", true) && !picturesStopped)

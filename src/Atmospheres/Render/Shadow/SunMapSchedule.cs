@@ -6,10 +6,12 @@ namespace ReDefinition.Atmospheres
     // ITEM 4, STEP 2's CPU half (konzepte/4.md section 3 "REFILL BY MOTION" and "after a cut"): which texel regions of which clipmap level the fill shader
     // refills this frame. Pure (no Unity type; the shader dispatch reads the list). The levels are world-anchored ring buffers (SunMapMath), so:
     //  - a focus that moved exposes strips along u and v: only those are filled (the rest keeps its content);
-    //  - a filled region ages: it is refilled when the clouds' carry since its fill, v_max x dt on the sky clock, passes a quarter texel, or its age passes
+    //  - a filled level ages: it is refilled when the clouds' carry since its fill, v_max x dt on the sky clock, passes a quarter texel, or its age passes
     //    the level's A_k (2 s at level 0, doubling a level, at most 10 s: life and fades);
-    //  - after a cut every level is invalid and is filled coarse to fine within a texel budget per frame; a level is readable only once valid.
-    // A region is a rectangle of whole texels in the level's ring coordinates (it may wrap: the dispatch splits it).
+    //  - after a cut every level is invalid and is filled coarse to fine; a level is readable only once valid.
+    // Whole-level fills (after a cut, by motion or age) go in bands of rows within the texel budget, over as many frames as it takes: a level being
+    // refilled keeps its older content readable meanwhile; one being filled after a cut is not readable until its last band. The strips go first.
+    // A region is a rectangle of whole texels in the level's ring coordinates, inside 0..N on both axes (wrapping strips come split in two).
     internal sealed class SunMapSchedule
     {
         internal struct Region
@@ -20,10 +22,10 @@ namespace ReDefinition.Atmospheres
 
         private readonly int levels;
         private readonly long[] lastGu, lastGv;      // the focus texel (global, unwrapped) of each level at its last fill
-        private readonly double[] filledAt;          // the sky clock at the level's last full refill (seconds)
-        private readonly double[] carryM;            // the clouds' carry since the level's last full refill (metres)
+        private readonly double[] filledAt;          // the sky clock at the start of the level's last whole fill (seconds)
+        private readonly double[] carryM;            // the clouds' carry since then (metres)
         private readonly bool[] valid;
-        private int cutCursor;                       // the next level to fill after a cut (coarse to fine)
+        private readonly int[] bandRow;              // the next row of a whole fill in progress (-1: none)
 
         internal SunMapSchedule(int levels)
         {
@@ -31,19 +33,29 @@ namespace ReDefinition.Atmospheres
             lastGu = new long[levels]; lastGv = new long[levels];
             filledAt = new double[levels]; carryM = new double[levels];
             valid = new bool[levels];
-            cutCursor = levels - 1;
+            bandRow = new int[levels];
+            for (int k = 0; k < levels; k++) bandRow[k] = -1;
         }
 
+        internal int Levels { get { return levels; } }
+
         internal bool Valid(int level) { return level >= 0 && level < levels && valid[level]; }
+
+        // The bits of the readable levels (the shader's _SunMapValid).
+        internal int ValidBits()
+        {
+            int b = 0;
+            for (int k = 0; k < levels; k++) if (valid[k]) b |= 1 << k;
+            return b;
+        }
 
         // The age limit A_k of a level (s).
         internal static double AgeLimitS(int level) { return Math.Min(10.0, 2.0 * Math.Pow(2.0, level)); }
 
-        // Every level invalid (a load, a vessel switch, a body change, a jump of the sky clock).
+        // Every level invalid (a load, a vessel switch, a body change, a jump of the sky clock, a new anchor).
         internal void Cut()
         {
-            for (int k = 0; k < levels; k++) valid[k] = false;
-            cutCursor = levels - 1;
+            for (int k = 0; k < levels; k++) { valid[k] = false; bandRow[k] = -1; }
         }
 
         // The regions to fill this frame for a focus (sun space, m), the sky clock's seconds since the last frame (dt) and its now, the fastest cloud
@@ -51,79 +63,67 @@ namespace ReDefinition.Atmospheres
         internal List<Region> Plan(double focusU, double focusV, double nowS, double dtS, double vMaxMs, int texelBudget)
         {
             var list = new List<Region>();
-            int budget = texelBudget;
             int n = SunMapMath.N;
-            // after a cut: whole levels, coarse to fine, as far as the budget reaches (a level larger than the budget is filled in bands over frames)
-            while (cutCursor >= 0 && !valid[cutCursor] && budget > 0)
+            int budget = texelBudget;
+            // 1. the strips a moved focus exposed on the readable levels (small, always taken), and the start of a whole fill by motion or age
+            for (int k = 0; k < levels; k++)
             {
-                int k = cutCursor;
-                int rows = Math.Min(n, Math.Max(1, budget / n));
-                int done = (int)Math.Min(n, Math.Max(0, carryM[k]));   // rows already filled of this level after the cut (kept in carryM while invalid)
-                int h = Math.Min(rows, n - done);
-                list.Add(new Region { Level = k, X = 0, Y = done, W = n, H = h });
-                budget -= n * h;
-                done += h;
-                if (done >= n)
-                {
-                    valid[k] = true; filledAt[k] = nowS; carryM[k] = 0.0;
-                    Anchor(k, focusU, focusV);
-                    cutCursor--;
-                }
-                else
-                {
-                    carryM[k] = done;
-                    break;
-                }
-            }
-            for (int k = 0; k < levels && budget > 0; k++)
-            {
-                if (!valid[k]) continue;
                 double t = SunMapMath.LevelTexelM(k);
-                carryM[k] += vMaxMs * Math.Max(dtS, 0.0);
-                // the clouds moved a quarter texel, or the level is older than its limit: the whole level again
-                if (carryM[k] > 0.25 * t || nowS - filledAt[k] > AgeLimitS(k))
+                long gu = (long)Math.Floor(focusU / t), gv = (long)Math.Floor(focusV / t);
+                if (!valid[k])
                 {
-                    list.Add(new Region { Level = k, X = 0, Y = 0, W = n, H = n });
-                    budget -= n * n;
-                    filledAt[k] = nowS; carryM[k] = 0.0;
-                    Anchor(k, focusU, focusV);
+                    // invalid and not yet begun: begin (the bands below fill it, coarse to fine)
+                    if (bandRow[k] < 0) { bandRow[k] = 0; filledAt[k] = nowS; carryM[k] = 0.0; lastGu[k] = gu; lastGv[k] = gv; }
                     continue;
                 }
-                // the focus moved: the newly exposed strips (columns along u, rows along v), in ring coordinates
-                long gu = (long)Math.Floor(focusU / t), gv = (long)Math.Floor(focusV / t);
+                carryM[k] += vMaxMs * Math.Max(dtS, 0.0);
                 long du = gu - lastGu[k], dv = gv - lastGv[k];
                 if (Math.Abs(du) >= n || Math.Abs(dv) >= n)
                 {
-                    list.Add(new Region { Level = k, X = 0, Y = 0, W = n, H = n });
-                    budget -= n * n;
-                    filledAt[k] = nowS; carryM[k] = 0.0;
-                    Anchor(k, focusU, focusV);
+                    // the focus jumped past the level: it holds nothing of the new place
+                    valid[k] = false; bandRow[k] = 0; filledAt[k] = nowS; carryM[k] = 0.0; lastGu[k] = gu; lastGv[k] = gv;
                     continue;
                 }
-                if (du != 0)
-                {
-                    long edge = du > 0 ? lastGu[k] + n / 2 : gu - n / 2;
-                    int x = Ring(edge);
-                    list.Add(new Region { Level = k, X = x, Y = 0, W = (int)Math.Abs(du), H = n });
-                    budget -= (int)Math.Abs(du) * n;
-                }
-                if (dv != 0)
-                {
-                    long edge = dv > 0 ? lastGv[k] + n / 2 : gv - n / 2;
-                    int y = Ring(edge);
-                    list.Add(new Region { Level = k, X = 0, Y = y, W = n, H = (int)Math.Abs(dv) });
-                    budget -= (int)Math.Abs(dv) * n;
-                }
+                if (du != 0) { budget -= AddStrip(list, k, true, du > 0 ? lastGu[k] + n / 2 : gu - n / 2, (int)Math.Abs(du)); }
+                if (dv != 0) { budget -= AddStrip(list, k, false, dv > 0 ? lastGv[k] + n / 2 : gv - n / 2, (int)Math.Abs(dv)); }
                 lastGu[k] = gu; lastGv[k] = gv;
+                if (bandRow[k] < 0 && (carryM[k] > 0.25 * t || nowS - filledAt[k] > AgeLimitS(k)))
+                {
+                    bandRow[k] = 0; filledAt[k] = nowS; carryM[k] = 0.0;
+                }
+            }
+            // 2. the whole fills in bands: the invalid levels first, coarse to fine (the coarse one is readable soonest), then the refills, fine to coarse
+            for (int pass = 0; pass < 2 && budget > 0; pass++)
+            {
+                for (int i = 0; i < levels && budget > 0; i++)
+                {
+                    int k = pass == 0 ? levels - 1 - i : i;
+                    if (bandRow[k] < 0 || valid[k] == (pass == 0)) continue;
+                    int rows = Math.Max(1, budget / n);
+                    int h = Math.Min(rows, n - bandRow[k]);
+                    list.Add(new Region { Level = k, X = 0, Y = bandRow[k], W = n, H = h });
+                    budget -= n * h;
+                    bandRow[k] += h;
+                    if (bandRow[k] >= n) { bandRow[k] = -1; valid[k] = true; }
+                }
             }
             return list;
         }
 
-        private void Anchor(int k, double focusU, double focusV)
+        // A strip of width w texels from global texel 'from' (columns when alongU, else rows), split where it wraps the ring. Returns its texels.
+        private static int AddStrip(List<Region> list, int k, bool alongU, long from, int w)
         {
-            double t = SunMapMath.LevelTexelM(k);
-            lastGu[k] = (long)Math.Floor(focusU / t);
-            lastGv[k] = (long)Math.Floor(focusV / t);
+            int n = SunMapMath.N;
+            int start = Ring(from);
+            int first = Math.Min(w, n - start);
+            if (alongU) list.Add(new Region { Level = k, X = start, Y = 0, W = first, H = n });
+            else list.Add(new Region { Level = k, X = 0, Y = start, W = n, H = first });
+            if (first < w)
+            {
+                if (alongU) list.Add(new Region { Level = k, X = 0, Y = 0, W = w - first, H = n });
+                else list.Add(new Region { Level = k, X = 0, Y = 0, W = n, H = w - first });
+            }
+            return w * n;
         }
 
         private static int Ring(long g) { int n = SunMapMath.N; return (int)(((g % n) + n) % n); }

@@ -53,9 +53,9 @@ namespace ReDefinition.Atmospheres
     {
         internal const string ShaderName = "ReDefinition/AtmospheresCloudShadow";
         // The shader's pass 5 (the depth of a given texture to half size) was the ocean path's; nothing records it now.
-        internal const int PassDownscale = 0, PassShadow = 1, PassMask = 2, PassColour = 3, PassDisc = 4, PassDownscaleSource = 5;
+        internal const int PassDownscale = 0, PassShadow = 1, PassMask = 2, PassColour = 3, PassDisc = 4, PassDownscaleSource = 5, PassSunMapFill = 6;
         // The passes the shader must have: one more than the highest above.
-        internal const int RequiredPasses = PassDownscaleSource + 1;
+        internal const int RequiredPasses = PassSunMapFill + 1;
         // The names Scatterer 0.908's ocean reads for the cloud shadow on the water (OceanCommandBuffer.RecreateCommandBuffers; ScattererOceanCloudShadow).
         internal const string OceanShadowsName = "ScattererOceanShadowsTexture";
         internal const string OceanDepthName = "ScattererDownscaledOceanDepthTexture";
