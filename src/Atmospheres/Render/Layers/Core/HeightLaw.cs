@@ -13,6 +13,8 @@ namespace ReDefinition.Atmospheres
     internal static class HeightLaw
     {
         internal const int TableSize = 32;
+        // the classes' mean top share m_c (konzepte/3.md: first value today's mean heights; TUNING; the shader's FIELD_MEAN_TOP)
+        internal const double MeanTop = 0.6;
         // the surplus's gain (konzepte/3.md: TUNING)
         internal const double SurplusGain = 4.0;
 
@@ -119,6 +121,62 @@ namespace ReDefinition.Atmospheres
             double r = x - i;
             return table[i] + (table[i + 1] - table[i]) * r;
         }
+
+        // ---- THE SHADER'S TABLE a(f, k_c, m_c) (the I1 port, PLAN-STAND 12-01 09:2x): k_c = |grad G|_rms x aspect x H / 2 follows the TYPE's height H,
+        // and a form slot serves types of several heights, so a table per slot cannot hold; one table over the three, a constant array (no sampler, I11),
+        // trilinear in (f, ln k_c, m_c). Nodes: f as BuildTable's (16), k_c log-spaced 0.05 to 4 (8), m_c 0.25 to 0.75 (6).
+        internal const int TF = 16, TK = 8, TM = 6;
+        internal const double KcMin = 0.05, KcMax = 4.0, McMin = 0.25, McMax = 0.75;
+
+        // the f nodes even in z_f (the probit), where the law is smooth (even in f the lookup missed the mean top by 11 % at f 0.986)
+        internal static readonly double ZMin = CloudShapeModel.Probit(FMin), ZMax = CloudShapeModel.Probit(FMax);
+        internal static double TableZ(int i) { return ZMin + (ZMax - ZMin) * i / (TF - 1); }
+        internal static double TableF(int i) { return CloudField.Phi(TableZ(i)); }
+        internal static double TableKc(int j) { return KcMin * Math.Pow(KcMax / KcMin, j / (double)(TK - 1)); }
+        internal static double TableMc(int k) { return McMin + (McMax - McMin) * k / (TM - 1); }
+
+        // flattened as index (k x TK + j) x TF + i
+        internal static float[] BuildTable3()
+        {
+            var t = new float[TF * TK * TM];
+            for (int k = 0; k < TM; k++)
+                for (int j = 0; j < TK; j++)
+                    for (int i = 0; i < TF; i++)
+                        t[(k * TK + j) * TF + i] = (float)SolveA(TableF(i), TableKc(j), TableMc(k));
+            return t;
+        }
+
+        internal static double A3(float[] t, double f, double kc, double mc)
+        {
+            return A3Z(t, CloudShapeModel.Probit(Math.Min(Math.Max(f, FMin), FMax)), kc, mc);
+        }
+
+        // the cap's derivative (1 + x^4)^(-5/4) (the shader's HlCapD)
+        internal static double CapD(double x) { double b = 1.0 + x * x * x * x; return Math.Pow(b, -1.25); }
+
+        // The table of the whole program, built once (the shader's _FieldHA is the same array, CloudFieldGpu).
+        private static float[] shared;
+        internal static float[] Shared { get { return shared ?? (shared = BuildTable3()); } }
+
+        // the shader's lookup (HlA), line for line: by z_f (the surplus beyond the last node takes the last node's a)
+        internal static double A3Z(float[] t, double zf, double kc, double mc)
+        {
+            double x = Clamp01((zf - ZMin) / (ZMax - ZMin)) * (TF - 1);
+            double y = Clamp01(Math.Log(Math.Max(kc, KcMin) / KcMin) / Math.Log(KcMax / KcMin)) * (TK - 1);
+            double z = Clamp01((mc - McMin) / (McMax - McMin)) * (TM - 1);
+            int i0 = Math.Min((int)x, TF - 2), j0 = Math.Min((int)y, TK - 2), k0 = Math.Min((int)z, TM - 2);
+            double fx = x - i0, fy = y - j0, fz = z - k0, r = 0.0;
+            for (int dk = 0; dk < 2; dk++)
+                for (int dj = 0; dj < 2; dj++)
+                    for (int di = 0; di < 2; di++)
+                    {
+                        double wgt = (di == 0 ? 1 - fx : fx) * (dj == 0 ? 1 - fy : fy) * (dk == 0 ? 1 - fz : fz);
+                        r += wgt * t[((k0 + dk) * TK + j0 + dj) * TF + i0 + di];
+                    }
+            return r;
+        }
+
+        private static double Clamp01(double x) { return x < 0.0 ? 0.0 : x > 1.0 ? 1.0 : x; }
 
         // E[eta | G < z_f] by the trapezoid rule over G from z_f - 8 to z_f (the normal's tail beyond is negligible)
         internal static double MeanInside(double f, double kc, double a)

@@ -147,7 +147,9 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
                 CloudCells.CellRead s, w;
                 CloudField.Cloud(FieldData, Round, 1.0, 0.0, 0.6, 0.6, 0.1, 0.0, u, 0.4, 6e5, 1000.0, out s);
                 CloudField.Cloud(FieldData, Round, 1.0, 0.0, 0.6, 0.6, 0.1, 0.0, u, 0.4, 6e5, 1000.0, out w, 0.0, 0.0, double.NaN, 0.0, 15.0, 4.0, 2000.0);
-                diff += Math.Abs(s.XBest - w.XBest);
+                // (since the height law, 12-01: this map is closed, so the outline's coordinate is 0 at every place in both reads; the top eta carries the place,
+                // where the heap's domes did before)
+                diff += Math.Abs(s.XBest - w.XBest) + Math.Abs(s.Top - w.Top);
             }
             Assert.IsTrue(diff > 0.0, "the carried read is another read");
         }

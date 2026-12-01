@@ -70,9 +70,9 @@ namespace ReDefinition.Atmospheres
     // no game object: pure but for its own state, with no allocation in a call. WeatherFrameDriver calls it in LateUpdate, before
     // Camera.onPreCull, as the single writer of the view.
     //
-    // Order of a frame: the field level at the camera times the height fade (full to FadeStartM, gone from FadeEndM above sea level) is the
-    // target; the level follows it at most 1/90 per game second (Level, the number the forecast and the cover would read); the shower
-    // pulse multiplies it for the picture only (DisplayLevel); the look table gives visibility, hydrometeors, extinction, light and sound; the type
+    // Order of a frame: the field level at the camera is the target; the level follows it at most 1/90 per game second (Level, the number the
+    // forecast and the cover would read); the shower pulse and the height fade (full to FadeStartM, gone from FadeEndM above sea level; at once,
+    // not slewed, since 12-01) multiply it for the picture only (DisplayLevel); the look table gives visibility, hydrometeors, extinction, light and sound; the type
     // comes from the field's temperature; sun transmission is SunTransmission.From of the optical depth and the sun's elevation.
     // Stale reads: a reader in Update sees the previous frame's view; a view older than two frames is "no weather" (WeatherView.IsStale).
     internal sealed class FrameComposer
@@ -91,7 +91,8 @@ namespace ReDefinition.Atmospheres
         private long layersBuiltFor = -1;
         private readonly HydrometeorLayer[] layerTemplate = new HydrometeorLayer[3];
 
-        // The level the field gave, after the height fade and the rate limit, without the shower pulse: what a forecast or a cover reads.
+        // The level the field gave, after the rate limit, without the shower pulse and the camera's height fade: what a forecast or a cover reads (the ground below
+        // is wet whatever the camera's height).
         internal float Level
         {
             get { return level; }
@@ -160,10 +161,13 @@ namespace ReDefinition.Atmospheres
             float fadeStart = Tuning.Get("driver.heightFadeStartM", 4000f);
             float fadeEnd = Tuning.Get("driver.heightFadeEndM", 10000f);
             float field = input.LevelOverride >= 0f ? input.LevelOverride : input.Sample.Level01;
-            float target = Clamp01(field) * HeightFactor(input.AltitudeM, fadeStart, fadeEnd);
+            // The weather's level is slewed (LevelLimiter); the camera's height acts at once: above the weather no hydrometeor falls by the camera, whatever the level.
+            // Until 12-01 the height factor stood before the limiter, so a camera that left the rain upward (the probe's sky switch to 300 km, a fast ascent) carried
+            // the rain's streaks into space for the limiter's slew time (PRUEFPROTOKOLL 484, 491).
+            float target = Clamp01(field);
             level = LevelLimiter.Step(level, target, input.DtGame, jump || input.LevelOverride >= 0f);
             float pulse = input.ShowerPulse ? ShowerPulse.Factor(input.Ut, input.Seed, level) : 1f;
-            displayLevel = level * pulse;
+            displayLevel = level * pulse * HeightFactor(input.AltitudeM, fadeStart, fadeEnd);
 
             LookValues look = PrecipitationLook.Evaluate(displayLevel);
             // The player's scales: the visibility at the top of the scale (weighted by the level squared), the extinction, the darkening.

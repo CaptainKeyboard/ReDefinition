@@ -190,7 +190,8 @@ def keep_pictures():
     """Copies the pictures of the gate's starts that exist now into a folder of their own: a run overwrites them by name."""
     if not os.path.isdir(PICTURES):
         return None
-    names = [n for n in os.listdir(PICTURES) if ("-%s-" % START) in n]
+    # the pictures are named t09-<start>_<sky>-<view>-... since the one-start gate (until 12-01 this looked for "-<start>-" and kept nothing)
+    names = [n for n in os.listdir(PICTURES) if ("-%s_" % START) in n or ("-%s-" % START) in n]
     if not names:
         return None
     target = os.path.join(KEPT, time.strftime("%Y%m%d-%H%M") + "-before-gate")

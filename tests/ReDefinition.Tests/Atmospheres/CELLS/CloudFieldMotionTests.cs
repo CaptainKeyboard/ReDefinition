@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
@@ -11,6 +12,8 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
     {
         private const int Size = 256;
         private const double Rm = 604000.0, Coverage = 0.35, Edge = 0.15, Amount = 1.0, TypeHeightM = 1200.0;
+        // the body's numbers for the reach test (CloudFieldCloudTests' values)
+        private const double Bulge = 0.5, Band = 10.0, Fine = 1.0;
         private static readonly CloudField.Living FieldData = CloudField.Living.Build(Size);
 
         private static int Read(float[] cls, double windCos, double windSin, double u, double v, double driftE, double driftN, out CloudCells.CellRead read)
@@ -62,30 +65,33 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
             }
         }
 
-        // WOLKEN-KONZEPT F2: a heap keeps the domes of its clouds. Below the threshold a cloud is the dome it was; far past it the merged region is not one
-        // plateau: its points stand at different heights in the body (domes and saddles), and every point of it is cloud at the saddle's height.
+        // ITEM 3.1 (12-01, the I1 port; replaces WOLKEN-KONZEPT F2's domes and saddles, which the height law removed): a closed layer is NOT ONE PLATEAU:
+        // its tops spread over the height (konzepte/3.md M1: no 0.02 band holds more than 8 % of the clouded area, p90 - p10 >= 0.3), every place is cloud at its
+        // base (the depth there is its whole top), and the map's surplus does not flatten it.
         [TestMethod]
-        public void AHeapKeepsTheDomesOfItsCloudsAndASingleCloudIsUnchanged()
+        public void AClosedLayerIsNoPlateauAndEveryPlaceHasABody()
         {
             float[] cls = CloudField.Classes[CloudField.ClassOf("mediocris")];
-            double v = 0.4;
-            int plateau = 0, inside = 0, below = 0;
-            for (int k = 0; k < 400; k++)
+            var tops = new System.Collections.Generic.List<double>();
+            var rng = new Random(21);
+            for (int k = 0; k < 4000; k++)
             {
-                double u = 0.1 + 0.00005 * k;
+                double u = rng.NextDouble(), v = 0.5 + (rng.NextDouble() - 0.5) * 0.1;
                 CloudCells.CellRead r;
-                // cov 2.0: a share far past the threshold (a closed heap)
-                if (CloudField.Cloud(FieldData, cls, 1.0, 0.0, 2.0, Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out r) == 0) continue;
-                inside++;
-                double xv = r.XBest / CloudCells.EdgeX;
-                if (xv < 1e-6) plateau++;
-                // the saddle: the point is inside the body at least up to the saddle height
-                Assert.IsTrue(xv <= Math.Sqrt(1.0 - CloudField.HeapSaddle * CloudField.HeapSaddle) + 1e-9, "point " + k + " xv " + xv);
-                if (xv > 0.5) below++;
+                // the map value at which the share just reaches 1 (M1 holds for shares to 1; a large surplus drives the tops to the type's cap by design: at cov 2.0,
+                // 0.18 of the places in one band, PRUEFPROTOKOLL 490; the surplus gain is TUNING)
+                double full = 1.0 - Coverage + 0.5 * (Edge + Amount);
+                Assert.AreEqual(1, CloudField.Cloud(FieldData, cls, 1.0, 0.0, full, Coverage, Edge, Amount, u, v, Rm, TypeHeightM, out r), "a closed layer: cloud everywhere");
+                Assert.AreEqual(1, CloudField.Body(ref r, 0.0, TypeHeightM, Bulge, Band, Fine), "a body at the base");
+                Assert.IsTrue(r.Q > 0.0, "the base is inside: depth " + r.Q);
+                tops.Add(r.Top);
             }
-            Assert.IsTrue(inside > 300, "a closed heap: " + inside);
-            Assert.IsTrue(below > inside / 10, "saddles between the domes: " + below + " of " + inside);
-            Assert.IsTrue(plateau < inside * 0.9, "not one plateau: " + plateau + " of " + inside + " at the full height");
+            tops.Sort();
+            var bands = new int[51];
+            foreach (double t in tops) bands[Math.Min(50, (int)(t / 0.02))]++;
+            double most = bands.Max() / (double)tops.Count, spread = tops[(int)(0.9 * (tops.Count - 1))] - tops[(int)(0.1 * (tops.Count - 1))];
+            Assert.IsTrue(most <= 0.08, "a plateau: " + most + " of the places in one 0.02 band");
+            Assert.IsTrue(spread >= 0.3, "p90 - p10 of the tops " + spread);
         }
 
         [TestMethod]

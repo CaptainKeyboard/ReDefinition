@@ -239,6 +239,10 @@
         float4 _StepV[4];
         static float gRayVertical = 1.0;
         static float gFarW = 0.0;
+        // ITEM 2 (the I1 port): each layer's running body transmittance T_b for the far composite (reset at a span's entry, renewed by the horizontal step,
+        // FarComposite.Step), and what the own sample's read hands the march for it: the body's density sigma_b = sigma a_h / a and the renewal length (m)
+        static float gTbA[4] = { 1.0, 1.0, 1.0, 1.0 };
+        static float gFarSigB = 0.0, gFarL = 1.0;
 
         // The empty reach at a map point (EmptyReachMath.ReachMetres is its CPU twin): the texels to the nearest texel that can hold cloud as an angle on the planet (a texel is pi / height across
         // and 2 pi / width times the cosine of the latitude along a parallel), as the chord at the planet's radius (a straight line keeps at least that far from the centre), on a body with a surface.
@@ -432,11 +436,14 @@
                 farW = gFieldFar;
                 [branch] if (farW > 0.0)
                 {
-                    float fh = FieldFarShare(hv, sheet);   // the footprint's share inside a cloud at this height: the near view's bodies counted over the footprint
-                    float semiH = max(gFieldTop * typeHeightM, 1.0), mu = saturate(gRayVertical);
-                    float chord = (4.0 / 3.0) * gFieldRC * semiH / max(sqrt(gFieldRC * gFieldRC * mu * mu + semiH * semiH * (1.0 - mu * mu)) + gFieldRC * mu, 1e-3);
-                    float tauC = _LayerB[li].x * pf.x * chord;
-                    farShare = tauC > 1e-4 ? -log(max(1.0 - fh * (1.0 - exp(-tauC)), 1e-6)) / tauC : fh;
+                    // ITEM 2 (the I1 port; FarComposite): the unresolved field composited as OPAQUE COVER: the footprint's share inside at this height a_h
+                    // (FieldInsideMean from G's mean and residual variance there and the height law's threshold) and the column cover a; the effective extinction's
+                    // share a_h T_b / (1 - a + a T_b) with the layer's running body transmittance T_b (the march's, reset at the span's entry; a light tap takes 1),
+                    // so the march gives 1 - a (1 - T_b) and the bodies' own light. Until 12-01 the chord law's clumpy medium (a grey veil from far).
+                    float fh = FieldFarShare(sheet ? 0.0 : h, sheet);
+                    float aCol = FieldFarCover();
+                    float tb = light == 1 ? 1.0 : gTbA[li];
+                    farShare = aCol > 1e-4 ? fh * tb / max(1.0 - aCol + aCol * tb, 1e-4) : 0.0;
                     // The caller raises the share to the type's water exponent.
                     if (ty.waterPow > 0.05 && ty.waterPow != 1.0) farShare = pow(farShare, 1.0 / ty.waterPow);
                     gFarW = farW;
@@ -533,6 +540,19 @@
             float4 pf;
             float h, sheetCov;
             float s = ShapeShare(li, pc, share, m.cov, m.slice, m.uvRaw, inner, outer, light, ty, pf, h, sheetCov);
+            // ITEM 2 (the I1 port): what the march needs for the far composite's T_b, for its own sample only (the literal own: no store in a light tap's copy)
+            if (own != 0)
+            {
+                gFarSigB = 0.0;
+                [branch] if (gFarW > 0.0)
+                {
+                    bool sheetO = FormSheet(ty.formSlot);
+                    float aO = FieldFarCover();
+                    gFarSigB = aO > 1e-4 ? _LayerB[li].x * pf.x * fade * FieldFarShare(sheetO ? 0.0 : h, sheetO) / aO : 0.0;
+                    // the renewal length: twice the field's correlation length at the class's scale (FarComposite.RenewalPerCorrelation)
+                    gFarL = max(2.0 * _FieldHL.w / max(ty.form.z, 1e-3), 1.0);
+                }
+            }
             if (s <= 0) return 0;
             // WHAT THE LIGHT'S LAW IS HANDED (master plan 47.1 D3.1, D3.10; LightSource), for the march's own sample only, and only in a lit layer (kind 0: the
             // Cheap, Fog and flat kinds never ask the law).
@@ -559,11 +579,13 @@
                 // body's, not a bulge's). Where the far mean has begun, the field's body there.
                 [branch] if (gCellX >= 0.0)
                 {
-                    gLawSemiH = max(clamp(gCellCore / 0.5, 0.15, 1.0) * typeM, 1.0);
+                    // ITEM 3.1 (the I1 port): the body is the height law's: its top eta (gFieldTop), its depth below the surface along the normal (FieldBody's gCellQ)
+                    gLawSemiH = max(gFieldTop * typeM, 1.0);
                     gLawSemiR = max(CELL_EDGE_X * gCellR, 1.0);
-                    gLawBodyXv = gCellX / CELL_EDGE_X;
-                    gLawBodyHv = gCellHv;
-                    gLawBodyQ = max((1.0 - sqrt(gLawBodyXv * gLawBodyXv + gLawBodyHv * gLawBodyHv)) * min(gLawSemiR, gLawSemiH), 0.0);
+                    // the surface's normal for the viewer cosine (3.2): its horizontal part the slope (gz = 1, gx = slope in the law's normalisation by the semi-axes)
+                    gLawBodyHv = gLawSemiH;
+                    gLawBodyXv = gLawSemiR * sqrt(max(1.0 / max(gFieldSlopeInv * gFieldSlopeInv, 1e-6) - 1.0, 0.0));
+                    gLawBodyQ = max(gCellQ, 0.0);
                 }
                 [branch] if (gFarW > 0.0)
                 {
@@ -732,7 +754,7 @@
                 int count = (int)clamp(ceil(lenU / stepLen), minCount, max(minCount, floor(maxSteps * share01 + 0.5)));
                 float dt = lenU / count;
                 float dtStart = spanG > 0.0 ? dt * (1.0 + spanG * grow0) : dt;
-                gNoiseFoot = spanG > 0.0 ? max(dt, _CullD.y * s0[k]) : dt;   // the sample spacing: the erosion detail's distance LOD (T02)
+                gNoiseFoot = _CullD.y * s0[k];   // item 3.4: the pixel's footprint (set per sample below with the ray's incidence)
                 // The samples lie on the grid s0 + dt * (i + jitter). An empty sample lets the next ones leap over 1, 2 .. leapMax grid
                 // points; a leap that lands on cloud goes back to the grid point after the last empty one, so a cloud is always entered
                 // at the grid's own resolution and only features narrower than the leap can be passed over.
@@ -745,6 +767,8 @@
                 float capStart = _StepV[li].x > 0.0 ? max(_StepV[li].x * _StepV[li].y / max(abs(dot(d, pcStart)) / max(length(pcStart), 1.0), 1e-3), dt) : 1e30;
                 float t = s0[k] + min(dtStart, capStart) * jitter;
                 float tLast = t - dtStart;
+                // ITEM 2 (the I1 port): the far composite's body transmittance starts at the span's entry
+                gTbA[li] = 1.0;
                 float leap = 1.0, arrived = 1.0;
                 float2 sunTau = 0.0;   // the last light march's optical depth toward the sun and its part inside the own layer
                 float upTau = 0.0, tauSince = 0.0;
@@ -766,11 +790,22 @@
                     if (spanG > 0.0) dtv = dt * (1.0 + spanG * max(t - growFrom, 0.0));
                     // With the points by distance the footprint of the shape is the pixel's size at the sample, not the step along the ray: the step is long far away, and a footprint
                     // of that length would replace a cloud's body by the field's mean (FieldCloud's far view) where the pixel still resolves it. The jittered grid and the history integrate along the ray.
-                    if (spanG > 0.0) gNoiseFoot = max(dt, _CullD.y * t);
                     float vertical = max(abs(dot(d, pc)) / max(length(pc), 1.0), 1e-3);
+                    // ITEM 3.4 (the I1 port): the footprint is the PIXEL's on the layer, pixel x t / max(|cos|, 0.05) (its larger axis), whatever the step: the march
+                    // step no longer chooses the field's mip (from 15 km on the step handed resolved clouds to the far mean, review-2 F4); the jittered grid and the
+                    // history integrate along the ray
+                    gNoiseFoot = _CullD.y * t / max(vertical, 0.05);
                     gRayVertical = vertical;
                     DensityRead dr;
                     float dens = LayerDensity(li, pc, alt, t, share, dr) * spanF;
+                    // ITEM 2 (the I1 port; FarComposite.Step): the layer's body transmittance after this sample: renewed by the horizontal step (a slant ray meets
+                    // new columns), then the bodies' own extinction over the step
+                    [branch] if (dr.farW > 0.0)
+                    {
+                        float dsH = dtv * sqrt(saturate(1.0 - vertical * vertical));
+                        gTbA[li] = 1.0 - (1.0 - gTbA[li]) * exp(-dsH / gFarL);
+                        gTbA[li] *= exp(-gFarSigB * dtv);
+                    }
                     float capStep = _StepV[li].x > 0.0 ? max(_StepV[li].x * (dr.slabM != 0.0 ? abs(dr.slabM) : _StepV[li].y) / vertical, dt) : 1e30;
                     float2 topAlt = float2(dr.topAlt, dr.baseAlt);   // the type's top and base at the sample
                     float slabM = dr.slabM > 0.0 ? dr.slabM : _CullL[li].x;

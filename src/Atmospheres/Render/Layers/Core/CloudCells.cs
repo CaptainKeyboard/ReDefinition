@@ -53,6 +53,8 @@ namespace ReDefinition.Atmospheres
         internal struct CellRead
         {
             internal double XBest, RBest, Core, Hv, Top;
+            // Item 3.1 (the I1 port): the height law's 1 / sqrt(1 + slope^2) (Cloud), the depth below its surface in m and the bulges' length (Body)
+            internal double SlopeInv, Q, Axis;
             // The shader's body test: a body was read.
             internal bool Body { get { return XBest >= 0.0; } }
         }
@@ -64,11 +66,9 @@ namespace ReDefinition.Atmospheres
         // band: the width in m.
         internal static double CellBody(CellRead read, double bulge, double fineX, double fineY, double typeHeightM, double bodyBulge, double band, double fineGain)
         {
-            double top = Math.Max(0.15, Math.Min(1.0, read.Core / 0.5));
-            double semiH = Math.Max(top * typeHeightM, 1.0), semiR = Math.Max(EdgeX * read.RBest, 1.0);
-            double xv = read.XBest / EdgeX, hv = read.Hv;
-            double axis = Math.Min(semiR, semiH);
-            double q = (1.0 - Math.Sqrt(xv * xv + hv * hv)) * axis + bodyBulge * axis * (bulge - 0.5 + fineGain * (0.37 * fineX + 0.137 * fineY));
+            // item 3.1 (the I1 port): the depth below the height law's surface (CloudField.Body) replaces the half ellipsoid's radial depth
+            double axis = read.Axis;
+            double q = read.Q + bodyBulge * axis * (bulge - 0.5 + fineGain * (0.37 * fineX + 0.137 * fineY));
             return Saturate(q / Math.Max(band, 1.0) + 0.5);
         }
 

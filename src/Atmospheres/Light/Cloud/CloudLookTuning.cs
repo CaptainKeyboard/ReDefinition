@@ -282,10 +282,6 @@ namespace ReDefinition.Atmospheres
         internal static bool CarryOn { get { return Tuning.Get(TuneCarry, 1f) > 0.5f; } }
         internal const string TuneCarryFade = "cloud.flowCarryFade";
         internal static bool CarryFadeForced { get { return Tuning.Get(TuneCarryFade, 0f) > 0.5f; } }
-        // A test (PRUEFPROTOKOLL 460): cloud.light.deckOff 1 lights every sample as a single body, the deck read from the map's share off (the light's sbF), to
-        // tell whether the angular facets of the dense sky from above follow that share; the probe's nodeck.
-        internal const string TuneDeckOff = "cloud.light.deckOff";
-        internal static bool DeckFromShareOff { get { return Tuning.Get(TuneDeckOff, 0f) > 0.5f; } }
         internal const string TuneFieldWind = "cloud.field.wind";
         internal static float FieldWindDeg { get { return Clean(Tuning.Get(TuneFieldWind, 0f), 0f, -360f, 360f); } }        // The body of a cloud in the viewer (CloudLayerDef.CellBulge, CellBandM, CellFine): cloud.cellBulge, cloud.cellBand and cloud.cellFine set it on every layer where
         // they are set (below 0, the default: each layer's own). Read every frame (LayerRenderer.Apply and CloudShadowRenderer, _CellE).

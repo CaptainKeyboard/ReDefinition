@@ -324,6 +324,45 @@ namespace ReDefinition.Atmospheres
             }
         }
 
+        // Item 3.1 (the I1 port): the field's rms gradient at its finest level in 1/m at the native scale (the first field's gradient channels, per km):
+        // the height law's k_c = it x the class's scale x aspect x the type's height / 2 (the shader's _FieldHL.x, CloudFieldGpu). Cached per field.
+        private static float[] gradOf;
+        private static double gradRms;
+        internal static double GradRmsPerM(Living field)
+        {
+            // keyed on the first field's array: Living.At hands out a new object per phase over the same arrays
+            if (ReferenceEquals(field.F1, gradOf)) return gradRms;
+            double sum = 0.0;
+            int n = field.N * field.N;
+            for (int i = 0; i < n; i++)
+            {
+                double gx = field.F1[4 * i + 1], gy = field.F1[4 * i + 2];
+                sum += gx * gx + gy * gy;
+            }
+            gradRms = Math.Sqrt(sum / n) / 1000.0;
+            gradOf = field.F1;
+            return gradRms;
+        }
+
+        // Item 2 (the I1 port): the field's correlation length at the native scale in m (the lag at which G's autocorrelation along x falls to 1/e, in texels of
+        // TileM / Size): the far composite's renewal length is twice it over the class's scale (FarComposite.RenewalPerCorrelation; the shader's _FieldHL.w).
+        internal static double CorrelationLengthM(Living field)
+        {
+            int n = field.N;
+            double c0 = 0.0;
+            for (int i = 0; i < n * n; i++) c0 += field.F1[4 * i] * field.F1[4 * i];
+            for (int lag = 1; lag < n / 2; lag++)
+            {
+                double c = 0.0;
+                // every 4th row is enough for the mean
+                for (int y = 0; y < n; y += 4)
+                    for (int x = 0; x < n; x++) c += field.F1[4 * (y * n + x)] * field.F1[4 * (y * n + (x + lag) % n)];
+                c *= 4.0;
+                if (c < Math.Exp(-1.0) * c0) return lag * TileM / n;
+            }
+            return 0.5 * TileM;
+        }
+
         // The rank field u, its gradient's size in rank per km and the coarse rank at a point of the living field (the two fields' channels at the phase c, s).
         internal static void LifeAt(Living field, double xM, double yM, double scale, out double u, out double grad, out double coarse)
         {
@@ -436,11 +475,14 @@ namespace ReDefinition.Atmospheres
             read.Core = 0.0;
             read.Hv = 0.0;
             read.Top = 1.0;
+            read.SlopeInv = 1.0;
+            read.Q = 0.0;
+            read.Axis = 1.0;
             double f = CloudCells.Share(cov, coverage, edge, amount);
             if (f <= 0.0) return 0;
             double fField = f + Math.Max(cov + coverage - 1.0 - 0.5 * (edge + Math.Abs(amount)), 0.0);
             double lat = (0.5 - v) * Math.PI;
-            double fu, fg, fb;
+            double fu, fg, fb, gRaw, gradRaw, ccRaw;
             if (!double.IsNaN(windE))
             {
                 // N2: carried by the band's wind at the place, two phases (CloudFlow.CarriedChannels); a stretched class with the flow about its anchors (N3)
@@ -448,9 +490,8 @@ namespace ReDefinition.Atmospheres
                 bool anchored = !double.IsNaN(flowX) && cls[3] > 1f;
                 double ac = 1.0, asn = 0.0, st = 1.0;
                 if (anchored) CloudFlow.Axis(flowX, flowY, cls[3], out ac, out asn, out st);
-                double g, gradG, cc;
-                CloudFlow.CarriedChannels(field, xP, yP, cls, windE, windN, CloudFlow.PhasesAt(lifeT), anchored, ac, asn, st, windCos, windSin, out g, out gradG, out cc);
-                Ranks(field, g, gradG * gradG, cc, out fu, out fg, out fb);
+                CloudFlow.CarriedChannels(field, xP, yP, cls, windE, windN, CloudFlow.PhasesAt(lifeT), anchored, ac, asn, st, windCos, windSin, out gRaw, out gradRaw, out ccRaw);
+                Ranks(field, gRaw, gradRaw * gradRaw, ccRaw, out fu, out fg, out fb);
             }
             else if (!double.IsNaN(flowX) && cls[3] > 1f)
             {
@@ -458,39 +499,46 @@ namespace ReDefinition.Atmospheres
                 double xA = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02) - CloudFlow.WrapDrift(driftEastM, cls[2]), yA = lat * rm - CloudFlow.WrapDrift(driftNorthM, cls[2]);
                 double ac, asn, st;
                 CloudFlow.Axis(flowX, flowY, cls[3], out ac, out asn, out st);
-                double g, gradG, cc;
-                CloudFlow.AnchoredChannels(field, xA, yA, cls[2], ac, asn, st, out g, out gradG, out cc);
-                Ranks(field, g, gradG * gradG, cc, out fu, out fg, out fb);
+                CloudFlow.AnchoredChannels(field, xA, yA, cls[2], ac, asn, st, out gRaw, out gradRaw, out ccRaw);
+                Ranks(field, gRaw, gradRaw * gradRaw, ccRaw, out fu, out fg, out fb);
             }
             else
             {
                 double xM = u * 2.0 * Math.PI * rm * Math.Max(Math.Cos(lat), 0.02) - driftEastM, yM = lat * rm - driftNorthM;
                 double along = (xM * windCos + yM * windSin) / cls[3], across = -xM * windSin + yM * windCos;
                 double px = along * windCos - across * windSin, py = along * windSin + across * windCos;
-                // the living field (WOLKEN-KONZEPT F4): the rank, its gradient and the coarse rank at the life clock's phase
-                LifeAt(field, px, py, cls[2], out fu, out fg, out fb);
+                // the living field (WOLKEN-KONZEPT F4): the raw channels at the life clock's phase, then the ranks
+                double gx, gy;
+                LifeChannels(field, px, py, cls[2], out gRaw, out gx, out gy, out ccRaw);
+                gradRaw = Math.Sqrt(gx * gx + gy * gy);
+                Ranks(field, gRaw, gx * gx + gy * gy, ccRaw, out fu, out fg, out fb);
             }
             double dm = (fField - fu) / Math.Max(fg * cls[2] * 0.001, 1e-6);
             double coreF = Clamp(0.5 * (cov + coverage - 1.0) + 0.35, 0.15, 0.5) * (1.0 + cls[1] * (1.0 - 2.0 * fb));
             // a sheet's top is its type's (WOLKEN-KONZEPT F5): it does not grow with the map's surplus
             bool sheet = IsSheet(cls);
-            double topF = sheet ? 1.0 : Clamp(coreF / 0.5, 0.15, 1.0);
+            // ITEM 3.1, THE HEIGHT LAW (the I1 port; the shader's FieldCloud, line for line; HeightLaw): the top's share eta = c(a(f) g_C e(z_f - G)); it replaces
+            // the gradient distance, the turret max, the heap's saddle and coreF / topF
+            double zf = HeightLaw.Zf(f, fField);
+            double kc = Math.Max(GradRmsPerM(field) * cls[2] * cls[0] * typeHeightM * 0.5, 1e-3);
+            double gC = 1.0 + cls[1] * (1.0 - 2.0 * Phi(ccRaw));
+            double aL = HeightLaw.A3Z(HeightLaw.Shared, zf, kc, HeightLaw.MeanTop);
+            double dG = zf - gRaw, eL = HeightLaw.E(dG, kc);
+            double etaX = aL * gC * eL;
+            double eta = HeightLaw.Cap(etaX);
+            // (outside the outline, d <= 0, eta is 0 and its surface is the base plane: no slope)
+            double slope = dG > 0.0 ? typeHeightM * HeightLaw.CapD(etaX) * aL * gC * (dG + kc) / Math.Max(eL, 1e-4) * gradRaw * cls[2] * 0.001 : 0.0;
+            read.SlopeInv = 1.0 / Math.Sqrt(1.0 + slope * slope);
+            double topF = sheet ? 1.0 : Math.Max(eta, 1e-3);
             double semiH = Math.Max(topF * typeHeightM, 1.0), rC = cls[0] * semiH;
-            // A HEAP IS ITS CLOUDS (WOLKEN-KONZEPT F2; the shader's FieldCloud): the outline from the share, the top from the domes at the threshold and
-            // the heap's saddle; a single cloud (share below the threshold) keeps its dome. A sheet has no domes: merged, it is flat-topped.
-            double xvRegion = 1.0 - Clamp(dm / rC, -2.0, 1.0);
-            double xv = xvRegion;
-            if (!sheet)
-            {
-                double dmT = (Math.Min(fField, Turret) - fu) / Math.Max(fg * cls[2] * 0.001, 1e-6);
-                double xvTurret = 1.0 - Clamp(dmT / rC, -2.0, 1.0);
-                double hs = HeapSaddle * Clamp((fField - Turret) / HeapMerge, 0.0, 1.0);
-                xv = Math.Max(xvRegion, Math.Min(xvTurret, Math.Sqrt(1.0 - hs * hs)));
-            }
+            // a sheet keeps its outline ramp (SheetCov) over the half width from the core strength, as before the height law (eta's radius goes to 0 at the rim)
+            double rOutline = cls[0] * Math.Max(Clamp(coreF / 0.5, 0.15, 1.0) * typeHeightM, 1.0);
+            double xv = 1.0 - Clamp(dm / rOutline, -2.0, 1.0);
             read.XBest = CloudCells.EdgeX * xv;
             read.RBest = rC / CloudCells.EdgeX;
             read.Core = coreF;
             read.Top = topF;
+            // outside the outline eta is 0 and the depth is minus the height: the band softens the rim there as at every surface (no early out)
             return 1;
         }
 
@@ -499,15 +547,18 @@ namespace ReDefinition.Atmospheres
         internal static int Body(ref CloudCells.CellRead read, double hv, double typeHeightM, double bodyBulge, double band, double fineGain)
         {
             double semiH = Math.Max(read.Top * typeHeightM, 1.0), rC = read.RBest * CloudCells.EdgeX;
-            double xv = read.XBest / CloudCells.EdgeX;
             double axis = Math.Min(rC, semiH);
             double swing = bodyBulge * axis * (0.5 + 0.5 * fineGain * (0.37 + 0.137));
-            if ((1.0 - Math.Sqrt(xv * xv + hv * hv)) * axis + swing + 0.5 * Math.Max(band, 1.0) < 0.0)
+            // item 3.1 (the I1 port; the shader's FieldBody): the depth below the height law's surface along its normal; the early out kept
+            double q = (1.0 - hv) * read.Top * typeHeightM * read.SlopeInv;
+            if (q + swing + 0.5 * Math.Max(band, 1.0) < 0.0)
             {
                 read.XBest = -1.0;
                 return 0;
             }
             read.Hv = hv;
+            read.Q = q;
+            read.Axis = axis;
             return 1;
         }
 

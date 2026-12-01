@@ -59,6 +59,24 @@ namespace ReDefinition.Tests.Atmospheres.Field
             }
         }
 
+        // The shader's table a(f, k_c, m_c): the trilinear lookup keeps the mean top within 3 % of m_c between the nodes.
+        [TestMethod]
+        public void TheShadersTableKeepsTheMeanTopBetweenItsNodes()
+        {
+            float[] t = HeightLaw.BuildTable3();
+            var rng = new Random(17);
+            double worst = 0.0; string at = "";
+            for (int n = 0; n < 300; n++)
+            {
+                double f = 0.05 + 0.95 * rng.NextDouble(), kc = Math.Exp(Math.Log(0.06) + rng.NextDouble() * Math.Log(3.5 / 0.06)), mc = 0.27 + 0.46 * rng.NextDouble();
+                double mean = HeightLaw.MeanInside(f, kc, HeightLaw.A3(t, f, kc, mc));
+                double rel = Math.Abs(mean - mc) / mc;
+                if (rel > worst) { worst = rel; at = "f " + f.ToString("0.000") + ", k_c " + kc.ToString("0.00") + ", m_c " + mc.ToString("0.00") + ": " + mean.ToString("0.000"); }
+            }
+            Console.WriteLine("the table's worst relative error of the mean top: " + worst.ToString("0.000") + " at " + at);
+            Assert.IsTrue(worst < 0.03, "worst " + worst + " at " + at);
+        }
+
         // M1 (konzepte/3.md section 6) on a field tile: no 0.02 H band holds more than 8 % of the clouded area (today's heap: 88 % in one band at f = 1);
         // p90 - p10 >= 0.3 H; the share of the area inside is the weather's.
         [TestMethod]

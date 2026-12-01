@@ -42,8 +42,6 @@ namespace ReDefinition.Atmospheres.Viewer
             // WOLKEN-KONZEPT N2: the clouds carried by the local wind (CloudFlow.CarriedChannels; read by CloudFieldGpu.Apply every frame)
             r.Flag(CloudLookTuning.TuneCarry, true, KeySection.Shape,
                 "the clouds travel with the wind of their height band at their own place (round a low, along a front); off: all move with the wind at the camera");
-            r.Flag(CloudLookTuning.TuneDeckOff, false, KeySection.Shape,
-                "test: lights every sample as a single body (the deck read from the map's share off)");
             r.Flag(CloudLookTuning.TuneCarryFade, false, KeySection.Shape,
                 "test: holds the carried field's two phases at an even blend everywhere (the cost's worst case)");            r.Key(CloudLookTuning.TuneCellBulge, -1f, KeySection.Shape,
                 "how far the bulges move a cloud's surface, as a share of its shorter semi-axis (0 the bare body; below 0 each layer's cellBulge)", KeyLiveness.FrameHistory, KeyMarker.Live, -1f, 2f);

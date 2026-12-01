@@ -43,6 +43,25 @@ namespace ReDefinition.Tests.Atmospheres.C20
             }
         }
 
+        // 12-01, PRUEFPROTOKOLL 491: a camera that leaves the rain upward (the probe's sky switch from a storm to 300 km) draws no hydrometeors at once; the rain's level
+        // itself (what the ground's wetness and a forecast read) is not cut by the camera's height.
+        [TestMethod]
+        public void ACameraAboveTheWeatherDrawsNoRainAtOnce()
+        {
+            var composer = new FrameComposer();
+            var view = new WeatherView();
+            int frame = 1;
+            double ut = 1000.0;
+            Settle(composer, view, 0.8f, 285f, ref frame, ref ut);
+            Assert.IsTrue(view.Level > 0.7f, "raining at the ground");
+            DriverInput up = Input(0.8f, 285f, frame++, ut += 1.0);
+            up.ShowerPulse = false;
+            up.AltitudeM = 300000f;
+            composer.Compose(ref up, view);
+            Assert.AreEqual(0f, view.Level, 1e-6f, "300 km up: no rain drawn in the same frame");
+            Assert.IsTrue(composer.Level > 0.7f, "the weather's level below stays: " + composer.Level);
+        }
+
         [TestMethod]
         public void TheViewIsPublishedWithinOneFrame()
         {

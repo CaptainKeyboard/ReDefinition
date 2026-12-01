@@ -11,7 +11,7 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
     {
         private static CloudCells.CellRead Disc(double xBest)
         {
-            CloudCells.CellRead read;
+            var read = new CloudCells.CellRead { SlopeInv = 1.0, Axis = 1.0 };
             read.XBest = xBest;
             read.RBest = 1000.0;
             read.Core = 0.5;
@@ -32,28 +32,43 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
                 Assert.AreEqual(h, CloudField.OutlineHeight(Math.Sqrt(1.0 - h * h)), 1e-12);
         }
 
+        // ITEM 3.1 (12-01, the I1 port; replaces the half ellipsoid's tests): the body's depth is the height law's, (1 - hv) x the top x H along the surface's
+        // normal (Body), and CellBody's share rises over the band at that surface.
         [TestMethod]
-        public void ADecksOutlineKeepsTheWholeFootprintWhereTheHalfEllipsoidHasNarrowed()
+        public void TheBodysDepthIsTheHeightLawsBelowItsTop()
         {
-            // Half way across the body, at 0.9 of its height: outside the half ellipsoid (0.5^2 + 0.9^2 above 1), inside a deck whose outline is the whole footprint there.
-            CloudCells.CellRead dome = Disc(0.5 * CloudCells.EdgeX), deck = Disc(0.5 * CloudCells.EdgeX);
-            Assert.AreEqual(0, CloudField.Body(ref dome, 0.9, 1000.0, 0.0, 10.0, 0.0));
-            Assert.IsFalse(dome.Body);
-            Assert.AreEqual(1, CloudField.Body(ref deck, CloudField.OutlineHeight(1.0), 1000.0, 0.0, 10.0, 0.0));
-            Assert.AreEqual(1.0, CloudCells.CellBody(deck, 0.5, 0.0, 0.0, 1000.0, 0.0, 10.0, 0.0), 1e-12);
+            // a top at 0.6 of a 1000 m type, a flat surface (SlopeInv 1)
+            CloudCells.CellRead read = Disc(0.0);
+            read.Top = 0.6;
+            read.RBest = 1000.0 / CloudCells.EdgeX;
+            Assert.AreEqual(1, CloudField.Body(ref read, 0.0, 1000.0, 0.0, 10.0, 0.0));
+            Assert.AreEqual(600.0, read.Q, 1e-9, "at the base the depth is the whole top");
+            Assert.AreEqual(1, CloudField.Body(ref read, 0.5, 1000.0, 0.0, 10.0, 0.0));
+            Assert.AreEqual(300.0, read.Q, 1e-9, "half way up, half the top");
+            // a sloped surface: the depth along its normal shrinks by 1 / sqrt(1 + slope^2)
+            read.SlopeInv = 0.5;
+            Assert.AreEqual(1, CloudField.Body(ref read, 0.5, 1000.0, 0.0, 10.0, 0.0));
+            Assert.AreEqual(150.0, read.Q, 1e-9);
+            // far above the top no body (the early out): 3 type heights up
+            read.SlopeInv = 1.0;
+            Assert.AreEqual(0, CloudField.Body(ref read, 3.0 / 0.6, 1000.0, 0.0, 10.0, 0.0));
         }
 
         [TestMethod]
-        public void TheBodyIsOutsideInsideAndHalfOnTheBareSurface()
+        public void TheBodyIsOutsideInsideAndHalfOnTheSurface()
         {
-            // Well outside the body (1.5 of its radius unit), at the base: nothing.
-            Assert.AreEqual(0.0, CloudCells.CellBody(Disc(1.5), 0.5, 0.0, 0.0, 1000.0, 0.5, 10.0, 0.0), 1e-12);
-            // At the centre, on the base, the depth is the shorter semi-axis (725 m) over a band of 10 m: fully inside.
-            Assert.AreEqual(1.0, CloudCells.CellBody(Disc(0.0), 0.5, 0.0, 0.0, 1000.0, 0.5, 10.0, 0.0), 1e-12);
-            // On the ellipsoid's surface (x at the horizontal semi-axis, h 0) with the bulge rank at its mean and no fine octaves: the depth is 0, the share half.
-            Assert.AreEqual(0.5, CloudCells.CellBody(Disc(CloudCells.EdgeX), 0.5, 0.0, 0.0, 1000.0, 0.5, 10.0, 0.0), 1e-12);
-            // A rank above the mean moves the surface out: the same point is inside.
-            Assert.IsTrue(CloudCells.CellBody(Disc(CloudCells.EdgeX), 1.0, 0.0, 0.0, 1000.0, 0.5, 10.0, 0.0) > 0.5);
+            CloudCells.CellRead read = Disc(0.0);
+            read.Axis = 500.0;
+            // well inside (depth 50 m over a band of 10 m): fully inside; on the surface (depth 0) with the bulge rank at its mean: half; outside: nothing
+            read.Q = 50.0;
+            Assert.AreEqual(1.0, CloudCells.CellBody(read, 0.5, 0.0, 0.0, 1000.0, 0.5, 10.0, 0.0), 1e-12);
+            read.Q = 0.0;
+            Assert.AreEqual(0.5, CloudCells.CellBody(read, 0.5, 0.0, 0.0, 1000.0, 0.5, 10.0, 0.0), 1e-12);
+            read.Q = -50.0;
+            Assert.AreEqual(0.0, CloudCells.CellBody(read, 0.5, 0.0, 0.0, 1000.0, 0.5, 10.0, 0.0), 1e-12);
+            // a bulge rank above the mean moves the surface out: a point on it is inside
+            read.Q = 0.0;
+            Assert.IsTrue(CloudCells.CellBody(read, 1.0, 0.0, 0.0, 1000.0, 0.5, 10.0, 0.0) > 0.5);
         }
 
         [TestMethod]

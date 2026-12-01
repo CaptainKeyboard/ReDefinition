@@ -495,10 +495,17 @@ float3 LightSource(float3 pc, float3 d, float dens, int li, float t, float2 tauR
         tuL = tu;
         TL = max(TL, tu);
     }
-    // _LightU.x 1: a test (PRUEFPROTOKOLL 460), every sample a single body
-    float sbF = _LightU.x > 0.5 ? 1.0 : saturate((0.8 - lin.fc) / 0.3);
-    float sb = lin.bodyQ >= 0.0 ? sbF : 0.0;
-    float farE = lin.farW * sbF;   // a closed field far away is a deck, not single clouds
+    // ITEM 3.2 (the I1 port): THE LIGHT READS THE LOCAL COLUMN at every share: where the field placed a body (every share, the closed layer too) its column is the
+    // height law's: above the sample sn (eta H - z), the whole column sn eta H (the base darkens under tall heads), the depth to the surface sn q. The deck switch by
+    // the cover share (sbF: above a share of 0.8 every body counted as the layer's deck, the plates of konzepte/3.md D1 (b)) and the type's deck column are gone.
+    float sb = lin.bodyQ >= 0.0 ? 1.0 : 0.0;
+    float farE = lin.farW;
+    float zBody = max(alt - topAlt.y, 0.0);
+    [branch] if (sb > 0.5)
+    {
+        tuL = sn * max(lin.semiH - zBody, 0.0);
+        TL = sn * lin.semiH;
+    }
     float taBody = sn * sqrt(lin.semiR * lin.semiH);
     float taL = _LightM[li].w > 0.0 ? 0.5 * sn * _LightM[li].w : 1e4;
     float gam = _LightP.y, gs = _LightP.x;
@@ -507,7 +514,7 @@ float3 LightSource(float3 pc, float3 d, float dens, int li, float t, float2 tauR
     c.trLayer = lin.trLayer;
     c.ta = max(lerp(lerp(taL, taBody, sb), taBody, farE), 1e-3);
     c.tn = lerp(tuL, min(tuL, sn * max(lin.bodyQ, 0.0)), sb);
-    c.T = lerp(lerp(TL, 2.0 * taBody, sb), 2.0 * taBody, farE);
+    c.T = lerp(TL, max(TL, 2.0 * taBody), farE);
     float gz = lin.bodyHv / lin.semiH, gx = lin.bodyXv / lin.semiR;
     c.nu = lerp(1.0, gz * rsqrt(max(gx * gx + gz * gz, 1e-12)), sb * (1.0 - farE));
     c.w = 1.0 / (1.0 + (4.0 / 3.0) / ((1.0 - gs) * _PhaseD.z * c.ta));
@@ -522,6 +529,7 @@ float3 LightSource(float3 pc, float3 d, float dens, int li, float t, float2 tauR
         float3 lightCol = sunCol;
         if (q > 0) lightCol = _MoonCol[q - 1].rgb;
         if (Luma(lightCol) <= 0) continue;
+        // (3.2: a body's own depth toward the light is what the light's march crossed of the own layer; the column-over-sine stand-in stays only where no body was read)
         float own = lerp(min(ttau[q].x, tuL / clamp(dot(up, tdir[q]), 1e-3, 1.0)), min(ttau[q].x, ttau[q].y), max(sb, farE));
         if (q == 0) sunOwn = own;
         float4 lobes = gSunLobes;

@@ -12,7 +12,12 @@ namespace ReDefinition.Atmospheres
             IdC = Shader.PropertyToID("_FieldC"), IdV = Shader.PropertyToID("_FieldV"), IdW = Shader.PropertyToID("_FieldW"), IdO = Shader.PropertyToID("_FieldO"),
             IdL = Shader.PropertyToID("_FieldL"), IdWG = Shader.PropertyToID("_FieldWG"), IdC2 = Shader.PropertyToID("_FieldC2"),
             IdFlow = Shader.PropertyToID("_CloudFlow"), IdFlowP = Shader.PropertyToID("_CloudFlowP"),
-            IdWind = Shader.PropertyToID("_CloudWind"), IdPhase0 = Shader.PropertyToID("_CloudPhase0"), IdPhase1 = Shader.PropertyToID("_CloudPhase1");
+            IdWind = Shader.PropertyToID("_CloudWind"), IdPhase0 = Shader.PropertyToID("_CloudPhase0"), IdPhase1 = Shader.PropertyToID("_CloudPhase1"),
+            IdHA = Shader.PropertyToID("_FieldHA"), IdHL = Shader.PropertyToID("_FieldHL");
+        // Item 3.1 (the I1 port): the height law's table a(f, k_c, m_c) (HeightLaw.BuildTable3) and the field's rms gradient at its finest level (1/m at
+        // the native scale; the shader's k_c = it x the class's scale x aspect x the type's height / 2)
+        private static float[] heightTable;
+        private static float gradRmsPerM, corrLengthM;
         // N3: the flow texture of the last map round (CloudFlow; its data for the CPU twins: CloudFlow.Current). N2: the band winds' texture (CloudFlow.CurrentWind).
         private static Texture2D flowTexture, windTexture;
 
@@ -131,6 +136,9 @@ namespace ReDefinition.Atmospheres
                     // the gradient's variance inside a texel of the level: the box's own loss and the level's
                     residualGrad[i] = (float)living.BoxLoss + (gx[i] * gx[i] + gy[i] * gy[i]) / 3f;
                 }
+                heightTable = HeightLaw.Shared;
+                gradRmsPerM = (float)CloudField.GradRmsPerM(living);
+                corrLengthM = (float)CloudField.CorrelationLengthM(living);
                 built = true;
             }
             double a = CloudLookTuning.FieldWindDeg * System.Math.PI / 180.0;
@@ -189,6 +197,11 @@ namespace ReDefinition.Atmospheres
                 if (spread != null) Shader.SetGlobalFloatArray(IdV, spread);
                 if (residual != null) Shader.SetGlobalFloatArray(IdW, residual);
                 if (residualGrad != null) Shader.SetGlobalFloatArray(IdWG, residualGrad);
+                if (heightTable != null)
+                {
+                    Shader.SetGlobalFloatArray(IdHA, heightTable);
+                    Shader.SetGlobalVector(IdHL, new Vector4(gradRmsPerM, (float)HeightLaw.ZMin, (float)HeightLaw.ZMax, corrLengthM));
+                }
             }
         }
     }

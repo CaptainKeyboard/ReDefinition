@@ -147,11 +147,11 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
                 float[] asCells = (float[])stratus.Clone();
                 asCells[4] = 0f;
                 CloudField.Cloud(FieldData, asCells, 1.0, 0.0, covM, Coverage, Edge, Amount, u, v, Rm, heightM, out cells);
-                // the same place's region depth: where the cells' read would be its middle too, without the domes' lift of the place across the body
-                if (read.XBest <= 1e-9) { deep++; if (cells.XBest > 1e-9) middle++; }
+                // (since the height law, 12-01: the cells' tops are eta of the place, varied over the region; the sheet's top is its type's at every place)
+                if (read.XBest <= 1e-9) { deep++; if (cells.Top < 0.98) middle++; }
             }
             Assert.IsTrue(deep > 300, "places deep inside the merged sheet (at least its rC, 5 km, from the outline): " + deep);
-            Assert.IsTrue(middle > 0, "the cells' heap would put domes and saddles where the sheet is flat: " + middle + " of " + deep);
+            Assert.IsTrue(middle > deep / 4, "the cells' tops vary where the sheet is flat: " + middle + " of " + deep + " below the type's top");
         }
 
         // Master plan 47.U stage 2: the four form numbers are keys of the type.
@@ -287,18 +287,17 @@ namespace ReDefinition.Tests.Atmospheres.CELLS
                 Assert.IsFalse(none.Body);
                 double xOne = one.XBest / CloudCells.EdgeX, xMore = more.XBest / CloudCells.EdgeX;   // 0 the body's middle, 1 its edge
                 Assert.IsTrue(xOne <= 1.0 + 1e-9 && xMore <= xOne + 1e-9, "the surplus moves no place outward: " + xOne + " -> " + xMore);
-                Assert.IsTrue(xMore <= Math.Sqrt(1.0 - CloudField.HeapSaddle * CloudField.HeapSaddle) + 1e-9, "a closed heap has no pit: every place is cloud up to the saddle: " + xMore);
-                sumAtOne += xOne;
-                sumWithSurplus += xMore;
-                if (xOne > 0.8) nearEdgeAtOne++;
-                if (xMore > 0.8) nearEdgeWithSurplus++;
+                // (since the height law, 12-01: the surplus deepens d = z_f - G, so no top falls; the field's highest places, the pits at a share of 1, rise)
+                Assert.IsTrue(more.Top >= one.Top - 1e-9, "the surplus lowers no top: " + one.Top + " -> " + more.Top);
+                sumAtOne += one.Top;
+                sumWithSurplus += more.Top;
+                if (one.Top < 0.05) nearEdgeAtOne++;
+                if (more.Top < 0.05) nearEdgeWithSurplus++;
             }
-            // Since WOLKEN-KONZEPT F2 (2026-11-28) a closed layer is a heap: no place is a pit (every place is cloud at least up to the heap's saddle height),
-            // and the heap keeps the domes of its clouds instead of closing to one plateau (until then the surplus pushed every place to the full height).
-            double saddle = Math.Sqrt(1.0 - CloudField.HeapSaddle * CloudField.HeapSaddle);
-            Assert.IsTrue(sumWithSurplus <= sumAtOne + 1e-9, "the surplus moves no place outward on the mean: " + sumAtOne / n + " -> " + sumWithSurplus / n);
-            Assert.IsTrue(nearEdgeAtOne >= nearEdgeWithSurplus && saddle > 0.0, "the surplus brings no place nearer an edge: " + nearEdgeAtOne + " -> " + nearEdgeWithSurplus);
-            Assert.IsTrue(sumWithSurplus / n > 0.1, "the heap keeps its domes and saddles, it is not one plateau: mean " + sumWithSurplus / n);
+            // Since the height law (12-01; until then WOLKEN-KONZEPT F2's heap with domes and saddles): the surplus raises the tops on the mean and closes the pits (the
+            // places whose top is near 0 at a share of 1), and the layer is no plateau (AClosedLayerIsNoPlateauAndEveryPlaceHasABody).
+            Assert.IsTrue(sumWithSurplus >= sumAtOne - 1e-9, "the surplus raises the tops on the mean: " + sumAtOne / n + " -> " + sumWithSurplus / n);
+            Assert.IsTrue(nearEdgeAtOne >= nearEdgeWithSurplus, "the surplus closes pits: " + nearEdgeAtOne + " -> " + nearEdgeWithSurplus);
         }
 
         // The map coordinate of a place given in metres east and north of the map's origin on the layer's sphere.

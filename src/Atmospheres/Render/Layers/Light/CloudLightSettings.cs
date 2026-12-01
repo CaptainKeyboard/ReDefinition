@@ -143,7 +143,8 @@ namespace ReDefinition.Atmospheres
             m.SetVector(Ids.LightT, new Vector4(Mathf.Clamp(BoltCount, 0, MaxBolts), Mathf.Clamp(SunStepsOverride, 0, 64), Mathf.Clamp(CacheFillSteps, 1, 64), upMode));
             m.SetVector(Ids.SunAir, new Vector4(SunAirTau.x, SunAirTau.y, SunAirTau.z, Mathf.Max(SunAirHeightM, 0f)));
             // x (a test, PRUEFPROTOKOLL 460): 1 takes every sample as a single body (no deck from the map's share)
-            m.SetVector(Ids.LightU, new Vector4(CloudLookTuning.DeckFromShareOff ? 1f : 0f, 0f, 0f, SunAirWhiteBalance ? 1f : 0f));
+            // x was cloud.light.deckOff's test switch (the light's deck by the cover share), gone with the item 3.2 port (12-01): the light reads the local column
+            m.SetVector(Ids.LightU, new Vector4(0f, 0f, 0f, SunAirWhiteBalance ? 1f : 0f));
             m.SetVector(Ids.LightV, new Vector4(0f, 0f, Mathf.Max(SunAirMieTau, 0f), Mathf.Max(SunAirMieHeightM, 1f)));
             for (int i = 0; i < layerM.Length; i++)
             {
