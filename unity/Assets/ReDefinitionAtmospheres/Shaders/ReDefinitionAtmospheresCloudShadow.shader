@@ -389,6 +389,81 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             return lerp(_CsParams.z, 1.0, saturate(sum));
         }
 
+        // ---- ITEM 4 STEP 3 (konzepte/4.md "LOOKUP"): the sun's light at a point read from the sun map instead of marched ----
+        // The map's three arrays (SunMap.cs), the anchored plane (_SmP0, _SmE1, _SmE2 and its normal _SmN0, the shader's frame relative to the planet's
+        // centre, metres), each level's focus on the plane (_SunMapFocus[k].xy, m) and the readable levels' bits; the pixel's angle for the footprint.
+        UNITY_DECLARE_TEX2DARRAY(_SunMapT);
+        UNITY_DECLARE_TEX2DARRAY_NOSAMPLER(_SunMapC);
+        UNITY_DECLARE_TEX2DARRAY_NOSAMPLER(_SunMapS);
+        float4 _SmP0, _SmE1, _SmE2, _SmN0;
+        float4 _SunMapFocus[8];
+        float _SunMapValid, _SunMapLevels, _SunMapPixAngle, _SunMapRead;
+
+        // The top of the clouds' shell above sea level (m): the highest layer's outer altitude and a margin for the height variation's tops (the pass's
+        // LayerDensityCore); the fill and the read start the rays that miss the planet at the same shell.
+        float SunMapTopM()
+        {
+            int layers = (int)_CsParams.w;
+            float topM = 0;
+            [loop] for (int lt = 0; lt < MAXL; lt++) { if (lt >= layers) break; topM = max(topM, _CsLayerA[lt].y); }
+            return topM + 15000.0;
+        }
+
+        // The map's factor at pc (relative to the planet's centre, metres) seen from a camera dist metres away; the same tail as SunFactor (the
+        // diffuse lift, the floor). A point no readable level holds falls back to 1 (no shadow) and returns false.
+        bool SunMapFactor(float3 pc, float radius, float dist, out float factor)
+        {
+            factor = 1.0;
+            float3 s = _CsSun.xyz;
+            float3 dp = pc - _SmP0.xyz;
+            float tt = dot(dp, _SmN0.xyz) / dot(s, _SmN0.xyz);
+            float3 q = dp - s * tt;
+            float u = dot(q, _SmE1.xyz), v = dot(q, _SmE2.xyz);
+            // the receiver's depth relative to its ray's start (the fill's: the sun-side ground hit, or the shell's far entry)
+            float g0, g1;
+            float tStart;
+            if (HitSphere(pc, s, radius, g0, g1)) tStart = g1;
+            else
+            {
+                float a0, a1;
+                tStart = HitSphere(pc, s, radius + SunMapTopM(), a0, a1) ? a0 : 0.0;
+            }
+            float depth = tStart;
+            // the level: the footprint's, or the finest that holds the point and is readable
+            float foot = max(1.0, dist * _SunMapPixAngle);
+            int k0 = (int)max(0.0, ceil(log2(foot / 39.0)));
+            int levels = (int)_SunMapLevels;
+            int valid = (int)_SunMapValid;
+            int k = -1;
+            [loop] for (int i = 0; i < 8; i++)
+            {
+                if (i >= levels) break;
+                if (i < k0 || ((valid >> i) & 1) == 0) continue;
+                float ti = 39.0 * exp2((float)i);
+                float hw = (512.0 - 2.0) * ti;
+                if (abs(u - _SunMapFocus[i].x) < hw && abs(v - _SunMapFocus[i].y) < hw) { k = i; break; }
+            }
+            if (k < 0) return false;
+            float tk = 39.0 * exp2((float)k);
+            float3 uvw = float3(u / (tk * 1024.0), v / (tk * 1024.0), k);
+            float4 T = UNITY_SAMPLE_TEX2DARRAY_LOD(_SunMapT, uvw, 0);
+            float4 C = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_SunMapC, _SunMapT, uvw, 0);
+            float4 S = UNITY_SAMPLE_TEX2DARRAY_SAMPLER_LOD(_SunMapS, _SunMapT, uvw, 0);
+            // per layer the part before the receiver: f = saturate((d - c) / (2 sqrt(3) s) + 0.5) (SunMapMath.ShareBefore)
+            float4 f = saturate((depth - C) / max(2.0 * 1.7320508 * S, 1e-3) + 0.5);
+            float4 tl = pow(max(T, 1e-6), f);
+            float sum = tl.x * tl.y * tl.z * tl.w;
+            float tauSum = -log(max(sum, 1e-6));
+            float cosZ = dot(normalize(pc), s);
+            float diffuse = cosZ > 0.05 ? DiffuseShare(tauSum * cosZ) : 0.0;
+            float forced = DEV(_CsForced.x, -1.0);
+            if (forced >= 0.0) { factor = forced; return true; }
+            if (_CsDirectOnly > 0.5) { factor = saturate(sum); return true; }
+            sum = max(sum, _CsParams2.x * diffuse);
+            factor = lerp(_CsParams.z, 1.0, saturate(sum));
+            return true;
+        }
+
         // ---- the world position from the depth (EVE's getPreciseWorldPosFromDepth: the pixel's ray scaled to the linear depth) ----
         bool IsSky(float rawDepth)
         {
@@ -492,7 +567,15 @@ Shader "ReDefinition/AtmospheresCloudShadow"
                 // A point half a metre above the surface, so that a ray from the ground does not start inside it (a float at 6e5 m steps by 6 cm).
                 float3 pc = (world - _CsPlanet.xyz) * _CsSun.w;
                 float3 up = normalize(pc);
-                return SunFactor(pc + up * 0.5, _CsPlanet.w * _CsSun.w);
+                // item 4 step 3: the factor from the sun map (shadow.sunMapRead); a point no readable level holds is marched as before
+                // (A3a's dev view, shadow.sunMapRead 2: both, and the ground darkened by 4 x their difference: lit where the map equals the march)
+                float fm = 1.0;
+                bool mapped = false;
+                [branch] if (_SunMapRead > 0.5) mapped = SunMapFactor(pc + up * 0.5, _CsPlanet.w * _CsSun.w, length(world - _WorldSpaceCameraPos) * _CsSun.w, fm);
+                if (mapped && _SunMapRead < 1.5) return fm;
+                float fs = SunFactor(pc + up * 0.5, _CsPlanet.w * _CsSun.w);
+                if (_SunMapRead > 1.5) return mapped ? 1.0 - saturate(4.0 * abs(fm - fs)) : 0.5;
+                return fs;
             }
             ENDCG
         }
@@ -621,7 +704,7 @@ Shader "ReDefinition/AtmospheresCloudShadow"
             #pragma target 4.0
             #pragma multi_compile_local _ CLOUD_DEV
 
-            float4 _SmP0, _SmE1, _SmE2;   // the anchored plane in the shader's frame relative to the planet's centre (metres): its point, its u and v axes
+            // (the anchored plane _SmP0, _SmE1, _SmE2 is declared with the read, above)
             float4 _SmLevel;              // x the level's texel (m), y, z its lowest global texel on u and v, w N
             float4 _SmRegion;             // the region in ring texels: x, y its lower corner, z, w its size (SunMapSchedule.Region)
 
@@ -657,10 +740,7 @@ Shader "ReDefinition/AtmospheresCloudShadow"
                 float3 s = _CsSun.xyz;
                 float radius = _CsPlanet.w * _CsSun.w;
                 int layers = (int)_CsParams.w;
-                float topM = 0;
-                [loop] for (int lt = 0; lt < MAXL; lt++) { if (lt >= layers) break; topM = max(topM, _CsLayerA[lt].y); }
-                // the height variation lets tops stand above the outer altitude (the pass's LayerDensityCore): a margin
-                topM += 15000.0;
+                float topM = SunMapTopM();
                 float a0, a1;
                 if (!HitSphere(q, s, radius + topM, a0, a1)) return o;
                 float g0, g1;

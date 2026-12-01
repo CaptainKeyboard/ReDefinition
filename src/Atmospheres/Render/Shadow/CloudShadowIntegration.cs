@@ -139,7 +139,10 @@ namespace ReDefinition.Atmospheres
             if (!deferred && AutoForwardShare) Frame.ForwardDirectShare = ForwardShare(camera);
             renderer.Apply(Frame);
             // Item 4 step 2: the sun map's fill with the material just applied (once a frame; nothing reads it until step 3)
-            if (Tuning.Get(SunMap.TuneKey, 0f) > 0.5f) FillSunMap(camera);
+            float readMode = Mathf.Round(Tuning.Get(SunMap.TuneReadKey, 0f));
+            if (readMode > 0f || Tuning.Get(SunMap.TuneKey, 0f) > 0.5f) FillSunMap(camera);
+            // step 3: pass 1 reads the map (the shadow is drawn at 1 / divisor of the camera's size: its pixel's angle)
+            SunMap.SetRead(SunMap != null ? readMode : 0f, 2f * Mathf.Tan(0.5f * camera.fieldOfView * Mathf.Deg2Rad) / Mathf.Max(1, h) * Frame.Divisor);
             int mode = deferred ? 1 : 2;
             if (recordedWidth != w || recordedHeight != h || recordedMode != mode || recordedDivisor != Frame.Divisor)
             {

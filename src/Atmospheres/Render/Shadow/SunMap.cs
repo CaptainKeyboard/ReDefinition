@@ -21,7 +21,13 @@ namespace ReDefinition.Atmospheres
 
         internal static readonly int IdT = Shader.PropertyToID("_SunMapT"), IdC = Shader.PropertyToID("_SunMapC"), IdS = Shader.PropertyToID("_SunMapS"),
             IdP0 = Shader.PropertyToID("_SmP0"), IdE1 = Shader.PropertyToID("_SmE1"), IdE2 = Shader.PropertyToID("_SmE2"),
-            IdLevel = Shader.PropertyToID("_SmLevel"), IdRegion = Shader.PropertyToID("_SmRegion");
+            IdLevel = Shader.PropertyToID("_SmLevel"), IdRegion = Shader.PropertyToID("_SmRegion"),
+            IdN0 = Shader.PropertyToID("_SmN0"), IdFocus = Shader.PropertyToID("_SunMapFocus"), IdValid = Shader.PropertyToID("_SunMapValid"),
+            IdLevels = Shader.PropertyToID("_SunMapLevels"), IdPixAngle = Shader.PropertyToID("_SunMapPixAngle"), IdRead = Shader.PropertyToID("_SunMapRead");
+        // Step 3: 1 reads the ground's shadow from the map (pass 1) instead of marching it; implies the fill. 2: A3a's dev view (both, the ground
+        // darkened by 4 x their difference; 0.5 grey where no level holds the point).
+        internal const string TuneReadKey = "shadow.sunMapRead";
+        private readonly Vector4[] focusArray = new Vector4[8];
 
         private RenderTexture texT, texC, texS;
         private readonly SunMapSchedule schedule = new SunMapSchedule(Levels);
@@ -89,6 +95,13 @@ namespace ReDefinition.Atmospheres
             buffer.Release();
         }
 
+        // The read's switch and the camera's pixel angle (rad; the footprint of a ground point is its distance times this), set before each scene camera.
+        internal static void SetRead(float mode, float pixelAngle)
+        {
+            Shader.SetGlobalFloat(IdRead, mode);
+            Shader.SetGlobalFloat(IdPixAngle, pixelAngle);
+        }
+
         // Every level invalid (a load, a vessel switch, a jump of the clock): the map fills again, coarse to fine.
         internal void Cut() { schedule.Cut(); }
 
@@ -121,6 +134,19 @@ namespace ReDefinition.Atmospheres
             double fu, fv, fd;
             anchor.Project(focus, sun, out fu, out fv, out fd);
             lastFocusU = fu; lastFocusV = fv;
+            // the read's globals (step 3; the readable levels as they stand before this frame's fill: a band filled now is read next frame)
+            Vector3 n0 = toWorld.MultiplyVector(new Vector3((float)anchor.N0[0], (float)anchor.N0[1], (float)anchor.N0[2]));
+            Shader.SetGlobalTexture(IdT, texT);
+            Shader.SetGlobalTexture(IdC, texC);
+            Shader.SetGlobalTexture(IdS, texS);
+            Shader.SetGlobalVector(IdN0, n0);
+            Shader.SetGlobalVector(IdP0, toWorld.MultiplyVector(new Vector3((float)anchor.P0[0], (float)anchor.P0[1], (float)anchor.P0[2])));
+            Shader.SetGlobalVector(IdE1, toWorld.MultiplyVector(new Vector3((float)anchor.U[0], (float)anchor.U[1], (float)anchor.U[2])));
+            Shader.SetGlobalVector(IdE2, toWorld.MultiplyVector(new Vector3((float)anchor.V[0], (float)anchor.V[1], (float)anchor.V[2])));
+            for (int k = 0; k < focusArray.Length; k++) focusArray[k] = new Vector4((float)fu, (float)fv, 0f, 0f);
+            Shader.SetGlobalVectorArray(IdFocus, focusArray);
+            Shader.SetGlobalFloat(IdValid, schedule.ValidBits());
+            Shader.SetGlobalFloat(IdLevels, Levels);
             List<SunMapSchedule.Region> regions = schedule.Plan(fu, fv, skyNow, dS, VMaxMs, BudgetTexels);
             LastRegions = regions.Count;
             LastTexels = 0;
