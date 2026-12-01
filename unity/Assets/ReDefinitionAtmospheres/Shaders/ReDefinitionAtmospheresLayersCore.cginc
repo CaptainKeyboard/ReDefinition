@@ -243,6 +243,8 @@
         // FarComposite.Step), and what the own sample's read hands the march for it: the body's density sigma_b = sigma a_h / a and the renewal length (m)
         static float gTbA[4] = { 1.0, 1.0, 1.0, 1.0 };
         static float gFarSigB = 0.0, gFarL = 1.0;
+        // the march's step at the sample (m; a light tap's: 0): the far composite reads a sample's height interval (PRUEFPROTOKOLL 500)
+        static float gStepM = 0.0;
 
         // The empty reach at a map point (EmptyReachMath.ReachMetres is its CPU twin): the texels to the nearest texel that can hold cloud as an angle on the planet (a texel is pi / height across
         // and 2 pi / width times the cosine of the latitude along a parallel), as the chord at the planet's radius (a straight line keeps at least that far from the centre), on a body with a surface.
@@ -440,10 +442,25 @@
                     // (FieldInsideMean from G's mean and residual variance there and the height law's threshold) and the column cover a; the effective extinction's
                     // share a_h T_b / (1 - a + a T_b) with the layer's running body transmittance T_b (the march's, reset at the span's entry; a light tap takes 1),
                     // so the march gives 1 - a (1 - T_b) and the bodies' own light. Until 12-01 the chord law's clumpy medium (a grey veil from far).
-                    float fh = FieldFarShare(sheet ? 0.0 : h, sheet);
+                    // a sample stands for its step's height interval: the share inside at the interval's LOWER edge (PRUEFPROTOKOLL 500: from 1000 km a span takes
+                    // two or three steps of kilometres through a 4.5 km slab; read at the sample's own height the column's cover was reached only where a sample
+                    // fell below the tops, and 28 % of the far cover was missing)
+                    float hLow = max(h - 0.5 * gStepM * gRayVertical / max(typeHeightM, 1.0), 0.0);
+                    float fh = FieldFarShare(sheet ? 0.0 : hLow, sheet);
                     float aCol = FieldFarCover();
                     float tb = light == 1 ? 1.0 : gTbA[li];
                     farShare = aCol > 1e-4 ? fh * tb / max(1.0 - aCol + aCol * tb, 1e-4) : 0.0;
+                    // a long step (the march's own sample): the composite's EXACT factor over the step, (1 - a + a T_b,1) / (1 - a + a T_b,0) with
+                    // T_b,1 = T_b,0 exp(-sigma_b dt), handed to the march as the share whose exp(-sigma share dt) is that factor; the differential share above holds
+                    // only for steps short against the bodies' optical depth (one kilometre step through an optical depth of 100 turned a column of cover a into
+                    // a fully opaque or a missed one; PRUEFPROTOKOLL 501). A light tap (gStepM 0) keeps the differential share.
+                    float sigBody = _LayerB[li].x * pf.x;
+                    [branch] if (gStepM > 0.0 && aCol > 1e-4 && sigBody > 1e-9)
+                    {
+                        float tb1 = tb * exp(-sigBody * fh / aCol * gStepM);
+                        float stepFactor = (1.0 - aCol + aCol * tb1) / max(1.0 - aCol + aCol * tb, 1e-6);
+                        farShare = -log(max(stepFactor, 1e-6)) / (gStepM * sigBody);
+                    }
                     // The caller raises the share to the type's water exponent.
                     if (ty.waterPow > 0.05 && ty.waterPow != 1.0) farShare = pow(farShare, 1.0 / ty.waterPow);
                     gFarW = farW;
@@ -552,7 +569,8 @@
                 {
                     bool sheetO = FormSheet(ty.formSlot);
                     float aO = FieldFarCover();
-                    gFarSigB = aO > 1e-4 ? _LayerB[li].x * pf.x * fade * FieldFarShare(sheetO ? 0.0 : h, sheetO) / aO : 0.0;
+                    float hLowO = max(h - 0.5 * gStepM * gRayVertical / max((ty.tp - ty.b) * (outer - inner), 1.0), 0.0);
+                    gFarSigB = aO > 1e-4 ? _LayerB[li].x * pf.x * fade * FieldFarShare(sheetO ? 0.0 : hLowO, sheetO) / aO : 0.0;
                     // the renewal length: twice the field's correlation length at the class's scale (FarComposite.RenewalPerCorrelation)
                     gFarL = max(2.0 * _FieldHL.w / max(ty.form.z, 1e-3), 1.0);
                 }
@@ -777,6 +795,8 @@
                 // ITEM 2 (the I1 port): the far composite's body transmittance starts at the span's entry
                 gTbA[li] = 1.0;
                 float leap = 1.0, arrived = 1.0;
+                // the steep view's cap of the last sample (the far composite's step estimate before this sample's own; PRUEFPROTOKOLL 501)
+                float lastCap = _StepV[li].x > 0.0 ? max(_StepV[li].x * _StepV[li].y / max(abs(dot(d, pcStart)) / max(length(pcStart), 1.0), 1e-3), dt) : 1e30;
                 float2 sunTau = 0.0;   // the last light march's optical depth toward the sun and its part inside the own layer
                 float upTau = 0.0, tauSince = 0.0;
                 bool haveSun = false;
@@ -803,17 +823,22 @@
                     // history integrate along the ray
                     gNoiseFoot = _CullD.y * t / max(vertical, 0.05);
                     gRayVertical = vertical;
+                    // the step this sample will stand for (the dts below: the cost growth, the end of the span, the steep view's cap of the last sample)
+                    float stepEst = min(min(dtv * (1.0 + _CostP.w * (1.0 - T)), max(tEnd - t, dtv)), lastCap);
+                    gStepM = stepEst;
                     DensityRead dr;
                     float dens = LayerDensity(li, pc, alt, t, share, dr) * spanF;
-                    // ITEM 2 (the I1 port; FarComposite.Step): the layer's body transmittance after this sample: renewed by the horizontal step (a slant ray meets
-                    // new columns), then the bodies' own extinction over the step
+                    gStepM = 0.0;
+                    // ITEM 2 (the I1 port; FarComposite.Step): the layer's body transmittance after this sample: the bodies' own extinction over the step the
+                    // share stood for (the same step: the exact factor above used it), then the renewal by the horizontal step (a slant ray meets new columns)
                     [branch] if (dr.farW > 0.0)
                     {
-                        float dsH = dtv * sqrt(saturate(1.0 - vertical * vertical));
+                        gTbA[li] *= exp(-gFarSigB * stepEst);
+                        float dsH = stepEst * sqrt(saturate(1.0 - vertical * vertical));
                         gTbA[li] = 1.0 - (1.0 - gTbA[li]) * exp(-dsH / gFarL);
-                        gTbA[li] *= exp(-gFarSigB * dtv);
                     }
                     float capStep = _StepV[li].x > 0.0 ? max(_StepV[li].x * (dr.slabM != 0.0 ? abs(dr.slabM) : _StepV[li].y) / vertical, dt) : 1e30;
+                    lastCap = capStep;
                     float2 topAlt = float2(dr.topAlt, dr.baseAlt);   // the type's top and base at the sample
                     float slabM = dr.slabM > 0.0 ? dr.slabM : _CullL[li].x;
                     r.steps += 1;
