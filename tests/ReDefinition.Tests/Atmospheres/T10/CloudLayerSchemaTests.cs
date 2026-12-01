@@ -134,6 +134,9 @@ namespace ReDefinition.Tests.Atmospheres.T10
                 { "Cumulus mediocris", new[] { 600f, 2000f, 3000f, 5000f } },
                 { "Cumulus congestus", new[] { 600f, 2000f, 5000f, 8000f } },
                 { "Altocumulus", new[] { 2000f, 7000f, 2500f, 7500f } },
+                // item 1b: altostratus is of the middle etage as altocumulus (base 2 to 7 km in temperate regions); a thick altostratus reaches higher
+                { "Altostratus translucidus", new[] { 2000f, 7000f, 2500f, 7500f } },
+                { "Altostratus opacus", new[] { 2000f, 7000f, 2500f, 8000f } },
                 { "Cumulonimbus calvus", new[] { 600f, 2000f, 6000f, 12000f } },
                 { "Cumulonimbus capillatus", new[] { 600f, 2000f, 8000f, 16000f } },
                 // The anvil sheet of a cumulonimbus (its outflow): its type spans the layer like the towers' (so that the mix between them keeps one base); the sheet itself is where its

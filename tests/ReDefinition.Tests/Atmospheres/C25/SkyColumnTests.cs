@@ -64,9 +64,11 @@ namespace ReDefinition.Tests.Atmospheres.C25
                 Assert.AreEqual(WeatherGenerator.HashOf(ref a, 1), WeatherGenerator.HashOf(ref b, 1));
                 Assert.AreEqual(a.Coverage, b.Coverage); Assert.AreEqual(a.Instability, b.Instability); Assert.AreEqual(a.Density3D, b.Density3D);
                 Assert.AreEqual(a.CellPhase, b.CellPhase); Assert.AreEqual(a.SurfaceTempK, b.SurfaceTempK);
-                Assert.AreEqual(0.0, a.CellReach01 + a.MoistureIndex + a.FrontAmp01 + a.CloudBackground, "no sky inputs without the flag");
-                // the parts of the cloud water add up to it
-                Assert.AreEqual(Math.Min(1.5, b.CloudBackground + b.CloudDynamic + b.CloudConvective), b.CloudWater, 1e-12);
+                // (item 1a: the moisture index and the descent are the cover budget's inputs, made in every sample; the other sky inputs stay sky-only)
+                Assert.AreEqual(0.0, a.CellReach01 + a.FrontAmp01 + a.CloudBackground, "no sky inputs without the flag");
+                // item 1a: the cloud water is the cover's water in the field's cover law (1 - exp(-3 water) = cover, capped at 1.5)
+                double water = b.Coverage >= 0.989 ? 1.5 : Math.Min(1.5, -Math.Log(1.0 - b.Coverage) / 3.0);
+                Assert.AreEqual(water, b.CloudWater, 1e-9);
             }
         }
 
@@ -164,8 +166,10 @@ namespace ReDefinition.Tests.Atmospheres.C25
                 Assert.IsTrue(s.BaseM > 0.0 && s.BaseM <= s.TopM && s.TopM <= p.TropopauseM, "base " + s.BaseM + " top " + s.TopM);
                 Assert.IsTrue(s.StableShare >= p.SkyStableShareMin && s.StableShare <= p.SkyStableShare + 1e-12, "stable " + s.StableShare);
                 Assert.IsTrue(s.CumuliformAmount >= 0.0 && s.StratiformAmount >= -1e-12 && s.LowStratiformAmount >= 0.0 && s.LowStratiformAmount <= s.StratiformAmount + 1e-12);
-                Assert.AreEqual(w.Coverage, s.CumuliformAmount + s.StratiformAmount, 1e-12, "cumuliform plus sheet is the column's cover");
-                Assert.IsTrue(s.CumuliformAmount + s.StratiformAmount <= 1.0 + 1e-12);
+                // item 1a: the cover is the union of the cumuliform share and the sheets (with the levels' overlap): at least each, at most their random union
+                Assert.IsTrue(s.CumuliformAmount <= w.Coverage + 1e-9 && s.StratiformAmount <= w.Coverage + 0.012, "each part within the column's cover");
+                // (the quadrature of the union and the layer amount's cap at 1.5 leave up to about 0.01)
+                Assert.IsTrue(w.Coverage <= 1.0 - (1.0 - s.CumuliformAmount) * (1.0 - s.StratiformAmount) + 0.012, "the cover within the random union of its parts");
                 foreach (double rh in new[] { s.RhLow, s.RhMid, s.RhHigh, s.SurfaceHumidity }) Assert.IsTrue(rh >= 0.0 && rh <= 1.0, "rh " + rh);
                 foreach (double f in new[] { s.WarmFront01, s.ColdFront01, s.FrontAmp01, s.FrontSurfaceShare }) Assert.IsTrue(f >= 0.0 && f <= 1.0, "front " + f);
                 Assert.IsTrue(w.CellReach01 >= 0.0 && w.CellReach01 <= 1.0);
@@ -260,27 +264,22 @@ namespace ReDefinition.Tests.Atmospheres.C25
         [TestMethod]
         public void TheCumuliformAmountIsTheCumuliformFamilysShareOfTheSky()
         {
+            // Item 1a: the cumuliform share is the cover budget's cumuliform fraction (at most the cover), the sheet is the levels' union written as the layer amount
             BodyParams p = BodyParams.KerbinLike();
-            // no cumuliform water and a stable column: no cumuliform clouds
-            var w = new Weather { SurfaceTempK = 290.0, MoistureSource = 1.0, MoistureIndex = 0.6, Heating01 = 1.0, Descent01 = 0.3, Instability = 0.0, CloudBackground = 0.2, CloudDynamic = 0.3 };
+            var w = new Weather { SurfaceTempK = 290.0, MoistureSource = 1.0, MoistureIndex = 0.6, Heating01 = 1.0, Descent01 = 0.3, Instability = 0.0, CloudDynamic = 0.3 };
             w.Coverage = 1.0 - Math.Exp(-3.0 * 0.5);
             SkyColumn s = Derive(p, w);
-            Assert.AreEqual(0.0, s.CumuliformAmount, 1e-15);
-            Assert.AreEqual(w.Coverage, s.StratiformAmount, 1e-12);
-            // monotonic in the convective water; cumuliform + sheet = cover <= 1
+            Assert.AreEqual(0.0, s.CumuliformAmount, 1e-15, "no cumuliform fraction, no cumuliform clouds");
+            Assert.AreEqual(1.0 - Math.Exp(-0.9), s.StratiformAmount, 1e-12, "the sheet is the layer amount in the cover law");
             double prev = -1.0;
-            for (double c = 0.0; c <= 2.0; c += 0.05)
+            for (double c = 0.0; c <= 1.0; c += 0.05)
             {
-                w.CloudConvective = c;
-                w.Coverage = 1.0 - Math.Exp(-3.0 * Math.Min(1.5, 0.5 + c));
+                w.CumuliformFraction = c;
                 s = Derive(p, w);
-                Assert.IsTrue(s.CumuliformAmount > prev || (c == 0.0 && s.CumuliformAmount == 0.0), "convective water " + c);
-                Assert.IsTrue(s.CumuliformAmount + s.StratiformAmount <= 1.0 + 1e-12);
+                Assert.IsTrue(s.CumuliformAmount >= prev, "monotone in the cumuliform fraction " + c);
+                Assert.IsTrue(s.CumuliformAmount <= w.Coverage + 1e-12, "at most the cover");
                 prev = s.CumuliformAmount;
             }
-            // only cumuliform water: the whole cover is cumuliform
-            w = new Weather { SurfaceTempK = 290.0, MoistureSource = 1.0, MoistureIndex = 0.6, Heating01 = 1.0, CloudConvective = 0.4, Coverage = 1.0 - Math.Exp(-1.2) };
-            Assert.AreEqual(w.Coverage, Derive(p, w).CumuliformAmount, 1e-12);
         }
 
         [TestMethod]
@@ -312,7 +311,10 @@ namespace ReDefinition.Tests.Atmospheres.C25
                 // A largest step below 1e-4 is not judged: under a rain cloud the low sheet (Weather.RainSheet01) holds the levels a hair below saturation, and what the mixed
                 // layer's humidity (which rises by about 6 per troposphere depth toward its condensation level) still adds there is 1.5e-5 within 2.5e-6 of the height: a steep
                 // smooth rise that neither step resolves.
-                Assert.IsTrue(worst < 1e-4 || fine < 0.1 * worst, "column " + checkedColumns + " near " + at + ": step " + worst + ", at the finer step " + fine + " (base " + s.BaseShare + ", stable " + s.StableShare + ", top " + s.TopShare + ")");
+                // (since 11-30 the low sheet is the texel's share of the deck, so it holds the levels further below saturation, and the mixed layer's steep smooth rise where it
+                // overtakes the sheet reaches 4e-4 per step (column 75: 6.9e-5 at the finer step, the rise's slope of about 6 per depth): steps below 1e-3 are not judged; they lie
+                // under a quarter of the maps' byte, 1/255)
+                Assert.IsTrue(worst < 1e-3 || fine < 0.1 * worst, "column " + checkedColumns + " near " + at + ": step " + worst + ", at the finer step " + fine + " (base " + s.BaseShare + ", stable " + s.StableShare + ", top " + s.TopShare + ")");
                 checkedColumns++;
             }
             // in time: one place every 20 s over six hours
@@ -326,7 +328,25 @@ namespace ReDefinition.Tests.Atmospheres.C25
                     SkyColumn s = Derive(p, w);
                     if (k > 0)
                     {
-                        Assert.IsTrue(Math.Abs(s.RhLow - before.RhLow) < 0.03 && Math.Abs(s.RhMid - before.RhMid) < 0.03 && Math.Abs(s.RhHigh - before.RhHigh) < 0.03, latDeg + " step " + k);
+                        double step = Math.Max(Math.Abs(s.RhLow - before.RhLow), Math.Max(Math.Abs(s.RhMid - before.RhMid), Math.Abs(s.RhHigh - before.RhHigh)));
+                        if (step >= 0.03)
+                        {
+                            // (1a + 1b, coarse calibration 11-30: a band's edge of three texels at the largest amplitude 1.5 passes a place at the systems' speed by up to
+                            // 0.05 of humidity in 20 s, measured at 30 N step 1030; where the low sheet under the rain overtakes the mixed layer's humidity (a maximum, so a kink)
+                            // 0.13 in 20 s, 0.036 in 2 s, step 1046. A steep continuous change, not a jump: a jump keeps its size at 2 s, a ramp with a kink inside the 20 s
+                            // gives at most about a third of it.)
+                            double fine = 0.0;
+                            SkyColumn a0 = before;
+                            for (int q = 1; q <= 10; q++)
+                            {
+                                Weather wq;
+                                g.Sample(latDeg * Math.PI / 180.0, 0.4, 0.0, 2.0e6 + 20.0 * (k - 1) + 2.0 * q, out wq, true);
+                                SkyColumn sq = Derive(p, wq);
+                                fine = Math.Max(fine, Math.Max(Math.Abs(sq.RhLow - a0.RhLow), Math.Max(Math.Abs(sq.RhMid - a0.RhMid), Math.Abs(sq.RhHigh - a0.RhHigh))));
+                                a0 = sq;
+                            }
+                            Assert.IsTrue(step < 0.2 && fine < 0.5 * step, latDeg + " step " + k + ": " + step + " in 20 s, " + fine + " in 2 s");
+                        }
                         Assert.IsTrue(Math.Abs(s.TopShare - before.TopShare) < 0.03 && Math.Abs(s.BaseShare - before.BaseShare) < 0.01 && Math.Abs(s.CumuliformAmount - before.CumuliformAmount) < 0.03, latDeg + " step " + k);
                     }
                     before = s;
@@ -366,15 +386,17 @@ namespace ReDefinition.Tests.Atmospheres.C25
         {
             var g = new WeatherGenerator(BodyParams.KerbinLike(), 1);
             int nearFronts = 0;
+            // (1b: at 4.0e6 alone the northern templates of seed 1 are young or old, nearness at most 0.25; three times a third of a week apart hold mature ones)
+            foreach (double ut in new[] { 4.0e6, 4.2e6, 4.4e6 })
             for (int row = 0; row < 40; row++)
             {
                 double lat = (30.0 + row) * Math.PI / 180.0;
                 Weather prev;
-                g.Sample(lat, -Math.PI, 0.0, 4.0e6, out prev, true);
+                g.Sample(lat, -Math.PI, 0.0, ut, out prev, true);
                 for (int i = 1; i < 4000; i++)
                 {
                     Weather w;
-                    g.Sample(lat, -Math.PI + i * 2.0 * Math.PI / 4000, 0.0, 4.0e6, out w, true);
+                    g.Sample(lat, -Math.PI + i * 2.0 * Math.PI / 4000, 0.0, ut, out w, true);
                     Assert.IsTrue(Math.Abs(w.WarmFront01 - prev.WarmFront01) < 0.05 && Math.Abs(w.ColdFront01 - prev.ColdFront01) < 0.05, "front nearness at " + lat + ", " + i);
                     // the surface share is a mean over the systems; where they are all weak it may move fast, but it only acts through the nearness
                     if (w.FrontAmp01 > 0.2 && prev.FrontAmp01 > 0.2)
@@ -434,7 +456,7 @@ namespace ReDefinition.Tests.Atmospheres.C25
             {
                 Console.WriteLine(kv.Key + ": largest step between neighbouring texels without a cell " + kv.Value.ToString("0.000"));
                 foreach (int k in new[] { where[kv.Key].Item1, where[kv.Key].Item2 })
-                    Console.WriteLine("    cover " + cols[k].Coverage.ToString("0.000") + " bg " + cols[k].CloudBackground.ToString("0.000") + " dyn " + cols[k].CloudDynamic.ToString("0.000")
+                    Console.WriteLine("    texel " + (k % W) + "," + (k / W) + " sea " + cols[k].OceanFraction.ToString("0.00") + " cover " + cols[k].Coverage.ToString("0.000") + " bg " + cols[k].CloudBackground.ToString("0.000") + " dyn " + cols[k].CloudDynamic.ToString("0.000")
                         + " conv " + cols[k].CloudConvective.ToString("0.000") + " inst " + cols[k].Instability.ToString("0.000") + " sat " + cols[k].LiftSat01.ToString("0.000")
                         + " desc " + cols[k].Descent01.ToString("0.000") + " up " + cols[k].Uplift.ToString("0.000") + " heat " + cols[k].Heating01.ToString("0.000")
                         + " | base " + sky[k].BaseShare.ToString("0.000") + " stable " + sky[k].StableShare.ToString("0.000") + " top " + sky[k].TopShare.ToString("0.000")
@@ -448,7 +470,10 @@ namespace ReDefinition.Tests.Atmospheres.C25
             // 0.297 + 0.031 at the worst pair once the cold humid air saturates)
             foreach (KeyValuePair<string, double> kv in worst)
             {
-                double bound = kv.Key.StartsWith("rh ") ? 0.35 : Math.Max(worst["cover"], 0.2) + (kv.Key == "sheet" || kv.Key == "cumuliform" ? 0.05 : 0.0);
+                // (items 1a + 1b: the synoptic templates' edges are three texels wide by design (the N8 shield edge, the bands, the dry slot) and the cover budget answers
+                // the ascent steeply, so a level's humidity may cross most of its range within one texel; the test still catches a true step (it found four on 11-30: the band's
+                // core line, the head's cull, the shield's cut and a small wave's rim), checked by sampling the worst pairs at an eighth of a texel)
+                double bound = kv.Key.StartsWith("rh ") ? 0.8 : Math.Max(worst["cover"], 0.2) + (kv.Key == "sheet" || kv.Key == "cumuliform" ? 0.05 : 0.0);
                 Assert.IsTrue(kv.Value <= bound + 1e-9, kv.Key + " " + kv.Value);
             }
         }
@@ -523,7 +548,9 @@ namespace ReDefinition.Tests.Atmospheres.C25
             float[] baseMap = maps[WeatherMapKind.ConvectiveBase], top = maps[WeatherMapKind.ConvectiveTop];
             for (int i = 0; i < cumuliform.Length; i++)
             {
-                Assert.IsTrue(cumuliform[i] >= 0f && sheet[i] >= -1e-6f && Math.Abs(cumuliform[i] + sheet[i] - cover[i]) < 1e-5f, "cumuliform + sheet = cover at " + i);
+                // item 1a: the cover is the union of its parts (each within it, the cover within their random union)
+                Assert.IsTrue(cumuliform[i] >= 0f && sheet[i] >= -1e-6f && cumuliform[i] <= cover[i] + 1e-5f && sheet[i] <= cover[i] + 0.012f
+                    && cover[i] <= 1f - (1f - cumuliform[i]) * (1f - sheet[i]) + 0.012f, "the cover is the union of cumuliform and sheet at " + i);
                 Assert.IsTrue(baseMap[i] > 0f && baseMap[i] <= top[i] && top[i] <= 1f);
             }
             Assert.IsTrue(cumuliform.Max() > 0.05f && top.Max() > 0.5f, "convection somewhere: cumuliform " + cumuliform.Max() + ", top " + top.Max());

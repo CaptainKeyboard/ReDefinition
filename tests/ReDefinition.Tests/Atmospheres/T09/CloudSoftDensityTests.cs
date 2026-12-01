@@ -72,9 +72,10 @@ namespace ReDefinition.Tests.Atmospheres.T09
             Assert.AreEqual(type.Profile.Evaluate(1f), table.ProfileAt(0, 1.0), 1e-6);
             // A density scale is a factor on the whole profile and enters the water content at the outline.
             double closedBefore = layer.SoftClosed;
-            foreach (CloudTypeDef t in layer.Types) t.DensityScale = 0.5f;
+            // (every type's scale halved: since 1a the layer holds the thin altostratus kinds, 0.07 and 0.17, which a common value of 0.5 would thicken)
+            foreach (CloudTypeDef t in layer.Types) t.DensityScale *= 0.5f;
             var scaled = new LayerTypeTable(layer);
-            Assert.AreEqual(0.5 * plain * rise, scaled.ProfileAt(0, h), 2e-3);
+            Assert.AreEqual(0.5 * plain * rise * shipped, scaled.ProfileAt(0, h), 2e-3);
             Assert.IsTrue(layer.SoftClosed > closedBefore, "a thinner column needs more water to be closed");
         }
 

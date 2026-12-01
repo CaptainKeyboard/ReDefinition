@@ -29,9 +29,12 @@ namespace AtmoSim.Core
         }
 
         // Round 4 (E43): the coverage map of one layer of clouds at a height (equirectangular as Map): the layer looked up with its own wind, thinned beneath towers (LayerCoupling.Coverage).
+        // (12-01: the rows on up to four threads, as the weather maps' round (GeneratorMaps.RenderWeather, INTEGRATION B-11): a sample costs 1a + 1b's templates,
+        // and the game's map worker waits on these layer maps before its next weather round; every row writes its own texels, so the bytes are the same)
         public static void LayerMap(WeatherGenerator g, double ut, int nx, int ny, double layerMidM, LayerOptions o, float[] coverage)
         {
-            for (int j = 0; j < ny; j++)
+            var options = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount - 2)) };
+            System.Threading.Tasks.Parallel.For(0, ny, options, j =>
             {
                 double lat = (90.0 - (j + 0.5) * 180.0 / ny) * DMath.Pi / 180.0;
                 for (int i = 0; i < nx; i++)
@@ -39,7 +42,7 @@ namespace AtmoSim.Core
                     double lon = (-180.0 + (i + 0.5) * 360.0 / nx) * DMath.Pi / 180.0;
                     coverage[j * nx + i] = (float)LayerCoupling.Coverage(g, lat, lon, ut, layerMidM, o);
                 }
-            }
+            });
         }
 
         // Round 4 (E43): the local 3D window with the low stratiform layer carried by its own wind, growing and sinking towers, the anvil tilt and the consistency rule (LayerCoupling.Column).

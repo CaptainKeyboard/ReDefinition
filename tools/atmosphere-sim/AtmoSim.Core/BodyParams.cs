@@ -89,8 +89,21 @@ namespace AtmoSim.Core
         public double LandMoistureFloor = 0.30;
         // F1-D8: whether the floor scales with the ocean share (false up to round 7: the floor 0.04 stood everywhere).
         public bool LandFloorByWater = true;
-        // F1-D8: the mature system's dry slot takes the cover itself, not only the cloud water (false up to round 7).
-        public bool DrySlotClearsCover = true;
+        // Item 1a, THE COVER BUDGET (CoverBudget, konzepte/1a.md): the law's numbers per level (starting values; tuned only in the final tuning phase, INTEGRATION T),
+        // the layers' overlap correlation (the meso stage's G = rho Gc + sqrt(1 - rho^2) Go with rho 0.8 couples two layers at 0.64), the shallow cumulus water per
+        // instability above its threshold, the upwelling's cooling of the sea off a west coast (K, and its e-folding distance offshore, km), the stability law's weight of
+        // the air-sea temperature difference (per 10 K), and the polar descent over ice land (1a: the polar caps' clear areas). All TUNING, no source read.
+        public CoverBudget.Coefficients Cover = CoverBudget.Coefficients.Default;
+        public double OverlapRho = 0.64;
+        // (coarse calibration 11-30: 0.4, was 0.6: the daytime shallow cumulus damped the day's heating so much that the zonal means fell 3.4 K below the game's
+        // curves; 5a's diurnal cycle replaces this term)
+        public double ShallowCuGain = 0.4;
+        // (the e-folding distance as a share of the body's radius: Earth's ~600 km of 6371 km; Kerbin's 600 km radius gives 57 km, so the cold tongue hugs the coast)
+        public double UpwellingK = 4.0, UpwellingRadiusShare = 0.094;
+        public double StabilityAirSeaK = 1.0;
+        public double PolarDescent = 0.6;
+        // the humidity short of saturation at which the stratiform rain starts under a closed deck (coarse calibration 11-30)
+        public double RainSurplusOffset = 0.4;
         public double StratThreshold = 0.065; // 0.08 in round 2 (Round2() restores it), 0.075 in round 1 (Round1() restores it)
         public double CellRainThreshold = 0.02;
         // L4 (c): convergence lift of the moist belt (0 = signed) and the shift of the belt centre by a longitude wave (rad).
@@ -150,13 +163,30 @@ namespace AtmoSim.Core
         public double SystemAmpFraction = 0.025;
         // The steering speed of a system as a multiple of the jet speed of its latitude (1 in rounds 1 and 2).
         public double SystemSpeedFactor = 1.08;
+        // Item 1b (occupancy): the share of generations left empty, and the spacing (in units of the two systems' scales) below which a generation yields to an occupied
+        // one of a lower slot over their common life. Starting values of 1b, fitted offline to 3 to 5 systems per hemisphere (not tuned to the look).
+        public double TemplateEmptyShare = 0.15, TemplateSpacing = 0.35;
+        // the parent systems' scale L: log-uniform from TemplateScaleShare of the body radius up by the factor exp(TemplateScaleSpread) (coarse calibration 11-30: 0.26 to
+        // 0.44 rad, the reference's 15 to 25 degrees of arc)
+        public double TemplateScaleShare = 0.26, TemplateScaleSpread = 0.5261;
+        // ITEM 9 N7 FOR THE TROPICS (step 3b, 12-01): the organised convective systems (clusters with gaps) that replace the convergence belt's smooth lift.
+        // ConvSystemShare: the chance of a site's draw under the full belt; rows of ConvSystemRowDepths troposphere depths; births in buckets of
+        // ConvSystemBucketS; life ConvSystemLifeMinH to ConvSystemLifeMaxH; radius ConvSystemRadiusMin to Max of the row; the core's ascent ConvSystemAmp.
+        public double ConvSystemShare = 1.0, ConvSystemRowDepths = 12.0, ConvSystemBucketS = 43200.0, ConvSystemLifeMinH = 6.0, ConvSystemLifeMaxH = 18.0;
+        public double ConvSystemRadiusMin = 0.18, ConvSystemRadiusMax = 0.42, ConvSystemAmp = 1.3;
+        // the candidate slots of a hemisphere's storm track (each its own sector of the parallel)
+        public int TemplateSlots = 6;
+        // Item 1b: the subtropical highs per hemisphere (0: the zonal descent belt alone)
+        public int SubtropicalHighs = 3;
         // Half-range of the latitude scatter of a generation around the jet latitude, in units of its half-length (0.6 in round 2).
         public double SystemLatScatter = 0.4;
         // The share of the front strength in the cloud and stratiform driver (0.7 in the signed generator and in rounds 1 and 2): the fronts of round 3 have a constant wavelength across them
         // and so a smaller area of strong gradient than before.
         public double FrontCloudGain = 1.15;
         // The amplitude window of a generation: 0 = sin^2 of the life phase (signed, rounds 1 and 2); above 0 a flat-topped smoothstep window rising over this share of the life.
-        public double WindowRise = 0.0;
+        // (coarse calibration 11-30: a flat-topped life window, rising and falling over 0.3 of the life each, so a system is near full strength for most of its
+        // life; the sin^2 window left most systems at a third of their strength at any time, PrintAmplitudes 11-30)
+        public double WindowRise = 0.3;
         public double SystemPoleFadeLo = 1.0, SystemPoleFadeHi = 1.35;
         // R3b: mature-stage structure of a system as a function of its life phase: a cloud spiral around the low (windings grow with the age) and a dry slot (a clear wedge between
         // the cold-front band and the cloud head). Amplitudes are shares of the available moisture; the spiral radius is SpiralRadiusFactor times the half-length of the system.
@@ -222,7 +252,9 @@ namespace AtmoSim.Core
         // (a smooth step of +- RainCellDryEdge about it), so under one deck there are places and times without rain. 0 = none (round 6). The lattice's values are a smoothed uniform
         // noise, bunched about one half [tuning; the rain's share of the planet measured by the map sky's dump, PRUEFPROTOKOLL 421; the real one is about a tenth of the time outside
         // the convergence zones and the deserts, Trenberth and Zhang 2018, hourly data at 0.25 degrees].
-        public double RainCellDryShare = 0.66, RainCellDryEdge = 0.06, RainGapCells = 4.0;
+        // (coarse calibration 11-30: dry share 0.33 (12-01, after step 3b took the belt's smooth rain away), was 0.66: with 1a's closed decks fewer than the old background-and-ramp decks, two thirds of dry gaps left the
+        // planet's rain at 4 %; the climate test asks 5 to 25 %, Trenberth and Zhang 2018 about a tenth)
+        public double RainCellDryShare = 0.33, RainCellDryEdge = 0.06, RainGapCells = 4.0;
         // R7c: the nimbostratus' base comes down with its rain (WMO International Cloud Atlas, nimbostratus): the sky column's levels inside the mixed layer are saturated where the
         // lift has saturated the column above AND the gap lattice lets rain fall (Weather.RainSheet01, a product of two smooth steps that is 1 where the first drop falls and 0 three
         // RainCellDryEdge below the dry share). So the low sheet stands where it rains, with a narrow rim; a saturated deck that does not rain is the middle and high levels' sheet
@@ -267,7 +299,6 @@ namespace AtmoSim.Core
             p.LiftSaturationFloor = 0.20;
             p.LandMoistureFloor = 0.04;
             p.LandFloorByWater = false;
-            p.DrySlotClearsCover = false;
             // the round-6 sky column: the shallow cumulus ramp and the entrainment zone's blend were the inversion width (review of 8a1207c3)
             p.SkyShallowRampShare = p.SkyInversionWidth;
             p.SkyEntrainmentZoneShare = p.SkyInversionWidth;

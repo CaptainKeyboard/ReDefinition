@@ -78,7 +78,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 WeatherMapKind[] kinds =
                 {
                     WeatherMapKind.ConvectiveAmount, WeatherMapKind.StratiformAmount, WeatherMapKind.LowStratiformAmount, WeatherMapKind.ConvectiveBase, WeatherMapKind.ConvectiveTop,
-                    WeatherMapKind.StableShare, WeatherMapKind.HumidityLow, WeatherMapKind.HumidityMid, WeatherMapKind.HumidityHigh, WeatherMapKind.CellReach
+                    WeatherMapKind.StableShare, WeatherMapKind.LevelLow, WeatherMapKind.LevelMid, WeatherMapKind.LevelHigh, WeatherMapKind.CellReach
                 };
                 CloudLayerDef cumuliform = null, tall = null, rainLayer = null;
                 foreach (CloudLayerDef l in layers)
@@ -103,8 +103,8 @@ namespace ReDefinition.Tests.Atmospheres.T09
                     var m0 = new MapSkyRegions.Inputs
                     {
                         Width = W, Height = H, Cover = s.Cover.Values, Cumuliform = maps[0].Values, Stratiform = maps[1].Values,
-                        LowStratiform = maps[2].Values, BaseShare = maps[3].Values, TopShare = maps[4].Values, StableShare = maps[5].Values, RhLow = maps[6].Values,
-                        RhMid = maps[7].Values, RhHigh = maps[8].Values, Reach = maps[9].Values, PrecipLevel = s.Precip.Values,
+                        LowStratiform = maps[2].Values, BaseShare = maps[3].Values, TopShare = maps[4].Values, StableShare = maps[5].Values, LevelLow = maps[6].Values,
+                        LevelMid = maps[7].Values, LevelHigh = maps[8].Values, Reach = maps[9].Values, PrecipLevel = s.Precip.Values,
                         TropopauseM = field.StateOf(body).Parameters.TropopauseM, Ut = ut
                     };
                     MapSkyRegions.Parts p = MapSkyRegions.Plan(m0, cumuliform, tall);

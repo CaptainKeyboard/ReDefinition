@@ -268,7 +268,8 @@ namespace ReDefinition.Tests.Atmospheres.T10
             Assert.AreEqual(0.6 * 9000.0, cumulus.OuterAltitudeM, 0.01);
             Assert.AreEqual(Run(f).Climate.Clouds.Layers.Single(l => l.Name == "cumulus").InnerAltitudeM, cumulus.InnerAltitudeM, 0.01, "the keys the body does not name stay the template's");
             // The replaced type keeps its place on the type axis; the dropped one is gone.
-            CollectionAssert.AreEqual(new[] { "Stratocumulus", "Cumulus humilis", "Cumulus mediocris", "Cumulus congestus" }, cumulus.Types.Select(t => t.Name).ToArray());
+            // (1a: the template's cumulus layer carries the two altostratus kinds after the cumulus types)
+            CollectionAssert.AreEqual(new[] { "Stratocumulus", "Cumulus humilis", "Cumulus mediocris", "Cumulus congestus", "Altostratus translucidus", "Altostratus opacus" }, cumulus.Types.Select(t => t.Name).ToArray());
             Assert.AreEqual(0.9f, cumulus.Types[0].Erosion, 1e-6f);
             Assert.IsNull(cumulus.Types[0].Climate, "a TYPE is replaced whole");
             StringAssert.Contains(r.Climate.Clouds.LayerSet, "changed by 3 LAYER nodes");

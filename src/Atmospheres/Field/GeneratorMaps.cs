@@ -49,6 +49,10 @@ namespace ReDefinition.Atmospheres
             internal float[] ConvectiveAmount, StratiformAmount, ConvectiveBase, ConvectiveTop, Instability, Uplift;
             // The level humidities, the descent, the cells' reach, the low stratiform layer's share and the stable layer's height share (map kinds 16 to 22), made with the maps above.
             internal float[] HumidityLow, HumidityMid, HumidityHigh, Descent, CellReach, LowStratiformAmount, StableShare;
+            // Item 1a: the levels' cloud fractions (map kinds 43 to 45), made with the maps above.
+            internal float[] LevelLow, LevelMid, LevelHigh;
+            // Item 1b: the sheets' kinds (map kinds 46, 47).
+            internal float[] MidSheetKind, HighSheetKind;
 
             internal bool HasSky
             {
@@ -70,6 +74,11 @@ namespace ReDefinition.Atmospheres
                 CellReach = new float[Width * Height];
                 LowStratiformAmount = new float[Width * Height];
                 StableShare = new float[Width * Height];
+                LevelLow = new float[Width * Height];
+                LevelMid = new float[Width * Height];
+                LevelHigh = new float[Width * Height];
+                MidSheetKind = new float[Width * Height];
+                HighSheetKind = new float[Width * Height];
                 ConvectiveAmount = new float[Width * Height];
             }
 
@@ -108,7 +117,8 @@ namespace ReDefinition.Atmospheres
             return kind == WeatherMapKind.ConvectiveAmount || kind == WeatherMapKind.StratiformAmount || kind == WeatherMapKind.ConvectiveBase || kind == WeatherMapKind.ConvectiveTop
                 || kind == WeatherMapKind.Instability || kind == WeatherMapKind.Uplift || kind == WeatherMapKind.HumidityLow || kind == WeatherMapKind.HumidityMid
                 || kind == WeatherMapKind.HumidityHigh || kind == WeatherMapKind.Descent || kind == WeatherMapKind.CellReach || kind == WeatherMapKind.LowStratiformAmount
-                || kind == WeatherMapKind.StableShare;
+                || kind == WeatherMapKind.StableShare || kind == WeatherMapKind.LevelLow || kind == WeatherMapKind.LevelMid || kind == WeatherMapKind.LevelHigh
+                || kind == WeatherMapKind.MidSheetKind || kind == WeatherMapKind.HighSheetKind;
         }
 
         internal sealed class Cover2D
@@ -203,6 +213,8 @@ namespace ReDefinition.Atmospheres
         private readonly object gate = new object();
         private readonly Dictionary<int, Body> bodies = new Dictionary<int, Body>();
         private readonly Stopwatch clock = Stopwatch.StartNew();
+        // (0: the first line a minute after the maps' start; the tests, shorter, write none)
+        private long lastRoundLogMs, lastLayerLogMs;
         private readonly AutoResetEvent wake = new AutoResetEvent(false);
         private Thread worker;
         private volatile bool stop;
@@ -283,6 +295,11 @@ namespace ReDefinition.Atmospheres
                     case WeatherMapKind.CellReach: values = w.CellReach; break;
                     case WeatherMapKind.LowStratiformAmount: values = w.LowStratiformAmount; break;
                     case WeatherMapKind.StableShare: values = w.StableShare; break;
+                    case WeatherMapKind.LevelLow: values = w.LevelLow; break;
+                    case WeatherMapKind.LevelMid: values = w.LevelMid; break;
+                    case WeatherMapKind.LevelHigh: values = w.LevelHigh; break;
+                    case WeatherMapKind.MidSheetKind: values = w.MidSheetKind; break;
+                    case WeatherMapKind.HighSheetKind: values = w.HighSheetKind; break;
                     default:
                         if (!flow) return false;
                         values = w.FlowOf(kind);
@@ -358,7 +375,14 @@ namespace ReDefinition.Atmospheres
                     options = snap.Options;
                 }
                 if (double.IsNaN(ut) || options == null) return false;
+                long t0 = clock.ElapsedMilliseconds;
                 SubGrid.LayerMap(s.Generator, ut, Width, Height, height, options, target);
+                // (12-01: the layer rounds' time in the game, once a minute: the first gate start's maps did not settle within the probe's 20 s)
+                if (clock.ElapsedMilliseconds - lastLayerLogMs >= 60000)
+                {
+                    lastLayerLogMs = clock.ElapsedMilliseconds;
+                    field.Say("generator maps: a layer map of body " + bodyIndex + " at " + height.ToString("0") + " m took " + (clock.ElapsedMilliseconds - t0) + " ms");
+                }
                 for (int i = 0; i < target.Length; i++)
                 {
                     if (float.IsNaN(target[i]) || float.IsInfinity(target[i]))
@@ -643,8 +667,21 @@ namespace ReDefinition.Atmospheres
                 {
                     if (sky) target.EnsureSky();
                     if (flow) target.EnsureFlow();
-                    if (!RenderWeather(s, ut, target)) return false;
+                    long t0 = clock.ElapsedMilliseconds;
+                    if (!RenderWeather(s, ut, target))
+                    {
+                        // (the field's own sink: Unity's log in the game, nothing in the tests)
+                        field.Say("generator maps: a weather round of body " + bodyIndex + " at UT " + ut.ToString("0") + " met a value that is not finite; the body is frozen to its climatology");
+                        return false;
+                    }
                     target.Version = field.Version;
+                    // the round's time in the game's runtime (B-11: 282 ms on four threads in .NET; the probe's settle wait is 20 s), once a minute
+                    long took = clock.ElapsedMilliseconds - t0;
+                    if (clock.ElapsedMilliseconds - lastRoundLogMs >= 60000)
+                    {
+                        lastRoundLogMs = clock.ElapsedMilliseconds;
+                        field.Say("generator maps: a weather round of body " + bodyIndex + " took " + took + " ms on up to " + MapThreads + " threads (sky " + sky + ", flow " + flow + ")");
+                    }
                 }
                 lock (b.Lock)
                 {
@@ -661,9 +698,7 @@ namespace ReDefinition.Atmospheres
         {
             WeatherGenerator g = s.Generator;
             float[] bands = s.Bands;
-            Weather w;
             bool sky = into.HasSky, flow = into.HasFlow;
-            SkyColumn column;
             double lowM = 0.0, midM = 0.0, highM = 0.0;
             float[] lowE = null, lowN = null, midE = null, midN = null, highE = null, highN = null, shearE = null, shearN = null;
             if (flow)
@@ -674,18 +709,55 @@ namespace ReDefinition.Atmospheres
                 highE = into.FlowOf(WeatherMapKind.FlowHighEast); highN = into.FlowOf(WeatherMapKind.FlowHighNorth);
                 shearE = into.FlowOf(WeatherMapKind.ShearEast); shearN = into.FlowOf(WeatherMapKind.ShearNorth);
             }
-            for (int j = 0; j < Height; j++)
+            // The rows in parallel (the generator is thread-safe: its scratch is per thread, the forecast worker samples it beside this one): since items 1a and
+            // 1b a sample evaluates every synoptic template in reach, about 4 to 8 us, and the round of 131 072 samples took 1.2 to 1.5 s on one thread against the
+            // 0.3 s gate (TheCostRowsOfTheProofInManagedCode, 12-01). At most MapThreads threads, leaving the game's own threads their cores.
+            int tripped = 0;
+            var options = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = MapThreads };
+            System.Threading.Tasks.Parallel.For(0, Height, options, (j, loop) =>
+            {
+                if (System.Threading.Volatile.Read(ref tripped) != 0) { loop.Stop(); return; }
+                if (!RenderRow(g, bands, sky, flow, lowM, midM, highM, lowE, lowN, midE, midN, highE, highN, shearE, shearN, ut, j, into))
+                {
+                    System.Threading.Interlocked.Exchange(ref tripped, 1);
+                    loop.Stop();
+                }
+            });
+            if (tripped != 0)
+            {
+                s.Trip();
+                return false;
+            }
+            if (flow)
+            {
+                double a = g.Body.RadiusM;
+                FlowField.Derive(lowE, lowN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityLow), into.FlowOf(WeatherMapKind.DivergenceLow),
+                    into.FlowOf(WeatherMapKind.DeformationLow), into.FlowOf(WeatherMapKind.DeformationAxisLow));
+                FlowField.Derive(midE, midN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityMid), into.FlowOf(WeatherMapKind.DivergenceMid),
+                    into.FlowOf(WeatherMapKind.DeformationMid), into.FlowOf(WeatherMapKind.DeformationAxisMid));
+                FlowField.Derive(highE, highN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityHigh), into.FlowOf(WeatherMapKind.DivergenceHigh),
+                    into.FlowOf(WeatherMapKind.DeformationHigh), into.FlowOf(WeatherMapKind.DeformationAxisHigh));
+            }
+            into.Ut = ut;
+            return true;
+        }
+
+        // The threads of a map round (see RenderWeather): the processors less two, at least one, at most four.
+        private static readonly int MapThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount - 2));
+
+        // One row of RenderWeather; false where a sample is not finite (the caller trips the body).
+        private static bool RenderRow(WeatherGenerator g, float[] bands, bool sky, bool flow, double lowM, double midM, double highM, float[] lowE, float[] lowN,
+            float[] midE, float[] midN, float[] highE, float[] highN, float[] shearE, float[] shearN, double ut, int j, Weather2D into)
+        {
+            Weather w;
+            SkyColumn column;
             {
                 double lat = (90.0 - (j + 0.5) * 180.0 / Height) * (Math.PI / 180.0);
                 for (int i = 0; i < Width; i++)
                 {
                     double lon = (-180.0 + (i + 0.5) * 360.0 / Width) * (Math.PI / 180.0);
                     g.Sample(lat, lon, 0.0, ut, out w, sky);
-                    if (!GeneratorState.Finite(ref w))
-                    {
-                        s.Trip();
-                        return false;
-                    }
+                    if (!GeneratorState.Finite(ref w)) return false;
                     int k = j * Width + i;
                     float level = PrecipScale.LevelFromRate((float)w.PrecipMmH, bands);
                     into.Coverage[k] = (float)w.Coverage;
@@ -700,11 +772,7 @@ namespace ReDefinition.Atmospheres
                         g.WindAt(ref w, lowM, out e0, out n0);
                         g.WindAt(ref w, midM, out e1, out n1);
                         g.WindAt(ref w, highM, out e2, out n2);
-                        if (!IsFinite(e0) || !IsFinite(n0) || !IsFinite(e1) || !IsFinite(n1) || !IsFinite(e2) || !IsFinite(n2))
-                        {
-                            s.Trip();
-                            return false;
-                        }
+                        if (!IsFinite(e0) || !IsFinite(n0) || !IsFinite(e1) || !IsFinite(n1) || !IsFinite(e2) || !IsFinite(n2)) return false;
                         lowE[k] = (float)e0; lowN[k] = (float)n0;
                         midE[k] = (float)e1; midN[k] = (float)n1;
                         highE[k] = (float)e2; highN[k] = (float)n2;
@@ -713,11 +781,7 @@ namespace ReDefinition.Atmospheres
                     if (!sky) continue;
                     SkyColumn.Derive(g.Body, ref w, out column);
                     if (!IsFinite(column.CumuliformAmount) || !IsFinite(column.StratiformAmount) || !IsFinite(column.BaseShare) || !IsFinite(column.TopShare) || !IsFinite(column.RhLow)
-                        || !IsFinite(column.RhMid) || !IsFinite(column.RhHigh) || !IsFinite(column.LowStratiformAmount) || !IsFinite(column.StableShare))
-                    {
-                        s.Trip();
-                        return false;
-                    }
+                        || !IsFinite(column.RhMid) || !IsFinite(column.RhHigh) || !IsFinite(column.LowStratiformAmount) || !IsFinite(column.StableShare)) return false;
                     into.ConvectiveAmount[k] = (float)column.CumuliformAmount;
                     into.StratiformAmount[k] = (float)column.StratiformAmount;
                     into.ConvectiveBase[k] = (float)column.BaseShare;
@@ -731,19 +795,13 @@ namespace ReDefinition.Atmospheres
                     into.CellReach[k] = (float)w.CellReach01;
                     into.LowStratiformAmount[k] = (float)column.LowStratiformAmount;
                     into.StableShare[k] = (float)column.StableShare;
+                    into.LevelLow[k] = (float)column.LevelLow;
+                    into.LevelMid[k] = (float)column.LevelMid;
+                    into.LevelHigh[k] = (float)column.LevelHigh;
+                    into.MidSheetKind[k] = (float)column.MidSheetKind;
+                    into.HighSheetKind[k] = (float)column.HighSheetKind;
                 }
             }
-            if (flow)
-            {
-                double a = g.Body.RadiusM;
-                FlowField.Derive(lowE, lowN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityLow), into.FlowOf(WeatherMapKind.DivergenceLow),
-                    into.FlowOf(WeatherMapKind.DeformationLow), into.FlowOf(WeatherMapKind.DeformationAxisLow));
-                FlowField.Derive(midE, midN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityMid), into.FlowOf(WeatherMapKind.DivergenceMid),
-                    into.FlowOf(WeatherMapKind.DeformationMid), into.FlowOf(WeatherMapKind.DeformationAxisMid));
-                FlowField.Derive(highE, highN, Width, Height, a, into.FlowOf(WeatherMapKind.VorticityHigh), into.FlowOf(WeatherMapKind.DivergenceHigh),
-                    into.FlowOf(WeatherMapKind.DeformationHigh), into.FlowOf(WeatherMapKind.DeformationAxisHigh));
-            }
-            into.Ut = ut;
             return true;
         }
 

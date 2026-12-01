@@ -14,13 +14,14 @@ namespace ReDefinition.Tests.Atmospheres.T09
         // A stratiform amount of 0.7 as the layers' byte.
         private static readonly byte Seventy = (byte)Math.Round(0.7f * 255.0, MidpointRounding.ToEven);
 
-        private static MapSkyRegions.Inputs One(float cumuliform, float sheet, double baseM, double topM, double stableM, float rhLow = 0.5f, float rhMid = 0.5f, float rhHigh = 0.5f,
+        // (item 1a: the levels are the cover budget's fractions now, not humidities; the default is no sheet at any level)
+        private static MapSkyRegions.Inputs One(float cumuliform, float sheet, double baseM, double topM, double stableM, float rhLow = 0f, float rhMid = 0f, float rhHigh = 0f,
                                                 float lowStratiform = 0f, float reach = 0f, float precip = 0f)
         {
             return new MapSkyRegions.Inputs
             {
                 Width = 1, Height = 1, Cover = new[] { cumuliform + sheet }, Cumuliform = new[] { cumuliform }, Stratiform = new[] { sheet }, LowStratiform = new[] { lowStratiform }, BaseShare = new[] { (float)(baseM / H) },
-                TopShare = new[] { (float)(topM / H) }, StableShare = new[] { (float)(stableM / H) }, RhLow = new[] { rhLow }, RhMid = new[] { rhMid }, RhHigh = new[] { rhHigh },
+                TopShare = new[] { (float)(topM / H) }, StableShare = new[] { (float)(stableM / H) }, LevelLow = new[] { rhLow }, LevelMid = new[] { rhMid }, LevelHigh = new[] { rhHigh },
                 Reach = new[] { reach }, PrecipLevel = new[] { precip }, TropopauseM = H, Ut = 1486800.0
             };
         }
@@ -95,27 +96,27 @@ namespace ReDefinition.Tests.Atmospheres.T09
         }
 
         [TestMethod]
-        public void SheetsGoToTheirSaturatedLevelsAndOtherwiseByTheRule()
+        // Item 1a: each level's sheet IS the cover budget's fraction of that level (no saturated-level rule, no rule B)
+        public void EachLevelsSheetIsItsFraction()
         {
             byte c, t;
-            MapSkyRegions.Parts low = Plan(One(0f, 0.7f, 800, 800, 1500, 1f, 0.5f, 0.5f));
+            MapSkyRegions.Parts low = Plan(One(0f, 0.7f, 800, 800, 1500, 0.7f, 0f, 0f));
             Draw(low, 0, out c, out t);
-            Assert.AreEqual(Seventy, c, "the low level's sheet is the low stratiform layer");
+            Assert.AreEqual(Seventy, c, "the low level's fraction is the low stratiform layer");
             Assert.AreEqual(0f, low.Sc[0]);
-            MapSkyRegions.Parts mid = Plan(One(0f, 0.7f, 800, 800, 1500, 0.5f, 1f, 0.5f));
+            MapSkyRegions.Parts mid = Plan(One(0f, 0.7f, 800, 800, 1500, 0f, 0.7f, 0f));
             Draw(mid, 1, out c, out t);
             Assert.AreEqual(Seventy, c);
-            Assert.AreEqual(255, t, "the middle level's sheet is the alto type");
-            MapSkyRegions.Parts high = Plan(One(0f, 0.7f, 800, 800, 1500, 0.5f, 0.5f, 1f));
+            CloudLayerDef cu = Layers()[1];
+            byte acType = (byte)Math.Round(MapSkyRegions.AltoIndex(cu) / (float)(cu.Types.Count - 1) * 255.0, MidpointRounding.ToEven);
+            Assert.AreEqual(acType, t, "without a mid-sheet kind the middle level's sheet is altocumulus");
+            MapSkyRegions.Parts high = Plan(One(0f, 0.7f, 800, 800, 1500, 0f, 0f, 0.7f));
             Draw(high, 3, out c, out t);
             Assert.AreEqual(Seventy, c);
-            // no saturated level ("by source", owner 2026-11-23): the low stratiform layer's share as the middle level's Altocumulus, the rest a Stratocumulus layer at the condensation level
-            MapSkyRegions.Parts rb = Plan(One(0f, 0.7f, 800, 800, 1500, 0.6f, 0.9f, 0.5f, lowStratiform: 0.3f));
-            Assert.AreEqual(0.3f, rb.Ac[0], 1e-6f);
-            Assert.AreEqual(0.4f, rb.Sc[0], 1e-6f);
-            MapSkyRegions.Parts none = Plan(One(0f, 0.7f, 800, 800, 1500, 0.6f, 0.9f, 0.5f));
-            Assert.AreEqual(0f, none.Ac[0], 1e-6f);
-            Assert.AreEqual(0.7f, none.Sc[0], 1e-6f, "without a low stratiform share all of the sheet is Stratocumulus");
+            MapSkyRegions.Parts all = Plan(One(0f, 0.7f, 800, 800, 1500, 0.3f, 0.5f, 0.2f));
+            Assert.AreEqual(0.3f, all.Low[0], 1e-6f);
+            Assert.AreEqual(0.5f, all.Ac[0], 1e-6f);
+            Assert.AreEqual(0.2f, all.High[0], 1e-6f);
         }
 
         [TestMethod]

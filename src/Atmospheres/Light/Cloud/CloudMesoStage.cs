@@ -69,70 +69,60 @@ namespace ReDefinition.Atmospheres
             int w = inp.Width, h = inp.Height;
             if (output == null || output.Length != cover.Length || ReferenceEquals(output, cover)) output = new byte[cover.Length];
             float[] u = Pattern(inp.Seed, 11, PatternKm(meso, inp), meso.Octaves, meso.Stretch, w, h, inp.RadiusKm);
-            float amount = meso.Amount, edge = meso.Edge, keep = meso.RainKeep, gamma = meso.Shoulder;
+            float amount = meso.Amount, keep = meso.RainKeep;
             double shift = ColumnShift(inp, w);
-            // The edge of a field thins out into small cells (CloudMesoSpec.Scatter): a second, finer noise; null where the layer has none.
-            float scatter = meso.Scatter, soft = meso.ScatterSoft;
             float keepFrom = meso.RainKeepFrom, keepFull = meso.RainKeepFullAt;
             float rainMin = meso.RainMin, minFrom = meso.RainMinFrom, minFull = meso.RainMinFullAt;
-            float[] us = scatter > 0f ? Pattern(inp.Seed, 17, SizeKm(0f, meso.ScatterDepths, inp), 2, 1f, w, h, inp.RadiusKm) : null;
-            // The pattern of a cover m is a ramp over the noise rank u, from 0 at t to 1 at t + edge, raised to the power `gamma`: a field has a core of 1 and a shoulder that falls off to the gap, and
-            // t is set so that the mean over u is m (the integral of the ramp is edge / (gamma + 1)); a power above 1 puts less of the area above one half than m, so that a region of m = 0.6 does not
-            // close into one field. The ends of the range, where t would leave 0 to 1, scale or lift the pattern to keep its mean.
-            float rampMean = edge / (gamma + 1f);
-            float lift = edge * gamma / (gamma + 1f);
+            // WOLKEN-KONZEPT N4a (2026-11-30): the pattern MODULATES the share smoothly, in Gaussian space as the cloud field itself: the share m of a texel becomes
+            // Phi(sqrt(1 + s^2) Phi^-1(m) + s Phi^-1(n)), n the pattern's uniform rank. Over n its mean is m exactly (E[Phi(z + s g)] = Phi(z / sqrt(1 + s^2)) for a unit
+            // Gaussian g), it varies smoothly over the pattern (fields where n is high, gaps where it is low) and reaches 0 or 1 only in the limits, so the cloud field
+            // draws the outline of a field below the texel ({u < share}). s from the spec's Edge (0.5 / Edge: 2 at the default 0.25; a narrow edge, a strong contrast).
+            // Until then the pattern decided cloud or gap per 7.4 km texel (a ramp of width Edge over n, and a per-texel cell step, Scatter): the cover maps were near
+            // binary and their one-texel steps the straight edges of the patches from space (PRUEFPROTOKOLL 456). The small cells of a field's edge are the field's.
+            double s = 0.5 / Math.Max(meso.Edge, 0.02f), widen = Math.Sqrt(1.0 + s * s);
+            // the pattern as unit Gaussians (made once per pattern) and the probit of every byte value: the stage runs in every map round (a round a second), and 16
+            // probits and phis a texel took the round from 0.24 to 0.65 s on the worker and the frame rate down by 3 to 10 fps (PRUEFPROTOKOLL 457, run 1)
+            float[][] mv = GaussianMeanVar(u, w, h);
+            // VERTICAL COHERENCE (ORDER 11-30 item 1, S1; PRUEFPROTOKOLL 462): the layers of one column share most of their pattern (a common pattern of the weather
+            // systems' size, the same for every layer, mixed with the layer's own: G = rho Gc + sqrt(1 - rho^2) Go, still a unit Gaussian), so their gaps and fields
+            // lie over each other as a real system's decks do; with independent patterns the union from above exceeded the column's cover (three sheets of 0.5: 0.875).
+            float[][] mvc = null;
+            double rho = CommonShare;
+            if (rho > 0.0)
+            {
+                float commonKm = inp.SystemKm > 0.0 ? SizeKm((float)(CommonScaleSystems * inp.SystemKm), 0f, inp) : SizeKm(0f, CommonScaleDepths, inp);
+                mvc = GaussianMeanVar(Pattern(inp.Seed, 13, commonKm, 4, 1f, w, h, inp.RadiusKm), w, h);
+            }
+            double rhoOwn = Math.Sqrt(Math.Max(0.0, 1.0 - rho * rho));
+            double[] zOf = ProbitBytes();
             for (int j = 0; j < h; j++)
             {
                 for (int i = 0; i < w; i++)
                 {
                     int k = j * w + i;
                     float m = cover[k] / 255f;
-                    float n = Lookup(u, w, h, i, j, shift);
-                    // cells: the clear part of the pattern is a band around the noise's median, a network of lanes that closes the cloud into separate cells (the ranks stay uniform)
-                    if (meso.Cells) n = Math.Abs(2f * n - 1f);
-                    float t = 1f - m - lift;
-                    float bin;
-                    if (t < 0f)
+                    // A texel's share is the AREA FRACTION of its 7.4 km: the mean of Phi(z + s G) over the texel, G the pattern's Gaussian there with the mean mu and the
+                    // variance v of the pattern's points around the texel: for G normal inside the texel the mean is exactly Phi((z + s mu) / sqrt(1 + s^2 v)) (one
+                    // lookup of each and one Phi a texel; four point reads a texel cost the map round 0.08 s, PRUEFPROTOKOLL 457). No cell lanes here (the spec's
+                    // cells): a lane between cells is a few km wide, below the texel, and on the map it stayed a step of 0.7 to 0.9 between neighbouring texels even as
+                    // an area mean. Cells and their lanes are the field's, below the texel (N5).
+                    float bin = m;
+                    if (cover[k] > 0 && cover[k] < 255)
                     {
-                        // a nearly closed sky: the ramp starts at 0 and the rest is lifted towards 1 so that the mean stays m
-                        float ramp = Saturate(n / edge);
-                        float b0 = (float)Math.Pow(ramp, gamma);
-                        float mean0 = 1f - edge + rampMean;
-                        bin = b0 + (m - mean0) * (1f - b0) / Math.Max(1f - mean0, 1e-4f);
+                        double mu = Lookup(mv[0], w, h, i, j, shift), varG = Math.Max(0.0, Lookup(mv[1], w, h, i, j, shift));
+                        if (mvc != null)
+                        {
+                            mu = rho * Lookup(mvc[0], w, h, i, j, shift) + rhoOwn * mu;
+                            varG = rho * rho * Math.Max(0.0, Lookup(mvc[1], w, h, i, j, shift)) + rhoOwn * rhoOwn * varG;
+                        }
+                        bin = (float)PhiFast((widen * zOf[cover[k]] + s * mu) / Math.Sqrt(1.0 + s * s * varG));
                     }
-                    else if (t + edge > 1f)
-                    {
-                        // a nearly clear sky: the ramp ends at 1 and is scaled down so that the mean stays m
-                        float ramp = Saturate((n - (1f - edge)) / edge);
-                        bin = (float)Math.Pow(ramp, gamma) * (m / Math.Max(rampMean, 1e-4f));
-                    }
-                    else bin = (float)Math.Pow(Saturate((n - t) / edge), gamma);
-                    bin = Math.Min(1f, Math.Max(0f, bin));
-                    if (us != null) bin += scatter * (Thin(bin, Lookup(us, w, h, i, j, shift), soft) - bin);
                     float v = m + amount * (bin - m);
                     if (keep > 0f && inp.Precip != null) v = Math.Max(v, m * keep * Smooth(keepFrom, keepFull, inp.Precip[k] / 255f));
                     if (rainMin > 0f && inp.Precip != null) v = Math.Max(v, rainMin * Smooth(minFrom, minFull, inp.Precip[k] / 255f));
                     output[k] = ToByte(v);
                 }
             }
-        }
-
-        // The edge as a density of cells: a texel with ramp value r (0 gap, 1 core) is a cell (1) where the scatter noise u (uniform ranks) lies below r, with a soft step of width w. Over u the
-        // mean of this is exactly r (the step is shifted so that the mean of its clipped ramp is r, ThinShift), so a region keeps the cover its ramp has.
-        private static float Thin(float r, float u, float w)
-        {
-            return Saturate((ThinShift(r, w) - u) / w + 0.5f);
-        }
-
-        // The position of the soft step whose mean over a uniform u is r: the clipped ramp of width w has the mean (p + w/2)^2 / (2w) where it is cut by the lower end, and the mirror image at the upper end.
-        internal static float ThinShift(float r, float w)
-        {
-            if (r <= 0f) return -0.5f * w;
-            if (r >= 1f) return 1f + 0.5f * w;
-            float half = 0.5f * w;
-            if (r < half) return (float)Math.Sqrt(2f * w * r) - half;
-            if (r > 1f - half) return 1f - ((float)Math.Sqrt(2f * w * (1f - r)) - half);
-            return r;
         }
 
         // ---- type ----
@@ -280,6 +270,88 @@ namespace ReDefinition.Atmospheres
         }
 
         // The pattern's value (uniform 0 to 1) at the centre of texel (i, j), the pattern turned east by `shift` columns of the fine grid.
+        // A pattern's ranks as unit Gaussians (the probit of each), then per grid point the mean and the variance of the Gaussians over a texel's area around
+        // it (the point and its neighbours: two grid columns either side, a row up and down, the grid holding Oversample columns a texel): made once per pattern
+        // array and kept with it; [0] the means, [1] the variances, on the pattern's grid (read by Lookup as the ranks are).
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<float[], float[][]> meanVars = new System.Runtime.CompilerServices.ConditionalWeakTable<float[], float[][]>();
+
+        private static float[][] GaussianMeanVar(float[] ranks, int w, int h)
+        {
+            return meanVars.GetValue(ranks, r =>
+            {
+                int wf = w * Oversample;
+                var g = new float[r.Length];
+                for (int k = 0; k < r.Length; k++) g[k] = (float)CloudShapeModel.Probit(r[k]);
+                var mean = new float[r.Length];
+                var vari = new float[r.Length];
+                for (int j = 0; j < h; j++)
+                    for (int i = 0; i < wf; i++)
+                    {
+                        double s1 = 0.0, s2 = 0.0;
+                        for (int dj = -1; dj <= 1; dj++)
+                        {
+                            int jj = Math.Min(h - 1, Math.Max(0, j + dj));
+                            // half weight on the outer row and column: the texel's area is one row and Oversample columns wide
+                            double wj = dj == 0 ? 1.0 : 0.5;
+                            for (int di = -Oversample; di <= Oversample; di++)
+                            {
+                                double wi = Math.Abs(di) == Oversample ? 0.5 : 1.0;
+                                float x = g[jj * wf + ((i + di) % wf + wf) % wf];
+                                double wgt = wj * wi;
+                                s1 += wgt * x;
+                                s2 += wgt * x * x;
+                            }
+                        }
+                        double wsum = (1.0 + 2 * 0.5) * (2.0 * Oversample - 1.0 + 2 * 0.5);
+                        double mu = s1 / wsum;
+                        mean[j * wf + i] = (float)mu;
+                        vari[j * wf + i] = (float)Math.Max(0.0, s2 / wsum - mu * mu);
+                    }
+                return new[] { mean, vari };
+            });
+        }
+
+        // The vertical coherence of the layers' patterns: the common pattern's share rho (0: independent layers, until 2026-11-30) and its size (a share of the
+        // weather systems' wavelength, else depths of the troposphere). TUNING toward the measure from space (PRUEFPROTOKOLL 463); no source.
+        internal static double CommonShare = 0.8;
+        internal const float CommonScaleSystems = 0.6f, CommonScaleDepths = 5.5f;
+
+        // The normal distribution from a table (CloudField.Phi at 1/256 steps over -8 to 8, linear between: under 1e-5 off): four of it a texel in every map round,
+        // where the polynomial and its exponential took most of the stage's time.
+        private const int PhiSteps = 4096;
+        private const double PhiRange = 8.0;
+        private static readonly double[] phiTable = MakePhiTable();
+
+        private static double[] MakePhiTable()
+        {
+            var t = new double[PhiSteps + 1];
+            for (int k = 0; k <= PhiSteps; k++) t[k] = CloudField.Phi(-PhiRange + 2.0 * PhiRange * k / PhiSteps);
+            return t;
+        }
+
+        internal static double PhiFast(double x)
+        {
+            double p = (x + PhiRange) * (PhiSteps / (2.0 * PhiRange));
+            if (p <= 0.0) return 0.0;
+            if (p >= PhiSteps) return 1.0;
+            int k = (int)p;
+            double f = p - k;
+            return phiTable[k] + (phiTable[k + 1] - phiTable[k]) * f;
+        }
+
+        // The probit of every byte value's share (b / 255), made once.
+        private static double[] probitBytes;
+
+        private static double[] ProbitBytes()
+        {
+            double[] t = probitBytes;
+            if (t != null) return t;
+            t = new double[256];
+            for (int b = 0; b < 256; b++) t[b] = CloudShapeModel.Probit(b / 255.0);
+            probitBytes = t;
+            return t;
+        }
+
         private static float Lookup(float[] u, int w, int h, int i, int j, double shift)
         {
             int wf = w * Oversample;

@@ -85,6 +85,10 @@ namespace AtmoSim.Core
         public double ShallowShare;
         // The relative humidity at the low, middle and high level of the troposphere (BodyParams.SkyLevelLow/Mid/HighShare), 0 to 1.
         public double RhLow, RhMid, RhHigh;
+        // Item 1a: the cloud fraction of the low, middle and high level (the cover budget's, copied from the Weather): the map sky's sheets.
+        public double LevelLow, LevelMid, LevelHigh;
+        // Item 1b: the kinds of the middle and the high sheet (copied from the Weather): 0 Ac .. 0.5 As translucidus .. 1 As opacus; 0 Ci .. 1 Cs.
+        public double MidSheetKind, HighSheetKind;
         // The fronts, copied from the Weather (continuous).
         public double WarmFront01, ColdFront01, FrontAmp01, FrontSurfaceShare;
 
@@ -172,15 +176,18 @@ namespace AtmoSim.Core
             double bg = w.CloudBackground > 0.0 ? w.CloudBackground : 0.0, dyn = w.CloudDynamic > 0.0 ? w.CloudDynamic : 0.0, conv = w.CloudConvective > 0.0 ? w.CloudConvective : 0.0;
             double ramp = DMath.SmoothStep(0.0, b.SkyShallowRampShare * zi, depth);
             double shallow = x * ramp * DMath.Exp(-3.0 * dyn);
-            double cumuliformW = conv + bg * shallow, total = cumuliformW + dyn + bg * (1.0 - shallow);
+            // Item 1a: the cumuliform and stratiform shares are the cover budget's (the cumuliform fraction; the union of the three levels' sheets), not a split of one water
             double cover = DMath.Clamp(w.Coverage, 0.0, 1.0);
-            double cumuliform = total > 0.0 ? cover * cumuliformW / total : 0.0;
+            double cumuliform = DMath.Clamp(w.CumuliformFraction, 0.0, cover);
+            double stratiform = dyn >= 1.5 ? 1.0 : 1.0 - DMath.Exp(-3.0 * dyn);
 
             s.BaseM = zb; s.TopM = top; s.StableM = zi;
             s.BaseShare = h > 0.0 ? zb / h : 0.0; s.TopShare = h > 0.0 ? top / h : 0.0; s.StableShare = si;
             s.SurfaceHumidity = rhS; s.SurfaceDewPointK = td;
             s.Ascent01 = up > w.Descent01 ? up - w.Descent01 : 0.0;
-            s.CumuliformAmount = cumuliform; s.StratiformAmount = cover - cumuliform; s.LowStratiformAmount = total > 0.0 ? cover * dyn / total : 0.0;
+            s.CumuliformAmount = cumuliform; s.StratiformAmount = stratiform; s.LowStratiformAmount = DMath.Clamp(w.LevelLow, 0.0, 1.0);
+            s.LevelLow = w.LevelLow; s.LevelMid = w.LevelMid; s.LevelHigh = w.LevelHigh;
+            s.MidSheetKind = w.MidSheetKind; s.HighSheetKind = w.HighSheetKind;
             s.ShallowShare = shallow;
             s.WarmFront01 = w.WarmFront01; s.ColdFront01 = w.ColdFront01; s.FrontAmp01 = w.FrontAmp01; s.FrontSurfaceShare = w.FrontSurfaceShare;
 
@@ -205,16 +212,12 @@ namespace AtmoSim.Core
             double wi = b.SkyEntrainmentZoneShare * zi;
             double mixed = 1.0 - DMath.SmoothStep(zi - wi, zi + wi, z);
             double rhMixed = mixed > 0.0 ? MoistAir.MixedLayerHumidity(b, w.SurfaceTempK, s.SurfaceDewPointK, z) : 0.0;
-            double r = FreeHumidity(ref w);
-            double boost = w.LiftSat01;
-            double near = w.WarmFront01 > w.ColdFront01 ? w.WarmFront01 : w.ColdFront01;
-            double front = near * DMath.SmoothStep(0.0, b.SkyFrontSurfaceWidth, share - w.FrontSurfaceShare);
-            if (front > boost) boost = front;
-            double wc = b.SkyInversionWidth * (s.TopM - s.BaseM > zi ? s.TopM - s.BaseM : zi);
-            double gate = DMath.SmoothStep(s.BaseM - wc, s.BaseM + wc, z) * (1.0 - DMath.SmoothStep(s.TopM - wc, s.TopM + wc, z));
-            double conv = s.CumuliformAmount * gate;
-            if (conv > boost) boost = conv;
-            double rhFree = r + (1.0 - r) * boost;
+            // Item 1a: the free troposphere's humidity is the cover budget's at its three levels (r0 min(1, M)(1 - D) raised by each level's ascent), linear between them in
+            // height; the old boost (the lift ramp, the fronts, the cumulus gate) is gone: the fronts and the lift reach the levels as their ascent (INTEGRATION I7).
+            double sL = b.SkyLevelLowShare, sM = b.SkyLevelMidShare;
+            double rhFree = share <= sL ? w.RhBudgetLow
+                : (share <= sM ? w.RhBudgetLow + (w.RhBudgetMid - w.RhBudgetLow) * (share - sL) / (sM - sL)
+                : w.RhBudgetMid + (w.RhBudgetHigh - w.RhBudgetMid) * DMath.Clamp((share - sM) / (b.SkyLevelHighShare - sM), 0.0, 1.0));
             double rh = mixed * rhMixed + (1.0 - mixed) * rhFree;
             // R7c (rain follows the rain clouds): falling stratiform rain moistens the air it falls through to saturation, down to the ground's layer (the nimbostratus' base comes down
             // with its rain), so the levels inside the mixed layer are saturated where rain can fall: the low sheet stands where the rain is. The rain itself falls only from a column

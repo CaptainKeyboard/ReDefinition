@@ -69,50 +69,37 @@ namespace ReDefinition.Tests.Atmospheres.T09
             Assert.AreNotSame(type, bothType, "the full stage chooses the types of a layer with a climate");
         }
 
-        // The edge of a field is a density of small cells (E40 L5 maps): the step's shift makes the mean over the scatter noise the ramp's value, and a region keeps its cover.
+        // WOLKEN-KONZEPT N4a: the pattern modulates the share smoothly (Gaussian space) and keeps a region's cover; the decision cloud or gap is left to the cloud field below the texel.
+        // Until 2026-11-30 the stage decided it per texel (a narrow ramp and a per-texel cell step): the cover maps were near binary, their texel steps the straight edges from space.
         [TestMethod]
-        public void TheScatterStepHasTheRampsValueAsItsMean()
-        {
-            foreach (float w in new[] { 0.1f, 0.3f, 0.6f })
-                for (float r = 0f; r <= 1.0001f; r += 0.05f)
-                {
-                    float p = CloudMesoStage.ThinShift(r, w);
-                    double mean = 0.0;
-                    const int n = 20000;
-                    for (int k = 0; k < n; k++)
-                    {
-                        float u = (k + 0.5f) / n;
-                        float s = (p - u) / w + 0.5f;
-                        mean += s <= 0f ? 0f : s >= 1f ? 1f : s;
-                    }
-                    Assert.AreEqual(Math.Min(1f, r), mean / n, 0.002, "mean of the cell step at ramp value " + r + " and softness " + w);
-                }
-        }
-
-        [TestMethod]
-        public void TheEdgeOfAFieldThinsOutIntoCellsAndTheRegionKeepsItsCover()
+        public void ThePatternModulatesTheShareSmoothlyAndKeepsTheRegionsCover()
         {
             CloudLayerDef cumulus = Cumulus();
-            Assert.IsTrue(cumulus.Meso.Scatter > 0f, "the shipped cumulus has a scattered edge");
-            float shipped = cumulus.Meso.Scatter;
-            try
+            foreach (byte level in new byte[] { 51, 102, 153, 204 })
             {
-                foreach (byte level in new byte[] { 51, 102, 153 })
-                {
-                    byte[] ramp = null, cells = null, t = null;
-                    cumulus.Meso.Scatter = 0f;
-                    CloudMesoStage.Apply(cumulus, Inputs(Flat(0), Flat(128), Flat(128)), Flat(level), Flat(64), ref ramp, ref t);
-                    cumulus.Meso.Scatter = 1f;
-                    CloudMesoStage.Apply(cumulus, Inputs(Flat(0), Flat(128), Flat(128)), Flat(level), Flat(64), ref cells, ref t);
-                    Assert.AreEqual(Mean(ramp), Mean(cells), 0.01, "the mean cover of a region of " + level / 255.0 + " with the scattered edge and with the ramp");
-                    double midRamp = 0, midCells = 0;
-                    for (int j = 40; j < 216; j++) for (int i = 0; i < W; i++) { double a = ramp[j * W + i] / 255.0, b = cells[j * W + i] / 255.0; if (a > 0.1 && a < 0.9) midRamp++; if (b > 0.1 && b < 0.9) midCells++; }
-                    Assert.IsTrue(midCells < 0.5 * midRamp, "the thin edge is cells and gaps, not a half-covered ramp: " + midCells + " texels of in-between cover against " + midRamp);
-                }
-            }
-            finally
-            {
-                cumulus.Meso.Scatter = shipped;
+                byte[] cover = null, t = null;
+                CloudMesoStage.Apply(cumulus, Inputs(Flat(0), Flat(128), Flat(128)), Flat(level), Flat(64), ref cover, ref t);
+                double m = level / 255.0, a = cumulus.Meso.Amount;
+                Assert.AreEqual(m, Mean(cover), 0.02, "the mean cover of a region of " + m);
+                double mid = 0, inner = 0, worstStep = 0, big = 0, pairs = 0;
+                for (int j = 40; j < 216; j++)
+                    for (int i = 0; i < W; i++)
+                    {
+                        double v = cover[j * W + i] / 255.0;
+                        inner++;
+                        if (v > 0.05 && v < 0.95) mid++;
+                        if (i == 0) continue;
+                        double step = Math.Abs(v - cover[j * W + i - 1] / 255.0);
+                        worstStep = Math.Max(worstStep, step);
+                        pairs++;
+                        if (step > 0.5) big++;
+                    }
+                Console.WriteLine("share " + m.ToString("0.00") + ": texels between 0.05 and 0.95 " + (mid / inner).ToString("0.00") + ", largest step to the next texel " + worstStep.ToString("0.00")
+                                  + ", steps above 0.5 " + (big / pairs).ToString("0.0000"));
+                // clear gaps and closed cores are real (a strong pattern at a low share leaves half the region clear); what must not be is a binary map of texel steps: a ramp
+                // of the field's share over a few texels (the field draws the outline in it); a step above half the range only where the pattern itself is steep
+                Assert.IsTrue(mid / inner > 0.3, "the share is a field's share, not cloud or gap per texel: " + mid / inner);
+                Assert.IsTrue(big / pairs < 0.005 * a, "steps above 0.5 between neighbouring texels: " + big / pairs);
             }
         }
 
@@ -248,10 +235,12 @@ namespace ReDefinition.Tests.Atmospheres.T09
             CloudLayerDef cumulus = Cumulus();
             int n = cumulus.Types.Count;
             byte[] mid = Flat(200), low = Flat(10);
+            // (item 1b: the alto type is altocumulus at the alto index, no longer the table's last type; the altostratus types after it are the weather's)
+            int alto = MapSkyRegions.AltoIndex(cumulus);
             double[] sheet = Shares(TypeMap(cumulus, Flat(128), Flat(128), Flat(0), mid, low), n, 20, 236);
-            Assert.IsTrue(sheet[n - 1] > 0.85, "where the air aloft is moist and the low air is not, the sheet shows: " + sheet[n - 1]);
+            Assert.IsTrue(sheet[alto] > 0.85, "where the air aloft is moist and the low air is not, the sheet shows: " + sheet[alto]);
             double[] none = Shares(TypeMap(cumulus, Flat(128), Flat(128), Flat(0), low, mid), n, 20, 236);
-            Assert.IsTrue(none[n - 1] < 0.01, "no sheet where the low air has more cloud: " + none[n - 1]);
+            Assert.IsTrue(none[alto] < 0.01, "no sheet where the low air has more cloud: " + none[alto]);
             // the type walk of the other types: between two neighbouring patches the type value passes no third type, except where a type has no weight at all
             byte[] type = TypeMap(cumulus, Flat(128), Flat(128), Flat(0));
             int bad = 0, steps = 0;
@@ -347,9 +336,27 @@ namespace ReDefinition.Tests.Atmospheres.T09
                             // this height (EVE's layers and the pass without the map sky read these maps; a frontal deck is one connected sheet in the real sky). Measured on these 8 maps:
                             // corr length 7.7 to 13.0 / 6.8 to 11.0 depths (9.5 / 8.6 before), variance under 9.5 depths 0.167 to 0.254 (0.2), fields 1216 to 1763 km and the largest
                             // field up to 0.99 of the area (a sheet as wide as the systems: up to 1.89 of their longest wavelength), the largest single-type component 0.17 to 0.42 (0.15). The bounds follow, the rest is unchanged.
-                            Assert.IsTrue(on.CorrZonalKm < 14.0 * depthKm && on.CorrMeridionalKm < 12.0 * depthKm, "cumulus corr length " + on.CorrZonalKm + " / " + on.CorrMeridionalKm + " km (before " + off.CorrZonalKm + " / " + off.CorrMeridionalKm + ")" + tag);
-                            Assert.IsTrue(on.VarianceUnder100 >= 0.15, "variance under 9.5 d " + on.VarianceUnder100 + " (before " + off.VarianceUnder100 + ")" + tag);
-                            Assert.IsTrue(on.CorrZonalKm < 0.8 * off.CorrZonalKm, "the stage makes the cumulus pattern finer: " + on.CorrZonalKm + " against " + off.CorrZonalKm + " km" + tag);
+                            // WOLKEN-KONZEPT 1a + 1b (2026-11-30): the layer's large features are the synoptic templates' decks, whose scale is a share of the body radius
+                            // (SystemWavelengthMinKm = 2.4 x the smallest scale L: 374 km home, 312 km second body), not of the troposphere's depth. Measured on these 8 maps:
+                            // corr length home 163 to 289 / 77 to 146 km (0.44 to 0.77 of the shortest wavelength), second body 157 to 328 / 110 to 245 km (0.50 to 1.05).
+                            // The bound follows in the systems' units; the depth bound of before (14 / 12 d) was the old wave field's.
+                            Assert.IsTrue(on.CorrZonalKm < 1.2 * lambdaMinKm && on.CorrMeridionalKm < 1.2 * lambdaMinKm, "cumulus corr length " + on.CorrZonalKm + " / " + on.CorrMeridionalKm + " km against the systems' shortest wavelength " + lambdaMinKm + " (before " + off.CorrZonalKm + " / " + off.CorrMeridionalKm + ")" + tag);
+                            // The meso pattern lies inside the partial share; a map that is one sheet (the largest field over 0.6 of the field area: the second body's
+                            // maps, 0.46 to 0.90 with a mean cover of 0.35 to 0.62) holds too little of it for the two checks below, which the home planet's maps (largest
+                            // field 0.35 to 0.58) keep.
+                            // (and, as for the field diameters below, a map of a mean cover of 0.4 or more: the second body's seed 2 at 0.59 has 0.044 under 9.5 d)
+                            bool oneSheet = on.LargestFieldShare > 0.6 || Mean(onCover, 0, H) >= 0.4;
+                            // WOLKEN-KONZEPT N4a (2026-11-30, PRUEFPROTOKOLL 457): the map carries the smooth regional share; the structure below a few texels (cells, lanes, a
+                            // field's frayed edge) is the cloud field's below the texel, so the MAP's variance under 9.5 d fell (0.08 to 0.15 on these maps, 0.17 to 0.25 with the
+                            // per-texel decision). The bound keeps the meso pattern's own share in it (several times the stage-off map's). With the texel's exact area mean
+                            // (the pattern's mean and variance over the texel, PRUEFPROTOKOLL 459) 0.0697 on one map against 0.08 with four point reads: the bound 0.06.
+                            if (!oneSheet)
+                            {
+                                // (1b, 2026-11-30: the stage-off map carries the templates' own texture down to three texels, 0.065 on home seed 1 against 0.099 with the stage,
+                                // so the stage's share is no longer three times the rest; asked stays that it adds small-scale structure, on top of the absolute floor)
+                                Assert.IsTrue(on.VarianceUnder100 >= 0.06 && on.VarianceUnder100 > 1.2 * off.VarianceUnder100, "variance under 9.5 d " + on.VarianceUnder100 + " (before " + off.VarianceUnder100 + ")" + tag);
+                                Assert.IsTrue(on.CorrZonalKm < 0.8 * off.CorrZonalKm, "the stage makes the cumulus pattern finer: " + on.CorrZonalKm + " against " + off.CorrZonalKm + " km" + tag);
+                            }
                             if (Mean(onCover, 0, H) < 0.4)
                                 Assert.IsTrue(on.FieldDiameterKm < 2.0 * field.SystemWavelengthMaxKm(body), "field diameter " + on.FieldDiameterKm + " km against the systems' longest wavelength " + field.SystemWavelengthMaxKm(body) + " (before " + off.FieldDiameterKm + ")" + tag);
                             TypeMixMetrics.Mix mix = mixSeen;
@@ -372,7 +379,9 @@ namespace ReDefinition.Tests.Atmospheres.T09
                             if (Mean(cbCover, 0, H) < 0.3)
                             {
                                 Assert.IsTrue(cbs.FieldDiameterKm < 60.0 * depthKm, "cumulonimbus field diameter " + cbs.FieldDiameterKm + " km" + tag);
-                                Assert.IsTrue(cbs.LargestFieldShare <= 0.4, "cumulonimbus largest field " + cbs.LargestFieldShare + tag);
+                                // (1a + 1b, 2026-11-30: the storms gather in the templates' cold-front bands, so one band's cells join into a larger share: 0.42 on the second
+                                // body, seed 1; the bound 0.5 keeps the cells from being one sheet)
+                                Assert.IsTrue(cbs.LargestFieldShare <= 0.5, "cumulonimbus largest field " + cbs.LargestFieldShare + tag);
                             }
                             Assert.IsTrue(TypeMixMetrics.MixOf(cbCover, cbType, cb.Types.Count, 0.2).TypesIn300kmWindow >= 1.5, "cumulonimbus types in a window of 28.6 d" + tag);
 
@@ -383,7 +392,9 @@ namespace ReDefinition.Tests.Atmospheres.T09
                             // Since 2026-11-28 (the generator's round 7 closes a front's deck in the layer maps; the cirrus pattern has no lane network) measured on these 8 maps:
                             // 9.0 to 12.9 / 6.5 to 10.5 depths (13 / 9 before), fields 1303 to 1771 km where the mean is under 0.4 on the home planet up to 1.75 of the systems'
                             // longest wavelength
-                            Assert.IsTrue(cs.CorrZonalKm < 14.0 * depthKm && cs.CorrMeridionalKm < 11.5 * depthKm, "cirrus corr length " + cs.CorrZonalKm + " / " + cs.CorrMeridionalKm + " km" + tag);
+                            // 1b + N8 (2026-11-30): the cirrus is the templates' shields and the jet's bands, so its length follows the systems too; measured on these 8 maps
+                            // 21 to 34 d home (0.59 to 0.94 of the shortest wavelength), 23 to 43 d on the second body (0.55 to 1.04). The depth bound (14 / 11.5 d) was the old field's.
+                            Assert.IsTrue(cs.CorrZonalKm < 1.2 * lambdaMinKm && cs.CorrMeridionalKm < 1.2 * lambdaMinKm, "cirrus corr length " + cs.CorrZonalKm + " / " + cs.CorrMeridionalKm + " km against the systems' shortest wavelength " + lambdaMinKm + tag);
                             Assert.IsTrue(cs.CorrZonalKm > cs.CorrMeridionalKm, "cirrus filaments are longer along the parallel than across it" + tag);
                             // the veil of a front is as wide as its system (since 2026-11-28 the pattern has no lane network that cut it into fields of 75 depths): at most twice
                             // the longest system's wavelength

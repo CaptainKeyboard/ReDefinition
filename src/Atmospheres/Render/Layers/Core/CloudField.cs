@@ -32,7 +32,7 @@ namespace ReDefinition.Atmospheres
         internal const uint Seed = 0x51ED;
         // The classes of a type's cloud form by name (cfg key form); 0: none.
         private static readonly string[] Names = { "none", "humilis", "mediocris", "congestus", "altocumulus", "stratocumulus", "calvus", "incus",
-            "stratus", "nimbostratus", "fog", "cirrus", "cirrostratus", "anvil" };
+            "stratus", "nimbostratus", "fog", "cirrus", "cirrostratus", "anvil", "altostratus" };
 
         internal static int ClassOf(string name)
         {
@@ -69,8 +69,10 @@ namespace ReDefinition.Atmospheres
             new float[] { 1.5f, 0f, 1.0f, 1f, 1f, 0f },      // fog: banks of about 0.2 km depth with a rim of about 0.3 km
             new float[] { 0.3f, 0f, 1.5f, 4f, 1f, 1f },      // cirrus: patches of 0.27 to 13 km fraying over 0.5 km, streaks along the upper wind
             new float[] { 0.4f, 0f, 0.5f, 2f, 1f, 1f },      // cirrostratus: a veil of 1.2 km frays over about 0.5 km
-            new float[] { 0.06f, 0f, 0.5f, 1f, 1f, 1f }      // anvil: the incus tower's scale and stretch, so its places are the towers' (it spreads around them); its type spans the
+            new float[] { 0.06f, 0f, 0.5f, 1f, 1f, 1f },     // anvil: the incus tower's scale and stretch, so its places are the towers' (it spreads around them); its type spans the
                                                              // whole 9.3 km layer, so 0.06 is a rim of about 0.56 km
+            new float[] { 1.0f, 0f, 0.5f, 2f, 1f, 0f }       // altostratus (item 1b): a grey-white sheet of the middle level, smooth (no domes), large features, fraying over about its
+                                                             // height at a rim; slightly stretched along a front's flow
         };
 
         // The band of a form (the sixth number; 0 where a form has none).

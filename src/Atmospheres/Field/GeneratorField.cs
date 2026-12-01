@@ -287,20 +287,21 @@ namespace ReDefinition.Atmospheres
             return true;
         }
 
-        // The shortest wavelength (km) of the body's frontal systems: 3 r times the shortest wavelength factor, r the system radius of the Rossby law (BodyDerived.SystemRadiusM); 0: no state.
+        // The shortest wavelength (km) of the body's frontal systems: since item 1b 2.4 times the synoptic templates' smallest scale L (the old law's ratio of the
+        // wavelength 3 r to the half-length 1.25 r); 0: no state. (Until 1b: 3 r times the shortest wavelength factor, r of the Rossby law, which the field no longer draws.)
         internal double SystemWavelengthMinKm(int bodyIndex)
         {
             GeneratorState s = StateOf(bodyIndex);
             if (s == null || s.Broken) return 0.0;
-            return 3.0 * s.Generator.D.SystemRadiusM * s.Parameters.SystemLambdaMin * 0.001;
+            return 2.4 * s.Generator.SystemScaleMinM * 0.001;
         }
 
-        // The longest wavelength (km) of the body's frontal systems (the same law with the largest wavelength factor); 0: no state.
+        // The longest wavelength (km) of the body's frontal systems (the same ratio to the templates' largest scale); 0: no state.
         internal double SystemWavelengthMaxKm(int bodyIndex)
         {
             GeneratorState s = StateOf(bodyIndex);
             if (s == null || s.Broken) return 0.0;
-            return 3.0 * s.Generator.D.SystemRadiusM * s.Parameters.SystemLambdaMax * 0.001;
+            return 2.4 * s.Generator.SystemScaleMaxM * 0.001;
         }
 
         // The updraft in m/s of a full-strength convective cell of a body (the generator's: sqrt(B g H) times the body's CellUpdraftScale lever); 0 for a body without a generator.
@@ -650,7 +651,7 @@ namespace ReDefinition.Atmospheres
                     var point = new SystemPoint();
                     point.LatDeg = buffer[3 * found] * (180.0 / Math.PI);
                     point.LonDeg = buffer[3 * found + 1] * (180.0 / Math.PI);
-                    point.RadiusM = (float)g.D.SystemRadiusM;
+                    point.RadiusM = (float)g.SystemScaleM(hemisphere, slot, ut);
                     point.Strength01 = (float)Math.Min(1.0, buffer[3 * found + 2] / reference);
                     point.Key = Hash.Of(s.Seed, hemisphere * 64 + slot, generation, 12);
                     into.Add(point);

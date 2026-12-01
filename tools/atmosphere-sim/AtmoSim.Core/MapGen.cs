@@ -94,7 +94,35 @@ namespace AtmoSim.Core
                     }
                     Moist[j * NLon + i] = s / n;
                 }
+            BuildEastLand();
         }
+
+        // Item 1a / 5a (the sea's cold tongues): per cell, the longitude in degrees to the next land cell EAST along the parallel (0 on land; 360 on a
+        // parallel without land). Upwelling cools the sea off a continent's west coast, the eastern side of an ocean basin. Built once with the grid.
+        public double[] EastLandDeg { get; private set; }
+
+        private void BuildEastLand()
+        {
+            var e = new double[NLon * NLat];
+            double step = 360.0 / NLon;
+            for (int j = 0; j < NLat; j++)
+            {
+                int row = j * NLon, land = -1;
+                for (int i = 0; i < NLon; i++) if (Ocean[row + i] < 0.5) { land = i; break; }
+                if (land < 0) { for (int i = 0; i < NLon; i++) e[row + i] = 360.0; continue; }
+                // walk westward from a land cell: the distance grows by one cell per step and resets on land
+                double d = 0.0;
+                for (int k = 0; k < NLon; k++)
+                {
+                    int i = ((land - k) % NLon + NLon) % NLon;
+                    if (Ocean[row + i] < 0.5) d = 0.0; else d += step;
+                    e[row + i] = d;
+                }
+            }
+            EastLandDeg = e;
+        }
+
+        public double EastLandAt(double latRad, double lonRad) { return EastLandDeg != null ? Bilinear(EastLandDeg, latRad, lonRad) : 360.0; }
     }
 
     // Synthetic ocean and terrain for the proof runs (the grids of B09 replace them when they exist). A random field of plane waves

@@ -155,7 +155,8 @@ namespace ReDefinition.Tests.Atmospheres.T09
         {
             Run r = Start(new[] { "plain" }, x => x.World.FieldLagFrames = 10000000);
             Drive(r, 0.1);
-            AssertNamedFailure(r, "the maps did not settle for the first own variant (plain) within 20 s: the layer maps are not made for the clock's time yet");
+            // (the settle wait 45 s since 12-01, PRUEFPROTOKOLL 470)
+            AssertNamedFailure(r, "the maps did not settle for the first own variant (plain) within 45 s: the layer maps are not made for the clock's time yet");
             Assert.AreEqual(0, r.Log.Count(l => l.StartsWith("T09 view begin")));
         }
 

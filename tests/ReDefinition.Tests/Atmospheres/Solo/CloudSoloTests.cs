@@ -148,7 +148,8 @@ namespace ReDefinition.Tests.Atmospheres.Solo
             Assert.AreEqual(2f, keys[CloudLookTuning.TuneSoloLayer], "layer 1 is the key's 2");
             Assert.AreEqual(0f, keys[CloudLookTuning.TuneCoverCombine], "the forced maps stay what they say");
             Assert.AreEqual(0.5f, keys[CloudLookTuning.TuneMapOverride + "Kerbin-cumulus"]);
-            Assert.AreEqual(0.25f, keys[CloudLookTuning.TuneTypeOverride + "Kerbin-cumulus"], "humilis is the second of five types: 0.25");
+            // (seven types since 1a's altostratus translucidus and opacus: the axis step is 1/6)
+            Assert.AreEqual(1f / 6f, keys[CloudLookTuning.TuneTypeOverride + "Kerbin-cumulus"], 1e-6f, "humilis is the second of seven types: 1/6");
             foreach (string other in new[] { "Kerbin-weather-rain", "Kerbin-cumulonimbus", "Kerbin-cirrus" })
             {
                 Assert.AreEqual(0f, keys[CloudLookTuning.TuneMapOverride + other], other + " has an empty map");
@@ -225,8 +226,9 @@ namespace ReDefinition.Tests.Atmospheres.Solo
         {
             CloudLayerDef cumulus = CloudLookFixtures.Cumulus();
             Assert.AreEqual(0f, CloudSoloPlan.TypeValue(cumulus, 0));
-            Assert.AreEqual(0.25f, CloudSoloPlan.TypeValue(cumulus, 1));
-            Assert.AreEqual(1f, CloudSoloPlan.TypeValue(cumulus, 4));
+            // (seven types since 1a's altostratus kinds: the axis step is 1/6)
+            Assert.AreEqual(1f / 6f, CloudSoloPlan.TypeValue(cumulus, 1), 1e-6f);
+            Assert.AreEqual(1f, CloudSoloPlan.TypeValue(cumulus, cumulus.Types.Count - 1));
             for (int t = 0; t < cumulus.Types.Count; t++) Assert.AreEqual(t, CloudSoloPlan.TypeAt(cumulus, CloudSoloPlan.TypeValue(cumulus, t)));
             Assert.AreEqual(-1, CloudSoloPlan.TypeAt(cumulus, -1f), "no override is no type");
             Assert.AreEqual("Kerbin-cumulus / Cumulus humilis", CloudSoloPlan.Label(cumulus, 1));

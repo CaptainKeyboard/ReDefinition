@@ -43,7 +43,14 @@ namespace ReDefinition.Tests.Atmospheres.T09
             List<T09Probe.Sky> skies = T09Probe.ParseSkies(m.Groups[1].Value);
             CollectionAssert.AreEqual(new[] { "standard", "dense", "storm", "space" }, skies.Select(s => s.Name).ToArray());
             // the storm's time since WOLKEN-KONZEPT F1-D8's weather (the former 3171600 put a low stratus over KSC; PRUEFPROTOKOLL 452)
-            CollectionAssert.AreEqual(new[] { "1486800", "1767600", "2091600", "1486800" }, skies.Select(s => s.Args[1]).ToArray());
+            // (items 1a + 1b, 12-01: the near skies' times chosen again at the Space Centre on the new weather, PRUEFPROTOKOLL 466: standard 2004800, dense 2285600,
+            // storm 1940000; 1486800 had 0.29 drawn cover against the check's 0.40; again after step 3b's tropical systems: standard 2048000 (cover 0.64, dry),
+            // dense 2328800 (closed, 6.4 mm/h stratiform)); then with the probe save's seed 664216370 and Kerbin's parsed climate (the earlier scans used seed 1,
+            // PRUEFPROTOKOLL 471): dense 2004800 (closed, 4.9 mm/h), storm 2188400 (7.1 mm/h convective, reach 0.63); the standard sky passed at 2048000
+            // (the storm at 2188400 stood at night, sun -38.9 degrees, and 2395400 at 68.9 degrees, out of the probe's band: 3301200, a whole number of
+            // 21600 s solar days after 1486800 (the sun at its 45.5 degrees), 5.4 mm/h convective, reach 0.42)
+            // (the space sky at 2048000 since 12-01: at 1486800 the Space Centre's sky had 0.17 cover, below the probe's "the sky is covered" check)
+            CollectionAssert.AreEqual(new[] { "2048000", "2004800", "3301200", "2048000" }, skies.Select(s => s.Args[1]).ToArray());
             Assert.IsTrue(skies[3].Args.Contains("-t09FarViews") && skies.Take(3).All(s => s.Args.Contains("-t09DrawnCover")));
         }
     }

@@ -495,7 +495,8 @@ float3 LightSource(float3 pc, float3 d, float dens, int li, float t, float2 tauR
         tuL = tu;
         TL = max(TL, tu);
     }
-    float sbF = saturate((0.8 - lin.fc) / 0.3);
+    // _LightU.x 1: a test (PRUEFPROTOKOLL 460), every sample a single body
+    float sbF = _LightU.x > 0.5 ? 1.0 : saturate((0.8 - lin.fc) / 0.3);
     float sb = lin.bodyQ >= 0.0 ? sbF : 0.0;
     float farE = lin.farW * sbF;   // a closed field far away is a deck, not single clouds
     float taBody = sn * sqrt(lin.semiR * lin.semiH);

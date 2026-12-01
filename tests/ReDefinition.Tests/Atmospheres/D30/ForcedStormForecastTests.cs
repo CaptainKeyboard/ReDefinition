@@ -60,17 +60,17 @@ namespace ReDefinition.Tests.Atmospheres.D30
         private static ForecastResult RunGameSequence(bool bumpGeneration, bool sceneChange, out double eta, out double now)
         {
             GeneratorField field = FieldFixture.Field(11);
-            now = 40.0 * 86400.0 + 1234.0;
+            ForecastSite site = ForecastModule.SiteAt(FieldFixture.BodyIndex, -0.1, -74.6, 64.8, "Space Centre");
+            now = QuietStart(field, site);
             var ctx = new ForecastContext(new ForecastRules(3600.0, 24.0), 600000.0, alerts: new AlertRules(3.0, PrecipBand.Heavy, 0f));
             var env = new TestEnvironment { FieldValue = field, Ut = now, Contexts = b => ctx };
             var service = new ForecastService(env);
-            ForecastSite site = ForecastModule.SiteAt(FieldFixture.BodyIndex, -0.1, -74.6, 64.8, "Space Centre");
             service.SetAutoWatched(new List<ForecastSite> { site }, new List<bool> { true });
             TickUntilIdle(service, 6);
             ForecastResult before = service.DetailOf(site);
             Assert.IsNotNull(before, "a result exists before the disc");
-            // The fixture's own weather has a heavy spell 10.3 h ahead; the disc is earlier.
-            Assert.IsTrue(before.ThresholdEtaUt > now + 9.0 * H, "the natural spell is later than the disc");
+            // The start is chosen where the fixture's own weather has no heavy spell before the disc ends (QuietStart).
+            Assert.IsTrue(double.IsNaN(before.ThresholdEtaUt) || before.ThresholdEtaUt > now + 9.0 * H, "the natural spell is later than the disc");
 
             if (sceneChange)
             {
@@ -91,6 +91,27 @@ namespace ReDefinition.Tests.Atmospheres.D30
             ForecastResult after = service.DetailOf(site);
             eta = after == null ? double.NaN : after.ThresholdEtaUt;
             return after;
+        }
+
+        // The first start from day 40 on, in steps of 6 hours, after which the fixture's own weather at the site stays below Heavy for 16 hours
+        // (sampled every 10 minutes): the test asks whether the service finds the disc, so the natural weather must not answer first. The fixed
+        // start of before (10.3 h to the natural spell) changed with every change of the generator.
+        private static double QuietStart(GeneratorField field, ForecastSite site)
+        {
+            for (int k = 0; k < 200; k++)
+            {
+                double start = 40.0 * 86400.0 + 1234.0 + k * 6.0 * H;
+                bool quiet = true;
+                for (double t = 0.0; t <= 16.0 * H && quiet; t += 600.0)
+                {
+                    WeatherSample s;
+                    field.Sample(FieldFixture.BodyIndex, site.LatDeg, site.LonDeg, 0.0, start + t, out s);
+                    if (s.Level01 >= 0.55f) quiet = false;
+                }
+                if (quiet) return start;
+            }
+            Assert.Fail("no quiet start at the site within 50 days");
+            return 0.0;
         }
 
         private static void TickUntilIdle(ForecastService service, int ticks)

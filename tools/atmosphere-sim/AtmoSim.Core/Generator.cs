@@ -66,6 +66,14 @@ namespace AtmoSim.Core
         // The parts of CloudWater before its cap at 1.5: the humidity background (bg), the dynamic lift and fronts (stratiform, the low stratiform layer), the convective cells (0.7 x strength) plus the
         // trade-wind cumulus. CloudWater = min(1.5, sum).
         public double CloudBackground, CloudDynamic, CloudConvective;
+        // Item 1a, THE COVER BUDGET (CoverBudget; every sample): the ascent reaching each level (AscentLow/Mid/High, 0 to about 1.4), the levels' relative humidity and cloud
+        // fraction (RhBudgetLow/Mid/High, LevelLow/Mid/High 0 to 1, the low one including the inversion stratocumulus), the cumuliform fraction, the inversion stability 0 to 1
+        // (the lower troposphere's stability: descent plus the air over a colder sea), the sea surface temperature (K) and the column's opaque cover (the union without the high level).
+        // Coverage is the union of all four (C_total).
+        public double AscentLow, AscentMid, AscentHigh, RhBudgetLow, RhBudgetMid, RhBudgetHigh, LevelLow, LevelMid, LevelHigh, CumuliformFraction, Stability01, SeaTempK, CoverOpaque;
+        // Item 1b: the kind of the middle sheet (0 altocumulus, 0.5 altostratus translucidus, 1 altostratus opacus) and of the high sheet (0 cirrus, 1 cirrostratus), from the
+        // synoptic templates (0 where no template sets them); the cold sector (0..1, 5a's open cells).
+        public double MidSheetKind, HighSheetKind, ColdSector01;
         // N1 (the flow field): the parts of the ground wind the wind of every height is made of (WeatherGenerator.WindAt): the pressure systems' wind (FlowSysE/N), the cells'
         // zonal-mean circulation with the hemisphere sign applied (FlowZonE/N), the low-level flow toward the sub-solar point (FlowSsE/N), the sector's warmth -1 to 1, the
         // shifted absolute latitude, the season's lag and the hemisphere sign. Filled by every Sample; not in the hash.
@@ -101,7 +109,9 @@ namespace AtmoSim.Core
     public sealed class WeatherGenerator
     {
         // Coefficients of the cloud and rain proxies (CW = bg + X + cell part; P = kP max(0, X - c1) + kC cell).
-        public const double CloudBgGain = 0.55, CloudBgOffset = 0.14, UpliftGain = 1.1, FrontGain = 0.7;
+        public const double UpliftGain = 1.1, FrontGain = 0.7;
+        // the cover budget's level list (per thread: samples run on several workers)
+        [ThreadStatic] private static double[] UnionScratch;
         // The stratiform threshold and the cell rain threshold are BodyParams (levers L4; the signed values are 0.12 and 0.15).
         public const double StratRateMmH = 4.0, ConvRateMmH = 12.0;
         public const double CellHourBucketS = 10800.0;
@@ -168,7 +178,13 @@ namespace AtmoSim.Core
             public readonly double[] Wp = new double[WaveCount];
             public bool Ready0, Ready1;
             public readonly Slot[] Slots = new Slot[2 * MaxSlots];
+            // Item 1b: the synoptic templates per slot (the parent, a polar comma, a secondary wave)
+            public readonly SynopticTemplate.System[] Tmpl = new SynopticTemplate.System[2 * MaxSlots * TemplatesPerSlot];
         }
+
+        public const int TemplatesPerSlot = 3;
+        [ThreadStatic] private static SynopticTemplate.Output TemplateScratch;
+        [ThreadStatic] private static double[] TemplateHashes;
 
         [ThreadStatic] private static Frame tl;
 
@@ -223,10 +239,132 @@ namespace AtmoSim.Core
             return D.JetSpeed0 * (1.0 - 0.3 * s);
         }
 
+        // Item 1b: one generation's track, a pure function of (hemisphere, slot, generation): its life, its start, the absolute latitude of its triple point, its
+        // longitude at mid-life, its angular speed and its scale, plus whether it is a cut-off low; false when the slot is off.
+        private bool TemplateTrack(int h, int j, double gen, out double life, out double off, out double tm, out double latAbs, out double lonMid, out double omega,
+            out double scale, out bool headOnly, out bool empty)
+        {
+            life = off = tm = latAbs = lonMid = omega = scale = 0.0; headOnly = false; empty = true;
+            int hs = h == 0 ? 1 : -1;
+            ulong hj = Hash.Of(Seed, h * 64 + j, 0, 11);
+            double lifeMin = Body.SystemLifeMinDays * 86400.0, lifeMax = Body.SystemLifeMaxDays * 86400.0;
+            life = lifeMin + (lifeMax - lifeMin) * Hash.Draw(hj, 0);
+            off = Hash.Draw(hj, 1) * life;
+            ulong hg = Hash.Of(Seed, h * 64 + j, (long)gen, 12);
+            tm = off + (gen + 0.5) * life;
+            double dLag = -Body.ObliquityRad * DMath.Cos(DMath.TwoPi * (DMath.Frac(tm / Body.YearS) - Body.CirculationLagYearFraction));
+            double s = DMath.Clamp(hs * dLag / 0.4084, -1.0, 1.0);
+            double uj = D.JetSpeed0 * (1.0 - 0.3 * s) * Body.SystemSpeedFactor * (1.0 + Body.SystemSpeedSpread * (2.0 * Hash.Draw(hg, 13) - 1.0));
+            double jetLat = D.JetLat0 + 0.22 * hs * dLag;
+            // the scale: log-uniform 0.17 to 0.35 rad of arc (100 to 210 km on Kerbin; 1b: the look's proportions, not the deformation radius)
+            // (coarse calibration 11-30, owner "Ja, grob kalibrieren": the reference's systems span 15 to 25 degrees of arc (1b step 1), so 0.26 to 0.44 rad;
+            // the concept's start 0.17 to 0.35 left the storm tracks mostly clear)
+            scale = a * Body.TemplateScaleShare * DMath.Exp(Body.TemplateScaleSpread * Hash.Draw(hg, 20));
+            headOnly = Hash.Draw(hg, 33) < 0.15;
+            latAbs = jetLat + (Hash.Draw(hg, 1) * 2.0 - 1.0) * 0.8 * scale / a - (headOnly ? 0.14 + 0.12 * Hash.Draw(hg, 34) : 0.0);
+            latAbs = DMath.Clamp(latAbs, 0.35, 1.3);
+            // the systems of a storm track travel together (a family): one angular speed for the hemisphere with a small spread, each slot in its own sector of the
+            // parallel, jittered by 60 % of the sector, so they do not run through one another over their lives (a speed spread of 22 % let them pass each other
+            // within a life and the occupancy test removed most of them)
+            int nSlots = Body.TemplateSlots > 0 ? Body.TemplateSlots : D.SlotsPerHemisphere;
+            // (the family's speed is the height-wind model's pattern speed at the jet's latitude, the one source of truth the layer coupling builds on: E43 R3)
+            double omegaRef = HeightWind.PatternDriftMs(D, Body, D.JetLat0) * (1.0 - 0.3 * s) / (a * DMath.Cos(D.JetLat0));
+            // (the spread is kept small: over a life of 5 days at 20 m/s a system travels about 8600 km, so 1 % moves it by at most about 90 km against its neighbours)
+            omega = omegaRef * (1.0 + 0.01 * (2.0 * Hash.Draw(hg, 14) - 1.0));
+            lonMid = DMath.WrapPi(DMath.TwoPi * (j + 0.5 + 0.6 * (Hash.Draw(hg, 0) - 0.5)) / nSlots + omegaRef * tm);
+            empty = Hash.Draw(hg, 35) < Body.TemplateEmptyShare;
+            return true;
+        }
+
+        // Item 1b (occupancy): whether a generation yields to an occupied generation of a lower slot that comes within s0 (L_i + L_j) of it at any of 8 times of their
+        // common life. Pure (the lower slots' own yielding is not followed: an occupied lower generation blocks whether or not it yields itself).
+        private bool TemplateYields(int h, int j, double gen)
+        {
+            double lifeJ, offJ, tmJ, latJ, lonJ, omJ, scJ; bool hoJ, emJ;
+            TemplateTrack(h, j, gen, out lifeJ, out offJ, out tmJ, out latJ, out lonJ, out omJ, out scJ, out hoJ, out emJ);
+            double t0 = tmJ - 0.5 * lifeJ, t1 = tmJ + 0.5 * lifeJ;
+            for (int i = 0; i < j; i++)
+            {
+                double lifeI, offI, tmI, latI, lonI, omI, scI; bool hoI, emI;
+                TemplateTrack(h, i, 0.0, out lifeI, out offI, out tmI, out latI, out lonI, out omI, out scI, out hoI, out emI);
+                double g0 = DMath.Floor((t0 - offI) / lifeI), g1 = DMath.Floor((t1 - offI) / lifeI);
+                for (double gi = g0; gi <= g1; gi += 1.0)
+                {
+                    TemplateTrack(h, i, gi, out lifeI, out offI, out tmI, out latI, out lonI, out omI, out scI, out hoI, out emI);
+                    if (emI) continue;
+                    double c0 = DMath.Max(t0, tmI - 0.5 * lifeI), c1 = DMath.Min(t1, tmI + 0.5 * lifeI);
+                    if (c1 <= c0) continue;
+                    double reach = Body.TemplateSpacing * (scI + scJ);
+                    for (int k = 0; k < 8; k++)
+                    {
+                        double t = c0 + (k + 0.5) / 8.0 * (c1 - c0);
+                        double lj = lonJ + omJ * (t - tmJ), li = lonI + omI * (t - tmI);
+                        double cosd = DMath.Sin(latJ) * DMath.Sin(latI) + DMath.Cos(latJ) * DMath.Cos(latI) * DMath.Cos(DMath.WrapPi(lj - li));
+                        if (DMath.Acos(DMath.Clamp(cosd, -1.0, 1.0)) * a < reach) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // Item 1b: the templates of one slot's generation at the frame's time: the parent (or a cut-off low), a polar comma in its cold sector (probability 0.4) and a
+        // secondary wave on its band (probability 0.35, a wave born in the parent's second half). u: the life phase, w: the life window.
+        private void BuildTemplates(Frame f, int h, int j, int idx, double gen, double u, double w)
+        {
+            double life, off, tm, latAbs, lonMid, omega, scale; bool headOnly, empty;
+            TemplateTrack(h, j, gen, out life, out off, out tm, out latAbs, out lonMid, out omega, out scale, out headOnly, out empty);
+            if (empty || TemplateYields(h, j, gen)) return;
+            int hs = h == 0 ? 1 : -1;
+            ulong hg = Hash.Of(Seed, h * 64 + j, (long)gen, 12);
+            var hh = TemplateHashes ?? (TemplateHashes = new double[12]);
+            for (int k = 0; k < 12; k++) hh[k] = Hash.Draw(hg, 21 + k);
+            double lon = DMath.WrapPi(lonMid + omega * (f.Ut - tm));
+            // (coarse calibration 11-30: 1.0 to 1.5, was 0.7 to 1.2: the bands and heads saturate the column and the rain falls from them)
+            double ampCloud = 1.0 + 0.5 * Hash.Draw(hg, 36);
+            double winter = DMath.Clamp(-hs * f.DLag / 0.4084, 0.0, 1.0);   // the storm amplitude is stronger in the hemisphere's winter (1b section 5)
+            ampCloud *= 1.0 + 0.3 * winter;
+            double pAmp = D.PressureAmpPa * (0.85 + 0.55 * Hash.Draw(hg, 2)), bk = D.FrontAmpK * (0.8 + 0.5 * Hash.Draw(hg, 5));
+            double clip = D.Edge1 - 0.2618;
+            int t0 = idx * TemplatesPerSlot;
+            var parent = SynopticTemplate.Build(hs, hs * latAbs, lon, scale, u, w, hh, ampCloud, pAmp, bk, clip, headOnly, a, hg);
+            f.Tmpl[t0] = parent;
+            if (headOnly || !parent.Valid) return;
+            // a polar comma in the cold sector: 0.25 to 0.4 of the parent, behind the band (frame: along the band 0.3 Lc, 4 to 8 band widths into the cold air)
+            // (its presence and growth by the life phase alone: the gate on the stages' weight switched it on and off within an hour, and the stages' blend grew it
+            // within a few hours, 0.136 of the amplitude per hour after the coarse calibration, AmplitudeChangePerHourAtHandOverIsSmall 11-30)
+            if (Hash.Draw(hg, 37) < 0.4 && u > 0.2)
+            {
+                double along = 0.3 * parent.Lc, n = -(4.0 + 4.0 * Hash.Draw(hg, 38)) * parent.Wc;
+                double fx = along * -parent.SinTc + n * parent.CosTc, fy = along * -parent.CosTc + n * -parent.SinTc;
+                double clat, clon;
+                SynopticTemplate.FrameToLatLon(parent, a, fx, fy, out clat, out clon);
+                for (int k = 0; k < 12; k++) hh[k] = Hash.Draw(hg, 41 + k);
+                // (at least four times the map's smallest feature: a smaller comma would only alias on the 7.4 km maps)
+                double cs = DMath.Max(scale * (0.25 + 0.15 * Hash.Draw(hg, 39)), 4.0 * SynopticTemplate.MinWidthM(a));
+                // (grows over 0.3 of the life, about a day or more, and fades with the parent's decay stage)
+                double wc = w * DMath.SmoothStep(0.2, 0.5, u) * (1.0 - DMath.SmoothStep(0.8, 0.95, u));
+                f.Tmpl[t0 + 1] = SynopticTemplate.Build(hs, clat, clon, cs, 0.45, wc, hh, 0.8 * ampCloud, 0.3 * pAmp, 0.3 * bk, clip, false, a, hg ^ 0xC0AA11UL);
+            }
+            // a secondary wave on the band, born in the parent's second half: it chains the frontal zone into the next wave
+            if (Hash.Draw(hg, 40) < 0.35 && u > 0.4)
+            {
+                double along = (0.7 + 0.2 * Hash.Draw(hg, 53)) * parent.Lc;
+                double fx = along * -parent.SinTc, fy = along * -parent.CosTc - parent.Kappa * along * along * 0.0;
+                double clat, clon;
+                SynopticTemplate.FrameToLatLon(parent, a, fx, fy, out clat, out clon);
+                for (int k = 0; k < 12; k++) hh[k] = Hash.Draw(hg, 54 + k);
+                double uc = DMath.Clamp((u - 0.4) * 1.2, 0.0, 0.5);
+                // (the wave grows over a quarter of the parent's life, about a day: a secondary wave develops within a day, and nothing pops)
+                double wc = w * DMath.SmoothStep(0.4, 0.65, u);
+                f.Tmpl[t0 + 2] = SynopticTemplate.Build(hs, clat, clon, 0.6 * scale, uc, wc, hh, 0.9 * ampCloud, 0.5 * pAmp, 0.6 * bk, clip, false, a, hg ^ 0x5EC0DDUL);
+            }
+        }
+
         private void SetupHemisphere(Frame f, int h)
         {
             int hs = h == 0 ? 1 : -1;
-            int n = Body.WavesEnabled ? D.SlotsPerHemisphere : 0;
+            // (item 1b: the candidate slots are the templates' own number, not the old deformation-radius count)
+            int n = Body.WavesEnabled ? (Body.TemplateSlots > 0 ? Math.Min(MaxSlots, Body.TemplateSlots) : D.SlotsPerHemisphere) : 0;
             double ut = f.Ut, y = Body.YearS;
             double lifeMin = Body.SystemLifeMinDays * 86400.0, lifeMax = Body.SystemLifeMaxDays * 86400.0;
             double r = D.SystemRadiusM;
@@ -234,6 +372,7 @@ namespace AtmoSim.Core
             {
                 int idx = h * MaxSlots + j;
                 f.Slots[idx].Valid = false;
+                for (int c = 0; c < TemplatesPerSlot; c++) f.Tmpl[idx * TemplatesPerSlot + c].Valid = false;
                 if (j >= n || D.WaveGate <= 0.0) continue;
                 // diagnostic switch for the close-up of one system (the other slots are off, the slot keeps its own hash): the generator with this switch set is not a generator of the proof
                 if (Body.DebugSingleSlot >= 0 && (j != Body.DebugSingleSlot || h != Body.DebugSingleHemisphere)) continue;
@@ -347,6 +486,19 @@ namespace AtmoSim.Core
                 sl.Amp = D.PressureAmpPa * (r2on ? 0.85 + 0.55 * Hash.Draw(hg, 2) : 0.6 + 0.6 * Hash.Draw(hg, 2)) * gate * zon;
                 sl.Bk = D.FrontAmpK * (r2on ? 0.8 + 0.5 * Hash.Draw(hg, 5) : 0.7 + 0.5 * Hash.Draw(hg, 5)) * gate * zon;
                 f.Slots[idx] = sl;
+                BuildTemplates(f, h, j, idx, gen, u, w);
+            }
+            // Item 1b, the family: each band runs to the triple point of the system in the sector to its west (the storm track's frontal zone as one chain)
+            if (n > 1)
+            {
+                for (int j = 0; j < n; j++)
+                {
+                    int tp = (h * MaxSlots + j) * TemplatesPerSlot, tw = (h * MaxSlots + (j + n - 1) % n) * TemplatesPerSlot;
+                    if (!f.Tmpl[tp].Valid || !f.Tmpl[tw].Valid || f.Tmpl[tw].HeadOnly) continue;
+                    double qx, qy;
+                    SynopticTemplate.LatLonToFrame(f.Tmpl[tp], a, f.Tmpl[tw].LatT, f.Tmpl[tw].LonT, out qx, out qy);
+                    SynopticTemplate.ChainTo(ref f.Tmpl[tp], qx, qy, DMath.SmoothStep(0.0, 0.3, f.Tmpl[tw].Amp));
+                }
             }
             if (h == 0) f.Ready0 = true; else f.Ready1 = true;
         }
@@ -423,7 +575,117 @@ namespace AtmoSim.Core
             }
         }
 
-        // Positions of the active wave systems of one hemisphere at a time (for the tracker tests and the sheets).
+        // Item 1b: the subtropical highs. Their longitudes per hemisphere are the maxima of the 30-degree ocean share along the parallel (one scan per body, cached;
+        // evenly spread on a body without ocean). Each is a descent ellipse: semi-axes 0.35 of the 30-degree circumference over their number, and 0.45 of that across;
+        // the maximum sits 0.3 of the semi-axis east of the centre; the latitude follows the season (28 to 34 degrees plus 0.22 x the declination's lag).
+        private double[] highLon;
+
+        private double[] HighLongitudes()
+        {
+            var cached = highLon;
+            if (cached != null) return cached;
+            int nh = Body.SubtropicalHighs;
+            var lons = new double[2 * nh];
+            for (int hemi = 0; hemi < 2; hemi++)
+            {
+                double lat = (hemi == 0 ? 1.0 : -1.0) * 0.5236;
+                var share = new double[360];
+                for (int i = 0; i < 360; i++) share[i] = Body.Grid != null ? Body.Grid.MoistAt(lat, (i - 180) * DMath.Pi / 180.0) : 0.5;
+                double total = 0.0; for (int i = 0; i < 360; i++) total += share[i];
+                for (int k = 0; k < nh; k++)
+                {
+                    int best = -1; double bestV = -1.0;
+                    for (int i = 0; i < 360; i++)
+                    {
+                        bool far = true;
+                        for (int q = 0; q < k; q++)
+                        {
+                            double dl = DMath.Abs(DMath.WrapPi((i - 180) * DMath.Pi / 180.0 - lons[hemi * nh + q]));
+                            if (dl < DMath.TwoPi / (nh + 1)) { far = false; break; }
+                        }
+                        if (far && share[i] > bestV) { bestV = share[i]; best = i; }
+                    }
+                    lons[hemi * nh + k] = total < 36.0 || best < 0 ? DMath.TwoPi * (k + 0.5) / nh - DMath.Pi : (best - 180) * DMath.Pi / 180.0;
+                }
+            }
+            highLon = lons;
+            return lons;
+        }
+
+        // (12-01: the highs of BOTH hemispheres at the signed latitude: taken from the sample's hemisphere alone, the two hemispheres' highs, whose latitudes
+        // differ with the season (0.22 dLag), met the equator with different values, a step of the descent along it; the owner's red box on ref-cmp-1)
+        private double HighsAt(double latRad, double lonRad, double dLag)
+        {
+            int nh = Body.SubtropicalHighs;
+            var lons = HighLongitudes();
+            double ax = 0.35 * DMath.TwoPi * a * DMath.Cos(0.5236) / nh, ay = 0.45 * ax;
+            double sum = 0.0;
+            for (int hemi = 0; hemi < 2; hemi++)
+            {
+                double hs = hemi == 0 ? 1.0 : -1.0;
+                double latH = hs * (0.5236 + 0.22 * hs * dLag);
+                for (int k = 0; k < nh; k++)
+                {
+                    double dx = DMath.WrapPi(lonRad - lons[hemi * nh + k]) * a * DMath.Cos(latRad) - 0.3 * ax;
+                    double dy = (latRad - latH) * a;
+                    double e = dx * dx / (ax * ax) + dy * dy / (ay * ay);
+                    if (e < 9.0) sum += DMath.Exp(-e);
+                }
+            }
+            return sum > 1.0 ? 1.0 : sum;
+        }
+
+        // Item 1b diagnostic: the synoptic templates of one hemisphere at a time: parents, polar commas, secondary waves (any argument may be null).
+        public int TemplateCount(int hemi, double ut, out int commas, out int waves)
+        {
+            Frame f = GetFrame(ut);
+            if (hemi == 0 ? !f.Ready0 : !f.Ready1) SetupHemisphere(f, hemi);
+            int parents = 0; commas = 0; waves = 0;
+            for (int j = 0; j < MaxSlots; j++)
+            {
+                int t0 = (hemi * MaxSlots + j) * TemplatesPerSlot;
+                if (f.Tmpl[t0].Valid && f.Tmpl[t0].Amp > 0.05) parents++;
+                if (f.Tmpl[t0 + 1].Valid && f.Tmpl[t0 + 1].Amp > 0.05) commas++;
+                if (f.Tmpl[t0 + 2].Valid && f.Tmpl[t0 + 2].Amp > 0.05) waves++;
+            }
+            return parents;
+        }
+
+        // Item 1b diagnostic: each template's low-level ascent at a point (index slot x 3 + part); found the templates' steps of 11-30.
+        public void DebugTemplateAscents(double latRad, double lonRad, double ut, double[] into)
+        {
+            Frame f = GetFrame(ut);
+            int hemi = latRad >= 0.0 ? 0 : 1;
+            if (hemi == 0 ? !f.Ready0 : !f.Ready1) SetupHemisphere(f, hemi);
+            for (int k = 0; k < MaxSlots * TemplatesPerSlot && k < into.Length; k++)
+            {
+                var o = new SynopticTemplate.Output(); o.Clear();
+                SynopticTemplate.Evaluate(f.Tmpl[hemi * MaxSlots * TemplatesPerSlot + k], a, latRad, lonRad, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref o);
+                into[k] = o.AscentLow;
+            }
+        }
+
+        // Item 1b diagnostic: the cloud amplitude of every template of one hemisphere at a time, by its index (slot x 3 + parent / comma / wave; 0 where none).
+        public void TemplateAmplitudes(int hemi, double ut, double[] into)
+        {
+            Frame f = GetFrame(ut);
+            if (hemi == 0 ? !f.Ready0 : !f.Ready1) SetupHemisphere(f, hemi);
+            for (int k = 0; k < MaxSlots * TemplatesPerSlot && k < into.Length; k++)
+            {
+                var t = f.Tmpl[hemi * MaxSlots * TemplatesPerSlot + k];
+                into[k] = t.Valid ? t.Amp : 0.0;
+            }
+        }
+
+        // The ascent's variation at a sample from its four neighbours half a texel away: per axis the larger one-sided difference, then the length of the pair.
+        private static double Spread(double c, double e, double w, double n, double s)
+        {
+            double dx = DMath.Max(DMath.Abs(e - c), DMath.Abs(w - c)), dy = DMath.Max(DMath.Abs(n - c), DMath.Abs(s - c));
+            return DMath.Sqrt(dx * dx + dy * dy);
+        }
+
+        // Positions of the active systems of one hemisphere at a time (for the tracker tests, the forecast's system list and the sheets): since item 1b the parent
+        // template of each slot, at its triple point (the low's centre), with its pressure amplitude (Pa). The slot's old wave is no longer drawn by the field.
         public int ActiveSystems(int hemi, double ut, double[] latLonAmp)
         {
             Frame f = GetFrame(ut);
@@ -431,13 +693,26 @@ namespace AtmoSim.Core
             int c = 0;
             for (int j = 0; j < MaxSlots; j++)
             {
-                Slot s = f.Slots[hemi * MaxSlots + j];
-                if (!s.Valid) continue;
-                if (latLonAmp != null && 3 * c + 2 < latLonAmp.Length) { latLonAmp[3 * c] = s.LatC; latLonAmp[3 * c + 1] = s.LonC; latLonAmp[3 * c + 2] = s.Amp; }
+                SynopticTemplate.System t = f.Tmpl[(hemi * MaxSlots + j) * TemplatesPerSlot];
+                if (!t.Valid) continue;
+                if (latLonAmp != null && 3 * c + 2 < latLonAmp.Length) { latLonAmp[3 * c] = t.LatT; latLonAmp[3 * c + 1] = t.LonT; latLonAmp[3 * c + 2] = t.PAmp; }
                 c++;
             }
             return c;
         }
+
+        // The scale L (m) of a slot's parent template at a time, 0 where the slot has none.
+        public double SystemScaleM(int hemi, int slot, double ut)
+        {
+            Frame f = GetFrame(ut);
+            if (hemi == 0 ? !f.Ready0 : !f.Ready1) SetupHemisphere(f, hemi);
+            SynopticTemplate.System t = f.Tmpl[(hemi * MaxSlots + slot) * TemplatesPerSlot];
+            return t.Valid ? t.L : 0.0;
+        }
+
+        // The parent systems' shortest and longest scale L (m) on this body (TemplateScaleShare, TemplateScaleSpread).
+        public double SystemScaleMinM => a * Body.TemplateScaleShare;
+        public double SystemScaleMaxM => a * Body.TemplateScaleShare * DMath.Exp(Body.TemplateScaleSpread);
 
         // Diagnostic: centre, amplitude, maturity (0 when the structure is off), spiral radius and the angle of the front from the meridian (degrees, positive = trailing equatorward and
         // westward) of one slot at a time; false when the slot has no active generation.
@@ -445,11 +720,12 @@ namespace AtmoSim.Core
         {
             Frame f = GetFrame(ut);
             if (hemi == 0 ? !f.Ready0 : !f.Ready1) SetupHemisphere(f, hemi);
-            Slot s = f.Slots[hemi * MaxSlots + slot];
-            latRad = s.LatC; lonRad = s.LonC; ampPa = s.Amp; maturity = s.Mature ? 1.0 : 0.0; rspKm = s.Rsp / 1000.0;
-            double hs = hemi == 0 ? 1.0 : -1.0;
-            frontAngleDeg = s.Valid ? DMath.Atan(-s.TiltT * hs) * 180.0 / DMath.Pi : 0.0;
-            return s.Valid;
+            // (item 1b: the slot's parent template: its triple point, pressure amplitude, the mature and older stages' weight, the comma head's radius, and the
+            // cold-front band's angle from the meridian, tc less the frame's rotation in both hemispheres, the frame being mirrored in the south)
+            SynopticTemplate.System t = f.Tmpl[(hemi * MaxSlots + slot) * TemplatesPerSlot];
+            latRad = t.LatT; lonRad = t.LonT; ampPa = t.PAmp; maturity = t.GM + t.GO + t.GD; rspKm = t.Rh / 1000.0;
+            frontAngleDeg = t.Valid ? (DMath.Atan2(t.SinTc, t.CosTc) - t.Rot) * 180.0 / DMath.Pi : 0.0;
+            return t.Valid;
         }
 
         // Diagnostic: the pressure anomaly (Pa, before the equator fade) of one slot at a point, and whether the point lies inside the cut-off box of the slot (3 x the envelope lengths).
@@ -473,8 +749,9 @@ namespace AtmoSim.Core
         {
             Frame f = GetFrame(ut);
             if (hemi == 0 ? !f.Ready0 : !f.Ready1) SetupHemisphere(f, hemi);
-            Slot s = f.Slots[hemi * MaxSlots + slot];
-            return s.Valid ? s.Amp : 0.0;
+            // (item 1b: the slot's parent template, as ActiveSystems)
+            SynopticTemplate.System t = f.Tmpl[(hemi * MaxSlots + slot) * TemplatesPerSlot];
+            return t.Valid ? t.PAmp : 0.0;
         }
 
         // The period (seconds) and phase offset of a slot: generation n spans [off + n life, off + (n + 1) life).
@@ -528,110 +805,43 @@ namespace AtmoSim.Core
             double p = 0, tAnom = 0, fr = 0, dpdx = 0, dpdy = 0, spiral = 0, drySlot = 0;
             // B (only with sky): the fronts, blended over the systems by their temperature envelopes (FrontTerm)
             double fWarm = 0, fCold = 0, fSurf = 0, fAmp = 0;
-            int baseIdx = h * MaxSlots;
-            for (int j = 0; j < MaxSlots; j++)
+            // Item 1b: the synoptic templates of this hemisphere (the parents and their children): ascent per level, the dry slot and the sectors' drying aloft, the
+            // fronts, the kinds of the sheets, and the pressure and temperature (the wind and the front strength only)
+            var tOut = TemplateScratch;
+            tOut.Clear();
+            // (12-01, the owner's red box on ref-cmp-1: a hemisphere's templates hand over to the other's across the equator, own weight
+            // smoothstep(-0.1, 0.1, |lat|), the other's its complement, so both sides of the equator see the same blend; taken from the sample's hemisphere
+            // alone, a system's parts that reach across the equator (its dry slot, its sectors, its pressure, which the equator fade eqwT does not cover)
+            // ended on the equator: a straight edge along it on the maps. Within 30 degrees at first: the map round 313 ms against the gate's 300.)
+            int tBase = h * MaxSlots * TemplatesPerSlot;
+            int nT = MaxSlots * TemplatesPerSlot;
+            bool blendEq = la < 0.1;
+            int tOtherBase = (1 - h) * nT;
+            if (blendEq && (h == 0 ? !f.Ready1 : !f.Ready0)) SetupHemisphere(f, 1 - h);
+            double wOwn = DMath.SmoothStep(-0.1, 0.1, la);
+            for (int jj = 0; jj < nT; jj++)
             {
-                ref Slot s = ref f.Slots[baseIdx + j]; // a reference, not a copy of the 300-byte struct (output-preserving)
-                if (!s.Valid) continue;
-                double y = a * (latRad - s.LatC);
-                if (s.R2)
-                {
-                    // Round 2 generation: asymmetric envelope (short poleward head, long equatorward tail), the phase q = K (x + Tilt y - Cv ypos^2 / 2) bends the poleward
-                    // part of the front toward east (comma / occlusion); the gradient of q follows from the same expression
-                    double yh = hs * y;
-                    if (yh > 3.0 * s.Ly || yh < -3.0 * s.LyE) continue;
-                    double xr = a * s.CosLatC * DMath.WrapPi(lonRad - s.LonC);
-                    if (s.Mature) MatureTerm(ref s, xr, yh, ref spiral, ref drySlot);
-                    double invLy = yh > 0.0 ? s.InvLy2 : s.InvLyE2, invLyT = yh > 0.0 ? s.InvLyT2 : s.InvLyTE2;
-                    double eyr = y * y * invLy, eyTr = y * y * invLyT;
-                    double sumEr = 0.0, sumExr = 0.0, sumTr = 0.0;
-                    int imLo = s.Circ > 0.0 ? -1 : 0, imHi = s.Circ > 0.0 ? 1 : 0;
-                    for (int im = imLo; im <= imHi; im++)
-                    {
-                        double xi = xr + im * s.Circ, xx = xi * xi;
-                        double rr2 = xx * s.InvLx2;
-                        if (rr2 < 9.0) { double e1 = DMath.Exp(-(rr2 + eyr)); sumEr += e1; sumExr += e1 * xi; }
-                        double rr2T = xx * s.InvLxT2;
-                        if (rr2T < 9.0) sumTr += DMath.Exp(-(rr2T + eyTr));
-                    }
-                    if (sumEr == 0.0 && sumTr == 0.0) continue;
-                    // the curl displaces the poleward part of the front eastward by Cv ly u^2 / (1 + u^2), u = ypos / ly: bounded, with a slope of at most 0.65 Cv
-                    double ypos = yh > 0.0 ? yh : 0.0;
-                    double uc = ypos / s.Ly, uc2 = uc * uc, dn = 1.0 + uc2;
-                    double qr = s.K * (xr + s.Tilt * y - s.Cv * s.Ly * uc2 / dn);
-                    double qy = s.K * (s.Tilt - hs * s.Cv * 2.0 * uc / (dn * dn));
-                    double gn = DMath.Sqrt(s.K * s.K + qy * qy);
-                    double sqr = DMath.Sin(qr), cqr = DMath.Cos(qr);
-                    double aeR = s.Amp * sumEr;
-                    p -= aeR * cqr;
-                    if (s.SepT)
-                    {
-                        // beyond 3.7 envelope lengths (sumTr below 1e-3) the front is below 5e-3 K: its sine, cosine and tangent are not evaluated
-                        if (sumTr > 1e-3)
-                        {
-                        // Round 3: the front has its own phase with the tilt TiltT (same curl); the pressure wave above keeps its own
-                        double qT = s.KT * (xr + s.TiltT * y - s.Cv * s.Ly * uc2 / dn);
-                        double qyT = s.KT * (s.TiltT - hs * s.Cv * 2.0 * uc / (dn * dn));
-                        double gnT = DMath.Sqrt(s.KT * s.KT + qyT * qyT);
-                        double sqT = DMath.Sin(qT), cqT = DMath.Cos(qT);
-                        double thT = DMath.TanhFast(FrontSharp * sqT);
-                        tAnom += s.Bk * sumTr * thT;
-                        fr += s.Bk * sumTr * FrontSharp * (1.0 - thT * thT) * DMath.Abs(cqT) * gnT;
-                        if (sky) FrontTerm(s.Bk * sumTr, qT, ref fWarm, ref fCold, ref fSurf, ref fAmp);
-                        }
-                    }
-                    else
-                    {
-                        double thr = DMath.TanhFast(FrontSharp * sqr);
-                        tAnom += s.Bk * sumTr * thr;
-                        fr += s.Bk * sumTr * FrontSharp * (1.0 - thr * thr) * DMath.Abs(cqr) * gn;
-                        if (sky) FrontTerm(s.Bk * sumTr, qr, ref fWarm, ref fCold, ref fSurf, ref fAmp);
-                    }
-                    dpdx += s.Amp * (2.0 * s.InvLx2 * sumExr * cqr + sumEr * s.K * sqr);
-                    dpdy += aeR * (2.0 * y * invLy * cqr + qy * sqr);
-                    continue;
-                }
-                if (y > 3.0 * s.Ly || y < -3.0 * s.Ly) continue;
-                double x = a * s.CosLatC * DMath.WrapPi(lonRad - s.LonC);
-                if (s.Circ > 0.0)
-                {
-                    // periodic system (L10): the envelopes are summed over the images x, x - C, x + C; the wave is periodic because K C is a multiple of 2 pi
-                    double ey = y * y * s.InvLy2, eyT = y * y * s.InvLyT2, sumE = 0.0, sumEx = 0.0, sumT = 0.0;
-                    for (int im = -1; im <= 1; im++)
-                    {
-                        double xi = x + im * s.Circ, xx = xi * xi;
-                        double r2 = xx * s.InvLx2;
-                        if (r2 < 9.0) { double e1 = DMath.Exp(-(r2 + ey)); sumE += e1; sumEx += e1 * xi; }
-                        double r2T = xx * s.InvLxT2;
-                        if (r2T < 9.0) sumT += DMath.Exp(-(r2T + eyT));
-                    }
-                    if (sumE == 0.0 && sumT == 0.0) continue;
-                    double qp = s.K * (x + s.Tilt * y);
-                    double sqp = DMath.Sin(qp), cqp = DMath.Cos(qp);
-                    double aeP = s.Amp * sumE;
-                    p -= aeP * cqp;
-                    double thp = DMath.TanhFast(FrontSharp * sqp);
-                    tAnom += s.Bk * sumT * thp;
-                    fr += s.Bk * sumT * FrontSharp * s.K * (1.0 - thp * thp) * DMath.Abs(cqp) * TiltNorm;
-                    if (sky) FrontTerm(s.Bk * sumT, qp, ref fWarm, ref fCold, ref fSurf, ref fAmp);
-                    dpdx += s.Amp * (2.0 * s.InvLx2 * sumEx * cqp + sumE * s.K * sqp);
-                    dpdy += aeP * (2.0 * y * s.InvLy2 * cqp + s.K * s.Tilt * sqp);
-                    continue;
-                }
-                if (x > 3.0 * s.Lx || x < -3.0 * s.Lx) continue;
-                double ex = DMath.Exp(-(x * x * s.InvLx2 + y * y * s.InvLy2));
-                double q = s.K * (x + s.Tilt * y);
-                double sq = DMath.Sin(q), cq = DMath.Cos(q);
-                double ae = s.Amp * ex;
-                p -= ae * cq;
-                double th = DMath.TanhFast(FrontSharp * sq);
-                double exT = DMath.Exp(-(x * x * s.InvLxT2 + y * y * s.InvLyT2));
-                tAnom += s.Bk * exT * th;
-                fr += s.Bk * exT * FrontSharp * s.K * (1.0 - th * th) * DMath.Abs(cq) * TiltNorm;
-                if (sky) FrontTerm(s.Bk * exT, q, ref fWarm, ref fCold, ref fSurf, ref fAmp);
-                dpdx += ae * (2.0 * x * s.InvLx2 * cq + s.K * sq);
-                dpdy += ae * (2.0 * y * s.InvLy2 * cq + s.K * s.Tilt * sq);
+                ref SynopticTemplate.System ts = ref f.Tmpl[tBase + jj];
+                if (!ts.Valid) continue;
+                SynopticTemplate.Evaluate(ts, a, latRad, sinLat, cosLat, lonRad, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref tOut);
             }
+            if (blendEq)
+            {
+                var tOther = new SynopticTemplate.Output(); tOther.Clear();
+                for (int jj = 0; jj < nT; jj++)
+                {
+                    ref SynopticTemplate.System ts = ref f.Tmpl[tOtherBase + jj];
+                    if (!ts.Valid) continue;
+                    SynopticTemplate.Evaluate(ts, a, latRad, sinLat, cosLat, lonRad, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref tOther);
+                }
+                tOut.BlendAcrossEquator(tOther, wOwn);
+            }
+            TemplateScratch = tOut;
+            p = tOut.P; tAnom = tOut.TAnom; dpdx = tOut.DpdE; dpdy = tOut.DpdN;
+            drySlot = tOut.Descent;
+            double frontNear = tOut.ColdFront > tOut.WarmFront ? tOut.ColdFront : tOut.WarmFront;
+            fr = frontNear * D.FrontRefKPer100Km * 1e-5;
+            fWarm = tOut.WarmFront; fCold = tOut.ColdFront; fAmp = frontNear; fSurf = 0.0;
             // the systems of a hemisphere fade to zero at the equator (they are evaluated only for their own hemisphere, so no jump at latitude 0)
             double eqw = DMath.SmoothStep(0.0, 0.2, la);
             // Round 2: the systems fade out toward the pole (above 70 degrees the wave pattern of a small parallel is a fan of radial lines, which no real system shows)
@@ -684,6 +894,9 @@ namespace AtmoSim.Core
                 double e1 = (D.Cells >= 2 ? D.Edge1 : 0.55) + subOff;
                 sub = DMath.Exp(-((la - e1) * (la - e1)) / subW2);
             }
+            // Item 1b: the subtropical descent is the cells of the highs over the oceans, not a zonal belt (the land between them, the deserts, is cleared by their
+            // flanks and by the cell suppression below; the eastern flank over a cool sea holds 1a's inversion stratocumulus)
+            if (Body.SubtropicalHighs > 0 && D.Cells >= 2) sub = DMath.Max(0.4 * sub, HighsAt(latRad, lonRad, f.DLag));
             if (ssw > 0.001)
             {
                 double cosAng = DMath.Clamp(sinLat * sinDs + cosLat * cosDs * cosDl, -1.0, 1.0);
@@ -736,17 +949,35 @@ namespace AtmoSim.Core
             double itczLiftCloud = Body.ItczLift > ItczCloudLiftMax ? ItczCloudLiftMax : Body.ItczLift;
             double itczU = Body.ItczLift > 0.0 && belt > 0.02 ? itczLiftCloud * belt * itczM : 0.0;
             double itczRainExtra = Body.ItczLift > ItczCloudLiftMax && belt > 0.02 ? (Body.ItczLift - ItczCloudLiftMax) * belt * itczM : 0.0;
+            // the bulk lift (the profile's thickness and the cells' convergence term read it)
             double uplift = DMath.Min(1.4, 0.85 * lowP + 0.5 * frontN + itczU);
-            double bg = DMath.Clamp(hLift * CloudBgGain - CloudBgOffset, 0.0, 1.0);
-            double xdyn = hLift * (UpliftGain * uplift + Body.FrontCloudGain * frontN);
-            if (spiral > 0.0 || drySlot > 0.0)
+            // Item 1a, THE COVER BUDGET (CoverBudget; konzepte/1a.md, INTEGRATION I7): the cloud comes from the ascent each level receives and the descent that dries it; no
+            // background floor, no deck ramp, no humidity boost (they closed the column over half the globe, PRUEFPROTOKOLL 461/462). The ascent until item 1b's templates: only
+            // deep lows lift (a smooth step of the low's depth), plus the fronts, the convergence belt and a mature system's spiral; the dry slot removes the ascent and descends.
+            // Item 1b: the ascent per level is the synoptic templates' (the largest slab over each level), times the dry slot's clearing; the convergence belt adds
+            // its lift until item 9's clusters take the tropics over (an interim, named)
+            double eqwT = DMath.SmoothStep(0.0, 0.2, la);
+            double keep = 1.0 - (drySlot > 0.95 ? 0.95 : drySlot);
+            // (step 3b, 12-01: the convergence belt lifts through its organised convective systems, item 9 N7: clusters with gaps, where the belt and its cluster
+            // patches make them likely; the belt's own smooth lift into the levels is gone, PRUEFPROTOKOLL 465. The belt's bulk lift above (uplift) stays for the
+            // cells' convergence term and the profile.)
+            double pSys = Body.ItczLift > 0.0 && belt > 0.02 ? belt * (0.4 + 0.6 * itczM) : 0.0;
+            double sysL, sysM, sysH;
+            ConvectiveSystems(latRad, lonRad, ut, pSys, out sysL, out sysM, out sysH);
+            double asc = DMath.Min(1.4, tOut.AscentLow * eqwT * keep + sysL);
+            double ascMid = DMath.Min(1.4, tOut.AscentMid * eqwT * keep + sysM);
+            // the descent, in every sample (a high, the subtropical descent, the dry slot, and the polar descent over ice land: the caps' clear areas, 1a section 3)
+            // (1b F7: the pressure never feeds the descent; the descent is the named parts: the subtropical descent, the dry slot, the polar descent)
+            double desc = sub;
+            if (drySlot > desc) desc = drySlot;
+            if (Body.PolarDescent > 0.0)
             {
-                // mature systems (round 3): the cloud spiral adds to the lift, the dry slot removes cloud and rain (the sky stays clear where the dry air descends)
-                if (spiral > 1.0) spiral = 1.0;
-                xdyn += hLift * UpliftGain * spiral;
-                double dry = 1.0 - (drySlot > 0.95 ? 0.95 : drySlot);
-                xdyn *= dry; bg *= dry;
+                // (the regional land share, not the point's: a coast is no step of the descent)
+                double dPol = Body.PolarDescent * DMath.SmoothStep(1.2217, 1.4835, la) * (1.0 - moist);
+                if (dPol > desc) desc = dPol;
             }
+            if (desc > 1.0) desc = 1.0;
+            double moistIdx = ha * hb * hc;
 
             // convective cells
             double warm = tAnom > 0.0 ? DMath.Min(1.0, tAnom / D.FrontAmpK) : 0.0;
@@ -766,6 +997,8 @@ namespace AtmoSim.Core
             // the three drivers of the presence probability: the front, the buoyancy of the surface air above the trigger threshold, the convergence lift (the sum keeps its order)
             double cellFront = Body.CellFrontTerm * frontCell, cellBuoyancy = trig * 0.9 * DMath.Max(0.0, inst - 0.35), cellConvergence = trig * 0.3 * uplift;
             double pcell = Body.CellsEnabled ? DMath.Clamp(cellFront + cellBuoyancy + cellConvergence, 0.0, 0.95) : 0.0;
+            // Item 1b: no storms under a high's descent over land (the deserts are clear by the sinking air, not by their dryness alone)
+            pcell *= 1.0 - desc * (1.0 - oc);
             double cs = 0.0, tower = 0.0;
             double cellPhase = 0.0, cellLife = 0.0;
             double cellFactor = 0.0;
@@ -776,15 +1009,13 @@ namespace AtmoSim.Core
                 cellFactor = CellEnergyFactor(energy);
                 double towerReach;
                 cs = CellStrength(latRad, lonRad, ut, pcell, sky, out tower, out cellPhase, out cellLife, out towerReach) * cellFactor;
-                if (sky)
-                {
-                    // B: the energy as a share of a full cell, and the share of the base-to-tropopause depth the tallest tower reaches here (SkyColumn)
-                    cellEnergy01 = Body.CellEnergyFull > 0.0 ? DMath.Clamp(energy / Body.CellEnergyFull, 0.0, 1.0) : (energy > 0.0 ? 1.0 : 0.0);
-                    cellReach = cellEnergy01 * towerReach;
-                }
+                // the energy as a share of a full cell, and the share of the base-to-tropopause depth the tallest tower reaches here (SkyColumn; 1a's high level reads it too)
+                cellEnergy01 = Body.CellEnergyFull > 0.0 ? DMath.Clamp(energy / Body.CellEnergyFull, 0.0, 1.0) : (energy > 0.0 ? 1.0 : 0.0);
+                cellReach = cellEnergy01 * towerReach;
             }
 
-            double cw = bg + xdyn + 0.7 * cs;
+            // the cumuliform water before the trade cumulus: the cells
+            double cw = 0.7 * cs;
             // B: the trade-wind cumulus water added below (a cumuliform cloud)
             double cuAdded = 0.0;
             if (r2itcz && Body.FairWeatherCloud > 0.0)
@@ -802,27 +1033,150 @@ namespace AtmoSim.Core
                     cw += cuAdded;
                 }
             }
-            if (cw > 1.5) cw = 1.5;
-            double pStrat;
-            // R7: how far the lift has saturated the column (0 below the saturation, 1 one RainSoftness above it): the deck is closed there (the cover below).
-            double deckSat = 0.0, rainSheet = 0.0;
-            if (Body.RainFromRainCloud)
+            // ---- Item 1a: the levels, the column and the rain from ONE law (CoverBudget) ----
+            var kc = Body.Cover;
+            // the sectors dry the middle and high levels only (1b: the warm sector's and the cold sector's air aloft)
+            double descMid = DMath.Max(desc, tOut.DryMid * eqwT), descHigh = DMath.Max(desc, tOut.DryHigh * eqwT);
+            // the high level: the templates' high slabs, or the outflow of the cells around (the tower's reach times their presence; item 9's shields take this over)
+            // (the outflow reads the cells' energy share, not their tower reach: CellStrength fills the reach only for sky samples, and the cover must not depend on the flag)
+            double ascHigh = DMath.Max(tOut.AscentHigh * eqwT * keep, sysH), outflow = pcell * cellEnergy01;
+            if (outflow > ascHigh) ascHigh = outflow;
+            // Item 1b, N8: the jet's cirrus: a band equatorward of the jet axis with a sharp poleward edge (three texels), strongest where the systems are deep (the
+            // pressure's departure); it lies on the high level only
             {
-                // R7 (rain follows the rain clouds): no stratiform rain below the lift that saturates the column (the sky column's LiftSat01 reaches 1 at StratThreshold + RainSoftness:
-                // from there the levels above the mixed layer hold a deck). Above it the rate rises smoothly over one RainSoftness to the line the rounds before had, so the cores of the
-                // systems rain as they did and the skirt of drizzle under thin cloud is gone. The convergence belt's extra strengthens rain that falls; it starts none.
+                // (12-01, PRUEFPROTOKOLL 468: the axis meanders, waves 3 and 5 of 2 to 4 degrees drifting east with the jet; on the parallel itself its sharp
+                // poleward edge was a straight east-west line on the maps, and with the pressure's gate on its sides a box; edge two minimum widths, as the
+                // budget's saturation compresses it)
+                ulong hjet = Hash.Of(Seed, h, 0, 47);
+                double om = D.JetSpeed0 / (a * DMath.Cos(D.JetLat0));
+                double jetLa = D.JetLat0 + 0.22 * hs * f.DLag + 0.06 * DMath.Sin(3.0 * (lonRad - 0.7 * om * ut) + DMath.TwoPi * Hash.Draw(hjet, 0))
+                    + 0.035 * DMath.Sin(5.0 * (lonRad - 0.9 * om * ut) + DMath.TwoPi * Hash.Draw(hjet, 1));
+                double dj = (jetLa - la) * a, wj = 200000.0 * a / 600000.0, edgeW = 2.0 * SynopticTemplate.MinWidthM(a);
+                if (dj > 0.0 && dj < 3.0 * wj)
+                {
+                    double jet = 0.6 * DMath.SmoothStep(0.0, 0.3, DMath.Abs(p) / D.PressureAmpPa) * DMath.SmoothStep(0.0, edgeW, dj) * DMath.Exp(-(dj / wj) * (dj / wj)) * eqwT;
+                    if (jet > ascHigh) ascHigh = jet;
+                }
+            }
+            // the levels' fractions as the texel's means over the ascent's spread inside a map texel (the templates' ascent gradient by one-sided differences half a
+            // texel east and north; CoverBudget.LevelFractionMean)
+            double sL = 0.0, sM = 0.0, sH = 0.0;
+            // (only where a template or a convective system gives ascent: elsewhere the spread is 0 and the extra evaluations are skipped)
+            if (tOut.AscentLow + tOut.AscentMid + tOut.AscentHigh + sysL + sysM + sysH > 1e-4)
+            {
+                double texel = DMath.TwoPi * a / 512.0, dd = 0.5 * texel;
+                var oE = new SynopticTemplate.Output(); oE.Clear();
+                var oN = new SynopticTemplate.Output(); oN.Clear();
+                var oW = new SynopticTemplate.Output(); oW.Clear();
+                var oS = new SynopticTemplate.Output(); oS.Clear();
+                double hLat = dd / a, hLon = dd / (a * DMath.Max(cosLat, 0.05));
+                double sinN = DMath.Sin(latRad + hLat), cosN = DMath.Cos(latRad + hLat), sinS = DMath.Sin(latRad - hLat), cosS = DMath.Cos(latRad - hLat);
+                var pE = new SynopticTemplate.Output(); pE.Clear();
+                var pN = new SynopticTemplate.Output(); pN.Clear();
+                var pW = new SynopticTemplate.Output(); pW.Clear();
+                var pS = new SynopticTemplate.Output(); pS.Clear();
+                for (int pass = 0; pass < (blendEq ? 2 : 1); pass++)
+                {
+                    int b0 = pass == 0 ? tBase : tOtherBase;
+                    for (int jj = 0; jj < nT; jj++)
+                    {
+                        ref SynopticTemplate.System ts = ref f.Tmpl[b0 + jj];
+                        if (!ts.Valid) continue;
+                        // (every template in reach, the slabs alone: a choice of templates (the argmax, or those near the maximum) switched the spread from one sample to
+                        // the next, steps of 0.14 to 0.32 of the sheet's share in 10 s, 12-01; the neighbours' maxima must be the true ones)
+                        if (pass == 0)
+                        {
+                            SynopticTemplate.Evaluate(ts, a, latRad, sinLat, cosLat, lonRad + hLon, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref oE, true);
+                            SynopticTemplate.Evaluate(ts, a, latRad, sinLat, cosLat, lonRad - hLon, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref oW, true);
+                            SynopticTemplate.Evaluate(ts, a, latRad + hLat, sinN, cosN, lonRad, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref oN, true);
+                            SynopticTemplate.Evaluate(ts, a, latRad - hLat, sinS, cosS, lonRad, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref oS, true);
+                        }
+                        else
+                        {
+                            SynopticTemplate.Evaluate(ts, a, latRad, sinLat, cosLat, lonRad + hLon, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref pE, true);
+                            SynopticTemplate.Evaluate(ts, a, latRad, sinLat, cosLat, lonRad - hLon, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref pW, true);
+                            SynopticTemplate.Evaluate(ts, a, latRad + hLat, sinN, cosN, lonRad, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref pN, true);
+                            SynopticTemplate.Evaluate(ts, a, latRad - hLat, sinS, cosS, lonRad, Body.SkyLevelLowShare, Body.SkyLevelMidShare, Body.SkyLevelHighShare, ref pS, true);
+                        }
+                    }
+                }
+                if (blendEq)
+                {
+                    oE.BlendAcrossEquator(pE, wOwn); oW.BlendAcrossEquator(pW, wOwn); oN.BlendAcrossEquator(pN, wOwn); oS.BlendAcrossEquator(pS, wOwn);
+                }
+                // per axis the larger of the two one-sided differences (11-30: one side only, east and north, missed an edge on the west or south side of the sample, so a
+                // band's edge of a texel stayed a step in the maps: 0.08 of the middle level's share in 10 s at 16 S, TheSkyMapsLeaveTheOtherMaps...)
+                // the convective systems' ascent at the four neighbours (step 3b: their edges are as steep as the templates')
+                double eL = 0, eM = 0, eH = 0, wL = 0, wM = 0, wH = 0, nL = 0, nM = 0, nH = 0, xL = 0, xM = 0, xH = 0;
+                // (only where a system reaches the place: beyond the anvil's cut, e^-6, the neighbours hold at most that much; the timing gate 12-01)
+                if (pSys > 0.0 && sysL + sysM + sysH > 1e-3)
+                {
+                    ConvectiveSystems(latRad, lonRad + hLon, ut, pSys, out eL, out eM, out eH);
+                    ConvectiveSystems(latRad, lonRad - hLon, ut, pSys, out wL, out wM, out wH);
+                    ConvectiveSystems(latRad + hLat, lonRad, ut, pSys, out nL, out nM, out nH);
+                    ConvectiveSystems(latRad - hLat, lonRad, ut, pSys, out xL, out xM, out xH);
+                }
+                double k = eqwT * keep;
+                double g = texel / (dd * 3.4641016151377544);   // |grad A| x texel / sqrt(12), from differences over dd
+                sL = g * Spread(tOut.AscentLow * k + sysL, oE.AscentLow * k + eL, oW.AscentLow * k + wL, oN.AscentLow * k + nL, oS.AscentLow * k + xL);
+                sM = g * Spread(tOut.AscentMid * k + sysM, oE.AscentMid * k + eM, oW.AscentMid * k + wM, oN.AscentMid * k + nM, oS.AscentMid * k + xM);
+                sH = g * Spread(DMath.Max(tOut.AscentHigh * k, sysH), DMath.Max(oE.AscentHigh * k, eH), DMath.Max(oW.AscentHigh * k, wH), DMath.Max(oN.AscentHigh * k, nH),
+                    DMath.Max(oS.AscentHigh * k, xH));
+            }
+            double fLow = CoverBudget.LevelFractionMean(kc, CoverBudget.Low, moistIdx, desc, asc, sL);
+            double fMid = CoverBudget.LevelFractionMean(kc, CoverBudget.Mid, moistIdx, descMid, ascMid, sM);
+            double fHigh = CoverBudget.LevelFractionMean(kc, CoverBudget.High, moistIdx, descHigh, ascHigh, sH);
+            // the sea's temperature: the zonal sea, cooled off a west coast by upwelling (the eastern side of a basin, in the subtropics; 5a's Sst, built in 1a by C3)
+            double sstDef = 0.0;
+            if (Body.UpwellingK > 0.0 && oc > 0.0 && sub > 0.0 && Body.Grid != null)
+            {
+                double xM = Body.Grid.EastLandAt(latRad, lonRad) * (DMath.Pi / 180.0) * a * cosLat;
+                sstDef = Body.UpwellingK * DMath.Exp(-xM / (Body.UpwellingRadiusShare * a)) * sub;
+            }
+            // the lower troposphere's stability (ONE law, A3: 5a's LTS proxy): the descent plus the warmer air over a colder sea; the inversion stratocumulus is the low sheet
+            // under a stable cap over the sea (the subtropical highs' eastern flanks), the same law that sets 5a's closed cells
+            double stab = DMath.SmoothStep(0.0, 1.0, desc + Body.StabilityAirSeaK * sstDef / 10.0);
+            // (1a: S_inv = descent x sea x cool: only a COOL sea holds the deck; the warm western basins under the same descent carry trade cumulus, 5a)
+            // (coarse calibration 11-30: and the cold sea: moist air over a cold sea lies under a stable cap and makes the polar stratus decks; without it the polar
+            // caps were wholly clear)
+            // (12-01, PRUEFPROTOKOLL 467: and mostly in the systems' cold sectors, the cold air streaming over the sea (the cold-air outbreaks' stratocumulus); by
+            // the sea's temperature alone it was one uniform sheet with a straight latitude edge, which the reference never shows)
+            double coldSea = DMath.SmoothStep(279.0, 269.0, tSurf) * (0.1 + 0.9 * tOut.ColdSector);
+            double fSc = oc * DMath.Max(DMath.SmoothStep(0.3, 0.8, stab) * DMath.SmoothStep(0.5, 2.5, sstDef), 0.8 * coldSea);
+            if (fSc > fLow) fLow = fSc;
+            // the cumuliform fraction from its water (cells, trade cumulus, and the shallow cumulus the instability drives where the air does not sink)
+            double shallowW = Body.ShallowCuGain * DMath.Max(0.0, inst - 0.35) * DMath.Min(1.0, moistIdx) * (1.0 - desc);
+            double wCu = cw + shallowW;
+            double fCu = 1.0 - DMath.Exp(-3.0 * wCu);
+            // the column: the union of the levels' inside sets with the drawn layers' overlap (R-I15); opaque without the high veils
+            var levels = UnionScratch ?? (UnionScratch = new double[4]);
+            levels[0] = fLow; levels[1] = fMid; levels[2] = fCu; levels[3] = fHigh;
+            double coverOpaque = CoverBudget.Union(levels, 3, Body.OverlapRho);
+            double coverTotal = CoverBudget.Union(levels, 4, Body.OverlapRho);
+            levels[2] = fHigh;
+            double stratCover = CoverBudget.Union(levels, 3, Body.OverlapRho);
+            cw = coverTotal >= 0.989 ? 1.5 : DMath.Min(1.5, -DMath.Log(1.0 - coverTotal) / 3.0);
+            double pStrat;
+            // the rain: falls only from a closed low-and-mid deck (R7), at a rate by the middle level's surplus of humidity over saturation (the ascent beyond what saturates it)
+            // (coarse calibration 11-30: the deck counts as closed from 0.75 of the texel, the texel mean of a deck with rifts)
+            double closedDeck = DMath.SmoothStep(0.75, 0.9, DMath.Min(fLow, fMid));
+            double rMid = kc.R0Mid * DMath.Min(1.0, moistIdx) * (1.0 - desc);
+            // (coarse calibration 11-30: the rain starts a little before the middle level's full saturation, RainSurplusOffset of humidity, so a closed deck rains over
+            // most of its area as the game's climate tests ask: 5 to 25 % of the planet, 4 to 25 % in the cold season)
+            double surplus = rMid + (1.0 - kc.R0Mid) / kc.ASatMid * ascMid - 1.0 + Body.RainSurplusOffset;
+            double deckSat = closedDeck, rainSheet = 0.0;
+            {
                 double sw = Body.RainSoftness;
-                double zc = xdyn - (Body.StratThreshold + sw);
+                double zc = closedDeck > 0.0 ? surplus : -1.0;
                 pStrat = 0.0;
                 // the rain bands inside the rain cloud: a lattice RainGapCells rain cells wide, drifting with the rain cells; below the dry share no rain falls. It is read where rain
-                // can fall and, for the sky column, one RainSoftness before that (the low sheet's rim).
+                // falls.
                 double dryS = Body.RainCellDryShare, dryE = Body.RainCellDryEdge, ng = 1.0;
-                bool gaps = dryS > 0.0 && (zc > 0.0 || (sky && zc > -sw));
+                bool gaps = dryS > 0.0 && zc > 0.0;
                 if (gaps) ng = LatticeNoise(latRad, DMath.WrapPi(lonRad - D.RainDriftMs * ut / (a * 0.7)), D.RainCellRad * Body.RainGapCells, Seed ^ 0x7D3A91C5E4B20F6DUL);
                 if (zc > 0.0)
                 {
-                    deckSat = DMath.SmoothStep(0.0, sw, zc);
-                    pStrat = StratRateMmH * (zc + sw + hLift * UpliftGain * itczRainExtra) * deckSat;
+                    pStrat = StratRateMmH * (zc + hLift * UpliftGain * itczRainExtra) * closedDeck * DMath.SmoothStep(0.0, sw, zc);
                     // EXPERIMENT D8 (11-29 23:xx): the rate follows the water the air holds (cold air: a closed deck, little rain)
                     pStrat *= 0.2 + 0.8 * hT;
                     if (gaps) pStrat *= DMath.SmoothStep(dryS - dryE, dryS + dryE, ng);
@@ -833,34 +1187,18 @@ namespace AtmoSim.Core
                         pStrat *= 1.0 + Body.RainCellAmp * (2.0 * nr - 1.0);
                     }
                 }
-                // the low sheet under the rain (SkyColumn): 1 where the first drop can fall (the lift at the saturation and the lattice at the rain's onset), 0 one RainSoftness and
-                // two dry edges before it
-                if (sky && zc > -sw) rainSheet = DMath.SmoothStep(-sw, 0.0, zc) * (dryS > 0.0 ? DMath.SmoothStep(dryS - 3.0 * dryE, dryS - dryE, ng) : 1.0);
+                // the low sheet under the rain (SkyColumn): the closed deck where the first drop can fall, 0 one RainSoftness before it. Not the rain lattice's dry gaps
+                // (11-30, B-1): their rims are a kilometre or two wide, under a texel, and with 1a's rain over 40 % of the decks they put steps into the low level's
+                // humidity (0.13 in 13 s at 30 N, TheHumidityProfileIsContinuous...); the gaps are the rain's, the deck above them stays closed.
+                // (its rim over 0.3 of surplus, not one RainSoftness: with 1a's amplitudes up to 1.5 a band's three-texel edge sweeps 0.04 of surplus past a place in
+                // half a minute, a rim of half a kilometre, 0.13 of the low level's humidity in 13 s at 30 N)
+                // (and as the texel's share of the deck, min(low, middle), not through the rain's gate: that gate, 0.75 to 0.9 of the texel, amplifies the levels' change
+                // tenfold, and a gate of 0.45 to 0.9 still threefold; the sheet raised the low level's humidity map by 0.27 and 0.11 in 10 s at 16 S, B-1)
+                if (sky && surplus > -0.3) rainSheet = DMath.Min(fLow, fMid) * DMath.SmoothStep(-0.3, 0.0, surplus);
             }
-            else if (Body.Round2Rain)
-            {
-                // soft onset: softplus of the driver above the threshold (a skirt of drizzle instead of an edge), then rain cells inside the rain area
-                // (quadratic onset over 2 sw, exactly zero below it, so dry places stay dry and the rate is continuous with a continuous slope)
-                double z = xdyn + hLift * UpliftGain * itczRainExtra - Body.StratThreshold, sw = Body.RainSoftness;
-                pStrat = z <= -sw ? 0.0 : (z >= sw ? StratRateMmH * z : StratRateMmH * (z + sw) * (z + sw) / (4.0 * sw));
-                if (pStrat > 0.001 && Body.RainCellAmp > 0.0)
-                {
-                    // rigid eastward drift with the storm track (jet speed at 45 degrees latitude), see the trade-wind cumulus above
-                    double nr = LatticeNoise(latRad, DMath.WrapPi(lonRad - D.RainDriftMs * ut / (a * 0.7)), D.RainCellRad, Seed ^ 0x2A1C0E11UL);
-                    pStrat *= 1.0 + Body.RainCellAmp * (2.0 * nr - 1.0);
-                }
-            }
-            else pStrat = xdyn > Body.StratThreshold ? StratRateMmH * (xdyn - Body.StratThreshold) : 0.0;
             double pConv = cs > Body.CellRainThreshold ? ConvRateMmH * (cs - Body.CellRainThreshold) / (1.0 - Body.CellRainThreshold) : 0.0;
-            // F1-D8: the dry slot's clear share of the cover (applied to the cover below). The rain stops where the slot opens the deck below half (rain falls only from a rain cloud,
-            // R7a; MapSkyRainTests counts a cover of half as the rain cloud): before the precipitation's kinds and levels are made from it.
-            double slotClear = Body.DrySlotClearsCover && drySlot > 0.0 ? 1.0 - (drySlot > 0.95 ? 0.95 : drySlot) : 1.0;
-            if (slotClear < 1.0)
-            {
-                double rainKeep = DMath.SmoothStep(0.5, 1.0, slotClear);
-                pStrat *= rainKeep;
-                pConv *= rainKeep;
-            }
+            // (1a, R7: rain only from a rain cloud) a shower needs its cumulus over the place: no rain where the cumuliform fraction is a few percent
+            pConv *= DMath.SmoothStep(0.05, 0.15, fCu);
             double precip = (pStrat + pConv) * Body.PrecipBodyFactor;
 
             // wind
@@ -982,22 +1320,21 @@ namespace AtmoSim.Core
 
             w.TempK = tAir; w.TempMeanK = tSurf - DMath.Min(Body.LapseKPerM * (alt < htrop ? alt : htrop), 0.4 * tSurf); w.SurfaceTempK = tSurfFinal; w.PressureAnomPa = p; w.Humidity = humidity; w.Uplift = uplift;
             w.FrontKPer100Km = frontK100; w.Instability = inst; w.CloudWater = cw;
-            w.Coverage = 1.0 - DMath.Exp(-3.0 * cw);
-            // R7: a column the lift has saturated through its depth is overcast (the cover law of the cloud water alone gave 0.3 to 0.6 there: a rain cloud with gaps to the
-            // ground): the cover rises to 1 with the saturation, so the saturated bands of a system are closed decks and the rain falls from a closed sky.
-            // EXPERIMENT D8 (11-29 23:xx): the deck closes over a wider ramp than the rain starts (two softnesses below the saturation up to one above it), so a shield's
-            // rim spans texels and is no step of one texel (the lift in cold air is steep once the temperature no longer damps it)
-            double deckCover = Body.RainFromRainCloud ? DMath.SmoothStep(-2.0 * Body.RainSoftness, Body.RainSoftness, xdyn - (Body.StratThreshold + Body.RainSoftness)) : deckSat;
-            if (deckCover > 0.0) w.Coverage += (1.0 - w.Coverage) * deckCover;
-            // F1-D8: the dry slot is descending dry air and clear whatever the humidity was: it takes the cover itself (the water's share above, xdyn and bg times dry, left the cover
-            // law 1 - exp(-3 water) saturated once the cloud's presence no longer follows the temperature: 6 of 8 mature systems had no slot, AMatureSystemHasSpiralArmsAndADrySlot).
-            if (slotClear < 1.0) w.Coverage *= slotClear;
+            // Item 1a: the cover is the budget's union (C_total); the stratiform layer's amount is its union written in the layer's own cover law 1 - exp(-3 amount) (LayerCoupling),
+            // so the layer maps read by height show the same sheets the column has
+            w.Coverage = coverTotal; w.CoverOpaque = coverOpaque;
             w.PrecipMmH = precip; w.ConvectiveShare = precip > 0.0 ? pConv * Body.PrecipBodyFactor / precip : 0.0;
-            w.LayerBaseM = zb; w.LayerThicknessM = th2; w.LayerAmount = bg + xdyn; w.CellTopM = top;
-            // R7: the column's stratiform layer closes with the cover (its own cover is 1 - exp(-3 amount), LayerCoupling): its amount rises to the cloud water's cap with the
-            // saturation, so the layer maps read by height (EVE's layers under the cloud source Eve or Both, the own pass in a round without the map sky, the alto maps) show
-            // the closed deck the field's cover shows.
-            if (deckCover > 0.0 && w.LayerAmount < 1.5) w.LayerAmount += (1.5 - w.LayerAmount) * deckCover;
+            w.LayerBaseM = zb; w.LayerThicknessM = th2; w.CellTopM = top;
+            w.LayerAmount = stratCover >= 0.989 ? 1.5 : DMath.Min(1.5, -DMath.Log(1.0 - stratCover) / 3.0);
+            w.AscentLow = asc; w.AscentMid = ascMid; w.AscentHigh = ascHigh;
+            // (the texel means, as the levels' fractions: B-1)
+            w.RhBudgetLow = CoverBudget.HumidityMean(kc, CoverBudget.Low, moistIdx, desc, asc, sL);
+            w.RhBudgetMid = CoverBudget.HumidityMean(kc, CoverBudget.Mid, moistIdx, descMid, ascMid, sM);
+            w.RhBudgetHigh = CoverBudget.HumidityMean(kc, CoverBudget.High, moistIdx, descHigh, ascHigh, sH);
+            w.LevelLow = fLow; w.LevelMid = fMid; w.LevelHigh = fHigh; w.CumuliformFraction = fCu;
+            w.Stability01 = stab; w.SeaTempK = tSurf - sstDef;
+            w.MidSheetKind = tOut.MidSheetKind; w.HighSheetKind = tOut.HighSheetKind; w.ColdSector01 = tOut.ColdSector * eqwT;
+            w.Descent01 = desc; w.MoistureIndex = moistIdx;
             w.Density3D = 0.0;
             w.WindEast = windE; w.WindNorth = windN; w.WindSpeed = wind; w.GustFactor = gust;
             w.CellPhase = cs > 0.0 ? cellPhase : 0.0; w.CellLifeS = cs > 0.0 ? cellLife : 0.0; w.HeightScale = D.HeightScale; w.CellUpdraftMs = CellUpdraftMs;
@@ -1008,37 +1345,34 @@ namespace AtmoSim.Core
             // B (the new sky): the raw inputs of SkyColumn.Derive, only when asked for (sky); otherwise zero, and the sample costs what it did.
             if (sky)
             {
-                double fn = D.FrontAmpK > 0.0 ? eqw / D.FrontAmpK : 0.0;
+                // (item 1b: the templates' nearness is 0..1 already, not a temperature envelope in K)
+                double fn = eqw;
                 w.WarmFront01 = DMath.Min(1.0, fWarm * fn);
                 w.ColdFront01 = DMath.Min(1.0, fCold * fn);
                 w.FrontAmp01 = DMath.Min(1.0, fAmp * fn);
                 w.FrontSurfaceShare = fAmp > 0.0 ? fSurf / fAmp : 0.0;
-                double highP = p > 0.0 ? DMath.Min(1.0, p / aref) : 0.0;
-                double desc = highP > sub ? highP : sub;
-                if (drySlot > desc) desc = drySlot;
-                w.Descent01 = desc > 1.0 ? 1.0 : desc;
                 // the forcing of the mixed layer's top: the sea's steady supply by the sea share, over land the day's peak insolation (the sine of the noon sun), not the hour:
                 // the inversion a convective day leaves stays as the cap of the residual layer through the night (over land the daytime layer is never in a steady state,
                 // Bretherton lecture 16); the hour of the day enters the cumulus through the instability. The sea share is the field's regional one (moist, 30 degrees of arc), as
                 // for the land-sea contrast of the temperature: the point's own share (oc) put a step of half the layer's depth at every coast.
                 double noon = sinLat * sinDs + cosLat * cosDs;
                 w.Heating01 = moist + (1.0 - moist) * (noon > 0.0 ? noon : 0.0);
-                double satDen = Body.StratThreshold + Body.RainSoftness;
-                w.LiftSat01 = satDen > 0.0 ? DMath.Clamp(xdyn / satDen, 0.0, 1.0) : (xdyn > 0.0 ? 1.0 : 0.0);
-                w.MoistureIndex = ha * hb * hc;
+                // LiftSat01: the closed rain deck (1a; the old lift ramp is gone)
+                w.LiftSat01 = closedDeck;
                 w.MoistureSource = ha;
                 w.CellEnergy01 = cellEnergy01;
                 w.CellReach01 = cellReach;
                 w.RainSheet01 = rainSheet;
-                w.CloudBackground = bg;
-                w.CloudDynamic = xdyn;
-                w.CloudConvective = 0.7 * cs + cuAdded;
+                // the old parts of the cloud water, kept as views of the budget: no background, the stratiform amount, the cumuliform water
+                w.CloudBackground = 0.0;
+                w.CloudDynamic = w.LayerAmount;
+                w.CloudConvective = wCu;
             }
             else
             {
                 w.WarmFront01 = 0.0; w.ColdFront01 = 0.0; w.FrontAmp01 = 0.0; w.FrontSurfaceShare = 0.0;
                 w.RainSheet01 = 0.0;
-                w.Descent01 = 0.0; w.Heating01 = 0.0; w.LiftSat01 = 0.0;w.MoistureIndex = 0.0; w.MoistureSource = 0.0; w.CellEnergy01 = 0.0; w.CellReach01 = 0.0;
+                w.Heating01 = 0.0; w.LiftSat01 = 0.0; w.MoistureSource = 0.0; w.CellEnergy01 = 0.0; w.CellReach01 = 0.0;
                 w.CloudBackground = 0.0; w.CloudDynamic = 0.0; w.CloudConvective = 0.0;
             }
             // last: DensityAt needs every field assigned (it reads only the layer and cell fields above)
@@ -1164,6 +1498,80 @@ namespace AtmoSim.Core
         // the steering wind of the row). Cells live 1-3 hours and have a sin^2 life envelope. Round 5 (StationaryCells): a lattice cell of a 3-hour bucket is born at any time of
         // the bucket and may live on into the next one, so the cells of the bucket before are looked at too; the number of living cells is the same at every time. Round 4: the
         // cell lives wholly inside its bucket (born in the first part, so that it dies before the bucket ends), and no cell is alive at the edges of a bucket.
+        // ITEM 9 N7 FOR THE TROPICS (konzepte/9.md section 3, step 3b of the building order, 12-01): the organised convective systems, the clusters of the
+        // convergence zone with gaps between them (owner-ref full-disk-africa: the tropics are separate clusters and scattered cumulus, not a sheet; PRUEFPROTOKOLL
+        // 465). Sites on rows ConvSystemRowDepths troposphere depths high that co-move with the row's steering wind, as the cells' lattice; one draw per site and
+        // birth bucket of ConvSystemBucketS: a system exists where the draw lies below pSys (the belt's presence at the place, ramped over its margin, so it fades
+        // in and out instead of switching). Life 6 to 18 h with a quarter-life rise and fall; an ellipse of 0.18 to 0.42 of the row, at a hashed angle and aspect.
+        // Its ascent per level (into 1a's budget, I7): the low level from the towers' core, the middle level a wider core (the trailing stratiform), the high
+        // level the widest (the anvil shield). The largest system wins per level. A pure function of the place and the time.
+        // The children (towers), the disc-union shields and the overshooting tops are 9's step 4; until then the towers are the cells' lattice.
+        private void ConvectiveSystems(double lat, double lon, double ut, double pSys, out double aL, out double aM, out double aH)
+        {
+            aL = aM = aH = 0.0;
+            if (!(pSys > 0.0) || !(Body.ConvSystemShare > 0.0)) return;
+            double ls = Body.ConvSystemRowDepths * Body.TropopauseM;
+            double rowH = ls / a;
+            double bucketS = Body.ConvSystemBucketS;
+            double bucketF = DMath.Floor(ut / bucketS);
+            long j0 = (long)DMath.Floor(lat / rowH);
+            double lifeMin = Body.ConvSystemLifeMinH * 3600.0, lifeSpan = (Body.ConvSystemLifeMaxH - Body.ConvSystemLifeMinH) * 3600.0;
+            // (a system born late in a bucket lives into the next two)
+            // (a system born at the end of bucket b - k ends before bucket b's start once (k - 1) buckets exceed the longest life: k = 1 + floor(life / bucket))
+            int backs = 1 + (int)DMath.Floor((lifeMin + lifeSpan) / bucketS);
+            for (int dj = -1; dj <= 1; dj++)
+            {
+                long j = j0 + dj;
+                double latC = (j + 0.5) * rowH;
+                double latAbs = latC < 0 ? -latC : latC;
+                if (latAbs > 1.2) continue;
+                double cosC = DMath.Cos(latC);
+                long nj = (long)DMath.Floor(DMath.TwoPi * cosC / rowH);
+                if (nj < 1) nj = 1;
+                double dlon = DMath.TwoPi / nj;
+                double idx = latAbs * (180.0 / DMath.Pi) * 2.0;
+                int i0t = (int)idx; if (i0t > 179) i0t = 179;
+                double tt = idx - i0t;
+                double steer = D.SteerMs[i0t] * (1.0 - tt) + D.SteerMs[i0t + 1] * tt;
+                double shift = DMath.WrapPi(steer * ut / (a * cosC));
+                double lonL = DMath.WrapPi(lon - shift);
+                double fi = DMath.Floor((lonL + DMath.Pi) / dlon);
+                for (int di = -1; di <= 1; di++)
+                {
+                    long i = (long)fi + di;
+                    long ci = ((i % nj) + nj) % nj;
+                    for (int back = 0; back <= backs; back++)
+                    {
+                        double bucketStartS = (bucketF - back) * bucketS;
+                        ulong hs = Hash.Of(Seed ^ 0x5157E3A7UL, j, ci, (long)(bucketF - back));
+                        double margin = Body.ConvSystemShare * pSys - Hash.Draw(hs, 0);
+                        if (margin <= 0.0) continue;
+                        double life = lifeMin + lifeSpan * Hash.Draw(hs, 1);
+                        double age = ut - (bucketStartS + bucketS * Hash.Draw(hs, 2));
+                        if (age <= 0.0 || age >= life) continue;
+                        double u = age / life;
+                        double env = DMath.SmoothStep(0.0, 0.25, u) * (1.0 - DMath.SmoothStep(0.75, 1.0, u));
+                        double cLon = -DMath.Pi + (ci + 0.5 + 0.7 * (Hash.Draw(hs, 3) - 0.5)) * dlon;
+                        double cLat = latC + 0.7 * (Hash.Draw(hs, 4) - 0.5) * rowH;
+                        double dx = a * cosC * DMath.WrapPi(lonL - cLon), dy = a * (lat - cLat);
+                        double rad = ls * (Body.ConvSystemRadiusMin + (Body.ConvSystemRadiusMax - Body.ConvSystemRadiusMin) * Hash.Draw(hs, 5));
+                        // the ellipse: aspect 1 to 1.8 at a hashed angle (a cluster is seldom round)
+                        double ang = DMath.Pi * Hash.Draw(hs, 6), asp = 1.0 + 0.8 * Hash.Draw(hs, 7);
+                        double ca = DMath.Cos(ang), sa = DMath.Sin(ang);
+                        double px = (dx * ca + dy * sa) / (rad * asp), py = (-dx * sa + dy * ca) * asp / rad;
+                        double r2 = px * px + py * py;
+                        // (the anvil's Gaussian is below e^-6 beyond r2 = 6 x 2.56)
+                        if (r2 > 15.4) continue;
+                        double s = Body.ConvSystemAmp * (0.75 + 0.5 * Hash.Draw(hs, 8)) * env * DMath.SmoothStep(0.0, 0.1, margin);
+                        double l = s * DMath.Exp(-r2), m = s * DMath.Exp(-r2 / 1.44), hh = s * DMath.Exp(-r2 / 2.56);
+                        if (l > aL) aL = l;
+                        if (m > aM) aM = m;
+                        if (hh > aH) aH = hh;
+                    }
+                }
+            }
+        }
+
         private double CellStrength(double lat, double lon, double ut, double pcell, bool sky, out double tower, out double phase, out double life, out double towerReach)
         {
             double lc = D.CellLatticeM;

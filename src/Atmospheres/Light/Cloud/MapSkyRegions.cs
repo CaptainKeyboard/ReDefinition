@@ -35,7 +35,8 @@ namespace ReDefinition.Atmospheres
     //   not drawn          -> the combination with the field's cover (the amounts are the sky's shares).
     internal static class MapSkyRegions
     {
-        internal const float SaturatedRh = WeatherMapSky.SaturatedRh;
+        // Item 1a: a low and a middle deck both at least this closed, with rain, are a nimbostratus (INTEGRATION A3, 1a).
+        internal const float NimboClosed = 0.9f;
         // The fair-sky edge of the cumuliform share (0.25; once the test lattice's own edge, kept as the rule's number): below it a capped column's stratocumulus share is
         // the square of the share over this (the clouds of a fair sky stand apart).
         internal const float FairShare = 0.25f;
@@ -48,7 +49,9 @@ namespace ReDefinition.Atmospheres
         internal sealed class Inputs
         {
             internal int Width, Height;
-            internal float[] Cover, Cumuliform, Stratiform, LowStratiform, BaseShare, TopShare, StableShare, RhLow, RhMid, RhHigh, Reach, PrecipLevel;
+            internal float[] Cover, Cumuliform, Stratiform, LowStratiform, BaseShare, TopShare, StableShare, LevelLow, LevelMid, LevelHigh, Reach, PrecipLevel;
+            // Item 1b: the sheets' kinds (null: altocumulus and the climate's cirrus type)
+            internal float[] MidSheetKind, HighSheetKind;
             internal double TropopauseM, Ut;
         }
 
@@ -60,6 +63,8 @@ namespace ReDefinition.Atmospheres
             internal float[] Rising, Tall, DepthM, BaseM;
             // The cumuliform layer's connected sheets: Stratocumulus (capped cumuliform and the unsaturated sheet of rules A / B) and Altocumulus (the middle level).
             internal float[] Sc, Ac;
+            // Item 1b: the middle sheet's kind (0 Ac, 0.5 As translucidus, 1 As opacus) and the high sheet's (0 Ci, 1 Cs); -1 where the weather sets none.
+            internal float[] MidKind, HighKind;
             // The low stratiform layer's sheet (low level saturated) and whether it is nimbostratus; the cheap layer's sheet.
             internal float[] Low, High;
             internal bool[] Nimbo;
@@ -127,6 +132,12 @@ namespace ReDefinition.Atmospheres
                 N = n, Rising = new float[n], Tall = new float[n], DepthM = new float[n], BaseM = new float[n], Sc = new float[n], Ac = new float[n], Low = new float[n],
                 High = new float[n], Nimbo = new bool[n]
             };
+            if (p.MidKind == null || p.MidKind.Length != n) { p.MidKind = new float[n]; p.HighKind = new float[n]; }
+            for (int i = 0; i < n; i++)
+            {
+                p.MidKind[i] = m.MidSheetKind != null ? m.MidSheetKind[i] : -1f;
+                p.HighKind[i] = m.HighSheetKind != null ? m.HighSheetKind[i] : -1f;
+            }
             p.MapCover = CopyOf(m.Cover, p.MapCover);
             p.MapCumuliform = CopyOf(m.Cumuliform, p.MapCumuliform);
             p.MapStratiform = CopyOf(m.Stratiform, p.MapStratiform);
@@ -156,30 +167,14 @@ namespace ReDefinition.Atmospheres
                 float toTall = tall != null ? (cumuliform == null ? 1f : Saturate((depth - handFrom) / (handTo - handFrom))) : 0f;
                 p.Tall[i] = rising * toTall;
                 p.Rising[i] = rising * (1f - toTall);
-                // the sheet: every saturated level, else by the rule
-                bool low = m.RhLow[i] >= SaturatedRh, mid = m.RhMid[i] >= SaturatedRh, hi = m.RhHigh[i] >= SaturatedRh;
-                float sc = scCumuliform, ac = 0f, lowS = 0f, highS = 0f;
-                if (s > 0f)
-                {
-                    if (low) lowS = s;
-                    if (mid) ac = s;
-                    if (hi) highS = s;
-                    if (!low && !mid && !hi)
-                    {
-                        if (m.LowStratiform != null)
-                        {
-                            float d = Math.Min(s, Math.Max(0f, m.LowStratiform[i]));
-                            ac = d;
-                            sc = 1f - (1f - sc) * (1f - (s - d));
-                        }
-                        else sc = 1f - (1f - sc) * (1f - s);
-                    }
-                }
-                p.Sc[i] = sc;
+                // Item 1a: the sheets are the cover budget's level fractions themselves (no saturated-level rule, no rule B: the levels are separate quantities); the
+                // nimbostratus is a closed low and middle deck that rains (A3: min(f_L, f_M) >= 0.9 plus rain)
+                float lowS = Saturate(m.LevelLow[i]), ac = Saturate(m.LevelMid[i]), highS = Saturate(m.LevelHigh[i]);
+                p.Sc[i] = scCumuliform;
                 p.Ac[i] = ac;
                 p.Low[i] = lowS;
                 p.High[i] = highS;
-                p.Nimbo[i] = low && mid && hi && m.PrecipLevel != null && m.PrecipLevel[i] > 0f && m.LowStratiform != null && m.LowStratiform[i] > hp;
+                p.Nimbo[i] = Math.Min(lowS, ac) >= NimboClosed && m.PrecipLevel != null && m.PrecipLevel[i] > 0f;
                 if (cover <= 0f)
                 {
                     p.Rising[i] = p.Tall[i] = p.Sc[i] = p.Ac[i] = p.Low[i] = p.High[i] = 0f;
@@ -214,11 +209,16 @@ namespace ReDefinition.Atmospheres
                     float scValue = Value(l, 0);
                     int alto = AltoIndex(l);
                     float acValue = alto >= 0 ? Value(l, alto) : scValue;
+                    // item 1b: the two altostratus types follow altocumulus at the table's end (translucidus, opacus); the weather's mid-sheet kind picks among the three
+                    bool hasAs = alto >= 0 && alto + 2 < l.Types.Count;
+                    float asTrValue = hasAs ? Value(l, alto + 1) : acValue, asOpValue = hasAs ? Value(l, alto + 2) : acValue;
                     for (int i = 0; i < n; i++)
                     {
                         float a = p.Rising[i], b = p.Sc[i], c = p.Ac[i];
                         cover[i] = Byte(1.0 - (1.0 - a) * (1.0 - b) * (1.0 - c));
-                        float t = a >= b && a >= c ? (a > 0f ? RisingType(l, p.DepthM[i]) : scValue) : (b >= c ? scValue : acValue);
+                        float k = p.MidKind != null ? p.MidKind[i] : -1f;
+                        float midValue = k < 0.25f ? acValue : (k < 0.75f ? asTrValue : asOpValue);
+                        float t = a >= b && a >= c ? (a > 0f ? RisingType(l, p.DepthM[i]) : scValue) : (b >= c ? scValue : midValue);
                         type[i] = Byte(t);
                     }
                     return true;
@@ -252,10 +252,15 @@ namespace ReDefinition.Atmospheres
                 }
                 case WeatherMapSky.Role.High:
                 {
+                    // item 1b: where the weather's high-sheet kind is cirrostratus (the shields, the comma heads), the layer's Cirrostratus type; elsewhere today's type
+                    int cs = -1;
+                    for (int t = 0; t < l.Types.Count; t++) if (string.Equals(l.Types[t].Name, "Cirrostratus", StringComparison.OrdinalIgnoreCase)) cs = t;
+                    byte csValue = cs >= 0 ? Byte(Value(l, cs)) : (byte)0;
                     for (int i = 0; i < n; i++)
                     {
                         cover[i] = Byte(p.High[i]);
-                        type[i] = todayType != null ? todayType[i] : (byte)0;
+                        bool shield = cs >= 0 && p.HighKind != null && p.HighKind[i] >= 0.5f;
+                        type[i] = shield ? csValue : (todayType != null ? todayType[i] : (byte)0);
                     }
                     return true;
                 }

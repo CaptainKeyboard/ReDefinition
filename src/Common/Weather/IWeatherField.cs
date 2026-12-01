@@ -85,7 +85,15 @@ namespace ReDefinition.Core
         DeformationAxisHigh = 40,
         // The vertical wind shear: the jet-level wind minus the wind at the top of the friction layer (m/s, east and north).
         ShearEast = 41,
-        ShearNorth = 42
+        ShearNorth = 42,
+        // Item 1a, the cover budget: the cloud fraction of the low, middle and high level of the troposphere (SkyColumn.LevelLow / LevelMid / LevelHigh), 0 to 1: the map sky's
+        // sheets.
+        LevelLow = 43,
+        LevelMid = 44,
+        LevelHigh = 45,
+        // Item 1b: the kind of the middle sheet (0 altocumulus, 0.5 altostratus translucidus, 1 altostratus opacus) and of the high sheet (0 cirrus, 1 cirrostratus), 0 to 1.
+        MidSheetKind = 46,
+        HighSheetKind = 47
     }
 
     // A provider of weather at a place, besides the field: another mod's weather or a test source. Providers are asked in the

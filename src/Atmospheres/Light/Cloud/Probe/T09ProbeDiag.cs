@@ -31,7 +31,11 @@ namespace ReDefinition.Atmospheres
         private const int FarCandidates = 110;
         private const int MaxClockTries = 24, DiagSettleFrames = 30, DiagAidFrames = 8;
         // Real seconds the maps need after a clock jump (a map round every second, the slew limit 0.08 a second).
-        private const double MapSettleS = 20.0, EnvEveryS = 30.0;
+        // (12-01, PRUEFPROTOKOLL 470: 45 s, was 20: since items 1a + 1b a sample evaluates the synoptic templates, and after the probe's jump the generator's
+        // worker makes the weather round (0.8 s in the game) and then each layer map the check asks for in turn (2.0 s each at 4250 m on four threads); the
+        // rain and cumulus layers' maps were not made within 20 s of the first gate starts. The pictures are taken only after the settle, so the
+        // longer wait changes no measured view.)
+        private const double MapSettleS = 45.0, EnvEveryS = 30.0;
         // The mask that draws no layer (the shader skips layer i when bit i is clear; the stack has at most 8).
         internal const int NoLayersMask = T09Views.NoLayersMask;
         // The ladder stops at 16 (the cloud layer clips from there on; g64 of start 44 added nothing): the frames freed pay for the coverage variants.

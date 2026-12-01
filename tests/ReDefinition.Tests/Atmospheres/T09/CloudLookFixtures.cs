@@ -56,7 +56,16 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 new CloudTypeDef("Cumulus humilis", 0f, 0.21f, C(0f, 0f, 0.08f, 0.9f, 0.55f, 1f, 0.9f, 0.5f, 1f, 0f), 0.45f),
                 new CloudTypeDef("Cumulus mediocris", 0f, 0.47f, C(0f, 0f, 0.06f, 0.9f, 0.5f, 1f, 0.85f, 0.6f, 1f, 0f), 0.5f),
                 new CloudTypeDef("Cumulus congestus", 0f, 1f, C(0f, 0f, 0.04f, 0.9f, 0.45f, 1f, 0.8f, 0.7f, 1f, 0f), 0.55f),
-                new CloudTypeDef("Altocumulus", 0.54f, 0.68f, C(0f, 0f, 0.2f, 0.9f, 0.7f, 0.8f, 1f, 0f), 0.4f));
+                new CloudTypeDef("Altocumulus", 0.54f, 0.68f, C(0f, 0f, 0.2f, 0.9f, 0.7f, 0.8f, 1f, 0f), 0.4f),
+                // item 1b: the two altostratus types after altocumulus (the weather's mid-sheet kind picks them; climate weight 0)
+                new CloudTypeDef("Altostratus translucidus", 0.3f, 0.55f, C(0f, 0f, 0.15f, 0.8f, 0.8f, 0.8f, 1f, 0f), 0.2f),
+                new CloudTypeDef("Altostratus opacus", 0.2f, 0.75f, C(0f, 0f, 0.1f, 0.85f, 0.85f, 0.8f, 1f, 0f), 0.15f));
+            cumulus.Types[5].DensityScale = 0.07f;
+            cumulus.Types[6].DensityScale = 0.17f;
+            cumulus.Types[5].TopClose = 0.8f;
+            cumulus.Types[6].TopClose = 0.8f;
+            cumulus.Types[5].Climate = new CloudClimateSpec { Weight = 0f };
+            cumulus.Types[6].Climate = new CloudClimateSpec { Weight = 0f };
             cumulus.Types[0].DensityScale = 0.7f;
             cumulus.Types[1].DensityScale = 0.7f;
             cumulus.Types[2].DensityScale = 0.7f;
@@ -82,10 +91,10 @@ namespace ReDefinition.Tests.Atmospheres.T09
             cumulus.TopFullMs = 11.2f;
             // CELLS: the sharp outline (softnessScale 0.3) of the shipped file.
             cumulus.SoftnessScale = 0.3f;
-            // The type at no precipitation is humilis (the second of five), at full precipitation congestus (the fourth); the mid-level sheet's rule picks the altocumulus (the last).
-            cumulus.FairType = 0.25f;
-            cumulus.RainType = 0.75f;
-            cumulus.AltoType = 1f;
+            // The type at no precipitation is humilis (the second of seven), at full precipitation congestus (the fourth); the mid-level sheet's rule picks the altocumulus (the fifth).
+            cumulus.FairType = 0.1667f;
+            cumulus.RainType = 0.5f;
+            cumulus.AltoType = 0.6667f;
             // E40 L3: the types' climate (cfg node CLIMATE), the type patches and the cover's meso pattern (cfg node MESO).
             cumulus.Types[0].Climate = Climate(C(0f, 0.35f, 0.35f, 0.6f, 0.65f, 1f, 1f, 1f), C(0f, 1f, 0.5f, 0.35f, 1f, 0.15f), C(0f, 0.1f, 0.4f, 0.3f, 0.75f, 1f, 1f, 1f), C(0f, 1f, 0.25f, 0.6f, 1f, 0.15f));
             cumulus.Types[1].Climate = Climate(C(0f, 1f, 0.55f, 1f, 1f, 0.45f), C(0f, 0.6f, 0.5f, 1f, 1f, 0.8f), C(0f, 0.4f, 0.3f, 1f, 1f, 0.8f), C(0f, 1f, 0.35f, 0.45f, 1f, 0.05f));

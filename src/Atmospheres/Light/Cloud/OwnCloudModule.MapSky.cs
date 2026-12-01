@@ -12,10 +12,11 @@ namespace ReDefinition.Atmospheres
         private static readonly WeatherMapKind[] MapSkyKinds =
         {
             WeatherMapKind.ConvectiveAmount, WeatherMapKind.StratiformAmount, WeatherMapKind.LowStratiformAmount, WeatherMapKind.ConvectiveBase, WeatherMapKind.ConvectiveTop,
-            WeatherMapKind.StableShare, WeatherMapKind.HumidityLow, WeatherMapKind.HumidityMid, WeatherMapKind.HumidityHigh, WeatherMapKind.CellReach
+            WeatherMapKind.StableShare, WeatherMapKind.LevelLow, WeatherMapKind.LevelMid, WeatherMapKind.LevelHigh, WeatherMapKind.CellReach,
+            WeatherMapKind.MidSheetKind, WeatherMapKind.HighSheetKind
         };
 
-        private readonly WeatherMap[] mapSkyMaps = new WeatherMap[10];
+        private readonly WeatherMap[] mapSkyMaps = new WeatherMap[12];
         private readonly MapSkyRegions.Inputs mapSkyInputs = new MapSkyRegions.Inputs();
         private MapSkyRegions.Parts mapSkyParts;
         // Whether this round draws the map sky (decided at its fog step), and the parts' time.
@@ -146,10 +147,12 @@ namespace ReDefinition.Atmospheres
             m0.BaseShare = mapSkyMaps[3].Values;
             m0.TopShare = mapSkyMaps[4].Values;
             m0.StableShare = mapSkyMaps[5].Values;
-            m0.RhLow = mapSkyMaps[6].Values;
-            m0.RhMid = mapSkyMaps[7].Values;
-            m0.RhHigh = mapSkyMaps[8].Values;
+            m0.LevelLow = mapSkyMaps[6].Values;
+            m0.LevelMid = mapSkyMaps[7].Values;
+            m0.LevelHigh = mapSkyMaps[8].Values;
             m0.Reach = mapSkyMaps[9].Values;
+            m0.MidSheetKind = mapSkyMaps[10].Values;
+            m0.HighSheetKind = mapSkyMaps[11].Values;
             m0.PrecipLevel = typeMap.Values;
             m0.TropopauseM = gs.Parameters.TropopauseM;
             m0.Ut = ut;

@@ -197,7 +197,9 @@ namespace ReDefinition.Atmospheres
         private Camera motionCamera;
         private int motionFrame = -1, recordedFrame = -1, motionDrawnFrame = -1;
         private CloudMotionAudit motionAudit;
+        // (item 9.1: the sky clock's step of the frame, not the real frame time: the drift, the life and the motion vectors are taken over it)
         private float lastDt;
+        private readonly SkyClock skyClock = new SkyClock();
         private LightCache lightCache;
         private readonly SceneWhiteBalance sceneWhiteBalance = new SceneWhiteBalance();
         private CloudShadowRenderer shadowRenderer;
@@ -360,7 +362,6 @@ namespace ReDefinition.Atmospheres
 
         private void Run(float dt)
         {
-            lastDt = dt;
             bool flight = HighLogic.LoadedSceneIsFlight && FlightCamera.fetch != null && FlightGlobals.currentMainBody != null;
             CelestialBody b = flight ? FlightGlobals.currentMainBody : null;
             BodyClimate c = b != null ? Bodies.Get(b) : null;
@@ -394,8 +395,11 @@ namespace ReDefinition.Atmospheres
             }
             double ut = Planetarium.GetUniversalTime();
             float now = Time.realtimeSinceStartup;
-            if (!double.IsNaN(lastUt) && OwnCloudPlan.WeatherCut(ut, lastUt, dt, TimeWarp.CurrentRate)) weatherCuts++;
+            bool cut = !double.IsNaN(lastUt) && OwnCloudPlan.WeatherCut(ut, lastUt, dt, TimeWarp.CurrentRate);
+            if (cut) weatherCuts++;
             lastUt = ut;
+            // ITEM 9.1, THE SKY CLOCK: the clouds' time step of this frame (stops in pause, follows warp up to 60x, nothing at a cut)
+            lastDt = (float)skyClock.Step(ut, TimeWarp.CurrentRate, cut);
 
             EnsureStack(c, b, field, ut, now);
             if (stack == null || stack.LayerCount == 0)
@@ -430,11 +434,12 @@ namespace ReDefinition.Atmospheres
                 return;
             }
             // cloud.motionScale (CloudMotion, default 1: unchanged) scales the clouds' drift for the cloud viewer; 0 holds them still.
-            renderer.Noise.Advance(dt * CloudMotion.Scale);
+            // (item 9.1: all three on the sky clock's step, lastDt; until then the real frame time, which ran on in pause and stayed at 1x under warp)
+            renderer.Noise.Advance(lastDt * CloudMotion.Scale);
             // THE CLOUDS TRAVEL WITH THE WIND (WOLKEN-KONZEPT F3): the field's clouds by the same wind and time step as the noise and the motion vectors.
-            for (int l = 0; l < CloudFieldDrift.MaxLayers; l++) CloudFieldDrift.Advance(l, fieldWindEast[l], fieldWindNorth[l], dt * CloudMotion.Scale);
+            for (int l = 0; l < CloudFieldDrift.MaxLayers; l++) CloudFieldDrift.Advance(l, fieldWindEast[l], fieldWindNorth[l], lastDt * CloudMotion.Scale);
             // THE CLOUDS LIVE (WOLKEN-KONZEPT F4): the living field's clock, on the same time step.
-            CloudFieldDrift.AdvanceLife(dt * CloudMotion.Scale);
+            CloudFieldDrift.AdvanceLife(lastDt * CloudMotion.Scale);
             if (!mapsPrimed)
             {
                 Stats.Why = "waiting for the first maps";

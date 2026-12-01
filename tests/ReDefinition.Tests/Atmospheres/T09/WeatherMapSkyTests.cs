@@ -48,7 +48,8 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 Assert.AreEqual(s, thick, 1e-4f, "thickness share " + s);
             }
             Assert.AreEqual(0f, WeatherMapSky.TypeForThickness(cu, 0, 3, 0f), "thinner than the thinnest type: the thinnest");
-            Assert.AreEqual(0.75f, WeatherMapSky.TypeForThickness(cu, 0, 3, 2f), 1e-6f, "deeper than the deepest: the deepest of the run (congestus)");
+            // (item 1b: seven types now, congestus is the fourth: 3/6)
+            Assert.AreEqual(3f / (cu.Types.Count - 1), WeatherMapSky.TypeForThickness(cu, 0, 3, 2f), 1e-6f, "deeper than the deepest: the deepest of the run (congestus)");
         }
 
         [TestMethod]
@@ -71,7 +72,8 @@ namespace ReDefinition.Tests.Atmospheres.T09
             WeatherMapSky.Result high = Build(layers, One(0f, 0.6f, 1500f, 1500f, 0.4f, 1f, 1f));
             Assert.AreEqual(0, high.Cover[0][0]);
             Assert.AreEqual(153, high.Cover[1][0]);
-            Assert.AreEqual(255, high.Type[1][0], "the middle sheet is the alto type");
+            // (item 1b: the alto type is the fifth of seven, 4/6, no longer the last)
+            Assert.AreEqual(170, high.Type[1][0], "the middle sheet is the alto type");
             Assert.AreEqual(153, high.Cover[3][0]);
             WeatherMapSky.Result low = Build(layers, One(0f, 0.6f, 1500f, 1500f, 0.8f, 0.5f, 0.5f));
             Assert.AreEqual(153, low.Cover[0][0]);

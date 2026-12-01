@@ -652,7 +652,12 @@ namespace ReDefinition.Atmospheres
             double ut = Planetarium.GetUniversalTime();
             int b = body.flightGlobalsIndex;
             // The same requests the pass makes (the times are the clock's, so they only confirm what the pass asked for).
-            if (!gf.GetMap(b, WeatherMapKind.Coverage, ut, freshProbe) || Math.Abs(freshProbe.Ut - ut) > FreshMapS) { why = "the shared cover map is not made for the clock's time yet"; return false; }
+            // (12-01: the times named, the gate's first starts after 1a + 1b failed here without them)
+            if (!gf.GetMap(b, WeatherMapKind.Coverage, ut, freshProbe) || Math.Abs(freshProbe.Ut - ut) > FreshMapS)
+            {
+                why = "the shared cover map is not made for the clock's time yet (map ut " + freshProbe.Ut.ToString("0") + ", clock ut " + ut.ToString("0") + ")";
+                return false;
+            }
             if (!gf.GetMap(b, WeatherMapKind.Precipitation, ut, freshProbe) || Math.Abs(freshProbe.Ut - ut) > FreshMapS) { why = "the precipitation map is not made for the clock's time yet"; return false; }
             for (int l = 0; l < stack.LayerCount; l++)
             {
