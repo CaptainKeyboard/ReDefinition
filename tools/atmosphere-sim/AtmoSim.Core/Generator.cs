@@ -26,6 +26,22 @@ namespace AtmoSim.Core
         public double Energy01, TopShare, TopPhysM;
     }
 
+    // One organised convective system (item 9 N7, konzepte/9.md section 3; WeatherGenerator.Systems): its values FROZEN AT BIRTH (place and time) and its place now.
+    // A system of row Row and column Col is born in the birth bucket Bucket at T0S; it moves with its row's steering wind (V_sys = the steering; the downshear
+    // propagation c_p of the concept is not built). Ascent per level at the place: Strength x env(age) x exp(-r2 / k), k = 1 (low), 1.44 (middle), 2.56 (high),
+    // r2 the ellipse distance (RadiusM along the axis AxisRad times Aspect, across it divided by Aspect).
+    public struct ConvectiveSystem
+    {
+        public long Row, Col, Bucket;
+        // The birth: time (s), place (rad), the belt's presence there and then (the existence draw lies below it), and the margin (presence - draw)
+        public double T0S, LatBirthRad, LonBirthRad, PresenceAtBirth, Margin;
+        public double LifeS, RadiusM, AxisRad, Aspect;
+        // The strength at birth: the core's ascent (ConvSystemAmp x the draw) times the ramp of the birth margin (no life envelope)
+        public double Strength;
+        // At the time asked: the centre (rad), the age (s) and the life envelope (0 to 1)
+        public double LatRad, LonRad, AgeS, Envelope;
+    }
+
     public enum PrecipKind { None = 0, Rain = 1, Sleet = 2, Snow = 3, Dust = 4 }
 
     public enum PrecipLevel { None = 0, Flurries = 1, Light = 2, Moderate = 3, Heavy = 4, Blizzard = 5 }
@@ -145,6 +161,11 @@ namespace AtmoSim.Core
             Body = body; Seed = seed; D = new BodyDerived(body);
             a = body.RadiusM;
             CellUpdraftMs = body.CellUpdraftScale * DMath.Sqrt(body.CellBuoyancyNumber * body.GravityMs2 * body.TropopauseM);
+            // item 9's systems: the row height (rad) and the rows a sample looks at: a system reaches sqrt(cut) x its largest radius x the largest aspect (1.8) rows
+            // from its centre, which lies within 0.35 rows of its row's centre (plus the half row of the sample's own place)
+            systemRowH = body.ConvSystemRowDepths * body.TropopauseM / a;
+            systemReach = (int)Math.Ceiling(DMath.Sqrt(SystemCutR2) * body.ConvSystemRadiusMax * SystemAspectMax + 0.85);
+            systemsOn = body.ConvSystemShare > 0.0 && body.ItczLift > 0.0 && systemRowH > 1.2 / SystemRowLimit;
             Grid = body.Grid ?? MapGen.Continents(180, 90, body.OceanFractionTarget, seed);
             fcrit = 2.0 * body.Omega * 0.20791169081775934; // f at 12 degrees: the Coriolis cap near the equator
             fx0 = fcrit * fcrit;
@@ -195,6 +216,14 @@ namespace AtmoSim.Core
             Frame f = tl;
             if (f == null) { f = new Frame(); tl = f; }
             if (f.Owner == this && f.Ut == ut) return f;
+            FillFrame(f, ut);
+            return f;
+        }
+
+        // The frame's time terms (no hemisphere set up; SetupHemisphere does that on demand). Also for a frame of its own (the systems' births, item 9 step 3), so the
+        // thread's sample frame is not overwritten.
+        private void FillFrame(Frame f, double ut)
+        {
             f.Owner = this; f.Ut = ut; f.Ready0 = false; f.Ready1 = false;
             double eps = Body.ObliquityRad, y = Body.YearS;
             double x = DMath.TwoPi * DMath.Frac(ut / y);
@@ -223,7 +252,6 @@ namespace AtmoSim.Core
                     f.Wp[k] = DMath.TwoPi * u + WaveK[k] * speed * ut / a;
                 }
             }
-            return f;
         }
 
         public double DeclinationLag(double ut)
@@ -922,75 +950,13 @@ namespace AtmoSim.Core
             // humidity proxy
             double e = DMath.Exp(0.07 * (tSurf - Body.SurfaceMeanK));
             double hT = e / (1.0 + e);
-            double beltLat = latRad - f.ItczLat;
-            double beltW2 = 0.04, subOff = 0.0, subW2 = 0.0256;
             bool r2itcz = Body.Round2Itcz;
-            if (r2itcz)
-            {
-                // Round 2: the belt meanders (four travelling longitude waves, up to 9 degrees), shifts further toward the summer hemisphere over land (monsoon), and varies in width;
-                // the subtropical dry zone meanders too and is wider
-                double sc = Body.ItczMeanderScale;
-                // the waves are evaluated where they matter: the belt within 51 degrees of its mean latitude (its widest Gaussian is below 0.005 there), the dry zone equatorward of 75 degrees (outside, both terms are below 1e-3)
-                double dl = beltLat < 0.0 ? -beltLat : beltLat;
-                if (dl < 0.9)
-                {
-                    double mer = sc * (0.060 * DMath.Sin(lonRad + f.Wp[0]) + 0.045 * DMath.Sin(2.0 * lonRad + f.Wp[1]) + 0.032 * DMath.Sin(3.0 * lonRad + f.Wp[2]) + 0.022 * DMath.Sin(4.0 * lonRad + f.Wp[3]));
-                    beltLat -= mer + 0.9 * f.ItczLat * (1.0 - moist);
-                    double wm = DMath.Clamp(1.0 + 0.40 * DMath.Sin(3.0 * lonRad + f.Wp[11]) + 0.25 * DMath.Sin(5.0 * lonRad + f.Wp[4]), 0.55, 1.6);
-                    beltW2 = 0.06 * wm * wm;
-                }
-                else beltLat = 9.0;
-                if (la < 1.3)
-                {
-                    subOff = sc * (0.08 * DMath.Sin(2.0 * lonRad + f.Wp[8]) + 0.06 * DMath.Sin(3.0 * lonRad + f.Wp[9]) + 0.04 * DMath.Sin(5.0 * lonRad + f.Wp[10]));
-                    subW2 = 0.0256 * (1.4 + 0.5 * DMath.Sin(4.0 * lonRad + f.Wp[12]));
-                }
-                else subW2 = 0.0256 * 1.4;
-            }
-            else if (Body.ItczWiggleRad != 0.0) beltLat -= Body.ItczWiggleRad * DMath.Sin(2.0 * lonRad + f.PhW);
-            double belt = DMath.Exp(-(beltLat * beltLat) / beltW2);
-            double sub;
-            {
-                double e1 = (D.Cells >= 2 ? D.Edge1 : 0.55) + subOff;
-                sub = DMath.Exp(-((la - e1) * (la - e1)) / subW2);
-            }
-            // Item 1b: the subtropical descent is the cells of the highs over the oceans, not a zonal belt (the land between them, the deserts, is cleared by their
-            // flanks and by the cell suppression below; the eastern flank over a cool sea holds 1a's inversion stratocumulus)
-            if (Body.SubtropicalHighs > 0 && D.Cells >= 2) sub = DMath.Max(0.4 * sub, HighsAt(latRad, lonRad, f.DLag));
-            if (ssw > 0.001)
-            {
-                double cosAng = DMath.Clamp(sinLat * sinDs + cosLat * cosDs * cosDl, -1.0, 1.0);
-                double ang = DMath.Acos(cosAng);
-                double beltSs = DMath.Exp(-(ang * ang) / 0.92);
-                belt = belt * (1.0 - ssw) + beltSs * ssw;
-                sub *= (1.0 - ssw);
-            }
+            double belt, sub, itczM;
+            BeltTerms(f, latRad, lonRad, la, sinLat, cosLat, moist, out belt, out sub, out itczM);
+            double beltMoist = r2itcz ? 0.2 + 0.8 * itczM : 0.5 + 0.5 * itczM;
             // Hrel: the relative-humidity proxy from the moisture source (lift brings air to saturation at any temperature);
             // the amount of water follows the temperature through h_T. humidity = h_T Hrel feeds the instability, dust and the profile;
             // the cloud and the stratiform rain are driven by hLift = Hrel (floor + (1 - floor) h_T) (floor 0 = the signed H).
-            // the waves of the ITCZ modulate its lift and (partly) its moisture, so the belt has structure along its length
-            double itczM = 1.0;
-            if (Body.ItczLift > 0.0 && belt > 0.02)
-            {
-                if (r2itcz)
-                {
-                    // clusters: five travelling waves, slanted against the belt axis, make the convergence zone a chain of patches with breaks between them
-                    double sCl = 0.50 * DMath.Sin(3.0 * lonRad + 2.5 * beltLat / 0.2 + f.Wp[2]) + 0.35 * DMath.Sin(5.0 * lonRad - 2.0 * beltLat / 0.2 + f.Wp[4])
-                        + 0.25 * DMath.Sin(8.0 * lonRad + 3.0 * beltLat / 0.2 + f.Wp[6]) + 0.15 * DMath.Sin(11.0 * lonRad + f.Wp[7]) + 0.20 * DMath.Sin(7.0 * lonRad - 3.5 * beltLat / 0.2 + f.Wp[13]);
-                    if (Body.Round3Itcz)
-                    {
-                        // Round 3: the patches sit inside clusters with a common envelope (a broad pattern of wavenumbers 2 and 3, 60 to 90 degrees of longitude), the transition of a patch is wide
-                        // (a soft core, no pearl) and between the clusters only a weak remainder of the patches stays
-                        double sEnv = 0.6 * DMath.Sin(2.0 * lonRad + f.Wp[1]) + 0.4 * DMath.Sin(3.0 * lonRad + f.Wp[11]);
-                        double env = DMath.SmoothStep(Body.ItczEnvelopeLo, Body.ItczEnvelopeHi, sEnv);
-                        double patch = DMath.SmoothStep(Body.ItczClusterLo, Body.ItczClusterHi, sCl);
-                        itczM = env * (0.35 + 0.65 * patch) + (1.0 - env) * Body.ItczOffClusterFloor * patch;
-                    }
-                    else itczM = DMath.SmoothStep(Body.ItczBreakLo, Body.ItczBreakHi, sCl);
-                }
-                else itczM = DMath.Clamp(0.45 + 0.55 * (0.6 * DMath.Sin(3.0 * lonRad + f.Ph3) + 0.4 * DMath.Sin(5.0 * lonRad + f.Ph5)), 0.0, 1.0);
-            }
-            double beltMoist = r2itcz ? 0.2 + 0.8 * itczM : 0.5 + 0.5 * itczM;
             // ha: the surface's moisture source (0.04 over the driest land, the round-7 line); haLift: the moisture the lift works on, with the land floor of F1-D8 (the oceans' water
             // carried inland to the storm tracks' decks). The floor acts on the cloud driver only: in the surface humidity (the humidity map, read as the relative humidity by the fog
             // rule's dew-point spread, the instability, the moisture index) it put the coastal tropics at 0.91 and daytime fog on the whole launch site (PRUEFPROTOKOLL 452).
@@ -1021,9 +987,9 @@ namespace AtmoSim.Core
             // (step 3b, 12-01: the convergence belt lifts through its organised convective systems, item 9 N7: clusters with gaps, where the belt and its cluster
             // patches make them likely; the belt's own smooth lift into the levels is gone, PRUEFPROTOKOLL 465. The belt's bulk lift above (uplift) stays for the
             // cells' convergence term and the profile.)
-            double pSys = Body.ItczLift > 0.0 && belt > 0.02 ? belt * (0.4 + 0.6 * itczM) : 0.0;
+            // (step 3, 12-01: a system's existence is its birth's, not the sample's presence: it is whole wherever it reaches)
             double sysL, sysM, sysH;
-            ConvectiveSystems(latRad, lonRad, ut, pSys, out sysL, out sysM, out sysH);
+            ConvectiveSystems(latRad, lonRad, ut, out sysL, out sysM, out sysH);
             double asc = DMath.Min(1.4, tOut.AscentLow * eqwT * keep + sysL);
             double ascMid = DMath.Min(1.4, tOut.AscentMid * eqwT * keep + sysM);
             // the descent, in every sample (a high, the subtropical descent, the dry slot, and the polar descent over ice land: the caps' clear areas, 1a section 3)
@@ -1186,12 +1152,12 @@ namespace AtmoSim.Core
                 // the convective systems' ascent at the four neighbours (step 3b: their edges are as steep as the templates')
                 double eL = 0, eM = 0, eH = 0, wL = 0, wM = 0, wH = 0, nL = 0, nM = 0, nH = 0, xL = 0, xM = 0, xH = 0;
                 // (only where a system reaches the place: beyond the anvil's cut, e^-6, the neighbours hold at most that much; the timing gate 12-01)
-                if (pSys > 0.0 && sysL + sysM + sysH > 1e-3)
+                if (sysL + sysM + sysH > 1e-3)
                 {
-                    ConvectiveSystems(latRad, lonRad + hLon, ut, pSys, out eL, out eM, out eH);
-                    ConvectiveSystems(latRad, lonRad - hLon, ut, pSys, out wL, out wM, out wH);
-                    ConvectiveSystems(latRad + hLat, lonRad, ut, pSys, out nL, out nM, out nH);
-                    ConvectiveSystems(latRad - hLat, lonRad, ut, pSys, out xL, out xM, out xH);
+                    ConvectiveSystems(latRad, lonRad + hLon, ut, out eL, out eM, out eH);
+                    ConvectiveSystems(latRad, lonRad - hLon, ut, out wL, out wM, out wH);
+                    ConvectiveSystems(latRad + hLat, lonRad, ut, out nL, out nM, out nH);
+                    ConvectiveSystems(latRad - hLat, lonRad, ut, out xL, out xM, out xH);
                 }
                 double k = eqwT * keep;
                 double g = texel / (dd * 3.4641016151377544);   // |grad A| x texel / sqrt(12), from differences over dd
@@ -1587,6 +1553,77 @@ namespace AtmoSim.Core
             return weight == 1.0 ? DMath.Sqrt(x) : DMath.Pow(x, 0.5 * weight);
         }
 
+        // The convergence belt and the subtropical descent at a place for a frame's time (Sample's terms; also read at a convective system's birth place and time,
+        // item 9 step 3): belt, the belt's presence (0 to 1); sub, the subtropical descent; itczM, the belt's cluster modulation (1 off the belt).
+        private void BeltTerms(Frame f, double latRad, double lonRad, double la, double sinLat, double cosLat, double moist, out double belt, out double sub, out double itczM)
+        {
+            double ssw = D.SubSolarWeight;
+            bool r2itcz = Body.Round2Itcz;
+            double beltLat = latRad - f.ItczLat;
+            double beltW2 = 0.04, subOff = 0.0, subW2 = 0.0256;
+            if (r2itcz)
+            {
+                // Round 2: the belt meanders (four travelling longitude waves, up to 9 degrees), shifts further toward the summer hemisphere over land (monsoon), and varies in width;
+                // the subtropical dry zone meanders too and is wider
+                double sc = Body.ItczMeanderScale;
+                // the waves are evaluated where they matter: the belt within 51 degrees of its mean latitude (its widest Gaussian is below 0.005 there), the dry zone equatorward of 75 degrees (outside, both terms are below 1e-3)
+                double dl = beltLat < 0.0 ? -beltLat : beltLat;
+                if (dl < 0.9)
+                {
+                    double mer = sc * (0.060 * DMath.Sin(lonRad + f.Wp[0]) + 0.045 * DMath.Sin(2.0 * lonRad + f.Wp[1]) + 0.032 * DMath.Sin(3.0 * lonRad + f.Wp[2]) + 0.022 * DMath.Sin(4.0 * lonRad + f.Wp[3]));
+                    beltLat -= mer + 0.9 * f.ItczLat * (1.0 - moist);
+                    double wm = DMath.Clamp(1.0 + 0.40 * DMath.Sin(3.0 * lonRad + f.Wp[11]) + 0.25 * DMath.Sin(5.0 * lonRad + f.Wp[4]), 0.55, 1.6);
+                    beltW2 = 0.06 * wm * wm;
+                }
+                else beltLat = 9.0;
+                if (la < 1.3)
+                {
+                    subOff = sc * (0.08 * DMath.Sin(2.0 * lonRad + f.Wp[8]) + 0.06 * DMath.Sin(3.0 * lonRad + f.Wp[9]) + 0.04 * DMath.Sin(5.0 * lonRad + f.Wp[10]));
+                    subW2 = 0.0256 * (1.4 + 0.5 * DMath.Sin(4.0 * lonRad + f.Wp[12]));
+                }
+                else subW2 = 0.0256 * 1.4;
+            }
+            else if (Body.ItczWiggleRad != 0.0) beltLat -= Body.ItczWiggleRad * DMath.Sin(2.0 * lonRad + f.PhW);
+            belt = DMath.Exp(-(beltLat * beltLat) / beltW2);
+            {
+                double e1 = (D.Cells >= 2 ? D.Edge1 : 0.55) + subOff;
+                sub = DMath.Exp(-((la - e1) * (la - e1)) / subW2);
+            }
+            // Item 1b: the subtropical descent is the cells of the highs over the oceans, not a zonal belt (the land between them, the deserts, is cleared by their
+            // flanks and by the cell suppression below; the eastern flank over a cool sea holds 1a's inversion stratocumulus)
+            if (Body.SubtropicalHighs > 0 && D.Cells >= 2) sub = DMath.Max(0.4 * sub, HighsAt(latRad, lonRad, f.DLag));
+            if (ssw > 0.001)
+            {
+                double cosAng = DMath.Clamp(sinLat * f.SinDLand + cosLat * f.CosDLand * DMath.Cos(f.SunLon - lonRad), -1.0, 1.0);
+                double ang = DMath.Acos(cosAng);
+                double beltSs = DMath.Exp(-(ang * ang) / 0.92);
+                belt = belt * (1.0 - ssw) + beltSs * ssw;
+                sub *= (1.0 - ssw);
+            }
+            // the waves of the ITCZ modulate its lift and (partly) its moisture, so the belt has structure along its length
+            itczM = 1.0;
+            if (Body.ItczLift > 0.0 && belt > 0.02)
+            {
+                if (r2itcz)
+                {
+                    // clusters: five travelling waves, slanted against the belt axis, make the convergence zone a chain of patches with breaks between them
+                    double sCl = 0.50 * DMath.Sin(3.0 * lonRad + 2.5 * beltLat / 0.2 + f.Wp[2]) + 0.35 * DMath.Sin(5.0 * lonRad - 2.0 * beltLat / 0.2 + f.Wp[4])
+                        + 0.25 * DMath.Sin(8.0 * lonRad + 3.0 * beltLat / 0.2 + f.Wp[6]) + 0.15 * DMath.Sin(11.0 * lonRad + f.Wp[7]) + 0.20 * DMath.Sin(7.0 * lonRad - 3.5 * beltLat / 0.2 + f.Wp[13]);
+                    if (Body.Round3Itcz)
+                    {
+                        // Round 3: the patches sit inside clusters with a common envelope (a broad pattern of wavenumbers 2 and 3, 60 to 90 degrees of longitude), the transition of a patch is wide
+                        // (a soft core, no pearl) and between the clusters only a weak remainder of the patches stays
+                        double sEnv = 0.6 * DMath.Sin(2.0 * lonRad + f.Wp[1]) + 0.4 * DMath.Sin(3.0 * lonRad + f.Wp[11]);
+                        double env = DMath.SmoothStep(Body.ItczEnvelopeLo, Body.ItczEnvelopeHi, sEnv);
+                        double patch = DMath.SmoothStep(Body.ItczClusterLo, Body.ItczClusterHi, sCl);
+                        itczM = env * (0.35 + 0.65 * patch) + (1.0 - env) * Body.ItczOffClusterFloor * patch;
+                    }
+                    else itczM = DMath.SmoothStep(Body.ItczBreakLo, Body.ItczBreakHi, sCl);
+                }
+                else itczM = DMath.Clamp(0.45 + 0.55 * (0.6 * DMath.Sin(3.0 * lonRad + f.Ph3) + 0.4 * DMath.Sin(5.0 * lonRad + f.Ph5)), 0.0, 1.0);
+            }
+        }
+
         // The updraft of a full-strength cell of this body in m/s: sqrt(B g H) times the body's multiplier (BodyParams.CellBuoyancyNumber, CellUpdraftScale), made once with the generator.
         public readonly double CellUpdraftMs;
 
@@ -1597,75 +1634,314 @@ namespace AtmoSim.Core
         // ITEM 9 N7 FOR THE TROPICS (konzepte/9.md section 3, step 3b of the building order, 12-01): the organised convective systems, the clusters of the
         // convergence zone with gaps between them (owner-ref full-disk-africa: the tropics are separate clusters and scattered cumulus, not a sheet; PRUEFPROTOKOLL
         // 465). Sites on rows ConvSystemRowDepths troposphere depths high that co-move with the row's steering wind, as the cells' lattice; one draw per site and
-        // birth bucket of ConvSystemBucketS: a system exists where the draw lies below pSys (the belt's presence at the place, ramped over its margin, so it fades
-        // in and out instead of switching). Life 6 to 18 h with a quarter-life rise and fall; an ellipse of 0.18 to 0.42 of the row, at a hashed angle and aspect.
+        // birth bucket of ConvSystemBucketS: a system exists where the draw lies below the belt's presence at its birth place and time (SystemPresence; its
+        // strength ramped over that margin). Life 6 to 18 h with a quarter-life rise and fall; an ellipse of 0.18 to 0.42 of the row, at a hashed angle and aspect.
         // Its ascent per level (into 1a's budget, I7): the low level from the towers' core, the middle level a wider core (the trailing stratiform), the high
         // level the widest (the anvil shield). The largest system wins per level. A pure function of the place and the time.
+        // ITEM 9 STEP 3 (the N7 list, 12-01): every value of a system is FROZEN AT BIRTH: it exists where its draw lies below the belt's presence at its birth place
+        // and time (until then at the sample's place and time, so a system was cut wherever the belt's presence fell below its draw: an edge across it), and its
+        // strength's ramp is the birth margin's. Until then a sample looked at the 3 x 3 sites around it, so a system wider than a site and a half (a radius of up to
+        // 0.42 rows x an aspect of 1.8, cut at r2 = 15.4: up to 3 rows from its centre) ended on the search square's straight edges.
+        // THE SEARCH COSTS NOTHING PER TIME (12-01, PRUEFPROTOKOLL 504): a system moves with its row's steering, so in its row's co-moving frame it stands still. Per
+        // row the systems of the buckets that can live at a time sit in a column index of that frame (SystemRowAt: per bucket and row, made once and shared by the
+        // threads; the births per bucket and row likewise, RowBirthsOf). A sample looks at the rows in reach and in each at its own co-moving column only. (A first
+        // version kept the systems alive at ONE time in a grid per thread and rebuilt it for every new time: the surface layer's series, a sample per site and
+        // 6-hour step, rebuilt it for every sample, and after the gate's 28-day jump the map worker took tens of seconds; the weather maps did not settle.)
         // The children (towers), the disc-union shields and the overshooting tops are 9's step 4; until then the towers are the cells' lattice.
-        private void ConvectiveSystems(double lat, double lon, double ut, double pSys, out double aL, out double aM, out double aH)
+        private void ConvectiveSystems(double lat, double lon, double ut, out double aL, out double aM, out double aH)
         {
             aL = aM = aH = 0.0;
-            if (!(pSys > 0.0) || !(Body.ConvSystemShare > 0.0)) return;
-            double ls = Body.ConvSystemRowDepths * Body.TropopauseM;
-            double rowH = ls / a;
-            double bucketS = Body.ConvSystemBucketS;
-            double bucketF = DMath.Floor(ut / bucketS);
+            if (!systemsOn) return;
+            double rowH = systemRowH;
             long j0 = (long)DMath.Floor(lat / rowH);
-            double lifeMin = Body.ConvSystemLifeMinH * 3600.0, lifeSpan = (Body.ConvSystemLifeMaxH - Body.ConvSystemLifeMinH) * 3600.0;
-            // (a system born late in a bucket lives into the next two)
-            // (a system born at the end of bucket b - k ends before bucket b's start once (k - 1) buckets exceed the longest life: k = 1 + floor(life / bucket))
-            int backs = 1 + (int)DMath.Floor((lifeMin + lifeSpan) / bucketS);
-            for (int dj = -1; dj <= 1; dj++)
+            long bucketF = (long)DMath.Floor(ut / Body.ConvSystemBucketS);
+            for (long j = j0 - systemReach; j <= j0 + systemReach; j++)
             {
-                long j = j0 + dj;
+                double latC = (j + 0.5) * rowH;
+                if (latC > SystemLatMax || latC < -SystemLatMax) continue;
+                SystemRow row = SystemRowAt(bucketF, j);
+                if (row.Count == 0) continue;
+                double lonL = DMath.WrapPi(lon - row.Rate * ut);
+                int col = (int)DMath.Floor((lonL + DMath.Pi) / row.DLon);
+                if (col >= row.Nj) col = row.Nj - 1;
+                if (col < 0) col = 0;
+                for (int q = row.ColStart[col], qe = row.ColStart[col + 1]; q < qe; q++)
+                {
+                    SystemEntry e = row.Items[row.ColItems[q]];
+                    double age = ut - e.T0S;
+                    if (age <= 0.0 || age >= e.LifeS) continue;
+                    double dx = a * row.CosC * DMath.WrapPi(lonL - e.LonL), dy = a * (lat - e.Lat);
+                    double px = (dx * e.Ca + dy * e.Sa) * e.InvAlong, py = (-dx * e.Sa + dy * e.Ca) * e.InvAcross;
+                    double r2 = px * px + py * py;
+                    // (the anvil's Gaussian is below e^-6 beyond r2 = 6 x 2.56)
+                    if (r2 > SystemCutR2) continue;
+                    double u = age / e.LifeS;
+                    double s = e.Strength * DMath.SmoothStep(0.0, 0.25, u) * (1.0 - DMath.SmoothStep(0.75, 1.0, u));
+                    double l = s * DMath.Exp(-r2), m = s * DMath.Exp(-r2 / 1.44), hh = s * DMath.Exp(-r2 / 2.56);
+                    if (l > aL) aL = l;
+                    if (m > aM) aM = m;
+                    if (hh > aH) aH = hh;
+                }
+            }
+        }
+
+        public const double SystemCutR2 = 15.4;
+        // the largest aspect of a system's ellipse (1 + 0.8 x a draw), the rows' latitude limit, and the most rows a body's systems may have on either side of the
+        // equator (a smaller row height leaves the systems off: the index's keys hold the row in 16 bits)
+        private const double SystemAspectMax = 1.8, SystemLatMax = 1.2;
+        private const int SystemRowLimit = 30000;
+        private readonly double systemRowH;
+        private readonly int systemReach;
+        private readonly bool systemsOn;
+
+        // The systems' ascent per level at a place (what Sample adds to 1a's budget): for tests and the offline measures
+        public void SystemAscent(double latRad, double lonRad, double ut, out double low, out double mid, out double high)
+        {
+            ConvectiveSystems(latRad, lonRad, ut, out low, out mid, out high);
+        }
+
+        // The presence of organised convection the belt gives at a place (Sample's pSys; the systems' existence draw lies below ConvSystemShare times it at birth)
+        private double SystemPresence(double belt, double itczM)
+        {
+            return Body.ItczLift > 0.0 && belt > 0.02 ? belt * (0.4 + 0.6 * itczM) : 0.0;
+        }
+
+        // One system of a row in the row's co-moving frame (its frozen values and the numbers of the sample's ellipse test)
+        private struct SystemEntry
+        {
+            public double T0S, LifeS, Lat, LonL, Ca, Sa, InvAlong, InvAcross, Strength;
+        }
+
+        // The births of one bucket in one row: a slot of a thread's table, overwritten when another (bucket, row) maps to it. Its arrays only grow (a sample
+        // allocates nothing once the slots have their sizes: C25's ASampleAllocatesNothingInSteadyState)
+        private sealed class RowBirths
+        {
+            public WeatherGenerator Owner;
+            public long Key = long.MinValue;
+            public int Count;
+            public ConvectiveSystem[] Born = new ConvectiveSystem[8];
+            // (each one's co-moving longitude LonL is its site's centre; its place at time t is LonL + Rate t)
+            public SystemEntry[] Entries = new SystemEntry[8];
+        }
+
+        // The systems of one row that can be alive in the birth bucket bucketF (born in bucketF - backs .. bucketF), indexed by the co-moving column whose span
+        // their cut ellipse's bounding circle reaches: a slot of a thread's table, like RowBirths
+        private sealed class SystemRow
+        {
+            public WeatherGenerator Owner;
+            public long Key = long.MinValue;
+            public double Rate, DLon, CosC;
+            public int Nj, Count;
+            public SystemEntry[] Items = new SystemEntry[8];
+            public ConvectiveSystem[] Systems = new ConvectiveSystem[8];
+            public int[] ColStart = new int[8], ColItems = new int[16], Lo = new int[8], N = new int[8], Cursor = new int[8];
+        }
+
+        // each thread's tables (direct-mapped by the key; the work is per thread, so no lock and nothing shared). DESIGN (PRUEFPROTOKOLL 504, 505): nothing in them
+        // depends on the time asked, only on the bucket, so a caller that walks through times (the surface layer's series) rebuilds a slot only per new bucket.
+        // (the series of a surface site walks about 60 buckets x 9 rows; the next site walks the same keys, so the tables hold that many and more; a slot of a row
+        // without systems keeps its first small arrays)
+        private const int RowSlotBits = 12, BirthSlotBits = 12;
+        [ThreadStatic] private static SystemRow[] rowTable;
+        [ThreadStatic] private static RowBirths[] birthTable;
+        [ThreadStatic] private static Frame birthFrame;
+
+        private static long SystemKey(long bucket, long row) { return bucket * 65536L + (row + 32768L); }
+
+        private static int SlotOf(long key, int bits) { return (int)(unchecked((ulong)key * 0x9E3779B97F4A7C15UL) >> (64 - bits)); }
+
+        // The co-moving column index of a row for the birth bucket bucketF (valid until the thread asks for another row that maps to the same slot)
+        private SystemRow SystemRowAt(long bucketF, long j)
+        {
+            long key = SystemKey(bucketF, j);
+            SystemRow[] table = rowTable;
+            if (table == null) { table = new SystemRow[1 << RowSlotBits]; rowTable = table; }
+            int slot = SlotOf(key, RowSlotBits);
+            SystemRow row = table[slot];
+            if (row == null) { row = new SystemRow(); table[slot] = row; }
+            if (row.Owner == this && row.Key == key) return row;
+            BuildSystemRow(bucketF, j, key, row);
+            return row;
+        }
+
+        // the array with room for `need` elements, its contents kept (the same array where it has the room)
+        private static T[] Grown<T>(T[] array, int need)
+        {
+            if (array.Length >= need) return array;
+            var grown = new T[Math.Max(need, 2 * array.Length)];
+            Array.Copy(array, grown, array.Length);
+            return grown;
+        }
+
+        private void BuildSystemRow(long bucketF, long j, long key, SystemRow row)
+        {
+            double rowH = systemRowH;
+            double latC = (j + 0.5) * rowH;
+            double cosC = DMath.Cos(latC);
+            long nj = (long)DMath.Floor(DMath.TwoPi * cosC / rowH);
+            if (nj < 1) nj = 1;
+            // (the key last: a failure part way leaves the slot unmatched)
+            row.Owner = null;
+            row.CosC = cosC; row.Nj = (int)nj; row.DLon = DMath.TwoPi / nj;
+            row.Rate = RowSteerMs(latC < 0 ? -latC : latC) / (a * cosC);
+            // (a system born at the end of bucket b - k ends before bucket b's start once (k - 1) buckets exceed the longest life: k = 1 + floor(life / bucket))
+            int backs = 1 + (int)DMath.Floor(Body.ConvSystemLifeMaxH * 3600.0 / Body.ConvSystemBucketS);
+            int count = 0;
+            for (int back = 0; back <= backs; back++)
+            {
+                // (copied at once: the next bucket's births may take the same slot of the births table)
+                RowBirths rb = RowBirthsOf(bucketF - back, j);
+                row.Items = Grown(row.Items, count + rb.Count);
+                row.Systems = Grown(row.Systems, count + rb.Count);
+                for (int k = 0; k < rb.Count; k++) { row.Items[count] = rb.Entries[k]; row.Systems[count] = rb.Born[k]; count++; }
+            }
+            row.Count = count;
+            int nCols = row.Nj;
+            row.ColStart = Grown(row.ColStart, nCols + 1);
+            Array.Clear(row.ColStart, 0, nCols + 1);
+            row.Lo = Grown(row.Lo, count);
+            row.N = Grown(row.N, count);
+            // the columns each reaches: the cut ellipse's bounding circle, its major semi-axis (radius x aspect) times sqrt(cut), as a co-moving longitude span (the x
+            // distance is a cosC dlon with the row's cos, as the sample measures it)
+            double cut = DMath.Sqrt(SystemCutR2);
+            for (int k = 0; k < count; k++)
+            {
+                double hw = cut * row.Systems[k].RadiusM * row.Systems[k].Aspect / (a * cosC);
+                if (hw >= DMath.Pi) { row.Lo[k] = 0; row.N[k] = nCols; }
+                else
+                {
+                    double lonL = row.Items[k].LonL;
+                    int i0 = (int)DMath.Floor((lonL - hw + DMath.Pi) / row.DLon), i1 = (int)DMath.Floor((lonL + hw + DMath.Pi) / row.DLon);
+                    row.Lo[k] = i0; row.N[k] = Math.Min(nCols, i1 - i0 + 1);
+                }
+                for (int q = 0; q < row.N[k]; q++) row.ColStart[(((row.Lo[k] + q) % nCols) + nCols) % nCols + 1]++;
+            }
+            for (int c = 0; c < nCols; c++) row.ColStart[c + 1] += row.ColStart[c];
+            row.ColItems = Grown(row.ColItems, row.ColStart[nCols]);
+            row.Cursor = Grown(row.Cursor, nCols);
+            Array.Copy(row.ColStart, row.Cursor, nCols);
+            for (int k = 0; k < count; k++)
+                for (int q = 0; q < row.N[k]; q++) row.ColItems[row.Cursor[(((row.Lo[k] + q) % nCols) + nCols) % nCols]++] = k;
+            row.Key = key;
+            row.Owner = this;
+        }
+
+        private RowBirths RowBirthsOf(long bucket, long j)
+        {
+            long key = SystemKey(bucket, j);
+            RowBirths[] table = birthTable;
+            if (table == null) { table = new RowBirths[1 << BirthSlotBits]; birthTable = table; }
+            int slot = SlotOf(key, BirthSlotBits);
+            RowBirths rb = table[slot];
+            if (rb == null) { rb = new RowBirths(); table[slot] = rb; }
+            if (rb.Owner == this && rb.Key == key) return rb;
+            BuildRowBirths(bucket, j, key, rb);
+            return rb;
+        }
+
+        // The organised convective systems alive at a time (item 9 N7; the systems the samples read): added to `into` (not cleared), with their centres, ages and
+        // life envelopes at ut. Returns the number added.
+        public int Systems(double ut, List<ConvectiveSystem> into)
+        {
+            if (into == null || !systemsOn) return 0;
+            long bucketF = (long)DMath.Floor(ut / Body.ConvSystemBucketS);
+            int added = 0;
+            long jMin = (long)DMath.Floor(-SystemLatMax / systemRowH) - 1, jMax = (long)DMath.Floor(SystemLatMax / systemRowH) + 1;
+            for (long j = jMin; j <= jMax; j++)
+            {
+                double latC = (j + 0.5) * systemRowH;
+                if (latC > SystemLatMax || latC < -SystemLatMax) continue;
+                SystemRow row = SystemRowAt(bucketF, j);
+                for (int k = 0; k < row.Count; k++)
+                {
+                    SystemEntry e = row.Items[k];
+                    double age = ut - e.T0S;
+                    if (age <= 0.0 || age >= e.LifeS) continue;
+                    double u = age / e.LifeS;
+                    ConvectiveSystem sy = row.Systems[k];
+                    sy.AgeS = age;
+                    sy.Envelope = DMath.SmoothStep(0.0, 0.25, u) * (1.0 - DMath.SmoothStep(0.75, 1.0, u));
+                    sy.LatRad = e.Lat;
+                    sy.LonRad = DMath.WrapPi(e.LonL + row.Rate * ut);
+                    into.Add(sy);
+                    added++;
+                }
+            }
+            return added;
+        }
+
+        // The births of bucket `bucket` in row j: per site of the row a system or none, with its frozen values
+        private void BuildRowBirths(long bucket, long j, long key, RowBirths into)
+        {
+            Frame bf = birthFrame;
+            if (bf == null) { bf = new Frame(); birthFrame = bf; }
+            into.Owner = null;
+            into.Count = 0;
+            double ls = Body.ConvSystemRowDepths * Body.TropopauseM;
+            double rowH = systemRowH;
+            double bucketS = Body.ConvSystemBucketS;
+            double bucketStartS = bucket * bucketS;
+            double lifeMin = Body.ConvSystemLifeMinH * 3600.0, lifeSpan = (Body.ConvSystemLifeMaxH - Body.ConvSystemLifeMinH) * 3600.0;
+            {
                 double latC = (j + 0.5) * rowH;
                 double latAbs = latC < 0 ? -latC : latC;
-                if (latAbs > 1.2) continue;
                 double cosC = DMath.Cos(latC);
                 long nj = (long)DMath.Floor(DMath.TwoPi * cosC / rowH);
                 if (nj < 1) nj = 1;
                 double dlon = DMath.TwoPi / nj;
-                double idx = latAbs * (180.0 / DMath.Pi) * 2.0;
-                int i0t = (int)idx; if (i0t > 179) i0t = 179;
-                double tt = idx - i0t;
-                double steer = D.SteerMs[i0t] * (1.0 - tt) + D.SteerMs[i0t + 1] * tt;
-                double shift = DMath.WrapPi(steer * ut / (a * cosC));
-                double lonL = DMath.WrapPi(lon - shift);
-                double fi = DMath.Floor((lonL + DMath.Pi) / dlon);
-                for (int di = -1; di <= 1; di++)
+                double steer = RowSteerMs(latAbs);
+                for (long ci = 0; latAbs <= SystemLatMax && ci < nj; ci++)
                 {
-                    long i = (long)fi + di;
-                    long ci = ((i % nj) + nj) % nj;
-                    for (int back = 0; back <= backs; back++)
+                    ulong hs = Hash.Of(Seed ^ 0x5157E3A7UL, j, ci, bucket);
+                    double draw = Hash.Draw(hs, 0);
+                    // (the presence is at most 1: a draw above the share cannot exist; saves the birth frame for most sites)
+                    if (draw >= Body.ConvSystemShare) continue;
+                    double t0 = bucketStartS + bucketS * Hash.Draw(hs, 2);
+                    // the birth place: the site's centre in its row's co-moving frame, at the birth time in the body's longitude
+                    double cLonL = -DMath.Pi + (ci + 0.5 + 0.7 * (Hash.Draw(hs, 3) - 0.5)) * dlon;
+                    double cLat = latC + 0.7 * (Hash.Draw(hs, 4) - 0.5) * rowH;
+                    double lon0 = DMath.WrapPi(cLonL + steer * t0 / (a * cosC));
+                    if (!(bf.Owner == this && bf.Ut == t0)) FillFrame(bf, t0);
+                    double oc0, moist0;
+                    Grid.Lookup(cLat, lon0, out oc0, out moist0);
+                    double belt0, sub0, itczM0;
+                    BeltTerms(bf, cLat, lon0, cLat < 0 ? -cLat : cLat, DMath.Sin(cLat), DMath.Cos(cLat), moist0, out belt0, out sub0, out itczM0);
+                    double pres = SystemPresence(belt0, itczM0);
+                    double margin = Body.ConvSystemShare * pres - draw;
+                    if (margin <= 0.0) continue;
+                    var sy = new ConvectiveSystem
                     {
-                        double bucketStartS = (bucketF - back) * bucketS;
-                        ulong hs = Hash.Of(Seed ^ 0x5157E3A7UL, j, ci, (long)(bucketF - back));
-                        double margin = Body.ConvSystemShare * pSys - Hash.Draw(hs, 0);
-                        if (margin <= 0.0) continue;
-                        double life = lifeMin + lifeSpan * Hash.Draw(hs, 1);
-                        double age = ut - (bucketStartS + bucketS * Hash.Draw(hs, 2));
-                        if (age <= 0.0 || age >= life) continue;
-                        double u = age / life;
-                        double env = DMath.SmoothStep(0.0, 0.25, u) * (1.0 - DMath.SmoothStep(0.75, 1.0, u));
-                        double cLon = -DMath.Pi + (ci + 0.5 + 0.7 * (Hash.Draw(hs, 3) - 0.5)) * dlon;
-                        double cLat = latC + 0.7 * (Hash.Draw(hs, 4) - 0.5) * rowH;
-                        double dx = a * cosC * DMath.WrapPi(lonL - cLon), dy = a * (lat - cLat);
-                        double rad = ls * (Body.ConvSystemRadiusMin + (Body.ConvSystemRadiusMax - Body.ConvSystemRadiusMin) * Hash.Draw(hs, 5));
+                        Row = j, Col = ci, Bucket = bucket,
+                        T0S = t0, LatBirthRad = cLat, LonBirthRad = lon0, PresenceAtBirth = pres, Margin = margin,
+                        LifeS = lifeMin + lifeSpan * Hash.Draw(hs, 1),
+                        RadiusM = ls * (Body.ConvSystemRadiusMin + (Body.ConvSystemRadiusMax - Body.ConvSystemRadiusMin) * Hash.Draw(hs, 5)),
                         // the ellipse: aspect 1 to 1.8 at a hashed angle (a cluster is seldom round)
-                        double ang = DMath.Pi * Hash.Draw(hs, 6), asp = 1.0 + 0.8 * Hash.Draw(hs, 7);
-                        double ca = DMath.Cos(ang), sa = DMath.Sin(ang);
-                        double px = (dx * ca + dy * sa) / (rad * asp), py = (-dx * sa + dy * ca) * asp / rad;
-                        double r2 = px * px + py * py;
-                        // (the anvil's Gaussian is below e^-6 beyond r2 = 6 x 2.56)
-                        if (r2 > 15.4) continue;
-                        double s = Body.ConvSystemAmp * (0.75 + 0.5 * Hash.Draw(hs, 8)) * env * DMath.SmoothStep(0.0, 0.1, margin);
-                        double l = s * DMath.Exp(-r2), m = s * DMath.Exp(-r2 / 1.44), hh = s * DMath.Exp(-r2 / 2.56);
-                        if (l > aL) aL = l;
-                        if (m > aM) aM = m;
-                        if (hh > aH) aH = hh;
-                    }
+                        AxisRad = DMath.Pi * Hash.Draw(hs, 6), Aspect = 1.0 + 0.8 * Hash.Draw(hs, 7),
+                        Strength = Body.ConvSystemAmp * (0.75 + 0.5 * Hash.Draw(hs, 8)) * DMath.SmoothStep(0.0, 0.1, margin),
+                        LatRad = cLat, LonRad = lon0
+                    };
+                    into.Born = Grown(into.Born, into.Count + 1);
+                    into.Entries = Grown(into.Entries, into.Count + 1);
+                    into.Born[into.Count] = sy;
+                    into.Entries[into.Count] = new SystemEntry
+                    {
+                        T0S = sy.T0S, LifeS = sy.LifeS, Lat = cLat, LonL = cLonL, Ca = DMath.Cos(sy.AxisRad), Sa = DMath.Sin(sy.AxisRad),
+                        InvAlong = 1.0 / (sy.RadiusM * sy.Aspect), InvAcross = sy.Aspect / sy.RadiusM, Strength = sy.Strength
+                    };
+                    into.Count++;
                 }
             }
+            into.Key = key;
+            into.Owner = this;
+        }
+
+        // The zonal steering wind of a row (m/s) at |latitude| latAbs (rad), from the body's table (the cells' and the systems' rows move with it)
+        private double RowSteerMs(double latAbs)
+        {
+            double idx = latAbs * (180.0 / DMath.Pi) * 2.0;
+            int i0t = (int)idx; if (i0t > 179) i0t = 179;
+            double tt = idx - i0t;
+            return D.SteerMs[i0t] * (1.0 - tt) + D.SteerMs[i0t + 1] * tt;
         }
 
         private double CellStrength(double lat, double lon, double ut, double pcell, bool sky, out double tower, out double phase, out double life, out double towerReach)

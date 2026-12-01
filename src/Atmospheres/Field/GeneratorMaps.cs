@@ -390,7 +390,8 @@ namespace ReDefinition.Atmospheres
                 {
                     if (float.IsNaN(target[i]) || float.IsInfinity(target[i]))
                     {
-                        s.Trip();
+                        // (12-01: the three trips of the worker said nothing; a gate start lost its weather maps without a line)
+                        if (s.Trip()) field.Say("generator maps: a layer map of body " + bodyIndex + " at " + height.ToString("0") + " m, UT " + ut.ToString("0") + ", met a value that is not finite at texel " + i + " (" + target[i] + "); the body is frozen to its climatology");
                         return false;
                     }
                 }
@@ -469,7 +470,7 @@ namespace ReDefinition.Atmospheres
                     ConvectiveCell c = target[i];
                     if (double.IsNaN(c.Strength) || double.IsInfinity(c.Strength) || double.IsNaN(c.LatRad) || double.IsNaN(c.LonRad))
                     {
-                        s.Trip();
+                        if (s.Trip()) field.Say("generator maps: the cell list of body " + bodyIndex + " at UT " + ut.ToString("0") + " met a value that is not finite (cell " + i + "); the body is frozen to its climatology");
                         return false;
                     }
                     c.RainLevel = PrecipScale.LevelFromRate((float)c.RainMmH, bands);
@@ -866,7 +867,7 @@ namespace ReDefinition.Atmospheres
                 SurfaceState st = b.Sites[k].Evaluate(ut);
                 if (!(IsFinite(st.SnowDepthM) && IsFinite(st.IceThicknessM) && IsFinite(st.IceFraction) && IsFinite(st.DustDepositMm)))
                 {
-                    s.Trip();
+                    if (s.Trip()) field.Say("generator maps: the surface cover of " + s.Name + " at UT " + ut.ToString("0") + " met a value that is not finite (site " + k + "); the body is frozen to its climatology");
                     return false;
                 }
                 snow[k] = (float)(dusty ? st.DustDepositMm * 0.001 : st.SnowDepthM);
