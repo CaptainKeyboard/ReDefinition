@@ -12,6 +12,9 @@ namespace AtmoSim.Core
         public double RotationPeriodS = 21549.425;
         // The orbital year in seconds (SeasonClock.YearSeconds).
         public double YearS = 9203544.6;
+        // The subsolar longitude's phase (rad): the generator's sun stands over WrapPi(SunLonOffsetRad - (Omega - 2 pi / YearS) ut). 0 offline; the game sets it from its
+        // own light (GeneratorBodies, PRUEFPROTOKOLL 518)
+        public double SunLonOffsetRad = 0.0;
         // KSP has no axial tilt; the season phase is artificial. The generator needs a tilt as an input of the insolation.
         public double ObliquityRad = 0.4084;
         public double SolarFluxWm2 = 1361.0;

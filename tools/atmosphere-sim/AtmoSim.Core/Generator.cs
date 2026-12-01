@@ -246,7 +246,7 @@ namespace AtmoSim.Core
             f.DLag = -eps * DMath.Cos(x - DMath.TwoPi * Body.CirculationLagYearFraction);
             f.SinDLand = DMath.Sin(f.DLand); f.CosDLand = DMath.Cos(f.DLand);
             double rate = Body.Omega - DMath.TwoPi / y;
-            f.SunLon = DMath.WrapPi(-rate * ut);
+            f.SunLon = DMath.WrapPi(Body.SunLonOffsetRad - rate * ut);
             f.ItczLat = 0.55 * f.DLag;
             // the waves of the ITCZ: wavenumbers 2 (belt centre), 3 and 5 (lift), travelling west at D.ItczWaveMs (a share of the jet speed; ItczWaveSpeedMs of the historical profiles), phases from the seed
             ulong hw = Hash.Of(Seed, 0, 0, 21);
@@ -818,6 +818,13 @@ namespace AtmoSim.Core
         }
 
         public const int SlotsPerHemisphere = MaxSlots;
+
+        // The sine of the sun's elevation at a place and time, as the generator's day sees it (Sample's sunSin)
+        public double SunSinAt(double latRad, double lonRad, double ut)
+        {
+            Frame f = GetFrame(ut);
+            return DMath.Sin(latRad) * f.SinDLand + DMath.Cos(latRad) * f.CosDLand * DMath.Cos(f.SunLon - lonRad);
+        }
 
         // A census of one hemisphere's template slots at a time (a calibration measure, PRUEFPROTOKOLL 511): the slots in use, the generations empty by their draw,
         // those that yield to an occupied lower slot, those between two generations (window below 1e-3), and the windows' sum of the ones drawn.

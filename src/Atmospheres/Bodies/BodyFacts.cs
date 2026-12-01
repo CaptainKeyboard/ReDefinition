@@ -31,6 +31,9 @@ namespace ReDefinition.Atmospheres
         // A moon: its parent is not the star. ParentOrbitPeriod is the period of the planet whose parent is the star (0 where unknown).
         internal bool IsMoon;
         internal double ParentOrbitPeriod;
+        // The longitude (rad) where the star stands overhead, at the universal time SubsolarUt (s), as the game draws its light; NaN where not measured
+        // (12-01, PRUEFPROTOKOLL 518: the generator's day ran at a phase of its own, the launch site in its night while the game lit it)
+        internal double SubsolarLonRad = double.NaN, SubsolarUt = double.NaN;
         // The period of the player's home planet, the unit of the year cap; 0 where the game has none.
         internal double HomeOrbitPeriod;
         internal bool TidallyLocked;

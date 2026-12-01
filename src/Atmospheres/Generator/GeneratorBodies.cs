@@ -50,6 +50,14 @@ namespace ReDefinition.Atmospheres
             double rotation = First(g.RotationPeriodS, f.DaySeconds);
             if (rotation > 0) p.RotationPeriodS = rotation;
             if (c.YearSeconds > 0) p.YearS = c.YearSeconds;
+            // The generator's day phased to the game's light (12-01, PRUEFPROTOKOLL 518): its subsolar longitude is WrapPi(offset - (Omega - 2 pi / year) ut), so the offset is
+            // the game's subsolar longitude at the measured time plus that rate times the time. Without it the launch site lay in the generator's night (sin -0.78) at
+            // UT 2048000 while the game lit it at 39 degrees: the diurnal cycle (5a), the dawn fog and the deck's afternoon thinning ran at another hour.
+            if (!double.IsNaN(f.SubsolarLonRad) && !double.IsNaN(f.SubsolarUt) && p.RotationPeriodS > 0 && p.YearS > 0)
+            {
+                double rate = 2.0 * Math.PI / p.RotationPeriodS - 2.0 * Math.PI / p.YearS;
+                p.SunLonOffsetRad = DMath.WrapPi(f.SubsolarLonRad + rate * f.SubsolarUt);
+            }
 
             // The tilt: the node's, else the body's own where it is tilted, else the artificial axis; none where the body has no seasons.
             double tilt = g.ObliquityDeg;
@@ -208,9 +216,9 @@ namespace ReDefinition.Atmospheres
         internal static string Describe(BodyParams p)
         {
             return string.Format(CultureInfo.InvariantCulture,
-                "radius {0:0} m, rotation {1:0} s, year {2:0} s, tilt {3:0.0} deg, pressure {4:0} Pa, gravity {5:0.00}, mean {6:0.0} K, lapse {7:0.0000} K/m, tropopause {8:0} m, precipitation factor {9:0.00}, profile {10}, grid {11}",
+                "radius {0:0} m, rotation {1:0} s, year {2:0} s, tilt {3:0.0} deg, pressure {4:0} Pa, gravity {5:0.00}, mean {6:0.0} K, lapse {7:0.0000} K/m, tropopause {8:0} m, precipitation factor {9:0.00}, profile {10}, grid {11}, sun phase {12:0.0} deg",
                 p.RadiusM, p.RotationPeriodS, p.YearS, p.ObliquityRad * 180.0 / Math.PI, p.SurfacePressurePa, p.GravityMs2, p.SurfaceMeanK, p.LapseKPerM, p.TropopauseM,
-                p.PrecipBodyFactor, p.ProfileK != null ? "game" : "model", p.Grid != null ? "terrain" : "synthetic");
+                p.PrecipBodyFactor, p.ProfileK != null ? "game" : "model", p.Grid != null ? "terrain" : "synthetic", p.SunLonOffsetRad * 180.0 / Math.PI);
         }
     }
 }

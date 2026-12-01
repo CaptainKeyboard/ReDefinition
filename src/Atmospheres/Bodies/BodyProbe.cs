@@ -6,7 +6,7 @@ namespace ReDefinition.Atmospheres
     // Reads what the game says about a body, once, on the main thread, into BodyFacts. Every read is guarded: a member that cannot be
     // read keeps its "unknown" value and a note says so. Members used (all of CelestialBody in the installed Assembly-CSharp): atmosphere,
     // atmosphereDepth, atmospherePressureSeaLevel, hasSolidSurface, ocean, isStar, rotationPeriod, tidallyLocked, Radius, orbit,
-    // referenceBody, RotationAxis, GetTemperature. The orientation of RotationAxis and the orbit normal is [VERIFY: the first log line of
+    // referenceBody, RotationAxis, GetTemperature, GetLongitude, position (and Planetarium.GetUniversalTime). The orientation of RotationAxis and the orbit normal is [VERIFY: the first log line of
     // a body with a tilting add-on shows the angles the probe read].
     internal static class BodyProbe
     {
@@ -33,6 +33,7 @@ namespace ReDefinition.Atmospheres
             if (facts.HasAtmosphere) Guard(notes, "temperature", () => ReadTemperature(body, facts));
             Guard(notes, "axis", () => ReadAxis(body, facts));
             Guard(notes, "generator inputs", () => ReadGeneratorInputs(body, facts));
+            Guard(notes, "subsolar point", () => ReadSubsolar(body, facts));
             if (eveFieldNames != null) facts.EveFields = MatchingFields(eveFieldNames, facts.Name);
             return facts;
         }
@@ -60,6 +61,18 @@ namespace ReDefinition.Atmospheres
             CelestialBody planet = body.referenceBody;
             for (int i = 0; i < 16 && planet.referenceBody != null && planet.referenceBody != planet && !planet.referenceBody.isStar; i++) planet = planet.referenceBody;
             if (planet.orbit != null) facts.ParentOrbitPeriod = planet.orbit.period;
+        }
+
+        // The star's subsolar longitude on the body now (the generator's day is phased to it: GeneratorBodies, BodyParams.SunLonOffsetRad)
+        private static void ReadSubsolar(CelestialBody body, BodyFacts facts)
+        {
+            CelestialBody star = body;
+            for (int i = 0; i < 16 && star != null && !star.isStar; i++) star = star.referenceBody;
+            if (star == null || !star.isStar || star == body) return;
+            double lonDeg = body.GetLongitude(star.position);
+            if (double.IsNaN(lonDeg) || double.IsInfinity(lonDeg)) return;
+            facts.SubsolarLonRad = lonDeg * Math.PI / 180.0;
+            facts.SubsolarUt = Planetarium.GetUniversalTime();
         }
 
         private static double HomePeriod()

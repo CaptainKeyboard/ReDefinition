@@ -122,6 +122,9 @@ namespace ReDefinition.Tests.Atmospheres.T09
             WeatherGenerator g = field.StateOf(FieldFixture.BodyIndex).Generator;
             const double siteLat = -0.0972 * Math.PI / 180.0, siteLon = -74.5577 * Math.PI / 180.0;
             const double solarDay = 21650.8;
+            // the generator's sun against the game's light (12-01): the site was lit at 2048000, the head at 38.9 N, 50.4 W stood on the terminator at 2390813
+            TestContext.WriteLine("check: sun sin at the site at 2048000 " + g.SunSinAt(siteLat, siteLon, 2048000.0).ToString("F2") + ", at 38.9 N 50.4 W at 2390813 "
+                + g.SunSinAt(38.9 * Math.PI / 180.0, -50.4 * Math.PI / 180.0, 2390813.0).ToString("F2"));
             int found = 0;
             for (int n = 0; n < 200 && found < 12; n++)
                 for (int hr = -3; hr <= 3; hr++)
@@ -134,12 +137,17 @@ namespace ReDefinition.Tests.Atmospheres.T09
                             if (!g.SystemHead(hemi, slot, ut, out lat, out lon, out L, out wind, out rh, out amp, out decay)) continue;
                             // (a strong cloud and not in decay: the first choice, 2091302, was a dying system, wound up but nearly clear)
                             if (amp < 0.6 || decay > 0.3) continue;
+                            // (in daylight at the head: the second choice, 2390813, stood on the terminator; the sun at least 35 degrees up)
+                            double sunSin = g.SunSinAt(lat, lon, ut);
+                            if (sunSin < 0.57) continue;
                             double east = (lon - siteLon) * 180.0 / Math.PI;
                             east -= 360.0 * Math.Floor((east + 180.0) / 360.0);
                             double latDeg = lat * 180.0 / Math.PI;
+                            if (ut == 2390813.0 && hemi == 0 && slot == 4)
+                                TestContext.WriteLine("check: the generator's sun at the 2390813 head (seen on the terminator in the game): sin " + g.SunSinAt(lat, lon, ut).ToString("F2"));
                             // in the far views' disc (east of the site, not at the limb), wound up at least 1.5 turns' worth and a large head (12 texels and more)
                             double texel = 2.0 * Math.PI * 600000.0 / 512.0;
-                            if (east < 10.0 || east > 45.0 || Math.Abs(latDeg) > 55.0 || wind < 1.5 * Math.PI || rh < 12.0 * texel) continue;
+                            if (Math.Abs(latDeg) > 55.0 || wind < 1.5 * Math.PI || rh < 12.0 * texel) continue;
                             TestContext.WriteLine("ut " + ut.ToString("0") + ": hemisphere " + hemi + " slot " + slot + " at lat " + latDeg.ToString("F1") + ", " + east.ToString("F1")
                                 + " deg east of the site (lon " + (lon * 180.0 / Math.PI).ToString("F1") + "), amp " + amp.ToString("F2") + ", L " + (L / 1000.0).ToString("F0") + " km, winding " + (wind / Math.PI).ToString("F2") + " pi, head " + (rh / texel).ToString("F1") + " texels");
                             found++;

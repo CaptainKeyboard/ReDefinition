@@ -468,6 +468,19 @@ namespace ReDefinition.Atmospheres
             }
             else Check("the sky is covered at the chosen time", coverChosen >= MinCover, coverChosen.ToString("0.00"));
             Check("the sun stands in the band at the chosen time", sunChosen >= SunMinDeg && sunChosen <= SunMaxDeg, sunChosen.ToString("0.0") + " degrees");
+            // (12-01, PRUEFPROTOKOLL 518: the generator's day against the game's light at the site; the two elevations agree within a few degrees once the
+            // generator is phased to the game)
+            {
+                GeneratorState gsSun = GeneratorModule.Current != null ? GeneratorModule.Current.StateOf(Game.BodyIndex) : null;
+                if (gsSun != null)
+                {
+                    double genSin = gsSun.Generator.SunSinAt(siteLat * Math.PI / 180.0, siteLon * Math.PI / 180.0, Planetarium.GetUniversalTime());
+                    double genDeg = Math.Asin(Math.Max(-1.0, Math.Min(1.0, genSin))) * 180.0 / Math.PI;
+                    LogLine("Probe: the sun at the site: the game's " + sunChosen.ToString("0.0") + " degrees, the generator's " + genDeg.ToString("0.0") + " degrees (sun phase "
+                            + (gsSun.Parameters.SunLonOffsetRad * 180.0 / Math.PI).ToString("0.0") + " degrees)");
+                    Emit("T09.sun_generator_deg", genDeg);
+                }
+            }
             if (!drawnCover && headingOffset != 0.0) Emit("T09.heading_offset_deg", headingOffset);
             // The maps follow a clock jump: each variant waits for them with its own cloud source on (wolken-m1-fakten.md H.4: the fixed wait before the first variant ran with
             // the source still Eve, and three layers drew the field's shared cover in the first view). The own variants wait on the condition (SettleOwnMaps), TVC its fixed time.
