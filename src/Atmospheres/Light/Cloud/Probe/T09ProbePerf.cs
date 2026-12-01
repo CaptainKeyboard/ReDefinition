@@ -141,6 +141,7 @@ namespace ReDefinition.Atmospheres
                 case "sunmap":
                 case "sunread":
                 case "sundiff":
+                case "sunmarch":
                 case "ls3":
                 case "ls4":
                 case "lc10":
@@ -477,6 +478,8 @@ namespace ReDefinition.Atmospheres
                 case "sunread": ForceTuning(SunMap.TuneReadKey, 1f); break;
                 // A3a's dev view: the ground lit where the map's factor equals the march's, darkened by 4 x their difference
                 case "sundiff": ForceTuning(SunMap.TuneReadKey, 2f); break;
+                // the ground's shadow marched per pixel as before the read became the default (12-01)
+                case "sunmarch": ForceTuning(SunMap.TuneReadKey, 0f); break;
                 case "ls3": ForceTuning(OwnCloudOptions.TuneLightStride, 3f); break;
                 case "ls4": ForceTuning(OwnCloudOptions.TuneLightStride, 4f); break;
                 case "lc10": ForceTuning(OwnCloudOptions.TuneLightCutoff, 0.10f); break;                // PRUEFPROTOKOLL 345, 346 (the planet tile without cloud at 300 km after the far views): noshell with the scene's depth not limiting the march. Cloud in the

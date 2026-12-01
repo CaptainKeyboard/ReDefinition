@@ -10,7 +10,8 @@ namespace ReDefinition.Atmospheres
     // Texture2DArrays (the layers' transmittances, the centroids of their optical depth, the spreads; one slice a level), filled by the cloud shadow
     // shader's pass 6 with the shadow's own extinction. The plane is anchored in the BODY's frame (SunMapMath.Anchor) and anchored anew when the sun has
     // turned past SunMapMath.MaxTurnRad or the body changed (a cut). SunMapSchedule picks the regions a frame fills within the texel budget.
-    // Step 2 fills the map; nothing reads it yet (step 3: ground, sea, disc). On the tuning key shadow.sunMap (1: fill) until step 3 makes it the shadow.
+    // Step 3 (12-01): the ground's shadow (pass 1) reads it by default (shadow.sunMapRead); the sea, the disc and the light pass's taps follow. The fill
+    // runs whenever the read is on, or alone on shadow.sunMap 1.
     internal sealed class SunMap
     {
         internal const string TuneKey = "shadow.sunMap";
@@ -27,6 +28,9 @@ namespace ReDefinition.Atmospheres
         // Step 3: 1 reads the ground's shadow from the map (pass 1) instead of marching it; implies the fill. 2: A3a's dev view (both, the ground
         // darkened by 4 x their difference; 0.5 grey where no level holds the point).
         internal const string TuneReadKey = "shadow.sunMapRead";
+        // The read is the default since 12-01 (PRUEFPROTOKOLL 482: the map agrees with the march but for thin edge outlines, and saves about 1 ms under
+        // deep clouds); 0 marches the ground's shadow as before (the probe's variant sunmarch).
+        internal const float ReadDefault = 1f;
         private readonly Vector4[] focusArray = new Vector4[8];
 
         private RenderTexture texT, texC, texS;
