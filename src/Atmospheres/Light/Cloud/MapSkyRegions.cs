@@ -54,6 +54,8 @@ namespace ReDefinition.Atmospheres
             internal float[] MidSheetKind, HighSheetKind;
             // Item 9 step 4.2 (null: none): the systems' towers as area shares, their largest life stage per texel, the systems' weight (1 inside their reach)
             internal float[] TowerShare, TowerStage, SystemWeight;
+            // Item 9 step 4.2b (null: none): the systems' shields, their children's carried anvil discs as a share of the texel (the tall layer's anvil type)
+            internal float[] ShieldShare;
             internal double TropopauseM, Ut;
         }
 
@@ -65,6 +67,8 @@ namespace ReDefinition.Atmospheres
             internal float[] Rising, Tall, DepthM, BaseM;
             // Item 9 step 4.2: the depth the tall layer draws its towers with (m): the systems' towers' where they make the tall share, else DepthM
             internal float[] TallDepthM;
+            // Item 9 step 4.2b: the systems' shields (the tall layer's anvil type where they make the larger part of a texel); null where the field gives none
+            internal float[] Shield;
             // The cumuliform layer's connected sheets: Stratocumulus (capped cumuliform and the unsaturated sheet of rules A / B) and Altocumulus (the middle level).
             internal float[] Sc, Ac;
             // Item 1b: the middle sheet's kind (0 Ac, 0.5 As translucidus, 1 As opacus) and the high sheet's (0 Ci, 1 Cs); -1 where the weather sets none.
@@ -138,6 +142,7 @@ namespace ReDefinition.Atmospheres
             };
             if (p.MidKind == null || p.MidKind.Length != n) { p.MidKind = new float[n]; p.HighKind = new float[n]; }
             if (p.TallDepthM == null || p.TallDepthM.Length != n) p.TallDepthM = new float[n];
+            p.Shield = m.ShieldShare != null && m.ShieldShare.Length == n ? m.ShieldShare : null;
             for (int i = 0; i < n; i++)
             {
                 p.MidKind[i] = m.MidSheetKind != null ? m.MidSheetKind[i] : -1f;
@@ -244,11 +249,16 @@ namespace ReDefinition.Atmospheres
                 case WeatherMapSky.Role.Tall:
                 {
                     int last = TallLast(l);
+                    // item 9 step 4.2b: the systems' shields join the towers as a union; a texel the shield makes the larger part of draws the layer's anvil
+                    // type (AnvilMap's: its LIFT closes the column below the sheet), so the shield is a sheet at the tropopause, not a tower
+                    int anvil = AnvilMap.AnvilTypeIndex(l);
+                    float anvilValue = anvil >= 0 ? Value(l, anvil) : -1f;
                     for (int i = 0; i < n; i++)
                     {
-                        cover[i] = Byte(p.Tall[i]);
+                        float tower = p.Tall[i], shield = p.Shield != null && anvilValue >= 0f ? Saturate(p.Shield[i]) : 0f;
+                        cover[i] = Byte(1.0 - (1.0 - tower) * (1.0 - shield));
                         float tallDepth = p.TallDepthM != null ? p.TallDepthM[i] : p.DepthM[i];
-                        type[i] = Byte(WeatherMapSky.TypeForThickness(l, 0, last, tallDepth / l.ThicknessM));
+                        type[i] = Byte(shield > tower ? anvilValue : WeatherMapSky.TypeForThickness(l, 0, last, tallDepth / l.ThicknessM));
                     }
                     return true;
                 }

@@ -48,6 +48,24 @@ namespace ReDefinition.Tests.Atmospheres.T09
         }
 
         [TestMethod]
+        public void ASystemsShieldIsTheTallLayersAnvilSheet()
+        {
+            // item 9 step 4.2b: the generator's shield map joins the tall layer's towers as a union and draws the layer's anvil type where it is the larger part
+            CloudLayerDef[] l = Layers();
+            Assert.IsTrue(AnvilMap.AnvilTypeIndex(l[2]) >= 0, "the shipped tall layer has an anvil type");
+            MapSkyRegions.Inputs m = One(0f, 0f, 800, 800, 1500);
+            m.ShieldShare = new[] { 0.6f };
+            byte c, t;
+            Draw(Plan(m), 2, out c, out t);
+            Assert.AreEqual((byte)Math.Round(0.6f * 255.0), c, 1);
+            byte anvil = (byte)Math.Round(AnvilMap.AnvilTypeIndex(l[2]) / (double)(l[2].Types.Count - 1) * 255.0);
+            Assert.AreEqual(anvil, t, 1, "the anvil type where the shield is the larger part");
+            // without the map the tall layer is as before (nothing here)
+            Draw(Plan(One(0f, 0f, 800, 800, 1500)), 2, out c, out t);
+            Assert.AreEqual(0, c);
+        }
+
+        [TestMethod]
         public void AClearMapDrawsNothing()
         {
             MapSkyRegions.Parts p = Plan(One(0f, 0f, 800, 800, 1500, 1f, 1f, 1f));

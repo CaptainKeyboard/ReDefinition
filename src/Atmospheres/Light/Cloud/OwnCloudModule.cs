@@ -145,7 +145,11 @@ namespace ReDefinition.Atmospheres
                 double mid = CloudBridgeStack.MidHeightM(d);
                 shear = gf.CloudDriftRadS(b.flightGlobalsIndex, mid + 0.5 * d.ThicknessM) - gf.CloudDriftRadS(b.flightGlobalsIndex, mid);
             }
-            anvilInputs[l] = new AnvilInputs { Width = MapWidth, Height = MapHeight, RadiusM = b.Radius, ShearRadS = shear, UpdraftMs = gf != null ? gf.CellUpdraftMsOf(b.flightGlobalsIndex) : 0.0 };
+            // (item 9 step 4.2b: the systems' weight of the map-sky round, where their shield map draws the anvils; null outside a map-sky round)
+            WeatherMap weight = mapSkyRound ? mapSkyTowerMaps[2] : null;
+            float[] systemWeight = weight != null && weight.Width == MapWidth && weight.Height == MapHeight && mapSkyParts != null && mapSkyParts.Shield != null ? weight.Values : null;
+            anvilInputs[l] = new AnvilInputs { Width = MapWidth, Height = MapHeight, RadiusM = b.Radius, ShearRadS = shear, UpdraftMs = gf != null ? gf.CellUpdraftMsOf(b.flightGlobalsIndex) : 0.0,
+                SystemWeight = systemWeight };
         }
 
         // Draws the layer's anvils into copies of its maps; true (and the copies and their CPU maps in the arguments) where it changed them.

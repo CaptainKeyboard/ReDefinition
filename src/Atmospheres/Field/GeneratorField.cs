@@ -253,10 +253,11 @@ namespace ReDefinition.Atmospheres
         // The coverage map of the cloud layer at a height above the surface (E43): the layer carried by the wind of its height and thinned beneath towers
         // (LayerCoupling.Coverage through SubGrid.LayerMap), 512 x 256 like the weather maps. Not part of IWeatherField; the painter of the layers asks for it
         // where layerWindSteering is MapsOnly. False until the worker has made the layer's first map.
-        // Item 9 step 4.2: the systems' towers as area shares of the texels, their largest life stage, and the systems' weight (GeneratorMaps.GetTowerMaps), 512 x 256.
-        internal bool GetTowerMaps(int bodyIndex, double ut, WeatherMap share, WeatherMap stage, WeatherMap weight)
+        // Item 9 step 4.2: the systems' towers as area shares of the texels, their largest life stage, and the systems' weight (GeneratorMaps.GetTowerMaps), 512 x 256;
+        // step 4.2b: their shields (null: not asked)
+        internal bool GetTowerMaps(int bodyIndex, double ut, WeatherMap share, WeatherMap stage, WeatherMap weight, WeatherMap shield = null)
         {
-            return maps.GetTowerMaps(bodyIndex, ut, share, stage, weight);
+            return maps.GetTowerMaps(bodyIndex, ut, share, stage, weight, shield);
         }
 
         internal bool GetLayerCoverage(int bodyIndex, double ut, double heightM, WeatherMap target)

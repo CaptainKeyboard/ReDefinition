@@ -24,6 +24,8 @@ namespace ReDefinition.Atmospheres
         internal double ShearRadS;
         // The updraft (m/s) of a full-strength cell of the body (the generator's, GeneratorField.CellUpdraftMsOf): the layer's anvilUpdraftMs, where it is set, takes its place.
         internal double UpdraftMs;
+        // Item 9 step 4.2b (null: none): the organised systems' weight per texel (0 outside their reach, 1 inside), where their shield map draws the anvils
+        internal float[] SystemWeight;
     }
 
     internal static class AnvilMap
@@ -148,6 +150,10 @@ namespace ReDefinition.Atmospheres
                 if (!(outflow > 0.0)) continue;
                 double e = layer.ClearSkyMap(cover[i] / 255.0);
                 double s = (e - m0) / Math.Max(1.0 - m0, 1e-3);
+                if (s <= 0.0) continue;
+                // (item 9 step 4.2b: inside the organised systems the anvils are their children's carried discs, the generator's shield map; a source there is
+                // weakened by the systems' weight, so no second anvil is drawn around their towers and the hand-over at the systems' rim is smooth)
+                if (inp.SystemWeight != null && inp.SystemWeight.Length == n) s *= Math.Max(0.0, 1.0 - inp.SystemWeight[i]);
                 if (s <= 0.0) continue;
                 strength[i] = Math.Min(1.0, s) * outflow;
                 any = true;

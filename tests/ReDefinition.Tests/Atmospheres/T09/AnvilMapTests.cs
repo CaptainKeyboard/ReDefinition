@@ -159,5 +159,22 @@ namespace ReDefinition.Tests.Atmospheres.T09
             Assert.IsFalse(AnvilMap.Apply(cb, cover, type, new AnvilInputs { Width = W, Height = H, RadiusM = 600000.0 }));
             CollectionAssert.AreEqual(before, cover);
         }
+
+        [TestMethod]
+        public void InsideTheOrganisedSystemsNoSecondAnvilIsDrawn()
+        {
+            // item 9 step 4.2b: where the systems' weight is 1 their shield map draws the anvils; a tower there feeds no anvil of its own
+            CloudLayerDef cb = CloudLookFixtures.Cumulonimbus();
+            byte[] cover, type;
+            Cell(cb, 600000.0, 12.0, 1.0, out cover, out type);
+            byte[] before = (byte[])cover.Clone();
+            var weight = new float[W * H];
+            for (int i = 0; i < weight.Length; i++) weight[i] = 1f;
+            Assert.IsFalse(AnvilMap.Apply(cb, cover, type, new AnvilInputs { Width = W, Height = H, RadiusM = 600000.0, UpdraftMs = 30.0, SystemWeight = weight }));
+            CollectionAssert.AreEqual(before, cover);
+            // outside them (weight 0) the same tower spreads its anvil as before
+            for (int i = 0; i < weight.Length; i++) weight[i] = 0f;
+            Assert.IsTrue(AnvilMap.Apply(cb, cover, type, new AnvilInputs { Width = W, Height = H, RadiusM = 600000.0, UpdraftMs = 30.0, SystemWeight = weight }));
+        }
     }
 }

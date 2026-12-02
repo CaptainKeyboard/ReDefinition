@@ -56,6 +56,13 @@ namespace AtmoSim.Core
         public double RadiusM, Strength;
     }
 
+    // One anvil disc of a child at the tropopause (item 9 step 4.2b, WeatherGenerator.AnvilDiscs): its centre carried by the anvil level's wind, its radius by
+    // the outflow law, its weight (0 to 1) rising over the child's first quarter and thinning over its debris time.
+    public struct AnvilDisc
+    {
+        public double LatRad, LonRad, RadiusM, Weight;
+    }
+
     public enum PrecipKind { None = 0, Rain = 1, Sleet = 2, Snow = 3, Dust = 4 }
 
     public enum PrecipLevel { None = 0, Flurries = 1, Light = 2, Moderate = 3, Heavy = 4, Blizzard = 5 }
@@ -1922,8 +1929,10 @@ namespace AtmoSim.Core
 
         // The organised convective systems alive at a time (item 9 N7; the systems the samples read): added to `into` (not cleared), with their centres, ages and
         // life envelopes at ut. Returns the number added.
-        public int Systems(double ut, List<ConvectiveSystem> into)
+        // placeUt: the time the centres are given at (NaN: ut; the anvil discs ask for the systems alive at the debris window's start, placed at the time asked)
+        public int Systems(double ut, List<ConvectiveSystem> into, double placeUt = double.NaN)
         {
+            double tPlace = double.IsNaN(placeUt) ? ut : placeUt;
             if (into == null || !systemsOn) return 0;
             long bucketF = (long)DMath.Floor(ut / Body.ConvSystemBucketS);
             int added = 0;
@@ -1943,7 +1952,7 @@ namespace AtmoSim.Core
                     sy.AgeS = age;
                     sy.Envelope = DMath.SmoothStep(0.0, 0.25, u) * (1.0 - DMath.SmoothStep(0.75, 1.0, u));
                     sy.LatRad = e.Lat;
-                    sy.LonRad = DMath.WrapPi(e.LonL + row.Rate * ut);
+                    sy.LonRad = DMath.WrapPi(e.LonL + row.Rate * tPlace);
                     into.Add(sy);
                     added++;
                 }
@@ -2036,6 +2045,104 @@ namespace AtmoSim.Core
                         LatRad = sy.LatRad + north / a, LonRad = DMath.WrapPi(sy.LonRad + east / (a * DMath.Max(cosLat, 1e-3))),
                         RadiusM = 0.3 * D.CellLatticeM * (0.75 + 0.5 * Hash.Draw(hc, 2)),
                         Strength = sy.Strength * envBirth * (0.7 + 0.3 * Hash.Draw(hc, 3)) * env
+                    });
+                    added++;
+                }
+            }
+            return added;
+        }
+
+        // ---- item 9 step 4.2b: the shields, the soft union of the children's carried anvil discs (konzepte/9.md "Shield") --------------------------------------------
+        // Each child that reached the anvil base spreads a disc at the tropopause: radius r_c x (1 + (sqrt(1 + w tau / d) - 1)) (AnvilMap's outflow law, volume kept:
+        // pi R^2 d = pi r^2 (d + w tau)), tau the time since the child stood at a quarter of its life (its top at the anvil base), w its peak updraft (the body's
+        // full-strength updraft x its peak strength), d the sheet's depth; the disc's centre is carried by the anvil level's wind against the steering (the layer rate
+        // of the anvil height, HeightWind.LayerRate, the one definition the layer maps use). The disc outlives the child by a debris time of 1 to 3 h (hashed per
+        // child), thinning by a smooth step. Its weight rises over the child's first quarter, so nothing jumps at a birth or a death.
+        public const double AnvilDebrisMinS = 3600.0, AnvilDebrisSpanS = 7200.0;
+        // the sheet's depth as a share of the troposphere (about 2 km on the Earth; NOT VERIFIED at a source, the AnvilMap cfg's anvil type spans a similar band)
+        public const double AnvilDepthShare = 0.18;
+        // the anvil level as a share of the troposphere (the outflow spreads just below the tropopause)
+        public const double AnvilHeightShare = 0.9;
+
+        // The anvil discs of the systems alive at ut or within the longest debris time before it, added to `into` (not cleared); `systems` is a scratch list
+        // (cleared). A system lives 6 to 18 h, longer than the debris window, so every system alive inside the window is alive at its start or at ut.
+        public int AnvilDiscs(double ut, List<AnvilDisc> into, List<ConvectiveSystem> systems)
+        {
+            if (into == null || systems == null) return 0;
+            systems.Clear();
+            Systems(ut, systems);
+            int nowCount = systems.Count;
+            Systems(ut - AnvilDebrisMinS - AnvilDebrisSpanS, systems, ut);
+            int added = 0;
+            double shear = HeightWind.LayerRate(D, Body, AnvilHeightShare * Body.TropopauseM);
+            double depth = AnvilDepthShare * Body.TropopauseM;
+            for (int s = 0; s < systems.Count; s++)
+            {
+                ConvectiveSystem sy = systems[s];
+                bool dup = false;
+                if (s >= nowCount)
+                    for (int q = 0; q < nowCount && !dup; q++) dup = systems[q].Row == sy.Row && systems[q].Col == sy.Col && systems[q].Bucket == sy.Bucket;
+                if (dup) continue;
+                added += AnvilsOf(sy, ut, shear, depth, into);
+            }
+            return added;
+        }
+
+        private int AnvilsOf(ConvectiveSystem sy, double ut, double shearRadS, double depthM, List<AnvilDisc> into)
+        {
+            ulong hs = SystemHash(sy.Row, sy.Col, sy.Bucket);
+            double step = ChildStepMinS + ChildStepSpanS * Hash.Draw(hs, 0);
+            double age = ut - sy.T0S;
+            long gMax = (long)DMath.Floor(sy.LifeS / step);
+            long gLast = (long)DMath.Floor(age / step);
+            if (gLast > gMax) gLast = gMax;
+            long gFirst = (long)DMath.Floor((age - ChildLifeMinS - ChildLifeSpanS - AnvilDebrisMinS - AnvilDebrisSpanS - 0.3 * step) / step);
+            if (gFirst < 0) gFirst = 0;
+            double outflow = OutflowShare * sy.RadiusM;
+            // the system's centre at ut (its row's co-moving frame; AnvilDiscs asks Systems for it at ut also for the debris window's systems)
+            double latC = sy.LatRad, lonC = sy.LonRad;
+            double cosLat = DMath.Cos(latC);
+            double fullW = CellUpdraftMs;
+            int added = 0;
+            for (long g = gFirst; g <= gLast; g++)
+            {
+                int n = ChildCount(sy, hs, step, g);
+                for (int i = 0; i < n; i++)
+                {
+                    ulong hc = Hash.Of(hs, g, i, 2);
+                    double birth = sy.T0S + (g + 0.3 * Hash.Draw(hc, 0)) * step;
+                    double life = ChildLifeMinS + ChildLifeSpanS * Hash.Draw(hc, 1);
+                    double a0 = ut - birth;
+                    double debris = AnvilDebrisMinS + AnvilDebrisSpanS * Hash.Draw(hc, 4);
+                    if (a0 <= 0.0 || a0 >= life + debris) continue;
+                    double tau = a0 - 0.25 * life;
+                    double weight = DMath.SmoothStep(0.0, 0.25 * life, a0) * (1.0 - DMath.SmoothStep(life, life + debris, a0));
+                    if (weight <= 0.0) continue;
+                    double east = 0.0, north = 0.0;
+                    long gg = g; int ii = i;
+                    for (int k = 0; k < LineageDepth && gg >= 0; k++)
+                    {
+                        ulong hl = Hash.Of(hs, gg, ii, 3);
+                        double dir = DMath.TwoPi * Hash.Draw(hl, 0), len = outflow * (0.6 + 0.4 * Hash.Draw(hl, 1));
+                        east += len * DMath.Cos(dir); north += len * DMath.Sin(dir);
+                        if (gg == 0) break;
+                        int np = ChildCount(sy, hs, step, gg - 1);
+                        if (np <= 0) break;
+                        ii = (int)DMath.Floor(Hash.Draw(hl, 2) * np);
+                        if (ii >= np) ii = np - 1;
+                        gg--;
+                    }
+                    double envBirth = SystemEnvelope((birth - sy.T0S) / sy.LifeS);
+                    double rc = 0.3 * D.CellLatticeM * (0.75 + 0.5 * Hash.Draw(hc, 2));
+                    double w = fullW * sy.Strength * envBirth * (0.7 + 0.3 * Hash.Draw(hc, 3));
+                    double ratio = tau > 0.0 && w > 0.0 && depthM > 0.0 ? 1.0 + (DMath.Sqrt(1.0 + w * tau / depthM) - 1.0) : 1.0;
+                    double carried = tau > 0.0 ? shearRadS * tau : 0.0;
+                    into.Add(new AnvilDisc
+                    {
+                        LatRad = latC + north / a,
+                        LonRad = DMath.WrapPi(lonC + east / (a * DMath.Max(cosLat, 1e-3)) + carried),
+                        RadiusM = rc * ratio,
+                        Weight = weight
                     });
                     added++;
                 }

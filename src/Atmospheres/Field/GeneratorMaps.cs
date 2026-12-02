@@ -59,6 +59,8 @@ namespace ReDefinition.Atmospheres
             // largest life stage of the towers in a texel, and the weight of the systems at a texel (0 outside their reach, 1 inside: where their towers replace the
             // cells' tall share).
             internal float[] TowerShare, TowerStage, SystemWeight;
+            // Item 9 step 4.2b: the systems' shields, the soft union of their children's carried anvil discs (ShieldPainter)
+            internal float[] ShieldShare;
 
             internal bool HasSky
             {
@@ -88,6 +90,7 @@ namespace ReDefinition.Atmospheres
                 TowerShare = new float[Width * Height];
                 TowerStage = new float[Width * Height];
                 SystemWeight = new float[Width * Height];
+                ShieldShare = new float[Width * Height];
                 ConvectiveAmount = new float[Width * Height];
             }
 
@@ -326,7 +329,7 @@ namespace ReDefinition.Atmospheres
         // clouds are read here, on the caller's thread, and travel with the request. False until the first render of the layer is there.
         // Item 9 step 4.2: the towers' area share, their stage and the systems' weight of the last sky round (the round the weather maps of `ut` come from; asks for the sky
         // maps like a sky kind). False until a sky round was made.
-        internal bool GetTowerMaps(int bodyIndex, double ut, WeatherMap share, WeatherMap stage, WeatherMap weight)
+        internal bool GetTowerMaps(int bodyIndex, double ut, WeatherMap share, WeatherMap stage, WeatherMap weight, WeatherMap shield = null)
         {
             if (share == null || stage == null || weight == null) return false;
             GeneratorState state = field.StateOf(bodyIndex);
@@ -346,6 +349,7 @@ namespace ReDefinition.Atmospheres
                 Hand(share, WeatherMapKind.Coverage, bodyIndex, w.Ut, w.Version, Width, Height, w.TowerShare);
                 Hand(stage, WeatherMapKind.Coverage, bodyIndex, w.Ut, w.Version, Width, Height, w.TowerStage);
                 Hand(weight, WeatherMapKind.Coverage, bodyIndex, w.Ut, w.Version, Width, Height, w.SystemWeight);
+                if (shield != null) Hand(shield, WeatherMapKind.Coverage, bodyIndex, w.Ut, w.Version, Width, Height, w.ShieldShare);
                 return true;
             }
         }
@@ -781,6 +785,10 @@ namespace ReDefinition.Atmospheres
                 var towers = new List<ConvectiveTower>(256);
                 g.Towers(ut, towers, new List<ConvectiveSystem>(64));
                 TowerPainter.Paint(towers, g.Body.RadiusM, Width, Height, into.TowerShare, into.TowerStage);
+                // item 9 step 4.2b: their shields (about 900 discs on Kerbin, alive and debris; 18 ms with the discs on the test machine)
+                var discs = new List<AnvilDisc>(1024);
+                g.AnvilDiscs(ut, discs, new List<ConvectiveSystem>(64));
+                ShieldPainter.Paint(discs, g.Body.RadiusM, Width, Height, into.ShieldShare);
             }
             into.Ut = ut;
             return true;
