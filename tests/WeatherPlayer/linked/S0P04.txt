@@ -1,0 +1,9 @@
+# S0 package P04 (variant (i) procedural, T3 cost): the CPU twin that builds the tiles, tables and maps, P01-P03's code it builds on (scale
+# sheet, reference column, march library sample type, sites and the painted stub I1), and the two GPU includes. The scene is
+# tests/WeatherPlayer/Assets/Runner/S0FieldQueryCostScene.cs with its shader in Assets/Runner/S0Resources/Resources.
+src/Atmospheres/FieldQuery/*.cs
+src/Atmospheres/Sites/*.cs
+src/Atmospheres/BodyParameters/*.cs
+src/Atmospheres/MarchLibrary/*.cs
+unity/Assets/ReDefinitionAtmospheres/**/FieldQueryProcedural.cginc
+unity/Assets/ReDefinitionAtmospheres/**/CloudSites.cginc
