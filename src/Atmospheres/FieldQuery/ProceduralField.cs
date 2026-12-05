@@ -1,3 +1,4 @@
+using System;
 using ReDefinition.Atmospheres.Sites;
 
 namespace ReDefinition.Atmospheres.FieldQuery
@@ -48,7 +49,17 @@ namespace ReDefinition.Atmospheres.FieldQuery
             int nx = (int)((2f * StubI1.PatchSideM + 2f * margin) / TexelM);
             int ny = (int)((StubI1.PatchSideM + 2f * margin) / TexelM);
             FieldMaps maps = FieldMaps.Build(stub, stub, stub.Sheet, genera, x0, y0, TexelM, nx, ny, ZoneTexels);
-            return new ProceduralField(octaves, genera, knee, maps);
+            var field = new ProceduralField(octaves, genera, knee, maps);
+            // D3-P05: the stub's cloud shell is its painted genera's range; ground = h_eff (sea).
+            field.Query.VerticalFilterMaxM = StubShellM(stub) / ProceduralQuery.ShellVerticalCells;
+            field.Query.GroundM = stub.HEffM;
+            return field;
+        }
+
+        // Thickness of the stub's cloud shell: lowest base to highest top of the painted genera.
+        internal static float StubShellM(StubI1 stub)
+        {
+            return Math.Max(stub.Cu.TopM, stub.Sc.TopM) - Math.Min(stub.Cu.BaseM, stub.Sc.BaseM);
         }
     }
 }

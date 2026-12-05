@@ -1,0 +1,57 @@
+// F4's march pass (S0 P05; P4-v4 3.1 (a) "one compute pass at internal resolution"): one thread per internal pixel, CloudMarch.cginc's
+// MarchPixel. Host: MarchFrame (constants) + the player scene s0-march (tests/WeatherPlayer/Assets/Runner/S0MarchScene.cs), later P07's
+// in-game host.
+// Kernels:
+//   March      in: _MarchDistance (R32F merged distance, m along the ray; >= 1e29 = no geometry). out: _MarchColour (RGBAHalf: C_fog,
+//              a), _MarchStats (RGBAFloat: d_c, field queries, cap hit, entries; the last three are debug channels, R30), _MarchSteps
+//              (RGBAFloat, debug: re-queries, steps bound by (a) / (b) / (c)).
+//   ShellDiag  FT3 diagnostic (debug, R30): per pixel the signed distance r - |o - b d| of the ray's closest approach to the shell-top
+//              sphere (x: the two-float perpendicular form the march uses; y: the naive one-float form (b^2 - (|o|^2 - r^2)) / (2 r)
+//              with |o|^2 formed in float, for comparison), metres; z, w: the near root t of both forms (MARCH_FAR on a miss).
+
+#pragma kernel March
+#pragma kernel ShellDiag
+
+#include "CloudMarch.cginc"
+
+Texture2D<float> _MarchDistance;
+RWTexture2D<float4> _MarchColour;
+RWTexture2D<float4> _MarchStats;
+RWTexture2D<float4> _MarchDiag;
+RWTexture2D<float4> _MarchSteps;   // debug (R30): re-queries, steps bound by (a), (b), (c)
+
+[numthreads(8, 8, 1)]
+void March(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_MarchTarget.x || id.y >= (uint)_MarchTarget.y) return;
+    float dist = _MarchDistance.Load(int3(id.xy, 0));
+    MarchOut o = MarchPixel(id.xy, dist);
+    _MarchColour[id.xy] = o.colour;
+    _MarchStats[id.xy] = float4(o.dc, o.samples, o.capHit, o.entries);
+    _MarchSteps[id.xy] = o.steps;
+}
+
+[numthreads(8, 8, 1)]
+void ShellDiag(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_MarchTarget.x || id.y >= (uint)_MarchTarget.y) return;
+    float3 d = MarchRay(float2(id.xy) + 0.5);
+    float r = _MarchShellR.x;
+    // The march's form.
+    float b = MarchB(d);
+    float disc = MarchDisc(d, b, r);
+    float3 q = (_MarchCamHi.xyz - b * d) + _MarchCamLo.xyz;
+    // r - |q| = disc / (r + |q|): the signed distance of the closest approach inside the sphere (m).
+    float fPrecise = disc / (r + sqrt(dot(q, q)));
+    float t0, t1;
+    bool hit = MarchSphere(d, b, r, _MarchShellC.x, t0, t1);
+    // The naive form: o in one float, c in float, disc = b^2 - c; the same signed distance measure disc / (2 r) (|q| ~ r at the limb).
+    float3 o1 = _MarchCamHi.xyz + _MarchCamLo.xyz;
+    float b1 = dot(o1, d);
+    float c1 = dot(o1, o1) - r * r;
+    float disc1 = b1 * b1 - c1;
+    float fNaive = disc1 / (2.0 * r);
+    float tn = MARCH_FAR;
+    if (disc1 >= 0.0) tn = -b1 - sqrt(disc1);
+    _MarchDiag[id.xy] = float4(fPrecise, fNaive, hit ? t0 : MARCH_FAR, tn);
+}

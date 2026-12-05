@@ -25,7 +25,7 @@ namespace ReDefinition.Atmospheres.FieldQuery
         internal int Genus;
         internal GenusKind Kind;
         internal float Kappa;
-        internal float CObj;   // sheet: vertical box fraction; sites: 1 (the site query's c_vol multiplies, Combine)
+        internal float CObj;   // sheet: 1 where the (clipped) vertical box meets the layer, else 0 (D3-P05; the fraction is in KIn); sites: 1
         internal float CTex;   // knee table c: cover of the texture's excursion set in the footprint
         internal float KIn;    // in-cloud extinction kappa ER / c_tex
         internal float R;      // relative variance ER2 c_tex / ER^2 - 1
@@ -57,6 +57,14 @@ namespace ReDefinition.Atmospheres.FieldQuery
         private readonly GenusTexture[] genera;
         private readonly KneeTable knee;
         private readonly float[] t4 = new float[4], u4 = new float[4];
+
+        // DECISIONS D3-P05 (S0 P05 fix round 1): the vertical filter of a sheet is min(w_f, shell / ShellVerticalCells) wide (P3-v4's
+        // ">= 4 vertical cells across the shell"; lateral footprint growth beyond that only removes horizontal detail), clipped at the
+        // ground / shell bottom (GroundM) and renormalised. The host sets both (ProceduralField.ForStub: the stub's shell, h_eff); the
+        // defaults keep the unfiltered width and no ground.
+        internal const int ShellVerticalCells = 4;
+        internal float VerticalFilterMaxM = float.PositiveInfinity;
+        internal float GroundM = float.NegativeInfinity;
 
         internal ProceduralQuery(FieldMaps maps, TextureOctaves octaves, GenusTexture[] genera, KneeTable knee)
         {
@@ -140,7 +148,10 @@ namespace ReDefinition.Atmospheres.FieldQuery
             g.R = c0 > 1e-6f && er > 1e-6f ? Math.Max(0f, er2 * c0 / (er * er) - 1f) : 0f;
             if (gt.Kind == GenusKind.Sheet)
             {
-                g.CObj = VerticalFraction(pz, baseM, topM, wF);
+                // D3-P05: the vertical box DILUTES EXTINCTION (k x fraction); cover is the texture's c where the box meets the layer.
+                float fv = VerticalFraction(pz, baseM, topM, Math.Min(wF, VerticalFilterMaxM), GroundM);
+                g.CObj = fv > 0f ? 1f : 0f;
+                g.KIn *= fv;
                 g.LPar = Math.Min((topM - baseM) / Math.Max(Math.Abs(vz), 1e-3f), gt.LParCapM);
             }
             else
@@ -151,14 +162,19 @@ namespace ReDefinition.Atmospheres.FieldQuery
             return g;
         }
 
-        // Box fraction of [z - w/2, z + w/2] inside [base, top] (ScDeck.VerticalFraction / CloudDeckVerticalFraction).
-        internal static float VerticalFraction(float z, float baseM, float topM, float wF)
+        // Box fraction of [z - w/2, z + w/2] inside [base, top] (ScDeck.VerticalFraction / CloudDeckVerticalFraction); with a ground (D3-P05)
+        // the box is clipped at it and the fraction renormalised to the clipped length (FieldQueryVerticalFraction).
+        internal static float VerticalFraction(float z, float baseM, float topM, float wF, float groundM = float.NegativeInfinity)
         {
             if (!(wF > 1e-6f))
                 return z >= baseM && z < topM ? 1f : 0f;
-            float lo = Math.Max(z - 0.5f * wF, baseM);
-            float hi = Math.Min(z + 0.5f * wF, topM);
-            return hi > lo ? (hi - lo) / wF : 0f;
+            float bl = Math.Max(z - 0.5f * wF, groundM);
+            float bh = z + 0.5f * wF;
+            if (!(bh > bl))
+                return 0f;
+            float lo = Math.Max(bl, baseM);
+            float hi = Math.Min(bh, topM);
+            return hi > lo ? (hi - lo) / (bh - bl) : 0f;
         }
 
         // The I2 sample (P02's CoverageSample) of a result, with the site query's c_vol and L_par for a Sites genus (P04c's SiteLists /

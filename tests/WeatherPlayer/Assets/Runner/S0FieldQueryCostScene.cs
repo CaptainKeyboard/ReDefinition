@@ -39,11 +39,11 @@ namespace ReDefinition.WeatherPlayer
         private const float ThetaDisp = 0.727e-3f;
         private static readonly string[] PassNames = { "empty", "query_i", "site", "full" };
 
-        private const double HomeRadiusM = 600000.0;
-        private const double HomeSiderealDayS = 21549.425183089825;
-        private const double HomeSurfacePressureKpa = 101.324996948242;
+        internal const double HomeRadiusM = 600000.0;
+        internal const double HomeSiderealDayS = 21549.425183089825;
+        internal const double HomeSurfacePressureKpa = 101.324996948242;
 
-        private static readonly double[] HomeSurfaceK =
+        internal static readonly double[] HomeSurfaceK =
         {
             240.65000000000003, 246.36, 256.913, 262.157875, 267.99875000000003, 278, 294.76, 299.763, 305.41725, 309.65,
             305.41725, 299.763, 294.76, 278, 267.99875000000003, 262.157875, 256.913, 246.36, 240.65000000000003,
@@ -256,7 +256,7 @@ namespace ReDefinition.WeatherPlayer
 
         // The GPU build's buffers and dispatches (the host side of ReDefinitionAtmospheresSiteLists.compute; P07's host takes the same
         // contract: SiteListLayout.Params through a uint buffer, n + 1 uint heads, 48-byte entries, the capacity grown from heads[n]).
-        private sealed class GpuSiteLists : IDisposable
+        internal sealed class GpuSiteLists : IDisposable
         {
             internal readonly SiteListLayout Layout;
             internal readonly ComputeBuffer Params, Candidates, Boxes, Heads, BlockSums;
@@ -856,16 +856,18 @@ namespace ReDefinition.WeatherPlayer
             mat.SetVectorArray("_FqAmpF", ampF);
             mat.SetVectorArray("_FqGenus", gen);
             mat.SetVector("_FqKneeCoord", new Vector4(KneeTable.XRange, KneeTable.UMax, KneeTable.Columns, KneeTable.Rows));
+            // DECISIONS D3-P05 (P05 fix round 1): the sheet's vertical filter width cap (shell / 4) and the ground, as the twin's.
+            mat.SetVector("_FqVertical", new Vector4(f.Query.VerticalFilterMaxM, f.Query.GroundM, 0f, 0f));
             return keyA;
         }
 
-        private static Vector4 V(float[] a)
+        internal static Vector4 V(float[] a)
         {
             return new Vector4(a[0], a[1], a[2], a[3]);
         }
 
         // Per-level values [channel][level] as 8 float4 (channels in xyzw).
-        private static Vector4[] Variances(float[][] perChannel, int levels)
+        internal static Vector4[] Variances(float[][] perChannel, int levels)
         {
             var v = new Vector4[8];
             for (int k = 0; k < 8; k++)
@@ -876,7 +878,7 @@ namespace ReDefinition.WeatherPlayer
             return v;
         }
 
-        private static Texture3D Tile(WaveletNoiseTile t, List<UnityEngine.Object> owned)
+        internal static Texture3D Tile(WaveletNoiseTile t, List<UnityEngine.Object> owned)
         {
             var tex = new Texture3D(t.Size, t.Size, t.Size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
             for (int k = 0; k < t.Levels; k++)
@@ -887,7 +889,7 @@ namespace ReDefinition.WeatherPlayer
         }
 
         // One RGBAHalf slice per genus: each slice uploaded as a Texture2D and copied on the GPU (Graphics.CopyTexture), bytes unchanged.
-        private static Texture2DArray MapArray(float[][] slices, int nx, int ny, List<UnityEngine.Object> owned)
+        internal static Texture2DArray MapArray(float[][] slices, int nx, int ny, List<UnityEngine.Object> owned)
         {
             var tex = new Texture2DArray(nx, ny, slices.Length, TextureFormat.RGBAHalf, false, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
             for (int s = 0; s < slices.Length; s++)
@@ -900,7 +902,7 @@ namespace ReDefinition.WeatherPlayer
             return tex;
         }
 
-        private static Texture2D Raw(float[] values, int nx, int ny, TextureFormat format, FilterMode filter)
+        internal static Texture2D Raw(float[] values, int nx, int ny, TextureFormat format, FilterMode filter)
         {
             var bytes = new byte[values.Length * 2];
             for (int i = 0; i < values.Length; i++)

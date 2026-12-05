@@ -56,12 +56,13 @@ float4 _FqAmpC[FQ_GENERA];  // genus octave amplitudes, coarse channels
 float4 _FqAmpF[FQ_GENERA];  // fine channels
 float4 _FqGenus[FQ_GENERA]; // kind, 1 / knee width, L_par cap (m), 0
 float4 _FqKneeCoord;    // x range, u max, columns, rows
+float4 _FqVertical;     // D3-P05: x maximum vertical filter width (shell / 4, m), y ground / shell bottom (m); the host must set both
 
 struct FqPart
 {
     float kind;
     float kappa;
-    float cObj;     // sheet: vertical box fraction; sites: 1 (FieldQueryCombine multiplies the site query's c_vol)
+    float cObj;     // sheet: 1 where the clipped vertical box meets the layer (the fraction is in kIn, D3-P05); sites: 1 (Combine multiplies c_vol)
     float cTex;     // knee c
     float kIn;      // kappa ER / c
     float r;        // ER2 c / ER^2 - 1
@@ -123,14 +124,22 @@ float4 FieldQueryPhases(Texture3D<float4> tile, float invPeriod, float3 p, float
     return _FqPhaseA.w * a + _FqPhaseB.w * b;
 }
 
-float FieldQueryVerticalFraction(float z, float baseM, float topM, float wF)
+// Box fraction of [z - w/2, z + w/2] inside [base, top], the box clipped at the ground and the fraction renormalised to the clipped length
+// (D3-P05; twin ProceduralQuery.VerticalFraction).
+float FieldQueryVerticalFraction(float z, float baseM, float topM, float wF, float groundM)
 {
     float r = (z >= baseM && z < topM) ? 1.0 : 0.0;
     if (wF > 1e-6)
     {
-        float lo = max(z - 0.5 * wF, baseM);
-        float hi = min(z + 0.5 * wF, topM);
-        r = hi > lo ? (hi - lo) / wF : 0.0;
+        float bl = max(z - 0.5 * wF, groundM);
+        float bh = z + 0.5 * wF;
+        r = 0.0;
+        if (bh > bl)
+        {
+            float lo = max(bl, baseM);
+            float hi = min(bh, topM);
+            r = hi > lo ? (hi - lo) / (bh - bl) : 0.0;
+        }
     }
     return r;
 }
@@ -165,7 +174,10 @@ FqPart FieldQueryGenus(int id, float3 p, float wF, float vz, float4 nC, float4 n
     q.r = (k.x > 1e-6 && k.y > 1e-6) ? max(0.0, k.z * k.x / (k.y * k.y) - 1.0) : 0.0;
     if (g.x == FQ_KIND_SHEET)
     {
-        q.cObj = FieldQueryVerticalFraction(p.z, rec.y, rec.z, wF);
+        // D3-P05: vertical filter min(w_f, shell / 4), clipped at the ground; it dilutes extinction, cover stays the texture's c.
+        float fv = FieldQueryVerticalFraction(p.z, rec.y, rec.z, min(wF, _FqVertical.x), _FqVertical.y);
+        q.cObj = fv > 0.0 ? 1.0 : 0.0;
+        q.kIn *= fv;
         q.lPar = min((rec.z - rec.y) / max(abs(vz), 1e-3), g.z);
     }
     else
