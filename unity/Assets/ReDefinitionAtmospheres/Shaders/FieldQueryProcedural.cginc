@@ -11,9 +11,8 @@
 // The host binds (names as below): the tiles (Texture3D RGBA8 UNorm, mips uploaded from the twin, wrap trilinear), the I1 keyframes and
 // the type map (Texture2DArray RGBAHalf, one slice per genus, P2 I1 genus order), the partition (Texture2D RGHalf, point), the knee table
 // (Texture2D RGBAHalf), and the constants (FieldQuery host packing in the player scene S0FieldQueryCostScene / P07's host).
-// A Sites genus' object part comes from CloudSites.cginc (P03); the includer that wants the Cu site query defines
-//   #define CLOUD_SITES_CU_RECORD(xy) FieldQueryRecord(xy, FQ_GENUS_CU)
-// after this file and before CloudSites.cginc.
+// A Sites genus' object part comes from CloudSites.cginc's active-site lists (CloudSitesListSample, S0 P04c); the list build reads the
+// genus' slice of _FqKeyA by explicit float bilinear (CloudSitesRecordBilinear), not through this file.
 
 #ifndef REDEFINITION_FIELD_QUERY_PROCEDURAL_INCLUDED
 #define REDEFINITION_FIELD_QUERY_PROCEDURAL_INCLUDED
@@ -79,12 +78,6 @@ struct FqResult
 float2 FieldQueryMapUv(float2 xy)
 {
     return (xy - _FqMap.xy) * _FqMapSize.zw;
-}
-
-// The I1 keyframe A record (amount, base, top, kappa) of a genus at xy (the CLOUD_SITES_CU_RECORD source for the site query).
-float4 FieldQueryRecord(float2 xy, int genus)
-{
-    return _FqKeyA.SampleLevel(fq_linear_clamp_sampler, float3(FieldQueryMapUv(xy), genus), 0);
 }
 
 // Residual variance per channel after the box at a lod: V(0) minus the variance of the hardware's mip blend (1 - f) S_i + f S_i+1, i.e.

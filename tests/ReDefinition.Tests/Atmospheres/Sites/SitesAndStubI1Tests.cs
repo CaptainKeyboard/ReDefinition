@@ -30,7 +30,7 @@ namespace ReDefinition.Tests.Atmospheres.Sites
 
         private static ActivationTable table;
 
-        private static ActivationTable Table
+        internal static ActivationTable Table
         {
             get
             {
@@ -40,24 +40,36 @@ namespace ReDefinition.Tests.Atmospheres.Sites
             }
         }
 
-        private static ScaleSheet Home(VerticalScaleVariant variant)
+        internal static ScaleSheet Home(VerticalScaleVariant variant)
         {
             return ScaleSheet.ForHomeBody(HomeRadiusM, HomeSiderealDayS, true, true, HomeSurfacePressureKpa, variant);
         }
 
-        private static ReferenceColumn PlaceColumn()
+        internal static ReferenceColumn PlaceColumn()
         {
             return new SurfaceTemperatureProfile(HomeSurfaceK).ColumnAt(StubPlace.LatitudeDeg);
         }
 
-        private static StubI1 Stub(VerticalScaleVariant variant)
+        internal static StubI1 Stub(VerticalScaleVariant variant, float cuAmount = StubI1.CuAmount)
         {
-            return StubI1.Paint(Home(variant), PlaceColumn());
+            return StubI1.Paint(Home(variant), PlaceColumn(), 0f, cuAmount);
         }
 
-        private static CumulusField Field(StubI1 stub)
+        // The stub's Cu record map as the field maps hold it (ProceduralField.ForStub's region: the patches plus 2 zones of 125 m texels,
+        // zone 1; S0 P04c: the site build reads it by explicit float bilinear).
+        internal const float MapTexelM = 125f;
+        internal const float MapX0 = -StubI1.PatchSideM - 2f * MapTexelM, MapY0 = -0.5f * StubI1.PatchSideM - 2f * MapTexelM;
+        internal const int MapNx = (int)((2f * StubI1.PatchSideM + 4f * MapTexelM) / MapTexelM);
+        internal const int MapNy = (int)((StubI1.PatchSideM + 4f * MapTexelM) / MapTexelM);
+
+        internal static SiteRecordMap RecordMap(StubI1 stub)
         {
-            return new CumulusField(stub, stub.Sheet, CumulusPopulation.Standard, Table, StubI1.Seed);
+            return SiteRecordMap.Paint(stub, stub.Sheet, Genus.Cu, MapX0, MapY0, MapTexelM, MapNx, MapNy, 1);
+        }
+
+        internal static CumulusField Field(StubI1 stub, uint seed = StubI1.Seed)
+        {
+            return new CumulusField(RecordMap(stub), stub.Sheet, CumulusPopulation.Standard, Table, seed);
         }
 
         private static string F(double v)
@@ -344,7 +356,8 @@ namespace ReDefinition.Tests.Atmospheres.Sites
             CumulusSite s = ActiveSitesNear(field, -10000f, 0f, 1)[0];
             CoverageSample x = field.Sample(s.X, s.Y, s.CentreM, 0.5f, 0f, 0f, 1f);
             Assert.AreEqual(1f, x.CVol, 1e-6f);
-            Assert.AreEqual(s.Kappa, x.K);
+            // k = the cover-weighted mean kappa (S0 P04c); one record, so the sites' kappa, to float rounding of the mean.
+            Assert.AreEqual(s.Kappa, x.K, 1e-6f * s.Kappa);
             Assert.AreEqual(0f, x.R);
             Assert.AreEqual(2f * s.SemiVerticalM, x.LPar, 1e-3f, "vertical chord through the centre");
             Assert.AreEqual(1f, x.Omega0);
@@ -482,10 +495,11 @@ namespace ReDefinition.Tests.Atmospheres.Sites
             Assert.AreEqual(0.0345 * 3.0, a.Deck.Kappa, 2e-4);
             Assert.AreEqual(10.70, a.Sc.TauE, 0.01);
 
-            // Cu kappa through the field: sigma_ref x s_v.
+            // Cu kappa through the field: sigma_ref x s_v. Since S0 P04c the site's kappa is the record map's (half-rounded as the GPU
+            // reads it): 0.156 and 0.182 lie in [0.125, 0.25), half ulp 2^-13, so within 2^-14 = 6.1e-5.
             CumulusSite sa = ActiveSitesNear(Field(a), -10000f, 0f, 1)[0], sb = ActiveSitesNear(Field(b), -10000f, 0f, 1)[0];
-            Assert.AreEqual(CloudMaterial.CumulusMaritimeRefPerM * 3.0, sa.Kappa, 1e-5);
-            Assert.AreEqual(CloudMaterial.CumulusMaritimeRefPerM * 3.5, sb.Kappa, 1e-5);
+            Assert.AreEqual(CloudMaterial.CumulusMaritimeRefPerM * 3.0, sa.Kappa, 6.2e-5);
+            Assert.AreEqual(CloudMaterial.CumulusMaritimeRefPerM * 3.5, sb.Kappa, 6.2e-5);
 
             // Widths: W-h / s_h, W-v / s_v (C10); the lattice spacing follows the single-cloud width.
             CumulusPopulation p = CumulusPopulation.Standard;

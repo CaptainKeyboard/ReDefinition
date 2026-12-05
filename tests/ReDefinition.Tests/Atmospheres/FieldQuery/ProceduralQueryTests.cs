@@ -58,6 +58,18 @@ namespace ReDefinition.Tests.Atmospheres.FieldQuery
 
         // ------------------------------------------------------------------ half rounding (the maps' upload)
 
+        // S0 P04c: the site build's record map from the weather view (SiteRecordMap.Paint, used by the Sites tests) equals keyframe A's Cu
+        // slice of the field maps (what the GPU reads), value for value.
+        [TestMethod]
+        public void TheSiteRecordMapPaintEqualsTheFieldMapsCuSlice()
+        {
+            FieldMaps m = Field.Maps;
+            SiteRecordMap fromMaps = m.SiteRecords(Genus.Cu);
+            SiteRecordMap painted = SiteRecordMap.Paint(Stub, Stub.Sheet, Genus.Cu, m.OriginXM, m.OriginYM, m.TexelM, m.Nx, m.Ny, m.ZoneTexels);
+            CollectionAssert.AreEqual(fromMaps.Rgba, painted.Rgba);
+            Assert.AreEqual(fromMaps.InvTexel, painted.InvTexel);
+        }
+
         [TestMethod]
         public void HalfRoundingMatchesBinary16()
         {

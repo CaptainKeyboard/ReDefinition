@@ -1,0 +1,205 @@
+// The GPU build of the per-lattice-cell lists of ACTIVE cumulus sites (S0 P04c, DECISIONS D3-P04b (b)), run whenever I1's keyframe, the
+// cumulus phase or the list region changes. CPU twin: src/Atmospheres/Sites/SiteLists.cs (same candidate order, same list order).
+//
+// Regions (SiteListLayout): the LIST region is listNx x listNy lattice cells from (listX0, listY0); the CANDIDATE region is the list region
+// grown by CLOUD_SITES_REACH_CELLS on each side (every site whose bounding box can touch a list cell).
+// Kernels, in order (one full build):
+//   SiteBuild   one thread per candidate cell: head (hash, record by explicit float bilinear, q table), and for an active site the build
+//               (CloudSitesCumulusBuild) and its bounding cells; inactive -> an empty box
+//   ListCount   one thread per list cell: counts the candidates of the (2R + 1)^2 neighbourhood whose box holds the cell -> heads[cell]
+//   ScanBlocks  exclusive prefix sum of heads[0..n] (heads[n] = 0 before) in blocks of 1024, block totals -> blockSums
+//   ScanSums    one group: exclusive prefix sum of the block totals (any count, in chunks of 1024 with a carry)
+//   ScanAdd     heads[i] += blockSums[block]; heads[n] = the entry total
+//   ListFill    one thread per list cell: the same neighbourhood in the same order (dy outer, dx inner, ascending) writes the entries at
+//               heads[cell] .. ; entries beyond the capacity are not written (the host reads heads[n] and grows the buffer)
+// Head layout: n + 1 uint offsets in a raw buffer, count = heads[i + 1] - heads[i]: no 2^24 offset cap (offsets up to 2^32 - 1).
+// Inputs: _SiteParams (uint buffer, SiteListLayout.Params: seed, phase, candidate and list grids as int bits, reach, capacity; the seed
+// never passes through a float), _QTable, the Cu record (_SiteRecords slice _SiteRecordMap.w), _SiteSpacingM.
+// Limits: 256 threads per group and <= 65535 groups per dispatch: <= 16.7 M cells per region (the host checks).
+
+#pragma kernel SiteBuild
+#pragma kernel ListCount
+#pragma kernel ScanBlocks
+#pragma kernel ScanSums
+#pragma kernel ScanAdd
+#pragma kernel ListFill
+
+#include "CloudSites.cginc"
+
+#define SITE_LISTS_GROUP 256
+#define SITE_LISTS_SCAN 1024
+
+// SiteListLayout.Params indices.
+#define P_SEED 0
+#define P_PHASE 1
+#define P_CAND_X0 2
+#define P_CAND_Y0 3
+#define P_CAND_NX 4
+#define P_CAND_NY 5
+#define P_LIST_X0 6
+#define P_LIST_Y0 7
+#define P_LIST_NX 8
+#define P_LIST_NY 9
+#define P_CAPACITY 10
+#define P_BLOCKS 11
+
+StructuredBuffer<uint> _SiteParams;
+StructuredBuffer<float> _QTable;
+Texture2DArray<float4> _SiteRecords;
+float4 _SiteRecordMap;      // x0, y0 (m), 1 / texel (1/m), slice
+float4 _SiteRecordSize;     // nx, ny
+float _SiteSpacingM;
+
+RWStructuredBuffer<CloudSiteEntry> _SiteCandidates;   // per candidate cell
+RWStructuredBuffer<int4> _SiteBoxes;                  // per candidate cell: sx0, sy0, sx1, sy1 (sx1 < sx0: inactive)
+RWByteAddressBuffer _SiteHeads;                       // n + 1 uint
+RWStructuredBuffer<uint> _SiteBlockSums;
+RWStructuredBuffer<CloudSiteEntry> _SiteEntries;
+
+groupshared uint siteScan[2 * SITE_LISTS_SCAN];
+
+uint SiteListsThread(uint3 gid, uint3 tid)
+{
+    return gid.x * SITE_LISTS_GROUP + tid.x;
+}
+
+[numthreads(SITE_LISTS_GROUP, 1, 1)]
+void SiteBuild(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    uint i = SiteListsThread(gid, tid);
+    uint cnx = _SiteParams[P_CAND_NX];
+    if (i >= cnx * _SiteParams[P_CAND_NY])
+        return;
+    int ix = asint(_SiteParams[P_CAND_X0]) + (int)(i % cnx);
+    int iy = asint(_SiteParams[P_CAND_Y0]) + (int)(i / cnx);
+    CloudSiteHead h = CloudSitesCumulusHead(_QTable, _SiteParams[P_SEED], _SiteParams[P_PHASE], ix, iy, _SiteSpacingM, _SiteRecords,
+        _SiteRecordMap, _SiteRecordSize);
+    int4 box = int4(1, 1, 0, 0);
+    CloudSiteEntry e = (CloudSiteEntry)0;
+    if (h.active)
+    {
+        CloudSite s = CloudSitesCumulusBuild(h, _SiteSpacingM);
+        box = CloudSitesBoundingCells(s, _SiteSpacingM);
+        e = CloudSitesEntry(s, box);
+    }
+    _SiteBoxes[i] = box;
+    _SiteCandidates[i] = e;
+}
+
+// The candidates of list cell (cx, cy) in the fixed order whose box holds the cell: counted, and with write written from offset.
+uint SiteListsGather(int cx, int cy, uint offset, bool write)
+{
+    int candX0 = asint(_SiteParams[P_CAND_X0]);
+    int candY0 = asint(_SiteParams[P_CAND_Y0]);
+    int cnx = (int)_SiteParams[P_CAND_NX];
+    uint capacity = _SiteParams[P_CAPACITY];
+    uint n = 0;
+    for (int dy = -CLOUD_SITES_REACH_CELLS; dy <= CLOUD_SITES_REACH_CELLS; dy++)
+    {
+        for (int dx = -CLOUD_SITES_REACH_CELLS; dx <= CLOUD_SITES_REACH_CELLS; dx++)
+        {
+            uint c = (uint)((cy + dy - candY0) * cnx + (cx + dx - candX0));
+            int4 box = _SiteBoxes[c];
+            if (cx >= box.x && cx <= box.z && cy >= box.y && cy <= box.w)
+            {
+                if (write && offset + n < capacity)
+                    _SiteEntries[offset + n] = _SiteCandidates[c];
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
+[numthreads(SITE_LISTS_GROUP, 1, 1)]
+void ListCount(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    uint i = SiteListsThread(gid, tid);
+    uint lnx = _SiteParams[P_LIST_NX];
+    uint n = lnx * _SiteParams[P_LIST_NY];
+    if (i > n)
+        return;
+    uint count = 0;
+    if (i < n)
+        count = SiteListsGather(asint(_SiteParams[P_LIST_X0]) + (int)(i % lnx), asint(_SiteParams[P_LIST_Y0]) + (int)(i / lnx), 0, false);
+    _SiteHeads.Store(i * 4, count);
+}
+
+// Exclusive scan of one block of 1024 values (Hillis-Steele in shared memory, double-buffered).
+[numthreads(SITE_LISTS_SCAN, 1, 1)]
+void ScanBlocks(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    uint total = _SiteParams[P_LIST_NX] * _SiteParams[P_LIST_NY] + 1;
+    uint i = gid.x * SITE_LISTS_SCAN + tid.x;
+    uint v = i < total ? _SiteHeads.Load(i * 4) : 0;
+    uint src = 0;
+    siteScan[tid.x] = v;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint step = 1; step < SITE_LISTS_SCAN; step <<= 1)
+    {
+        uint dst = SITE_LISTS_SCAN - src;
+        uint x = siteScan[src + tid.x];
+        if (tid.x >= step)
+            x += siteScan[src + tid.x - step];
+        siteScan[dst + tid.x] = x;
+        src = dst;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint inclusive = siteScan[src + tid.x];
+    if (i < total)
+        _SiteHeads.Store(i * 4, inclusive - v);
+    if (tid.x == SITE_LISTS_SCAN - 1)
+        _SiteBlockSums[gid.x] = inclusive;
+}
+
+// One group: exclusive scan of the block totals, chunk by chunk with a carry.
+[numthreads(SITE_LISTS_SCAN, 1, 1)]
+void ScanSums(uint3 tid : SV_GroupThreadID)
+{
+    uint blocks = _SiteParams[P_BLOCKS];
+    uint carry = 0;
+    for (uint base = 0; base < blocks; base += SITE_LISTS_SCAN)
+    {
+        uint i = base + tid.x;
+        uint v = i < blocks ? _SiteBlockSums[i] : 0;
+        uint src = 0;
+        siteScan[tid.x] = v;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint step = 1; step < SITE_LISTS_SCAN; step <<= 1)
+        {
+            uint dst = SITE_LISTS_SCAN - src;
+            uint x = siteScan[src + tid.x];
+            if (tid.x >= step)
+                x += siteScan[src + tid.x - step];
+            siteScan[dst + tid.x] = x;
+            src = dst;
+            GroupMemoryBarrierWithGroupSync();
+        }
+        uint inclusive = siteScan[src + tid.x];
+        uint chunk = siteScan[src + SITE_LISTS_SCAN - 1];
+        if (i < blocks)
+            _SiteBlockSums[i] = carry + inclusive - v;
+        carry += chunk;
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+[numthreads(SITE_LISTS_SCAN, 1, 1)]
+void ScanAdd(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    uint total = _SiteParams[P_LIST_NX] * _SiteParams[P_LIST_NY] + 1;
+    uint i = gid.x * SITE_LISTS_SCAN + tid.x;
+    if (i < total)
+        _SiteHeads.Store(i * 4, _SiteHeads.Load(i * 4) + _SiteBlockSums[gid.x]);
+}
+
+[numthreads(SITE_LISTS_GROUP, 1, 1)]
+void ListFill(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    uint i = SiteListsThread(gid, tid);
+    uint lnx = _SiteParams[P_LIST_NX];
+    if (i >= lnx * _SiteParams[P_LIST_NY])
+        return;
+    SiteListsGather(asint(_SiteParams[P_LIST_X0]) + (int)(i % lnx), asint(_SiteParams[P_LIST_Y0]) + (int)(i / lnx), _SiteHeads.Load(i * 4),
+        true);
+}

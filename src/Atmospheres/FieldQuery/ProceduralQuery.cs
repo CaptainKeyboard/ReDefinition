@@ -161,8 +161,8 @@ namespace ReDefinition.Atmospheres.FieldQuery
             return hi > lo ? (hi - lo) / wF : 0f;
         }
 
-        // The I2 sample (P02's CoverageSample) of a result, with the site query's c_vol and L_par for a Sites genus (P03's CumulusField /
-        // CloudSitesCumulusSample): per genus c_g = c_obj c_tex, the genera summed (R8): c = 1 - prod(1 - c_g) (random overlap), mean density
+        // The I2 sample (P02's CoverageSample) of a result, with the site query's c_vol and L_par for a Sites genus (P04c's SiteLists /
+        // CloudSitesListSample): per genus c_g = c_obj c_tex, the genera summed (R8): c = 1 - prod(1 - c_g) (random overlap), mean density
         // c k = sum c_g k_g, in-cloud second moment sum c_g k_g^2 (1 + r_g) / c -> r; L_par cover-weighted.
         internal static CoverageSample Combine(QueryResult q, float siteCVol, float siteLPar)
         {

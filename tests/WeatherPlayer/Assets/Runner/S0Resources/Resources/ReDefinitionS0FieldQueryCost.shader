@@ -4,8 +4,9 @@
 // Per pixel: a ray of the view through the cloud shell [_Shell.x, _Shell.y], 64 samples evenly over the shell segment (per-pixel jitter),
 // w_f = theta_disp t (F4's w_lvl, P3-v4 2.0), Delta = segment / 64. Every pixel evaluates exactly 64 samples, so ps per query =
 // (pass ms - empty ms) / (pixels x 64). Pass 0: empty (loop, positions, footprint, a cheap accumulation); 1: variant (i) query (no sites);
-// 2: the Cu site query alone (CloudSitesCumulusSample); 3: the full sample (query + site query where a Sites genus is listed + combine);
-// 4: parity: pixel i evaluates the query at _Points[i] and writes P0's (cTex, kIn, r, cObj).
+// 2: the Cu site query alone (S0 P04c: CloudSitesListSample over the GPU-built active-site lists); 3: the full sample (query + site query
+// where a Sites genus is listed + combine); 4: parity: pixel i evaluates the query at _Points[i] and writes P0's (cTex, kIn, r, cObj);
+// 5: site parity (P04c): pixel i evaluates CloudSitesListSample at _Points[i] (xyz, w_f in w) along _SiteDir and writes (c_vol, k, 0, L_par).
 Shader "Hidden/ReDefinition/S0FieldQueryCost"
 {
     SubShader
@@ -16,18 +17,25 @@ Shader "Hidden/ReDefinition/S0FieldQueryCost"
         #pragma target 5.0
         #include "UnityCG.cginc"
         #include "../../../Linked/Resources/FieldQueryProcedural.cginc"
-        #define CLOUD_SITES_CU_RECORD(xy) FieldQueryRecord(xy, FQ_GENUS_CU)
         #include "../../../Linked/Resources/CloudSites.cginc"
 
-        StructuredBuffer<float> _QTable;
         StructuredBuffer<float4> _Points;
+        StructuredBuffer<CloudSiteEntry> _SiteEntries;
+        ByteAddressBuffer _SiteHeads;
+        float4 _SiteListGrid;   // first list cell x, y, cells x, y (SiteListLayout.Grid)
+        float4 _SiteDir;        // the site parity pass' unit ray direction
         float4 _CamPos;     // local metres
         float4 _CamRight;   // xyz, tan(half fov x) in w
         float4 _CamUp;      // xyz, tan(half fov y) in w
         float4 _CamFwd;
         float4 _Shell;      // z lo, z hi, t near, t far
-        float4 _Sites;      // seed, phase, spacing m, theta_disp (rad per m of distance)
+        float4 _Sites;      // 0, 0, spacing m, theta_disp (rad per m of distance); the seed reaches only the list build (uint buffer)
         float4 _Target;     // width, height
+
+        float4 SiteQuery(float3 p, float wF, float3 d)
+        {
+            return CloudSitesListSample(_SiteEntries, _SiteHeads, _SiteListGrid, _Sites.z, p, wF, d);
+        }
 
         struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
@@ -90,14 +98,14 @@ Shader "Hidden/ReDefinition/S0FieldQueryCost"
                 }
                 else if (mode == 2)
                 {
-                    acc += CloudSitesCumulusSample(_QTable, (uint)_Sites.x, (uint)_Sites.y, _Sites.z, p, wF, d);
+                    acc += SiteQuery(p, wF, d);
                 }
                 else
                 {
                     FqResult q = FieldQueryProcedural(p, wF, delta, d);
                     float4 site = 0.0;
                     if ((q.count > 0 && q.p0.kind == FQ_KIND_SITES) || (q.count > 1 && q.p1.kind == FQ_KIND_SITES))
-                        site = CloudSitesCumulusSample(_QTable, (uint)_Sites.x, (uint)_Sites.y, _Sites.z, p, wF, d);
+                        site = SiteQuery(p, wF, d);
                     acc += FieldQueryCombine(q, site.x, site.w);
                 }
             }
@@ -134,6 +142,16 @@ Shader "Hidden/ReDefinition/S0FieldQueryCost"
                 float4 pt = _Points[idx];
                 FqResult q = FieldQueryProcedural(pt.xyz, pt.w, pt.w, float3(0.0, 0.0, -1.0));
                 return float4(q.p0.cTex, q.p0.kIn, q.p0.r, q.p0.cObj + 10.0 * q.count);
+            }
+            ENDCG }
+        Pass { CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            float4 frag(v2f i) : SV_Target
+            {
+                uint idx = (uint)i.pos.x + (uint)i.pos.y * (uint)_Target.x;
+                float4 pt = _Points[idx];
+                return SiteQuery(pt.xyz, pt.w, _SiteDir.xyz);
             }
             ENDCG }
     }

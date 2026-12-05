@@ -9,7 +9,8 @@ namespace ReDefinition.Atmospheres.FieldQuery
     // sphere, same fields):
     // - I1 KEYFRAMES A and B: a Texture2DArray each, one RGBAHalf slice per genus = (amount, base m, top m, kappa 1/m), bilinear clamp. Two
     //   keyframes because the advection-aware I1 interpolation samples each keyframe at its own displaced position (P10 O3; P3-CHECK 4).
-    //   kappa = tau_E / depth_ref x s_v (F1's rule E-a, as CumulusField); the record is CloudSites.cginc's CLOUD_SITES_CU_RECORD layout.
+    //   kappa = tau_E / depth_ref x s_v (F1's rule E-a, as CumulusField); the record is CloudSites.cginc's site record layout (read by
+    //   CloudSitesRecordBilinear / SiteRecordMap.Record, explicit float bilinear, S0 P04c).
     // - PARTITION (R8: at most 2 genera per sample): RGHalf, point (Load) = the ids of the two genera of the texel's zone (NoGenus = none).
     //   A genus is listed where it is present within ZoneTexels (Chebyshev) of the texel, the two with the largest amount in the zone; the
     //   listed genus' slices are filled across the zone (dilation: base/top/kappa of the nearest present texel, amount 0), so the bilinear
@@ -224,6 +225,13 @@ namespace ReDefinition.Atmospheres.FieldQuery
                 }
             }
             return -1;
+        }
+
+        // Keyframe A's slice of a genus as the site build reads it (S0 P04c: explicit float bilinear, SiteRecordMap.Record; the GPU reads
+        // the same slice of _FqKeyA with CloudSitesRecordBilinear).
+        internal SiteRecordMap SiteRecords(Genus genus)
+        {
+            return new SiteRecordMap(KeyA[(int)genus], OriginXM, OriginYM, TexelM, Nx, Ny);
         }
 
         // Point load of the partition at a position (nearest texel, clamped): the twin of Texture2D.Load.

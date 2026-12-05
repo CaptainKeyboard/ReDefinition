@@ -76,9 +76,12 @@ namespace ReDefinition.Atmospheres.Sites
 
         // Paints the stub for a scale sheet and the reference column at the place (A3; the caller builds it from the game's surface
         // temperature at the place, P01 SurfaceTemperatureProfile). Throws when a painted genus would not be liquid there: the stub's
-        // extinction values are liquid-water values.
-        internal static StubI1 Paint(ScaleSheet sheet, ReferenceColumn column, float hEffM = 0f)
+        // extinction values are liquid-water values. cuAmount replaces the west patch's Cu amount (S0 P04c: the densest stub cover for the
+        // list build's cost and memory, 1 = every site active); the scene's default is CuAmount.
+        internal static StubI1 Paint(ScaleSheet sheet, ReferenceColumn column, float hEffM = 0f, float cuAmount = CuAmount)
         {
+            if (!(cuAmount > 0f && cuAmount <= 1f))
+                throw new ArgumentOutOfRangeException("cuAmount");
             if (sheet == null)
                 throw new ArgumentNullException("sheet");
             if (column == null)
@@ -90,7 +93,7 @@ namespace ReDefinition.Atmospheres.Sites
             float cuDepthRef = pop.LayerDepthRefM;
             var cu = new GenusRecord
             {
-                Amount = CuAmount,
+                Amount = cuAmount,
                 BaseM = cuBase,
                 TopM = cuBase + (float)sheet.BodyHeightM(cuDepthRef),
                 TauE = (float)(CloudMaterial.CumulusMaritimeRefPerM * cuDepthRef),

@@ -30,14 +30,25 @@ namespace ReDefinition.Atmospheres.Sites
         // base plane inside the ellipsoid's lower half). 0.25: the base is 0.943 of the widest width, the top is rounded.
         internal const float CentreFraction = 0.25f;
 
+        // Footprints up to this width take the exact overlap shortcuts first (D3-P04b (e); CLOUD_SITES_FAST_OVERLAP_MAX_WF). Set by the P04b
+        // measurement: -4 ps near (w_f 0.01-1.5 m), -3 ps mid (2-8 m), +18 ps at orbit nadir (73 m).
+        internal const float FastOverlapMaxWfM = 8f;
+
         internal static CumulusSite Make(float x, float y, float theta, float semiMajorM, float semiMinorM, float baseM, float topM,
             float kappa, float rank, bool active)
+        {
+            return MakeAxis(x, y, (float)Math.Cos(theta), (float)Math.Sin(theta), semiMajorM, semiMinorM, baseM, topM, kappa, rank, active);
+        }
+
+        // The same with the axis given as (cos, sin) (a list entry's site: CloudSitesFromEntry).
+        internal static CumulusSite MakeAxis(float x, float y, float cosTheta, float sinTheta, float semiMajorM, float semiMinorM, float baseM,
+            float topM, float kappa, float rank, bool active)
         {
             float h = Math.Max(topM - baseM, TinyM);
             return new CumulusSite
             {
                 X = x, Y = y,
-                CosTheta = (float)Math.Cos(theta), SinTheta = (float)Math.Sin(theta),
+                CosTheta = cosTheta, SinTheta = sinTheta,
                 SemiMajorM = semiMajorM, SemiMinorM = semiMinorM,
                 BaseM = baseM, TopM = topM,
                 CentreM = baseM + CentreFraction * h,
@@ -79,6 +90,8 @@ namespace ReDefinition.Atmospheres.Sites
             float k = CrossSectionScale(s, z);
             if (k <= 0f)
                 return 0f;
+            if (wF <= FastOverlapMaxWfM)
+                return EllipseBoxCoverFast(x - s.X, y - s.Y, s.CosTheta, s.SinTheta, s.SemiMajorM * k, s.SemiMinorM * k, wF);
             return EllipseBoxCover(x - s.X, y - s.Y, s.CosTheta, s.SinTheta, s.SemiMajorM * k, s.SemiMinorM * k, wF);
         }
 
@@ -104,6 +117,26 @@ namespace ReDefinition.Atmospheres.Sites
         // Area fraction of the axis-aligned box of side wF centred at (dx, dy) relative to the ellipse centre that lies inside the ellipse
         // (semi-axes a along (c, sn), b across). Exact: the map to the unit circle turns the box into a parallelogram; the area of a unit disc
         // and a convex polygon is the sum over its edges of the signed disc-triangle areas (sector outside the circle, triangle inside).
+        // The exact overlap shortcuts of D3-P04b (e) in front of the closed form (CloudSitesEllipseBoxCoverFast): the map to the unit disc
+        // stretches at most by 1 / min(a, b), so the mapped box lies within rho = sqrt(2) (wF / 2) / min(a, b) of the mapped centre m;
+        // |m| >= 1 + rho -> 0, |m| + rho <= 1 -> 1; else EllipseBoxCover. LateralCover uses it for wF <= FastOverlapMaxWfM.
+        internal static float EllipseBoxCoverFast(float dx, float dy, float c, float sn, float a, float b, float wF)
+        {
+            if (a <= TinyM || b <= TinyM)
+                return 0f;
+            if (wF <= TinyM)
+                return EllipseRadius2(dx, dy, c, sn, a, b) < 1f ? 1f : 0f;
+            float mu, mv;
+            MapCorner(dx, dy, c, sn, a, b, out mu, out mv);
+            float rho = 0.70710678f * wF / Math.Min(a, b);
+            float len = (float)Math.Sqrt(mu * mu + mv * mv);
+            if (len >= 1f + rho)
+                return 0f;
+            if (len + rho <= 1f)
+                return 1f;
+            return EllipseBoxCover(dx, dy, c, sn, a, b, wF);
+        }
+
         internal static float EllipseBoxCover(float dx, float dy, float c, float sn, float a, float b, float wF)
         {
             if (a <= TinyM || b <= TinyM)
@@ -146,7 +179,36 @@ namespace ReDefinition.Atmospheres.Sites
 
         private static float Sector(float ux, float uy, float vx, float vy)
         {
-            return 0.5f * (float)Math.Atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+            return 0.5f * Atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+        }
+
+        // Accurate float atan / atan2 with the op sequence of CloudSitesAtan / CloudSitesAtan2 (P04c attempt 2): the range reduction of the
+        // Cephes Math Library's atanf (S. L. Moshier) and our own cubic fit of atan(x) = x + x^3 P(x^2) on |x| <= tan(pi/8) (minimax of the
+        // relative error; float32 atan2 max abs error 2.7e-7 rad, max relative 2.3e-7). Float arithmetic, no Math.Atan2.
+        internal const float AtanC0 = -0.3333294987678528f, AtanC1 = 0.19977709650993347f, AtanC2 = -0.1387767344713211f,
+            AtanC3 = 0.08053703606128693f;
+        private const float HalfPi = 1.5707963267948966f, QuarterPi = 0.7853981633974483f, Pi = 3.14159265358979f;
+
+        internal static float Atan(float t)
+        {
+            float a = Math.Abs(t);
+            bool big = a > 2.414213562373095f, mid = a > 0.414213562373095f;
+            float num = big ? -1f : (mid ? a - 1f : a);
+            float den = big ? a : (mid ? a + 1f : 1f);
+            float y = big ? HalfPi : (mid ? QuarterPi : 0f);
+            float x = num / den;
+            float z = x * x;
+            float p = ((AtanC3 * z + AtanC2) * z + AtanC1) * z + AtanC0;
+            float r = y + (p * z * x + x);
+            return t < 0f ? -r : r;
+        }
+
+        internal static float Atan2(float y, float x)
+        {
+            float r = Atan(y / (x != 0f ? x : 1f));
+            float shifted = y >= 0f ? r + Pi : r - Pi;
+            float axis = y > 0f ? HalfPi : (y < 0f ? -HalfPi : 0f);
+            return x < 0f ? shifted : (x == 0f ? axis : r);
         }
 
         // Signed area of (unit disc) intersected with the triangle (origin, P, Q).

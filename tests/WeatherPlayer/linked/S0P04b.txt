@@ -1,0 +1,5 @@
+# S0 package P04b (design study of the Cu site query cost, player only): the shared march library's GPU include, which the study's value
+# pass uses to compare each candidate's march transmittance with the reference. The scene is
+# tests/WeatherPlayer/Assets/Runner/S0SiteStudyScene.cs with its shader in Assets/Runner/S0SiteStudyResources/Resources; the CPU twin
+# and the other includes come through S0P04.txt.
+unity/Assets/ReDefinitionAtmospheres/**/CoverageMarch.cginc

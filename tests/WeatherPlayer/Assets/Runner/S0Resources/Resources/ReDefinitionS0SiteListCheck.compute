@@ -1,0 +1,42 @@
+// S0 P04c checks (player only; tests/WeatherPlayer/Assets/Runner/S0FieldQueryCostScene.cs): the seed's uint path and the realisation
+// change of the explicit float bilinear record against P03's hardware-filtered read.
+//   SeedEcho     writes _SiteParams[0..15] back (the words as the build reads them)
+//   HeadsCompare one thread per candidate cell: bit 0 = active with the explicit float bilinear record (CloudSitesCumulusHead, what the
+//                production build uses), bit 1 = active with the hardware-filtered record (P03's FieldQueryRecord, SampleLevel linear clamp)
+
+#pragma kernel SeedEcho
+#pragma kernel HeadsCompare
+
+#include "../../../Linked/Resources/CloudSites.cginc"
+
+StructuredBuffer<uint> _SiteParams;
+StructuredBuffer<float> _QTable;
+Texture2DArray<float4> _SiteRecords;
+SamplerState check_linear_clamp_sampler;
+float4 _SiteRecordMap;      // x0, y0, 1 / texel, slice
+float4 _SiteRecordSize;     // nx, ny, 1 / (texel nx), 1 / (texel ny)
+float _SiteSpacingM;
+RWStructuredBuffer<uint> _CheckOut;
+
+[numthreads(16, 1, 1)]
+void SeedEcho(uint3 tid : SV_GroupThreadID)
+{
+    _CheckOut[tid.x] = _SiteParams[tid.x];
+}
+
+[numthreads(256, 1, 1)]
+void HeadsCompare(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    uint i = gid.x * 256 + tid.x;
+    uint cnx = _SiteParams[4];
+    if (i >= cnx * _SiteParams[5])
+        return;
+    int ix = asint(_SiteParams[2]) + (int)(i % cnx);
+    int iy = asint(_SiteParams[3]) + (int)(i / cnx);
+    CloudSiteHead h = CloudSitesCumulusHead(_QTable, _SiteParams[0], _SiteParams[1], ix, iy, _SiteSpacingM, _SiteRecords, _SiteRecordMap,
+        _SiteRecordSize);
+    float2 uv = (h.xy - _SiteRecordMap.xy) * _SiteRecordSize.zw;
+    float4 hw = _SiteRecords.SampleLevel(check_linear_clamp_sampler, float3(uv, _SiteRecordMap.w), 0);
+    bool hwActive = hw.x > 0.0 && h.rank < CloudSitesActivationProbability(_QTable, hw.x);
+    _CheckOut[i] = (h.active ? 1u : 0u) | (hwActive ? 2u : 0u);
+}

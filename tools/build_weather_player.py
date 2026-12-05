@@ -3,8 +3,8 @@
 It copies what the player links into the player's Unity project and has Unity 2019.4.18f1 build it in batch mode, as
 tools/build_rt_player.py does for the raytracing player. What is linked is not listed here: every package has a manifest
 tests/WeatherPlayer/linked/<Id>.txt, one glob per line (repo-relative, ** for any folders, # comments). A .cs file is matched by
-file name, so that a git mv of the source does not break the line; it goes into Assets/Linked. A .shader, .cginc or .hlsl file goes
-into Assets/Linked/Resources. A glob that matches nothing is an error, and so are two different files of the same name. Scenes
+file name, so that a git mv of the source does not break the line; it goes into Assets/Linked. A .shader, .cginc, .hlsl or .compute
+file goes into Assets/Linked/Resources. A glob that matches nothing is an error, and so are two different files of the same name. Scenes
 register themselves by attribute ([WeatherScene("id")] in tests/WeatherPlayer/Assets/Runner), so a package adds a manifest and a scene
 file and edits nothing here. The proxy (dxgi.dll) goes beside the player. Modes of the player:
 
@@ -58,7 +58,7 @@ PROXY = next((p for p in (os.path.join(ROOT, 'build', 'DxgiProxy', 'Release', 'd
                           os.path.join(MAIN_ROOT, 'build', 'DxgiProxy', 'Release', 'dxgi.dll')) if os.path.exists(p)),
              os.path.join(ROOT, 'build', 'DxgiProxy', 'Release', 'dxgi.dll'))
 REFERENCES = os.path.join(os.path.dirname(MAIN_ROOT), 'References', 'KspUpscaler')
-RESOURCE_EXTENSIONS = ('.shader', '.cginc', '.hlsl')
+RESOURCE_EXTENSIONS = ('.shader', '.cginc', '.hlsl', '.compute')
 EXCLUDED_PARTS = ('Library', 'obj', 'bin', 'Temp', 'build', '.local', '.git')
 
 

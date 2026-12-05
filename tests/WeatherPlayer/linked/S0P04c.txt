@@ -1,0 +1,4 @@
+# S0 package P04c (active-site lists into production, DECISIONS D3-P04b): the GPU list build that the cost scene
+# tests/WeatherPlayer/Assets/Runner/S0FieldQueryCostScene.cs dispatches (Resources.Load<ComputeShader>), beside CloudSites.cginc which
+# S0P04.txt links. The check kernels of the scene are tests/WeatherPlayer/Assets/Runner/S0Resources/Resources/ReDefinitionS0SiteListCheck.compute.
+unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresSiteLists.compute
