@@ -417,6 +417,14 @@ bool FieldLightPrepare(float ts, float3 d, float b)
         g_lightMode = 1;
         return false;
     }
+    // FS18 (1) the weight-based reuse (twin FieldCost.ReuseByWeight): a J exists on the ray and the sample's weight (or the summed weight
+    // the J serves, _FsLightReuse.z = 1) stays below the cutoff
+    if (_FsLightReuse.y > 0.0 && g_lightT > -1e29 && (_FsLightReuse.z > 0.5 ? g_lightWAcc + g_lightW : g_lightW) < _FsLightReuse.y)
+    {
+        g_lightWAcc += g_lightW;
+        g_lightMode = 1;
+        return false;
+    }
     g_lightMode = 2;
     float ln = FieldNearLength(g_fsSiteP, wF, FieldLightDir());
     g_lightLn = ln;
@@ -452,7 +460,17 @@ float3 FieldLightJ(CoverageSample x, float ts, float3 d, float b)
     float3 J = FieldLightJAt(g_fsSiteP, v, MarchFootprint(ts), g_lightLn, g_lightTauN, tauS, tauC);
     g_lightT = ts;
     g_lightJ = J;
+    g_lightWAcc = 0.0;
     return J;
+}
+
+// FS18 (1) MARCH_LIGHT_WEIGHT: the kept cloudy sample's weight in the pixel, T_before x the step's opacity (twin FieldRayMarch.J), for
+// FieldLightPrepare; 1 (never below a cutoff) when the weight reuse is off.
+void FieldLightWeight(CoverageSample x, float dl, float T)
+{
+    g_lightW = 1.0;
+    [branch]
+    if (_FsLightReuse.y > 0.0) g_lightW = T * MarchStepOpacity(x, dl);
 }
 
 // The near taps at p for the probes outside the march (LightProbe): the length and the summed optical depth of the tap points (a second

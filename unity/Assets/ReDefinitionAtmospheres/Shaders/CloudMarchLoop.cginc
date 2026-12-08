@@ -235,6 +235,10 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
         }
         bool tap = phase == MARCH_PHASE_LIGHT;
         if (!tap) ts = t + xi * dl;
+#ifdef MARCH_RAY_T
+        // FS18 (3) the ray's transmittance before this query (the field's billow T cut)
+        MARCH_RAY_T(tap, CoverageMarchExpectedTransmittance(L.s));
+#endif
         bool any;
         // THE ONE FIELD QUERY of the iteration (the march sample, or the light's near tap in the light phase)
         CoverageSample x = MARCH_QUERY_SITE(tap, ts, d, b, dl, any);
@@ -276,6 +280,10 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
             }
 #if defined(MARCH_LIGHT_TAP)
             // the kept cloudy sample's J: a new J with a near tap waits for the tap query in the next iteration
+#ifdef MARCH_LIGHT_WEIGHT
+            // FS18 (1) its weight in the pixel for the light's weight-based reuse
+            if (any) MARCH_LIGHT_WEIGHT(x, dl, CoverageMarchExpectedTransmittance(L.s));
+#endif
             if (any && MARCH_LIGHT_PREPARE(ts, d, b))
             {
                 xPend = x;

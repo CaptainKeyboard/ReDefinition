@@ -68,7 +68,8 @@ float4 _FsDome[FS_TYPES * 5];        // per genus: [0] FootScale, offset x, offs
 float4 _FsMod;
 // FS14 THE SIZE DOME (twin DensityFieldSlice SizeShare, SizeHeightM, ErosionUnitAt, LobeGains, Dome, BillowDisp's turret octave): the size
 // channel is _FsFoot's A (phase C (1), FootprintField.BakeSizeChannel; the base lump then from -m); _FsSizeLaw x SizeAspectK x lambda_min
-// (field metres), y lambda_min (field metres; FS15 (1) the far soft mean's scale), zw 0. The GPU holds the size-dome law only (phase F, review R11: the FS13 law's paths removed; DensityFieldSlice.SizeLaw
+// (field metres), y lambda_min (field metres; FS15 (1) the far soft mean's scale), z the size channel's mean (FS17 (1), FootprintField.AMean),
+// w 0. The GPU holds the size-dome law only (phase F, review R11: the FS13 law's paths removed; DensityFieldSlice.SizeLaw
 // Fs13Band is a CPU measurement)
 float4 _FsSizeLaw;
 #define FS_SIZE_OCTAVES 5.0          // twin DensityFieldSlice.SizeOctaves
@@ -272,7 +273,7 @@ float4 FieldFootRead(float2 x, float lod)
     w *= rsqrt(max(dot(w, w), 1e-30));
     w = saturate((w - FS_FOOT_SOFT_E) / (1.0 - FS_FOOT_SOFT_E));
     w *= rsqrt(max(dot(w, w), 1e-30));
-    float g = 0.0, g2 = 0.0, a = 0.0;
+    float g = 0.0, g2 = 0.0, a = 0.0, ws = 0.0;
     [unroll]
     for (int k = 0; k < 3; k++)
     {
@@ -280,6 +281,7 @@ float4 FieldFootRead(float2 x, float lod)
         [branch]
         if (wk > 0.0)
         {
+            ws += wk;
             int2 iv = (int2)(ij + (k == 0 ? float2(0.0, 0.0) : (k == 1 ? o1 : float2(1.0, 1.0))));
             float2 off = float2(FsFootVertexHash(iv.x, iv.y, 0u), FsFootVertexHash(iv.x, iv.y, 1u));
             float4 r = _FsFoot.SampleLevel(fs_trilinear_repeat_sampler, x * _FsFootInfo.x + off, lod);
@@ -291,8 +293,10 @@ float4 FieldFootRead(float2 x, float lod)
     }
     // phase F (3): the smooth modulation (twin FootprintField.ReadMod: lod - ModLodShift, clamped by the sampler at 0)
     float c = (_FsModTex.SampleLevel(fs_trilinear_repeat_sampler, x * _FsModInfo.x, max(lod - _FsModInfo.y, 0.0)) - 0.5) * (2.0 * _FsFootInfo.w);
-    // phase C (3): A (the size channel) at unit variance at every lod (twin FootprintField.Read, AVarianceAt)
-    a *= rsqrt(FsSizeVarianceSafe(lod));
+    // FS17 (1): A (one value per connected set, FootprintField.BakeSizeComponents) blended CONVEXLY, its spread about the mean _FsSizeLaw.z
+    // kept at level 0's at every lod (_FsSizeVar relative to level 0; twin FootprintField.Read, AVarianceAt)
+    a /= max(ws, 1e-30);
+    a = _FsSizeLaw.z + (a - _FsSizeLaw.z) * rsqrt(FsSizeVarianceSafe(lod));
     return float4(g * rsqrt(FsFootVarianceSafe(lod)), sqrt(g2), c, a);
 }
 
@@ -466,6 +470,13 @@ float FieldBillowWeight(float lod)
     return saturate(_FsBillowInfo.y - 2.0 - lod);
 }
 
+// FS18 (3) the product erosion's read weight: the fade moved _FsCost.x lods finer (0 = FieldBillowWeight; twin
+// DensityFieldSlice.BillowWeightCut). FieldBillowWeight stays for the FS7 form knob's include.
+float FieldBillowWeightCut(float lod)
+{
+    return saturate(_FsBillowInfo.y - 2.0 - _FsCost.x - lod);
+}
+
 // The read's two mean erosions at a fractional lod (x billowy, y wispy; linear between the levels; twin BillowVolume.ErodeMeanAt).
 float2 FieldErodeMean(float lod)
 {
@@ -539,8 +550,8 @@ float FieldSizeShare(float gf, float size)
 }
 
 // THE EROSION (<= 0, metres) at q, z, footprint w; amp: metres per unit erosion; turret: FS14 the turret octave's weight (twin
-// DensityFieldSlice.BillowDisp).
-float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float w, float turret, float2 gains)
+// DensityFieldSlice.BillowDisp). FS17 (3) stopDisp: the partial displacement is returned once it is <= stopDisp (-1e30: never).
+float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float w, float turret, float2 gains, float stopDisp)
 {
     float4 d3 = _FsDome[type * FS_DOME_ROWS + 3];
     float4 lay = _FsLayer[type];
@@ -549,6 +560,9 @@ float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float
     float2 e0 = _FsBillowErode[0].xy;
     float sum = 0.0;
     float2 curl = 0.0;
+    // FS18 (3) the ray-transmittance cut: below _FsCost.y the octaves from _FsCost.z on are their level mean (the turret with them at z = 0;
+    // twin BillowDisp's tCut); kFirst = 99 when the cut is off
+    float kFirst = g_fsRayT < _FsCost.y ? _FsCost.z : 99.0;
     // FS14 THE TURRET OCTAVE, read first (twin BillowDisp; phase C (1): its curl serves the finer reads where octave 0's gain is 0):
     // FS_TURRET_PERIOD x the period, the billowy branch, tiled as octave index FS_BILLOW_OCTAVES
     float turretE = 0.0;
@@ -563,7 +577,7 @@ float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float
         float tm0 = e0.x;
         turretE = tm0;
         float per = d3.z * FS_TURRET_PERIOD;
-        float lod = FieldBillowLod(0, w, per), wk = FieldBillowWeight(lod);
+        float lod = FieldBillowLod(0, w, per), wk = kFirst > 0.5 ? FieldBillowWeightCut(lod) : 0.0;
         [branch]
         if (wk > 0.0)
         {
@@ -576,6 +590,10 @@ float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float
             turretE = wk * (eb + max(tm0 - m.x, 0.0)) + (1.0 - wk) * tm0;
             tcurl = float2(2.0 * s.z - 1.0, 2.0 * s.w - 1.0);
         }
+        // FS17 (3) the exact early out (twin DensityFieldSlice.BillowDisp's stopDisp: every term >= 0, the partial sum only falls)
+        float part = -amp * _FsBillowInfo.x * (turret * turretE);
+        [branch]
+        if (part <= stopDisp) return part;
     }
     [unroll]
     for (int k = 0; k < FS_BILLOW_OCTAVES; k++)
@@ -583,7 +601,7 @@ float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float
         float ak = k == 0 ? 1.0 : a;
         float m0 = e0.y + ak * (e0.x - e0.y);
         float e = m0;
-        float lod = FieldBillowLod(k, w, d3.z), wk = FieldBillowWeight(lod);
+        float lod = FieldBillowLod(k, w, d3.z), wk = (float)k < kFirst - 0.5 ? FieldBillowWeightCut(lod) : 0.0;
         // phase C (1): octave 0 at gain 0 is not read (the curl from the turret read)
         bool skip0 = k == 0 && !(gains.x > 0.0);
         if (skip0) curl = tcurl;
@@ -605,6 +623,12 @@ float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float
         }
         // phase C (2): the lobe gains of octaves 0 and 1 (1 outside the size dome)
         sum += FS_BILLOW_SCALE[k] * (k == 0 ? gains.x : (k == 1 ? gains.y : 1.0)) * e;
+        if (k + 1 < FS_BILLOW_OCTAVES)
+        {
+            float part = -amp * _FsBillowInfo.x * (sum + turret * turretE);
+            [branch]
+            if (part <= stopDisp) return part;
+        }
     }
     sum += turret * turretE;
     return -amp * _FsBillowInfo.x * sum;
@@ -721,7 +745,10 @@ float FieldDomeShare(int type, float cover, float2 q, float z, float w, float st
     // clearing side; the constant centres the term over m alone, but S depends on m through g_f, so the gate is NOT mean-preserving
     // (review R4: the cover before calibration moves by up to +0.03); the per-level threshold calibration absorbs it; twin
     // DensityFieldSlice.Dome)
-    float sizeS = FieldSizeShare(gf, fp.w);
+    // FS17 (1): S at the threshold without the modulation, ModScale Phi^-1(f_T) = gf - ModAmp m (km-smooth), constant over a bake set
+    // (twin DensityFieldSlice.Dome); S no longer depends on m, so the gate's bracket has mean 0 over m at every S (the review R4 shift
+    // above is gone)
+    float sizeS = FieldSizeShare(gf - _FsMod.y * fp.z, fp.w);
     gf += FS_SMALL_GATE_K * (1.0 - sizeS) * (min(fp.z, 0.0) + FS_GATE_MEAN_COMP);
     float2 lobe = FieldLobeGains(sizeS);
     float e = gf - fp.x;
@@ -769,7 +796,8 @@ float FieldDomeShare(int type, float cover, float2 q, float z, float w, float st
     if (interior)
         disp = -amp * eu;
     else if (nearLive || beta > 0.0)
-        disp = FieldBillowDisp(type, q, z, baseM, amp, w * FieldFarSoftFactor(type, w), FieldTurretWeight(sizeS), lobe);   // FS15 (1b)
+        disp = FieldBillowDisp(type, q, z, baseM, amp, w * FieldFarSoftFactor(type, w), FieldTurretWeight(sizeS), lobe,   // FS15 (1b)
+            beta > 0.0 ? -1e30 : -(qd + 0.5 * bn));   // FS17 (3) the exact early out for the near rule alone (the far share reuses disp)
     [branch]
     if (nearLive)
     {

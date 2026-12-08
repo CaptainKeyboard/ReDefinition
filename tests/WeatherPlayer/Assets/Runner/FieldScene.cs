@@ -174,7 +174,51 @@ namespace ReDefinition.WeatherPlayer
         private static MarchSettings Fs3Settings()
         {
             // FS3 (S0-PLAN FS3 (3); FS2-CHECK 2d, 4): N_max 256, one re-query; the FS2 floors (1.5 m in cloud, 6 m clear, 8 remainder samples)
-            return new MarchSettings { MinStepM = 1.5f, ClearFloorM = 6f, CapSamples = 8f, NMax = 256f, Requeries = 1f };
+            // FS18: the clear-air floor and the early termination from FieldCost (FS3-FS17: 6 m, 0.003)
+            return new MarchSettings { MinStepM = 1.5f, ClearFloorM = FieldCost.ClearFloorM, CapSamples = 8f, NMax = 256f, Requeries = 1f, TMin = FieldCost.TMin };
+        }
+
+        // FS18 the cost levers' uniforms (FieldCost; the twin reads the same statics): _FsLightReuse (x the reuse distance, y the weight
+        // cutoff, z 1 = summed weight), _FsCost (x the billow lod cut, y the ray-transmittance cut, z its first octave).
+        private void UploadCost()
+        {
+            cs.SetVector("_FsLightReuse", new Vector4(FieldLight.ReuseM, FieldCost.LightCutW, FieldCost.LightCutAccum ? 1f : 0f, 0f));
+            cs.SetVector("_FsCost", new Vector4(FieldCost.BillowLodCut, FieldCost.BillowTCut, FieldCost.BillowTCutFirst, 0f));
+        }
+
+        // FS18 COST KNOBS of the timing-only run ("-views ..." with "-knobs a,b,..."): after the product views each named knob sets FieldCost
+        // (from FS17's state or from the product's), re-uploads, and runs the same views with the timed recon_9 cell under the keys
+        // fs8.knob.<name>.<view>.*; FieldCost is reset to the product after each knob. No field rebuild (the levers are march / host values).
+        private static readonly Dictionary<string, Action> CostKnobs = new Dictionary<string, Action>
+        {
+            // FS17: every lever off (the base of the comparison)
+            { "fs17", FieldCost.Fs17 },
+            // each lever alone on FS17's state
+            { "light05", () => { FieldCost.Fs17(); FieldCost.LightCutW = 0.05f; FieldCost.LightCutAccum = false; } },
+            { "light10", () => { FieldCost.Fs17(); FieldCost.LightCutW = 0.10f; FieldCost.LightCutAccum = false; } },
+            { "light05acc", () => { FieldCost.Fs17(); FieldCost.LightCutW = 0.05f; FieldCost.LightCutAccum = true; } },
+            { "light10acc", () => { FieldCost.Fs17(); FieldCost.LightCutW = 0.10f; FieldCost.LightCutAccum = true; } },
+            { "tmin01", () => { FieldCost.Fs17(); FieldCost.TMin = 0.01f; } },
+            { "lodcut1", () => { FieldCost.Fs17(); FieldCost.BillowLodCut = 1f; } },
+            { "lodcut2", () => { FieldCost.Fs17(); FieldCost.BillowLodCut = 2f; } },
+            { "tcut10", () => { FieldCost.Fs17(); FieldCost.BillowTCut = 0.1f; FieldCost.BillowTCutFirst = 1; } },
+            { "tcut10all", () => { FieldCost.Fs17(); FieldCost.BillowTCut = 0.1f; FieldCost.BillowTCutFirst = 0; } },
+            { "floor9", () => { FieldCost.Fs17(); FieldCost.ClearFloorM = 9f; } },
+            { "floor12", () => { FieldCost.Fs17(); FieldCost.ClearFloorM = 12f; } },
+            // the product (the combined default) again: the drift control of the run
+            { "prod", FieldCost.Reset },
+            // the combined default with the 4 x 4 interleave (1 of 16 rays a frame; LAST RESORT, knob only)
+            { "prod4x4", () => { FieldCost.Reset(); FieldCost.ReconCell = 4; } },
+        };
+
+        // the reconstruction's cell of the timed cells (FieldCost.ReconCell; the ghost tests and the priming keep Cell) and its slot order
+        private int reconCell = Cell;
+        // 4 x 4: the Bayer order (rank r -> slot x + 4 y)
+        private static readonly int[] SlotOrder4 = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
+
+        private int ReconSlot(int i)
+        {
+            return reconCell == 4 ? SlotOrder4[i % 16] : (reconCell == 2 ? SlotOrder2[i % 4] : SlotOrder[i % 9]);
         }
 
         public override IEnumerator Run()
@@ -271,6 +315,43 @@ namespace ReDefinition.WeatherPlayer
             // FS12 plausibility F2: "-knobs 0" on the command line skips the W-v block and the knob loop (the run ends after the product views);
             // FS13: "-knobs sv20" runs the s_v 2.0 block and then ends (no form knobs)
             string knobsArg = WeatherPass.Argument("-knobs");
+            // FS18 cost knobs in the timing-only run (CostKnobs): every named knob over the same views, recon_9 timed
+            if (timingOnly && !string.IsNullOrEmpty(knobsArg) && knobsArg != "0")
+            {
+                foreach (string kname in knobsArg.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    Action apply;
+                    if (!CostKnobs.TryGetValue(kname, out apply))
+                    {
+                        Sink.Info("fs8.knob." + kname + ".unknown", 1);
+                        continue;
+                    }
+                    apply();
+                    settings = Fs3Settings();
+                    reconCell = FieldCost.ReconCell;
+                    UploadCost();
+                    Debug.Log("WEATHERPLAYER fs8 cost knob " + kname + ": " + string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "lightW {0} acc {1} tmin {2} lodcut {3} tcut {4} tfirst {5} floor {6} cell {7}", FieldCost.LightCutW, FieldCost.LightCutAccum ? 1 : 0,
+                        FieldCost.TMin, FieldCost.BillowLodCut, FieldCost.BillowTCut, FieldCost.BillowTCutFirst, FieldCost.ClearFloorM, FieldCost.ReconCell));
+                    Sink.Info("fs8.knob." + kname + ".light_cut_w", FieldCost.LightCutW);
+                    try
+                    {
+                        foreach (string view in views)
+                        {
+                            IEnumerator g = Guarded("fs8.knob." + kname + "." + view, View("fs8.knob." + kname + "." + view, view, Region(stub),
+                                CoverUnion.DecorrelationLengthM(sheet), new[] { "recon_9" }));
+                            while (g.MoveNext()) yield return g.Current;
+                        }
+                    }
+                    finally
+                    {
+                        FieldCost.Reset();
+                        settings = Fs3Settings();
+                        reconCell = FieldCost.ReconCell;
+                        UploadCost();
+                    }
+                }
+            }
             if (knobsArg == "0" || timingOnly)
             {
                 Sink.Info("fs8.knobs_skipped", 1);
@@ -489,7 +570,12 @@ namespace ReDefinition.WeatherPlayer
             // is the footprint texture's A (the lump then from the modulation), no own texture
             bool sized = f.SizeDomeOn;
             // (phase F, review R11: the shader holds the size-dome law only); FS15 (1): y lambda_min (the far soft mean's scale; FarSoftFactor)
-            cs.SetVector("_FsSizeLaw", new Vector4(DensityFieldSlice.SizeAspectK * (float)ff.LambdaMinM, (float)ff.LambdaMinM, 0f, 0f));
+            // FS17 (1): z the per-set size channel's mean (the centre of its per-lod renormalisation, FootprintField.AMean)
+            cs.SetVector("_FsSizeLaw", new Vector4(DensityFieldSlice.SizeAspectK * (float)ff.LambdaMinM, (float)ff.LambdaMinM, ff.AMean, 0f));
+            Sink.Info("fs17.size.mean", ff.AMean);
+            Sink.Info("fs17.size.fit_a", ff.SizeFitA);
+            Sink.Info("fs17.size.fit_b", ff.SizeFitB);
+            Sink.Info("fs17.size.sets", ff.SizeSets);
             Sink.Info("fs14.size.on", sized ? 1 : 0);
             Sink.Info("fs14.size.lambda_min_m", ff.LambdaMinM);
             Sink.Info("fs14.size.lambda_max_m", ff.LambdaMaxM);
@@ -641,7 +727,7 @@ namespace ReDefinition.WeatherPlayer
             SetLight(true, FieldSlicePoses.SunElevationDeg);
             // x the field light's phase g (FieldLight.G)
             cs.SetVector("_FsPhase", new Vector4(FieldLight.G, 0f, 0f, 0f));
-            cs.SetVector("_FsLightReuse", new Vector4(FieldLight.ReuseM, 0f, 0f, 0f));
+            UploadCost();
             cs.SetVector("_FsSunColour", SunColour);
             cs.SetVector("_FsAmbient", Ambient);
             cs.SetVector("_FsCloudShift", Vector4.zero);
@@ -1816,7 +1902,7 @@ namespace ReDefinition.WeatherPlayer
                     else current.Limits[2] = savedRequeries;
                     break;
                 case "lever_light":
-                    cs.SetVector("_FsLightReuse", new Vector4(on ? 16f : FieldLight.ReuseM, 0f, 0f, 0f));
+                    cs.SetVector("_FsLightReuse", new Vector4(on ? 16f : FieldLight.ReuseM, FieldCost.LightCutW, FieldCost.LightCutAccum ? 1f : 0f, 0f));
                     break;
             }
         }
@@ -1852,7 +1938,7 @@ namespace ReDefinition.WeatherPlayer
             Sink.Info(ck + ".drain_before_s", Drain());
             double pcRaw;
             double pc = Pilot(ck, out pcRaw);
-            double gate = recon ? pc / (Cell * Cell) : pc;
+            double gate = recon ? pc / (reconCell * reconCell) : pc;
             if (pcRaw > PilotSkipS || gate > TimedMaxS)
             {
                 Sink.Info(ck + ".not_timed_predicted_s", gate);
@@ -1893,7 +1979,7 @@ namespace ReDefinition.WeatherPlayer
             for (int i = 0; i < Warm + 3 * Timed && parts[5].Count < Timed; i++)
             {
                 SetSlice(i % SpatioTemporalBlueNoise.DefaultSlices);
-                if (recon) SetInterleave(Cell, SlotOrder[i % (Cell * Cell)]);
+                if (recon) SetInterleave(reconCell, ReconSlot(i));
                 if (fill) SetLightFill(i);
                 CommandBuffer next = cmds[i & 1];
                 if (attached != null) Cam.RemoveCommandBuffer(CameraEvent.AfterEverything, attached);
@@ -2736,7 +2822,7 @@ namespace ReDefinition.WeatherPlayer
             ComputeShader csM = cs.Of(kMarch), csA = cs.Of(kAccum);
             int iM = cs.Index(kMarch), iA = cs.Index(kAccum);
             cmd.SetComputeVectorParam(csM, "_FsStrip", Vector4.zero);
-            if (recon) cmd.DispatchCompute(csM, iM, (W / Cell + 7) / 8, (H / Cell + 7) / 8, 1);
+            if (recon) cmd.DispatchCompute(csM, iM, (W / reconCell + 7) / 8, (H / reconCell + 7) / 8, 1);
             else cmd.DispatchCompute(csM, iM, (W + 7) / 8, (H + 7) / 8, 1);
             WeatherGpuTimer.Mark(cmd, WeatherGpuTimer.MarchEnd);
             if (recon)

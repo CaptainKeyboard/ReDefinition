@@ -59,8 +59,37 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             FootprintField.ModTextureOn = Env("FS14_MODTEX", FootprintField.ModTextureOn ? "1" : "0") == "1";
             FootprintField.SizeBoxJMin = int.Parse(Env("FS14_BOXJ", FootprintField.SizeBoxJMin.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
             FootprintField.SizeUpsampleBSpline = Env("FS14_BSPLINE", FootprintField.SizeUpsampleBSpline ? "1" : "0") == "1";
+            // FS16 / FS16b measurement: optional float statics of DensityFieldSlice set by name from the environment (FS16_STATICS =
+            // "Name=value;Name=value"). The product holds no such statics (FS16 withdrawn); a temporary measurement build adds them. A name
+            // that is missing, const or readonly throws, so a variant never runs silently as the product.
+            Action keepStatics = SetStatics(Env("FS16_STATICS", ""));
+            // FS17 (1) measurement: FS17_COMP=0 bakes the FS14 box channel (the convex blend and the centred renormalisation stay)
+            bool keepComp = FootprintField.SizeComponentsOn;
+            FootprintField.SizeComponentsOn = Env("FS17_COMP", keepComp ? "1" : "0") == "1";
+            // FS17 (3) measurement: FS17_EARLY=0 the billow sum's early out off (the direct march); FS17_CHECKSKIP=<m> every clear skip
+            // checked at that spacing
+            bool keepEarly = DensityFieldSlice.EarlyOutOn;
+            DensityFieldSlice.EarlyOutOn = Env("FS17_EARLY", keepEarly ? "1" : "0") == "1";
+            Fs12Explore.CheckSkipStepM = float.Parse(Env("FS17_CHECKSKIP", "0"), CultureInfo.InvariantCulture);
+            // FS18 cost levers (FieldCost): FS18_BASE = fs17 (every lever off) or prod (the product values), then single overrides
+            if (Env("FS18_BASE", "prod") == "fs17") FieldCost.Fs17();
+            else FieldCost.Reset();
+            FieldCost.LightCutW = float.Parse(Env("FS18_LIGHTW", FieldCost.LightCutW.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            FieldCost.LightCutAccum = Env("FS18_LIGHTACC", FieldCost.LightCutAccum ? "1" : "0") == "1";
+            FieldCost.TMin = float.Parse(Env("FS18_TMIN", FieldCost.TMin.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            FieldCost.BillowLodCut = float.Parse(Env("FS18_LODCUT", FieldCost.BillowLodCut.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            FieldCost.BillowTCut = float.Parse(Env("FS18_TCUT", FieldCost.BillowTCut.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            FieldCost.BillowTCutFirst = int.Parse(Env("FS18_TCUTFIRST", FieldCost.BillowTCutFirst.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            FieldCost.ClearFloorM = float.Parse(Env("FS18_FLOOR", FieldCost.ClearFloorM.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            Fs11Explore.NMax = float.Parse(Env("FS18_NMAX", "256"), CultureInfo.InvariantCulture);
             return () =>
             {
+                Fs11Explore.NMax = 256f;
+                FieldCost.Reset();
+                FootprintField.SizeComponentsOn = keepComp;
+                DensityFieldSlice.EarlyOutOn = keepEarly;
+                Fs12Explore.CheckSkipStepM = 0f;
+                keepStatics();
                 DensityFieldSlice.FarSoftOn = keepFarSoft;
                 Fs12Explore.SunGain = keepSun;
                 Fs12Explore.SkyGain = keepSky;
@@ -79,6 +108,23 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                 DensityFieldSlice.SizeLaw = keepLaw;
                 FieldLight.TapPointsFar = keepFar;
             };
+        }
+
+        private static Action SetStatics(string spec)
+        {
+            var undo = new List<Action>();
+            foreach (string item in spec.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] kv = item.Split('=');
+                System.Reflection.FieldInfo fi = typeof(DensityFieldSlice).GetField(kv[0].Trim(),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                if (fi == null || fi.IsLiteral || fi.IsInitOnly || fi.FieldType != typeof(float))
+                    throw new InvalidOperationException("FS16_STATICS: no settable float static DensityFieldSlice." + kv[0]);
+                object keep = fi.GetValue(null);
+                fi.SetValue(null, float.Parse(kv[1], CultureInfo.InvariantCulture));
+                undo.Add(() => fi.SetValue(null, keep));
+            }
+            return () => undo.ForEach(a => a());
         }
 
         internal static DensityFieldSlice Build(string law)
@@ -103,6 +149,8 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                     law, watch.Elapsed.TotalSeconds, f.Types[0].BaseM, f.Types[0].TopM, f.Types[0].RimMaxM, f.Types[0].BillowPeriodM,
                     f.Foot.LambdaMinM, f.Foot.LambdaMaxM, f.Foot.TexelM, f.Foot.PeriodM, f.SizeDomeOn ? 1 : 0, DensityFieldSlice.SizeAspectK,
                     f.Foot.SizeInA ? 1 : 0, MipBytes(f.Foot.Mips) / 1e6, 0.0);
+                info += string.Format(CultureInfo.InvariantCulture, " size_fit_a {0:0.0000} size_fit_b {1:0.0000} size_sets {2} size_mean {3:0.0000} components {4}",
+                    f.Foot.SizeFitA, f.Foot.SizeFitB, f.Foot.SizeSets, f.Foot.AMean, FootprintField.SizeComponentsOn ? 1 : 0);
                 info += "\n" + string.Join("\n", f.UnionLog);
                 File.WriteAllText(Path.Combine(Fs12Explore.Out, tag + "_info.txt"), info + "\n");
                 Console.WriteLine(info);

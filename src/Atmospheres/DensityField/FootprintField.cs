@@ -166,7 +166,16 @@ namespace ReDefinition.Atmospheres.DensityField
             // FS14 phase C (1) THE SIZE CHANNEL PACKED INTO A (sizeChannel): the normalised sum of the box means of g at 2, 4, 8 short
             // wavelengths at the footprint's own texel (BakeSizeChannel) replaces the lump channel (the dome then takes the base lump from the
             // modulation, DensityFieldSlice.Dome): no extra fetch; its mips are the same box chain as every channel
-            if (sizeChannel) a = BakeSizeChannel(g, size, texel, lMin);
+            // FS17 (1): one value per connected set from the box channel's size line (BakeSizeComponents)
+            double fitA = 0.0, fitB = 0.0, aMean = 0.0;
+            int sets = 0;
+            if (sizeChannel)
+            {
+                a = BakeSizeChannel(g, size, texel, lMin);
+                if (SizeComponentsOn) a = BakeSizeComponents(g, a, size, texel, out fitA, out fitB, out sets);
+                foreach (double v in a) aMean += v;
+                aMean /= a.Length;
+            }
             double[] grad = SmoothedGradient(g, size, texel);
             double gmax = 0, gmean0 = 0;
             foreach (double v in grad)
@@ -206,6 +215,10 @@ namespace ReDefinition.Atmospheres.DensityField
             // FS14 phase F (3) THE SMOOTH MODULATION: with the size channel the modulation m is read untiled from its own texture (no tiling
             // seams: the sharp tiling blend made straight creases and V-corners in m, which the gate's clearing side carried into the cover)
             if (sizeChannel && ModTextureOn) f.BakeModTexture(modMax, ModLambdaMinM(lMax, mesoFactor), period, seed);
+            f.SizeInA = sizeChannel;
+            f.AMean = (float)aMean;            f.SizeFitA = fitA;
+            f.SizeFitB = fitB;
+            f.SizeSets = sets;
             f.SampledMoments(seed);
             f.GMean0 = (float)gmean0;
             f.SlopeVariance = (float)lambda2;
@@ -354,6 +367,170 @@ namespace ReDefinition.Atmospheres.DensityField
                     }
             }
             return Normalised(sum);
+        }
+
+        // ---------------------------------------------------------------- FS17 (1) THE SIZE PER CONNECTED SET (S0-PLAN FS17 (1))
+        //
+        // The box-mean channel above is a smoothed copy of g, so g_f - A grows toward a set's g minimum and the height with it (review R2;
+        // FS16b: peaks and tents once the lid no longer cuts them). Instead ONE VALUE PER CONNECTED SET:
+        //   the sets {g < g_ref} of the level-0 field (g_ref = ModScale Phi^-1(SizeBakeCover), the S0 Cu map cover's threshold without the
+        //   modulation), 4-connected, wrapped (the tile is periodic); per set its texel count n_c and equivalent diameter
+        //   D_c = 2 sqrt(n_c texel^2 / pi);
+        //   A_c = SizeFitA + SizeFitB log2(D_c), the line fitted (least squares weighted by n_c) to the box channel's set means: the same
+        //   S per set SIZE as the FS14 channel on average, but constant over the set (no interior rise);
+        //   outside the sets: the value of the NEAREST set (NearestFill), then a Gaussian of SizeRimBlendTexels (Blur): where two sets' fills
+        //   meet (between the sets) the values pass smoothly into each other; a set's value is exact farther than 3 sigma from that border.
+        // The runtime S = Phi((ModScale Phi^-1(f_T) - A) / SizeSoftness) (DensityFieldSlice.Dome: the map cover's threshold without the 1.8-3.8
+        // km modulation, km-smooth) is then constant over a bake set: no maximum in the core. A set that grows at runtime (g_f > g_ref) keeps its own value in its added rim (toward a neighbour's
+        // only where the two fills meet); one that splits (g_f < g_ref) keeps its parent's value for each part (lowered by g_f in S).
+        // STOCHASTIC TILING: the texture's sets are whole in every vertex's copy (the tile wraps); where copies overlap (the blend band of the
+        // sharp falloff) the cloud set is the blended g's, and A is the CONVEX blend sum wn_k A_k / sum wn_k there (Read / FieldFootRead), so
+        // S stays between the copies' values (the variance-preserving sum would scale A by up to sqrt(3) in the band).
+        // MEASUREMENT: false = the FS14 box channel (no GPU twin difference in the read; the convex blend and the centred renormalisation stay).
+        internal static bool SizeComponentsOn = true;
+        internal const double SizeBakeCover = 0.3;        // the blend's sigma in level-0 texels (own value: 4 x 7.14 m = 29 m at W-v 3.5, below the smallest sets' radius ~20-60 m x 1.5)
+        internal const double SizeRimBlendTexels = 4.0;
+        // the last bake's fit and set count (logged by the explores)
+        internal double SizeFitA, SizeFitB;
+        internal int SizeSets;
+
+        private static int Find(int[] p, int i)
+        {
+            int r = i;
+            while (p[r] != r) r = p[r];
+            while (p[i] != r)
+            {
+                int nx = p[i];
+                p[i] = r;
+                i = nx;
+            }
+            return r;
+        }
+
+        private static void Union(int[] p, int a, int b)
+        {
+            int ra = Find(p, a), rb = Find(p, b);
+            if (ra != rb) p[Math.Max(ra, rb)] = Math.Min(ra, rb);
+        }
+
+        private static double[] BakeSizeComponents(double[] g, double[] box, int n, double texel, out double fitA, out double fitB, out int sets)
+        {
+            double gRef = ModScale * NormalQuantile((float)SizeBakeCover);
+            int nn = n * n;
+            var p = new int[nn];
+            for (int i = 0; i < nn; i++) p[i] = g[i] < gRef ? i : -1;
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    int i = y * n + x;
+                    if (p[i] < 0) continue;
+                    int r = y * n + Wrap(x + 1, n), d = Wrap(y + 1, n) * n + x;
+                    if (p[r] >= 0) Union(p, i, r);
+                    if (p[d] >= 0) Union(p, i, d);
+                }
+            var count = new int[nn];
+            var boxSum = new double[nn];
+            for (int i = 0; i < nn; i++)
+            {
+                if (p[i] < 0) continue;
+                int r = Find(p, i);
+                count[r]++;
+                boxSum[r] += box[i];
+            }
+            // the size line: A_c = a + b log2 D_c, least squares weighted by the set's texels
+            double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+            sets = 0;
+            for (int i = 0; i < nn; i++)
+            {
+                if (count[i] == 0) continue;
+                sets++;
+                double w = count[i], xl = Math.Log(2.0 * Math.Sqrt(count[i] * texel * texel / Math.PI)) / Math.Log(2.0), yv = boxSum[i] / count[i];
+                sw += w;
+                sx += w * xl;
+                sy += w * yv;
+                sxx += w * xl * xl;
+                sxy += w * xl * yv;
+            }
+            double vx = sxx / Math.Max(sw, 1e-30) - (sx / Math.Max(sw, 1e-30)) * (sx / Math.Max(sw, 1e-30));
+            fitB = vx > 1e-12 ? (sxy / sw - sx / sw * (sy / sw)) / vx : 0.0;
+            fitA = sw > 0 ? sy / sw - fitB * sx / sw : 0.0;
+            var val = new double[nn];
+            var known = new bool[nn];
+            double lim = 0.95 * GRange;
+            for (int i = 0; i < nn; i++)
+            {
+                if (p[i] < 0) continue;
+                int r = Find(p, i);
+                double dc = 2.0 * Math.Sqrt(count[r] * texel * texel / Math.PI);
+                val[i] = Math.Max(-lim, Math.Min(lim, fitA + fitB * Math.Log(dc) / Math.Log(2.0)));
+                known[i] = true;
+            }
+            return Blur(NearestFill(val, known, n), n, SizeRimBlendTexels);
+        }
+
+        // Every texel takes the value of its nearest set (city-block distance; a breadth-first front from all sets at once, wrapped): a set
+        // that grows at runtime keeps its own value in its added rim (FS17 (1): a smooth fill between sets lowered S toward a grown set's rim,
+        // the plateau measure rose 0.02 -> 0.07).
+        private static double[] NearestFill(double[] v, bool[] known, int n)
+        {
+            int nn = n * n;
+            var o = new double[nn];
+            var seen = new bool[nn];
+            var queue = new int[nn];
+            int head = 0, tail = 0;
+            for (int i = 0; i < nn; i++)
+                if (known[i])
+                {
+                    o[i] = v[i];
+                    seen[i] = true;
+                    queue[tail++] = i;
+                }
+            if (tail == 0) return o;
+            while (head < tail)
+            {
+                int i = queue[head++], x = i % n, y = i / n;
+                for (int k = 0; k < 4; k++)
+                {
+                    int nb = k == 0 ? y * n + Wrap(x - 1, n) : k == 1 ? y * n + Wrap(x + 1, n) : k == 2 ? Wrap(y - 1, n) * n + x : Wrap(y + 1, n) * n + x;
+                    if (seen[nb]) continue;
+                    seen[nb] = true;
+                    o[nb] = o[i];
+                    queue[tail++] = nb;
+                }
+            }
+            return o;
+        }
+
+        // The separable Gaussian of sigma texels (radius 3 sigma, wrapped, normalised): the per-set values meet smoothly where two sets' fills
+        // meet (between sets; inside a set farther than 3 sigma from its fill's border the value is the set's own exactly).
+        private static double[] Blur(double[] v, int n, double sigma)
+        {
+            int r = (int)Math.Ceiling(3.0 * sigma);
+            var k = new double[2 * r + 1];
+            double ks = 0;
+            for (int i = -r; i <= r; i++) ks += k[i + r] = Math.Exp(-0.5 * i * i / (sigma * sigma));
+            for (int i = 0; i < k.Length; i++) k[i] /= ks;
+            var t = new double[n * n];
+            var o = new double[n * n];
+            Parallel.For(0, n, y =>
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    double s = 0;
+                    for (int d = -r; d <= r; d++) s += k[d + r] * v[y * n + Wrap(x + d, n)];
+                    t[y * n + x] = s;
+                }
+            });
+            Parallel.For(0, n, y =>
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    double s = 0;
+                    for (int d = -r; d <= r; d++) s += k[d + r] * t[Wrap(y + d, n) * n + x];
+                    o[y * n + x] = s;
+                }
+            });
+            return o;
         }
 
         // v / sqrt(mean v^2) (a level's field at unit variance; the field's mean is 0 by construction).
@@ -878,7 +1055,23 @@ namespace ReDefinition.Atmospheres.DensityField
             if (ModMips != null) ModMoments(seed);
             else SampledMoments(seed, 2, MVariance, MCovariance);
             SampledMoments(seed, 3, AVariance, ACovariance);
+            // FS17 (1): the size channel's moments about its mean AMean (the per-set field is not zero-mean), relative to level 0, so the
+            // read's renormalisation AMean + (a - AMean) / sqrt(AVarianceAt(lod)) is the identity at lod 0 and keeps level 0's spread at
+            // coarser lods (twin CloudFieldDome.cginc FieldFootRead, _FsSizeLaw.z = AMean)
+            if (SizeInA)
+            {
+                SampledMoments(seed, 3, AVariance, ACovariance, AMean);
+                float v0 = Math.Max(AVariance[0], 1e-6f);
+                for (int k = 0; k < Levels; k++)
+                {
+                    AVariance[k] /= v0;
+                    ACovariance[k] /= v0;
+                }
+            }
         }
+
+        // FS17 (1) the size channel's mean (level 0, before encoding); 0 without the size channel
+        internal float AMean;
 
         // FS14 phase F (3): the smooth modulation's variance and covariance per FOOTPRINT level (ReadMod at the footprint lod k, k + 1), so
         // ModVarianceAt / ModResidual keep their footprint-lod indexing
@@ -926,6 +1119,14 @@ namespace ReDefinition.Atmospheres.DensityField
         // channel ch's sampled variance per level and covariance of consecutive levels (the same points for every channel)
         private void SampledMoments(uint seed, int ch, float[] variance, float[] covariance)
         {
+            SampledMoments(seed, ch, variance, covariance, float.NaN);
+        }
+
+        // centre NaN: about 0 (the N(0, 1) channels) with the degenerate-top rule; else about centre (FS17 (1) the size channel)
+        private void SampledMoments(uint seed, int ch, float[] variance, float[] covariance, float centre)
+        {
+            bool centred = !float.IsNaN(centre);
+            double c0 = centred ? centre : 0.0;
             var s = new float[Channels];
             var t = new float[Channels];
             for (int k = 0; k < Levels; k++)
@@ -936,13 +1137,13 @@ namespace ReDefinition.Atmospheres.DensityField
                 {
                     float u = CellularNoise.Hash(seed ^ 0x2545f491u, n, 0, 0, 1u), v = CellularNoise.Hash(seed ^ 0x2545f491u, n, 0, 0, 2u);
                     SampleLevel(k, u, v, s);
-                    double a = DecodeSigned(s[ch]);
+                    double a = DecodeSigned(s[ch]) - c0;
                     sum += a;
                     sum2 += a * a;
                     if (next)
                     {
                         SampleLevel(k + 1, u, v, t);
-                        double b = DecodeSigned(t[ch]);
+                        double b = DecodeSigned(t[ch]) - c0;
                         sumT += b;
                         sumST += a * b;
                     }
@@ -951,7 +1152,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 // about the true mean 0 (the field is N(0, 1) by construction; the sampled mean is noise)
                 variance[k] = (float)Math.Max(1e-6, sum2 / VariancePoints);
                 covariance[k] = next ? (float)(sumST / VariancePoints) : 0f;
-                if (Math.Abs(mean) > 1.0) variance[k] = 1f;   // degenerate top levels (one texel)
+                if (!centred && Math.Abs(mean) > 1.0) variance[k] = 1f;   // degenerate top levels (one texel)
             }
         }
 
@@ -1031,11 +1232,12 @@ namespace ReDefinition.Atmospheres.DensityField
             // FS14 phase C (1): the sharp falloff when the size channel is packed (the size-dome product), else FS13's
             if (SizeInA && SharpOn) VerticesSharp(x / grid, y / grid, vi, vj, wn);
             else DensityFieldSlice.HeapVerticesOn(x, y, grid, vi, vj, wn);
-            float g = 0f, g2 = 0f, c = 0f, a = 0f;
+            float g = 0f, g2 = 0f, c = 0f, a = 0f, ws = 0f;
             for (int k = 0; k < 3; k++)
             {
                 if (!(wn[k] > 0f)) continue;
                 VertexFetches++;
+                ws += wn[k];
                 float u = x / PeriodM + VertexHash(vi[k], vj[k], 0u), v = y / PeriodM + VertexHash(vi[k], vj[k], 1u);
                 Sample(u, v, lod, rs);
                 float gk = rs[1] * GradMax;
@@ -1048,8 +1250,14 @@ namespace ReDefinition.Atmospheres.DensityField
             out4[1] = (float)Math.Sqrt(g2);
             // phase F (3): the modulation from its smooth untiled texture
             out4[2] = SizeInA && ModMips != null ? ReadMod(x, y, lod) : c;
-            // phase C (3): the size channel at unit variance at every lod (AVarianceAt)
-            out4[3] = SizeInA && SizeRenormOn ? a / (float)Math.Sqrt(Math.Max(AVarianceAt(lod), VarianceMin)) : a;
+            // FS17 (1): the size channel's CONVEX blend (a per-set value, not a Gaussian: BakeSizeComponents) and its spread about AMean at
+            // level 0's at every lod (AVarianceAt relative to level 0; phase C (3)'s renormalisation, centred)
+            if (SizeInA)
+            {
+                a /= Math.Max(ws, 1e-30f);
+                if (SizeRenormOn) a = AMean + (a - AMean) / (float)Math.Sqrt(Math.Max(AVarianceAt(lod), VarianceMin));
+            }
+            out4[3] = a;
         }
 
         // ---------------------------------------------------------------- the normal quantile shared by CPU and GPU

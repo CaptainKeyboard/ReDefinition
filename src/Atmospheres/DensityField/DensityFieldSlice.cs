@@ -182,6 +182,8 @@ namespace ReDefinition.Atmospheres.DensityField
         internal float FootScale = 1f, FootOffsetX, FootOffsetY;
         internal float TopLo = 0.15f, TopGain, TopFill = 1f, TopMid = 0.7f, TopCoverGain = 1f, LowerShare, RimKnee;
         internal float SetChordM, RimMaxM, BillowPeriodM;
+        // FS17 (2) the layer depth of the billow period (SetBillowPeriod); 0 = TopM - BaseM
+        internal float BillowLayerM;
         //   ThresholdCover the excursion threshold's cover per map cover and footprint level: ThresholdCoverLevels x ThresholdCoverNodes values
         //                 (level-major) at f = i / (nodes - 1) and w = ThresholdLevelW0 2^k (half octaves of the former 4^k levels since FS8
         //                 (3): the twin's alpha is not linear in the threshold between whole-octave levels), linear in f and in log2 w between, held outside
@@ -235,8 +237,7 @@ namespace ReDefinition.Atmospheres.DensityField
             float m = float.MaxValue;
             for (int k = 0; k < ThresholdCoverLevels; k++) m = Math.Min(m, NodeRow(k, cover));
             return m;
-        }
-        internal float BaseLumpM, BillowAmp = 0.5f, BandM = 10f, EdgePower = 0.5f, CurlM, WispHeight = 0.1f;
+        }        internal float BaseLumpM, BillowAmp = 0.5f, BandM = 10f, EdgePower = 0.5f, CurlM, WispHeight = 0.1f;
 
         internal float Profile(float zRel)
         {
@@ -477,6 +478,11 @@ namespace ReDefinition.Atmospheres.DensityField
             SetWind(cu, (float)sheet.SystemSpeedMs(7.0), 70f);
             SetWind(sc, (float)sheet.SystemSpeedMs(5.0), 330f);
             SetDome(cu, sheet, 0.15f, 0.35f, 0.03f, 0.5f, 1f, 0f, 0f);
+            // FS17 (2) THE CU LID: the field's Cu layer top at base + CuLayerDepthRefM reference metres (the stub's layer, the population's
+            // tallest site 568 m, capped 68 % of the cover, FS16b); set after SetDome, so the base lump keeps the stub layer's share, and the
+            // billow period keeps the stub layer's (BillowLayerM: the lobe size of the size classes, not of the lid)
+            cu.BillowLayerM = cu.TopM - cu.BaseM;
+            cu.TopM = cu.BaseM + (float.IsNaN(CuLidOverrideM) ? (float)sheet.BodyHeightM(CuLayerDepthRefM) : CuLidOverrideM);
             // Sc: 11-19's stratocumulus class (top gain 0.15, features 1 / 0.8 larger), a thicker minimum (a layer, not a field of humilis),
             // flatter lobes (0.35)
             SetDome(sc, sheet, 0.3f, 0.15f, 0.05f, 0.35f, 0.8f, 0.37f, 0.61f);
@@ -487,6 +493,13 @@ namespace ReDefinition.Atmospheres.DensityField
         // measured after FS9 (1) / (2) with the FS8 extinction (FieldLightTests.TheColumnMassIsEqualAcrossHorizontalFootprints, sc_deck,
         // 2026-12-07; FS8 2.75). The 1 m column is the level-0 (geometric) image, so its optical depth is linear in the extinction.
         internal const float ScOpticalDepthGain = 10f / 3.25f;
+
+        // FS17 (2): the Cu layer depth (reference m): top 466 + 875 = 1341 m, inside the sourced fair-weather Cu tops 650-1500 m over a 466 m
+        // base (FS14-SOURCES 3: De Vera 2024, Zhao and Di Girolamo 2007, Genkova 2007); 250 m body at s_v 3.5 (FS16b lid study: 250 m the
+        // mediocris look, 162 m tables, 350 m beyond the deep mode's top)
+        internal const double CuLayerDepthRefM = 875.0;
+        // MEASUREMENT (FS17 side views at other lids): the Cu lid in body m (NaN = CuLayerDepthRefM; no GPU twin, the host reads the types)
+        internal static float CuLidOverrideM = float.NaN;
 
         // The reference band 10 m and the curl distortion 0.1 billow period on the body by the sheet's width factor.
         internal const float BandRefM = 10f, CurlShareOfPeriod = 0.1f;
@@ -521,7 +534,7 @@ namespace ReDefinition.Atmospheres.DensityField
         // and the curl distortion CurlShareOfPeriod of it.
         private static void SetBillowPeriod(FieldType t)
         {
-            t.BillowPeriodM = t.BillowAmp * t.TopMid * t.TopFill * (t.TopM - t.BaseM) / LobeRatio;
+            t.BillowPeriodM = t.BillowAmp * t.TopMid * t.TopFill * (t.BillowLayerM > 0f ? t.BillowLayerM : t.TopM - t.BaseM) / LobeRatio;
             t.CurlM = CurlShareOfPeriod * t.BillowPeriodM;
         }
 
@@ -541,9 +554,10 @@ namespace ReDefinition.Atmospheres.DensityField
         // SizePeriodScale x the reference period (14.6 km, texel 7.14 m); the SIZE CHANNELS (FootprintField.BakeSize) hold the field's box
         // means at 2, 4, 8 short wavelengths, packed as ONE normalised sum into channel A (phase C (1), FootprintField.BakeSizeChannel). Per
         // sample:
-        //   S = Phi((g_f - A) / SizeSoftness)    the set's size in scale space (0 small .. 1 large). A is a low-pass of g, so g_f - A is a
-        //     box-smoothed copy of the edge-distance numerator e = g_f - g (review R2): S grows toward a set's g minimum inside sets wider than
-        //     the box; FS14-REPORT phase F measures the plateau slope this gives;
+        //   S = Phi((g_0 - A) / SizeSoftness), g_0 = ModScale Phi^-1(f_T)  the set's size in scale space (0 small .. 1 large). FS17 (1): A is ONE value per connected
+        //     set of the bake (FootprintField.BakeSizeComponents, from the set's equivalent diameter) and S is taken at the map cover's
+        //     threshold g_0 (no modulation m) instead of g_f, so S is constant over the set (no rise toward the core; the FS14 box channel was a smoothed edge distance,
+        //     review R2);
         //   ErosionUnit(S) = g_e ScaleSumAt(S) max(B(0), W(0)) (the lobe gains and the turret weight TurretScale saturate((S - TurretS0) /
         //     (1 - TurretS0))), TopFill(S) = 1 / (1 + 2 BillowAmp ErosionUnit(S)) (the hull's top stays at the TopShare height for every S);
         //   semiH = max(min(TopShare TopFill(S) (TopM - base), SizeAspectK lambda_min 2^(SizeOctaves S)), DomeMinM): small sets height ~ width
@@ -1596,6 +1610,17 @@ namespace ReDefinition.Atmospheres.DensityField
             return FieldType.Clamp01(Billow.Levels - 2 - lod);
         }
 
+        // FS18 (3) the product erosion's read weight: the fade moved FieldCost.BillowLodCut lods finer (0 = BillowWeight). GPU
+        // FieldBillowWeightCut (_FsCost.x). BillowWeight itself stays for the FS7 form knob (its frozen kernel reads the old fade).
+        internal float BillowWeightCut(float lod)
+        {
+            return FieldType.Clamp01(Billow.Levels - 2 - FieldCost.BillowLodCut - lod);
+        }
+
+        // FS18 (3) the march ray's transmittance before the current march query (FieldRayMarch sets it around its Query; 1 for every other
+        // query: the light taps, the light fill, the probes). GPU g_fsRayT (CloudMarchLoop.cginc MARCH_RAY_T).
+        internal float RayT = 1f;
+
         // The footprint channels of type t at the warped position (qx, qy) and footprint w (field frame, tiling, variance-normalised).
         internal void FootAt(FieldType t, float qx, float qy, float w, float[] out4)
         {
@@ -1668,7 +1693,11 @@ namespace ReDefinition.Atmospheres.DensityField
             float fT = t.ThresholdCoverOf(cover, w);
             gf = LocalThreshold(fT, mod);
             // FS14: the set's size S from the size channel of the same read at the ungated threshold
-            float s = sized ? SizeShare(gf, fp[3]) : 0f;
+            // FS17 (1): at the threshold WITHOUT the modulation, ModScale Phi^-1(f_T) (the map cover's, km-smooth), not the local g_f: S is
+            // the bake set's own (with g_f the modulation tilted S across a set and correlated it with the set's depth: plateau rise median
+            // 0.07 at lid 350; with the bake's fixed g_ref the closed Sc deck got the small sets' S: a thin deck with pin holes); S no longer
+            // depends on m, so the gate below has mean 0 over m at every S (review R4's shift is gone)
+            float s = sized ? SizeShare(gf - FootprintField.ModAmp * mod, fp[3]) : 0f;
             // FS14 phase C (3): the small-scale cover gate
             // phase D (1): the clearing side min(m, 0) (no forced fill: phase C's flat sheets); phase E (1): plus 1 / sqrt(2 pi) = -E[min(m, 0)]
             // over m ~ N(0, 1), so the bracket alone has mean 0. The gate is NOT mean-preserving (review R4): S depends on m through g_f, so
@@ -1858,14 +1887,26 @@ namespace ReDefinition.Atmospheres.DensityField
             return SizeAspectK * (float)Foot.LambdaMinM / t.FootScale * (float)Math.Pow(2.0, SizeOctaves * s);
         }
 
+        // FS17 (3) THE EXACT EARLY OUT (stopDisp): every term of the sum is >= 0 (the erosion e >= 0, the scales, gains and the turret weight
+        // >= 0), so the displacement only falls as more terms are read; once the partial displacement is <= stopDisp the rest is not read and
+        // the partial value is returned. DomeShare passes stopDisp = -(q + bn / 2) for the near rule alone (beta 0): q + disp <= -bn / 2 gives
+        // the near share 0 for the partial and the full sum alike (RimShare > 0 only where x > -bn / 2). Default: no stop. GPU twin
+        // FieldBillowDisp's stopDisp.
+        // MEASUREMENT: false = no early out (the direct march for the comparison); EarlyOuts counts the stops
+        internal static bool EarlyOutOn = true;
+        internal long EarlyOuts;
+
         internal float BillowDisp(FieldType t, float qx, float qy, float z, float baseM, float amp, float w, float turret = 0f, float gain0 = 1f,
-            float gain1 = 1f)
+            float gain1 = 1f, float stopDisp = float.NegativeInfinity)
         {
             if (ErosionReadsOff) return 0f;
             float zr = FieldType.Clamp01((z - baseM) / (t.TopM - t.BaseM));
             float a = FieldType.Clamp01(zr / Math.Max(t.WispHeight, 1e-4f));
             float sum = 0f, cx = 0f, cy = 0f;
             bool reading = true;
+            // FS18 (3) the ray-transmittance cut: below FieldCost.BillowTCut the octaves from BillowTCutFirst on are their level mean (the
+            // turret with them when BillowTCutFirst is 0)
+            bool tCut = RayT < FieldCost.BillowTCut;
             // FS14 THE TURRET OCTAVE (large sets), read FIRST (phase C (1): where octave 0's gain is 0 its curl serves the finer reads):
             // TurretPeriodScale x the type's period, weight turret, the billowy branch (a = 1), tiled (octave index BillowOctaves), its own
             // rotation and offset; the faded part at its lod-0 mean as every read
@@ -1879,7 +1920,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 float m0 = Billow.ErodeMeanB[0];
                 turretE = m0;
                 float per = t.BillowPeriodM * TurretPeriodScale;
-                float lod = BillowLod(0, w, per), wk = !BillowNeutral ? BillowWeight(lod) : 0f;
+                float lod = BillowLod(0, w, per), wk = !BillowNeutral && !(tCut && FieldCost.BillowTCutFirst <= 0) ? BillowWeightCut(lod) : 0f;
                 if (wk > 0f)
                 {
                     float rx, ry;
@@ -1892,15 +1933,22 @@ namespace ReDefinition.Atmospheres.DensityField
                     tcx = 2f * bill4b[2] - 1f;
                     tcy = 2f * bill4b[3] - 1f;
                 }
+                float part = -amp * Billow.ErosionGain * (turret * turretE);
+                if (part <= stopDisp)
+                {
+                    EarlyOuts++;
+                    return part;
+                }
             }
             for (int k = 0; k < BillowOctaves; k++)
             {
                 float ak = k == 0 ? 1f : a;
                 float m0 = Billow.ErodeMeanW[0] + ak * (Billow.ErodeMeanB[0] - Billow.ErodeMeanW[0]);
                 float e = m0;
-                float lod = BillowLod(k, w, t.BillowPeriodM), wk = reading && !BillowNeutral ? BillowWeight(lod) : 0f;
+                float lod = BillowLod(k, w, t.BillowPeriodM), wk = reading && !BillowNeutral ? BillowWeightCut(lod) : 0f;
                 // the coarsest read faded: the finer ones are too (their lods are larger)
                 if (k == 0 && !(wk > 0f)) reading = false;
+                if (tCut && k >= FieldCost.BillowTCutFirst) wk = 0f;
                 // phase C (1): octave 0 at gain 0 (the largest sets) is not read; the curl from the turret read
                 if (k == 0 && !(gain0 > 0f))
                 {
@@ -1938,6 +1986,15 @@ namespace ReDefinition.Atmospheres.DensityField
                 }
                 // phase C (2): the lobe gains of octaves 0 and 1 (1 outside the size dome)
                 sum += BillowScale[k] * (k == 0 ? gain0 : (k == 1 ? gain1 : 1f)) * e;
+                if (k + 1 < BillowOctaves)
+                {
+                    float part = -amp * Billow.ErosionGain * (sum + turret * turretE);
+                    if (part <= stopDisp)
+                    {
+                        EarlyOuts++;
+                        return part;
+                    }
+                }
             }
             sum += turret * turretE;
             return -amp * Billow.ErosionGain * sum;
@@ -2151,7 +2208,9 @@ namespace ReDefinition.Atmospheres.DensityField
                 }
                 else if (!(CheapTestOn && d < -0.5f))
                 {
-                    disp = BillowDisp(t, qx, qy, z, baseM, amp, wB, turret, LastGain0, LastGain1);
+                    // FS17 (3) the exact early out for the near rule alone (the far share reuses disp)
+                    disp = BillowDisp(t, qx, qy, z, baseM, amp, wB, turret, LastGain0, LastGain1,
+                        EarlyOutOn && !(beta > 0f) ? -(qd + 0.5f * bn) : float.NegativeInfinity);
                     fetched = true;
                     d = (qd + disp) / bn;
                     cNear = RimShare(qd + disp, rampM, bn);

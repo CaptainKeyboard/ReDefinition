@@ -180,6 +180,8 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         internal static double PoseSv = double.NaN;
         // (5b) the J reuse rule of the renders (FieldRayMarch.Rule: reuse within max(ReuseM, ReuseFoot w_F)) and the computed J of the last render
         internal static float ReuseM = FieldLight.ReuseM, ReuseFoot = 2f;
+        // FS17 (3) measurement: > 0 checks every clear skip's span at this spacing (FieldRayMarch.Rule.CheckSkipStepM)
+        internal static float CheckSkipStepM;
         internal static long LightCalls, TapCalls;
 
         internal static string Out
@@ -344,8 +346,9 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             float wgt = 1f / (frames * ss * ss);
             float slope0 = f.ClearFootSlope;
             f.ClearFootSlope = FieldRayMarch.Footprint(k, 1f);
-            var rule = new FieldRayMarch.Rule { ReuseM = ReuseM, ReuseFoot = ReuseFoot };
+            var rule = new FieldRayMarch.Rule { ReuseM = ReuseM, ReuseFoot = ReuseFoot, CheckSkipStepM = CheckSkipStepM };
             var counts = new FieldRayMarch.Counts();
+            long early0 = f.EarlyOuts;
             LightCalls = 0;
             TapCalls = 0;
             long tapQ0 = FieldLight.TapQueries;
@@ -428,7 +431,9 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             File.WriteAllText(Path.Combine(o, tag + ".txt"), string.Format(CultureInfo.InvariantCulture,
                 "{0} {1} frames {2} view {3} crop {4} {5} law {6} samples_per_ray {7:0.00} j_per_ray {9:0.00} taps_per_j {12:0.000} reuse {10} {11} s {8:0.0}\n", w, h, frames, view, x0, y0,
                 Law, spr, watch.Elapsed.TotalSeconds, LightCalls / (double)Math.Max(counts.MarchedRays, 1), ReuseM, ReuseFoot,
-                (TapCalls + FieldLight.TapQueries - tapQ0) / (double)Math.Max(LightCalls, 1)));
+                (TapCalls + FieldLight.TapQueries - tapQ0) / (double)Math.Max(LightCalls, 1))
+                + string.Format(CultureInfo.InvariantCulture, "early_outs {3} skip_checks {0} skip_violations {1} skip_steps {2}\n",
+                    counts.SkipChecks, counts.SkipViolations, counts.SkipSteps, f.EarlyOuts - early0));
             Console.WriteLine(tag + ": " + w + " x " + h + " x " + frames + " frames, law " + Law + ", samples / ray " +
                               spr.ToString("0.00", CultureInfo.InvariantCulture) + ", " + watch.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s");
             return spr;

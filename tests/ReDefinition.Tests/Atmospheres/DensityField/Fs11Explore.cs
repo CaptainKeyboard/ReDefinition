@@ -99,10 +99,13 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             }
         }
 
+        // FS18 measurement: the march's N_max (the product's 256; the reference cell's 2048 for the floor check)
+        internal static float NMax = 256f;
+
         internal static MarchSettings Settings()
         {
-            // FieldScene.Fs3Settings
-            return new MarchSettings { MinStepM = 1.5f, ClearFloorM = 6f, CapSamples = 8f, NMax = 256f, Requeries = 1f };
+            // FieldScene.Fs3Settings (FS18: the clear floor and the early termination from FieldCost)
+            return new MarchSettings { MinStepM = 1.5f, ClearFloorM = FieldCost.ClearFloorM, CapSamples = 8f, NMax = NMax, Requeries = 1f, TMin = FieldCost.TMin };
         }
 
         internal static OccupiedRegion Region(DensityFieldSlice f)

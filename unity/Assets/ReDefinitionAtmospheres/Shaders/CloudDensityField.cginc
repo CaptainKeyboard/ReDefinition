@@ -31,7 +31,10 @@ float4 _FsSun;                       // xyz sun direction in the place's local f
 float4 _FsSunColour;                 // rgb sun irradiance (E_sun), w exposure of the display conversion
 float4 _FsAmbient;                   // rgb sky radiance at the layer top
 float4 _FsPhase;                     // x HG g
-float4 _FsLightReuse;                // x J reuse distance along the ray (m; 0 = every cloudy sample)
+float4 _FsLightReuse;                // x J reuse distance along the ray (m; 0 = every cloudy sample), y FS18 (1) the weight cutoff (0 = off),
+                                     // z 1 = the summed weight (twin FieldCost.LightCutW / LightCutAccum)
+float4 _FsCost;                      // FS18 (3) x the billow fade's lod cut (0 = FS17), y the ray-transmittance cut (0 = off), z the first
+                                     // octave it cuts (0 = the turret and all), w 0 (twin FieldCost.BillowLodCut / BillowTCut / BillowTCutFirst)
 float4 _FsMeasure;                   // measurement switches (0 in the product): y = 1 empties the field, z = 1 writes the step split, w = 1 the
                                      // dome ceiling off (FS9 diagnosis)
 
@@ -43,6 +46,9 @@ static bool g_fsLightQuery = false;   // FS15 (1): the current field query is th
 static float3 g_fsSiteP;             // the march point of the last MarchQuerySite (before a tap's offset; the light's sample point, FS10 (3))
 static float g_lightT = -1e30;       // light reuse: where J was last computed along the ray, and that J
 static float3 g_lightJ = 0.0;
+static float g_lightW = 0.0;         // FS18 (1) the kept sample's weight T_before x step opacity (MARCH_LIGHT_WEIGHT; twin FieldRayMarch.J)
+static float g_lightWAcc = 0.0;      // FS18 (1) the summed weight of the samples the last J served
+static float g_fsRayT = 1.0;         // FS18 (3) the ray's transmittance before the current march query (1: taps, fill, probes; MARCH_RAY_T)
 // ---------------------------------------------------------------- chart and helpers
 
 float3 FieldChart(float t, float3 d, float b)
@@ -183,6 +189,10 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
 #define MARCH_LIGHT_TAP_DONE(x, ts) FieldLightTapDone(x, ts)
 // FS13 (5) the near tap's stratified jitter from the pixel's STBN value (twin FieldRayMarch.Pixel: frac(xi + 1/2) when FieldLight.TapJitterOn)
 #define MARCH_TAP_XI(xi) FieldTapJitter(xi)
+// FS18 (3) the ray's transmittance for the billow T cut (the light taps query at 1; twin FieldRayMarch.Query's rayT)
+#define MARCH_RAY_T(tap, T) g_fsRayT = (tap) ? 1.0 : (T)
+// FS18 (1) the kept cloudy sample's weight in the pixel for the light reuse (only when the cutoff is on; twin FieldRayMarch.J)
+#define MARCH_LIGHT_WEIGHT(x, dl, T) FieldLightWeight(x, dl, T)
 
 #include "CloudMarchLoop.cginc"
 

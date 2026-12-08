@@ -31,6 +31,8 @@ namespace ReDefinition.Atmospheres.DensityField
             // the footprint factor of the reuse distance (max(ReuseM, ReuseFoot w_F); the shader's 2; FS12 (5b) measurement: 0 with ReuseM 0 =
             // a new J at every lit sample, the reference)
             internal float ReuseFoot = 2f;
+            // FS18 (1) the weight-based reuse (FieldCost.ReuseByWeight): false = reuse by distance only (FS17)
+            internal bool WeightReuse = true;
             // FS11 (D) MEASUREMENT: > 0 replaces a clear sample's clear distance by the PERFECT in-layer skip: the ray scanned ahead at this
             // spacing (each point queried at its own footprint for a step of the clear-air floor) to the first point with c > 0, minus one
             // spacing, capped at DensityFieldSlice.ClearMaxM (the shader's cap); the largest skip any sound clear distance could give (the
@@ -41,16 +43,20 @@ namespace ReDefinition.Atmospheres.DensityField
             // EmptySkipViolations).
             internal bool CheckEmptySkips;
             internal float CheckStepM = 2f;
+            // FS17 (3) MEASUREMENT: > 0 checks every clear skip's span at this spacing (CheckSkip)
+            internal float CheckSkipStepM;
         }
 
         internal sealed class Counts
         {
             internal long Rays, MarchedRays, Samples, Requeries, RequeriesAfterClear, Steps, StepsAfterClear, FloorSteps, SkipSteps, CapSteps, CapHits;
-            internal long EmptySkips, EmptySkipViolations;
+            internal long EmptySkips, EmptySkipViolations, SkipChecks, SkipViolations;
             internal double Alpha;
 
             internal void Add(Counts o)
             {
+                SkipChecks += o.SkipChecks;
+                SkipViolations += o.SkipViolations;
                 EmptySkips += o.EmptySkips;
                 EmptySkipViolations += o.EmptySkipViolations;
                 Rays += o.Rays;
@@ -133,7 +139,7 @@ namespace ReDefinition.Atmospheres.DensityField
         private struct State
         {
             internal CoverageMarchState S;
-            internal float M, Quiet, LStar, TLast, HLast, LightT, LightJ;
+            internal float M, Quiet, LStar, TLast, HLast, LightT, LightJ, LightW;
             internal int N;
             internal bool CloudBefore;
         }
@@ -157,7 +163,7 @@ namespace ReDefinition.Atmospheres.DensityField
         }
 
         private static CoverageSample Query(DensityFieldSlice f, PlaceFrame place, MarchConstants k, Double3 o, Double3 d, float ts, float dl,
-            out float clear, out float h, out float cosZ, Rule rule, out float qx, out float qy)
+            out float clear, out float h, out float cosZ, Rule rule, out float qx, out float qy, float rayT = 1f)
         {
             Double3 p = o + d * ts;
             double x, y, z;
@@ -168,7 +174,17 @@ namespace ReDefinition.Atmospheres.DensityField
             cosZ = (float)(Double3.Dot(d, p) / p.Length);
             float vx = (float)Double3.Dot(d, place.East), vy = (float)Double3.Dot(d, place.North), vz = (float)Double3.Dot(d, place.Up);
             float w = Footprint(k, ts);
-            CoverageSample s = f.Sample((float)x, (float)y, h, w, dl, vx, vy, vz, 0f, out clear);
+            // FS18 (3) the ray's transmittance for the billow T cut during this query only (the light taps after it read at 1)
+            CoverageSample s;
+            f.RayT = rayT;
+            try
+            {
+                s = f.Sample((float)x, (float)y, h, w, dl, vx, vy, vz, 0f, out clear);
+            }
+            finally
+            {
+                f.RayT = 1f;
+            }
             if (!rule.Ceiling && !(s.CVol > 0f)) clear = SlabClear(f, (float)x, (float)y, h, Math.Max(Math.Max(w, 0.25f * dl), 1e-6f), dl, vx, vy, vz);
             s.Omega0 = k.Light[3];
             s.LPar = Math.Max(s.LPar, 1e-3f);
@@ -225,12 +241,14 @@ namespace ReDefinition.Atmospheres.DensityField
                 if (fl > dl0) c.FloorSteps++;
                 float ts = t + xi * dl;
                 float clear, h, cosZ, qx, qy;
-                CoverageSample x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy);
+                float rayT = CoverageMarch.ExpectedTransmittance(st.S);
+                CoverageSample x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy, rayT);
                 st.N++;
                 bool any = x.CVol > 0f;
                 float clearHere = any ? 0f : clear;
                 if (!any && rule.OracleStepM > 0f) clearHere = Math.Max(clearHere, Oracle(f, place, k, o, d, ts, clearFloor, rule.OracleStepM));
                 if (!any && rule.CheckEmptySkips && clearHere > 0f) CheckEmptySkip(f, place, o, d, ts, clearHere, qx, qy, rule.CheckStepM, c);
+                if (!any && rule.CheckSkipStepM > 0f && clearHere > 0f) CheckSkip(f, place, k, o, d, ts, clearHere, clearFloor, rule.CheckSkipStepM, c);
                 if (any)
                 {
                     for (int q = 0; q < reqMax; q++)
@@ -241,7 +259,7 @@ namespace ReDefinition.Atmospheres.DensityField
                         if (StepAllocator.KeepStep(x, dl, alphaMax, rule.RequeryKappa)) break;
                         dl = bound;
                         ts = t + xi * dl;
-                        x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy);
+                        x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy, rayT);
                         st.N++;
                         c.Requeries++;
                         if (afterClear) c.RequeriesAfterClear++;
@@ -252,7 +270,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 c.Steps++;
                 if (afterClear) c.StepsAfterClear++;
                 float lv = f.LastUnionLvM > 0f ? f.LastUnionLvM : k.Overlap[0];
-                Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts) : 0f);
+                Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts, x, dl) : 0f);
                 if (ts + clearHere > t + dl) c.SkipSteps++;
                 t = Math.Max(t + dl, ts + clearHere);
                 float wn = Footprint(k, t);
@@ -271,12 +289,13 @@ namespace ReDefinition.Atmospheres.DensityField
                 {
                     float ts = t + xi * dl;
                     float clear, h, cosZ, qx, qy;
-                    CoverageSample x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy);
+                    CoverageSample x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy,
+                        CoverageMarch.ExpectedTransmittance(st.S));
                     st.N++;
                     c.CapSteps++;
                     bool any = x.CVol > 0f;
                     float lv = f.LastUnionLvM > 0f ? f.LastUnionLvM : k.Overlap[0];
-                    Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts) : 0f);
+                    Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts, x, dl) : 0f);
                     t += dl;
                     if (!(CoverageMarch.ExpectedTransmittance(st.S) >= tMin)) break;
                 }
@@ -307,6 +326,26 @@ namespace ReDefinition.Atmospheres.DensityField
             }
         }
 
+        // FS17 (3) Rule.CheckSkipStepM: every point of a skipped span (each at its own footprint, a step of the clear-air floor) must be clear
+        // (Counts.SkipChecks / SkipViolations).
+        private static void CheckSkip(DensityFieldSlice f, PlaceFrame place, MarchConstants k, Double3 o, Double3 d, float ts, float skip, float floorM,
+            float stepM, Counts c)
+        {
+            float vx = (float)Double3.Dot(d, place.East), vy = (float)Double3.Dot(d, place.North), vz = (float)Double3.Dot(d, place.Up);
+            c.SkipChecks++;
+            for (float s = stepM; s < skip; s += stepM)
+            {
+                double x, y, z;
+                place.Chart(o + d * (ts + s), out x, out y, out z);
+                float clr;
+                if (f.Sample((float)x, (float)y, (float)z, Footprint(k, ts + s), floorM, vx, vy, vz, 0f, out clr).CVol > 0f)
+                {
+                    c.SkipViolations++;
+                    return;
+                }
+            }
+        }
+
         // FS11 (D) the perfect skip from the clear sample at ts (Rule.OracleStepM).
         private static float Oracle(DensityFieldSlice f, PlaceFrame place, MarchConstants k, Double3 o, Double3 d, float ts, float floorM, float stepM)
         {
@@ -325,14 +364,27 @@ namespace ReDefinition.Atmospheres.DensityField
 
         // The J of a cloudy sample: the flat J, or rule.LightJ at the sample (reused within max(ReuseM, 2 w_F) of the last computed one along
         // the ray, CloudFieldLight.cginc FieldLightPrepare).
-        private static float J(ref State st, Rule rule, MarchConstants k, PlaceFrame place, Double3 d, float x, float y, float z, float ts)
+        // FS18 (1): or reused by the sample's weight in the pixel, w = T_before x the step's opacity (FieldCost.ReuseByWeight; GPU
+        // FieldLightPrepare with MARCH_LIGHT_WEIGHT); the summed weight since the last computed J in st.LightW.
+        private static float J(ref State st, Rule rule, MarchConstants k, PlaceFrame place, Double3 d, float x, float y, float z, float ts,
+            CoverageSample s, float dl)
         {
             if (rule.LightJ == null) return k.Light[0];
             float wF = Footprint(k, ts);
             if (Math.Abs(ts - st.LightT) <= Math.Max(rule.ReuseM, rule.ReuseFoot * wF)) return st.LightJ;
+            if (rule.WeightReuse)
+            {
+                float w = CoverageMarch.ExpectedTransmittance(st.S) * StepAllocator.Opacity(s, dl);
+                if (FieldCost.ReuseByWeight(st.LightT > -0.5f * Far, w, st.LightW))
+                {
+                    st.LightW += w;
+                    return st.LightJ;
+                }
+            }
             float vx = (float)Double3.Dot(d, place.East), vy = (float)Double3.Dot(d, place.North), vz = (float)Double3.Dot(d, place.Up);
             st.LightJ = rule.LightJ(x, y, z, wF, vx, vy, vz);
             st.LightT = ts;
+            st.LightW = 0f;
             return st.LightJ;
         }
 
