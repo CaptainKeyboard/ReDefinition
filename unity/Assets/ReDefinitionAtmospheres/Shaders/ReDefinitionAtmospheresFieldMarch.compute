@@ -264,9 +264,7 @@ void StageDump(uint3 id : SV_DispatchThreadID)
     _FsDump[o] = float4(type >= 0 ? FieldFootReadLod(type, w) : 0.0, type >= 0 ? FieldBillowLod(0, w, _FsDome[type * FS_DOME_ROWS + 3].z) : 0.0, w, type);
     _FsDump[o + 1] = m;
     if (type < 0) return;
-    float2 adv = p.xy - _FsWind[type].xy;
-    float4 wm = FieldMap(adv);
-    float2 q = adv + (wm.zw * 2.0 - 1.0) * _FsMapInfo.w;
+    float2 q = FieldAdvQ(type, p.xy);   // FS19 (1)
     g_fsDomeFoot = 0.0;
     g_fsDomeStage = 0.0;
     float c = FieldDomeShare(type, type == 0 ? m.x : m.y, q, p.z, w, 0.0, 0.0, true);

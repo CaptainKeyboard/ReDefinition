@@ -13,6 +13,12 @@
 
 #define FS7F_BILLOW_BOUND_UNIT 0.7535   // twin DensityFieldSlice.BillowBoundUnit
 
+// FS19: the product reads the reduced phases _FsAdv; this frozen knob keeps the legacy float offset wind x time (FieldScene.SetTime)
+#ifndef FS_KNOB_WIND_DECLARED
+#define FS_KNOB_WIND_DECLARED
+float4 _FsWind[FS_TYPES];
+#endif
+
 static const float FS7F_BILLOW_SCALE[3] = { 1.0, 0.37, 0.137 };
 static const float FS7F_BILLOW_ROT[3] = { 17.9, 73.1, 131.7 };
 static const float FS7F_BILLOW_OFF[3] = { 0.0, 0.31, 0.71 };

@@ -15,6 +15,12 @@
 #ifndef REDEFINITION_CLOUD_FIELD_FS5_INCLUDED
 #define REDEFINITION_CLOUD_FIELD_FS5_INCLUDED
 
+// FS19: the product reads the reduced phases _FsAdv; this frozen knob keeps the legacy float offset wind x time (FieldScene.SetTime)
+#ifndef FS_KNOB_WIND_DECLARED
+#define FS_KNOB_WIND_DECLARED
+float4 _FsWind[FS_TYPES];
+#endif
+
 #define FS_SLICES 24                 // half-octave cover-table slices (twin CoverTable.Slices)
 #define FS_QSTEPS 64
 #define FS_COVERMAP 16

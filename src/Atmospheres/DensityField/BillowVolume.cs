@@ -352,11 +352,20 @@ namespace ReDefinition.Atmospheres.DensityField
         // The tiled read of octave k at (u, v, w) (units of the octave's period; u, v already rotated by the octave's angle) at lod.
         internal void SampleTiled(float u, float v, float w, float lod, int octave, float[] s)
         {
+            SampleTiled(u, v, w, lod, octave, s, null);
+        }
+
+        // FS19 (1) ph: the type's reduced advection phases, read index = octave (FieldAdvectPhase; null or zero: bitwise the static read): the
+        // plain read at (u, v) - BP, the lattice at (u, v) - BD with the hash index (i, j) - BK wrapped (FieldAdvectPhase.Cell); the
+        // vertex-relative coordinate from the shifted (u, v) and the unwrapped vertex (GPU twin CloudFieldDome.cginc FieldBillowTiled).
+        internal void SampleTiled(float u, float v, float w, float lod, int octave, float[] s, FieldAdvectPhase ph)
+        {
             TiledCalls++;
+            float uP = ph != null ? u - ph.BPu[octave] : u, vP = ph != null ? v - ph.BPv[octave] : v;
             if (!Tiled)
             {
                 TiledReads++;
-                Sample(u, v, w, lod, s);
+                Sample(uP, vP, w, lod, s);
                 return;
             }
             // FS13 (d) THE LOD GATE: from lod TileLodLo to TileLodHi the read blends to the plain tile (a 2^4-voxel box read is near the mean,
@@ -365,8 +374,13 @@ namespace ReDefinition.Atmospheres.DensityField
             if (!(tt > 0f))
             {
                 TiledReads++;
-                Sample(u, v, w, lod, s);
+                Sample(uP, vP, w, lod, s);
                 return;
+            }
+            if (ph != null)
+            {
+                u -= ph.BDu[octave];
+                v -= ph.BDv[octave];
             }
             TileVertices(u / GridTiles, v / GridTiles, tvi, tvj, twn);
             for (int c = 0; c < Channels; c++) s[c] = 0.5f;
@@ -376,17 +390,18 @@ namespace ReDefinition.Atmospheres.DensityField
                 float wk = twn[n];
                 if (!(wk > 0f)) continue;
                 TiledReads++;
-                float ang = 6.28318531f * VertexHash(tvi[n], tvj[n], ko), ca = (float)Math.Cos(ang), sa = (float)Math.Sin(ang);
+                int hi = ph != null ? FieldAdvectPhase.Cell(tvi[n], ph.BKi[octave]) : tvi[n], hj = ph != null ? FieldAdvectPhase.Cell(tvj[n], ph.BKj[octave]) : tvj[n];
+                float ang = 6.28318531f * VertexHash(hi, hj, ko), ca = (float)Math.Cos(ang), sa = (float)Math.Sin(ang);
                 // FS13 (d): the rotation about the vertex (its position in read units), not about the origin (float drift at large u)
                 float pu = u - VertexU(tvi[n], tvj[n]), pv = v - VertexV(tvi[n], tvj[n]);
-                float ru = ca * pu - sa * pv + VertexHash(tvi[n], tvj[n], ko + 1u), rv = sa * pu + ca * pv + VertexHash(tvi[n], tvj[n], ko + 2u);
-                Sample(ru, rv, w + VertexHash(tvi[n], tvj[n], ko + 3u), lod, tread);
+                float ru = ca * pu - sa * pv + VertexHash(hi, hj, ko + 1u), rv = sa * pu + ca * pv + VertexHash(hi, hj, ko + 2u);
+                Sample(ru, rv, w + VertexHash(hi, hj, ko + 3u), lod, tread);
                 for (int c = 0; c < Channels; c++) s[c] += wk * (tread[c] - 0.5f);
             }
             if (tt < 1f)
             {
                 TiledReads++;
-                Sample(u, v, w, lod, tread);
+                Sample(uP, vP, w, lod, tread);
                 for (int c = 0; c < Channels; c++) s[c] = tread[c] + tt * (s[c] - tread[c]);
             }
         }

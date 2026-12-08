@@ -60,8 +60,9 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             FootprintField.SizeBoxJMin = int.Parse(Env("FS14_BOXJ", FootprintField.SizeBoxJMin.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
             FootprintField.SizeUpsampleBSpline = Env("FS14_BSPLINE", FootprintField.SizeUpsampleBSpline ? "1" : "0") == "1";
             // FS16 / FS16b measurement: optional float statics of DensityFieldSlice set by name from the environment (FS16_STATICS =
-            // "Name=value;Name=value"). The product holds no such statics (FS16 withdrawn); a temporary measurement build adds them. A name
-            // that is missing, const or readonly throws, so a variant never runs silently as the product.
+            // "Name=value;Name=value"). FS16's statics are withdrawn; since FS19 the source holds the MEASUREMENT-ONLY evolution switch
+            // EvolveW (0 = off, the product; kept for the evolution package, DensityFieldSlice "FS19 (2) MEASUREMENT"). A name that is
+            // missing, const or readonly throws, so a variant never runs silently as the product.
             Action keepStatics = SetStatics(Env("FS16_STATICS", ""));
             // FS17 (1) measurement: FS17_COMP=0 bakes the FS14 box channel (the convex blend and the centred renormalisation stay)
             bool keepComp = FootprintField.SizeComponentsOn;
@@ -82,8 +83,14 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             FieldCost.BillowTCutFirst = int.Parse(Env("FS18_TCUTFIRST", FieldCost.BillowTCutFirst.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
             FieldCost.ClearFloorM = float.Parse(Env("FS18_FLOOR", FieldCost.ClearFloorM.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
             Fs11Explore.NMax = float.Parse(Env("FS18_NMAX", "256"), CultureInfo.InvariantCulture);
+            // FS19 (2) the evolution blend measurement (DensityFieldSlice.EvolveW by FS16_STATICS "EvolveW=0.5"; FS19_SIZE 0 convex A / 1
+            // S blend; FS19_BILLOWS 1 the erosion of both phases); FS19_UT the band displacement's time (Build)
+            DensityFieldSlice.EvolveSize = (DensityFieldSlice.EvolveSizeKind)int.Parse(Env("FS19_SIZE", "0"), CultureInfo.InvariantCulture);
+            DensityFieldSlice.EvolveBillows = Env("FS19_BILLOWS", "0") == "1";
             return () =>
             {
+                DensityFieldSlice.EvolveSize = DensityFieldSlice.EvolveSizeKind.ConvexA;
+                DensityFieldSlice.EvolveBillows = false;
                 Fs11Explore.NMax = 256f;
                 FieldCost.Reset();
                 FootprintField.SizeComponentsOn = keepComp;
@@ -131,6 +138,8 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         {
             DensityFieldSlice f = DensityFieldSlice.Build(Fs13Explore.Stub(Fs13Explore.Sheet("prod")));
             if (law == "fs13") f.BillowTiledOctaves = 4;
+            // FS19: the reduced advection phases (and the measurement's phase B) at FS19_UT (0: the static field)
+            f.SetAdvectionUt(double.Parse(Env("FS19_UT", "0"), CultureInfo.InvariantCulture));
             return f;
         }
 

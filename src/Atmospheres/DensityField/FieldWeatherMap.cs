@@ -4,13 +4,14 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
 {
     // THE STUB WEATHER MAP (test input standing in for the weather system, like P03's painted I1; never an acceptance cell, T1/T0 verdict
     // or M2): a 2D map in the place's local chart (x east, y north, metres; StubPlace.ToLocal) that STEERS the density field (D-FIELD-1:
-    // weather objects steer the field, they are not drawn). RGBA8, bilinear, clamped (outside: the edge texels):
+    // weather objects steer the field, they are not drawn). RGBA8, bilinear, clamped (outside: the edge texels; the warp read wrapped, SampleWrap):
     //   R  Cu projected cover target [0, 1]   G  Sc cover target [0, 1]   B, A  domain-warp vector x, y in [-1, 1] (x WarpAmplitudeM).
     // Layout (own values, for "Cu ~30 % + an Sc layer + one region of higher cover so merging is visible"): a fair-weather Cu field of cover
     // 0.30 with +-0.05 mesoscale variation everywhere; a region of higher Cu cover 0.70 centred at (12, 6) km, radius 9 km; a stratocumulus
     // deck of cover 0.95 (Cu 0 inside) centred at (40, -6) km with semi-axes 22 x 14 km; both edges perturbed over four octaves (10 km to
     // 1.25 km) and ramped over three widths (1 - 4 km, locally 0.5 - 1.5 x) (FS9 (4), EdgeNoise / EdgeRamp); the Cu field runs on under the
-    // deck's edge zone. The warp is a smooth non-periodic vector field (wavelengths 4-16 km): it moves the noise tiles' pattern by up to
+    // deck's edge zone. The warp is a smooth vector field (wavelengths 4-16 km), since FS19 periodic with the map's size (FbmPeriodic; read
+    // with a repeat sampler at the displaced position, SampleWrap, so it moves with the noise): it moves the noise tiles' pattern by up to
     // WarpAmplitudeM so their periods do not repeat visibly from orbit (domain warping against tiling).
     internal sealed class FieldWeatherMap
     {
@@ -85,7 +86,7 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
                 // texel centre
                 float x = x0 + (i + 0.5f) * texelM, y = y0 + (j + 0.5f) * texelM;
                 float cu, sc, wx, wy;
-                Paint(x, y, out cu, out sc, out wx, out wy, mesoscale, deckCells);
+                Paint(x, y, out cu, out sc, out wx, out wy, mesoscale, deckCells, (double)size * texelM);
                 int k = (j * size + i) * 4;
                 rgba[k] = Byte(cu);
                 rgba[k + 1] = Byte(sc);
@@ -98,8 +99,9 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
         // The painted values at a point (before byte storage).
         // mesoscale: the organisation multiplies the background Cu field only (the high region and the Sc layer keep their covers).
         // deckCells: the Sc layer's closed-cell modulation (DeckCells).
+        // warpPeriodM (FS19 (1)): the warp's period, the map's size (0 = the non-periodic FS18 warp)
         internal static void Paint(float x, float y, out float cu, out float sc, out float wx, out float wy, bool mesoscale = false,
-            bool deckCells = false)
+            bool deckCells = false, double warpPeriodM = 0.0)
         {
             cu = CuBackground + CuVariation * Fbm(x, y, 32000f, Seed);
             if (mesoscale) cu *= Mesoscale(x, y);
@@ -116,8 +118,8 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
             // deck is nearly closed (FS8: cu *= 1 - md, Cu 0 wherever the deck began)
             cu *= 1f - Smooth(DeckCuFadeLo, DeckCuFadeHi, md);
             cu = Clamp01(cu);
-            wx = Math.Max(-1f, Math.Min(1f, Fbm(x, y, WarpCellM, Seed + 23u)));
-            wy = Math.Max(-1f, Math.Min(1f, Fbm(x, y, WarpCellM, Seed + 37u)));
+            wx = Math.Max(-1f, Math.Min(1f, FbmPeriodic(x, y, WarpCellM, Seed + 23u, warpPeriodM)));
+            wy = Math.Max(-1f, Math.Min(1f, FbmPeriodic(x, y, WarpCellM, Seed + 37u, warpPeriodM)));
         }
 
         // FS9 (4) EDGES OVER SEVERAL OCTAVES (test input; own values; FS9-CAUSE-FAR C5: one 8 km octave left the outlines smooth and round, one
@@ -304,6 +306,79 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
         internal static float Fbm(float x, float y, float cellM, uint seed)
         {
             return (ValueNoise(x, y, cellM, seed) + 0.5f * ValueNoise(x, y, 0.5f * cellM, seed + 1u) + 0.25f * ValueNoise(x, y, 0.25f * cellM, seed + 2u)) / 1.2f;
+        }
+
+        // FS19 (1) THE PERIODIC WARP (FieldAdvectPhase: the warp moves with the noise, so its read is displaced and must wrap): ValueNoise
+        // with its lattice index wrapped CENTRED to `cells` per axis (index i for -cells/2 <= i < cells/2, so the map's interior keeps the
+        // FS18 values; only the last lattice cell at the map's +x / +y edge, beyond (cells/2 - 1) cellM, changes). cells = 0: not periodic.
+        internal static float ValueNoisePeriodic(float x, float y, float cellM, uint seed, int cells)
+        {
+            float gx = x / cellM, gy = y / cellM;
+            int i = (int)Math.Floor(gx), j = (int)Math.Floor(gy);
+            float tx = gx - i, ty = gy - j;
+            float fx = tx * tx * tx * (tx * (tx * 6f - 15f) + 10f), fy = ty * ty * ty * (ty * (ty * 6f - 15f) + 10f);
+            int i1 = WrapCentred(i + 1, cells), j1 = WrapCentred(j + 1, cells);
+            i = WrapCentred(i, cells);
+            j = WrapCentred(j, cells);
+            float a = 2f * CellularNoise.Hash(seed, i, j, 0, 0u) - 1f, b = 2f * CellularNoise.Hash(seed, i1, j, 0, 0u) - 1f;
+            float c = 2f * CellularNoise.Hash(seed, i, j1, 0, 0u) - 1f, d = 2f * CellularNoise.Hash(seed, i1, j1, 0, 0u) - 1f;
+            return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+        }
+
+        internal static int WrapCentred(int i, int cells)
+        {
+            if (cells <= 0) return i;
+            int h = cells / 2, r = (i + h) % cells;
+            if (r < 0) r += cells;
+            return r - h;
+        }
+
+        // The warp's fbm, periodic with periodM when periodM is a multiple of the finest octave's cell (else as Fbm).
+        internal static float FbmPeriodic(float x, float y, float cellM, uint seed, double periodM)
+        {
+            int n0 = PeriodCells(periodM, cellM), n1 = PeriodCells(periodM, 0.5f * cellM), n2 = PeriodCells(periodM, 0.25f * cellM);
+            if (n0 == 0 || n1 == 0 || n2 == 0) return Fbm(x, y, cellM, seed);
+            return (ValueNoisePeriodic(x, y, cellM, seed, n0) + 0.5f * ValueNoisePeriodic(x, y, 0.5f * cellM, seed + 1u, n1)
+                    + 0.25f * ValueNoisePeriodic(x, y, 0.25f * cellM, seed + 2u, n2)) / 1.2f;
+        }
+
+        private static int PeriodCells(double periodM, float cellM)
+        {
+            if (!(periodM > 0.0)) return 0;
+            double n = periodM / cellM;
+            return Math.Abs(n - Math.Round(n)) < 1e-9 && n >= 2.0 ? (int)Math.Round(n) : 0;
+        }
+
+        // FS19 (1): the warp channel's period (m): the map's size when the map is square and its warp was painted periodic, else 0 (the
+        // warp read is then not displaced; FieldAdvectPhase.WarpX 0).
+        internal double WarpPeriodM
+        {
+            get
+            {
+                double p = (double)Nx * TexelM;
+                return Nx == Ny && PeriodCells(p, WarpCellM) > 0 && PeriodCells(p, 0.25f * WarpCellM) > 0 ? p : 0.0;
+            }
+        }
+
+        // FS19 (1) the warp read: bilinear with WRAPPED texel indices (the GPU's repeat sampler on _FsMap); in the map's interior the same
+        // arithmetic as Sample.
+        internal void SampleWrap(float x, float y, float[] out4)
+        {
+            float gx = (x - OriginXM) / TexelM - 0.5f, gy = (y - OriginYM) / TexelM - 0.5f;
+            int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy);
+            float fx = FieldQuery.WaveletNoiseTile.Quantise(gx - i0, WeightBits, WeightRound);
+            float fy = FieldQuery.WaveletNoiseTile.Quantise(gy - j0, WeightBits, WeightRound);
+            for (int c = 0; c < 4; c++)
+                out4[c] = 0f;
+            for (int dj = 0; dj < 2; dj++)
+            for (int di = 0; di < 2; di++)
+            {
+                int i = ((i0 + di) % Nx + Nx) % Nx, j = ((j0 + dj) % Ny + Ny) % Ny;
+                float w = (di == 0 ? 1f - fx : fx) * (dj == 0 ? 1f - fy : fy);
+                int k = (j * Nx + i) * 4;
+                for (int c = 0; c < 4; c++)
+                    out4[c] += w * (Rgba[k + c] / 255f);
+            }
         }
 
         // Bilinear read of the stored bytes (texel centres at (i + 1/2) texel, clamped), the GPU sampler's float twin: r g b a in [0, 1].

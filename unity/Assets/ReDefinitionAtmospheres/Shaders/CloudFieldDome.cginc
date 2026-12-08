@@ -258,10 +258,20 @@ float FsFootFalloffSharp(float2 d)
 // The blended footprint channels at the field-frame position x (m) and lod: (g / sqrt(V(lod)), G per m, the modulation m, the size channel
 // A) (FS14 phase C (1): A packed, no own texture; the tiling with the sharp falloff, fewer live vertices). Phase F (3): m from its own
 // untiled smooth texture _FsModTex (one bilinear-mip read; twin FootprintField.ReadMod), not from the tiled B channel.
-float4 FieldFootRead(float2 x, float lod)
+// FS19 (1) the hash index of a lattice vertex under the cell shift k (twin FieldAdvectPhase.Cell): iv - k wrapped to [-2^15, 2^15) per
+// axis (unchanged for |iv| < 2^15 at k = 0)
+int2 FsAdvCell(int2 iv, float2 k)
+{
+    int2 c = iv - (int2)k;
+    return ((c + 32768) & 0xFFFF) - 32768;
+}
+
+// FS19 (1) a0, a1: the type's _FsAdv rows 0 and 1 (zero: the static read; twin FootprintField.Read(..., FieldAdvectPhase)): the lattice at x -
+// a0.xy with the hash index FsAdvCell(iv, a0.zw), the texture at x / period - a1.xy, the modulation at x / its period - a1.zw.
+float4 FieldFootReadAdv(float2 x, float lod, float4 a0, float4 a1)
 {
     const float F2 = 0.36602540378, G2 = 0.21132486540;
-    float2 u = x / _FsFootInfo.z;
+    float2 u = (x - a0.xy) / _FsFootInfo.z;
     float s = (u.x + u.y) * F2;
     float2 ij = floor(u + s);
     float t = (ij.x + ij.y) * G2;
@@ -282,9 +292,10 @@ float4 FieldFootRead(float2 x, float lod)
         if (wk > 0.0)
         {
             ws += wk;
-            int2 iv = (int2)(ij + (k == 0 ? float2(0.0, 0.0) : (k == 1 ? o1 : float2(1.0, 1.0))));
+            int2 iv = FsAdvCell((int2)(ij + (k == 0 ? float2(0.0, 0.0) : (k == 1 ? o1 : float2(1.0, 1.0)))), a0.zw);
             float2 off = float2(FsFootVertexHash(iv.x, iv.y, 0u), FsFootVertexHash(iv.x, iv.y, 1u));
-            float4 r = _FsFoot.SampleLevel(fs_trilinear_repeat_sampler, x * _FsFootInfo.x + off, lod);
+            // FS19 review (1): x * inv + (off - phase), one mad as in FS18 (off - 0 is exact, so UT 0 is bitwise FS18's coordinate)
+            float4 r = _FsFoot.SampleLevel(fs_trilinear_repeat_sampler, x * _FsFootInfo.x + (off - a1.xy), lod);
             float gk = r.y * _FsFootLevelRot.x;
             g += wk * (r.x - 0.5) * (2.0 * _FsFootInfo.w);
             g2 += wk * wk * gk * gk;
@@ -292,12 +303,41 @@ float4 FieldFootRead(float2 x, float lod)
         }
     }
     // phase F (3): the smooth modulation (twin FootprintField.ReadMod: lod - ModLodShift, clamped by the sampler at 0)
-    float c = (_FsModTex.SampleLevel(fs_trilinear_repeat_sampler, x * _FsModInfo.x, max(lod - _FsModInfo.y, 0.0)) - 0.5) * (2.0 * _FsFootInfo.w);
+    float c = (_FsModTex.SampleLevel(fs_trilinear_repeat_sampler, x * _FsModInfo.x - a1.zw, max(lod - _FsModInfo.y, 0.0)) - 0.5) * (2.0 * _FsFootInfo.w);
     // FS17 (1): A (one value per connected set, FootprintField.BakeSizeComponents) blended CONVEXLY, its spread about the mean _FsSizeLaw.z
     // kept at level 0's at every lod (_FsSizeVar relative to level 0; twin FootprintField.Read, AVarianceAt)
     a /= max(ws, 1e-30);
     a = _FsSizeLaw.z + (a - _FsSizeLaw.z) * rsqrt(FsSizeVarianceSafe(lod));
     return float4(g * rsqrt(FsFootVarianceSafe(lod)), sqrt(g2), c, a);
+}
+
+// The static read (the form knobs' includes)
+float4 FieldFootRead(float2 x, float lod)
+{
+    return FieldFootReadAdv(x, lod, 0.0, 0.0);
+}
+
+// The product read of type `type` with its advection phases
+float4 FieldFootRead(float2 x, float lod, int type)
+{
+    return FieldFootReadAdv(x, lod, _FsAdv[type * FS_ADV_ROWS], _FsAdv[type * FS_ADV_ROWS + 1]);
+}
+
+// FS19 (1) the plain-read phase of billow read r (0-3 the octaves, 4 the turret) of type
+float2 FsAdvPlain(int type, int r)
+{
+    float4 v = _FsAdv[type * FS_ADV_ROWS + 8 + (r >> 1)];
+    return (r & 1) != 0 ? v.zw : v.xy;
+}
+
+// FS19 (1) THE ONE HOOK (twin DensityFieldSlice.SampleDome): the read position of type at p without the band displacement, q = p + warp(p -
+// D_warp); the warp channel of the map (periodic with the map's size since FS19, FieldWeatherMap.FbmPeriodic) read with the repeat sampler at
+// the displaced position, so the warp moves with the noise. Every read then subtracts its own reduced phase (_FsAdv).
+float2 FieldAdvQ(int type, float2 pxy)
+{
+    float2 a = pxy - _FsAdv[type * FS_ADV_ROWS + 2].xy;
+    float4 wm = _FsMap.SampleLevel(fs_trilinear_repeat_sampler, (a - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    return pxy + (wm.zw * 2.0 - 1.0) * _FsMapInfo.w;
 }
 
 // Row `level` of the genus' threshold-cover table at map cover f: linear between its nodes (twin FieldType.NodeRow).
@@ -402,9 +442,12 @@ float FsBillowFalloff(float2 d)
     return a * a;
 }
 
-float4 FieldBillowTiled(float3 p, float lod, int octave)
+// FS19 (1) adv: the read's _FsAdv row (lattice remainder xy in read units, cell shift zw; zero: the static read; twin BillowVolume.SampleTiled
+// with FieldAdvectPhase): the lattice and the vertex-relative coordinate at p.xy - adv.xy, the hashes at FsAdvCell(iv, adv.zw)
+float4 FieldBillowTiled(float3 p, float lod, int octave, float4 adv)
 {
     const float F2 = 0.36602540378, G2 = 0.21132486540;
+    p.xy -= adv.xy;
     float2 u = p.xy / FS_BILLOW_GRID_TILES;
     float s = (u.x + u.y) * F2;
     float2 ij = floor(u + s);
@@ -429,12 +472,13 @@ float4 FieldBillowTiled(float3 p, float lod, int octave)
         if (wn > 0.0)
         {
             int2 iv = (int2)(ij + (n == 0 ? float2(0.0, 0.0) : (n == 1 ? o1 : float2(1.0, 1.0))));
-            float ang = 6.28318531 * FsBillowVertexHash(iv.x, iv.y, ko);
+            int2 hv = FsAdvCell(iv, adv.zw);
+            float ang = 6.28318531 * FsBillowVertexHash(hv.x, hv.y, ko);
             float ca = cos(ang), sa = sin(ang);
-            // FS13 (d) the rotation about the vertex (twin BillowVolume.VertexU / VertexV)
+            // FS13 (d) the rotation about the vertex (twin BillowVolume.VertexU / VertexV; the unwrapped vertex of the shifted lattice)
             float2 pl = p.xy - ((float2)iv - (float)(iv.x + iv.y) * G2) * FS_BILLOW_GRID_TILES;
-            float3 q = float3(ca * pl.x - sa * pl.y + FsBillowVertexHash(iv.x, iv.y, ko + 1u), sa * pl.x + ca * pl.y + FsBillowVertexHash(iv.x, iv.y, ko + 2u),
-                p.z + FsBillowVertexHash(iv.x, iv.y, ko + 3u));
+            float3 q = float3(ca * pl.x - sa * pl.y + FsBillowVertexHash(hv.x, hv.y, ko + 1u), sa * pl.x + ca * pl.y + FsBillowVertexHash(hv.x, hv.y, ko + 2u),
+                p.z + FsBillowVertexHash(hv.x, hv.y, ko + 3u));
             acc += wn * (_FsBillow.SampleLevel(fs_trilinear_repeat_sampler, q, lod) - 0.5);
         }
     }
@@ -443,16 +487,17 @@ float4 FieldBillowTiled(float3 p, float lod, int octave)
 
 // FS13 (d) the lod gate (twin BillowVolume.SampleTiled): tiled below FS_BILLOW_TILE_LOD_HI - 1, plain above FS_BILLOW_TILE_LOD_HI, blended
 // between.
-float4 FieldBillowRead(float3 p, float lod, int octave)
+// FS19 (1) adv: the read's lattice row, plain: its plain-read phase (read units; twin BillowVolume.SampleTiled's BP)
+float4 FieldBillowRead(float3 p, float lod, int octave, float4 adv, float2 plain)
 {
     float tt = saturate(FS_BILLOW_TILE_LOD_HI - lod);
     float4 s = 0.0;
     [branch]
-    if (tt > 0.0) s = FieldBillowTiled(p, lod, octave);
+    if (tt > 0.0) s = FieldBillowTiled(p, lod, octave, adv);
     [branch]
     if (tt < 1.0)
     {
-        float4 pl = _FsBillow.SampleLevel(fs_trilinear_repeat_sampler, p, lod);
+        float4 pl = _FsBillow.SampleLevel(fs_trilinear_repeat_sampler, float3(p.xy - plain, p.z), lod);
         s = pl + tt * (s - pl);
     }
     return s;
@@ -584,7 +629,7 @@ float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float
             float ang = radians(FS_TURRET_ROT);
             float2 r = FieldRot(q, cos(ang), sin(ang));
             float3 pr = float3(r / per + FS_TURRET_OFF, z / per + FS_TURRET_OFF);
-            float4 s = FieldBillowRead(pr, lod, FS_BILLOW_OCTAVES);
+            float4 s = FieldBillowRead(pr, lod, FS_BILLOW_OCTAVES, _FsAdv[type * FS_ADV_ROWS + 3 + FS_BILLOW_OCTAVES], FsAdvPlain(type, FS_BILLOW_OCTAVES));
             float eb = max(0.0, 0.5 - s.x);
             float2 m = FieldErodeMean(lod);
             turretE = wk * (eb + max(tm0 - m.x, 0.0)) + (1.0 - wk) * tm0;
@@ -613,8 +658,11 @@ float FieldBillowDisp(int type, float2 q, float z, float baseM, float amp, float
             float per = d3.z * FS_BILLOW_SCALE[k];
             if (k > 0) r += curl * (d3.x * (1.0 - zr));
             float3 pr = float3(r / per + FS_BILLOW_OFF[k], z / per + FS_BILLOW_OFF[k]);
-            // reads k < FS_BILLOW_TILED_OCTAVES tiled (twin DensityFieldSlice.BillowTiledOctaves), the finer ones plain
-            float4 s = k < FS_BILLOW_TILED_OCTAVES ? FieldBillowRead(pr, lod, k) : _FsBillow.SampleLevel(fs_trilinear_repeat_sampler, pr, lod);
+            // reads k < FS_BILLOW_TILED_OCTAVES tiled (twin DensityFieldSlice.BillowTiledOctaves), the finer ones plain; FS19 (1) with the
+            // type's advection phases of read k
+            float2 plain = FsAdvPlain(type, k);
+            float4 s = k < FS_BILLOW_TILED_OCTAVES ? FieldBillowRead(pr, lod, k, _FsAdv[type * FS_ADV_ROWS + 3 + k], plain)
+                : _FsBillow.SampleLevel(fs_trilinear_repeat_sampler, float3(pr.xy - plain, pr.z), lod);
             if (k == 0) curl = tcurl + sw * (float2(2.0 * s.z - 1.0, 2.0 * s.w - 1.0) - tcurl);
             float eb = max(0.0, 0.5 - s.x), ew = max(0.0, s.x - 0.5);
             float2 m = FieldErodeMean(lod);
@@ -733,7 +781,7 @@ float FieldDomeShare(int type, float cover, float2 q, float z, float w, float st
     // footprint (1 + beta) w (twin DensityFieldSlice.FootReadLod)
     float beta = FieldFarWeight(type, w);
     float lodF = FieldFootLod(type, (1.0 + FS_FAR_NYQUIST * beta) * w * FieldFarSoftFactor(type, w));
-    float4 fp = FieldFootRead(pf, lodF);
+    float4 fp = FieldFootRead(pf, lodF, type);
     // the dome (twin DensityFieldSlice.Dome, TopShare); FS14 phase C (1): A is the size channel, the base lump -m
     float baseM = lay.x + d2.x * clamp(-fp.z, -FS_LUMP_CLAMP, FS_LUMP_CLAMP);
     g_fsDomeBase = baseM;
@@ -930,9 +978,9 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
             [branch]
             if (cover > 0.0)
             {
-                float2 adv = p.xy - _FsWind[type].xy;
-                float4 wm = FieldMap(adv);
-                float2 q = adv + (wm.zw * 2.0 - 1.0) * _FsMapInfo.w;
+                // FS19 (1) the advected position without the displacement: q = p + warp(p - D_warp); the displacement enters every read as
+                // its reduced phase (_FsAdv), never as wind x time (twin DensityFieldSlice.SampleDome)
+                float2 q = FieldAdvQ(type, p.xy);
                 bool stage = !staged;
                 float c = FieldDomeShare(type, cover, q, p.z, w, stepV, length(v.xy), stage);
                 if (stage && p.z >= lo && p.z <= hi)

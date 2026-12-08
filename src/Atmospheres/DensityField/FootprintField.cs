@@ -288,12 +288,13 @@ namespace ReDefinition.Atmospheres.DensityField
         }
 
         // The decoded m at the field position (x, y) at the footprint's lod (the trilinear read of the GPU's _FsModTex).
-        internal float ReadMod(float x, float y, float lod)
+        internal float ReadMod(float x, float y, float lod, FieldAdvectPhase ph = null)
         {
             float l = Math.Max(0f, Math.Min(lod - ModLodShift, ModLevels - 1));
             int i = (int)Math.Floor(l);
             float f = WaveletNoiseTile.Quantise(l - i, WeightBits, WeightRound);
-            float u = x / ModPeriodM, v = y / ModPeriodM;
+            // FS19 (1): the modulation's own phase (FieldAdvectPhase.ModU / ModV)
+            float u = ph != null ? x / ModPeriodM - ph.ModU : x / ModPeriodM, v = ph != null ? y / ModPeriodM - ph.ModV : y / ModPeriodM;
             float s = SampleModLevel(i, u, v);
             if (f > 0f && i + 1 < ModLevels) s += f * (SampleModLevel(i + 1, u, v) - s);
             return DecodeSigned(s);
@@ -1228,17 +1229,29 @@ namespace ReDefinition.Atmospheres.DensityField
         // out4 = (g normalised by sqrt(VarianceAt(lod)), G per metre, cluster c, lump a). The raw box mean is out4[0] sqrt(VarianceAt(lod)).
         internal void Read(float x, float y, float lod, float[] out4)
         {
+            Read(x, y, lod, out4, null);
+        }
+
+        // FS19 (1) ph: the type's reduced advection phases (null or zero: the static read, bitwise FS18's): the lattice at (x, y) - FootD with
+        // the hash index (i, j) - FootK wrapped (FieldAdvectPhase.Cell), the texture at (x, y) / PeriodM - FootT, the modulation at (x, y) /
+        // ModPeriodM - Mod (GPU twin CloudFieldDome.cginc FieldFootReadAdv).
+        internal void Read(float x, float y, float lod, float[] out4, FieldAdvectPhase ph)
+        {
             float grid = GridM;
+            float lx = ph != null ? x - ph.FootDx : x, ly = ph != null ? y - ph.FootDy : y;
             // FS14 phase C (1): the sharp falloff when the size channel is packed (the size-dome product), else FS13's
-            if (SizeInA && SharpOn) VerticesSharp(x / grid, y / grid, vi, vj, wn);
-            else DensityFieldSlice.HeapVerticesOn(x, y, grid, vi, vj, wn);
+            if (SizeInA && SharpOn) VerticesSharp(lx / grid, ly / grid, vi, vj, wn);
+            else DensityFieldSlice.HeapVerticesOn(lx, ly, grid, vi, vj, wn);
             float g = 0f, g2 = 0f, c = 0f, a = 0f, ws = 0f;
             for (int k = 0; k < 3; k++)
             {
                 if (!(wn[k] > 0f)) continue;
                 VertexFetches++;
                 ws += wn[k];
-                float u = x / PeriodM + VertexHash(vi[k], vj[k], 0u), v = y / PeriodM + VertexHash(vi[k], vj[k], 1u);
+                int hi = ph != null ? FieldAdvectPhase.Cell(vi[k], ph.FootKi) : vi[k], hj = ph != null ? FieldAdvectPhase.Cell(vj[k], ph.FootKj) : vj[k];
+                // FS19 review (1): x / P + (hash - phase), the shader's order (one mad there; hash - 0 is exact, so UT 0 is bitwise FS18's)
+                float u = x / PeriodM + (ph != null ? VertexHash(hi, hj, 0u) - ph.FootTu : VertexHash(hi, hj, 0u));
+                float v = y / PeriodM + (ph != null ? VertexHash(hi, hj, 1u) - ph.FootTv : VertexHash(hi, hj, 1u));
                 Sample(u, v, lod, rs);
                 float gk = rs[1] * GradMax;
                 g += wn[k] * DecodeSigned(rs[0]);
@@ -1249,7 +1262,7 @@ namespace ReDefinition.Atmospheres.DensityField
             out4[0] = g / (float)Math.Sqrt(Math.Max(VarianceAt(lod), VarianceMin));
             out4[1] = (float)Math.Sqrt(g2);
             // phase F (3): the modulation from its smooth untiled texture
-            out4[2] = SizeInA && ModMips != null ? ReadMod(x, y, lod) : c;
+            out4[2] = SizeInA && ModMips != null ? ReadMod(x, y, lod, ph) : c;
             // FS17 (1): the size channel's CONVEX blend (a per-set value, not a Gaussian: BakeSizeComponents) and its spread about AMean at
             // level 0's at every lod (AVarianceAt relative to level 0; phase C (3)'s renormalisation, centred)
             if (SizeInA)

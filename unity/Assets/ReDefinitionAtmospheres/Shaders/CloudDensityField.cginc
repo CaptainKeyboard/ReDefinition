@@ -25,7 +25,13 @@ float4 _FsMapRect;                   // x0, y0 (m), 1 / (nx texel), 1 / (ny texe
 float4 _FsMapInfo;                   // texel (m), nx, ny, warp amplitude (m)
 float4 _FsLayer[FS_TYPES];           // base, top (m), kappa (1/m), w the FS5 N's profile plateau
 float4 _FsShape[FS_TYPES];           // width, depth (m; L_par chord), z, w the FS5 N's Lipschitz constant and detail bound
-float4 _FsWind[FS_TYPES];            // xy the band's advection offset (m) = wind x time (stand-in for P16's Advect()), zw 0
+// FS19 (1) THE REDUCED ADVECTION PHASES per type (twin FieldAdvectPhase; D8 / P10-v4 2.5: no UT x wind on the GPU): the band displacement D
+// (P16's Advect() stand-in) reduced in double on the CPU modulo each read's period lattice; FS_ADV_ROWS rows per type:
+// [0] footprint lattice remainder (m, field frame) xy, its skewed cell shift (0..65535) zw | [1] footprint texture phase (uv) xy, modulation
+// texture phase (uv) zw | [2] warp read offset (m, map frame) xy, zw 0 | [3 + r] billow read r (octaves 0-3, 4 the turret): lattice
+// remainder (read units) xy, cell shift zw | [8] plain phases of reads 0, 1 | [9] reads 2, 3 | [10] read 4, 0, 0
+#define FS_ADV_ROWS 11
+float4 _FsAdv[FS_TYPES * FS_ADV_ROWS];
 float4 _FsClear;                     // x cover margin, y cap (m), zw 0
 float4 _FsSun;                       // xyz sun direction in the place's local frame (east, north, up), w 0 = flat J (the flat_light cell)
 float4 _FsSunColour;                 // rgb sun irradiance (E_sun), w exposure of the display conversion

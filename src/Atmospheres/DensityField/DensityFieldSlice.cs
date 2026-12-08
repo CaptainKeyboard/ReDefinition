@@ -40,6 +40,11 @@ namespace ReDefinition.Atmospheres.DensityField
         internal float WidthM, DepthM;
         // Wind of the type's height band (m/s, east and north): the stand-in for P16's Advect(), one offset per band.
         internal float WindEastMs, WindNorthMs;
+        // FS19 (1): the band displacement reduced per read (DensityFieldSlice.SetAdvection; zero = the static field)
+        internal readonly FieldAdvectPhase Phase = new FieldAdvectPhase();
+        // FS19 (2) MEASUREMENT ONLY: the second evolution phase's reduced phases (read only when DensityFieldSlice.EvolveW > 0; the same tile
+        // at D + EvolveOrigin)
+        internal readonly FieldAdvectPhase PhaseB = new FieldAdvectPhase();
         // Thresholds t(f) = Q(1 - f) of N at lod 0, f = i / QuantileSteps: [0] bottom amplitudes, [1] top, [2] the minimum of both.
         internal float[][] Thresholds;
         // Clear-distance bound: Lipschitz constant of the coarse part of N (heap texture + tile A; per metre, warp included) and the bound on
@@ -782,10 +787,20 @@ namespace ReDefinition.Atmospheres.DensityField
 
         private static void Rotate(float x, float y, float deg, out float rx, out float ry)
         {
-            double a = deg * Math.PI / 180.0;
-            float c = (float)Math.Cos(a), s = (float)Math.Sin(a);
+            float c, s;
+            RotCosSin(deg, out c, out s);
             rx = c * x - s * y;
             ry = s * x + c * y;
+        }
+
+        // The cos / sin floats of a rotation by deg (angle in double). FS19 review (3): the ONE source of the footprint frame's cos / sin for
+        // the twin (Rotate), the reduction (FieldAdvectPhase.Reduce) and the GPU upload (_FsFootLevelRot.zw, FieldScene), so the footprint
+        // pattern moves exactly with the reduced displacement (no rotation drift against the wind).
+        internal static void RotCosSin(float deg, out float c, out float s)
+        {
+            double a = deg * Math.PI / 180.0;
+            c = (float)Math.Cos(a);
+            s = (float)Math.Sin(a);
         }
 
         // ---------------------------------------------------------------- stochastic tiling of the heap texture
@@ -914,8 +929,10 @@ namespace ReDefinition.Atmospheres.DensityField
         {
             float fx, fy;
             Rotate(qx, qy, RotFDeg, out fx, out fy);
-            // FS14 phase C: channel A holds the size channel when the size dome is on (Dome reads it)
-            Foot.Read(fx * t.FootScale + t.FootOffsetX, fy * t.FootScale + t.FootOffsetY, lod, out4);
+            // FS14 phase C: channel A holds the size channel when the size dome is on (Dome reads it); FS19 (1) the type's advection phases
+            Foot.Read(fx * t.FootScale + t.FootOffsetX, fy * t.FootScale + t.FootOffsetY, lod, out4, t.Phase);
+            // FS19 (2) MEASUREMENT ONLY (EvolveW 0 in the product)
+            if (EvolveW > 0f) FootEvolve(t, fx * t.FootScale + t.FootOffsetX, fy * t.FootScale + t.FootOffsetY, lod, out4);
         }
 
         // The heap part of N at the heap-frame position (hx, hy) metres.
@@ -1626,7 +1643,9 @@ namespace ReDefinition.Atmospheres.DensityField
         {
             float fx, fy;
             Rotate(qx, qy, RotFDeg, out fx, out fy);
-            Foot.Read(fx * t.FootScale + t.FootOffsetX, fy * t.FootScale + t.FootOffsetY, FootLod(t, w), out4);
+            Foot.Read(fx * t.FootScale + t.FootOffsetX, fy * t.FootScale + t.FootOffsetY, FootLod(t, w), out4, t.Phase);
+            // FS19 (2) MEASUREMENT ONLY (EvolveW 0 in the product)
+            if (EvolveW > 0f) FootEvolve(t, fx * t.FootScale + t.FootOffsetX, fy * t.FootScale + t.FootOffsetY, FootLod(t, w), out4);
         }
 
         // THE DOME of type t from the footprint channels fp (FootAt) at height z: the ellipsoid F = sqrt(xv^2 + hv^2) = 1 (the 11-19 body's
@@ -1698,6 +1717,9 @@ namespace ReDefinition.Atmospheres.DensityField
             // 0.07 at lid 350; with the bake's fixed g_ref the closed Sc deck got the small sets' S: a thin deck with pin holes); S no longer
             // depends on m, so the gate below has mean 0 over m at every S (review R4's shift is gone)
             float s = sized ? SizeShare(gf - FootprintField.ModAmp * mod, fp[3]) : 0f;
+            // FS19 (2) MEASUREMENT ONLY (EvolveW 0 in the product): S per evolution phase, blended convexly (EvolveSize BlendS)
+            if (sized && EvolveW > 0f && EvolveSize == EvolveSizeKind.BlendS)
+                s = (1f - EvolveW) * s + EvolveW * SizeShare(gf - FootprintField.ModAmp * mod, evoSizeB);
             // FS14 phase C (3): the small-scale cover gate
             // phase D (1): the clearing side min(m, 0) (no forced fill: phase C's flat sheets); phase E (1): plus 1 / sqrt(2 pi) = -E[min(m, 0)]
             // over m ~ N(0, 1), so the bracket alone has mean 0. The gate is NOT mean-preserving (review R4): S depends on m through g_f, so
@@ -1900,6 +1922,20 @@ namespace ReDefinition.Atmospheres.DensityField
             float gain1 = 1f, float stopDisp = float.NegativeInfinity)
         {
             if (ErosionReadsOff) return 0f;
+            // FS19 (2) MEASUREMENT ONLY (off in the product: EvolveW 0): both evolution phases' erosion, blended convexly (EvolveBillows;
+            // the early out off)
+            if (EvolveBillows && EvolveW > 0f && !evoInBillow)
+            {
+                evoInBillow = true;
+                evoBillowB = false;
+                float dA = BillowDisp(t, qx, qy, z, baseM, amp, w, turret, gain0, gain1);
+                evoBillowB = true;
+                float dB = BillowDisp(t, qx, qy, z, baseM, amp, w, turret, gain0, gain1);
+                evoBillowB = false;
+                evoInBillow = false;
+                return (1f - EvolveW) * dA + EvolveW * dB;
+            }
+            FieldAdvectPhase ph = evoBillowB ? t.PhaseB : t.Phase;
             float zr = FieldType.Clamp01((z - baseM) / (t.TopM - t.BaseM));
             float a = FieldType.Clamp01(zr / Math.Max(t.WispHeight, 1e-4f));
             float sum = 0f, cx = 0f, cy = 0f;
@@ -1925,7 +1961,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 {
                     float rx, ry;
                     Rotate(qx, qy, TurretRotDeg, out rx, out ry);
-                    Billow.SampleTiled(rx / per + TurretOffset, ry / per + TurretOffset, z / per + TurretOffset, lod, BillowOctaves, bill4b);
+                    Billow.SampleTiled(rx / per + TurretOffset, ry / per + TurretOffset, z / per + TurretOffset, lod, BillowOctaves, bill4b, ph);
                     float eb = Math.Max(0f, 0.5f - bill4b[0]);
                     float mB, mW;
                     Billow.ErodeMeanAt(lod, out mB, out mW);
@@ -1968,10 +2004,11 @@ namespace ReDefinition.Atmospheres.DensityField
                         ry += cy * bend;
                     }
                     // FS13 (0): the stochastically tiled read (BillowVolume.SampleTiled; no lobe lattice)
+                    // FS19 (1) the type's advection phases of read k (the plain read's phase BP, the lattice's BD / BK)
                     if (k < BillowTiledOctaves)
-                        Billow.SampleTiled(rx / per + BillowOffset[k], ry / per + BillowOffset[k], z / per + BillowOffset[k], lod, k, k == 0 ? bill4 : bill4b);
+                        Billow.SampleTiled(rx / per + BillowOffset[k], ry / per + BillowOffset[k], z / per + BillowOffset[k], lod, k, k == 0 ? bill4 : bill4b, ph);
                     else
-                        Billow.Sample(rx / per + BillowOffset[k], ry / per + BillowOffset[k], z / per + BillowOffset[k], lod, k == 0 ? bill4 : bill4b);
+                        Billow.Sample(rx / per + BillowOffset[k] - ph.BPu[k], ry / per + BillowOffset[k] - ph.BPv[k], z / per + BillowOffset[k], lod, k == 0 ? bill4 : bill4b);
                     float[] s = k == 0 ? bill4 : bill4b;
                     if (k == 0)
                     {
@@ -2771,6 +2808,136 @@ namespace ReDefinition.Atmospheres.DensityField
             return Map.CellExit(px, py, vx, vy, EmptyExitEps(px, py));
         }
 
+        // FS19 (1) THE BAND DISPLACEMENT (the stand-in for P16's Advect(): wind x UT per type, in DOUBLE, reduced per read by
+        // FieldAdvectPhase; the GPU gets the same floats, FieldScene.SetTime). ut 0: every phase 0, the static field.
+        internal double AdvectionUt { get; private set; }
+
+        // FS19 review (4) THE INPUT GUARD: a UT or displacement that is not finite or not below MaxAdvectAbs (m or s; the remainders are exact
+        // to ~0.1 m up to it) is REJECTED: the phases keep the last finite state, the rejection is counted and logged (AdvectWarn, the first
+        // AdvectWarnMax lines). A NaN in _FsAdv would reach FsAdvCell's (int2) cast and the march's texture coordinates (a recorded GPU
+        // driver-reset cause, 11-17).
+        internal const double MaxAdvectAbs = 1e15;
+        internal const int AdvectWarnMax = 8;
+        // the host's log line sink (FieldScene: the player's log; null: counted only)
+        internal static Action<string> AdvectWarn;
+        internal int AdvectRejects { get; private set; }
+
+        private void RejectAdvection(string what)
+        {
+            AdvectRejects++;
+            if (AdvectRejects <= AdvectWarnMax && AdvectWarn != null)
+                AdvectWarn("DensityFieldSlice: " + what + " rejected (not finite or |value| >= " + MaxAdvectAbs.ToString("0e0", CultureInfo.InvariantCulture) + "); the last finite advection phases are kept");
+        }
+
+        private static bool AdvectFinite(double a)
+        {
+            return Math.Abs(a) < MaxAdvectAbs;
+        }
+
+        internal void SetAdvectionUt(double ut)
+        {
+            if (!ReduceAllAt(ut, "advection UT " + ut.ToString("R", CultureInfo.InvariantCulture)))
+                return;
+            AdvectionUt = ut;
+            lastTimeS = 0f;
+        }
+
+        // Displacement per type directly (m; a measurement may set any D, e.g. a wrap test).
+        internal void SetDisplacement(int type, double eastM, double northM)
+        {
+            if (!AdvectFinite(eastM) || !AdvectFinite(northM))
+            {
+                RejectAdvection("displacement (" + eastM.ToString("R", CultureInfo.InvariantCulture) + ", " + northM.ToString("R", CultureInfo.InvariantCulture) + ") m of type " + type);
+                return;
+            }
+            lastTimeS = 0f;
+            ReducePhases(Types[type], eastM, northM);
+        }
+
+        // Every type at ut: all displacements are checked before any phase changes (all or none).
+        private bool ReduceAllAt(double ut, string what)
+        {
+            bool ok = AdvectFinite(ut);
+            foreach (FieldType t in Types)
+                ok &= AdvectFinite(t.WindEastMs * ut) && AdvectFinite(t.WindNorthMs * ut);
+            if (!ok)
+            {
+                RejectAdvection(what);
+                return false;
+            }
+            foreach (FieldType t in Types)
+                ReducePhases(t, t.WindEastMs * ut, t.WindNorthMs * ut);
+            return true;
+        }
+
+        private bool warpStillWarned;
+
+        private void ReducePhases(FieldType t, double de, double dn)
+        {
+            double mp = Map != null ? Map.WarpPeriodM : 0.0;
+            // FS19 review (5): a displaced field whose map warp is not periodic reads the warp undisplaced (WarpX / WarpY 0) while every other
+            // read moves: the warp then stands still and the clouds flow through it. Logged once.
+            if (Map != null && Warp && mp == 0.0 && (de != 0.0 || dn != 0.0) && !warpStillWarned)
+            {
+                warpStillWarned = true;
+                if (AdvectWarn != null)
+                    AdvectWarn("DensityFieldSlice: the map's warp is not periodic (WarpPeriodM 0); the warp read stays undisplaced while the field moves");
+            }
+            t.Phase.Reduce(this, t, de, dn, mp);
+            t.PhaseB.Reduce(this, t, de + EvolveOriginE * (t.Index + 1), dn + EvolveOriginN * (t.Index + 1), mp);
+        }
+
+        // ---------------------------------------------------------------- FS19 (2) MEASUREMENT: THE TWO-PHASE EVOLUTION BLEND (P3-v4 2.6)
+        //
+        // Not in the product and not on the GPU (the evolution belongs to its package; this checks that the field's design does not block
+        // it). Phase B is the same tile read at the band displacement + EvolveOrigin x (type + 1) (its own reduced phases, PhaseB), phase A
+        // the product read; EvolveW is phase B's weight (w_A = 1 - EvolveW; P10's triangular weights over a phase). The heap-scale channels
+        // blend as P3-v4 2.6 prescribes: g variance-preserving (w_A g_A + w_B g_B) / sqrt(w_A^2 + w_B^2) (stays N(0, 1), so the threshold
+        // tables stay exact for g), the slope as the magnitude sqrt(w_A^2 G_A^2 + w_B^2 G_B^2) / sqrt(w_A^2 + w_B^2); the modulation m
+        // (4-40 km, mesoscale, the base lump and local threshold) from phase A only. The size: EvolveSize. EvolveBillows: the erosion e of both
+        // phases blended convexly (the far mean-erosion table stays exact), the early out off.
+        internal enum EvolveSizeKind
+        {
+            ConvexA = 0,     // A = w_A A_A + w_B A_B (the tiling's convex rule)
+            BlendS = 1,      // S_p = SizeShare(g_T, A_p) per phase, S = w_A S_A + w_B S_B
+            VarianceA = 2,   // A about its mean, variance-preserving: AMean + (w_A (A_A - AMean) + w_B (A_B - AMean)) / sqrt(w_A^2 + w_B^2)
+        }
+
+        // MEASUREMENT-ONLY SWITCHES (FS19 review (6): kept for the evolution package's measurements; default OFF = the product; twin only,
+        // no GPU twin; never set by a product path): EvolveW 0 disables FootEvolve, the BlendS size term and the BillowDisp recursion; PhaseB
+        // is reduced on every advection update but read only when EvolveW > 0.
+        internal static float EvolveW;
+        internal static EvolveSizeKind EvolveSize = EvolveSizeKind.ConvexA;
+        internal static bool EvolveBillows;
+        internal const double EvolveOriginE = 52717.25, EvolveOriginN = -31049.75;
+        // the last footprint read's phase-B size channel (EvolveSize BlendS)
+        private float evoSizeB;
+        private readonly float[] evoB = new float[4];
+        private bool evoInBillow, evoBillowB;
+
+        private void FootEvolve(FieldType t, float fx, float fy, float lod, float[] out4)
+        {
+            float wB = EvolveW, wA = 1f - wB;
+            Foot.Read(fx, fy, lod, evoB, t.PhaseB);
+            float n = 1f / (float)Math.Sqrt(wA * wA + wB * wB);
+            out4[0] = (wA * out4[0] + wB * evoB[0]) * n;
+            out4[1] = (float)Math.Sqrt(wA * wA * out4[1] * out4[1] + wB * wB * evoB[1] * evoB[1]) * n;
+            evoSizeB = evoB[3];
+            if (EvolveSize == EvolveSizeKind.ConvexA) out4[3] = wA * out4[3] + wB * evoB[3];
+            else if (EvolveSize == EvolveSizeKind.VarianceA) out4[3] = Foot.AMean + (wA * (out4[3] - Foot.AMean) + wB * (evoB[3] - Foot.AMean)) * n;
+        }
+
+        // the legacy timeS argument of Sample (0 everywhere in the product paths): an extra time on top of AdvectionUt, reduced once per value
+        private float lastTimeS;
+
+        private void AdvectionTime(float timeS)
+        {
+            if (timeS == lastTimeS || (float.IsNaN(timeS) && float.IsNaN(lastTimeS))) return;
+            // FS19 review (4): a non-finite extra time is rejected (counted once per value change)
+            lastTimeS = timeS;
+            ReduceAllAt(AdvectionUt + timeS, "advection time " + timeS.ToString("R", CultureInfo.InvariantCulture));
+        }
+
         internal CoverageSample SampleDome(float px, float py, float pz, float wF, float delta, float vx, float vy, float vz, float timeS,
             out float clearM)
         {
@@ -2820,9 +2987,12 @@ namespace ReDefinition.Atmospheres.DensityField
                 float lo = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl, hi = t.TopM + 0.5f * bl;
                 if (!(cover > 0f))
                     continue;
-                float ax = px - t.WindEastMs * timeS, ay = py - t.WindNorthMs * timeS;
-                Map.Sample(ax, ay, warp4);
-                float qx = ax + (2f * warp4[2] - 1f) * wa, qy = ay + (2f * warp4[3] - 1f) * wa;
+                // FS19 (1) THE ADVECTED POSITION without the displacement: q = p + warp(p - D_warp); D enters every read as its reduced
+                // phase (t.Phase, FieldAdvectPhase), never as a float wind x time (GPU twin CloudFieldDome.cginc FieldSampleDome)
+                AdvectionTime(timeS);
+                FieldAdvectPhase ph = t.Phase;
+                Map.SampleWrap(px - ph.WarpX, py - ph.WarpY, warp4);
+                float qx = px + (2f * warp4[2] - 1f) * wa, qy = py + (2f * warp4[3] - 1f) * wa;
                 if (UseForcedQ)
                 {
                     qx = ForcedQx;

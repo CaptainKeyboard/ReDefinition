@@ -247,6 +247,8 @@ namespace ReDefinition.WeatherPlayer
             comp = new Material(compShader);
             bg = new Material(bgShader);
 
+            // FS19 review (4, 5): rejected advection inputs and a non-periodic warp under motion go to the player log
+            DensityFieldSlice.AdvectWarn = line => Debug.LogWarning("WEATHERPLAYER fs19: " + line);
             var watch = System.Diagnostics.Stopwatch.StartNew();
             // FS13 (2): the product's sheet (W-v s_v 3.5)
             ScaleSheet sheet = Sheet(ScaleSheet.ProductVariant);
@@ -273,7 +275,7 @@ namespace ReDefinition.WeatherPlayer
             bool parityOk = true;
             Parity(ref parityOk);
             yield return Frames(1);
-            Sink.Flag("fs8.parity.gating_bars_pass", parityOk);
+            Sink.Flag(parityKey + ".parity.gating_bars_pass", parityOk);
             if (!parityOk)
             {
                 Debug.Log("WEATHERPLAYER fs8: a gating parity bar missed: the views are not run");
@@ -309,6 +311,38 @@ namespace ReDefinition.WeatherPlayer
                 {
                     Debug.Log("WEATHERPLAYER fs8: the light volume is empty after its first fill: the run stops (FS6 plausibility F5)");
                     yield break;
+                }
+            }
+
+            // FS19 review (2b) THE A8 CELL (P10-v4 A8: long UT, T3 parity CPU vs GPU, no banding or jitter of the noise motion near the camera):
+            // the product field at UT 1e9 s (D = band wind x 1e9, ~7e9 m; only the reduced phases reach the GPU): the staged twin parity at
+            // UT 1e9 (keys fs19.ut1e9.parity.* / stage_dump.*, the same bars as fs8.parity; gating flag fs19.ut1e9.parity.gating_bars_pass, not
+            // stopping the run), the uploaded phases' sizes, then low_above (with its R2 wind cell: SetTime(1e9 + i dt x 30), cloud shift per
+            // band; keys fs19.ut1e9.low_above.ghost.wind_only.*) and near_side, each with base and recon_9 (ms rows next to fs8's). Full pass only.
+            if (!timingOnly)
+            {
+                utBase = 1e9;
+                parityKey = "fs19.ut1e9";
+                try
+                {
+                    SetTime(0.0);
+                    A8PhaseKeys();
+                    bool ok19 = true;
+                    Parity(ref ok19);
+                    Sink.Flag("fs19.ut1e9.parity.gating_bars_pass", ok19);
+                    yield return Frames(1);
+                    foreach (string view in new[] { "low_above", "near_side" })
+                    {
+                        IEnumerator g = Guarded("fs19.ut1e9." + view, View("fs19.ut1e9." + view, view, Region(stub), CoverUnion.DecorrelationLengthM(sheet),
+                            new[] { "base", "recon_9" }));
+                        while (g.MoveNext()) yield return g.Current;
+                    }
+                }
+                finally
+                {
+                    utBase = 0.0;
+                    parityKey = "fs8";
+                    SetTime(0.0);
                 }
             }
 
@@ -582,9 +616,12 @@ namespace ReDefinition.WeatherPlayer
             Sink.Info("fs14.size.aspect_k", DensityFieldSlice.SizeAspectK);
             Sink.Info("fs14.foot.period_m", ff.PeriodM);
             Sink.Info("fs14.foot.texel_m", ff.TexelM);
-            float rf = DensityFieldSlice.RotFDeg * (float)(Math.PI / 180.0);
+            // FS19 review (3): the footprint rotation's cos / sin from the one helper the twin and the reduction use (for 41.3 deg the same
+            // floats as the former float-product angle, so the UT 0 picture is unchanged)
+            float rfc, rfs;
+            DensityFieldSlice.RotCosSin(DensityFieldSlice.RotFDeg, out rfc, out rfs);
             cs.SetVector("_FsFootInfo", new Vector4(1f / ff.PeriodM, ff.TexelM, ff.GridM, FootprintField.GRange));
-            cs.SetVector("_FsFootLevelRot", new Vector4(ff.GradMax, ff.Levels - 1, (float)Math.Cos(rf), (float)Math.Sin(rf)));
+            cs.SetVector("_FsFootLevelRot", new Vector4(ff.GradMax, ff.Levels - 1, rfc, rfs));
             cs.SetVector("_FsFootBand", new Vector4(ff.GMean0, f.VStepFactor, f.BandFootFactor, f.FootLodK));
             var fv = new float[24];
             for (int k = 0; k < Math.Min(12, ff.Levels); k++)
@@ -1350,12 +1387,58 @@ namespace ReDefinition.WeatherPlayer
             cs.SetVectorArray("_FsSpan", span);
         }
 
-        private void SetTime(float timeS)
+        // FS19 (1): the band displacement wind x time in DOUBLE, reduced per read on the CPU (DensityFieldSlice.SetAdvectionUt,
+        // FieldAdvectPhase) and uploaded as _FsAdv; the twin holds the same phases. _FsWind (float wind x time) only for the frozen form knobs.
+        // FS19 review (2): the A8 cell's base UT (1e9 s; 0 everywhere else): every SetTime is relative to it (views, wind sequences, resets)
+        private double utBase;
+
+        private void SetTime(double timeS)
         {
-            var wind = new Vector4[field.Types.Length];
-            for (int t = 0; t < field.Types.Length; t++)
-                wind[t] = new Vector4(field.Types[t].WindEastMs * timeS, field.Types[t].WindNorthMs * timeS, 0f, 0f);
+            timeS += utBase;
+            field.SetAdvectionUt(timeS);
+            int nt = field.Types.Length, rows = FieldAdvectPhase.Rows;
+            var flat = new float[nt * rows * 4];
+            for (int t = 0; t < nt; t++) field.Types[t].Phase.Pack(flat, t * rows * 4);
+            var adv = new Vector4[nt * rows];
+            for (int i = 0; i < adv.Length; i++) adv[i] = new Vector4(flat[4 * i], flat[4 * i + 1], flat[4 * i + 2], flat[4 * i + 3]);
+            cs.SetVectorArray("_FsAdv", adv);
+            var wind = new Vector4[nt];
+            for (int t = 0; t < nt; t++)
+                wind[t] = new Vector4((float)(field.Types[t].WindEastMs * timeS), (float)(field.Types[t].WindNorthMs * timeS), 0f, 0f);
             cs.SetVectorArray("_FsWind", wind);
+        }
+
+        // FS19 review (2b): the uploaded phases at the A8 cell's UT (every value small: cell shifts < 2^16, texture phases <= 1/2, lattice
+        // remainders about one cell, the warp <= half the map) and their finiteness
+        private void A8PhaseKeys()
+        {
+            int nt = field.Types.Length, len = FieldAdvectPhase.Rows * 4, nonFinite = 0;
+            var flat = new float[nt * len];
+            for (int t = 0; t < nt; t++) field.Types[t].Phase.Pack(flat, t * len);
+            double maxCell = 0, maxUv = 0, maxWarp = 0, maxRem = 0;
+            for (int i = 0; i < flat.Length; i++)
+            {
+                float v = flat[i];
+                if (float.IsNaN(v) || float.IsInfinity(v))
+                {
+                    nonFinite++;
+                    continue;
+                }
+                int c = i % len;
+                double a = Math.Abs(v);
+                if (c == 2 || c == 3 || (c >= 12 && c < 32 && c % 4 >= 2)) maxCell = Math.Max(maxCell, a);
+                else if (c == 8 || c == 9) maxWarp = Math.Max(maxWarp, a);
+                else if ((c >= 4 && c < 8) || c >= 32) maxUv = Math.Max(maxUv, a);
+                else maxRem = Math.Max(maxRem, a);
+            }
+            Sink.Info("fs19.ut1e9.adv.ut_s", field.AdvectionUt);
+            Sink.Info("fs19.ut1e9.adv.non_finite", nonFinite);
+            Sink.Info("fs19.ut1e9.adv.rejects", field.AdvectRejects);
+            Sink.Info("fs19.ut1e9.adv.max_cell_shift", maxCell);
+            Sink.Info("fs19.ut1e9.adv.max_texture_phase", maxUv);
+            Sink.Info("fs19.ut1e9.adv.max_lattice_remainder", maxRem);
+            Sink.Info("fs19.ut1e9.adv.max_warp_offset_m", maxWarp);
+            Sink.Flag("fs19.ut1e9.adv.small_and_finite", nonFinite == 0 && maxCell < FieldAdvectPhase.AdvCells && maxUv <= 0.5 && maxWarp <= 0.5 * field.Map.WarpPeriodM + 1.0);
         }
 
         private void SetClear(bool on)
@@ -1383,6 +1466,9 @@ namespace ReDefinition.WeatherPlayer
         }
 
         // ---------------------------------------------------------------- staged twin parity (bias / mean bars gate, maxima reported)
+
+        // the key prefix of the parity and stage-dump keys ("fs8"; the FS19 A8 cell at UT 1e9: "fs19.ut1e9")
+        private string parityKey = "fs8";
 
         private void Parity(ref bool ok)
         {
@@ -1577,25 +1663,25 @@ namespace ReDefinition.WeatherPlayer
                 }
             }
             double fineBias = fN > 0 ? Math.Abs(fMeanG - fMeanT) / fN : 0, fineMean = fN > 0 ? fSum / fN : 0, fineShare = fN > 0 ? fOver / (double)fN : 0;
-            Sink.Info("fs8.parity.non_finite", nonFinite);
-            Sink.Info("fs8.parity.coarse_mean_abs_dc", cN > 0 ? cSum / cN : 0);
-            Sink.Info("fs8.parity.fine_abs_mean_bias", fineBias);
-            Sink.Info("fs8.parity.fine_mean_abs_dc", fineMean);
-            Sink.Info("fs8.parity.fine_share_over_0.02", fineShare);
-            Sink.Info("fs8.parity.fine_unexplained", fUnexplained);
-            Sink.Info("fs8.parity.fine_explained_at_gpu_q", fExplainedByQ);
-            Sink.Info("fs8.parity.clear_balls_checked", clearChecked);
-            Sink.Info("fs8.parity.clear_violations", clearViolations);
-            Sink.Info("fs8.parity.report_only.coarse_max_abs_dc", cMax);
+            Sink.Info(parityKey + ".parity.non_finite", nonFinite);
+            Sink.Info(parityKey + ".parity.coarse_mean_abs_dc", cN > 0 ? cSum / cN : 0);
+            Sink.Info(parityKey + ".parity.fine_abs_mean_bias", fineBias);
+            Sink.Info(parityKey + ".parity.fine_mean_abs_dc", fineMean);
+            Sink.Info(parityKey + ".parity.fine_share_over_0.02", fineShare);
+            Sink.Info(parityKey + ".parity.fine_unexplained", fUnexplained);
+            Sink.Info(parityKey + ".parity.fine_explained_at_gpu_q", fExplainedByQ);
+            Sink.Info(parityKey + ".parity.clear_balls_checked", clearChecked);
+            Sink.Info(parityKey + ".parity.clear_violations", clearViolations);
+            Sink.Info(parityKey + ".parity.report_only.coarse_max_abs_dc", cMax);
             // the dome N's stages at the GPU's own q: a flag of its own (it locates a parity miss; it does not stop the run). Bars written
             // before the run: the footprint read's raw g (since FS14 F4: g sqrt(V)) within StageFootBar (the 8-bit filter emulation's step on a unit-variance field), the
             // clamped D and the share within the fine parity tolerance 0.02
-            Sink.Info("fs8.stage_dump.foot_g_max_abs_diff", dHeap);
-            Sink.Info("fs8.stage_dump.foot_g_normalised_max_abs_diff", dHeapNorm);
+            Sink.Info(parityKey + ".stage_dump.foot_g_max_abs_diff", dHeap);
+            Sink.Info(parityKey + ".stage_dump.foot_g_normalised_max_abs_diff", dHeapNorm);
             Debug.Log("WEATHERPLAYER fs8 stage dump worst D: " + dWorst);
-            Sink.Info("fs8.stage_dump.dome_d_clamped_max_abs_diff", dCoarse);
-            Sink.Info("fs8.stage_dump.share_max_abs_diff", dZp);
-            Sink.Flag("fs8.stage_dump.bar_pass", dHeap <= StageFootBar && dCoarse <= 0.02 && dZp <= 0.02);
+            Sink.Info(parityKey + ".stage_dump.dome_d_clamped_max_abs_diff", dCoarse);
+            Sink.Info(parityKey + ".stage_dump.share_max_abs_diff", dZp);
+            Sink.Flag(parityKey + ".stage_dump.bar_pass", dHeap <= StageFootBar && dCoarse <= 0.02 && dZp <= 0.02);
             // more than 1 % of the fine points needing the GPU-q explanation keeps the gate a hard stop
             ok = nonFinite == 0 && (cN == 0 || cSum / cN <= 2e-3) && fineBias <= 0.01 && fineMean <= 0.01 && fineShare <= 0.05 && fUnexplained == 0 &&
                  (fN == 0 || fExplainedByQ <= 0.01 * fN) &&
@@ -1655,13 +1741,13 @@ namespace ReDefinition.WeatherPlayer
                 n++;
             }
             double bias = n > 0 ? Math.Abs(sumG - sumT) / n : 0, mean = n > 0 ? sumAbs / n : 0, share = n > 0 ? over / (double)n : 0;
-            Sink.Info("fs8.parity.grazing.points_with_taps", taps);
-            Sink.Info("fs8.parity.grazing.non_finite", nonFinite);
-            Sink.Info("fs8.parity.grazing.abs_mean_bias", bias);
-            Sink.Info("fs8.parity.grazing.mean_abs_dc", mean);
-            Sink.Info("fs8.parity.grazing.share_over_0.02", share);
+            Sink.Info(parityKey + ".parity.grazing.points_with_taps", taps);
+            Sink.Info(parityKey + ".parity.grazing.non_finite", nonFinite);
+            Sink.Info(parityKey + ".parity.grazing.abs_mean_bias", bias);
+            Sink.Info(parityKey + ".parity.grazing.mean_abs_dc", mean);
+            Sink.Info(parityKey + ".parity.grazing.share_over_0.02", share);
             bool pass = nonFinite == 0 && bias <= 0.01 && mean <= 0.01 && share <= 0.05;
-            Sink.Flag("fs8.parity.grazing.pass", pass);
+            Sink.Flag(parityKey + ".parity.grazing.pass", pass);
             return pass;
         }
 
@@ -1725,6 +1811,7 @@ namespace ReDefinition.WeatherPlayer
             float[] st = Read(stats), sb = Read(steps), fin = Read(colour);
             double capShareCovered = Stats(key, st, cl0, sb, fin);
             WritePng(fin, key + "-single.png");
+            if (key == "fs8." + name) CompareWithReference(name, key + "-single.png");
             double grainSingle = Grain(fin);
             Sink.Info(key + ".grain.single", grainSingle);
             // FS6 (9): the two-signed grain metric on the single frame (covered = the frame's cloud alpha >= CoveredAlpha)
@@ -2147,7 +2234,7 @@ namespace ReDefinition.WeatherPlayer
             {
                 if (wind)
                 {
-                    SetTime((float)(i * dt * WindTimeLapse));
+                    SetTime(i * dt * WindTimeLapse);
                     SetCloudShift(i > 0 ? dt * WindTimeLapse : 0.0);
                     // FS6 (7): the light volume follows the moving clouds at the product's round-robin rate
                     LightFillStep();
@@ -3352,6 +3439,49 @@ namespace ReDefinition.WeatherPlayer
             File.WriteAllBytes(path, tex.EncodeToPNG());
             UnityEngine.Object.Destroy(tex);
             Debug.Log("WEATHERPLAYER fs8 picture (stub map, stand-in light): " + path);
+        }
+
+        // FS19 review (2a) THE UT 0 IDENTITY on the GPU: "-compare <dir>" names an earlier run's output (FS18: build/WeatherPlayer/fs18-out);
+        // the product view's single frame (UT 0) is compared pixel by pixel with that run's picture of the same name (both decoded by the
+        // same PNG reader, rgb 8 bit). Keys fs19.ut0.<view>.{single_px_diff, single_max_diff, single_bitwise}. Control: two FS18 runs of one
+        // build differed in 33 px by 1 (ground_up) and 0 elsewhere (fs18-out vs fs18t-out), the run-to-run floor.
+        private void CompareWithReference(string name, string file)
+        {
+            string dir = WeatherPass.Argument("-compare");
+            if (string.IsNullOrEmpty(dir)) return;
+            string k = "fs19.ut0." + name, refPath = Path.Combine(dir, file);
+            if (!File.Exists(refPath))
+            {
+                Sink.Info(k + ".reference_missing", 1);
+                return;
+            }
+            var ta = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+            var tb = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+            try
+            {
+                if (!ta.LoadImage(File.ReadAllBytes(Path.Combine(Output, file))) || !tb.LoadImage(File.ReadAllBytes(refPath)) || ta.width != tb.width
+                    || ta.height != tb.height)
+                {
+                    Sink.Info(k + ".reference_unreadable", 1);
+                    return;
+                }
+                Color32[] a = ta.GetPixels32(), b = tb.GetPixels32();
+                int n = 0, max = 0;
+                for (int i = 0; i < a.Length; i++)
+                {
+                    int d = Math.Max(Math.Abs(a[i].r - b[i].r), Math.Max(Math.Abs(a[i].g - b[i].g), Math.Abs(a[i].b - b[i].b)));
+                    if (d > 0) n++;
+                    max = Math.Max(max, d);
+                }
+                Sink.Info(k + ".single_px_diff", n);
+                Sink.Info(k + ".single_max_diff", max);
+                Sink.Flag(k + ".single_bitwise", n == 0);
+            }
+            finally
+            {
+                UnityEngine.Object.Destroy(ta);
+                UnityEngine.Object.Destroy(tb);
+            }
         }
 
         private static byte B(float v)
