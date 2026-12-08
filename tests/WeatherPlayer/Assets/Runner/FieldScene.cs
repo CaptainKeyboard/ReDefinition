@@ -488,8 +488,8 @@ namespace ReDefinition.WeatherPlayer
             // FS14 the size dome (CloudFieldDome.cginc _FsSizeLaw; twin DensityFieldSlice.SizeHeightM / SizeDomeOn); phase C: the size channel
             // is the footprint texture's A (the lump then from the modulation), no own texture
             bool sized = f.SizeDomeOn;
-            // (phase F, review R11: the shader holds the size-dome law only; y no longer read)
-            cs.SetVector("_FsSizeLaw", new Vector4(DensityFieldSlice.SizeAspectK * (float)ff.LambdaMinM, sized ? 1f : 0f, 0f, 0f));
+            // (phase F, review R11: the shader holds the size-dome law only); FS15 (1): y lambda_min (the far soft mean's scale; FarSoftFactor)
+            cs.SetVector("_FsSizeLaw", new Vector4(DensityFieldSlice.SizeAspectK * (float)ff.LambdaMinM, (float)ff.LambdaMinM, 0f, 0f));
             Sink.Info("fs14.size.on", sized ? 1 : 0);
             Sink.Info("fs14.size.lambda_min_m", ff.LambdaMinM);
             Sink.Info("fs14.size.lambda_max_m", ff.LambdaMaxM);

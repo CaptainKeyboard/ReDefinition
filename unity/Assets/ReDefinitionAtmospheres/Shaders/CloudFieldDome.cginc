@@ -68,7 +68,7 @@ float4 _FsDome[FS_TYPES * 5];        // per genus: [0] FootScale, offset x, offs
 float4 _FsMod;
 // FS14 THE SIZE DOME (twin DensityFieldSlice SizeShare, SizeHeightM, ErosionUnitAt, LobeGains, Dome, BillowDisp's turret octave): the size
 // channel is _FsFoot's A (phase C (1), FootprintField.BakeSizeChannel; the base lump then from -m); _FsSizeLaw x SizeAspectK x lambda_min
-// (field metres), yzw 0. The GPU holds the size-dome law only (phase F, review R11: the FS13 law's paths removed; DensityFieldSlice.SizeLaw
+// (field metres), y lambda_min (field metres; FS15 (1) the far soft mean's scale), zw 0. The GPU holds the size-dome law only (phase F, review R11: the FS13 law's paths removed; DensityFieldSlice.SizeLaw
 // Fs13Band is a CPU measurement)
 float4 _FsSizeLaw;
 #define FS_SIZE_OCTAVES 5.0          // twin DensityFieldSlice.SizeOctaves
@@ -349,9 +349,24 @@ float FieldFarWeight(int type, float w)
 // FS11 (a) THE DOME'S READ LOD (twin DensityFieldSlice.FootReadLod): the footprint read at (1 + FS_FAR_NYQUIST beta) w, the box over two
 // footprints (its first zero at the pixel grid's Nyquist frequency) where the far share reads it; the near rule (beta 0) at w.
 #define FS_FAR_NYQUIST 1.0           // twin DensityFieldSlice.FarNyquist
+// FS15 (1) THE FAR SOFT MEAN (twin DensityFieldSlice.FarSoftFactor): beyond FS_FAR_SOFT_K x the band's short wavelength (body m) the read's
+// box grows smoothly (smoothstep in log2 w over one octave) to FS_FAR_SOFT_N / 2 x the Nyquist box: clouds below ~4 pixels enter the far
+// share as the excursion probability over the larger box (cover x mean optical depth); 1 below 64 m (near views, flight_3km)
+#define FS_FAR_SOFT_K 1.125          // twin DensityFieldSlice.FarSoftK
+#define FS_FAR_SOFT_N 4.0            // twin DensityFieldSlice.FarSoftN (FS15 (1a): 4)
+float FieldFarSoftFactor(int type, float w)
+{
+    if (g_fsLightQuery) return 1.0;
+    // FS15 R4 (2): w0 in body metres of the first genus for every genus (twin DensityFieldSlice.FarSoftFactor)
+    float w0 = FS_FAR_SOFT_K * _FsSizeLaw.y / _FsDome[0].x;
+    float x = saturate(log2(max(w, 1e-6) / w0));
+    float s = x * x * (3.0 - 2.0 * x);
+    return pow(0.5 * FS_FAR_SOFT_N, s);
+}
+
 float FieldFootReadLod(int type, float w)
 {
-    return FieldFootLod(type, (1.0 + FS_FAR_NYQUIST * FieldFarWeight(type, w)) * w);
+    return FieldFootLod(type, (1.0 + FS_FAR_NYQUIST * FieldFarWeight(type, w)) * w * FieldFarSoftFactor(type, w));
 }
 
 // ---------------------------------------------------------------- the erosion (twin DensityFieldSlice.BillowDisp)
@@ -693,7 +708,7 @@ float FieldDomeShare(int type, float cover, float2 q, float z, float w, float st
     // near / far blend over one footprint texel on the body (twin DensityFieldSlice.FarWeight); FS11 (a) the read at the Nyquist-prefiltered
     // footprint (1 + beta) w (twin DensityFieldSlice.FootReadLod)
     float beta = FieldFarWeight(type, w);
-    float lodF = FieldFootLod(type, (1.0 + FS_FAR_NYQUIST * beta) * w);
+    float lodF = FieldFootLod(type, (1.0 + FS_FAR_NYQUIST * beta) * w * FieldFarSoftFactor(type, w));
     float4 fp = FieldFootRead(pf, lodF);
     // the dome (twin DensityFieldSlice.Dome, TopShare); FS14 phase C (1): A is the size channel, the base lump -m
     float baseM = lay.x + d2.x * clamp(-fp.z, -FS_LUMP_CLAMP, FS_LUMP_CLAMP);
@@ -754,7 +769,7 @@ float FieldDomeShare(int type, float cover, float2 q, float z, float w, float st
     if (interior)
         disp = -amp * eu;
     else if (nearLive || beta > 0.0)
-        disp = FieldBillowDisp(type, q, z, baseM, amp, w, FieldTurretWeight(sizeS), lobe);
+        disp = FieldBillowDisp(type, q, z, baseM, amp, w * FieldFarSoftFactor(type, w), FieldTurretWeight(sizeS), lobe);   // FS15 (1b)
     [branch]
     if (nearLive)
     {

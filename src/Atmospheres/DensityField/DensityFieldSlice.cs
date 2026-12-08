@@ -1372,8 +1372,39 @@ namespace ReDefinition.Atmospheres.DensityField
         internal float FootReadLod(FieldType t, float w)
         {
             float beta = float.IsNaN(FarWeightOverride) ? FarWeight(w, Foot.TexelM / t.FootScale) : FarWeightOverride;
-            return FootLod(t, (1f + FarNyquist * beta) * w);
+            return FootLod(t, (1f + FarNyquist * beta) * w * FarSoftFactor(t, w));
         }
+
+        // FS15 (1) THE FAR SOFT MEAN (coordinator's decision 12-08, option A; the TWO SCALES rule: single clouds follow s_c, the map and the
+        // meso s_h, so from orbit a Cu field's clouds are sub-pixel on the planet's scale): beyond a footprint of FarSoftK x the band's short
+        // wavelength (body m; 64 m at W-v 3.5) the read's box grows smoothly to FarSoftN / 2 x the Nyquist box over one octave of w
+        // (smoothstep in log2 w), so clouds below ~FarSoftN pixels enter the far share as the excursion probability over the larger box
+        // (Phi((g_f - inset - g_W) / sqrt(1 - V_W + mRes)): cover x mean optical depth, the mean share kept). No distance threshold: a function
+        // of w only; 0 below 64 m (every near view; flight_3km's cloudy samples p99 72 m), ~0.75-0.9 at orbit (w 100-111 m). It also acts on
+        // the light's coarse cascades (voxels >= 67 m). GPU twin CloudFieldDome.cginc FieldFarSoftFactor. Cost: a few ALU, no fetch.
+        // FS15 (1a) coordinator 12-08: N = 4 (8 over-blurred: slant read as a defocused photo)
+        internal const float FarSoftK = 1.125f, FarSoftN = 4f;
+
+        internal float FarSoftFactor(FieldType t, float w)
+        {
+            if (!SizeDomeOn || !FarSoftOn || FillQuery) return 1f;
+            // FS15 R4 (2): w0 in body metres of the FIRST genus for every genus (Sc's own FootScale 0.8 put its w0 at 80 m against the Cu's
+            // 64 m, so at orbit_slant's w ~105 m the Sc box grew x1.27 while the Cu box grew x1.75)
+            float w0 = FarSoftK * (float)Foot.LambdaMinM / (FarSoftPerGenus ? t.FootScale : Types[0].FootScale);
+            float x = FieldType.Clamp01((float)(Math.Log(Math.Max(w, 1e-6f) / w0) / Math.Log(2.0)));
+            float s = x * x * (3f - 2f * x);
+            return (float)Math.Pow(0.5f * FarSoftN, s);
+        }
+
+        // MEASUREMENT (FS15): false = the FS14 read (no GPU twin)
+        internal static bool FarSoftOn = true;
+        // MEASUREMENT (FS15 R4 (2)): true = round 2's per-genus w0 (no GPU twin)
+        internal static bool FarSoftPerGenus;
+        // FS15 (1): set during the light volume's fill (FieldLightVolume.DirectTau): the fill reads the field without the far soft mean
+        // (measured with it: flight_3km's luminance changed in 46 % of the pixels through the coarse cascades); the near tap reads as the
+        // view sample (with the volume also sharp, the soft view samples over sharp near taps made dark specks: 349 at orbit_nadir).
+        // GPU twin g_fsLightQuery (CloudFieldLight.cginc FieldLightCK).
+        internal static bool FillQuery;
 
         // The billow read k's lod at footprint w for the volume period periodM (the type's BillowPeriodM).
         internal float BillowLod(int k, float w, float periodM)
@@ -2075,6 +2106,7 @@ namespace ReDefinition.Atmospheres.DensityField
         // hz: |v_xy| of the unit ray (the pixel disc's vertical extent w hz on the normal band).
         // FS14 counters (CPU measurement): dome evaluations, turret reads.
         internal long DomeCalls, TurretCalls;
+        internal static System.Collections.Generic.List<float> WTrace;
 
         internal float DomeShare(FieldType t, float cover, float qx, float qy, float z, float w, float stepV, float hz, bool stage)
         {
@@ -2103,6 +2135,8 @@ namespace ReDefinition.Atmospheres.DensityField
             bool fetched = false;
             // FS14: the set's size (Dome's S), its erosion unit and the turret octave's weight
             float sizeS = LastSizeS, eu = LastErosionUnit, turret = TurretWeight(sizeS);
+            // FS15 (1b): the erosion read over the same soft box (its pixel-scale valleys made static 1-2 px alpha holes in the soft cover)
+            float wB = w * FarSoftFactor(t, w);
             if (beta < 1f)
             {
                 d = qd / bn;
@@ -2117,7 +2151,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 }
                 else if (!(CheapTestOn && d < -0.5f))
                 {
-                    disp = BillowDisp(t, qx, qy, z, baseM, amp, w, turret, LastGain0, LastGain1);
+                    disp = BillowDisp(t, qx, qy, z, baseM, amp, wB, turret, LastGain0, LastGain1);
                     fetched = true;
                     d = (qd + disp) / bn;
                     cNear = RimShare(qd + disp, rampM, bn);
@@ -2125,7 +2159,7 @@ namespace ReDefinition.Atmospheres.DensityField
             }
             if (beta > 0f)
             {
-                if (!fetched) disp = BillowDisp(t, qx, qy, z, baseM, amp, w, turret, LastGain0, LastGain1);
+                if (!fetched) disp = BillowDisp(t, qx, qy, z, baseM, amp, wB, turret, LastGain0, LastGain1);
                 float v = Math.Max(Foot.VarianceAt(lod), FootprintField.VarianceMin);
                 // FS9 (1): the local threshold (modulation); the body's semi-height (FS10 (1): the region's TopShare height, capM = semiH);
                 // FS10 (2): the modulation's sub-footprint residual
@@ -2134,6 +2168,8 @@ namespace ReDefinition.Atmospheres.DensityField
             }
             if (turret > 0f && (fetched || beta > 0f)) TurretCalls++;
             float c = cNear + beta * (cFar - cNear);
+            // MEASUREMENT (FS15 (1)): the footprints of the cloudy samples (null = off)
+            if (WTrace != null && c > 0.01f) WTrace.Add(w);
             // FS8 (3) the slab's union share (near: the share itself)
             SlabUnion = cNear + beta * (uFar - cNear);
             // FS8 (3) the body's own chord for L_par (the within-step projection of the march): the moved body's vertical extent sU + sL

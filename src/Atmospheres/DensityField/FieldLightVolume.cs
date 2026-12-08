@@ -172,8 +172,17 @@ namespace ReDefinition.Atmospheres.DensityField
         internal void DirectTau(FieldLight.Extinction ext, float x, float y, float z, float footM, out float up, out float down)
         {
             float stepM = Math.Min(footM, FillSlices * DzM / FieldLight.Mu0(LightZ));
-            up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(ZTopM, z, LightZ), footM, stepM);
-            down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(ZBaseM, z, LightZ), footM, stepM);
+            // FS15 (1): the fill reads without the far soft mean (DensityFieldSlice.FillQuery)
+            DensityFieldSlice.FillQuery = true;
+            try
+            {
+                up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(ZTopM, z, LightZ), footM, stepM);
+                down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(ZBaseM, z, LightZ), footM, stepM);
+            }
+            finally
+            {
+                DensityFieldSlice.FillQuery = false;
+            }
         }
 
         // FS13 (b) THE COLUMN'S UNION COVER (twin CloudFieldLight.cginc FieldLvFillTau's third channel): the fill's own taps (both marches)
@@ -211,8 +220,17 @@ namespace ReDefinition.Atmospheres.DensityField
         {
             float stepM = Math.Min(footM, FillSlices * DzM / FieldLight.Mu0(LightZ));
             float uu, ud;
-            up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(ZTopM, z, LightZ), footM, stepM, out uu);
-            down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(ZBaseM, z, LightZ), footM, stepM, out ud);
+            // FS15 (1): the fill reads without the far soft mean (DensityFieldSlice.FillQuery)
+            DensityFieldSlice.FillQuery = true;
+            try
+            {
+                up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(ZTopM, z, LightZ), footM, stepM, out uu);
+                down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(ZBaseM, z, LightZ), footM, stepM, out ud);
+            }
+            finally
+            {
+                DensityFieldSlice.FillQuery = false;
+            }
             union = Math.Max(uu, ud);
         }
 

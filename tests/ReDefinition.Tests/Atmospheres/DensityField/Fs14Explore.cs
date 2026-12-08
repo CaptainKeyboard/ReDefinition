@@ -46,6 +46,14 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             FootprintField.ModTwoOctaves = Env("FS14_MOD2", "0") == "1";
             FieldLightVolume.FadeOverride = float.Parse(Env("FS14_FADE", "NaN"), CultureInfo.InvariantCulture);
             // phase F: the smooth modulation texture (3), the size channel's smallest box (R2) and its upsampling (R9)
+            // FS15 (3) diagnosis: the sun / sky terms and the near tap's jitter
+            float keepSun = Fs12Explore.SunGain, keepSky = Fs12Explore.SkyGain;
+            bool keepJit = FieldLight.TapJitterOn;
+            Fs12Explore.SunGain = float.Parse(Env("FS15_SUN", keepSun.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            Fs12Explore.SkyGain = float.Parse(Env("FS15_SKY", keepSky.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            FieldLight.TapJitterOn = Env("FS15_JITTER", keepJit ? "1" : "0") == "1";
+            bool keepFarSoft = DensityFieldSlice.FarSoftOn;
+            DensityFieldSlice.FarSoftOn = Env("FS15_FARSOFT", DensityFieldSlice.FarSoftOn ? "1" : "0") == "1";
             bool keepModTex = FootprintField.ModTextureOn, keepSpline = FootprintField.SizeUpsampleBSpline;
             int keepBoxJ = FootprintField.SizeBoxJMin;
             FootprintField.ModTextureOn = Env("FS14_MODTEX", FootprintField.ModTextureOn ? "1" : "0") == "1";
@@ -53,6 +61,10 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             FootprintField.SizeUpsampleBSpline = Env("FS14_BSPLINE", FootprintField.SizeUpsampleBSpline ? "1" : "0") == "1";
             return () =>
             {
+                DensityFieldSlice.FarSoftOn = keepFarSoft;
+                Fs12Explore.SunGain = keepSun;
+                Fs12Explore.SkyGain = keepSky;
+                FieldLight.TapJitterOn = keepJit;
                 FootprintField.ModTextureOn = keepModTex;
                 FootprintField.SizeBoxJMin = keepBoxJ;
                 FootprintField.SizeUpsampleBSpline = keepSpline;
@@ -121,7 +133,18 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                     int x0 = int.Parse(p[1]), y0 = int.Parse(p[2]), w = int.Parse(p[3]), h = int.Parse(p[4]);
                     string t = tag + "_" + p[0];
                     Counters c0 = Counters.Of(f);
+                    if (Env("FS15_WTRACE", "0") == "1") DensityFieldSlice.WTrace = new List<float>();
                     Fs12Explore.Render(t, f, p[0], x0, y0, w, h, int.Parse(Env("FS14_FRAMES", "1")));
+                    if (DensityFieldSlice.WTrace != null)
+                    {
+                        List<float> wt = DensityFieldSlice.WTrace;
+                        DensityFieldSlice.WTrace = null;
+                        wt.Sort();
+                        Func<double, float> q = pp => wt.Count == 0 ? float.NaN : wt[Math.Min(wt.Count - 1, (int)(pp * wt.Count))];
+                        File.AppendAllText(Path.Combine(Fs12Explore.Out, t + ".txt"), string.Format(CultureInfo.InvariantCulture,
+                            "cloudy-sample footprint w (m): n {0} p1 {1:0.00} p10 {2:0.00} p50 {3:0.00} p90 {4:0.00} p99 {5:0.00} max {6:0.00}\n",
+                            wt.Count, q(0.01), q(0.1), q(0.5), q(0.9), q(0.99), wt.Count > 0 ? wt[wt.Count - 1] : float.NaN));
+                    }
                     Fs13Explore.WriteDistance(Path.Combine(Fs12Explore.Out, t + ".dist.f32"), f, p[0], x0, y0, w, h);
                     Counters.Of(f).AppendDiff(c0, Path.Combine(Fs12Explore.Out, t + ".txt"));
                 }
@@ -741,6 +764,179 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                 restore();
                 Fs12Explore.SkyGain = keepSky;
                 Fs12Explore.UnionChordOff = false;
+            }
+        }
+
+        // FS15 (3) THE SUN TRACE of single pixels (FS15_TRACE_VIEW, FS15_TRACE_PX "x:y,x:y"): each pixel rendered alone (1 x 1, one frame);
+        // every J call's point and terms, then from the J with the largest sun term the sun ray through the map (Cu / Sc cover at the ray's
+        // point) and the sharp field (c k at w 1 m) up to the highest layer top: where the map's cover changes along the sun ray and where the
+        // sun's optical depth is collected. Output <FS12_OUT>/suntrace_<view>.txt.
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreSunTrace()
+        {
+            string law = "prod", view = Env("FS15_TRACE_VIEW", "ground_up_high");
+            Action restore = Apply(law);
+            try
+            {
+                DensityFieldSlice f = Build(law);
+                float sx, sy, sz;
+                FieldSlicePoses.SunLocal(out sx, out sy, out sz);
+                float top = 0f;
+                foreach (FieldType t in f.Types) top = Math.Max(top, t.TopM);
+                var sb = new System.Text.StringBuilder();
+                sb.AppendFormat(CultureInfo.InvariantCulture, "sun {0:0.000} {1:0.000} {2:0.000}; layers:", sx, sy, sz);
+                foreach (FieldType t in f.Types) sb.AppendFormat(CultureInfo.InvariantCulture, " [{0:0}-{1:0} m]", t.BaseM, t.TopM);
+                sb.AppendLine();
+                var map4 = new float[4];
+                foreach (string px in Env("FS15_TRACE_PX", "420:940").Split(','))
+                {
+                    string[] p = px.Split(':');
+                    int x = int.Parse(p[0]), y = int.Parse(p[1]);
+                    var js = new List<float[]>();
+                    Fs12Explore.JTrace = j => js.Add(j);
+                    try { Fs12Explore.Render("trace_" + view, f, view, x, y, 1, 1, 1); }
+                    finally { Fs12Explore.JTrace = null; }
+                    sb.AppendFormat("pixel {0} {1}: {2} J calls\n", x, y, js.Count);
+                    float[] best = null;
+                    foreach (float[] j in js)
+                    {
+                        sb.AppendFormat(CultureInfo.InvariantCulture, "  J at ({0:0.0}, {1:0.0}, {2:0.0}) tau_s {3:0.00} tau_near {4:0.00} up {5:0.00} level {6:0.00} sun {7:0.000}\n",
+                            j[0], j[1], j[2], j[3], j[4], j[5], j[6], j[7]);
+                        if (best == null || j[7] > best[7]) best = j;
+                    }
+                    if (best == null) continue;
+                    if (Env("FS15_VOXDIAG", "0") == "1") VoxelDiag(sb, f, js);
+                    float tau = 0f, lastCu = -1f, lastSc = -1f;
+                    for (float s = 0f; s < 20000f; s += 5f)
+                    {
+                        float qx = best[0] + sx * s, qy = best[1] + sy * s, qz = best[2] + sz * s;
+                        if (qz > top + 10f) break;
+                        f.Map.Sample(qx, qy, map4);
+                        float clr;
+                        var c = f.Sample(qx, qy, qz, 1f, 0f, 0f, 0f, 1f, 0f, out clr);
+                        tau += c.CVol * c.K * 5f;
+                        bool change = Math.Abs(map4[0] - lastCu) > 0.02f || Math.Abs(map4[1] - lastSc) > 0.02f;
+                        if (change || ((int)s) % 100 == 0)
+                            sb.AppendFormat(CultureInfo.InvariantCulture, "    s {0,6:0} ({1:0}, {2:0}, {3:0.0}) map cu {4:0.000} sc {5:0.000}  c {6:0.000}  tau {7:0.00}{8}\n",
+                                s, qx, qy, qz, map4[0], map4[1], c.CVol, tau, change ? "  MAP CHANGE" : "");
+                        lastCu = map4[0];
+                        lastSc = map4[1];
+                    }
+                }
+                File.WriteAllText(Path.Combine(Fs12Explore.Out, "suntrace_" + view + ".txt"), sb.ToString());
+            }
+            finally
+            {
+                restore();
+            }
+        }
+
+        // FS15 R4 (1) THE FIELD ACROSS THE BLOCK EDGE: the sharp cover c (w FS15_EDGE_W, default 1 m) on an x / y grid at fixed heights
+        // (FS15_EDGE "x0:x1:y0:y1:step:z1:z2..."), one character per point (' ' 0, '.' < 0.25, '+' < 0.75, '#' >= 0.75), x across.
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreFieldEdge()
+        {
+            string law = "prod";
+            Action restore = Apply(law);
+            try
+            {
+                DensityFieldSlice f = Build(law);
+                string[] p = Env("FS15_EDGE", "12020:12090:7640:7740:2:175:180").Split(':');
+                float x0 = float.Parse(p[0], CultureInfo.InvariantCulture), x1 = float.Parse(p[1], CultureInfo.InvariantCulture);
+                float y0 = float.Parse(p[2], CultureInfo.InvariantCulture), y1 = float.Parse(p[3], CultureInfo.InvariantCulture);
+                float st = float.Parse(p[4], CultureInfo.InvariantCulture), w = float.Parse(Env("FS15_EDGE_W", "1"), CultureInfo.InvariantCulture);
+                int mapCh = int.Parse(Env("FS15_EDGE_MAP", "-1"));
+                var map4 = new float[4];
+                var sb = new System.Text.StringBuilder();
+                for (int zi = 5; zi < p.Length; zi++)
+                {
+                    float z = float.Parse(p[zi], CultureInfo.InvariantCulture);
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "z {0} w {1}: x {2}..{3} step {4} across, y {5}..{6} down\n", z, w, x0, x1, st, y1, y0);
+                    for (float y = y1; y >= y0; y -= st)
+                    {
+                        sb.AppendFormat(CultureInfo.InvariantCulture, "{0,7:0} |", y);
+                        for (float x = x0; x <= x1; x += st)
+                        {
+                            float clr, cv;
+                            if (mapCh >= 0)
+                            {
+                                f.Map.Sample(x, y, map4);
+                                cv = map4[mapCh];
+                            }
+                            else cv = f.Sample(x, y, z, w, 0f, 0f, 0f, 1f, 0f, out clr).CVol;
+                            sb.Append(Env("FS15_EDGE_DIGITS", "0") == "1" ? (cv <= 0f ? ' ' : (char)('0' + Math.Min(9, (int)(cv * 10f))))
+                                : cv <= 0f ? ' ' : cv < 0.25f ? '.' : cv < 0.75f ? '+' : '#');
+                        }
+                        sb.AppendLine("|");
+                    }
+                }
+                File.WriteAllText(Path.Combine(Fs12Explore.Out, "fieldedge.txt"), sb.ToString());
+            }
+            finally
+            {
+                restore();
+            }
+        }
+
+        // FS15 R4 (1) the light volume at the J points' read points q = J + l ln: the cascade-1 voxel indices, the 8 stored up values of the
+        // trilinear read, a 9 x 9 x 1 patch of stored up around q, and the up fill march of the voxel below q (taps: point, footprint, c, k).
+        private static void VoxelDiag(System.Text.StringBuilder sb, DensityFieldSlice f, List<float[]> js)
+        {
+            FieldLightVolume v = Fs12Explore.LastVolume;
+            Func<int, int, int, int, float[]> st = Fs12Explore.LastStored;
+            FieldLight.Cover cover = FieldLight.FieldCover(f);
+            const int c = 1;
+            float vox = FieldLightVolume.VoxelOf(c);
+            sb.AppendFormat(CultureInfo.InvariantCulture, "  volume: zBase {0:0.0} zTop {1:0.0} dz {2:0.00} c1 voxel {3:0.00} origin ({4:0.0}, {5:0.0}) l ({6:0.000}, {7:0.000}, {8:0.000})\n",
+                v.ZBaseM, v.ZTopM, v.DzM, vox, v.OriginX[c], v.OriginY[c], v.LightX, v.LightY, v.LightZ);
+            float[] jj = js[js.Count / 2];
+            float ln = FieldLight.NearLength(v, jj[0], jj[1], jj[2], 0f);
+            float qx = jj[0] + v.LightX * ln, qy = jj[1] + v.LightY * ln, qz = jj[2] + v.LightZ * ln;
+            float gx = (qx - v.OriginX[c]) / vox - 0.5f, gy = (qy - v.OriginY[c]) / vox - 0.5f, gz = (qz - v.ZBaseM) / v.DzM - 0.5f;
+            int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy), k0 = (int)Math.Floor(gz);
+            sb.AppendFormat(CultureInfo.InvariantCulture, "  mid J: ln {0:0.0} q ({1:0.0}, {2:0.0}, {3:0.0}) grid ({4:0.00}, {5:0.00}, {6:0.00})\n", ln, qx, qy, qz, gx, gy, gz);
+            for (int dk = 0; dk < 2; dk++)
+            {
+                sb.AppendFormat("  stored up, k {0}, rows j {1}..{2} (top = high j), cols i {3}..{4}:\n", k0 + dk, j0 - 4, j0 + 4, i0 - 4, i0 + 4);
+                for (int j = j0 + 4; j >= j0 - 4; j--)
+                {
+                    sb.Append("   ");
+                    for (int i = i0 - 4; i <= i0 + 4; i++)
+                        sb.AppendFormat(CultureInfo.InvariantCulture, " {0,6:0.00}", FieldLightVolume.Decode(st(c, i, j, k0 + dk)[0]));
+                    sb.AppendLine();
+                }
+            }
+            // the up fill of voxel (i0, j0, k0) and its +1 neighbours: every tap
+            for (int di = 0; di < 2; di++)
+            for (int dj = 0; dj < 2; dj++)
+            {
+                int i = i0 + di, j = j0 + dj;
+                float x, y, z;
+                v.VoxelCentre(c, i, j, k0, out x, out y, out z);
+                float foot = v.FillFootM(c, x, y);
+                float stepM = Math.Min(foot, FieldLightVolume.FillSlices * v.DzM / FieldLight.Mu0(v.LightZ));
+                float path = FieldLight.PathUpM(v.ZTopM, z, v.LightZ);
+                int n = Math.Min(FieldLightVolume.FillTapsMax, Math.Max(1, (int)Math.Ceiling(path / stepM)));
+                float len = path / n, w = Math.Max(foot, 0.5f * len);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "  fill up voxel ({0}, {1}, {2}) centre ({3:0.0}, {4:0.0}, {5:0.0}) foot {6:0.0} path {7:0.0} n {8} w {9:0.0} stored {10:0.000}\n",
+                    i, j, k0, x, y, z, foot, path, n, w, FieldLightVolume.Decode(st(c, i, j, k0)[0]));
+                DensityFieldSlice.FillQuery = true;
+                try
+                {
+                    for (int t = 0; t < n; t++)
+                    {
+                        float m = (t + 0.5f) * len, k, beta, k1, b1;
+                        float px = x + v.LightX * m, py = y + v.LightY * m, pz = z + v.LightZ * m;
+                        float cv = cover(px, py, pz, w, 0f, out k, out beta);
+                        float c1 = cover(px, py, pz, 1f, 0f, out k1, out b1);
+                        sb.AppendFormat(CultureInfo.InvariantCulture, "    tap {0} ({1:0.0}, {2:0.0}, {3:0.0}) c {4:0.000} k {5:0.0000} beta {6:0.00} | sharp c {7:0.000} k {8:0.0000}\n",
+                            t, px, py, pz, cv, k, beta, c1, k1);
+                    }
+                }
+                finally
+                {
+                    DensityFieldSlice.FillQuery = false;
+                }
             }
         }
     }

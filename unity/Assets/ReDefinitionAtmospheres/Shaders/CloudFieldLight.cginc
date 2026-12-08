@@ -67,7 +67,10 @@ float2 FieldLightCKOf(float4 s)
 float2 FieldLightCK(float3 p, float w)
 {
     float clr;
-    return FieldLightCKOf(FieldSample(p, w, 0.0, float3(0.0, 0.0, 1.0), false, clr));
+    g_fsLightQuery = true;
+    float2 ck = FieldLightCKOf(FieldSample(p, w, 0.0, float3(0.0, 0.0, 1.0), false, clr));
+    g_fsLightQuery = false;
+    return ck;
 }
 
 // The mean extinction c k at p (the fill's taps).

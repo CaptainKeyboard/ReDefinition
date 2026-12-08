@@ -226,6 +226,7 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             float zb, zt;
             FieldLightVolume.ShellRange(f, out zb, out zt);
             var v = new FieldLightVolume(cx, cy, zb, zt, sx, sy, sz);
+            LastVolume = v;
             if (!float.IsNaN(camX))
             {
                 v.CameraX = camX;
@@ -246,6 +247,7 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                 }
                 return val;
             };
+            LastStored = stored;
             FieldLight.Cover cover = FieldLight.FieldCover(f);
             float scale = FieldLight.CoverScaleM(f);
             return (x, y, z, wF, vx, vy, vz) =>
@@ -263,6 +265,16 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                     tauN = tauS - up;
                     // FS14 (C): the FS12 chord (the footprint-mean column, no union division) for the far-albedo separation
                     if (UnionChordOff) tauC = up + down;
+                    // FS15 R4 (1) MEASUREMENT: the volume's read replaced by the fill's own marches AT q (no voxel grid, same footprint)
+                    if (LvDirect)
+                    {
+                        float du, dd, dn;
+                        v.DirectTau(fillCover, qx, qy, qz, FieldLightVolume.VoxelAt(level), out du, out dd, out dn);
+                        if (qz >= v.ZTopM) du = 0f;
+                        tauS = tauN + du;
+                        tauC = FieldLight.InCloudChord(du + dd, dn);
+                        up = du;
+                    }
                 }
                 else
                 {
@@ -291,12 +303,19 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                 }
                 float sun, sky;
                 FieldLight.Sources(vx * sx + vy * sy + vz * sz, tauS, tauC, v.LightZ, sz, -vz, out sun, out sky);
+                if (JTrace != null) JTrace(new[] { x, y, z, tauS, tauN, up, level, SunGain * sun });
                 return SunGain * sun + SkyGain * sky;
             };
         }
 
         // FS14 (C) far-albedo separation: the scene's sun and sky weights (3.0473 = pi x 0.97, 0.30) and the union chord switch.
         internal static float SunGain = 3.0473f, SkyGain = 0.30f;
+        // MEASUREMENT (FS15 (3)): every J call's (x, y, z, tau_s, tau_near, up, level, sun term) (null = off)
+        internal static Action<float[]> JTrace;
+        // MEASUREMENT (FS15 R4 (1)): the last Light()'s volume and its stored-texel function
+        internal static FieldLightVolume LastVolume;
+        internal static bool LvDirect = Environment.GetEnvironmentVariable("FS15_LVDIRECT") == "1";
+        internal static Func<int, int, int, int, float[]> LastStored;
         internal static bool UnionChordOff;
 
         // The light volume's centre for the next renders (chart m); NaN = the camera's own chart point (FieldScene.LayLight's rule).

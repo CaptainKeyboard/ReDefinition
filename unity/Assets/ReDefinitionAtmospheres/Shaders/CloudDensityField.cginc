@@ -38,6 +38,8 @@ float4 _FsMeasure;                   // measurement switches (0 in the product):
 static float g_fsClear;              // the clear distance of the last MarchQuery (MARCH_CLEAR_DISTANCE)
 static float g_fsLv;                 // the vertical union length of the last FieldSample (MARCH_OVERLAP_LV)
 static float4 g_fsStage;             // stages of the first type with cover (Probe export)
+static bool g_fsLightQuery = false;   // FS15 (1): the current field query is the light volume's fill (FieldLightCK: no far soft mean;
+                                      // CloudFieldDome.cginc FieldFarSoftFactor; twin DensityFieldSlice.FillQuery)
 static float3 g_fsSiteP;             // the march point of the last MarchQuerySite (before a tap's offset; the light's sample point, FS10 (3))
 static float g_lightT = -1e30;       // light reuse: where J was last computed along the ray, and that J
 static float3 g_lightJ = 0.0;
@@ -156,6 +158,7 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     float3 v = tap ? float3(0.0, 0.0, 1.0) : FieldLocalDir(d);
     float keepLv = g_fsLv;
     float clearM;
+    // (FS15 (1): the near tap reads at the view's footprint wF, with the far soft mean as the view sample)
     float4 s = FieldSample(p, wF, tap ? 0.0 : delta, v, !tap, clearM);
     if (tap) g_fsLv = keepLv;
     else g_fsClear = clearM;
