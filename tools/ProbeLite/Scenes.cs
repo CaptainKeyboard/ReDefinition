@@ -77,14 +77,15 @@ namespace ProbeLite
     {
         private void Start()
         {
-            if (Lite.SpaceCentreDone || Lite.Finished || !Lite.SpaceCentre) return;
+            // The fps scenario has its own space centre flow (FpsScenes.cs).
+            if (Lite.IsFps || Lite.SpaceCentreDone || Lite.Finished || !Lite.SpaceCentre) return;
             Lite.SpaceCentreDone = true;
             StartCoroutine(Lite.Safe(Run(), "space centre"));
         }
 
         private void LateUpdate()
         {
-            if (Rig.Current != null && Rig.Current.SpaceCentre) Rig.Apply();
+            if (!Lite.IsFps && Rig.Current != null && Rig.Current.SpaceCentre) Rig.Apply();
         }
 
         private IEnumerator Run()
@@ -142,29 +143,30 @@ namespace ProbeLite
 
         private void Start()
         {
-            if (started || Lite.Finished || !Lite.Flight) return;
+            // The fps scenario has its own flight flow (FpsScenes.cs), which also ticks the hover.
+            if (Lite.IsFps || started || Lite.Finished || !Lite.Flight) return;
             started = true;
             StartCoroutine(Lite.Safe(Run(), "flight"));
         }
 
         private void Update()
         {
-            Hover.Tick();
+            if (!Lite.IsFps) Hover.Tick();
         }
 
         private void FixedUpdate()
         {
-            Hover.FixedTick();
+            if (!Lite.IsFps) Hover.FixedTick();
         }
 
         private void LateUpdate()
         {
-            if (Rig.Current != null && !Rig.Current.SpaceCentre) Rig.Apply();
+            if (!Lite.IsFps && Rig.Current != null && !Rig.Current.SpaceCentre) Rig.Apply();
         }
 
         private void OnDestroy()
         {
-            Hover.Stop();
+            if (!Lite.IsFps) Hover.Stop();
         }
 
         private static bool Ready()

@@ -15,7 +15,7 @@ namespace ReDefinition.Atmospheres.FieldQuery
 
     // The per-genus texture parameters of variant (i) (the "type parameters" of P3-v4 5 I6) and the genus' threshold law: the knee width
     // w_e (in units of the genus texture's spread, which is 1 by its amplitudes), the eight octave amplitudes, the fill (sites only) and a cap
-    // on the sheet's L_par. Values are Claude's for S0 (P3-v4 2.9: re-run when F1 freezes the scales).
+    // on the sheet's L_par. Values are own values for S0 (P3-v4 2.9: re-run when F1 freezes the scales).
     internal sealed class GenusTexture
     {
         internal const int QuantileSteps = 64;
@@ -40,7 +40,7 @@ namespace ReDefinition.Atmospheres.FieldQuery
             Quantiles = quantiles;
         }
 
-        // The S0 genera (Claude): Sc deck as a sheet with knee width 1 (texture spread), L_par cap 200 m; Cu as sites filled to 1 (the texture
+        // The S0 genera (own values): Sc layer as a sheet with knee width 1 (texture spread), L_par cap 200 m; Cu as sites filled to 1 (the texture
         // varies the in-cloud density; the edge shift of P3-v4 2.3 N1 needs the site kernel's edge input, WP4), knee width 1. Both on the
         // reference spectrum.
         internal static GenusTexture Make(Genus genus, GenusKind kind, TextureOctaves octaves, float kneeWidth, float fill, float lParCapM,

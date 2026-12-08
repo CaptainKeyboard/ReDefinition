@@ -41,7 +41,7 @@ namespace ReDefinition.Atmospheres.Sites
         }
 
         // Overlap parameter between two layers: alpha = exp(-gap / L_v), gap = vertical distance between them (0 when they touch or
-        // intersect: contiguous cloud is maximally overlapped). The distance measure is Claude's reading: neither P3-v4 nor P2-v4 states
+        // intersect: contiguous cloud is maximally overlapped). The distance measure is our own reading: neither P3-v4 nor P2-v4 states
         // whether alpha uses the gap between the layers or the separation of their centres.
         internal static float Alpha(CoverLayer lower, CoverLayer upper, float lvM)
         {

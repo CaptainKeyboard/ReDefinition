@@ -9,6 +9,10 @@ tests/ReDefinition.Tests/Atmospheres/T04/Probe/CloudShadowStepsScene.cs
 tests/ReDefinition.Tests/Atmospheres/T04/Probe/CloudShadowNoiseScene.cs
 src/Atmospheres/Render/Shadow/CloudShadowRenderer.cs
 src/Atmospheres/Render/Shadow/CloudShadowIntegration.cs
+# the sun map the integration reads since item 4 step 3 (the player did not build without these; found 2026-12-02)
+src/Atmospheres/Render/Shadow/SunMap.cs
+src/Atmospheres/Render/Shadow/SunMapMath.cs
+src/Atmospheres/Render/Shadow/SunMapSchedule.cs
 # The integration publishes that the shadow carries the scene's sun (the game's light writer reads it; nothing reads it in the player).
 src/Atmospheres/Procedural/Driver/OwnCloudSceneLight.cs
 tests/ReDefinition.Tests/Atmospheres/T04/Probe/CloudShadowScene.cs

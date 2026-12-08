@@ -1,96 +1,122 @@
-"""Compile one pass of a Unity CG shader with fxc as Unity does for D3D11 and print what the GPU must hold: temp registers, indexable
-temp arrays (local memory) and instruction counts. Offline, no Unity, no game.
+"""Compiled-kernel statistics of the weather player's field compute shaders (S0 FS6 step 0).
 
-Usage: python tools/shader_stats.py [--shader PATH] [--pass N] [--define NAME ...] [--keep]
-The CGINCLUDE block plus pass N's CGPROGRAM body are written to one HLSL file and compiled with /T ps_5_0 /E frag (Unity's target 3.5
-maps to SM 4.x/5 on D3D11; ps_5_0 gives the same register picture).
+Compiles one kernel of one or more .compute files with the Windows SDK fxc (cs_5_0, /O3, the D3D11 target the player uses) and
+reports dcl_temps (temporary registers), the instruction-slot estimate fxc prints, and counts of texture and indexed-constant
+instructions in the disassembly. With --log it appends one Markdown row per shader to a file, so every change gets one row.
+
+Usage:
+  python tools/shader_stats.py --label "FS6 after (1)" [--kernel March] [--log .local/work/s0/FS6-SHADER-STATS.md] [name=path ...]
+Default shaders: fs3 (frozen FS3 compute) and product (Assets/Linked/Resources/ReDefinitionAtmospheresFieldMarch.compute). Paths are
+relative to tests/WeatherPlayer (the include root the player uses).
 """
 import argparse
+import datetime
+import glob
 import os
 import re
 import subprocess
 import sys
-import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEF_SHADER = os.path.join(ROOT, "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "ReDefinitionAtmospheresLayers.shader")
-CGINC = r"C:\Program Files\Unity\Editor 2019.4.18f1\Editor\Data\CGIncludes"
+PLAYER = os.path.join(ROOT, 'tests', 'WeatherPlayer')
+OUT = os.path.join(ROOT, 'build', 'shader-stats')
+DEFAULTS = {
+    'fs3': 'Assets/Runner/FS3Resources/Resources/ReDefinitionFS3FieldMarch.compute',
+    'product': 'Assets/Linked/Resources/ReDefinitionAtmospheresFieldMarch.compute',
+}
+TEX = re.compile(r'^\s*(sample\w*|ld\w*|gather\w*|resinfo\w*)\b', re.M)
+CB_INDEXED = re.compile(r'cb\d+\[r\d+\.\w')
 
 
 def find_fxc():
-    base = r"C:\Program Files (x86)\Windows Kits\10\bin"
-    best = None
-    for v in sorted(os.listdir(base)):
-        p = os.path.join(base, v, "x64", "fxc.exe")
-        if os.path.exists(p):
-            best = p
-    return best
+    """The newest x64 fxc of the installed Windows SDKs."""
+    hits = sorted(glob.glob(r'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe'))
+    if not hits:
+        raise SystemExit('fxc.exe not found (Windows SDK)')
+    return hits[-1]
 
 
-def extract(shader, pass_index):
-    lines = open(shader, encoding="utf-8-sig").read().split("\n")
-    inc, i = [], 0
-    while i < len(lines) and "CGINCLUDE" not in lines[i]:
-        i += 1
-    i += 1
-    while i < len(lines) and "ENDCG" not in lines[i]:
-        inc.append(lines[i])
-        i += 1
-    passes, cur, inside = [], [], False
-    for ln in lines[i + 1:]:
-        if "CGPROGRAM" in ln:
-            inside, cur = True, []
-            continue
-        if "ENDCG" in ln and inside:
-            passes.append(cur)
-            inside = False
-            continue
-        if inside:
-            cur.append(ln)
-    body = [l for l in passes[pass_index] if not l.strip().startswith("#pragma")]
-    return inc, body
+def stats(fxc, name, rel, kernel):
+    """Compile one kernel; return a dict with temps, slots, texture and indexed-cbuffer counts and the compile seconds."""
+    os.makedirs(OUT, exist_ok=True)
+    asm = os.path.join(OUT, '%s_%s.asm' % (name, kernel))
+    t0 = time.time()
+    run = subprocess.run([fxc, '/nologo', '/T', 'cs_5_0', '/E', kernel, '/O3', '/I', '.', '/D', 'SHADER_API_D3D11=1', '/Fc', asm, rel],
+                         cwd=PLAYER, capture_output=True, text=True)
+    seconds = time.time() - t0
+    if run.returncode != 0:
+        errors = [line for line in (run.stdout + run.stderr).splitlines() if 'error' in line]
+        raise SystemExit('%s: fxc failed\n%s' % (name, '\n'.join(errors[:10])))
+    text = open(asm, encoding='utf-8', errors='replace').read()
+    temps = re.search(r'dcl_temps (\d+)', text)
+    slots = re.search(r'Approximately (\d+) instruction slots', text)
+    return {
+        'name': name, 'path': rel, 'kernel': kernel,
+        'temps': int(temps.group(1)) if temps else -1,
+        'slots': int(slots.group(1)) if slots else -1,
+        'tex': len(TEX.findall(text)),
+        'cb_indexed': len(CB_INDEXED.findall(text)),
+        'fxc_s': seconds,
+    }
+
+
+KERNEL_PRAGMA = re.compile(r'^\s*#pragma\s+kernel\s+(\w+)((?:\s+\w+)*)', re.M)
+
+
+def check_kernels(fxc, pairs):
+    """Compile every kernel of each shader as Unity does (its #pragma kernel keywords defined); print one line per kernel; 1 on any failure."""
+    failed = 0
+    for name, rel in pairs:
+        text = open(os.path.join(PLAYER, rel), encoding='utf-8', errors='replace').read()
+        for kernel, keywords in KERNEL_PRAGMA.findall(text):
+            command = [fxc, '/nologo', '/T', 'cs_5_0', '/E', kernel, '/O3', '/I', '.', '/D', 'SHADER_API_D3D11=1']
+            for keyword in keywords.split():
+                command += ['/D', keyword + '=1']
+            run = subprocess.run(command + ['/Fo', os.devnull, rel], cwd=PLAYER, capture_output=True, text=True)
+            ok = run.returncode == 0
+            failed += 0 if ok else 1
+            print('%-10s %-18s %s' % (name, kernel, 'ok' if ok else 'FAILED'))
+            if not ok:
+                print('\n'.join([line for line in (run.stdout + run.stderr).splitlines() if 'error' in line][:5]))
+    return 1 if failed else 0
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--shader", default=DEF_SHADER)
-    ap.add_argument("--pass", dest="pass_index", type=int, default=0)
-    ap.add_argument("--define", action="append", default=[])
-    ap.add_argument("--keep", action="store_true")
-    a = ap.parse_args()
-    inc, body = extract(a.shader, a.pass_index)
-    src = "\n".join(inc + body) + "\n"
-    tmp = tempfile.mkdtemp(prefix="shaderstats_")
-    hl = os.path.join(tmp, "pass%d.hlsl" % a.pass_index)
-    with open(hl, "w", encoding="utf-8") as fh:
-        fh.write(src)
-    lst = os.path.join(tmp, "pass%d.asm" % a.pass_index)
-    # /Gec: the backwards compatibility Unity's D3D11 compile uses (half globals); Unity sets its own UNITY_COMPILER_HLSL.
-    args = [find_fxc(), "/nologo", "/T", "ps_5_0", "/E", "frag", "/O3", "/Gec", "/Fc", lst,
-            "/I", CGINC, "/I", os.path.dirname(a.shader),
-            "/D", "SHADER_API_D3D11=1", "/D", "SHADER_TARGET=35", "/D", "UNITY_VERSION=201904"]
-    for d in a.define:
-        args += ["/D", d]
-    args.append(hl)
-    p = subprocess.run(args, capture_output=True, text=True)
-    if p.returncode != 0:
-        print(p.stdout[-3000:])
-        print(p.stderr[-3000:])
-        print("fxc failed; source kept at", hl)
-        return 1
-    asm = open(lst, encoding="utf-8", errors="replace").read()
-    temps = re.search(r'dcl_temps\s+(\d+)', asm)
-    idx = re.findall(r'dcl_indexableTemp\s+x(\d+)\[(\d+)\],\s*(\d+)', asm)
-    m = re.search(r'//\s*Approximately\s+(\d+)\s+instruction slots used', asm)
-    loops = len(re.findall(r'^\s*loop\b', asm, re.M))
-    samples = len(re.findall(r'^\s*sample', asm, re.M))
-    print("pass %d defines %s" % (a.pass_index, a.define or "-"))
-    print("  temp registers (float4): %s" % (temps.group(1) if temps else "?"))
-    print("  indexable temp arrays (local memory): %s" % (", ".join("x%s[%s] x %s comps" % t for t in idx) or "none"))
-    print("  instruction slots: %s, loops: %d, texture sample ops: %d" % (m.group(1) if m else "?", loops, samples))
-    print("  listing: %s" % lst)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--label', default='', help='the change this row measures')
+    parser.add_argument('--kernel', default='March')
+    parser.add_argument('--log', help='Markdown file to append one row per shader to')
+    parser.add_argument('--relink', action='store_true',
+                        help='refresh tests/WeatherPlayer/Assets/Linked from the manifests first (the product sources as they are now)')
+    parser.add_argument('--all-kernels', action='store_true',
+                        help='compile every "#pragma kernel NAME [DEFINES]" of each shader with its defines; exit 1 if any fails')
+    parser.add_argument('shaders', nargs='*', help='name=path (relative to tests/WeatherPlayer); default fs3 and product')
+    args = parser.parse_args()
+    if args.relink:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import build_weather_player
+        build_weather_player.copy_in()
+    pairs = [s.split('=', 1) for s in args.shaders] if args.shaders else list(DEFAULTS.items())
+    fxc = find_fxc()
+    if args.all_kernels:
+        return check_kernels(fxc, pairs)
+    rows = [stats(fxc, name, rel, args.kernel) for name, rel in pairs]
+    for r in rows:
+        print('%-10s %-8s temps %3d  slots %6d  tex %4d  cb[idx] %4d  fxc %.0f s' % (r['name'], r['kernel'], r['temps'], r['slots'], r['tex'],
+                                                                                 r['cb_indexed'], r['fxc_s']))
+    if args.log:
+        new = not os.path.exists(args.log)
+        with open(args.log, 'a', encoding='utf-8') as f:
+            if new:
+                f.write('| time | change | shader | kernel | dcl_temps | instruction slots | texture instr. | indexed cbuffer reads | fxc s |\n')
+                f.write('|---|---|---|---|---|---|---|---|---|\n')
+            stamp = datetime.datetime.now().strftime('%m-%d %H:%M')
+            for r in rows:
+                f.write('| %s | %s | %s | %s | %d | %d | %d | %d | %.0f |\n' % (stamp, args.label, r['name'], r['kernel'], r['temps'], r['slots'],
+                                                                              r['tex'], r['cb_indexed'], r['fxc_s']))
     return 0
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     sys.exit(main())

@@ -13,6 +13,9 @@ src/Atmospheres/Render/Layers/Core/CloudCells.cs
 # CLOUD FIELD: the clouds of the types with a form, arranged by the weather map's share and one multi-scale field; the renderer binds it every frame.
 src/Atmospheres/Render/Layers/Core/CloudField.cs
 src/Atmospheres/Render/Layers/Core/CloudFieldDrift.cs
+# the field's flow and height law, which CloudField / CloudFieldGpu name (the player did not build without them; found 2026-12-03, B4.1)
+src/Atmospheres/Render/Layers/Core/CloudFlow.cs
+src/Atmospheres/Render/Layers/Core/HeightLaw.cs
 src/Atmospheres/Render/Layers/CloudFieldGpu.cs
 src/Atmospheres/Render/Layers/LayerMapStore.cs
 src/Atmospheres/Render/Layers/LayerMapStore.GpuSlew.cs

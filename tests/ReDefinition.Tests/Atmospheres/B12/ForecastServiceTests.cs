@@ -327,12 +327,20 @@ namespace ReDefinition.Tests.Atmospheres.B12
             service.Watch(site, false);
             Await(service, site);
             double[] path = { 0.0, 2 * H, 13 * H, 14 * H, 20 * H };
+            // FS4 (9) DIAGNOSTICS (read-only, test side): per tick the wall time, WaitIdle's result, the generations and the alerts so far,
+            // printed with the result so a rare failure can be traced (FS3-CHECK 7). No behaviour change.
+            var diag = new System.Text.StringBuilder();
             foreach (double ut in path)
             {
                 env.Ut = ut;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
                 service.Tick(2.5);
-                service.WaitIdle(5000);
+                bool idle = service.WaitIdle(5000);
+                diag.Append("tick ut " + ut / H + " h: " + sw.Elapsed.TotalMilliseconds.ToString("0.0") + " ms, idle " + idle + ", generation cache "
+                    + service.Cache.Generation + " global " + WeatherHooks.ForecastGeneration + ", reused " + service.Cache.ReusedSteps + ", alerts "
+                    + raised.Count + "; ");
             }
+            Console.WriteLine("B12 diagnostics: " + diag);
             Console.WriteLine("B12 service, warp 0 -> 13 h -> 20 h: " + string.Join("; ", raised.Select(a => a.Kind + " " + a.Ut / H)));
             Assert.AreEqual(1, raised.Count(a => a.Kind == AlertKind.Approaching));
             Assert.AreEqual(1, raised.Count(a => a.Kind == AlertKind.Arrived));

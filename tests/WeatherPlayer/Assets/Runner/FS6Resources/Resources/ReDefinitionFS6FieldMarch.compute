@@ -1,0 +1,277 @@
+// FROZEN FS6 COPY (player-only, for the reproducible scene fs6-field): unity/Assets/ReDefinitionAtmospheres/Shaders/
+// ReDefinitionAtmospheresFieldMarch.compute as of 2026-12-06 (the FS6 product state at the FS6 freeze, before FS7 changes the product);
+// changed: the include (ReDefinitionAtmospheresFieldMarchBodyFs6.cginc), the resource name (ReDefinitionFS6FieldMarch) and this header.
+// The knob computes (ReDefinitionAtmospheresFieldMarchFs5Form.compute: MarchFs5; ReDefinitionAtmospheresFieldMarchKnobs.compute:
+// MarchLightFs5, MarchLightCheap) are NOT frozen: the frozen scene runs the product kernels only (no knob fields). FS7 changes the product
+// code; the product shader is the unity file.
+//
+// S0 FS1 / FS2 / FS3 march pass over the ONE density field (CloudDensityField.cginc + P05's shared loop). Host: the player scene
+// fs3-field (tests/WeatherPlayer/Assets/Runner/FS3FieldScene.cs).
+// Kernels:
+//   March       in: _MarchDistance (R32F merged distance). out: _MarchColour (RGBAHalf: premultiplied colour in the display law, a), _MarchStats
+//               (d_c, field queries, cap hit, entries), _MarchSteps (debug). _FsStrip.z = 1 writes linear radiance.
+//               FS3 INTERLEAVE (S0-PLAN FS3 (2)): _FsInterleave.x = cell size n (1 = every pixel, 2, 3), y = this frame's slot 0..n^2 - 1;
+//               the dispatch is COMPACT, (W / n) x (H / n) threads, thread (i, j) -> pixel (n i + slot % n, n j + slot / n); _FsStrip.xy is
+//               then in lattice units. The other pixels keep stale values that Accumulate never reads as current.
+//   Accumulate  FS3 TEMPORAL RECONSTRUCTION (own code; the techniques studied in TVC / EVE's reconstruction, see the credits; Karis 2014
+//               neighbourhood clamp): per pixel
+//               - the nearest marched lattice sample m0 and the 3 x 3 lattice samples around it, step n, counted only where the merged
+//                 (scene) distance is within 10 % of the pixel's (DEPTH-AWARE clamp); their min / max box;
+//               - a fresh estimate: the pixel's own new sample where marched, else the bilinear interpolation of the 4 lattice samples around
+//                 it (the counted ones);
+//               - the history at the reprojected position (point at d_c moved by the cloud's own motion _FsCloudShift, then into the previous
+//                 camera; the direction where clear), read by a 4 x 4 CATMULL-ROM filter (_FsTemporal.z = 1: point read, the control) and
+//                 limited to its 2 x 2 nearest texels (no ringing), then clamped to the box. No far relaxation;
+//               - REJECTION by distance: the history's d_c (_FsHistDist) against this frame's (|change| > 10 %, or cloud appearing /
+//                 vanishing) pulls the result to the fresh estimate;
+//               - marched: lerp(history, new, max(weight, reject)); unmarched: lerp(history, fresh, 0.5 reject); no history: fresh.
+//                 FS4 (5) (_FsTemporal2): no 2 x 2 clamp of the history read; the new-sample weight ramps up with the reprojection offset
+//                 of the pixel's own cloud point (d_c; the motion at the cloud distance). FS6 (3): the FS5 unmarched-pixel blend toward the
+//                 lattice-bilinear value (_FsTemporal3) and its sharper cubic are removed (FS5-CHECK 3d: a lattice-upsampling blur).
+//               FS3-PLAUSIBILITY: an unmarched pixel's d_c is the mean over the CLOUDY lattice samples (cloudy when their bilinear weight share
+//               >= 0.5, else MARCH_FAR) (C1); _FsTemporal.w = 1 clamps to the 2 x 2 lattice samples around the pixel instead of 3 x 3 (R1,
+//               measurement variant); the cloud shift is per band by d_c's altitude (R2). No motion-vector rejection (distance only).
+//   Probe       the field at listed chart points (twin parity); _FsProbeDir sets the ray direction and step (R4: the two-tap heap read).
+//   (The knob kernels: MarchFs5 in ReDefinitionAtmospheresFieldMarchFs5Form.compute; MarchLightFs5, MarchLightCheap in
+//   ReDefinitionAtmospheresFieldMarchKnobs.compute.)
+//   StageDump   the stages at the probe points (diagnostic; FS6: the dome N's stages, _FsForm6.x = 1 the FS5 stages).
+//   LightFill   FS6 (7): the light volume's fill (CloudFieldLight.cginc): thread (i, j, s) fills voxel (i, j) of the global slice
+//               g = (_FsLvFill.x + s) mod (cascades x slices) (cascade g / slices, slice g mod slices) with exp(-tau / k) of a sun march
+//               (FieldLvFillTau) from the voxel centre; dispatch (128 / 8, 128 / 8, _FsLvFill.y). CPU twin FieldLightVolume.FillTau.
+//               g_fsForm stays -1 there: the fill follows the N the run selects (_FsForm6.x), so it matches March or MarchFs5.
+//   _FsMeasure (MEASUREMENT ONLY): y = 1 empties the field.
+
+#pragma kernel March
+#pragma kernel Accumulate
+#pragma kernel Probe
+#pragma kernel StageDump
+#pragma kernel LightFill
+// FS6: the knob march kernels (MarchFs5, MarchLightFs5, MarchLightCheap) are in ReDefinitionAtmospheresFieldMarchKnobs.compute; the
+// field include, the pass's resources, the interleave helpers and MarchBody are shared through ReDefinitionAtmospheresFieldMarchBody.cginc.
+
+#include "ReDefinitionAtmospheresFieldMarchBodyFs6.cginc"
+
+// FS6 (8): the product march over the dome N (g_fsForm 0: only that N is compiled in)
+[numthreads(8, 8, 1)]
+void March(uint3 id : SV_DispatchThreadID)
+{
+    g_fsForm = 0;
+    MarchBody(id);
+}
+
+float2 FsProject(float3 x, float4 fwd, float4 right, float4 up)
+{
+    float z = dot(x, fwd.xyz);
+    return float2(dot(x, right.xyz) / (z * right.w), dot(x, up.xyz) / (z * up.w)) * 0.5 + 0.5;
+}
+
+float FsCatmullRomW(float x, int i)
+{
+    // weights of taps at -1, 0, 1, 2 for fraction x (Catmull-Rom, tension 0.5)
+    float x2 = x * x, x3 = x2 * x;
+    return i == 0 ? 0.5 * (-x3 + 2.0 * x2 - x) : (i == 1 ? 0.5 * (3.0 * x3 - 5.0 * x2 + 2.0) : (i == 2 ? 0.5 * (-3.0 * x3 + 4.0 * x2 + x) : 0.5 * (x3 - x2)));
+}
+
+// History at uv: Catmull-Rom 4 x 4 (point loads), limited to the 2 x 2 nearest texels; or the nearest texel (control).
+float4 FsHistory(float2 uv, int2 size)
+{
+    float2 g = uv * size - 0.5;
+    int2 i0 = (int2)floor(g);
+    float2 f = g - i0;
+    if (_FsTemporal.z > 0.5) return _FsHistory.Load(int3(clamp((int2)floor(uv * size), 0, size - 1), 0));
+    float4 sum = 0.0, lo = 1e30, hi = -1e30;
+    [unroll]
+    for (int j = 0; j < 4; j++)
+    {
+        float wy = FsCatmullRomW(f.y, j);
+        [unroll]
+        for (int i = 0; i < 4; i++)
+        {
+            int2 q = clamp(i0 + int2(i - 1, j - 1), 0, size - 1);
+            float4 v = _FsHistory.Load(int3(q, 0));
+            sum += FsCatmullRomW(f.x, i) * wy * v;
+            if (i >= 1 && i <= 2 && j >= 1 && j <= 2)
+            {
+                lo = min(lo, v);
+                hi = max(hi, v);
+            }
+        }
+    }
+    // FS4 (5): _FsTemporal2.x = 1 drops the 2 x 2 clamp (FS3-CHECK 6: at edges it turned the read bilinear, the main blur source); the
+    // depth-aware lattice box still clamps the ringing. Non-negative alpha / colour kept.
+    if (_FsTemporal2.x > 0.5) return max(sum, 0.0);
+    return clamp(sum, lo, hi);
+}
+
+[numthreads(8, 8, 1)]
+void Accumulate(uint3 id : SV_DispatchThreadID)
+{
+    int2 px = (int2)id.xy;
+    int2 size = int2(_MarchTarget.xy);
+    if (px.x >= size.x || px.y >= size.y) return;
+    int n = FsCell();
+    int2 slot = FsSlot();
+    bool marched = FsMarchedThisFrame(px);
+    float4 cur = _MarchColour[px];
+    float sceneD = _MarchDistance.Load(int3(px, 0));
+    // the lattice point at or below px per axis, and the nearest one
+    int2 r = ((px - slot) % n + n) % n;
+    int2 base = px - r;
+    int2 m0 = base + int2(r.x * 2 > n ? n : 0, r.y * 2 > n ? n : 0);
+    // depth-aware box: the 3 x 3 lattice samples around m0 (default), or (_FsTemporal.w = 1, MEASUREMENT variant, FS3-PLAUSIBILITY R1)
+    // the 2 x 2 lattice samples around px (base + {0, n})
+    float4 lo = 1e30, hi = -1e30;
+    float cnt = 0.0;
+    bool box2 = _FsTemporal.w > 0.5;
+    [unroll]
+    for (int dy = -1; dy <= 1; dy++)
+    [unroll]
+    for (int dx = -1; dx <= 1; dx++)
+    {
+        int2 q = box2 ? base + int2(max(dx, 0), max(dy, 0)) * n : m0 + int2(dx, dy) * n;
+        if (box2 && (dx < 0 || dy < 0)) continue;
+        if (any(q < 0) || any(q >= size)) continue;
+        float qd = _MarchDistance.Load(int3(q, 0));
+        if (abs(qd - sceneD) > 0.1 * max(sceneD, 1e-3)) continue;
+        float4 v = _MarchColour[q];
+        lo = min(lo, v);
+        hi = max(hi, v);
+        cnt += 1.0;
+    }
+    // fresh estimate: own sample, else bilinear over the 4 lattice samples around px (counted ones). FS3-PLAUSIBILITY C1: d_c is averaged
+    // over the CLOUDY counted samples only (a clear ray carries MARCH_FAR); the pixel counts as cloudy when the cloudy weight share is
+    // >= 0.5, else its d_c is MARCH_FAR
+    float4 fresh = cur;
+    float dcNow = _MarchStats[px].x;
+    if (!marched)
+    {
+        float2 fr = (float2)r / n;
+        float4 acc = 0.0;
+        float wsum = 0.0, dsum = 0.0, wcl = 0.0, wall = 0.0;
+        [unroll]
+        for (int k = 0; k < 4; k++)
+        {
+            int2 o = int2(k & 1, k >> 1);
+            int2 q = base + o * n;
+            if (any(q < 0) || any(q >= size)) continue;
+            float qd = _MarchDistance.Load(int3(q, 0));
+            if (abs(qd - sceneD) > 0.1 * max(sceneD, 1e-3)) continue;
+            float wb = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
+            float wq = wb + 1e-4;
+            acc += wq * _MarchColour[q];
+            wsum += wq;
+            float dq = _MarchStats[q].x;
+            wall += wb;
+            if (dq < 0.5 * MARCH_FAR)
+            {
+                dsum += wb * dq;
+                wcl += wb;
+            }
+        }
+        int2 mc = clamp(m0, 0, size - 1);
+        fresh = wsum > 0.0 ? acc / wsum : _MarchColour[mc];
+        if (wsum > 0.0) dcNow = (wcl > 0.0 && wcl >= 0.5 * wall) ? dsum / wcl : MARCH_FAR;
+        else dcNow = _MarchStats[mc].x;
+    }
+    float4 outv = fresh;
+    float rejected = 0.0;
+    if (_FsTemporal.y > 0.5 && cnt > 0.0)
+    {
+        float3 d = MarchRay(float2(px) + 0.5);
+        float2 uv;
+        bool cloudNow = dcNow < 0.5 * MARCH_FAR;
+        // the cloud's own motion per band (FS3-PLAUSIBILITY R2): the layers overlap in height, so the band is the one with the larger map
+        // cover at d_c's chart point
+        float3 shift = _FsCloudShift.xyz;
+        if (cloudNow)
+        {
+            float4 mp = FieldMap(FieldChart(dcNow, d, MarchB(d)).xy);
+            if (mp.g > mp.r) shift = _FsCloudShift2.xyz;
+        }
+        if (cloudNow) uv = FsProject(d * dcNow - shift + _FsPrevDelta.xyz, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
+        else uv = FsProject(d, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
+        if (all(uv >= 0.0) && all(uv <= 1.0))
+        {
+            // the reprojection offset in px and its ramp from z to 2 z (FS4 (5)); 0 for a static camera (jitter < 0.5 px). It is the
+            // screen motion AT THE CLOUD DISTANCE: uv is the previous-frame position of the pixel's own cloud point d x d_c (moved by the
+            // band's wind), not of a point at a fixed distance; a clear pixel uses its direction (rotation only).
+            float motion = length(uv * size - (float2(px) + 0.5));
+            float ramp = _FsTemporal2.z > 0.0 ? saturate((motion - _FsTemporal2.z) / max(_FsTemporal2.z, 1e-3)) : 0.0;
+            float4 h = clamp(FsHistory(uv, size), lo, hi);
+            float dHist = _FsHistDist.Load(int3(clamp((int2)floor(uv * size), 0, size - 1), 0));
+            bool cloudHist = dHist < 0.5 * MARCH_FAR;
+            float reject = (cloudNow != cloudHist) ? 1.0 : ((cloudNow && abs(dHist - dcNow) > 0.1 * dcNow) ? 1.0 : 0.0);
+            rejected = reject;
+            // FS4 (5): a higher new-sample weight under motion (the reprojection offset in px, ramped from z to 2 z)
+            float wNew = _FsTemporal.x;
+            if (_FsTemporal2.y > 0.0) wNew = lerp(_FsTemporal.x, _FsTemporal2.y, ramp);
+            // unmarched pixels: the history, pulled to the fresh lattice value only by the rejection (FS4 rule)
+            outv = marched ? lerp(h, cur, max(wNew, reject)) : lerp(h, fresh, 0.5 * reject);
+        }
+    }
+    if (!all(outv == outv)) outv = 0.0;
+    _FsRejectOut[px] = rejected;
+    _FsAccum[px] = outv;
+    _FsAccumDist[px] = dcNow;
+}
+
+RWTexture3D<float> _FsLvOut;   // FS6 (7): the light volume as the fill writes it (the same texture as _FsLv)
+
+[numthreads(8, 8, 1)]
+void LightFill(uint3 id : SV_DispatchThreadID)
+{
+    int n = (int)_FsLvGrid.z, nz = (int)_FsLvGrid.w;
+    if ((int)id.x >= n || (int)id.y >= n || (float)id.z >= _FsLvFill.y) return;
+    int g = ((int)_FsLvFill.x + (int)id.z) % (max((int)(_FsLvInfo.x + 0.5), 1) * nz);
+    int c = g / nz, k = g - c * nz;
+    float vox = FieldLvVoxel(c);
+    float dz = (_FsLvZ.y - _FsLvZ.x) / nz;
+    float3 p = float3(FieldLvOrigin(c) + (float2(id.xy) + 0.5) * vox, _FsLvZ.x + (k + 0.5) * dz);
+    float tau = FieldLvFillTau(p, vox);
+    _FsLvOut[uint3(id.xy, (uint)g)] = max(exp(-tau / _FsLvZ.w), FS_LV_MIN_STORED);
+}
+
+[numthreads(64, 1, 1)]
+void Probe(uint3 id : SV_DispatchThreadID)
+{
+    g_fsForm = 0;   // FS6: the parity of the product (dome) N
+    if (id.x >= _FsProbeCount) return;
+    float4 in4 = _FsProbeIn[id.x];
+    float clearM;
+    g_fsStage = float4(0.0, 0.0, 0.0, 0.0);
+    float3 v = dot(_FsProbeDir.xyz, _FsProbeDir.xyz) > 0.5 ? _FsProbeDir.xyz : float3(0.0, 0.0, 1.0);
+    float4 s = FieldSample(in4.xyz, in4.w, _FsProbeDir.w, v, true, clearM);
+    _FsProbeOut[id.x] = s;
+    _FsProbeClear[id.x] = clearM;
+    _FsProbeStage[id.x] = g_fsStage;
+}
+
+// STAGE DUMP (diagnostic; FS6: the dome N's stages, twin DensityFieldSlice.ShareN6): per point 6 float4 (vertical ray, delta 0):
+// 0 footprint lod, billow lod (scale 1), w, type | 1 map read | 2 footprint read (g / sqrt V, G, cluster, lump) | 3 D, excess e, dome q,
+// billow displacement | 4 share c, 0, 0, 0 | 5 q.xy, 0, 0. The type is the first with map cover at p.
+[numthreads(64, 1, 1)]
+void StageDump(uint3 id : SV_DispatchThreadID)
+{
+    g_fsForm = 0;
+    if (id.x >= _FsProbeCount) return;
+    uint o = id.x * 6;
+    for (uint z0 = 0; z0 < 6; z0++) _FsDump[o + z0] = 0.0;
+    float4 in4 = _FsProbeIn[id.x];
+    float3 p = in4.xyz;
+    float4 m = FieldMap(p.xy);
+    int type = m.x > 0.0 ? 0 : (m.y > 0.0 ? 1 : -1);
+    float w = max(in4.w, 1e-6);
+    _FsDump[o] = float4(type >= 0 ? FieldFootLod(type, w) : 0.0, FieldBillowLod(0, w), w, type);
+    _FsDump[o + 1] = m;
+    if (type < 0) return;
+    float2 adv = p.xy - _FsWind[type].xy;
+    float4 wm = FieldMap(adv);
+    float2 q = adv + (wm.zw * 2.0 - 1.0) * _FsMapInfo.w;
+    g_fsN6Foot = 0.0;
+    g_fsN6Stage = 0.0;
+    float c = FieldShareN6(type, type == 0 ? m.x : m.y, q, p.z, w, 0.0, true);
+    _FsDump[o + 2] = g_fsN6Foot;
+    _FsDump[o + 3] = g_fsN6Stage;
+    _FsDump[o + 4] = float4(c, 0.0, 0.0, 0.0);
+    _FsDump[o + 5] = float4(q, 0.0, 0.0);
+}

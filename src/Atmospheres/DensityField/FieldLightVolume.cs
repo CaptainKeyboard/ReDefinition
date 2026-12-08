@@ -1,0 +1,449 @@
+using System;
+
+namespace ReDefinition.Atmospheres.DensityField
+{
+    // CASCADED LIGHT VOLUME: per voxel the optical depth along the light direction l (FieldLight.Direction) UP to the volume's top z_top and
+    // DOWN to its base z_base, filled from the field. CPU twin of the LightFill kernel (ReDefinitionAtmospheresFieldMarch.compute) and
+    // FieldLvRead / FieldLvLevel (CloudFieldLight.cginc). Our own design after our 11-21 LV1 (commit b321e9df: LightVolume.cs,
+    // ReDefinitionAtmospheresCloudLight.cginc) and the technique of Schneider 2023 (Nubis^3, PDF p. 151: voxels of summed density refreshed
+    // every 8 frames, long-distance shadows); the nested camera-centred windows of growing voxel size follow the clipmap idea (Tanner,
+    // Migdal and Jones 1998) and cascaded shadow maps (Engel 2006); see the credits.
+    // LAYOUT: Cascades cascades c = 0 .. 5 of GridN x GridN x GridNz voxels, voxel VoxelOf(c) = VoxelM0 4^c horizontally (windows of 2.5,
+    //   10, 40, 160, 640, 2560 km), all over [z_base, z_top] (the whole vertical range in which the field can hold cloud, ShellRange), in the
+    //   field's chart frame (x east, y north, z altitude), each window about the same centre (the camera's chart point), snapped to its own
+    //   voxels. ONE 3D texture RGHalf of GridN x GridN x (GridNz Cascades) (cascade c in slices [GridNz c, GridNz (c + 1)), 12 MB). Stored:
+    //   (exp(-up / StoreK), exp(-down / StoreK)) (a half's normal range from MinStored: tau up to 38.8); the hardware's trilinear read
+    //   interpolates the stored values within one cascade, the reader decodes. Interpolating the encoded value biases the read toward the
+    //   smaller optical depth across a shadow edge (between tau 0 and 20: 2.75 at the midpoint instead of 10).
+    // FILL per voxel: two marches from the voxel centre along +l (to z_top) and -l (to z_base): n = clamp(ceil(path / voxel), 1, FillTapsMax)
+    //   equal taps of the density entry point, each at the footprint max(voxel, len / 2) (a tap stands for its whole length).
+    // SCHEDULE: SlicesPerFrame (4) of the GridNz (32) slices of a cascade per fill round-robin; c0 - c2 fill in every frame (every slice
+    //   once in 8 frames), c3 - c5 in every 2nd / 4th / 8th frame, staggered (FS9 (5a), FirstSlice(c, frame)); a new lay fills all slices
+    //   at once.
+    // READ (Level, Read): the cascade LEVEL lambda at a point for a footprint w is max(lambda_pos, lambda_foot):
+    //   lambda_pos = c + (1 - w_c) for the finest cascade c whose window weight w_c > 0 (w_c = saturate(distance of the bilinear footprint
+    //     to c's edge / FadeVoxels)); Cascades outside every window;
+    //   lambda_foot = max(0, log4(w / VoxelM0)) (no cascade finer than the footprint);
+    //   the read is (1 - f) R(c0) + f R(c0 + 1), c0 = floor(lambda), f = lambda - c0, R(Cascades) = 0: continuous in the point and in w,
+    //   no window edge (each cascade fades into the next coarser one, which holds the point in its core).
+    internal sealed class FieldLightVolume
+    {
+        internal const int GridN = 128, GridNz = 32, Cascades = 6, SlicesPerFrame = 4, FillTapsMax = 16;
+        internal const float CascadeRatio = 4f, StoreK = 4f, MinStored = 6.2e-5f, FadeVoxels = 4f;
+        // FS13 (1) THE LIGHT'S LENGTHS BY THE CLOUD SCALE (FS12-REPORT 4.3): the finest voxel resolves the clouds' lobes and self-shadow, whose
+        // size follows the cloud heights (the billow period comes from the dome height, H-geo), so it is a REFERENCE length / s_v: VoxelDesignM
+        // (FS7-FS12's 19.53125 m) at the s_v it was chosen at (3.0), i.e. 58.59375 reference m, / the product's s_v (ScaleSheet.ProductVariant;
+        // the host uploads it as _FsLvGrid.x). At s_v 3.5: 16.74 m. The knob fields of other sheets keep the product's light lengths (named).
+        internal const float VoxelDesignM = 19.53125f, VoxelDesignSv = 3f;
+        internal static readonly float VoxelM0 = (float)(VoxelDesignM * VoxelDesignSv /
+            ReDefinition.Atmospheres.BodyParameters.ScaleSheet.VerticalScale(ReDefinition.Atmospheres.BodyParameters.ScaleSheet.ProductVariant));
+
+        internal readonly float ZBaseM, ZTopM;
+        // the light direction (FieldLight.Direction of the sun)
+        internal readonly float LightX, LightY, LightZ;
+        // per cascade the window's origin (chart m): the lower-left corner, a whole number of the cascade's voxels
+        internal readonly float[] OriginX = new float[Cascades], OriginY = new float[Cascades];
+
+        internal float DzM { get { return (ZTopM - ZBaseM) / GridNz; } }
+
+        // FS12 review (2) MEASUREMENT: the window fade in voxels for the CPU pictures (NaN = FadeVoxels, the product's)
+        internal static float FadeOverride = float.NaN;
+
+        // The voxel of cascade c (m): VoxelM0 4^c (exact in float).
+        internal static float VoxelOf(int c)
+        {
+            float v = VoxelM0;
+            for (int i = 0; i < c; i++) v *= CascadeRatio;
+            return v;
+        }
+
+        // The voxel at a fractional level (m): VoxelM0 CascadeRatio^lambda.
+        internal static float VoxelAt(float level)
+        {
+            return VoxelM0 * (float)Math.Pow(2.0, Log2Ratio * level);
+        }
+
+        internal static readonly float Log2Ratio = (float)(Math.Log(CascadeRatio) / Math.Log(2.0));
+
+        // The vertical range in which the field can hold cloud: from the lowest lowered base (BaseM - LumpClamp BaseLumpM) to the highest
+        // top, each widened by half the type's band (DensityFieldSlice.ShareN6's layer test at delta 0).
+        internal static void ShellRange(DensityFieldSlice f, out float zBaseM, out float zTopM)
+        {
+            zBaseM = float.MaxValue;
+            zTopM = float.MinValue;
+            foreach (FieldType t in f.Types)
+            {
+                zBaseM = Math.Min(zBaseM, t.BaseM - DensityFieldSlice.LumpClamp * t.BaseLumpM - 0.5f * t.BandM);
+                zTopM = Math.Max(zTopM, t.TopM + 0.5f * t.BandM);
+            }
+        }
+
+        // FS12 (3) THE WINDOWS' CENTRE FOR A VIEW. A camera at or below the volume's top (ground, near and in-layer views): its own chart
+        // point (FS8 - FS11's rule, unchanged; the nearest cloud is about the camera). A camera above it (flight, orbit): the MIDPOINT (chart)
+        // between the NEAREST VISIBLE LAYER POINT (the nearest hit of the frame's nine rays, corners, edge centres and centre, with the sphere
+        // at the volume's mid height zMidM: where the view's footprints are smallest) and the LOOK-AT POINT (the centre ray's hit), so the
+        // visible layer between them lies inside one window and no window edge crosses the frame's middle; the nearest point alone where the
+        // centre ray misses the layer; the camera's own chart point where no ray hits. Before (FS11) every view used the camera's chart point:
+        // at orbit_slant / limb the visible clouds lay 100 - 300 km from the sub-camera point, in the 5 - 20 km voxels of cascades 4 / 5 or on a
+        // window's edge (FS12-REPORT 1 (3): the squared cu_high patch); the nearest point alone left the c3 window's edge across the patch
+        // (FS12 CPU picture f3_slant_laycentre). The host (FieldScene.LayLight) and the CPU pictures (Fs12Explore) call this one function.
+        internal static void LayCentre(CloudRender.MarchCamera cam, CloudRender.PlaceFrame place, float zTopM, float zMidM, out float cx, out float cy)
+        {
+            double x, y, z;
+            place.Chart(cam.Position, out x, out y, out z);
+            cx = (float)x;
+            cy = (float)y;
+            if (!(z > zTopM)) return;
+            double r = place.RadiusM + zMidM, best = double.MaxValue, nx = x, ny = y, mx = 0.0, my = 0.0;
+            bool any = false, mid = false;
+            for (int j = 0; j < 3; j++)
+            for (int i = 0; i < 3; i++)
+            {
+                CloudRender.Double3 d = cam.Ray(0.5 * i * cam.Width, 0.5 * j * cam.Height);
+                double b = CloudRender.Double3.Dot(cam.Position, d), c = CloudRender.Double3.Dot(cam.Position, cam.Position) - r * r, disc = b * b - c;
+                if (disc < 0.0) continue;
+                double t = -b - Math.Sqrt(disc);
+                if (!(t > 0.0)) continue;
+                place.Chart(cam.Position + d * t, out x, out y, out z);
+                if (i == 1 && j == 1)
+                {
+                    mid = true;
+                    mx = x;
+                    my = y;
+                }
+                if (t < best)
+                {
+                    best = t;
+                    any = true;
+                    nx = x;
+                    ny = y;
+                }
+            }
+            if (!any) return;
+            cx = (float)(mid ? 0.5 * (nx + mx) : nx);
+            cy = (float)(mid ? 0.5 * (ny + my) : ny);
+        }
+
+        // Lays every cascade's window around the chart point (cx, cy): whole voxels, the point in the middle; (sx, sy, sz) the sun.
+        internal FieldLightVolume(float cx, float cy, float zBaseM, float zTopM, float sx, float sy, float sz)
+        {
+            ZBaseM = zBaseM;
+            ZTopM = zTopM;
+            FieldLight.Direction(sx, sy, sz, out LightX, out LightY, out LightZ);
+            CameraX = cx;
+            CameraY = cy;
+            for (int c = 0; c < Cascades; c++)
+            {
+                float v = VoxelOf(c);
+                OriginX[c] = ((float)Math.Floor(cx / v) - GridN / 2) * v;
+                OriginY[c] = ((float)Math.Floor(cy / v) - GridN / 2) * v;
+            }
+        }
+
+        internal static float Encode(float tau)
+        {
+            return Math.Max((float)Math.Exp(-tau / StoreK), MinStored);
+        }
+
+        internal static float Decode(float v)
+        {
+            return -StoreK * (float)Math.Log(Math.Max(v, MinStored));
+        }
+
+        internal void VoxelCentre(int c, int i, int j, int k, out float x, out float y, out float z)
+        {
+            float v = VoxelOf(c);
+            x = OriginX[c] + (i + 0.5f) * v;
+            y = OriginY[c] + (j + 0.5f) * v;
+            z = ZBaseM + (k + 0.5f) * DzM;
+        }
+
+        // The fill of one voxel of cascade c (the LightFill kernel): the optical depths up and down from the centre.
+        internal void FillTau(int c, int i, int j, int k, FieldLight.Extinction ext, out float up, out float down)
+        {
+            float x, y, z;
+            VoxelCentre(c, i, j, k, out x, out y, out z);
+            DirectTau(ext, x, y, z, FillFootM(c, x, y), out up, out down);
+        }
+
+        // The fill's marches from any point (also the CPU checks' "direct march at the read point"). The tap length is at most the voxel and
+        // at most FillSlices slices of the volume along l (DzM FillSlices / mu0): the vertical structure (cloud tops, bases) is resolved at
+        // every cascade (FS8: with the voxel alone a coarse cascade took one tap over the whole path and smeared the deck's top upward).
+        internal void DirectTau(FieldLight.Extinction ext, float x, float y, float z, float footM, out float up, out float down)
+        {
+            float stepM = Math.Min(footM, FillSlices * DzM / FieldLight.Mu0(LightZ));
+            up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(ZTopM, z, LightZ), footM, stepM);
+            down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(ZBaseM, z, LightZ), footM, stepM);
+        }
+
+        // FS13 (b) THE COLUMN'S UNION COVER (twin CloudFieldLight.cginc FieldLvFillTau's third channel): the fill's own taps (both marches)
+        // as covers c_vol, their largest saturate(c): the share of the voxel's footprint whose column along l holds cloud (a lower bound of
+        // the union; one Cu layer: the body's projected cover). SunTau divides the column's optical depth by it (the in-cloud column).
+        internal void FillTau(int c, int i, int j, int k, FieldLight.Cover cover, out float up, out float down, out float union)
+        {
+            float x, y, z;
+            VoxelCentre(c, i, j, k, out x, out y, out z);
+            // (FS14 phase F (1): a box mean of the finer cascade's fills was built and REMOVED (coordinator 12-08): the read jump at the
+            // window edge was the same with and without it (0.045 / 0.099 on two fields), at x1.74 fill taps, ~+0.23 ms; FS14-REPORT F1)
+            DirectTau(cover, x, y, z, FillFootM(c, x, y), out up, out down, out union);
+        }
+
+        // FS14 phase E (2) THE CASCADE HANDOVER (twin ReDefinitionAtmospheresFieldMarchBody.cginc FieldLightFillBody / CloudFieldLight.cginc
+        // FieldLvFillFoot): cascade c >= 1 fills with the finer cascade's query footprint inside the finer window and blends to its own over
+        // HandoverVoxels of its voxels outside it (geometric in the footprint: VoxelOf(c - 1) x CascadeRatio^t, t = saturate(Chebyshev distance
+        // outside the finer window / (HandoverVoxels VoxelOf(c)))). Measured (FS14 phase D): inside a tall cloud c0's footprint-16.7 m depth
+        // was 34 and c1's footprint-67 m depth 17 at the same point: the read jumped at c0's window edge (0.082 against 0.02); with the
+        // handover c1 holds c0's definition where c0 fades out and changes to its own only over ~0.5 km.
+        internal const float HandoverVoxels = 8f;
+
+        internal float FillFootM(int c, float x, float y)
+        {
+            float v = VoxelOf(c);
+            if (c < 1) return v;
+            float vc = VoxelOf(c - 1), ext = GridN * vc;
+            float dx = Math.Max(Math.Max(OriginX[c - 1] - x, x - (OriginX[c - 1] + ext)), 0f);
+            float dy = Math.Max(Math.Max(OriginY[c - 1] - y, y - (OriginY[c - 1] + ext)), 0f);
+            float t = Math.Max(0f, Math.Min(1f, Math.Max(dx, dy) / (HandoverVoxels * v)));
+            return vc * (float)Math.Pow(CascadeRatio, t);
+        }
+
+        internal void DirectTau(FieldLight.Cover cover, float x, float y, float z, float footM, out float up, out float down, out float union)
+        {
+            float stepM = Math.Min(footM, FillSlices * DzM / FieldLight.Mu0(LightZ));
+            float uu, ud;
+            up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(ZTopM, z, LightZ), footM, stepM, out uu);
+            down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(ZBaseM, z, LightZ), footM, stepM, out ud);
+            union = Math.Max(uu, ud);
+        }
+
+        // March's taps with the cover query: tau = sum c k len, union = max saturate(c) (c k NaN: 0, the cover's guard).
+        internal static float MarchUnion(FieldLight.Cover cover, float x, float y, float z, float dx, float dy, float dz, float path, float footM,
+            float stepM, out float union)
+        {
+            union = 0f;
+            if (!(path > 0f)) return 0f;
+            int n = Math.Min(FillTapsMax, Math.Max(1, (int)Math.Ceiling(path / (stepM > 0f ? stepM : footM))));
+            float len = path / n, tau = 0f, w = Math.Max(footM, 0.5f * len);
+            for (int t = 0; t < n; t++)
+            {
+                float m = (t + 0.5f) * len, k, beta;
+                float cv = cover(x + dx * m, y + dy * m, z + dz * m, w, 0f, out k, out beta);
+                tau += cv * k * len;
+                union = Math.Max(union, Math.Max(0f, Math.Min(1f, cv)));
+            }
+            return tau;
+        }
+
+        // FS13 (b): the stored triple (Encode(up), Encode(down), union) of a voxel (the CPU twin of the fill's texel).
+        internal float[] FillStored(int c, int i, int j, int k, FieldLight.Cover cover)
+        {
+            float up, down, union;
+            FillTau(c, i, j, k, cover, out up, out down, out union);
+            return new[] { Encode(up), Encode(down), union };
+        }
+
+        // the fill tap's longest vertical extent in slices
+        internal const float FillSlices = 2f;
+
+        // n = clamp(ceil(path / stepM), 1, FillTapsMax) equal taps at the footprint max(footM, len / 2) (stepM: footM unless given).
+        internal static float March(FieldLight.Extinction ext, float x, float y, float z, float dx, float dy, float dz, float path, float footM,
+            float stepM = 0f)
+        {
+            if (!(path > 0f)) return 0f;
+            int n = Math.Min(FillTapsMax, Math.Max(1, (int)Math.Ceiling(path / (stepM > 0f ? stepM : footM))));
+            float len = path / n, tau = 0f, w = Math.Max(footM, 0.5f * len);
+            for (int t = 0; t < n; t++)
+            {
+                float m = (t + 0.5f) * len;
+                tau += ext(x + dx * m, y + dy * m, z + dz * m, w) * len;
+            }
+            return tau;
+        }
+
+        // This frame's first slice: SlicesPerFrame consecutive slices from frame x SlicesPerFrame (mod GridNz) (the full-rate cascades).
+        internal static int FirstSlice(int frame)
+        {
+            return (int)(((long)frame * SlicesPerFrame) % GridNz);
+        }
+
+        // FS9 (5a) THE FILL SCHEDULE BY CASCADE: cascades c < FullRateCascades (c0 .. c2) fill SlicesPerFrame slices in every frame (every
+        // slice once in GridNz / SlicesPerFrame = 8 frames); a coarse cascade c >= 3 fills SlicesPerFrame slices only in every FillPeriod(c) =
+        // 2^(c - 2)-th frame (c3 every 2nd, c4 every 4th, c5 every 8th: every slice once in 16 / 32 / 64 frames), STAGGERED by FillPhase(c) =
+        // 2^(c - 3) - 1 (c3 on frames 0 mod 2, c4 on 1 mod 4, c5 on 3 mod 8), so no two coarse cascades fill in one frame (at most four of the
+        // six cascades per frame). The voxel function is unchanged (exact): only when a voxel is refreshed changes. Coarse voxels (1.25 - 20
+        // km) move far less than a voxel in the 0.03 - 0.13 s (at 60 fps) between their refreshes. A lay fills every slice at once.
+        internal const int FullRateCascades = 3;
+        // frames until every slice of every cascade is refreshed (c5: 8 refreshes x 8 frames)
+        internal const int FullRefreshFrames = GridNz / SlicesPerFrame << (Cascades - 1 - FullRateCascades + 1);
+
+        internal static int FillPeriod(int c)
+        {
+            return c < FullRateCascades ? 1 : 1 << (c - FullRateCascades + 1);
+        }
+
+        internal static int FillPhase(int c)
+        {
+            return c < FullRateCascades ? 0 : (FillPeriod(c) >> 1) - 1;
+        }
+
+        // Cascade c's first slice in this frame, or -1 when the cascade is not filled in this frame (the GPU's _FsLvOrigin[c].w).
+        internal static int FirstSlice(int c, int frame)
+        {
+            int p = FillPeriod(c);
+            long u = (long)frame - FillPhase(c);
+            if ((u % p + p) % p != 0) return -1;
+            long fills = u >= 0 ? u / p : -((-u + p - 1) / p);
+            return (int)(((fills * SlicesPerFrame) % GridNz + GridNz) % GridNz);
+        }
+
+        // Cascade c's window weight at (x, y): saturate(distance of the bilinear footprint to the edge / FadeVoxels).
+        internal float WindowWeight(int c, float x, float y)
+        {
+            float v = VoxelOf(c);
+            float gx = (x - OriginX[c]) / v - 0.5f, gy = (y - OriginY[c]) / v - 0.5f;
+            float d = Math.Min(Math.Min(gx, GridN - 1f - gx), Math.Min(gy, GridN - 1f - gy));
+            return Math.Max(0f, Math.Min(1f, d / (float.IsNaN(FadeOverride) ? FadeVoxels : FadeOverride)));
+        }
+
+        // FS12 review (2) THE LEVEL FLOOR OF A LAY AWAY FROM THE CAMERA: lambda = max(lambda_lay, lambda_foot, min(lambda_cam, lambda_foot +
+        // FootLevelOffset)), lambda_cam the window level of windows of the cascades' sizes centred (unsnapped) on the CAMERA's chart point
+        // (CameraX / CameraY; within a voxel of the lay's own where LayCentre is the camera point: ground, in-layer and nadir views as before).
+        // Without the floor, a lay away from the camera (LayCentre) put 19.5 m light under 5 m footprints in the middle of flight_3km /
+        // deck_edge_above / flight_20km while the rest of the frame read 78 m and coarser: a visible square of sharper-lit clouds
+        // (FS12-CODE-REVIEW 2a). With it the lay is never finer than the camera's clipmap where that is within 4^FootLevelOffset = 16 footprints
+        // (the camera-centred clipmap's own ratio, voxel ~ D / 64 ~ 16 w at a window's edge), so LayCentre only helps where the camera's
+        // clipmap is coarser than that (orbit_slant: c4, 34 footprints, at the cu_high). A floor of lambda_foot + 2 alone coarsened orbit_nadir
+        // (c3 for c1 / c2; Fs12Explore.ExploreWindowFade, SHEET_9_level_*).
+        internal static float FootLevelOffset = 2f;
+
+        // the camera's chart point (the lay about it gives lambda_cam); defaults to the lay centre
+        internal float CameraX, CameraY;
+
+        internal static float FootLevel(float w)
+        {
+            float l = w > 0f ? (float)(Math.Log(w / VoxelM0) / Math.Log(2.0)) / Log2Ratio : 0f;
+            return Math.Max(l, 0f);
+        }
+
+        // The window level of windows of the cascades' sizes centred on (cx, cy) at (x, y) (the finest window that holds the point, faded). Not
+        // snapped to voxels (they hold no data; FS12-CODE-REVIEW-2 note 4: a snapped centre moves the fade band by a voxel step when the
+        // camera moves, a pop of up to 0.25 level).
+        private float WindowLevel(float x, float y, float cx, float cy)
+        {
+            for (int c = 0; c < Cascades; c++)
+            {
+                float v = VoxelOf(c);
+                float ox = cx - GridN / 2 * v, oy = cy - GridN / 2 * v;
+                float gx = (x - ox) / v - 0.5f, gy = (y - oy) / v - 0.5f;
+                float d = Math.Min(Math.Min(gx, GridN - 1f - gx), Math.Min(gy, GridN - 1f - gy));
+                float wc = Math.Max(0f, Math.Min(1f, d / (float.IsNaN(FadeOverride) ? FadeVoxels : FadeOverride)));
+                if (wc > 0f) return c + (1f - wc);
+            }
+            return Cascades;
+        }
+
+        // The level lambda at (x, y) for the footprint w (see the header and the floor above), in [0, Cascades].
+        internal float Level(float x, float y, float w)
+        {
+            float lp = Cascades;
+            for (int c = 0; c < Cascades; c++)
+            {
+                float wc = WindowWeight(c, x, y);
+                if (wc > 0f)
+                {
+                    lp = c + (1f - wc);
+                    break;
+                }
+            }
+            float lf = FootLevel(w);
+            float floor = Math.Min(WindowLevel(x, y, CameraX, CameraY), lf + FootLevelOffset);
+            return Math.Min(Math.Max(Math.Max(lp, lf), floor), Cascades);
+        }
+
+        // Trilinear read of cascade c's stored pair (clamp addressing, slice centres of the cascade), decoded. stored(c, i, j, k) is the
+        // texel (up, down).
+        internal void ReadStored(int c, float x, float y, float z, Func<int, int, int, int, float[]> stored, out float up, out float down)
+        {
+            float v = VoxelOf(c);
+            float gx = Math.Max(0f, Math.Min(GridN - 1f, (x - OriginX[c]) / v - 0.5f));
+            float gy = Math.Max(0f, Math.Min(GridN - 1f, (y - OriginY[c]) / v - 0.5f));
+            float gz = Math.Max(0f, Math.Min(GridNz - 1f, (z - ZBaseM) / DzM - 0.5f));
+            int i0 = Math.Min((int)gx, GridN - 2), j0 = Math.Min((int)gy, GridN - 2), k0 = Math.Min((int)gz, GridNz - 2);
+            float fx = gx - i0, fy = gy - j0, fz = gz - k0;
+            float su = 0f, sd = 0f, sn = 0f;
+            for (int dk = 0; dk < 2; dk++)
+            for (int dj = 0; dj < 2; dj++)
+            for (int di = 0; di < 2; di++)
+            {
+                float wgt = (di == 0 ? 1f - fx : fx) * (dj == 0 ? 1f - fy : fy) * (dk == 0 ? 1f - fz : fz);
+                if (!(wgt > 0f)) continue;
+                float[] s = stored(c, i0 + di, j0 + dj, k0 + dk);
+                su += wgt * s[0];
+                sd += wgt * s[1];
+                sn += wgt * (s.Length > 2 ? s[2] : 1f);
+            }
+            up = Decode(su);
+            down = Decode(sd);
+            lastUnion = sn;
+        }
+
+        private float lastUnion;
+
+        // FS13 (b) the volume's three channels at q at the level lambda: Read's (up, down) and the column's UNION COVER (the stored third
+        // channel, linear, the same blend; 0 beyond the cascades).
+        internal void Read(float x, float y, float z, float level, Func<int, int, int, int, float[]> stored, out float up, out float down, out float union,
+            out int fetches)
+        {
+            up = down = union = 0f;
+            fetches = 0;
+            int c0 = Math.Min((int)Math.Floor(level), Cascades);
+            float f = level - c0;
+            if (c0 < Cascades && f < 1f)
+            {
+                float u, d;
+                ReadStored(c0, x, y, z, stored, out u, out d);
+                up += (1f - f) * u;
+                down += (1f - f) * d;
+                union += (1f - f) * lastUnion;
+                fetches++;
+            }
+            if (c0 + 1 < Cascades && f > 0f)
+            {
+                float u, d;
+                ReadStored(c0 + 1, x, y, z, stored, out u, out d);
+                up += f * u;
+                down += f * d;
+                union += f * lastUnion;
+                fetches++;
+            }
+            if (z >= ZTopM) up = 0f;
+        }
+
+        // The volume's optical depths (up, down) at q at the level lambda (Level): (1 - f) R(c0) + f R(c0 + 1), R(Cascades) = 0. Above z_top:
+        // up 0. fetches: the cascades read (0 .. 2).
+        internal void Read(float x, float y, float z, float level, Func<int, int, int, int, float[]> stored, out float up, out float down, out int fetches)
+        {
+            up = down = 0f;
+            fetches = 0;
+            int c0 = Math.Min((int)Math.Floor(level), Cascades);
+            float f = level - c0;
+            if (c0 < Cascades && f < 1f)
+            {
+                float u, d;
+                ReadStored(c0, x, y, z, stored, out u, out d);
+                up += (1f - f) * u;
+                down += (1f - f) * d;
+                fetches++;
+            }
+            if (c0 + 1 < Cascades && f > 0f)
+            {
+                float u, d;
+                ReadStored(c0 + 1, x, y, z, stored, out u, out d);
+                up += f * u;
+                down += f * d;
+                fetches++;
+            }
+            if (z >= ZTopM) up = 0f;
+        }
+    }
+}

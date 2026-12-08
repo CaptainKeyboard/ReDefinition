@@ -15,7 +15,7 @@ namespace ReDefinition.Atmospheres.FieldQuery
     //   A genus is listed where it is present within ZoneTexels (Chebyshev) of the texel, the two with the largest amount in the zone; the
     //   listed genus' slices are filled across the zone (dilation: base/top/kappa of the nearest present texel, amount 0), so the bilinear
     //   amount ramps to 0 across a boundary instead of mixing genera. Per-genus slices instead of per-slot channels: a slot channel would mix
-    //   two genera under the bilinear filter where neighbouring texels list the pair in another order (Claude).
+    //   two genera under the bilinear filter where neighbouring texels list the pair in another order (own choice).
     // - TYPE MAP: a Texture2DArray, one RGBAHalf slice per genus = (t, 0, 0, 0), t = the genus texture's threshold for the texel's texture
     //   cover (GenusTexture.Threshold), bilinear clamp; derived from keyframe A and B's mean amount (P3-v4 6 "S/type maps"; built on the CPU
     //   here, on the GPU in production at 0.17 ms per the plan row).

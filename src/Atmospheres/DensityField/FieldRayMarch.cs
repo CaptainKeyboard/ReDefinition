@@ -1,0 +1,370 @@
+using System;
+using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.MarchLibrary;
+
+namespace ReDefinition.Atmospheres.DensityField
+{
+    // THE PRODUCT MARCH OF ONE PIXEL ON THE CPU (twin of CloudMarchLoop.cginc's MARCH_ONE_SITE loop for the dome N; the field's sample is
+    // DensityFieldSlice.Sample, the light the flat J). Geometry in double (the camera ray, the chart through PlaceFrame.Chart, the shell
+    // spheres), the march state in float as the shader. Used to count samples, floor steps, re-queries, skips and entry caps per ray; it is
+    // not a parity twin of the GPU's rounding.
+    //
+    // Per segment of the ray inside the shell (before / after the bottom sphere, clipped by the occupied region's sphere and the ground):
+    //   step dl = max(min(geo, pred, t_end - t), floor), geo = min(c_step w, h_cell / |cos zenith|), floor = MarchFloor, after a clear sample
+    //   at least the clear-air floor; the sample at t + xi dl; a cloudy step whose opacity exceeds kappa alpha_max is shortened to the
+    //   closed-form bound and queried again (t not advanced; at most Requeries); after the step t = max(t + dl, ts + clear distance);
+    //   pred = the opacity bound of a cloudy sample, none after a clear sample; N_max ends the loop and the remainder is integrated in
+    //   CapSamples equal steps.
+    internal static class FieldRayMarch
+    {
+        internal sealed class Rule
+        {
+            // the scene's product settings (FieldScene.Fs3Settings, SetRequery(true))
+            internal float RequeryKappa = FieldColumnUnion.RequeryOvershootKappa;
+            // measurement: false takes the slab-only clear distance (the FS6 rule) instead of the sample's (with the dome ceiling)
+            internal bool Ceiling = true;
+            // FS11 (A) CPU pictures: the light J of a cloudy sample at the chart point (x, y, z) for the footprint w_F and the local ray v (grey,
+            // per unit sigma_s; FieldLight's estimator); null = the flat J. J is reused within max(ReuseM, 2 w_F) along the ray, as the shader's
+            // FieldLightPrepare.
+            internal Func<float, float, float, float, float, float, float, float> LightJ;
+            internal float ReuseM = FieldLight.ReuseM;
+            // the footprint factor of the reuse distance (max(ReuseM, ReuseFoot w_F); the shader's 2; FS12 (5b) measurement: 0 with ReuseM 0 =
+            // a new J at every lit sample, the reference)
+            internal float ReuseFoot = 2f;
+            // FS11 (D) MEASUREMENT: > 0 replaces a clear sample's clear distance by the PERFECT in-layer skip: the ray scanned ahead at this
+            // spacing (each point queried at its own footprint for a step of the clear-air floor) to the first point with c > 0, minus one
+            // spacing, capped at DensityFieldSlice.ClearMaxM (the shader's cap); the largest skip any sound clear distance could give (the
+            // upper bound of a slope-bound skip's saving).
+            internal float OracleStepM;
+            // FS11 (d) MEASUREMENT: checks every skip that starts in an empty map cell (no cover of any genus over its four texels, or the
+            // field's MeasureEmpty): the skipped span's true chart points (every CheckStepM) must stay in that cell (Counts.EmptySkips,
+            // EmptySkipViolations).
+            internal bool CheckEmptySkips;
+            internal float CheckStepM = 2f;
+        }
+
+        internal sealed class Counts
+        {
+            internal long Rays, MarchedRays, Samples, Requeries, RequeriesAfterClear, Steps, StepsAfterClear, FloorSteps, SkipSteps, CapSteps, CapHits;
+            internal long EmptySkips, EmptySkipViolations;
+            internal double Alpha;
+
+            internal void Add(Counts o)
+            {
+                EmptySkips += o.EmptySkips;
+                EmptySkipViolations += o.EmptySkipViolations;
+                Rays += o.Rays;
+                MarchedRays += o.MarchedRays;
+                Samples += o.Samples;
+                Requeries += o.Requeries;
+                RequeriesAfterClear += o.RequeriesAfterClear;
+                Steps += o.Steps;
+                StepsAfterClear += o.StepsAfterClear;
+                FloorSteps += o.FloorSteps;
+                SkipSteps += o.SkipSteps;
+                CapSteps += o.CapSteps;
+                CapHits += o.CapHits;
+                Alpha += o.Alpha;
+            }
+        }
+
+        private const float Far = 1e30f, MarchG = 0.85f, EntryM = 0.3f, ExitMd = 0.01f;
+
+        // The march of the ray through internal pixel (px, py) + 0.5 with the STBN offset xi; adds its counts to c.
+        internal static float Pixel(DensityFieldSlice f, MarchCamera cam, PlaceFrame place, MarchConstants k, float px, float py, float xi, Rule rule,
+            Counts c)
+        {
+            float lum;
+            return Pixel(f, cam, place, k, px, py, xi, rule, c, out lum);
+        }
+
+        // The same with the pixel's radiance L (grey; premultiplied, the march's L) beside its alpha (FS11 (A) CPU pictures). px, py may carry a
+        // sub-pixel offset (the frame's jitter).
+        internal static float Pixel(DensityFieldSlice f, MarchCamera cam, PlaceFrame place, MarchConstants k, float px, float py, float xi, Rule rule,
+            Counts c, out float lum)
+        {
+            // FS13 (5) the near tap's stratified jitter: frac(xi + 1/2) of the pixel's STBN value (GPU CloudMarchLoop.cginc g_fsTapXi); back to
+            // 1/2 (no jitter) after the pixel, so direct light calls (the light gate's twin, the tests) see the fixed points
+            FieldLight.TapXi = FieldLight.TapJitterOn ? xi + 0.5f - (float)Math.Floor(xi + 0.5f) : 0.5f;
+            try
+            {
+                return PixelCore(f, cam, place, k, px, py, xi, rule, c, out lum);
+            }
+            finally
+            {
+                FieldLight.TapXi = 0.5f;
+            }
+        }
+
+        private static float PixelCore(DensityFieldSlice f, MarchCamera cam, PlaceFrame place, MarchConstants k, float px, float py, float xi, Rule rule,
+            Counts c, out float lum)
+        {
+            lum = 0f;
+            Double3 o = cam.Position, d = cam.Ray(px + 0.5, py + 0.5);
+            c.Rays++;
+            double rTop = k.ShellR[0], rBot = k.ShellR[1], rG = k.ShellR[2];
+            double a0, a1, g0, g1;
+            if (!Sphere(o, d, rTop, out a0, out a1)) return 0f;
+            bool below = Sphere(o, d, rBot, out g0, out g1);
+            // the occupied region's sphere and the ground (the merged distance of the S0 poses over the sea)
+            Double3 bc = new Double3(k.Bounds[0], k.Bounds[1], k.Bounds[2]);
+            double bb = Double3.Dot(bc, d), bd = (double)k.Bounds[3] * k.Bounds[3] - (Double3.Dot(bc, bc) - bb * bb);
+            if (bd < 0.0) return 0f;
+            double ga, gb, ground = Sphere(o, d, rG, out ga, out gb) && gb > 0.0 ? (ga > 0.0 ? ga : gb) : double.MaxValue;
+            double lo = Math.Max(bb - Math.Sqrt(bd), 0.0), hi = Math.Min(bb + Math.Sqrt(bd), ground);
+            var st = new State { S = CoverageMarchState.Start(), LStar = Far, LightT = -Far };
+            double sA = Math.Max(Math.Max(a0, 0.0), lo), sB = Math.Min(below ? g0 : a1, hi);
+            if (below && g1 < 0.0) sB = Math.Min(a1, hi);
+            if (below && g0 < 0.0 && g1 >= 0.0) sB = sA;
+            c.MarchedRays++;
+            if (sB > sA) Segment(f, place, k, o, d, (float)sA, (float)sB, xi, rule, ref st, c);
+            if (below && g1 >= 0.0 && CoverageMarch.ExpectedTransmittance(st.S) >= k.Limits[1])
+            {
+                double s2A = Math.Max(Math.Max(g1, 0.0), lo), s2B = Math.Min(a1, hi);
+                if (s2B > s2A) Segment(f, place, k, o, d, (float)s2A, (float)s2B, xi, rule, ref st, c);
+            }
+            float alpha = 1f - CoverageMarch.ExpectedTransmittance(st.S);
+            c.Samples += st.N;
+            c.Alpha += alpha;
+            lum = st.S.L.R;
+            return alpha;
+        }
+
+        private struct State
+        {
+            internal CoverageMarchState S;
+            internal float M, Quiet, LStar, TLast, HLast, LightT, LightJ;
+            internal int N;
+            internal bool CloudBefore;
+        }
+
+        private static bool Sphere(Double3 o, Double3 d, double r, out double t0, out double t1)
+        {
+            double b = Double3.Dot(o, d), c = Double3.Dot(o, o) - r * r, disc = b * b - c;
+            t0 = t1 = 0.0;
+            if (disc < 0.0) return false;
+            double s = Math.Sqrt(disc);
+            t0 = -b - s;
+            t1 = -b + s;
+            return true;
+        }
+
+        private static CoverageSample Query(DensityFieldSlice f, PlaceFrame place, MarchConstants k, Double3 o, Double3 d, float ts, float dl,
+            out float clear, out float h, out float cosZ, Rule rule)
+        {
+            float qx, qy;
+            return Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy);
+        }
+
+        private static CoverageSample Query(DensityFieldSlice f, PlaceFrame place, MarchConstants k, Double3 o, Double3 d, float ts, float dl,
+            out float clear, out float h, out float cosZ, Rule rule, out float qx, out float qy)
+        {
+            Double3 p = o + d * ts;
+            double x, y, z;
+            place.Chart(p, out x, out y, out z);
+            h = (float)z;
+            qx = (float)x;
+            qy = (float)y;
+            cosZ = (float)(Double3.Dot(d, p) / p.Length);
+            float vx = (float)Double3.Dot(d, place.East), vy = (float)Double3.Dot(d, place.North), vz = (float)Double3.Dot(d, place.Up);
+            float w = Footprint(k, ts);
+            CoverageSample s = f.Sample((float)x, (float)y, h, w, dl, vx, vy, vz, 0f, out clear);
+            if (!rule.Ceiling && !(s.CVol > 0f)) clear = SlabClear(f, (float)x, (float)y, h, Math.Max(Math.Max(w, 0.25f * dl), 1e-6f), dl, vx, vy, vz);
+            s.Omega0 = k.Light[3];
+            s.LPar = Math.Max(s.LPar, 1e-3f);
+            return s;
+        }
+
+        // The FS6 clear distance (type slabs [BaseM - 2.5 BaseLumpM - bv / 2, TopM + bv / 2], the cell edge, the cap): the "before" of the
+        // dome ceiling.
+        private static float SlabClear(DensityFieldSlice f, float x, float y, float z, float w, float dl, float vx, float vy, float vz)
+        {
+            float cuMax, scMax, edge;
+            f.Map.CellBound(x, y, out cuMax, out scMax, out edge);
+            float clear = float.PositiveInfinity;
+            bool any = false;
+            for (int ti = 0; ti < f.Types.Length; ti++)
+            {
+                FieldType t = f.Types[ti];
+                if (!((ti == 0 ? cuMax : scMax) > 0f)) continue;
+                any = true;
+                float bv = Math.Max(t.BandM, f.VStepFactor * dl * Math.Abs(vz));
+                float lo = t.BaseM - DensityFieldSlice.LumpClamp * t.BaseLumpM - 0.5f * bv, hi = t.TopM + 0.5f * bv;
+                clear = Math.Min(clear, Math.Max(z < lo ? lo - z : (z > hi ? z - hi : 0f), 0f));
+            }
+            float r = any ? Math.Min(clear, edge) : edge / Math.Max((float)Math.Sqrt(vx * vx + vy * vy), 1e-3f);
+            return r >= 0f && r < float.PositiveInfinity ? Math.Min(r, DensityFieldSlice.ClearMaxM) : 0f;
+        }
+
+        // MarchFootprint (CloudMarchCore.cginc).
+        internal static float Footprint(MarchConstants k, float t)
+        {
+            float a = k.Footprint[2] * k.Footprint[0], b = k.Footprint[1];
+            return (a + k.Footprint[3] * (b - a)) * Math.Max(t, 0f);
+        }
+
+        private static void Segment(DensityFieldSlice f, PlaceFrame place, MarchConstants k, Double3 o, Double3 d, float tA, float tB, float xi,
+            Rule rule, ref State st, Counts c)
+        {
+            float alphaMax = k.Step[0], cStep = k.Step[1], hCell = k.Step[2], minStep = k.Step[3];
+            float nMax = Math.Min(k.Limits[0], 4096f), tMin = k.Limits[1];
+            int reqMax = Math.Min((int)k.Limits[2], 8);
+            float clearFloor = k.Floor2[0];
+            float t = tA, pred = Far;
+            bool afterClear = true;
+            while (t < tB && st.N < nMax)
+            {
+                Double3 pc = o + d * t;
+                float cosZ0 = (float)(Double3.Dot(d, pc) / pc.Length);
+                float w = Footprint(k, t);
+                float geo = Math.Min(cStep * w, hCell / Math.Max(Math.Abs(cosZ0), 1e-3f));
+                float dl0 = Math.Min(Math.Min(geo, pred), tB - t);
+                float fl = Math.Min(StepAllocator.Floor(w, st.M, minStep, hCell, cosZ0), tB - t);
+                if (afterClear) fl = Math.Min(Math.Max(fl, clearFloor), tB - t);
+                float dl = Math.Max(dl0, fl);
+                if (fl > dl0) c.FloorSteps++;
+                float ts = t + xi * dl;
+                float clear, h, cosZ, qx, qy;
+                CoverageSample x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy);
+                st.N++;
+                bool any = x.CVol > 0f;
+                float clearHere = any ? 0f : clear;
+                if (!any && rule.OracleStepM > 0f) clearHere = Math.Max(clearHere, Oracle(f, place, k, o, d, ts, clearFloor, rule.OracleStepM));
+                if (!any && rule.CheckEmptySkips && clearHere > 0f) CheckEmptySkip(f, place, o, d, ts, clearHere, qx, qy, rule.CheckStepM, c);
+                if (any)
+                {
+                    for (int q = 0; q < reqMax; q++)
+                    {
+                        float lo = Math.Min(StepAllocator.Floor(w, st.M, minStep, hCell, cosZ0), dl);
+                        float bound = Math.Max(StepAllocator.OpacityBoundClosed(x, lo, dl, alphaMax), lo);
+                        if (bound >= 0.999f * dl || st.N >= nMax) break;
+                        if (StepAllocator.KeepStep(x, dl, alphaMax, rule.RequeryKappa)) break;
+                        dl = bound;
+                        ts = t + xi * dl;
+                        x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy);
+                        st.N++;
+                        c.Requeries++;
+                        if (afterClear) c.RequeriesAfterClear++;
+                        any = x.CVol > 0f;
+                        if (!any) break;
+                    }
+                }
+                c.Steps++;
+                if (afterClear) c.StepsAfterClear++;
+                float lv = f.LastUnionLvM > 0f ? f.LastUnionLvM : k.Overlap[0];
+                Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts) : 0f);
+                if (ts + clearHere > t + dl) c.SkipSteps++;
+                t = Math.Max(t + dl, ts + clearHere);
+                float wn = Footprint(k, t);
+                float flNext = StepAllocator.Floor(wn, st.M, minStep, hCell, cosZ0);
+                afterClear = !any;
+                if (any) pred = Math.Max(StepAllocator.OpacityBoundClosed(x, Math.Min(flNext, geo), geo, alphaMax), flNext);
+                else pred = Far;
+                if (!(CoverageMarch.ExpectedTransmittance(st.S) >= tMin)) return;
+            }
+            if (t < tB && CoverageMarch.ExpectedTransmittance(st.S) >= tMin)
+            {
+                c.CapHits++;
+                int ks = Math.Max(1, Math.Min((int)k.Floor2[1], 16));
+                float dl = (tB - t) / ks;
+                for (int kc = 0; kc < ks; kc++)
+                {
+                    float ts = t + xi * dl;
+                    float clear, h, cosZ, qx, qy;
+                    CoverageSample x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy);
+                    st.N++;
+                    c.CapSteps++;
+                    bool any = x.CVol > 0f;
+                    float lv = f.LastUnionLvM > 0f ? f.LastUnionLvM : k.Overlap[0];
+                    Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts) : 0f);
+                    t += dl;
+                    if (!(CoverageMarch.ExpectedTransmittance(st.S) >= tMin)) break;
+                }
+            }
+        }
+
+        // FS11 (d) Rule.CheckEmptySkips: a skip from an empty cell stays in that cell along the true chart path.
+        private static void CheckEmptySkip(DensityFieldSlice f, PlaceFrame place, Double3 o, Double3 d, float ts, float skip, float qx, float qy, float stepM,
+            Counts c)
+        {
+            float cuMin, cuMax, scMin, scMax, edge;
+            f.Map.CellBound(qx, qy, out cuMin, out cuMax, out scMin, out scMax, out edge);
+            if (!f.MeasureEmpty && Math.Max(cuMax, scMax) > 0f) return;
+            c.EmptySkips++;
+            int i0, j0;
+            f.Map.CellIndex(qx, qy, out i0, out j0);
+            for (float s = stepM; s < skip; s += stepM)
+            {
+                double x, y, z;
+                place.Chart(o + d * (ts + s), out x, out y, out z);
+                int i, j;
+                f.Map.CellIndex((float)x, (float)y, out i, out j);
+                if (i != i0 || j != j0)
+                {
+                    c.EmptySkipViolations++;
+                    return;
+                }
+            }
+        }
+
+        // FS11 (D) the perfect skip from the clear sample at ts (Rule.OracleStepM).
+        private static float Oracle(DensityFieldSlice f, PlaceFrame place, MarchConstants k, Double3 o, Double3 d, float ts, float floorM, float stepM)
+        {
+            float vx = (float)Double3.Dot(d, place.East), vy = (float)Double3.Dot(d, place.North), vz = (float)Double3.Dot(d, place.Up);
+            for (float s = stepM; s <= DensityFieldSlice.ClearMaxM; s += stepM)
+            {
+                Double3 p = o + d * (ts + s);
+                double x, y, z;
+                place.Chart(p, out x, out y, out z);
+                float clr;
+                if (f.Sample((float)x, (float)y, (float)z, Footprint(k, ts + s), floorM, vx, vy, vz, 0f, out clr).CVol > 0f)
+                    return Math.Max(s - stepM, 0f);
+            }
+            return DensityFieldSlice.ClearMaxM;
+        }
+
+        // The J of a cloudy sample: the flat J, or rule.LightJ at the sample (reused within max(ReuseM, 2 w_F) of the last computed one along
+        // the ray, CloudFieldLight.cginc FieldLightPrepare).
+        private static float J(ref State st, Rule rule, MarchConstants k, PlaceFrame place, Double3 d, float x, float y, float z, float ts)
+        {
+            if (rule.LightJ == null) return k.Light[0];
+            float wF = Footprint(k, ts);
+            if (Math.Abs(ts - st.LightT) <= Math.Max(rule.ReuseM, rule.ReuseFoot * wF)) return st.LightJ;
+            float vx = (float)Double3.Dot(d, place.East), vy = (float)Double3.Dot(d, place.North), vz = (float)Double3.Dot(d, place.Up);
+            st.LightJ = rule.LightJ(x, y, z, wF, vx, vy, vz);
+            st.LightT = ts;
+            return st.LightJ;
+        }
+
+        // MarchApply + MarchQuietUpdate with the sample's J (J above).
+        private static void Apply(ref State st, CoverageSample x, bool any, float ts, float h, float dl, float lv, MarchConstants k, float j)
+        {
+            float mBefore = st.M;
+            if (any)
+            {
+                float alpha = 1f;
+                if (st.CloudBefore)
+                {
+                    float dt = ts - st.TLast, dz = h - st.HLast;
+                    alpha = CoverageMarch.OverlapAlpha(dz, lv, (float)Math.Sqrt(Math.Max(dt * dt - dz * dz, 0f)), x.LPar);
+                }
+                CoverageStepResult r = CoverageMarch.Step(ref st.S, x, dl, alpha, MarchRgb.Grey(j), ContinuousMedia.None);
+                st.M += r.Ci * r.D;
+                if (x.K > 0f) st.LStar = 1f / ((1f - MarchG) * x.K);
+                st.TLast = ts;
+                st.HLast = h;
+                st.CloudBefore = true;
+            }
+            if (st.M - mBefore < ExitMd)
+            {
+                st.Quiet += dl;
+                if (st.Quiet >= 0.5f * st.LStar)
+                {
+                    st.M = 0f;
+                    st.Quiet = 0f;
+                }
+            }
+            else st.Quiet = 0f;
+        }
+    }
+}

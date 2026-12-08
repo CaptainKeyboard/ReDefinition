@@ -1,0 +1,43 @@
+{
+  "$schema": "schema.json",
+  "name": "K-G0",
+  "owner": "G0",
+  "description": "G0 (FEATURE-PLAN rev. 3 section 11; P9-v4 WP1-WP2, 3.1 T1, 3.2; .local/work/g0/G0-PLAN.md): the census of the game the new cloud system is built into and the measured base it is budgeted against, in ONE start per mod set (C rule 15). G0Probe (src/Atmospheres/Testing/Census, module order 997) switches the scenes inside the start: main menu (census items 3, 4, 5, 7 phase, 9, 11, 12; the dummy GPU pass calibrated to about 2 ms by the dxgi proxy's timestamps), Space Center (cameras, ambient, EVE state, game facts; base view ksc; P1-v3 WP1 body facts, sliced), tracking station (cameras; base view tracking; rails warp 1x/1000x/100000x), flight with a held Mk1 pod (cameras, depth and colour taps, Scatterer's passes after the composite point, mask order, receivers; base views flight_ground, flight_10km, orbit_day, map, terminator where the budget leaves room; the D3D12 round trip (item 10) after the base; physics warp 4x; the PQS query on unstarted bodies on worker threads; EVE's Clean and Apply last). Base: our cloud features off (cloudSource None, ownClouds 0), no vsync, no frame cap, A-B-A-B with the stand-in load (dummy GPU pass + 1.0 ms main-thread loop), batch means of 10 s windows raised to 20/40 s where the GPU half-width needs it. Census rows are informative (present); base rows judge only T1's method criteria. Dumps: tests/data/census/dumps. No PresentMon: R and the PresentMon cross-check are not measured.",
+  "profile": "Medium",
+  "exclusive": true,
+  "maxMinutes": 20,
+  "freeMemoryGb": 9,
+  "plannedStarts": 3,
+  "judgesGround": false,
+  "settings": [
+    { "file": "GameData/ReDefinition/Main/PluginData/settings.cfg", "set": { "frameGeneration": false } },
+    { "file": "settings.cfg", "set": { "SYNC_VBL": 0, "FRAMERATE_LIMIT": 1000, "SCREEN_RESOLUTION_WIDTH": 2560, "SCREEN_RESOLUTION_HEIGHT": 1440, "FULLSCREEN": false } }
+  ],
+  "sections": [
+    { "id": "G0C", "package": "G0", "title": "Census (informative)" },
+    { "id": "G0B", "package": "G0", "title": "Measured base (T1 method criteria)" },
+    { "id": "G0M", "package": "G0", "title": "Memory isolation (start memory, informative)" }
+  ],
+  "collect": [
+    { "from": "GameData/ReDefinition/Atmospheres/PluginData/census", "to": "tests/data/census/dumps", "optional": true }
+  ],
+  "starts": [
+    {
+      "id": "full",
+      "description": "the full mod set (EVE, Scatterer, Deferred, TUFX, Parallax): census and base, about 12 to 16 minutes of scenario after the game is up",
+      "probeArgs": [ "-atmoProbe", "G0Probe", "-screen-width", "2560", "-screen-height", "1440", "-screen-fullscreen", "0" ]
+    },
+    {
+      "id": "noscatterer",
+      "description": "Scatterer's and EVE's folders moved away: the same census and base, for the cross-start spread of T1 and the Scatterer-dependent items. EVE goes too because RECON.md (K-pre run2/run3) showed EVE without Scatterer freezing the read-back frame and logging 'Invalid pass number' every frame, and the product with its own clouds does not use EVE as the source; the EVE items read 'absent' here",
+      "disableMods": [ "Scatterer", "EVE" ],
+      "probeArgs": [ "-atmoProbe", "G0Probe", "-screen-width", "2560", "-screen-height", "1440", "-screen-fullscreen", "0" ]
+    },
+    {
+      "id": "memory",
+      "description": "memory isolation (G0-RESULTS' open item), full mod set: in the tracking station and in flight at 10 km, six consecutive 45 s windows with exactly one thing on (a nothing, f generator and painter off, b sampler, c sampler + dummy steady, d sampler + dummy toggled every 11.5 s, e sampler + 1.0 ms loop); working set, private bytes, Unity allocated/reserved and Mono used at the window edges and their growth per second; nothing judged; about 13 minutes",
+      "probeArgs": [ "-atmoProbe", "G0Probe", "-screen-width", "2560", "-screen-height", "1440", "-screen-fullscreen", "0" ]
+    }
+  ],
+  "rows": []
+}

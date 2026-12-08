@@ -14,7 +14,7 @@ namespace ReDefinition.Atmospheres.Sites
     }
 
     // A stratocumulus deck as a horizontally homogeneous slab [base, top] with projected cover c and in-cloud extinction kappa (constant
-    // profile, Claude: WP3A has no read source for the in-deck profile). The closed cell structure is P26's (P3-v4 WP5); in P03 the closed
+    // profile, own value: WP3A has no read source for the in-deck profile). The closed cell structure is P26's (P3-v4 WP5); in P03 the closed
     // deck is the slab with c = 1. Every value is a closed form; the base and top steps are box-filtered at the footprint like the cumulus
     // base (P3-v4 2.4). Float arithmetic as the HLSL twin.
     internal struct ScDeck

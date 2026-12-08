@@ -172,7 +172,7 @@ namespace ReDefinition.Atmospheres.CloudRender
         }
     }
 
-    // The settings of the march (P4-v4 values; "(Claude)" where the plan names none).
+    // The settings of the march (P4-v4 values; "(own value)" where the plan names none).
     internal sealed class MarchSettings
     {
         internal float AlphaMax = 0.25f;     // P4-v4 step allocator (a)
@@ -180,12 +180,16 @@ namespace ReDefinition.Atmospheres.CloudRender
         internal float KLod = 1f;            // P4-v4 2.0
         internal float MinStepM = 0.25f;     // P4-v4 floor / entry regime
         internal float TMin = 0.003f;        // P4-v4 R13 early termination
-        internal float NMax = 128f;          // (Claude) the only F4 tier knob (C13); P4-v4 names no Medium value
-        internal float Requeries = 2f;       // (Claude) re-queries of a step that overshoots alpha_max
+        internal float NMax = 128f;          // (own value) the only F4 tier knob (C13); P4-v4 names no Medium value
+        internal float Requeries = 2f;       // (own value) re-queries of a step that overshoots alpha_max
         internal int VerticalCells = 4;      // P3-v4 ">= 4 vertical cells across the shell at orbit levels" -> h_cell
         internal float FootprintBlend;       // 0 = w_lvl (P4-v4 2.0 rules (1)-(3) set it in game)
         internal float Omega0 = 1f;          // liquid cloud material (CLOUD_SITES_LIQUID_OMEGA0)
-        internal float FlatJ = 0.95f;        // (Claude) FLAT LIGHT STAND-IN, gamma display units; P06 replaces it with CloudLight
+        internal float FlatJ = 0.95f;        // (own value) FLAT LIGHT STAND-IN, gamma display units; P06 replaces it with CloudLight
+        // FS2 (FS1-CHECK rank 2): the floor of a step after a CLEAR sample (m; 0 = none, P05) and the number of samples that integrate the
+        // cap's remainder (1 = P05's single step).
+        internal float ClearFloorM;
+        internal float CapSamples = 1f;
     }
 
     // The occupied region of the stub (ColumnBounds stand-in): altitude range and a bounding sphere of the painted map region.
@@ -214,6 +218,7 @@ namespace ReDefinition.Atmospheres.CloudRender
         internal float[] PlaceE = new float[4], PlaceN = new float[4], PlaceU = new float[4], PlaceA = new float[4], PlaceP = new float[4];
         internal float[] PlaceLat = new float[4], Bounds = new float[4];
         internal float[] Footprint = new float[4], Step = new float[4], Limits = new float[4], Light = new float[4], Overlap = new float[4];
+        internal float[] Floor2 = new float[4];   // x clear-air floor (m), y cap-remainder samples (FS2)
 
         // The shell's altitude range this frame: the occupied range grown by half the footprint at the region's far side (the
         // footprint-filtered field's vertical box reaches w / 2 beyond a layer, so the march must cover it to keep column totals).
@@ -258,6 +263,7 @@ namespace ReDefinition.Atmospheres.CloudRender
             Set(k.Limits, s.NMax, s.TMin, s.Requeries, stbnSlice);
             Set(k.Light, s.FlatJ, s.FlatJ, s.FlatJ, s.Omega0);
             Set(k.Overlap, lvM, 0f, 0f, 0f);
+            Set(k.Floor2, s.ClearFloorM, s.CapSamples, 0f, 0f);
             return k;
         }
 

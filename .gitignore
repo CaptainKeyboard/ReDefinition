@@ -41,6 +41,7 @@ tests/WeatherPlayer/Assets/Linked/
 tests/WeatherPlayer/Assets/Linked.meta
 tests/WeatherPlayer/Assets/Scenes/
 tests/WeatherPlayer/Assets/Scenes.meta
+tests/WeatherPlayer/.frozen-parked/
 
 # AMD's runtime for the player package, fetched by tools/fetch_amd_runtime.py
 # (third_party/amd/README.md).

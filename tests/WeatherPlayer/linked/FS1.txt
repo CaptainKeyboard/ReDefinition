@@ -1,0 +1,11 @@
+# The density field (DECISIONS D-FIELD-1: one 3D density field): its CPU build and twin (src/Atmospheres/DensityField), its GPU
+# includes and the march pass (the product shaders). The scene is tests/WeatherPlayer/Assets/Runner/FieldScene.cs (fs7-field); its
+# form-knob kernels are the player's own test asset Assets/Runner/FieldKnobsResources/Resources (not linked). The march core and loop,
+# the composite and the frame core come through S0P05.txt, the tiles' storage (WaveletNoiseTile), the field-query include and the
+# march library through S0P04*.txt.
+src/Atmospheres/DensityField/*.cs
+unity/Assets/ReDefinitionAtmospheres/**/CloudDensityField.cginc
+unity/Assets/ReDefinitionAtmospheres/**/CloudFieldLight.cginc
+unity/Assets/ReDefinitionAtmospheres/**/CloudFieldDome.cginc
+unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresFieldMarch.compute
+unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresFieldMarchBody.cginc

@@ -26,7 +26,7 @@ namespace ReDefinition.Atmospheres.Sites
     {
         internal const float TinyM = 1e-6f;
 
-        // Where the widest cross-section sits between base and top, as a fraction of the site depth (Claude, look value; <= 0.5 keeps the
+        // Where the widest cross-section sits between base and top, as a fraction of the site depth (own look value; <= 0.5 keeps the
         // base plane inside the ellipsoid's lower half). 0.25: the base is 0.943 of the widest width, the top is rounded.
         internal const float CentreFraction = 0.25f;
 

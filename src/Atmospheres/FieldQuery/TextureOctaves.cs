@@ -6,7 +6,7 @@ namespace ReDefinition.Atmospheres.FieldQuery
     // coarse tile with period CoarsePeriodM, the fine tile with period CoarsePeriodM / FineRatio, so the eight octave bands are contiguous
     // (wavelength about 2^(c+2) cells: fine 4 .. 32 cells of CoarsePeriodM / (FineRatio Size), coarse 4 .. 32 cells of CoarsePeriodM / Size).
     // A genus weighs the eight channels with its own amplitudes (GenusTexture); the tiles and their fetches are shared by the genera of a
-    // sample (Claude: one texture frame per sample; P3-v4 2.4 "N_tex in the site's local frame for single clouds" is not done in S0 - a
+    // sample (own choice: one texture frame per sample; P3-v4 2.4 "N_tex in the site's local frame for single clouds" is not done in S0 - a
     // per-site frame would cost one fetch per site).
     internal sealed class TextureOctaves
     {
@@ -40,7 +40,7 @@ namespace ReDefinition.Atmospheres.FieldQuery
         }
 
         // Amplitudes a_o proportional to wavelength^(1/3) (power per octave ~ k^(-2/3), the -5/3 spectrum of Cahalan and Snider 1989 that
-        // P3-v4 T4 tests), normalised to unit total variance (Claude).
+        // P3-v4 T4 tests), normalised to unit total variance (own choice).
         internal static float[] SpectrumAmplitudes(TextureOctaves t)
         {
             var a = new float[Octaves];

@@ -184,7 +184,7 @@ namespace ReDefinition.Atmospheres
         // A Mk1 command pod made as KSP makes a vessel and added to the game's vessels, upright on the body. In the air it gets an orbit from
         // the position over the ground at rest with the ground (the state KSP gives a vessel that is carried along by the body);
         // splashed it floats at sea level and KSP does not set it on the sea floor.
-        private static int AddVessel(Game game, CelestialBody body, Vessel.Situations situation, double latitude, double longitude, double altitude)
+        internal static int AddVessel(Game game, CelestialBody body, Vessel.Situations situation, double latitude, double longitude, double altitude)
         {
             bool flying = situation == Vessel.Situations.FLYING;
             bool splashed = situation == Vessel.Situations.SPLASHED;

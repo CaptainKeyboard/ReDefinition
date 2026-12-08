@@ -19,12 +19,21 @@ A series runs player stages and judges them as ONE table of named metrics (tools
 
   python tools/build_weather_player.py --series smoke
 
+Frozen scenes. The frozen field scenes fs3-field, fs6-field and fs7-field (Assets/Runner/FS3, FS6, FS7 and FS3Resources, FS6Resources,
+FS7Resources with their own compute shaders) are not in a default build: before Unity starts, the script moves them, each
+with its .meta, out of Assets into tests/WeatherPlayer/.frozen-parked (Unity imports only Assets and Packages), and moves them back after
+the build, also when it fails. The .meta files travel with their assets, so the GUIDs stay. --with-frozen fs3,fs6,fs7 (or all) keeps the
+named sets in Assets for that build; a run of fs3-field needs a player built with --with-frozen fs3. Code and shaders of a set go
+together (the scene classes use their set's frozen types). A run that was killed hard leaves the sets parked; the next build puts them
+back first, and --restore-frozen does it alone. build/WeatherPlayer/frozen-scenes.txt names the sets the last build carried.
+
 The build takes the Unity lock and the runs take the GPU lock (tools/gpu_lock.py; exclusive for a timing series), so a second
 invocation waits. Exit code 0 only if every metric passed.
 
 Usage: python tools/build_weather_player.py [--unity <Unity.exe>] [--ksp <KSP folder>] [--no-build] [--stage stills|time|turn|all|build]
-                                            [--out <folder>] [--only <label>] [--sweep name=a,b,c]
-       python tools/build_weather_player.py --series <name> [--no-build] [--ksp <KSP folder>]
+                                            [--out <folder>] [--only <label>] [--sweep name=a,b,c] [--with-frozen fs3,fs6,fs7|all]
+       python tools/build_weather_player.py --series <name> [--no-build] [--ksp <KSP folder>] [--with-frozen ...]
+       python tools/build_weather_player.py --restore-frozen
        python tools/build_weather_player.py --list-linked
        python tools/build_weather_player.py --selftest
 """
@@ -60,6 +69,18 @@ PROXY = next((p for p in (os.path.join(ROOT, 'build', 'DxgiProxy', 'Release', 'd
 REFERENCES = os.path.join(os.path.dirname(MAIN_ROOT), 'References', 'KspUpscaler')
 RESOURCE_EXTENSIONS = ('.shader', '.cginc', '.hlsl', '.compute')
 EXCLUDED_PARTS = ('Library', 'obj', 'bin', 'Temp', 'build', '.local', '.git')
+RUNNER = os.path.join(PROJECT, 'Assets', 'Runner')
+PARKED = os.path.join(PROJECT, '.frozen-parked')
+# The frozen sets: the entries of Assets/Runner (files or folders) that make up one frozen scene, its code and its shaders. Each entry
+# moves together with its .meta. An entry may be a nested path ('/', stored in the parked folder with NESTED_SEP). The field scenes'
+# background shader (Hidden/ReDefinition/FS1Background) lives in HarnessResources and belongs to no set. fs1, fs2, fs4 and fs5 are
+# retired (archived locally, not in the repository).
+NESTED_SEP = '__'
+FROZEN = {
+    'fs3': ('FS3', 'FS3Resources'),
+    'fs6': ('FS6', 'FS6Resources'),
+    'fs7': ('FS7', 'FS7Resources'),
+}
 
 
 def read_manifest(path):
@@ -105,6 +126,80 @@ def copy_in(root=ROOT, manifest_dir=MANIFESTS, linked=LINKED):
     return files
 
 
+def parse_frozen(text):
+    """The frozen sets named by --with-frozen ('fs3,fs6,fs7', 'all' or empty) as a set; exits on an unknown name."""
+    if not text:
+        return set()
+    names = {name.strip().lower() for name in text.split(',') if name.strip()}
+    if 'all' in names:
+        return set(FROZEN)
+    unknown = names - set(FROZEN)
+    if unknown:
+        raise SystemExit('--with-frozen: unknown set(s) %s; the sets are %s and all' % (', '.join(sorted(unknown)), ', '.join(sorted(FROZEN))))
+    return names
+
+
+def restore_frozen(runner=RUNNER, parked=PARKED):
+    """Move every parked entry (with its .meta) back into the runner folder; the names restored. Exits without overwriting when an
+    entry exists in both places, and leaves the parked copy where it is."""
+    restored = []
+    if not os.path.isdir(parked):
+        return restored
+    for name in sorted(os.listdir(parked)):
+        folder = os.path.join(parked, name)
+        if not os.path.isdir(folder):
+            continue
+        for entry in sorted(os.listdir(folder)):
+            target = os.path.join(runner, *entry.split(NESTED_SEP))
+            if os.path.exists(target):
+                raise SystemExit('frozen set %s: %s is both in %s and in %s; resolve it by hand (nothing was overwritten)'
+                                 % (name, entry, runner, folder))
+            os.replace(os.path.join(folder, entry), target)
+            restored.append(entry)
+        os.rmdir(folder)
+    if not os.listdir(parked):
+        os.rmdir(parked)
+    return restored
+
+
+def park_frozen(keep, runner=RUNNER, parked=PARKED):
+    """Move the frozen sets not in keep (each entry with its .meta) out of Assets into the parked folder; the sets parked. Checks
+    every entry before the first move. The caller restores in a finally, also when this fails part-way."""
+    plan = []
+    for name in sorted(set(FROZEN) - set(keep)):
+        for entry in FROZEN[name]:
+            source = os.path.join(runner, *entry.split('/'))
+            if not os.path.exists(source):
+                raise SystemExit('frozen set %s: %s is missing in %s' % (name, entry, runner))
+            plan.append((name, entry))
+            if os.path.exists(source + '.meta'):
+                plan.append((name, entry + '.meta'))
+    for name, entry in plan:
+        folder = os.path.join(parked, name)
+        os.makedirs(folder, exist_ok=True)
+        os.replace(os.path.join(runner, *entry.split('/')), os.path.join(folder, entry.replace('/', NESTED_SEP)))
+    return sorted({name for name, _ in plan})
+
+
+def build_with_frozen(unity, keep):
+    """Build the player with only the frozen sets in keep inside Assets; the others are parked for the build and always put back."""
+    marker = os.path.join(OUTPUT, 'frozen-scenes.txt')
+    if os.path.exists(marker):
+        os.remove(marker)
+    back = restore_frozen()
+    if back:
+        print('frozen: put back what an earlier run left parked: %s' % ', '.join(back))
+    try:
+        parked = park_frozen(keep)
+        print('frozen: in this build %s; parked %s' % (', '.join(sorted(keep)) or 'none', ', '.join(parked) or 'none'))
+        exe = build(unity)
+    finally:
+        restore_frozen()
+    with open(marker, 'w') as file:
+        file.write((' '.join('%s-field' % name for name in sorted(keep)) or 'none') + '\n')
+    return exe
+
+
 def build(unity):
     """Build the player with Unity in batch mode and put the proxy beside it; exits with the log's errors if it fails."""
     exe = os.path.join(OUTPUT, 'WeatherPlayer.exe')
@@ -117,6 +212,12 @@ def build(unity):
         errors = [line for line in text.splitlines() if 'error' in line.lower()]
         print('\n'.join(errors[-30:]))
         raise SystemExit('the player did not build (%s)' % log)
+    # Unity drops a compute shader's kernels on a compile error and still builds (FS14 run 12-08: "Kernel 'MarchFs7Form' not found"):
+    # any shader error in the log fails the build
+    shader_errors = sorted(set(line for line in text.splitlines() if line.startswith('Shader error in')))
+    if shader_errors:
+        print('\n'.join(shader_errors[:30]))
+        raise SystemExit('the player built with %d shader errors (%s)' % (len(shader_errors), log))
     return exe
 
 
@@ -276,7 +377,7 @@ def run_series_inner(name, ksp, who):
     return 0 if not failed else 1
 
 
-def run_series(name, unity, ksp, no_build, who):
+def run_series(name, unity, ksp, no_build, who, with_frozen=None):
     """A series from the outside: the build in the Unity lock, the runs in the GPU lock (exclusive for a timing series)."""
     import weather_metrics
     series = weather_metrics.discover()
@@ -284,7 +385,8 @@ def run_series(name, unity, ksp, no_build, who):
         raise SystemExit('no series %s; the series are %s' % (name, ', '.join(sorted(series))))
     script = os.path.abspath(__file__)
     if not no_build:
-        code = under_lock('unity', who, 20, False, [sys.executable, script, '--stage', 'build', '--unity', unity])
+        frozen = ['--with-frozen', with_frozen] if with_frozen else []
+        code = under_lock('unity', who, 20, False, [sys.executable, script, '--stage', 'build', '--unity', unity] + frozen)
         if code != 0:
             return code
     return under_lock('gpu', who, 20, series[name]['exclusive'], [sys.executable, script, '--series-inner', name, '--ksp', ksp, '--who', who])
@@ -327,6 +429,53 @@ def selftest():
             raise AssertionError('two files of one name were accepted')
         except SystemExit as e:
             assert 'same file name' in str(e)
+        # Parking the frozen sets: the sets not kept leave the runner folder with their metas and come back unchanged.
+        runner = os.path.join(root, 'player', 'Assets', 'Runner')
+        parked = os.path.join(root, 'player', '.frozen-parked')
+        shared = os.path.join(runner, 'HarnessResources', 'Resources', 'ReDefinitionFS1Background.shader')
+        os.makedirs(os.path.dirname(shared))
+        for entries in FROZEN.values():
+            for entry in entries:
+                path = os.path.join(runner, *entry.split('/'))
+                if entry.endswith('.cs') or '/' in entry:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    open(path, 'w').write('class X {}')
+                else:
+                    os.makedirs(os.path.join(path, 'Resources'))
+                    open(os.path.join(path, 'Resources', 'A.compute'), 'w').write('#pragma kernel K')
+                open(path + '.meta', 'w').write('guid: ' + entry)
+        open(shared, 'w').write('Shader "Hidden/ReDefinition/FS1Background" {}')
+        before = sorted(os.listdir(runner))
+        before_res = sorted(os.listdir(os.path.dirname(shared)))
+        assert parse_frozen('fs3') == {'fs3'} and parse_frozen('all') == set(FROZEN) and parse_frozen('') == set()
+        assert park_frozen({'fs3'}, runner, parked) == ['fs6', 'fs7']
+        assert sorted(os.listdir(runner)) == ['FS3', 'FS3.meta', 'FS3Resources', 'FS3Resources.meta', 'HarnessResources'], os.listdir(runner)
+        # The shared background shader belongs to no set and stays in Assets.
+        assert os.listdir(os.path.dirname(shared)) == ['ReDefinitionFS1Background.shader'], os.listdir(os.path.dirname(shared))
+        assert os.path.exists(os.path.join(parked, 'fs6', 'FS6Resources', 'Resources', 'A.compute'))
+        assert os.path.exists(os.path.join(parked, 'fs6', 'FS6Resources.meta'))
+        assert os.path.exists(os.path.join(parked, 'fs7', 'FS7Resources', 'Resources', 'A.compute'))
+        assert os.path.exists(os.path.join(parked, 'fs7', 'FS7.meta'))
+        restore_frozen(runner, parked)
+        assert sorted(os.listdir(runner)) == before and not os.path.exists(parked)
+        assert sorted(os.listdir(os.path.dirname(shared))) == before_res
+        assert open(os.path.join(runner, 'FS6.meta')).read() == 'guid: FS6'
+        # A clash on restore leaves both copies and exits.
+        park_frozen(set(FROZEN) - {'fs6'}, runner, parked)
+        open(os.path.join(runner, 'FS6.meta'), 'w').write('new')
+        try:
+            restore_frozen(runner, parked)
+            raise AssertionError('a clash was overwritten')
+        except SystemExit as e:
+            assert 'both in' in str(e)
+        assert open(os.path.join(parked, 'fs6', 'FS6.meta')).read() == 'guid: FS6'
+        # The real runner folder holds every frozen entry (or the sets are parked).
+        for name, entries in FROZEN.items():
+            for entry in entries:
+                assert os.path.exists(os.path.join(RUNNER, *entry.split('/'))) or \
+                    os.path.exists(os.path.join(PARKED, name, entry.replace('/', NESTED_SEP))), entry
+        # Every field scene needs the shared background shader, which is never parked.
+        assert os.path.exists(os.path.join(RUNNER, 'HarnessResources', 'Resources', 'ReDefinitionFS1Background.shader'))
         # The real manifests resolve in this repository.
         real = resolve(ROOT, MANIFESTS)
         assert any(rel.endswith('ProxyDll.cs') for rel, _ in real)
@@ -348,11 +497,21 @@ def main():
     parser.add_argument('--series', help='run a series of tools/weather_metrics under the locks and print its table')
     parser.add_argument('--series-inner', help=argparse.SUPPRESS)
     parser.add_argument('--who', default='B11')
+    parser.add_argument('--with-frozen', default='',
+                        help='frozen scene sets to build in, comma-separated (fs3,fs6,fs7 or all); default none, so the player '
+                             'has no fs3-field, fs6-field and fs7-field and Unity does not import their compute shaders')
+    parser.add_argument('--restore-frozen', action='store_true',
+                        help='only move parked frozen sets back into Assets/Runner (after a run that was killed during the build)')
     parser.add_argument('--list-linked', action='store_true')
     parser.add_argument('--selftest', action='store_true')
     arguments = parser.parse_args()
+    keep = parse_frozen(arguments.with_frozen)
     if arguments.selftest:
         selftest()
+        return
+    if arguments.restore_frozen:
+        back = restore_frozen()
+        print('frozen: put back %s' % (', '.join(back) or 'nothing (nothing was parked)'))
         return
     if arguments.list_linked:
         for rel, package in resolve(ROOT, MANIFESTS):
@@ -361,11 +520,12 @@ def main():
     if arguments.series_inner:
         sys.exit(run_series_inner(arguments.series_inner, arguments.ksp, arguments.who))
     if arguments.series:
-        sys.exit(run_series(arguments.series, arguments.unity, arguments.ksp, arguments.no_build, arguments.who))
+        sys.exit(run_series(arguments.series, arguments.unity, arguments.ksp, arguments.no_build, arguments.who,
+                            ','.join(sorted(keep))))
     exe = os.path.join(OUTPUT, 'WeatherPlayer.exe')
     if not arguments.no_build:
         copy_in()
-        exe = build(arguments.unity)
+        exe = build_with_frozen(arguments.unity, keep)
     os.makedirs(OUTPUT, exist_ok=True)
     shutil.copy2(PROXY, OUTPUT)
     if arguments.stage == 'build':

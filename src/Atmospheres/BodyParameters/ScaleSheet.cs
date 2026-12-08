@@ -15,10 +15,13 @@ namespace ReDefinition.Atmospheres.BodyParameters
 
     // The two vertical scales S0 renders side by side (D9-FREEZE-1, provisional until D9-FREEZE-2): s_v 3.0 with W-h is the default,
     // s_v 3.5 with W-v the switch. One parameter, same code (R32).
+    // FS13 (2) (S0-PLAN FS13, FEATURE-PLAN 12 "TWO SCALES"): the product is W-v s_v 3.5 (ScaleSheet.ProductVariant); W-v s_v 2.0 rides as a
+    // knob (the GPU pictures choose between 3.5 and 2.0); W-h s_v 3.0 stays for the before pictures.
     internal enum VerticalScaleVariant
     {
         WidthHorizontalSv30 = 0,
         WidthVerticalSv35 = 1,
+        WidthVerticalSv20 = 2,
     }
 
     // The material an extinction belongs to (C9, D9-TEXT): only cloud material is scaled; fog, rain and snow keep real extinction so
@@ -143,14 +146,22 @@ namespace ReDefinition.Atmospheres.BodyParameters
             return DynamicsReferences.SiderealDayS(reference) / Math.Abs(bodySiderealDayS);
         }
 
+        // The product's variant (FS13 (2)): one value switch for every field the host and the CPU twin build.
+        internal const VerticalScaleVariant ProductVariant = VerticalScaleVariant.WidthVerticalSv35;
+
         internal static double VerticalScale(VerticalScaleVariant variant)
         {
-            return variant == VerticalScaleVariant.WidthVerticalSv35 ? 3.5 : 3.0;
+            switch (variant)
+            {
+                case VerticalScaleVariant.WidthVerticalSv35: return 3.5;
+                case VerticalScaleVariant.WidthVerticalSv20: return 2.0;
+                default: return 3.0;
+            }
         }
 
         internal static WidthRule WidthRuleOf(VerticalScaleVariant variant)
         {
-            return variant == VerticalScaleVariant.WidthVerticalSv35 ? WidthRule.Vertical : WidthRule.Horizontal;
+            return variant == VerticalScaleVariant.WidthHorizontalSv30 ? WidthRule.Horizontal : WidthRule.Vertical;
         }
 
         // Height on the body (m) of a reference height: every kind height and deck level (H-geo).

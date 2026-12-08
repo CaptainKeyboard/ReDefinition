@@ -1,0 +1,651 @@
+// S0 package P04d DESIGN STUDY kernels (player only; S0FarStudy.cginc has the design notes). Host: S0FarStudyScene (s0-far-study).
+//   FarSiteBuild    the PERIODIC candidates of the active-site lists (the production ListCount / scan / ListFill of
+//                   ReDefinitionAtmospheresSiteLists.compute then build the lists from them); one thread per candidate cell.
+//   FarPcpBake      PCP level 0: per lattice cell the exact (c_col, m1, m2, active sites) of the sites touching it (closed form).
+//   FarPcpBakeQuad  the same cell by 16 x 16 point columns (check of the closed form, the union rule and the missing m2 cross terms).
+//   FarPcpReduce    level l -> l + 1 in the pyramid buffer (means of 2 x 2 children).
+//   FarPcpToTex     one pyramid level into the PCP texture's mip.
+//   FarMarchE / FarMarchEd3 / FarMarchPT / FarMarchPB / FarMarchX   the per-sample march with the query of each candidate.
+//   FarM1           the column march over the PCP.
+//   FarRef          the sub-ray reference.
+// The march / M1 / REF kernels run over the rectangle _FarRect.xy + [0, _FarRectSize.xy) of the internal image (strips and tiles).
+
+#pragma kernel FarSiteBuild
+#pragma kernel FarPcpBake
+#pragma kernel FarPcpBakeQuad
+#pragma kernel FarPcpReduce
+#pragma kernel FarPcpToTex
+#pragma kernel FarMarchE
+#pragma kernel FarMarchEd3
+#pragma kernel FarMarchPT
+#pragma kernel FarMarchPB
+#pragma kernel FarMarchX
+#pragma kernel FarM1
+#pragma kernel FarRef
+#pragma kernel FarMarchEa
+#pragma kernel FarOverlapErr
+#pragma kernel FarMarchCS
+#pragma kernel FarShadowCheck
+// P04g (S0FarSite.cginc, S0FarSiteCore.cginc; host S0FarSiteScene "s0-far-site")
+#pragma kernel FarTileBuild
+#pragma kernel FarSR8
+#pragma kernel FarSR8Row
+#pragma kernel FarSR8Lds
+#pragma kernel FarSR16
+#pragma kernel FarSR8NoChord
+#pragma kernel FarSR8L
+#pragma kernel FarSR8LN
+#pragma kernel FarSRSun8
+#pragma kernel FarSRSun4
+#pragma kernel FarSrComplete
+#pragma kernel FarSrChordCheck
+#pragma kernel FarPcpBakeUnion
+#pragma kernel FarPcpBoolean
+
+#include "S0FarStudy.cginc"
+#include "S0OverlapLaw.cginc"
+#include "S0FarSite.cginc"
+
+// ---------------------------------------------------------------- P04g SR-K variants (one function each)
+#define SR_ROW 0
+#define SR_NOCHORD 0
+#define SR_LIGHT 0
+#define SR_SUN 0
+#define SR_COLLECT 0
+#define SR_NAME SrPixel8
+#define SR_K 8
+#define SR_STORE 0
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_ROW
+#define SR_NAME SrPixel8Row
+#define SR_ROW 1
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_ROW
+#define SR_ROW 0
+#undef SR_STORE
+#define SR_NAME SrPixel8Lds
+#define SR_STORE 1
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_STORE
+#undef SR_K
+#define SR_NAME SrPixel16
+#define SR_K 16
+#define SR_STORE 2
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_STORE
+#undef SR_K
+#define SR_K 8
+#define SR_STORE 0
+#undef SR_NOCHORD
+#define SR_NOCHORD 1
+#define SR_NAME SrPixel8NoChord
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_NOCHORD
+#define SR_NOCHORD 0
+#undef SR_STORE
+#define SR_STORE 3
+#undef SR_LIGHT
+#define SR_LIGHT 1
+#define SR_NAME SrPixel8L
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_LIGHT
+#define SR_LIGHT 2
+#define SR_NAME SrPixel8LN
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_LIGHT
+#define SR_LIGHT 0
+#undef SR_STORE
+#define SR_STORE 0
+#undef SR_SUN
+#define SR_SUN 1
+#define SR_NAME SrPixelSun8
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_K
+#define SR_K 4
+#define SR_NAME SrPixelSun4
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_K
+#undef SR_SUN
+#define SR_SUN 0
+#define SR_K 1
+#undef SR_COLLECT
+#define SR_COLLECT 1
+#define SR_NAME SrPixelCollect
+#include "S0FarSiteCore.cginc"
+#undef SR_NAME
+#undef SR_K
+#undef SR_COLLECT
+#undef SR_STORE
+#undef SR_ROW
+#undef SR_NOCHORD
+#undef SR_LIGHT
+#undef SR_SUN
+
+// SiteListLayout.Params words (the production build's P_* indices).
+#define FAR_P_CAND_X0 2
+#define FAR_P_CAND_Y0 3
+#define FAR_P_CAND_NX 4
+#define FAR_P_CAND_NY 5
+
+StructuredBuffer<uint> _FarParams;
+RWStructuredBuffer<CloudSiteEntry> _FarCandidates;
+RWStructuredBuffer<int4> _FarBoxes;
+RWStructuredBuffer<float4> _FarPyramid;   // level 0 at 0, level l at _FarLevel offsets
+RWTexture2D<float4> _FarPcpMip;
+float4 _FarLevel;                         // x source offset, y destination offset, z destination side, w source side
+float4 _FarRectSize;                      // width, height of the dispatch rectangle
+
+[numthreads(256, 1, 1)]
+void FarSiteBuild(uint3 id : SV_DispatchThreadID)
+{
+    uint cnx = _FarParams[FAR_P_CAND_NX];
+    if (id.x >= cnx * _FarParams[FAR_P_CAND_NY]) return;
+    int ix = asint(_FarParams[FAR_P_CAND_X0]) + (int)(id.x % cnx);
+    int iy = asint(_FarParams[FAR_P_CAND_Y0]) + (int)(id.x / cnx);
+    bool active;
+    CloudSite s = FarSiteAt(ix, iy, active);
+    int4 box = int4(1, 1, 0, 0);
+    CloudSiteEntry e = (CloudSiteEntry)0;
+    if (active)
+    {
+        box = CloudSitesBoundingCells(s, _FarPeriod.w);
+        e = CloudSitesEntry(s, box);
+    }
+    _FarBoxes[id.x] = box;
+    _FarCandidates[id.x] = e;
+}
+
+[numthreads(8, 8, 1)]
+void FarPcpBake(uint3 id : SV_DispatchThreadID)
+{
+    int n = (int)_FarPeriod.z;
+    if ((int)id.x >= n || (int)id.y >= n) return;
+    float a = _FarPeriod.w;
+    float2 lo = float2(id.xy) * a;
+    float2 hi = float2(id.xy + 1) * a;
+    float clear = 1.0, m1 = 0.0, m2 = 0.0, count = 0.0;
+    for (int dy = -CLOUD_SITES_REACH_CELLS; dy <= CLOUD_SITES_REACH_CELLS; dy++)
+    {
+        for (int dx = -CLOUD_SITES_REACH_CELLS; dx <= CLOUD_SITES_REACH_CELLS; dx++)
+        {
+            bool active;
+            CloudSite s = FarSiteAt((int)id.x + dx, (int)id.y + dy, active);
+            if (!active) continue;
+            float cover = CloudSitesEllipseBoxCover(0.5 * (lo + hi) - s.xy, s.axis, s.semiMajor, s.semiMinor, a);
+            if (cover <= 0.0) continue;
+            float2 col = FarSiteBoxColumn(s, lo, hi);
+            clear *= 1.0 - cover;
+            m1 += col.x;
+            m2 += col.y;
+            count += 1.0;
+        }
+    }
+    float inv = 1.0 / (a * a);
+    _FarPyramid[id.y * n + id.x] = float4(1.0 - clear, m1 * inv, m2 * inv, count);
+}
+
+// 16 x 16 point columns per cell: c_col = covered fraction (exact union), m1 / m2 = means of tau / tau^2 (with cross terms).
+[numthreads(8, 8, 1)]
+void FarPcpBakeQuad(uint3 id : SV_DispatchThreadID)
+{
+    int n = (int)_FarPeriod.z;
+    if ((int)id.x >= n || (int)id.y >= n) return;
+    float a = _FarPeriod.w;
+    CloudSite sites[25];
+    int count = 0;
+    for (int dy = -CLOUD_SITES_REACH_CELLS; dy <= CLOUD_SITES_REACH_CELLS; dy++)
+    {
+        for (int dx = -CLOUD_SITES_REACH_CELLS; dx <= CLOUD_SITES_REACH_CELLS; dx++)
+        {
+            bool active;
+            CloudSite s = FarSiteAt((int)id.x + dx, (int)id.y + dy, active);
+            if (active)
+            {
+                sites[count] = s;
+                count++;
+            }
+        }
+    }
+    float covered = 0.0, m1 = 0.0, m2 = 0.0;
+    for (int j = 0; j < 16; j++)
+    {
+        for (int i = 0; i < 16; i++)
+        {
+            float2 xy = (float2(id.xy) + (float2(i, j) + 0.5) / 16.0) * a;
+            float tau = 0.0;
+            for (int k = 0; k < count; k++)
+                tau += CloudSitesColumnDepth(sites[k], xy, 0.0);
+            covered += tau > 0.0 ? 1.0 : 0.0;
+            m1 += tau;
+            m2 += tau * tau;
+        }
+    }
+    _FarPyramid[id.y * n + id.x] = float4(covered, m1, m2, 0.0) / 256.0;
+}
+
+[numthreads(8, 8, 1)]
+void FarPcpReduce(uint3 id : SV_DispatchThreadID)
+{
+    int nd = (int)_FarLevel.z;
+    int ns = (int)_FarLevel.w;
+    if ((int)id.x >= nd || (int)id.y >= nd) return;
+    int s0 = (int)_FarLevel.x;
+    int i = 2 * (int)id.x, j = 2 * (int)id.y;
+    float4 v = _FarPyramid[s0 + j * ns + i] + _FarPyramid[s0 + j * ns + i + 1] + _FarPyramid[s0 + (j + 1) * ns + i] +
+               _FarPyramid[s0 + (j + 1) * ns + i + 1];
+    _FarPyramid[(int)_FarLevel.y + id.y * nd + id.x] = 0.25 * v;
+}
+
+[numthreads(8, 8, 1)]
+void FarPcpToTex(uint3 id : SV_DispatchThreadID)
+{
+    int nd = (int)_FarLevel.z;
+    if ((int)id.x >= nd || (int)id.y >= nd) return;
+    _FarPcpMip[id.xy] = _FarPyramid[(int)_FarLevel.y + id.y * nd + id.x];
+}
+
+bool FarPixel(uint3 id, out uint2 pixel)
+{
+    pixel = id.xy + (uint2)_FarRect.xy;
+    return id.x < (uint)_FarRectSize.x && id.y < (uint)_FarRectSize.y && pixel.x < (uint)_MarchTarget.x && pixel.y < (uint)_MarchTarget.y;
+}
+
+[numthreads(8, 8, 1)]
+void FarMarchE(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) FarMarchPixel(p, 0);
+}
+
+[numthreads(8, 8, 1)]
+void FarMarchEd3(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) FarMarchPixel(p, 1);
+}
+
+[numthreads(8, 8, 1)]
+void FarMarchPT(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) FarMarchPixel(p, 2);
+}
+
+[numthreads(8, 8, 1)]
+void FarMarchPB(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) FarMarchPixel(p, 3);
+}
+
+[numthreads(8, 8, 1)]
+void FarMarchX(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) FarMarchPixel(p, 4);
+}
+
+[numthreads(8, 8, 1)]
+void FarM1(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) FarColumnPixel(p);
+}
+
+[numthreads(8, 8, 1)]
+void FarRef(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) FarRefPixel(p);
+}
+
+[numthreads(8, 8, 1)]
+void FarMarchEa(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) FarMarchPixel(p, 5);
+}
+
+// Candidate (d)'s error against the exact overlap: per thread a hashed point of the period and the footprint _FarErrW.x; over every listed
+// site touching the box, the widest cross-section's cover by FarApproxEllipseBoxCover vs CloudSitesEllipseBoxCover: per thread max and sum
+// of |d cover| per site, the count, and |d union| of the footprint.
+RWStructuredBuffer<float4> _FarErr;
+float4 _FarErrW;   // x footprint (m), y thread count
+
+[numthreads(64, 1, 1)]
+void FarOverlapErr(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_FarErrW.y) return;
+    uint h = CloudSitesMix(id.x * 0x9e3779b9u + 0x2545f491u);
+    float2 p = float2((CloudSitesMix(h) >> 8) * (1.0 / 16777216.0), (CloudSitesMix(h ^ 0x68e31da4u) >> 8) * (1.0 / 16777216.0)) * _FarPeriod.x;
+    float wF = _FarErrW.x;
+    float hw = 0.5 * wF;
+    float spacingM = _MarchSites.z;
+    float4 grid = _MarchSiteGrid;
+    int gx0 = (int)grid.x, gy0 = (int)grid.y, gnx = (int)grid.z, gny = (int)grid.w;
+    int lx0 = max((int)floor((p.x - hw) / spacingM), gx0);
+    int lx1 = min((int)floor((p.x + hw) / spacingM), gx0 + gnx - 1);
+    int ly0 = max((int)floor((p.y - hw) / spacingM), gy0);
+    int ly1 = min((int)floor((p.y + hw) / spacingM), gy0 + gny - 1);
+    float mx = 0.0, sum = 0.0, n = 0.0, clearE = 1.0, clearA = 1.0;
+    for (int iy = ly0; iy <= ly1; iy++)
+    {
+        for (int ix = lx0; ix <= lx1; ix++)
+        {
+            uint2 range = _SiteHeads.Load2((uint)((iy - gy0) * gnx + (ix - gx0)) * 4u);
+            for (uint k = range.x; k < range.y; k++)
+            {
+                CloudSiteEntry e = _SiteEntries[k];
+                if (max(lx0, e.sx0) != ix || max(ly0, e.sy0) != iy)
+                    continue;
+                CloudSite s = CloudSitesFromEntry(e);
+                float ce = CloudSitesEllipseBoxCover(p - s.xy, s.axis, s.semiMajor, s.semiMinor, wF);
+                float ca = FarApproxEllipseBoxCover(p - s.xy, s.axis, s.semiMajor, s.semiMinor, wF);
+                if (ce > 0.0 || ca > 0.0)
+                {
+                    float dd = abs(ca - ce);
+                    mx = max(mx, dd);
+                    sum += dd;
+                    n += 1.0;
+                    clearE *= 1.0 - ce;
+                    clearA *= 1.0 - ca;
+                }
+            }
+        }
+    }
+    _FarErr[id.x] = float4(mx, sum, n, abs(clearA - clearE));
+}
+
+// P04f: the march with the clipped-shadow union (S0OverlapLaw.cginc); step scale, hidden-site rule and E state by _FarCs.
+[numthreads(8, 8, 1)]
+void FarMarchCS(uint3 id : SV_DispatchThreadID)
+{
+    uint2 p;
+    if (FarPixel(id, p)) CsMarchPixel(p);
+}
+
+// P04f check change 6: CsShadowShare on the table's configurations (5 float4 each: site x, y, box x, y | A, B, cos, sin | base, top,
+// centre, V | z, w, D.z, 0 | D.x, D.y, 0, 0); the box minus the site formed in float as in the march.
+StructuredBuffer<float4> _CsCfg;
+RWStructuredBuffer<float> _CsOut;
+float4 _CsCount;   // x configurations
+
+[numthreads(64, 1, 1)]
+void FarShadowCheck(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_CsCount.x) return;
+    float4 a = _CsCfg[id.x * 5u], s = _CsCfg[id.x * 5u + 1u], v = _CsCfg[id.x * 5u + 2u], zw = _CsCfg[id.x * 5u + 3u], dd = _CsCfg[id.x * 5u + 4u];
+    float2 rel = a.zw - a.xy;
+    _CsOut[id.x] = CsShadowShare(rel, zw.y, zw.x, float3(dd.x, dd.y, zw.z), s.zw, s.x, s.y, v.x, v.y, v.z, v.w);
+}
+
+// ---------------------------------------------------------------- P04g kernels
+
+// The world-tile site cache over the period: tile (tx, ty) of SR_TILE_CELLS^2 lattice cells holds its active sites (P03's head / build by
+// FarSiteAt), each once; sx0 / sy0 = the site's cell (the identity used by the completeness check and the CPU comparison with the lists).
+RWStructuredBuffer<CloudSiteEntry> _SrTilesW;
+RWStructuredBuffer<uint> _SrTileCountW;
+
+[numthreads(64, 1, 1)]
+void FarTileBuild(uint3 id : SV_DispatchThreadID)
+{
+    int nt = (int)_Sr.x;
+    if ((int)id.x >= nt * nt) return;
+    int tx = (int)id.x % nt, ty = (int)id.x / nt;
+    uint n = 0u;
+    for (int cy = 0; cy < SR_TILE_CELLS; cy++)
+    {
+        for (int cx = 0; cx < SR_TILE_CELLS; cx++)
+        {
+            int ix = tx * SR_TILE_CELLS + cx, iy = ty * SR_TILE_CELLS + cy;
+            bool act;
+            CloudSite s = FarSiteAt(ix, iy, act);
+            if (act && n < (uint)SR_CAP)
+            {
+                _SrTilesW[id.x * SR_CAP + n] = CloudSitesEntry(s, int4(ix, iy, ix, iy));
+                n++;
+            }
+        }
+    }
+    _SrTileCountW[id.x] = n;
+}
+
+[numthreads(8, 8, 1)]
+void FarSR8(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixel8(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSR8Row(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixel8Row(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSR8Lds(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixel8Lds(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSR16(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixel16(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSR8NoChord(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixel8NoChord(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSR8L(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixel8L(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSR8LN(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixel8LN(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSRSun8(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixelSun8(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSRSun4(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixelSun4(p, gi);
+}
+
+[numthreads(8, 8, 1)]
+void FarSrComplete(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint2 p;
+    if (FarPixel(id, p)) SrPixelCollect(p, gi);
+}
+
+// Pre-flight: SrSiteSetup / the prefilters / SrChord on the CPU table (7 float4 per configuration, see S0FarSiteScene); per configuration
+// K^2 chord lengths (kappa 1), -1 where the prefilter left the sub-ray out. Modes: 0 site-relative inputs, 1 absolute chart floats (the
+// difference formed in float, as REF), 2 absolute chart floats wrapped into the period first (as SR).
+StructuredBuffer<float4> _SrCfg;
+RWStructuredBuffer<float> _SrCheckOut;
+float4 _SrCheckCount;   // x configurations
+
+[numthreads(64, 1, 1)]
+void FarSrChordCheck(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_SrCheckCount.x) return;
+    float4 c0 = _SrCfg[id.x * 7u], c1 = _SrCfg[id.x * 7u + 1u], c2 = _SrCfg[id.x * 7u + 2u], c3 = _SrCfg[id.x * 7u + 3u];
+    float4 c4 = _SrCfg[id.x * 7u + 4u], c5 = _SrCfg[id.x * 7u + 5u], c6 = _SrCfg[id.x * 7u + 6u];
+    CloudSite s = CloudSitesMake(c1.xy, 0.0, c2.x, c2.y, c2.z, c2.w, 1.0, 0.0, true);
+    s.axis = c1.zw;
+    float3 rel;
+    float zc;
+    int mode = (int)c0.w;
+    if (mode == 0)
+    {
+        rel = c0.xyz;
+        zc = c0.z + s.centreM;
+    }
+    else
+    {
+        float2 pxy = c0.xy;
+        if (mode == 2) pxy = pxy - _FarPeriod.x * floor(pxy * _FarPeriod.y);
+        rel = float3(pxy - s.xy, c0.z - s.centreM);
+        zc = c0.z;
+    }
+    float k = c3.w, u = c4.w, v = c5.w;
+    float sc = _MarchFootprint.z * _MarchFootprint.x / _MarchFootprint.y;
+    float ax = sc / k;
+    SrSite q = SrSiteSetup(s, rel, c3.xyz, c4.xyz, c5.xyz, zc, c6.x, c6.y);
+    SrPerp pp = SrPerpOf(q);
+    int kk = (int)k;
+    // every sub-ray first with its own full chord, stored as -1 - L (the prefilter's completeness against the GPU's own geometry); the
+    // sub-rays inside the prefilter's range are then overwritten with L (>= 0)
+    for (int z = 0; z < kk * kk; z++)
+    {
+        float e0;
+        float ox0 = ax * ((z % kk) + u) - 0.5 * sc, oy0 = ax * ((z / kk) + v) - 0.5 * sc;
+        _SrCheckOut[id.x * 256u + (uint)z] = -1.0 - SrChord(q, ox0, oy0, e0);
+    }
+    int i0, i1, j0, j1;
+    if (!SrRangeBox(pp, sc, ax, u, v, k, i0, i1, j0, j1)) return;
+    for (int jj = j0; jj <= j1; jj++)
+    {
+        float oy = ax * (jj + v) - 0.5 * sc;
+        int ri0 = i0, ri1 = i1;
+        if (c6.z > 0.5 && !SrRangeRow(pp, oy, sc, ax, u, k, ri0, ri1)) continue;
+        for (int ii = ri0; ii <= ri1; ii++)
+        {
+            float ox = ax * (ii + u) - 0.5 * sc;
+            float entry;
+            _SrCheckOut[id.x * 256u + (uint)(jj * kk + ii)] = SrChord(q, ox, oy, entry);
+        }
+    }
+}
+
+// PCP band (B) at level 1: per 2 x 2-cell column the EXACT nadir union (8 x 8 points inside any site's widest section) and the sites'
+// exact column masses (FarSiteBoxColumn), m2 without cross terms; and the per-pixel read with the Boolean slant law on the realised cells.
+RWStructuredBuffer<float4> _SrPcp1W;
+StructuredBuffer<float4> _SrPcp1;
+StructuredBuffer<float> _SrRatio;   // E|S_D| / E[A0] at local incidence 0, 1, ..., 90 deg (CPU population table)
+
+[numthreads(8, 8, 1)]
+void FarPcpBakeUnion(uint3 id : SV_DispatchThreadID)
+{
+    int n1 = (int)_FarPeriod.z / 2;
+    if ((int)id.x >= n1 || (int)id.y >= n1) return;
+    float a = _FarPeriod.w, c = 2.0 * a;
+    float2 lo = float2(id.xy) * c, hi = lo + c;
+    uint m0 = 0u, m1b = 0u;
+    float mass = 0.0, mass2 = 0.0;
+    for (int dy = -CLOUD_SITES_REACH_CELLS; dy <= 1 + CLOUD_SITES_REACH_CELLS; dy++)
+    {
+        for (int dx = -CLOUD_SITES_REACH_CELLS; dx <= 1 + CLOUD_SITES_REACH_CELLS; dx++)
+        {
+            bool active;
+            CloudSite s = FarSiteAt(2 * (int)id.x + dx, 2 * (int)id.y + dy, active);
+            if (!active) continue;
+            float2 col = FarSiteBoxColumn(s, lo, hi);
+            mass += col.x;
+            mass2 += col.y;
+            for (int pj = 0; pj < 8; pj++)
+            {
+                for (int pi = 0; pi < 8; pi++)
+                {
+                    float2 q = lo + (float2(pi, pj) + 0.5) / 8.0 * c - s.xy;
+                    float2 m = float2((q.x * s.axis.x + q.y * s.axis.y) / s.semiMajor, (-q.x * s.axis.y + q.y * s.axis.x) / s.semiMinor);
+                    if (dot(m, m) < 1.0)
+                    {
+                        uint bit = (uint)(pj * 8 + pi);
+                        if (bit < 32u) m0 |= 1u << bit;
+                        else m1b |= 1u << (bit - 32u);
+                    }
+                }
+            }
+        }
+    }
+    float inv = 1.0 / (c * c);
+    _SrPcp1W[id.y * n1 + id.x] = float4((countbits(m0) + countbits(m1b)) / 64.0, mass * inv, mass2 * inv, 0.0);
+}
+
+[numthreads(8, 8, 1)]
+void FarPcpBoolean(uint3 id : SV_DispatchThreadID)
+{
+    uint2 pixel;
+    if (!FarPixel(id, pixel)) return;
+    int n1 = (int)_FarPeriod.z / 2;
+    float c = 2.0 * _FarPeriod.w;
+    float sc = _MarchFootprint.z * _MarchFootprint.x / _MarchFootprint.y;
+    float u = SrStbn(pixel, _Sr3.x, uint2(17u, 29u)), v = SrStbn(pixel, _Sr3.y, uint2(41u, 7u));
+    float aSum = 0.0, tauSum = 0.0;
+    for (int j = 0; j < 4; j++)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            float2 o = 0.5 + (float2(i + u, j + v) / 4.0 - 0.5) * sc;
+            float3 d = MarchRay(float2(pixel) + o);
+            float b = MarchB(d);
+            float s1A, s1B, s2A, s2B;
+            FarSegments(d, b, s1A, s1B, s2A, s2B);
+            if (!(s1B > s1A)) continue;
+            float zA = MarchAltitude(s1A, b), zB = MarchAltitude(s1B, b);
+            float3 D = FarChartDerivative(0.5 * (s1A + s1B), d, b);
+            float cosT = saturate(-D.z * rsqrt(max(dot(D, D), 1e-12)));
+            float thetaDeg = degrees(acos(cosT));
+            int ti = min((int)thetaDeg, 89);
+            float ratio = lerp(_SrRatio[ti], _SrRatio[ti + 1], thetaDeg - ti);
+            float lam = 0.0, cs = 0.0, m1 = 0.0, m2 = 0.0;
+            for (int k = 0; k < 8; k++)
+            {
+                float z = _FarLayer.x + (k + 0.5) / 8.0 * _FarLayer.y;
+                float f = abs(zA - zB) > 1e-3 ? saturate((zA - z) / (zA - zB)) : 0.5;
+                float3 p = MarchStubChart(lerp(s1A, s1B, f), d, b);
+                float2 w = FarWrap(p.xy);
+                int cx = min((int)(w.x / c), n1 - 1), cy = min((int)(w.y / c), n1 - 1);
+                float4 col = _SrPcp1[cy * n1 + cx];
+                lam += -log(max(1.0 - col.x, 1e-6));
+                cs += col.x;
+                m1 += col.y;
+                m2 += col.z;
+            }
+            float cover = 1.0 - exp(-ratio * lam / 8.0);
+            float e = 1.0;
+            if (cs > 1e-6 && m1 > 0.0)
+            {
+                float mu = m1 / cs / max(cosT, 0.05);
+                float var = max(m2 / cs - (m1 / cs) * (m1 / cs), 0.0) / max(cosT * cosT, 0.0025);
+                e = var > 1e-9 * mu * mu ? pow(1.0 + var / mu, -(mu * mu) / var) : exp(-mu);
+            }
+            aSum += cover * (1.0 - e);
+            tauSum += cover * m1 / max(cs, 1e-6) / max(cosT, 0.05);
+        }
+    }
+    _FarOut0[pixel] = float4(aSum / 16.0, tauSum / 16.0, 16.0, 0.0);
+    _FarOut1[pixel] = float4(0.0, 0.0, 0.0, 0.0);
+}

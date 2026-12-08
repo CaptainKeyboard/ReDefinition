@@ -3,13 +3,13 @@ using ReDefinition.Atmospheres.Sites;
 
 namespace ReDefinition.Atmospheres.FieldQuery
 {
-    // Variant (i) assembled for a weather state (the S0 genera Sc and Cu, Claude's S0 parameters): tiles, genus textures, the knee table on
+    // Variant (i) assembled for a weather state (the S0 genera Sc and Cu, own S0 parameters): tiles, genus textures, the knee table on
     // the tiles' own residual distribution, and the maps. Used by the tests and the player's T3 scene; P07's host takes the same assembly.
     internal sealed class ProceduralField
     {
-        // Coarse tile period (body metres; Claude): octave wavelengths 64-512 m coarse, 4-32 m fine at a 128^3 tile.
+        // Coarse tile period (body metres; own value): octave wavelengths 64-512 m coarse, 4-32 m fine at a 128^3 tile.
         internal const float CoarsePeriodM = 2048f;
-        // Partition zone half-width in texels and the texel size (Claude).
+        // Partition zone half-width in texels and the texel size (own values).
         internal const int ZoneTexels = 1;
         internal const float TexelM = 125f;
         // The knee table's residual distribution: the reference texture at lods 2 / 2 (a footprint of 4 cells of each tile).

@@ -1,0 +1,6 @@
+# Linked into the weather player for the build of the new clouds (AKTUELLER-PLAN H, B4): the CPU code of the units (the CPU twin the GPU is
+# checked against) and the GPU fill's shader. The scene is tests/WeatherPlayer/Assets/Runner/UnitFillScene.cs.
+src/Atmospheres/Units/*.cs
+unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresUnitFill.shader
+# the light of the units (B4.2b; the scene tests/WeatherPlayer/Assets/Runner/UnitLightScene.cs)
+unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresUnitLight.shader

@@ -39,11 +39,24 @@ namespace ReDefinition.Proxy
 public class CelestialBody
 {
     public string bodyName = "Kerbin";
+    public int flightGlobalsIndex = 1;
 }
 
 public static class FlightGlobals
 {
     public static CelestialBody GetHomeBody() { return null; }
+    // the weather player's cloud shadow asks for the body it is over (CloudShadowIntegration's sun map): none in the player
+    public static CelestialBody currentMainBody { get { return null; } }
+}
+
+public static class Planetarium
+{
+    public static double GetUniversalTime() { return 0.0; }
+}
+
+public static class TimeWarp
+{
+    public static float CurrentRate { get { return 1f; } }
 }
 
 public class ConfigNode

@@ -30,7 +30,7 @@ namespace ReDefinition.WeatherPlayer
         private const int Warm = 30, Timed = 300, JitterFrames = 16, TileSize = 128;
         // KSP's cameras as the G0 census dump has them: Camera 00 near / far (m), the scaled-space camera near / far (scaled units).
         private const float Near00 = 0.21f, Far00 = 750000f, NearScaled = 0.2f, FarScaled = 1e9f;
-        private const float CoveredAlpha = 0.01f;   // (Claude) "cloud-covered pixel" for the cap-hit share
+        private const float CoveredAlpha = 0.01f;   // (own value) "cloud-covered pixel" for the cap-hit share
         private static readonly Color SeaColour = new Color(0.06f, 0.16f, 0.30f, 1f);
 
         private ComputeShader march;

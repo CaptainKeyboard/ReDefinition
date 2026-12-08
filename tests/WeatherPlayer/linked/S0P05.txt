@@ -4,5 +4,8 @@
 # Assets/Runner/S0MarchResources/Resources; the field (P04 / P04c) and the march library come through S0P04*.txt.
 src/Atmospheres/CloudRender/*.cs
 unity/Assets/ReDefinitionAtmospheres/**/CloudMarch.cginc
+# split 12-05 (FS1): the geometry and the loop of the march, shared with FS1's density field
+unity/Assets/ReDefinitionAtmospheres/**/CloudMarchCore.cginc
+unity/Assets/ReDefinitionAtmospheres/**/CloudMarchLoop.cginc
 unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresMarch.compute
 unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresComposite.shader

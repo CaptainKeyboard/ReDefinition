@@ -1,0 +1,43 @@
+// FORM-KNOB kernels of the weather player's density-field scene (test asset, not shipped): the product march body
+// (ReDefinitionAtmospheresFieldMarchBody.cginc) over another N, for pictures and timing beside the product dome N on the same field build.
+// Host: tests/WeatherPlayer/Assets/Runner/FieldScene.cs (FieldShaders). Kernels:
+//   MarchFs5          knob fs5form: the FS5 N (CloudFieldFs5.cginc, FS_FIELD_FS5).
+//   LightFillFs5      knob fs5form: the light volume's fill over the FS5 N.
+//   MarchFs7Form      knob fs7form: the FS7 dome N (CloudFieldDomeFs7Form.cginc, FS_DOME_FS7FORM).
+//   LightFillFs7Form  knob fs7form: the light volume's fill over the FS7 dome N.
+
+#pragma kernel MarchFs5 FS_FIELD_FS5
+#pragma kernel LightFillFs5 FS_FIELD_FS5
+#pragma kernel MarchFs7Form FS_DOME_FS7FORM
+#pragma kernel LightFillFs7Form FS_DOME_FS7FORM
+
+#include "Assets/Linked/Resources/ReDefinitionAtmospheresFieldMarchBody.cginc"
+#if defined(FS_FIELD_FS5)
+#include "CloudFieldFs5.cginc"
+#elif defined(FS_DOME_FS7FORM)
+#include "CloudFieldDomeFs7Form.cginc"
+#endif
+
+[numthreads(8, 8, 1)]
+void MarchFs5(uint3 id : SV_DispatchThreadID)
+{
+    MarchBody(id);
+}
+
+[numthreads(8, 8, 1)]
+void LightFillFs5(uint3 id : SV_DispatchThreadID)
+{
+    FieldLightFillBody(id);
+}
+
+[numthreads(8, 8, 1)]
+void MarchFs7Form(uint3 id : SV_DispatchThreadID)
+{
+    MarchBody(id);
+}
+
+[numthreads(8, 8, 1)]
+void LightFillFs7Form(uint3 id : SV_DispatchThreadID)
+{
+    FieldLightFillBody(id);
+}

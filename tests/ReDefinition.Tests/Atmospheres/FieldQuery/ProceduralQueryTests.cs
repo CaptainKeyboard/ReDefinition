@@ -230,7 +230,7 @@ namespace ReDefinition.Tests.Atmospheres.FieldQuery
             }
         }
 
-        // Bar (Claude, from the P04 check's measurements: published-style 0.009-0.011, the first construction 0.10-0.12, white 0.15): the
+        // Bar (own value, from the P04 check's measurements: published-style 0.009-0.011, the first construction 0.10-0.12, white 0.15): the
         // power one octave below the band <= 0.03 of the channel's power, and the band itself the largest share (>= 0.5). Run on a 64^3 tile
         // for channels 0 and 1 (band grids 32^3 and 16^3; coarser channels have too few frequency bins at 64). White noise must fail.
         internal const double BelowBandBar = 0.03;

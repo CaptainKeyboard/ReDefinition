@@ -36,6 +36,9 @@ namespace ReDefinition.Atmospheres
         private const string SaveFolderName = "ReDefinitionProbe";
         private const string VesselName = "ReDefinition recon pod";
 
+        // The pod's name for the G0 probe, which enters its flight with AddVessel too.
+        internal const string ReconVesselName = VesselName;
+
         // The launch pad of the space centre, in degrees (the same as the scene probes use).
         private const double PadLatitude = -0.0972, PadLongitude = -74.5577;
 

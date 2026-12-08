@@ -444,7 +444,7 @@ float CloudSitesRandomOverlap(float cA, float cB)
 }
 
 // One exponential-random union step: running cover c of the correlated segment and the next layer's ci with overlap parameter alpha
-// (between genus layers alpha = exp(-gap / L_v), gap between the layers, 0 when they touch: Claude's reading, CoverUnion.Alpha);
+// (between genus layers alpha = exp(-gap / L_v), gap between the layers, 0 when they touch: our own reading, CoverUnion.Alpha);
 // the clear fraction of folded segments in clearFolded (fold when alpha < 0.05, the march library's rule). Total = 1 - clearFolded (1 - c).
 void CloudSitesUnionStep(inout float c, inout float clearFolded, float ci, float alpha)
 {

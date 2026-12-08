@@ -227,6 +227,8 @@ namespace ReDefinition.WeatherPlayer
     internal static class WeatherGpuTimer
     {
         internal const int SlabStart = 101, SlabMarched = 102, SlabComposited = 103, PraecipitatioStart = 104, PraecipitatioEnd = 105;
+        // S0 FS3: one more marker between the march and the accumulate pass (segment index 5)
+        internal const int MarchEnd = 106;
         private const string Proxy = ReDefinition.Proxy.ProxyDll.Name;
         private static IntPtr markerFunc;
         private static bool failed;

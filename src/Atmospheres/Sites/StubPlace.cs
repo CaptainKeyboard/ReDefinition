@@ -3,7 +3,7 @@ using System.Globalization;
 
 namespace ReDefinition.Atmospheres.Sites
 {
-    // The stated place of the painted stub I1 (S0-PLAN P03 "50 km east of KSC (Claude)"): the point 50 km along the great circle that leaves
+    // The stated place of the painted stub I1 (S0-PLAN P03 "50 km east of KSC"): the point 50 km along the great circle that leaves
     // the launch pad due east, on the home body's sphere.
     internal static class StubPlace
     {

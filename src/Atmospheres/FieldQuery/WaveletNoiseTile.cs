@@ -127,13 +127,30 @@ namespace ReDefinition.Atmospheres.FieldQuery
         {
             if (size < 8 || (size & (size - 1)) != 0)
                 throw new ArgumentOutOfRangeException("size", "a power of two >= 8");
-            int n3 = size * size * size;
             var values = new float[Channels][];
             for (int c = 0; c < Channels; c++)
             {
                 int m = BandGrid(size, c);
                 float[] band = Coefficients(m, seed * 4u + (uint)c + 1u, construction);
                 values[c] = Raise(band, m, size);
+            }
+            return FromChannels(size, values, seed);
+        }
+
+        // A tile from four channels of texel values (size^3 each, x fastest; any construction), each normalised to zero mean and unit
+        // variance, with the same storage, mip chain and sampled moments as the wavelet tiles (S0 FS1's cellular tiles use it: the
+        // storage and the L-a moments do not depend on how the values were made).
+        internal static WaveletNoiseTile FromChannels(int size, float[][] values, uint seed)
+        {
+            if (size < 8 || (size & (size - 1)) != 0)
+                throw new ArgumentOutOfRangeException("size", "a power of two >= 8");
+            if (values == null || values.Length != Channels)
+                throw new ArgumentException("four channels", "values");
+            int n3 = size * size * size;
+            for (int c = 0; c < Channels; c++)
+            {
+                if (values[c] == null || values[c].Length != n3)
+                    throw new ArgumentException("channel " + c + " needs size^3 values", "values");
                 Normalise(values[c]);
             }
 
@@ -462,13 +479,26 @@ namespace ReDefinition.Atmospheres.FieldQuery
             return x;
         }
 
+        // GPU FILTER EMULATION (S0 FS1 phase 2, MEASUREMENT / parity reference only; 0 = exact float weights, the default): the sub-texel
+        // weights and the mip-level fraction are rounded to WeightBits fractional bits (WeightRound: to nearest, else truncated), as the
+        // hardware's fixed-point filter does.
+        internal int WeightBits;
+        internal bool WeightRound = true;
+
+        internal static float Quantise(float t, int bits, bool round)
+        {
+            if (bits <= 0) return t;
+            float s = 1 << bits;
+            return (round ? (float)Math.Floor(t * s + 0.5f) : (float)Math.Floor(t * s)) / s;
+        }
+
         // Trilinear sample (wrap) of the raw UNorm channels of one level at uvw (texel centres at (i + 1/2) / n), into s[0..3].
         internal void SampleLevel(int level, float u, float v, float w, float[] s)
         {
             int n = LevelSize(level);
             float gx = u * n - 0.5f, gy = v * n - 0.5f, gz = w * n - 0.5f;
             int x0 = (int)Math.Floor(gx), y0 = (int)Math.Floor(gy), z0 = (int)Math.Floor(gz);
-            float tx = gx - x0, ty = gy - y0, tz = gz - z0;
+            float tx = Quantise(gx - x0, WeightBits, WeightRound), ty = Quantise(gy - y0, WeightBits, WeightRound), tz = Quantise(gz - z0, WeightBits, WeightRound);
             for (int c = 0; c < Channels; c++)
                 s[c] = 0f;
             for (int dz = 0; dz < 2; dz++)
@@ -487,7 +517,7 @@ namespace ReDefinition.Atmospheres.FieldQuery
         {
             float l = lod < 0f ? 0f : (lod > Levels - 1 ? Levels - 1 : lod);
             int i = (int)Math.Floor(l);
-            float f = l - i;
+            float f = Quantise(l - i, WeightBits, WeightRound);
             SampleLevel(i, u, v, w, s);
             if (f > 0f && i + 1 < Levels)
             {

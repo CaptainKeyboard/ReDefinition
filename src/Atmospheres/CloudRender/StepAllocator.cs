@@ -39,6 +39,24 @@ namespace ReDefinition.Atmospheres.CloudRender
             return r;
         }
 
+        // FS5 (6) MarchOpacityBound under _MarchRequery.x = 1 (or the FS2 _MarchMeasure.z cell): the closed form with c_i held at c_vol and
+        // d = k delta, c (1 - g_d) = alphaMax solved for delta, clamped to [lo, hi]; hi where c <= alphaMax or k <= 0. It is >= the exact
+        // bound (the true opacity is >= the closed form's: c_i >= c and 1 - g is concave), so a step at it may overshoot alphaMax.
+        internal static float OpacityBoundClosed(CoverageSample x, float lo, float hi, float alphaMax)
+        {
+            float c = Math.Max(0f, Math.Min(1f, x.CVol));
+            if (c <= alphaMax || x.K <= 0f) return hi;
+            float e = 1f - alphaMax / c;
+            float d = x.R > 1e-4f ? ((float)Math.Pow(e, -x.R) - 1f) / x.R : -(float)Math.Log(e);
+            return Math.Max(lo, Math.Min(hi, d / x.K));
+        }
+
+        // FS5 (6): the closed-form rule keeps a step of length delta (no re-query) unless its own opacity exceeds kappa alphaMax.
+        internal static bool KeepStep(CoverageSample x, float delta, float alphaMax, float kappa)
+        {
+            return Opacity(x, delta) <= kappa * alphaMax;
+        }
+
         // MarchGeometricBound: min(c_step w, h_cell / |cos zenith|), h_cell = the shell's vertical cell (shell / 4), never grown with w
         // (DECISIONS D3-P05).
         internal static float GeometricBound(float w, float cosZenith, float cStep, float hCell)
@@ -46,10 +64,17 @@ namespace ReDefinition.Atmospheres.CloudRender
             return Math.Min(cStep * w, hCell / Math.Max(Math.Abs(cosZenith), 1e-3f));
         }
 
-        // MarchFloor.
+        // The floor before DECISIONS D3-P05's cap (P05 as committed; kept for the P05 explore emulations).
         internal static float Floor(float w, float m, float minStep)
         {
             return m < 1f ? minStep : Math.Max(minStep, 0.25f * w);
+        }
+
+        // MarchFloor (CloudMarchCore.cginc) with D3-P05's cap: the floor never exceeds max(h_cell / |cos zenith|, minStep).
+        internal static float Floor(float w, float m, float minStep, float hCell, float cosZenith)
+        {
+            float cap = Math.Max(hCell / Math.Max(Math.Abs(cosZenith), 1e-3f), minStep);
+            return m < 1f ? minStep : Math.Min(Math.Max(minStep, 0.25f * w), cap);
         }
     }
 
@@ -59,7 +84,7 @@ namespace ReDefinition.Atmospheres.CloudRender
     {
         internal const float AMin = 0.05f;
         internal const float DifferPx = 0.5f;
-        // (Claude) "background luminance gradient below a threshold": 0.01 of display luminance per internal pixel.
+        // (own value) "background luminance gradient below a threshold": 0.01 of display luminance per internal pixel.
         internal const float FeaturelessGradient = 0.01f;
 
         internal static bool UseCloud(float a, float sc, bool noGeometry, float backgroundGradient)

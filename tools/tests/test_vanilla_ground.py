@@ -808,5 +808,324 @@ class ResultsTests(unittest.TestCase):
         self.assertIn("-10.0,-10.0,+0.0", text)
 
 
+RAYMARCHED = "EVE_RAYMARCHED_CLOUDS_QUALITY\r\n{\r\n\tOBJECT\r\n\t{\r\n\t\ttemporalUpscaling = x12\r\n\t\tlightVolumeSettings\r\n\t\t{\r\n\t\t\thorizontalResolution = 224\r\n\t\t}\r\n\t}\r\n}\r\n"
+PARALLAX = ("ParallaxGlobal\n{\n\tTerrainShaderSettings\n\t{\n\t\tmaxTessellation = 32\n\t\ttessellationEdgeLength = 6\n\t\tmaxTessellationRange = 30\n\t}\n"
+            "\tScatterSystemSettings\n\t{\n\t\tdensityMultiplier = 0.75\n\t\trangeMultiplier = 0.800000012\n\t\tfadeOutStartRange = 0.800000012\n\t}\n"
+            "\tLightingSettings\n\t{\n\t\tlightShadows = True\n\t\tlightShadowQuality = Low\n\t}\n\tScaledSystemSettings\n\t{\n\t\tscaledRaymarchedShadowStepCount = 32\n\t}\n}\n")
+
+
+GOOD_MONITOR = {"device": "\\\\.\\DISPLAY1", "width": 3840, "height": 2160, "primary": True, "dpi": 144}
+WINDISC = {"device": "WinDisc", "width": 1680, "height": 1440, "primary": True, "dpi": 120}
+
+
+class FakeRegistry:
+    """Stands in for HKCU\\Software\\Squad\\Kerbal Space Program."""
+
+    def __init__(self):
+        self.values = {"Screenmanager Resolution Width_h182942802": [4, "raw", 2560], "Screenmanager Resolution Height_h2627697771": [4, "raw", 1440],
+                       "Screenmanager Fullscreen mode_h3630240806": [4, "raw", 3], "UnitySelectMonitor_h17969598": [3, "hex", "00"]}
+
+    def read(self, key=vg.REG_KEY):
+        return json.loads(json.dumps(self.values))
+
+    def write(self, values, key=vg.REG_KEY):
+        self.values = json.loads(json.dumps(values))
+
+
+def fps_frames(folder, name, ms):
+    write(os.path.join(folder, "fps", "frames", name), "".join("%.3f\n" % v for v in ms))
+
+
+FPS_HEADER = ("pass\tview\twindow\tfile\tstart_s\tseconds\tframes\tmean_ms\tfps\tgpu_wait_ms\tgc0\tlog_errors\tlog_lines_per_s\tforeign_lines_per_s\tvessels_loaded\t"
+              "eve_clouds\teve_renderers\ttemporal\tsun_elev_deg\tcam_lat\tcam_lon\tcam_alt_m\tcam_az_deg\tcam_el_deg\tscreen\tcam_px\tfov\tws_gb\tsettle_s\tsettle\t"
+              "sun_p_deg\taim_err_deg\tpos_err_m\tavail_gb\tref_frame\tframe_switches\ttufx\tpod_net_m\tpod_mean_mps\tpod_max_mps\tfirefly\tatmofx_cams\t"
+              "frozen_parts\tnote\n")
+
+
+def fps_row(pass_, view, window, vessels="1", clouds="19", temporal="x9", settle="stable", errors="0", note="", fov="60", px="1920x1080", sun_p="60.2",
+            aim="0.01", pos="0.2", ws="12", avail="9", switches="0", tufx="Blackrack_TUFX", pod="0.05", firefly="0", cams="0"):
+    f = "%s_%s_%s.txt" % (pass_, view, window)
+    cells = [pass_, view, window, f, "100", "8", "800", "10", "100", "1", "0", errors, "1", "1", vessels, clouds, "2", temporal, "60", "0", "-70", "2", "30", "30",
+             "1920x1080", px, fov, ws, "6", settle, sun_p, aim, pos, avail, "rotating", switches, tufx, "0.1", pod, "0.4", firefly, cams, "2", note]
+    return "\t".join(cells) + "\n"
+
+
+class FpsVariantTests(Base):
+    def setUp(self):
+        super().setUp()
+        write(os.path.join(self.ksp, "GameData", "StockVolumetricClouds", "raymarchedClouds.cfg"), RAYMARCHED)
+        write(os.path.join(self.ksp, "GameData", "ParallaxContinued", "Config", "ParallaxGlobalSettings.cfg"), PARALLAX)
+        self.before = manifest(self.ksp)
+        self.registry = FakeRegistry()
+        for name, fake in (("registry_read", self.registry.read), ("registry_write", self.registry.write)):
+            original = getattr(vg, name)
+            setattr(vg, name, fake)
+            self.addCleanup(setattr, vg, name, original)
+        self.registry_before = self.registry.read()
+
+    def run_fps(self, game=None, disk=lambda: 100.0, cpu=lambda: 3.0, monitors=lambda: [GOOD_MONITOR], **kw):
+        def launch(args, timeout):
+            self.seen["args"] = args
+            self.seen["timeout"] = timeout
+            return (game or self.fps_game())(args, timeout)
+        hooks = {"running": lambda: False, "free_gb": lambda: 40.0, "build": lambda: self.dll, "launch": launch, "lock": False, "vm": self.vm,
+                 "profile_cache": os.path.join(self.main, ".local", "work", "profile-cache"), "disk_gb": disk, "cpu_busy": cpu, "cpu_logger": None,
+                 "monitors": monitors}
+        run = vg.Run(self.ksp, "tvc1080", repo=REPO, mainrepo=self.main, hooks=hooks, log=lambda m: None, **kw)
+        return run.execute()
+
+    def fps_game(self):
+        inner = self.good_game("tvc1080", done="ok\nwarnings=0\nfps views done\n")
+
+        def play(args, timeout):
+            ksp = self.ksp
+            with open(os.path.join(ksp, "GameData", "StockVolumetricClouds", "raymarchedClouds.cfg"), "r", encoding="utf-8", newline="") as f:
+                self.seen["raymarched"] = f.read()
+            with open(os.path.join(ksp, "GameData", "ParallaxContinued", "Config", "ParallaxGlobalSettings.cfg"), "r", encoding="utf-8", newline="") as f:
+                self.seen["parallax"] = f.read()
+            self.seen["profile_applied"] = open(os.path.join(ksp, "GameData", "BetterTimeWarp", "PluginData", "BetterTimeWarp.cfg"), encoding="utf-8").read()
+            # The game writes its window size into the registry and a new value.
+            self.registry.values["Screenmanager Resolution Width_h182942802"] = [4, "raw", 1920]
+            self.registry.values["New value"] = [1, "raw", "x"]
+            data = os.path.join(ksp, "GameData", "ProbeLite", "PluginData")
+            write(os.path.join(data, "fps", "windows.tsv"), FPS_HEADER + fps_row("x9", "ksc_up", "a") + fps_row("x9", "ksc_up", "b"))
+            fps_frames(data, "x9_ksc_up_a.txt", [10.0] * 100)
+            fps_frames(data, "x9_ksc_up_b.txt", [10.0] * 100)
+            return inner(args, timeout)
+        return play
+
+    def test_ours_goes_aside_eve_stays_and_no_profile_is_applied(self):
+        result = self.run_fps()
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(self.seen["dxgi"])
+        self.assertFalse(self.seen["redef"])
+        self.assertFalse(self.seen["dlssg"])
+        self.assertTrue(self.seen["eve"])
+        self.assertEqual(self.seen["profile_applied"], "old")
+        self.assertEqual(manifest(self.ksp), self.before)
+
+    def test_1080_pins_window_args_and_the_fps_config(self):
+        self.run_fps()
+        for a in ("-popupwindow", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0"):
+            self.assertIn(a, self.seen["args"])
+        self.assertNotIn("2560", self.seen["args"])
+        self.assertIn("SCREEN_RESOLUTION_WIDTH = 1920", self.seen["settings"])
+        self.assertIn("SCREEN_RESOLUTION_HEIGHT = 1080", self.seen["settings"])
+        self.assertIn("SYNC_VBL = 0", self.seen["settings"])
+        self.assertIn("FRAMERATE_LIMIT = 1000", self.seen["settings"])
+        self.assertIn("FULLSCREEN = False", self.seen["settings"])
+        # KSP's own two keys at their pre-ReDefinition values (decided 2026-12-05), not our Medium's 0 / 3.
+        self.assertIn("TEXTURE_QUALITY = 1", self.seen["settings"])
+        self.assertIn("TERRAIN_SHADER_QUALITY = 0", self.seen["settings"])
+        self.assertIn("scenario=fps1080", self.seen["config"])
+        self.assertIn("expectWidth=1920", self.seen["config"])
+        self.assertIn("hardEndS=1080", self.seen["config"])
+
+    def test_the_authors_defaults_are_written_for_the_run_and_the_files_come_back(self):
+        self.run_fps()
+        rm = self.seen["raymarched"]
+        self.assertNotIn("temporalUpscaling", rm)
+        self.assertEqual(rm, RAYMARCHED.replace("\t\ttemporalUpscaling = x12\r\n", ""))
+        p = self.seen["parallax"]
+        for line in ("maxTessellation = 64", "tessellationEdgeLength = 4", "densityMultiplier = 1\n", "rangeMultiplier = 1\n", "lightShadowQuality = Medium",
+                     "scaledRaymarchedShadowStepCount = 48", "maxTessellationRange = 30", "fadeOutStartRange = 0.800000012"):
+            self.assertIn(line, p)
+        self.assertIn("m_fourierGridSize = 256\r\n", self.seen["files"]["GameData/scatterer/config/config.cfg"])
+        self.assertEqual(manifest(self.ksp), self.before)
+
+    def test_the_registry_is_put_back_value_for_value(self):
+        self.run_fps()
+        self.assertEqual(self.registry.read(), self.registry_before)
+
+    def test_a_crashing_launcher_still_restores_files_and_registry(self):
+        def game(args, timeout):
+            self.registry.values["Screenmanager Resolution Width_h182942802"] = [4, "raw", 1920]
+            raise RuntimeError("the launcher blew up")
+        with self.assertRaises(RuntimeError):
+            self.run_fps(game=game)
+        self.assertEqual(manifest(self.ksp), self.before)
+        self.assertEqual(self.registry.read(), self.registry_before)
+        self.assertFalse(os.path.exists(os.path.join(self.ksp, vg.POINTER)))
+
+    def test_a_missing_key_stops_the_run_before_the_launch_and_restores(self):
+        write(os.path.join(self.ksp, "GameData", "ParallaxContinued", "Config", "ParallaxGlobalSettings.cfg"), "ParallaxGlobal\n{\n}\n")
+        self.before = manifest(self.ksp)
+        result = self.run_fps()
+        self.assertFalse(result["ok"])
+        self.assertNotIn("args", self.seen)
+        self.assertTrue(any("has no key maxTessellation" in p for p in result["problems"]), result["problems"])
+        self.assertEqual(manifest(self.ksp), self.before)
+
+    def test_low_disk_and_a_busy_machine_are_refused_before_anything_moves(self):
+        with self.assertRaises(vg.Refusal):
+            self.run_fps(disk=lambda: 39.0)
+        with self.assertRaises(vg.Refusal):
+            self.run_fps(cpu=lambda: 40.0)
+        self.assertEqual(manifest(self.ksp), self.before)
+        self.assertNotIn("args", self.seen)
+
+    def test_the_free_memory_limit_is_a_parameter(self):
+        # 5 GB free: refused at the default 12 GB, accepted at 0.
+        hooks = {"running": lambda: False, "free_gb": lambda: 5.0, "build": lambda: self.dll, "launch": lambda a, t: self.fps_game()(a, t), "lock": False,
+                 "vm": self.vm, "disk_gb": lambda: 100.0, "cpu_busy": lambda: 1.0, "cpu_logger": None, "monitors": lambda: [GOOD_MONITOR]}
+        with self.assertRaises(vg.Refusal):
+            vg.Run(self.ksp, "tvc1080", repo=REPO, mainrepo=self.main, hooks=hooks, log=lambda m: None).execute()
+        result = vg.Run(self.ksp, "tvc1080", repo=REPO, mainrepo=self.main, hooks=hooks, log=lambda m: None, free_min_gb=0).execute()
+        self.assertTrue(result["ok"], result)
+
+    def test_the_plan_names_the_authors_defaults(self):
+        plan = vg.build_plan(self.ksp, "tvc1080", os.path.join(self.main, ".local", "work", "profile-cache"), False)
+        text = vg.format_plan(plan)
+        self.assertIn("-screen-width 1920", text)
+        self.assertIn("m_fourierGridSize = 256", text)
+        self.assertNotIn("GameData/EnvironmentalVisualEnhancements", [m["rel"] for m in plan["moves"]])
+        self.assertIn("GameData/ReDefinition", [m["rel"] for m in plan["moves"]])
+        self.assertEqual(len(plan["run_values"]), 8)
+        self.assertIn("TEXTURE_QUALITY 1", text)
+
+    def test_a_game_that_still_runs_is_reported_and_not_killed_by_name(self):
+        calls = []
+        real_run = subprocess.run
+
+        def spy(cmd, *a, **k):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        vg.subprocess.run = spy
+        self.addCleanup(setattr, vg.subprocess, "run", real_run)
+        hooks = {"running": lambda: False, "free_gb": lambda: 40.0, "build": lambda: self.dll, "lock": False, "vm": self.vm, "disk_gb": lambda: 100.0,
+                 "cpu_busy": lambda: 1.0, "cpu_logger": None, "monitors": lambda: [GOOD_MONITOR]}
+        state = {"launched": False}
+
+        def launch(args, timeout):
+            state["launched"] = True
+            return self.fps_game()(args, timeout)
+        hooks["launch"] = launch
+        hooks["running"] = lambda: state["launched"]
+        result = vg.Run(self.ksp, "tvc1080", repo=REPO, mainrepo=self.main, hooks=hooks, log=lambda m: None).execute()
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("still runs" in p for p in result["problems"]), result["problems"])
+        self.assertFalse([c for c in calls if "taskkill" in " ".join(map(str, c))], calls)
+        # The restore waits for the game: the pointer stays for `restore`.
+        self.assertTrue(os.path.exists(os.path.join(self.ksp, vg.POINTER)))
+        state["launched"] = False
+        self.assertEqual(vg.restore(self.ksp, self.main, lambda: False), [])
+        self.assertEqual(manifest(self.ksp), self.before)
+        self.assertEqual(self.registry.read(), self.registry_before)
+
+    def test_a_display_that_cannot_hold_1920x1080_is_refused_before_anything_moves(self):
+        # The first real start (2026-12-05): the session's only display was WinDisc, 1680x1440 physical at 125 %.
+        with self.assertRaises(vg.Refusal) as caught:
+            self.run_fps(monitors=lambda: [WINDISC])
+        self.assertIn("WinDisc 1680x1440", str(caught.exception))
+        self.assertEqual(manifest(self.ksp), self.before)
+        self.assertNotIn("args", self.seen)
+        self.assertIsNone(vg.display_problem([GOOD_MONITOR], 1920, 1080))
+        self.assertIn("no primary monitor", vg.display_problem([dict(GOOD_MONITOR, primary=False)], 1920, 1080))
+        self.assertIn("no monitor", vg.display_problem([], 1920, 1080))
+        self.assertIsNone(vg.display_problem([dict(WINDISC, width=1920, height=1080)], 1920, 1080))
+
+    def test_the_plan_has_no_stale_settings_note(self):
+        text = vg.format_plan(vg.build_plan(self.ksp, "tvc1080", os.path.join(self.main, ".local", "work", "profile-cache"), False))
+        self.assertNotIn("They stay in this variant", text)
+        self.assertIn("TEXTURE_QUALITY = 1", text)
+        self.assertIn("TERRAIN_SHADER_QUALITY = 0", text)
+
+    def test_remove_first_key_keeps_every_other_byte(self):
+        text, old = vg.remove_first_key(RAYMARCHED, "temporalUpscaling")
+        self.assertEqual(old, "x12")
+        self.assertEqual(text, RAYMARCHED.replace("\t\ttemporalUpscaling = x12\r\n", ""))
+        self.assertEqual(vg.remove_first_key(text, "temporalUpscaling"), (text, None))
+
+    def test_the_collected_fps_rows_give_the_table(self):
+        result = self.run_fps()
+        rows = vg.fps_summary(result["pictures"])
+        self.assertEqual(rows[0]["view"], "ksc_up")
+        self.assertAlmostEqual(rows[0]["x9"]["fps"], 100.0)
+
+
+class FpsStatsTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="vg-fps-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def test_frame_stats_on_a_known_list(self):
+        ms = [10.0] * 98 + [20.0, 40.0]
+        s = vg.frame_stats(ms)
+        self.assertEqual(s["frames"], 100)
+        self.assertAlmostEqual(s["mean_ms"], 10.4)
+        self.assertAlmostEqual(s["fps"], 100 / 1.04)
+        self.assertEqual(s["median_ms"], 10.0)
+        self.assertEqual(s["p95_ms"], 10.0)
+        self.assertEqual(s["p99_ms"], 20.0)
+        self.assertAlmostEqual(s["low1_fps"], 25.0)
+        self.assertEqual(s["max_ms"], 40.0)
+        self.assertEqual(s["hitches"], 0)
+        self.assertIsNone(vg.frame_stats([]))
+        self.assertEqual(vg.frame_stats([60.0, 10.0])["hitches"], 1)
+
+    def test_summary_target_cost_and_flags(self):
+        rows = (fps_row("x9", "orbit_nadir", "a") + fps_row("x9", "orbit_nadir", "b") + fps_row("x9", "ksc_up", "a") + fps_row("x9", "ksc_up", "b", settle="limit")
+                + fps_row("x9", "ksc_up", "repeat") + fps_row("off", "orbit_nadir", "a", clouds="0") + fps_row("x12", "orbit_nadir", "a", temporal="x12"))
+        write(os.path.join(self.folder, "fps", "windows.tsv"), FPS_HEADER + rows)
+        fps_frames(self.folder, "x9_orbit_nadir_a.txt", [10.0] * 100)
+        fps_frames(self.folder, "x9_orbit_nadir_b.txt", [10.2] * 100)
+        fps_frames(self.folder, "x9_ksc_up_a.txt", [5.0] * 100)
+        fps_frames(self.folder, "x9_ksc_up_b.txt", [5.6] * 100)
+        fps_frames(self.folder, "x9_ksc_up_repeat.txt", [6.0] * 100)
+        fps_frames(self.folder, "off_orbit_nadir_a.txt", [7.0] * 100)
+        fps_frames(self.folder, "x12_orbit_nadir_a.txt", [9.0] * 100)
+        s = {r["view"]: r for r in vg.fps_summary(self.folder)}
+        self.assertEqual(list(s), ["orbit_nadir", "ksc_up"])
+        o = s["orbit_nadir"]
+        self.assertAlmostEqual(o["x9"]["mean_ms"], 10.1)
+        self.assertAlmostEqual(o["tvc_cost_ms"], 3.1)
+        self.assertAlmostEqual(o["x12"]["fps"], 1000 / 9.0)
+        self.assertEqual(o["flags"], [])
+        k = s["ksc_up"]
+        self.assertIn("settle limit", k["flags"])
+        self.assertTrue(any(f.startswith("a-b ") for f in k["flags"]), k["flags"])
+        self.assertTrue(any(f.startswith("drift ") for f in k["flags"]), k["flags"])
+        text = vg.fps_table_text(self.folder)
+        self.assertIn("orbit_nadir", text)
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "fps", "summary.tsv")))
+
+    def test_skipped_rows_are_listed(self):
+        write(os.path.join(self.folder, "fps", "windows.tsv"), FPS_HEADER + "x12\tall\t-\tskipped\t1\t0\t0\tnan\tnan\tnan\t0\t0\tnan\tnan\t0\t0\t0\t-\tnan\tnan\tnan\tnan\tnan\tnan\t-\t-\tnan\tnan\tnan\t-\tnan\tnan\tnan\tnan\t-\t0\t-\tnan\tnan\tnan\tnan\tnan\t0\tskipped: budget\n")
+        self.assertIn("skipped: x12/all: skipped: budget", vg.fps_table_text(self.folder, write=False))
+
+    def test_row_checks_of_the_plausibility_check(self):
+        def flags(**kw):
+            keys = FPS_HEADER.strip().split("\t")
+            return vg.row_flags(dict(zip(keys, fps_row("x9", kw.pop("view", "orbit_nadir"), "a", **kw).rstrip("\n").split("\t"))), kw.get("view", "orbit_nadir"))
+        self.assertEqual(flags(), [])
+        self.assertEqual(flags(fov="55"), ["fov 55"])
+        self.assertEqual(vg.row_flags(dict(zip(FPS_HEADER.strip().split("\t"), fps_row("x9", "map", "a", fov="30").rstrip("\n").split("\t"))), "map"), [])
+        self.assertEqual(flags(px="1707x960"), ["cam_px 1707x960"])
+        self.assertEqual(flags(sun_p="57.9"), ["sun at P 57.9"])
+        self.assertEqual(flags(aim="1.5"), ["aim off 1.50 deg"])
+        self.assertEqual(flags(pos="5"), ["camera place off 5.0 m"])
+        self.assertEqual(flags(ws="21"), ["working set 21.0 GB"])
+        self.assertEqual(flags(avail="2.5"), ["available memory 2.5 GB"])
+        self.assertEqual(flags(switches="3"), ["frame switches 3"])
+        self.assertEqual(flags(tufx="Default-Flight"), ["TUFX Default-Flight"])
+        # Decided after start 3: the pod stands still, Firefly runs nothing; the Tracking Station has no Camera.main (cam_px none is no defect).
+        self.assertEqual(flags(pod="1.6"), ["pod moves 1.60 m/s"])
+        self.assertEqual(flags(firefly="0.42"), ["Firefly effect 0.42"])
+        self.assertEqual(flags(cams="1"), ["AtmoFxCamera renders"])
+        self.assertEqual(flags(px="none"), [])
+
+    def test_memory_and_frame_flags_of_the_other_passes_reach_the_view(self):
+        rows = fps_row("x9", "limb", "a") + fps_row("x9", "limb", "b") + fps_row("off", "limb", "a", avail="1.5", fov="50", clouds="0")
+        write(os.path.join(self.folder, "fps", "windows.tsv"), FPS_HEADER + rows)
+        for n in ("x9_limb_a.txt", "x9_limb_b.txt", "off_limb_a.txt"):
+            fps_frames(self.folder, n, [10.0] * 50)
+        s = vg.fps_summary(self.folder)[0]
+        self.assertEqual(s["flags"], ["available memory 1.5 GB"])
+
+    def test_busy_between_counts_kernel_with_idle(self):
+        self.assertAlmostEqual(vg.busy_between((0, 0, 0), (75, 100, 0)), 25.0)
+        self.assertEqual(vg.busy_between((5, 5, 5), (5, 5, 5)), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

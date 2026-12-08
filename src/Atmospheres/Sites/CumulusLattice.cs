@@ -55,7 +55,7 @@ namespace ReDefinition.Atmospheres.Sites
     }
 
     // The cumulus site population (P3-v4 2.4 Sites / 2.0 Scales): a jittered lattice whose spacing follows the single-cloud scale (widthRule,
-    // C10); per site a size factor, an aspect, an orientation and an activation rank by hash. Values marked (Claude) are stub-level choices
+    // C10); per site a size factor, an aspect, an orientation and an activation rank by hash. Values marked (own value) are stub-level choices
     // until the generator's sourced size distribution (P3-v4 2.4 "Wood and Field 2011, exponent at source"; not read in WP3A) replaces them.
     internal sealed class CumulusPopulation
     {
@@ -65,11 +65,11 @@ namespace ReDefinition.Atmospheres.Sites
         // Typical cumulus depth, reference metres: the same source's mode cloud-top height 750 m minus its LCL 466 m (aspect 0.63, inside
         // its stated 0.6 +- 0.4).
         internal const float TypicalDepthRefM = 750f - 466f;
-        // Size factor log-uniform in [SizeMin, SizeMax] (Claude): diameter and depth scale together.
+        // Size factor log-uniform in [SizeMin, SizeMax] (own value): diameter and depth scale together.
         internal const float SizeMin = 0.5f, SizeMax = 2f;
-        // Horizontal aspect log-uniform in [AspectMin, AspectMax], orientation uniform (Claude; no deformation axis in the stub).
+        // Horizontal aspect log-uniform in [AspectMin, AspectMax], orientation uniform (own value; no deformation axis in the stub).
         internal const float AspectMin = 0.8f, AspectMax = 1.25f;
-        // Lattice spacing per typical diameter (Claude): dense enough that full activation covers ~0.8 of the area, so q_Cu spans the
+        // Lattice spacing per typical diameter (own value): dense enough that full activation covers ~0.8 of the area, so q_Cu spans the
         // covers I1 can ask for.
         internal const float SpacingPerDiameter = 0.8f;
 

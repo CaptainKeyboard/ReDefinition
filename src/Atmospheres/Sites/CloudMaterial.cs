@@ -15,7 +15,7 @@ namespace ReDefinition.Atmospheres.Sites
         internal const double StratocumulusLwcGPerM3 = 0.092;
         internal const double StratocumulusReffUm = 4.00;
 
-        // Single-scattering albedo of liquid cloud material at 550 nm (Claude: liquid water absorbs negligibly at 550 nm; no read source in
+        // Single-scattering albedo of liquid cloud material at 550 nm (own value: liquid water absorbs negligibly at 550 nm; no read source in
         // WP3A; P5 owns omega0 per particle class).
         internal const float LiquidOmega0 = 1f;
 

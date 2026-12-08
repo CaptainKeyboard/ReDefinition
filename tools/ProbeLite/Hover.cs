@@ -23,6 +23,49 @@ namespace ProbeLite
         private static bool haveLast, holding, unreached;
         private static int frames, sinceCommand, agreeing, stable, corrections;
 
+        // G0's hold (src/Atmospheres/Light/Cloud/World/T09World.cs KspT09World.PlaceVessel/FreezeParts/KeepVelocity, T09Hold.MayCommand), ported for
+        // the fps scenario's PlaceAt after start 3 (2026-12-05: the airborne pod was not held, 86-198 m off, flying through the air with Firefly's
+        // re-entry effect): every part's rigidbody is made kinematic (velocity and spin zero, no forces), and a kinematic vessel gets NO velocity
+        // (setting the rotating frame's velocity on it is what moved the pod); a new command only once the read followed the last one
+        // (ResponseShare of its step) or after RetryFrames frames.
+        internal const double ResponseShare = 0.25;
+        internal const int RetryFrames = 60;
+        private static readonly System.Collections.Generic.List<Rigidbody> frozen = new System.Collections.Generic.List<Rigidbody>();
+        private static double lastStepM, crLat, crLon, crAlt;
+        internal static int Withheld;
+        internal static int FrozenParts { get { return frozen.Count; } }
+
+        private static void FreezeParts(Vessel vessel)
+        {
+            ThawParts();
+            try
+            {
+                foreach (Part part in vessel.parts)
+                {
+                    foreach (Rigidbody rb in new[] { part.Rigidbody, part.servoRb })
+                    {
+                        if (rb == null || rb.isKinematic) continue;
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                        rb.isKinematic = true;
+                        frozen.Add(rb);
+                    }
+                }
+                Lite.Say("hover: " + frozen.Count + " of " + vessel.parts.Count + " parts of " + vessel.vesselName + " held kinematic");
+            }
+            catch (Exception e)
+            {
+                Lite.Warn("hover: the parts could not be held kinematic (" + e.GetType().Name + " " + e.Message + ")");
+            }
+        }
+
+        private static void ThawParts()
+        {
+            foreach (Rigidbody rb in frozen)
+                if (rb != null) rb.isKinematic = false;
+            frozen.Clear();
+        }
+
         internal static bool Enabled { get { return FarAglM > 0.0; } }
         internal static bool Stable { get { return holding && !unreached && stable >= StableNeededFrames; } }
         internal static int Corrections { get { return corrections; } }
@@ -75,9 +118,43 @@ namespace ProbeLite
             Lite.Say("hover: vessel placed " + Lite.F(aglM) + " m over the ground at " + Lite.F(lat) + ", " + Lite.F(lon) + " (" + Lite.F(alt) + " m)");
         }
 
+        // Puts the vessel at an altitude above sea level (the fps views: the vessel beside the camera, up to 100 km) and starts the hold.
+        internal static void PlaceAt(double lat, double lon, double altAsl)
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (v == null) return;
+            CelestialBody body = v.mainBody;
+            Vector3d up = body.GetSurfaceNVector(lat, lon);
+            Vector3d place = body.GetWorldSurfacePosition(lat, lon, altAsl);
+            v.SetPosition(place);
+            v.SetRotation(Quaternion.FromToRotation(Vector3.up, (Vector3)up));
+            FloatingOrigin.SetOffset(place);
+            Krakensbane.ResetVelocityFrame(true);
+            v.SetWorldVelocity(body.getRFrmVel(v.GetWorldPos3D()));
+            CheatOptions.IgnoreMaxTemperature = true;
+            CheatOptions.NoCrashDamage = true;
+            // As G0: the parts kinematic while the placement stands (KspT09World.FreezeParts).
+            FreezeParts(v);
+            try
+            {
+                FlightInputHandler.state.mainThrottle = 0f;
+                foreach (ModuleEngines engine in v.FindPartModulesImplementing<ModuleEngines>())
+                    if (engine.EngineIgnited) engine.Shutdown();
+            }
+            catch (Exception) { /* no engines or no input handler yet */ }
+            lastStepM = 0.0;
+            Withheld = 0;
+            tLat = cLat = lat; tLon = cLon = lon; tAlt = cAlt = altAsl;
+            holding = false; unreached = false; haveLast = false;
+            frames = sinceCommand = agreeing = stable = corrections = 0;
+            active = true;
+            Lite.Say("hover: vessel placed at " + Lite.F(lat) + ", " + Lite.F(lon) + ", " + Lite.F(altAsl) + " m ASL");
+        }
+
         internal static void Stop()
         {
             active = false;
+            ThawParts();
         }
 
         private static void Read(Vessel v, out double lat, out double lon, out double alt)
@@ -88,6 +165,8 @@ namespace ProbeLite
         private static void KeepVelocity(Vessel v)
         {
             try { FlightInputHandler.state.mainThrottle = 0f; } catch (Exception) { /* no input handler */ }
+            // Kinematic parts take no velocity; they stand where they were put (G0's KeepVelocity).
+            if (frozen.Count > 0) return;
             v.SetWorldVelocity(v.mainBody.getRFrmVel(v.GetWorldPos3D()));
             try
             {
@@ -141,22 +220,34 @@ namespace ProbeLite
                     stable = 0;
                     Lite.Warn("hover: the vessel is still " + Lite.F(away) + " m from the placed point after " + frames + " frames; holding the placed point");
                 }
-                else if (settled && away > SettleToleranceM) Command(body, lat, lon, alt);
+                else if (settled && away > SettleToleranceM && MayCommand(body, lat, lon, alt)) Command(body, lat, lon, alt, away);
                 return;
             }
             if (away <= ToleranceM) stable++;
             else stable = 0;
-            if (settled && away > SettleToleranceM)
+            if (settled && away > SettleToleranceM && MayCommand(body, lat, lon, alt))
             {
-                Command(body, lat, lon, alt);
+                Command(body, lat, lon, alt, away);
                 corrections++;
             }
             else if (unreached && settled && away <= ToleranceM) unreached = false;
         }
 
-        // The command moves by what the settled read is away from the target (within CommandLimitM of it) and is set at once.
-        private static void Command(CelestialBody body, double lat, double lon, double alt)
+        // A new command only once the read showed the effect of the last one (it moved at least ResponseShare of that step), or after RetryFrames frames
+        // (T09Hold.MayCommand: a read that does not follow would otherwise wind the command up).
+        private static bool MayCommand(CelestialBody body, double lat, double lon, double alt)
         {
+            if (sinceCommand >= RetryFrames || lastStepM <= SettleToleranceM) return true;
+            if (Distance(body, lat, lon, alt, crLat, crLon, crAlt) >= ResponseShare * lastStepM) return true;
+            Withheld++;
+            return false;
+        }
+
+        // The command moves by what the settled read is away from the target (within CommandLimitM of it) and is set at once.
+        private static void Command(CelestialBody body, double lat, double lon, double alt, double stepM)
+        {
+            lastStepM = stepM;
+            crLat = lat; crLon = lon; crAlt = alt;
             cLat += tLat - lat;
             cLon += WrapLon(tLon - lon);
             cAlt += tAlt - alt;

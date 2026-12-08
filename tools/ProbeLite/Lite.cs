@@ -28,6 +28,15 @@ namespace ProbeLite
         // The pad (where the launch pad vessel stands); the flight takes the vessel's own spot.
         internal static double PadLat = -0.0972, PadLon = -74.5577;
 
+        // The scenario: "pictures" (the vanilla-ground pictures, Scenes.cs) or "fps1080" (the frame-time baseline, FpsScenes.cs).
+        internal static string Scenario = "pictures";
+        // fps1080: the seconds since the start after which no view starts (the runner's 20 min limit minus the tail), the working set at which
+        // the remaining passes are left out, the resolution the screen must have, the settle bounds and the window length.
+        internal static double HardEndS = 1110.0, WsLimitGb = 24.0, SettleMinS = 6.0, SettleMaxS = 25.0, WindowS = 8.0;
+        internal static int ExpectWidth = 1920, ExpectHeight = 1080;
+
+        internal static bool IsFps { get { return Scenario == "fps1080"; } }
+
         // The frames and seconds every picture waits for (stated here once, logged with each picture).
         internal const int MinFrames = 120;
         internal const double MinSettleS = 4.0, MaxSettleS = 20.0, SceneSettleMinS = 30.0, SceneSettleMaxS = 90.0, StableLuma = 1.0;
@@ -101,8 +110,17 @@ namespace ProbeLite
                     case "hoverFarM": if (isNumber) Hover.FarAglM = d; break;
                     case "padLat": if (isNumber) PadLat = d; break;
                     case "padLon": if (isNumber) PadLon = d; break;
+                    case "scenario": Scenario = value; break;
+                    case "hardEndS": if (isNumber) HardEndS = d; break;
+                    case "wsLimitGb": if (isNumber) WsLimitGb = d; break;
+                    case "settleMinS": if (isNumber) SettleMinS = d; break;
+                    case "settleMaxS": if (isNumber) SettleMaxS = d; break;
+                    case "windowS": if (isNumber) WindowS = d; break;
+                    case "expectWidth": if (isNumber) ExpectWidth = (int)d; break;
+                    case "expectHeight": if (isNumber) ExpectHeight = (int)d; break;
                 }
             }
+            if (IsFps) Say("fps scenario: hard end " + F(HardEndS) + " s, working-set limit " + F(WsLimitGb) + " GB, settle " + F(SettleMinS) + "-" + F(SettleMaxS) + " s, window " + F(WindowS) + " s, screen " + ExpectWidth + "x" + ExpectHeight);
             Say("config: variant " + Variant + ", save " + SaveFolder + ", UT " + F(Ut) + ", space centre " + SpaceCentre + ", flight " + Flight + ", hover " + (Hover.Enabled ? F(Hover.FarAglM) + " m for the far poses" : "off"));
         }
 

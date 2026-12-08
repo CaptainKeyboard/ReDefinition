@@ -7,7 +7,7 @@ namespace ReDefinition.Atmospheres.Sites
     // THE PAINTED STUB I1 (S0-PLAN P03): scaffolding for the thin path only. Labelled "stub" wherever it appears (S-1, S-2, K1); never used
     // for an acceptance cell, a T1/T0 verdict or M2 (S0-PLAN section 3 PAINTED FIELD, P9 3.9 (b)); P20 replaces it with the generator's I1.
     //
-    // Scene (P3-v4 3.4 T1 / WP0 "Cu 30 % and an Sc closed deck", the two scenes side by side, Claude): a region of 40 km (east-west) x
+    // Scene (P3-v4 3.4 T1 / WP0 "Cu 30 % and an Sc closed deck", the two scenes side by side, own layout): a region of 40 km (east-west) x
     // 20 km (north-south) centred on StubPlace (50 km due east of the launch pad, over the sea: PQS height about -950 m there,
     // tests/data/recon/dumps/run1-heights-Kerbin.json 1-degree cells at lon -69.5); west patch x in [-20, 0) km: Cu amount 0.3; east patch
     // x in [0, 20) km: closed Sc deck (amount 1). Clear outside. Local frame: StubPlace.ToLocal (east/north metres).
@@ -19,7 +19,7 @@ namespace ReDefinition.Atmospheres.Sites
     //   tau_E = sigma_ref x layer depth.
     // - Sc deck: base 690 m (Hahn, Rossow, Warren 2001 Table 3, Sc "alone" over ocean), top 1000 m (Wood and Hartmann 2006, MBL depth
     //   z_i = 1000 m of their MCC scenes); sigma_ref from OPAC Sc (r_eff 4.00 um, LWC 0.092 g m-3) = 0.0345 m-1; tau_E = 10.7.
-    // - Boundary-layer depth: the genus layer top (Claude). h_eff = 0 over the sea (the caller passes another value over land).
+    // - Boundary-layer depth: the genus layer top (own choice). h_eff = 0 over the sea (the caller passes another value over land).
     internal sealed class StubI1 : IWeatherStateView
     {
         internal const string Label = "stub";
@@ -30,10 +30,10 @@ namespace ReDefinition.Atmospheres.Sites
         internal const float DeckBaseRefM = 690f;
         internal const float DeckTopRefM = 1000f;
 
-        // Patch geometry (Claude).
+        // Patch geometry (own values).
         internal const float PatchSideM = 20000f;
 
-        // Seed of the stub's site lattice (Claude); the q table is calibrated on a different seed.
+        // Seed of the stub's site lattice (own value); the q table is calibrated on a different seed.
         internal const uint Seed = 0x50335354U; // "P03S"
 
         internal readonly ScaleSheet Sheet;
