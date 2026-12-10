@@ -78,6 +78,109 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (m != null) m(cmd, segment);
         }
 
+        // S0 P09 THE COMPOSITE POINT AS DATA (P9-v4 2.2 / 3.6, I11-S; the "INTERFACE CHANGE ... exportable as data at the composite point").
+        // CompositePoint is called while a drawing frame is recorded: Before = after the buffer was cleared and before any pass of this frame
+        // (the history, the light volumes and the lay schedule as the frame finds them; the camera's colour and depth as the scene left them
+        // at the census event), After = after the composite (this frame's accumulation, merged distance and the composited colour). A
+        // handler records copies into the buffer (the GPU order is the frame's own) and must leave the camera target bound after After.
+        // null (the default) records nothing. The test DLL's S0CaptureWriter is the only user (S0Probe in the game, the player's p09-capture).
+        internal enum CompositeStage { Before, After }
+        internal static Action<CompositeStage, CommandBuffer, FieldHostRenderer> CompositePoint;
+
+        // S0 P09 REPLAY INPUTS (S0CaptureReplay; null in the game host): the captured scene colour blitted into the camera target before the
+        // first pass, and the captured hardware depth bound as _Depth00 instead of the camera's own.
+        internal Texture SceneOverride, DepthOverride;
+
+        // The state a capture carries (taken at Before, before the frame's lay step) and a replay restores before its first frame.
+        internal sealed class State
+        {
+            internal bool PingPong, HistoryLive;
+            internal LightLaySchedule.State Lay;
+        }
+
+        internal sealed class Restore
+        {
+            internal State State;
+            // the history this frame reads (colour, d_c) and both light volumes, as the capture copied them at Before
+            internal Texture HistoryColour, HistoryDistance, Volume0, Volume1;
+        }
+
+        private Restore pendingRestore;
+
+        // Applied in the next drawing Frame, after its targets exist and before its passes.
+        internal void RestoreAtNextFrame(Restore r)
+        {
+            pendingRestore = r;
+        }
+
+        internal State Snapshot()
+        {
+            return new State { PingPong = pingPong, HistoryLive = historyWritten && lastDrawnFrame == Time.frameCount - 1, Lay = lay.Snapshot() };
+        }
+
+        // Valid at Before: the history this frame reads. Valid at After: this frame's accumulation and merged distance.
+        internal RenderTexture HistoryColour { get { return pingPong ? accumA : accumB; } }
+        internal RenderTexture HistoryDistance { get { return pingPong ? distA : distB; } }
+        internal RenderTexture AccumulatedColour { get; private set; }
+        internal RenderTexture AccumulatedDistance { get; private set; }
+        internal RenderTexture MergedDistance { get { return merged; } }
+        internal RenderTexture Volume(int i)
+        {
+            return volumes[i];
+        }
+
+        // THE PER-FRAME CONSTANTS AS UPLOADED (I11-S "raw constant buffers as uploaded"; the values the frame's SetVector calls passed, by
+        // name; the light volume's origin and camera arrays once for the fill and once for the draw). The bind's constants are a function of
+        // the field (its definition hash) and are not listed. Valid at After.
+        private readonly SortedDictionary<string, float[]> uploaded = new SortedDictionary<string, float[]>(StringComparer.Ordinal);
+
+        internal SortedDictionary<string, float[]> Uploaded()
+        {
+            var copy = new SortedDictionary<string, float[]>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, float[]> kv in uploaded) copy[kv.Key] = (float[])kv.Value.Clone();
+            return copy;
+        }
+
+        // Recorded only while a capture or a replay asks for it (no allocation per frame otherwise).
+        internal bool RecordUploads;
+
+        private bool Recording
+        {
+            get { return RecordUploads || CompositePoint != null; }
+        }
+
+        private void Rec(string name, Vector4 v)
+        {
+            if (!Recording) return;
+            uploaded[name] = new[] { v.x, v.y, v.z, v.w };
+        }
+
+        private void Rec(string name, Vector4[] a)
+        {
+            if (!Recording) return;
+            var f = new float[4 * a.Length];
+            for (int i = 0; i < a.Length; i++)
+            {
+                f[4 * i] = a[i].x;
+                f[4 * i + 1] = a[i].y;
+                f[4 * i + 2] = a[i].z;
+                f[4 * i + 3] = a[i].w;
+            }
+            uploaded[name] = f;
+        }
+
+        private void SetCs(string name, Vector4 v)
+        {
+            cs.SetVector(name, v);
+            Rec(name, v);
+        }
+
+        private void SetComp(string name, Vector4 v)
+        {
+            comp.SetVector(name, v);
+            Rec("comp." + name, v);
+        }
+
         // The light's lay steps (FieldScene.LayLightAt: GridNz / SlicesPerFrame dispatches of every cascade), one per frame.
         internal const int LayFrames = FieldLightVolume.GridNz / FieldLightVolume.SlicesPerFrame;
         private const int LightFillDepth = FieldLightVolume.SlicesPerFrame * FieldLightVolume.Cascades;
@@ -313,6 +416,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             for (int t = 0; t < nt; t++) field.Types[t].Phase.Pack(advFlat, t * rows * 4);
             for (int i = 0; i < adv.Length; i++) adv[i] = new Vector4(advFlat[4 * i], advFlat[4 * i + 1], advFlat[4 * i + 2], advFlat[4 * i + 3]);
             cs.SetVectorArray("_FsAdv", adv);
+            Rec("_FsAdv", adv);
         }
 
         // The per-band cloud shifts of the reprojection over dtS game seconds (FieldScene.SetCloudShift).
@@ -321,8 +425,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldType cu = field.Types[0], sc = field.Types[1];
             Double3 cuS = place.East * (cu.WindEastMs * dtS) + place.North * (cu.WindNorthMs * dtS);
             Double3 scS = place.East * (sc.WindEastMs * dtS) + place.North * (sc.WindNorthMs * dtS);
-            cs.SetVector("_FsCloudShift", new Vector4((float)cuS.X, (float)cuS.Y, (float)cuS.Z, 0f));
-            cs.SetVector("_FsCloudShiftSc", new Vector4((float)scS.X, (float)scS.Y, (float)scS.Z, 0f));
+            SetCs("_FsCloudShift", new Vector4((float)cuS.X, (float)cuS.Y, (float)cuS.Z, 0f));
+            SetCs("_FsCloudShiftSc", new Vector4((float)scS.X, (float)scS.Y, (float)scS.Z, 0f));
         }
 
         // THE SUN AND THE SKY IN THE STAND-IN (P07 review S7; labelled stand-in until P06 / P30 own the light, the night light included):
@@ -337,11 +441,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void SetSun(float e, float n, float u)
         {
-            cs.SetVector("_FsSun", new Vector4(e, n, u, 1f));
+            SetCs("_FsSun", new Vector4(e, n, u, 1f));
             float day = u > 0f ? 1f : 0f;
-            cs.SetVector("_FsSunColour", new Vector4(SunColour.x * day, SunColour.y * day, SunColour.z * day, SunColour.w));
+            SetCs("_FsSunColour", new Vector4(SunColour.x * day, SunColour.y * day, SunColour.z * day, SunColour.w));
             float sky = SkyFactor(u);
-            cs.SetVector("_FsAmbient", new Vector4(Ambient.x * sky, Ambient.y * sky, Ambient.z * sky, 0f));
+            SetCs("_FsAmbient", new Vector4(Ambient.x * sky, Ambient.y * sky, Ambient.z * sky, 0f));
         }
 
         private static void Copy(float[] src, Vector4[] dst)
@@ -352,7 +456,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // Uploads one frame's constants and records its passes (FieldHostPlan.Passes) into the buffer at the census event of cam.
         internal string[] Frame(Camera cam, HostFrame f, bool enabled, bool homeBody)
         {
-            string[] plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid, homeBody, cam != null);
+            bool restoring = pendingRestore != null && enabled && Bound && homeBody && cam != null;
+            string[] plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid || (restoring && pendingRestore.State.Lay.HasDraw), homeBody, cam != null);
             if (plan.Length == 0)
             {
                 Detach();
@@ -360,17 +465,31 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             Attach(cam);
             EnsureTargets(cam.pixelWidth, cam.pixelHeight);
+            cmd.Clear();
+            if (restoring)
+            {
+                ApplyRestore(pendingRestore);
+                pendingRestore = null;
+            }
+            Action<CompositeStage, CommandBuffer, FieldHostRenderer> tap = CompositePoint;
+            if (tap != null) tap(CompositeStage.Before, cmd, this);
+            if (SceneOverride != null) cmd.Blit(SceneOverride, BuiltinRenderTextureType.CameraTarget);
             Upload(f, cam);
             SetSun(f.SunEast, f.SunNorth, f.SunUp);
             // the light volumes' work of this frame (a re-lay fills the other volume; the drawn one stays drawn)
             lay.Next(f.Camera, place, zBase, zTop, f.SunEast, f.SunNorth, f.SunUp);
             plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid, homeBody, true);
-            cmd.Clear();
             Mark(SegStart);
             Copy(lay.FillOrigins, fillOrigins);
+            Rec("_FsLvOrigin.fill", fillOrigins);
+            var lvFill = new Vector4(lay.FillFirstSlice, FieldLightVolume.SlicesPerFrame, FieldLightVolume.FillTapsMax, FieldLight.MaxPathM);
+            var lvFillCam = new Vector4(lay.FillCamX, lay.FillCamY, 0f, 0f);
+            Rec("_FsLvFill", lvFill);
+            Rec("_FsLvCam.fill", lvFillCam);
+            Rec("_FsLvVolumes", new Vector4(lay.FillVolume, lay.DrawVolume, lay.Laid ? 1f : 0f, 0f));
             cmd.SetComputeVectorArrayParam(cs, "_FsLvOrigin", fillOrigins);
-            cmd.SetComputeVectorParam(cs, "_FsLvFill", new Vector4(lay.FillFirstSlice, FieldLightVolume.SlicesPerFrame, FieldLightVolume.FillTapsMax, FieldLight.MaxPathM));
-            cmd.SetComputeVectorParam(cs, "_FsLvCam", new Vector4(lay.FillCamX, lay.FillCamY, 0f, 0f));
+            cmd.SetComputeVectorParam(cs, "_FsLvFill", lvFill);
+            cmd.SetComputeVectorParam(cs, "_FsLvCam", lvFillCam);
             cmd.SetComputeTextureParam(cs, kFill, "_FsLvOut", volumes[lay.FillVolume]);
             cmd.DispatchCompute(cs, kFill, FieldLightVolume.GridN / 8, FieldLightVolume.GridN / 8, LightFillDepth);
             Mark(SegLightFill);
@@ -383,20 +502,25 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // S2: the history counts only if the previous render frame drew it into these targets
             bool history = f.HistoryValid && historyWritten && lastDrawnFrame == Time.frameCount - 1;
             SetCloudShift(history ? f.DtUt : 0.0);
-            cs.SetVector("_FsInterleave", new Vector4(f.Cell, f.Slot, 0f, 0f));
-            cs.SetVector("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
-            cs.SetVector("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, 0f));
+            SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 0f, 0f));
+            SetCs("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
+            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, 0f));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
             RenderTexture hist = pingPong ? accumA : accumB, histDist = pingPong ? distA : distB;
             pingPong = !pingPong;
+            AccumulatedColour = acc;
+            AccumulatedDistance = accDist;
 
-            // N6: Camera 00's depth texture by its documented identifier
-            cmd.SetGlobalTexture("_Depth00", BuiltinRenderTextureType.Depth);
+            // N6: Camera 00's depth texture by its documented identifier (a replay binds the captured depth instead)
+            if (DepthOverride != null) cmd.SetGlobalTexture("_Depth00", DepthOverride);
+            else cmd.SetGlobalTexture("_Depth00", BuiltinRenderTextureType.Depth);
             cmd.SetRenderTarget(merged);
             Draw(0);
             Mark(SegDistance);
             // the march reads the drawn volume with its own windows
             Copy(lay.DrawOrigins, drawOrigins);
+            Rec("_FsLvOrigin.draw", drawOrigins);
+            Rec("_FsLvCam.draw", new Vector4(lay.DrawCamX, lay.DrawCamY, 0f, 0f));
             cmd.SetComputeVectorArrayParam(cs, "_FsLvOrigin", drawOrigins);
             cmd.SetComputeVectorParam(cs, "_FsLvCam", new Vector4(lay.DrawCamX, lay.DrawCamY, 0f, 0f));
             cmd.SetComputeTextureParam(cs, kMarch, "_FsLv", volumes[lay.DrawVolume]);
@@ -421,7 +545,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Mark(SegComposite);
             historyWritten = true;
             lastDrawnFrame = Time.frameCount;
+            if (tap != null) tap(CompositeStage.After, cmd, this);
             return plan;
+        }
+
+        // The capture's state into this frame: the CPU flags and the lay schedule, the history it reads and both volumes by GPU copies at
+        // the head of the buffer (the GPU order is the frame's). The history counts as the previous render frame's when the capture's did.
+        private void ApplyRestore(Restore r)
+        {
+            pingPong = r.State.PingPong;
+            historyWritten = r.State.HistoryLive;
+            lastDrawnFrame = r.State.HistoryLive ? Time.frameCount - 1 : int.MinValue;
+            lay.Restore(r.State.Lay);
+            if (r.HistoryColour != null) cmd.CopyTexture(r.HistoryColour, HistoryColour);
+            if (r.HistoryDistance != null) cmd.CopyTexture(r.HistoryDistance, HistoryDistance);
+            if (r.Volume0 != null) cmd.CopyTexture(r.Volume0, volumes[0]);
+            if (r.Volume1 != null) cmd.CopyTexture(r.Volume1, volumes[1]);
         }
 
         private void Draw(int pass)
@@ -454,20 +593,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Set("_MarchLight", k.Light);
             Set("_MarchOverlap", k.Overlap);
             Set("_MarchFloor2", k.Floor2);
-            comp.SetVector("_PrevFwd", V(prev.CamFwd));
-            comp.SetVector("_PrevRight", V(prev.CamRight));
-            comp.SetVector("_PrevUp", V(prev.CamUp));
-            comp.SetVector("_PrevDelta", new Vector4((float)f.Delta.X, (float)f.Delta.Y, (float)f.Delta.Z, Time.unscaledDeltaTime));
-            cs.SetVector("_FsPrevFwd", V(prev.CamFwd));
-            cs.SetVector("_FsPrevRight", V(prev.CamRight));
-            cs.SetVector("_FsPrevUp", V(prev.CamUp));
-            cs.SetVector("_FsPrevDelta", new Vector4((float)f.Delta.X, (float)f.Delta.Y, (float)f.Delta.Z, 0f));
+            SetComp("_PrevFwd", V(prev.CamFwd));
+            SetComp("_PrevRight", V(prev.CamRight));
+            SetComp("_PrevUp", V(prev.CamUp));
+            // w: the render frame's wall-clock seconds, read only by the motion-vector pass 3 (not recorded in S0; a capture's replay names
+            // it and leaves it out of the constants' comparison)
+            SetComp("_PrevDelta", new Vector4((float)f.Delta.X, (float)f.Delta.Y, (float)f.Delta.Z, Time.unscaledDeltaTime));
+            SetCs("_FsPrevFwd", V(prev.CamFwd));
+            SetCs("_FsPrevRight", V(prev.CamRight));
+            SetCs("_FsPrevUp", V(prev.CamUp));
+            SetCs("_FsPrevDelta", new Vector4((float)f.Delta.X, (float)f.Delta.Y, (float)f.Delta.Z, 0f));
             // S1: the planes of the GPU's own projection (DepthPlanes), not the camera's near / far properties
             Matrix4x4 p = cam.projectionMatrix;
             float near, far;
             DepthPlanes.FromProjection(p.m22, p.m23, out near, out far);
-            comp.SetVector("_Depth00Range", new Vector4(near, far, 0f, 0f));
-            comp.SetVector("_DepthScaledRange", new Vector4(1f, 2f, (float)MarchCamera.ScaledSpaceFactor, 0f));
+            SetComp("_Depth00Range", new Vector4(near, far, 0f, 0f));
+            SetComp("_DepthScaledRange", new Vector4(1f, 2f, (float)MarchCamera.ScaledSpaceFactor, 0f));
         }
 
         private void Set(string name, float[] v)
@@ -475,6 +616,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Vector4 x = V(v);
             cs.SetVector(name, x);
             comp.SetVector(name, x);
+            Rec(name, x);
         }
 
         private static Vector4 V(float[] a)
@@ -533,6 +675,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (r != null) UnityEngine.Object.Destroy(r);
             targets.Clear();
             merged = null;
+            AccumulatedColour = null;
+            AccumulatedDistance = null;
         }
 
         // The buffer at the census event of cam (appended after the buffers already there, as G0's census saw them), with the camera's

@@ -1,0 +1,10 @@
+# S0 package P11 (terrain raster + disk cache, D9-WP2 P-3): the engine-free raster parts the player reads (the offline generator later;
+# now the dry run's definition hash from the game's terrain cache, tests/WeatherPlayer/Assets/Runner/P08DryScene.cs -terrainDir): the L0
+# cube, the fingerprint, the reference hypsometry and h_eff, the raster and its cache file. The game's PQS reader (TerrainRasterModule)
+# stays out.
+src/Atmospheres/BodyParameters/Raster/L0Cube.cs
+src/Atmospheres/BodyParameters/Raster/TerrainFingerprint.cs
+src/Atmospheres/BodyParameters/Raster/ReferenceHypsometry.cs
+src/Atmospheres/BodyParameters/Raster/TerrainRaster.cs
+src/Atmospheres/BodyParameters/Raster/TerrainRasterCache.cs
+src/Atmospheres/BodyParameters/Raster/RasterSlicer.cs

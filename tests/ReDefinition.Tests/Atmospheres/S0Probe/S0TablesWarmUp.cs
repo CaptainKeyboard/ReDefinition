@@ -18,7 +18,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
     //     --filter "FullyQualifiedName~S0TablesWarmUp"   with REDEFINITION_S0_TABLES_DIR=<store>
     // The runner accepts exit 0 only with a fresh warm-up.txt that names a tables file standing in the store.
     // It builds the product field exactly as the game host does (S0FieldHost's worker: ScaleSheet.ForHomeBody with the home body's numbers,
-    // StubI1.Paint at StubPlace, WeatherDefinitionPart.Compute with raster hash 0, FieldTables.BuildProduct into the folder), with the
+    // StubI1.Paint at StubPlace, WeatherDefinitionPart.Compute with the home raster's hash from REDEFINITION_S0_TERRAIN_DIR (S0 P11; 0 when
+    // the store has none), FieldTables.BuildProduct into the folder), with the
     // SurfaceTemperatureProfile filled from the G0 census dump of the game's own calls (P07: the same profile bits and definition hash as the
     // game's thermal table, P07SurfaceTemperatureTests). A hit returns in the bakes' seconds; a miss calibrates (~255 s) and writes the file
     // the game's host then reads. The runner copies the store into the game's PluginData/field-tables before the start.
@@ -26,6 +27,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
     public class S0TablesWarmUp
     {
         internal const string DirVariable = "REDEFINITION_S0_TABLES_DIR";
+        // S0 P11: the runner's terrain store (the game's PluginData/terrain of the last start), for the home raster's hash.
+        internal const string TerrainDirVariable = "REDEFINITION_S0_TERRAIN_DIR";
         // The home body's numbers as the game gives them (full-facts-Kerbin.json; P07SurfaceTemperatureTests).
         internal const double HomeRadiusM = 600000.0, HomeRotationPeriodS = 21549.425183089825, HomeSeaLevelKpa = 101.324996948242;
 
@@ -42,13 +45,17 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             SurfaceTemperatureProfile surface = SurfaceTemperatureFill.FromSamples(FromDump());
             ScaleSheet sheet = ScaleSheet.ForHomeBody(HomeRadiusM, HomeRotationPeriodS, true, true, HomeSeaLevelKpa, ScaleSheet.ProductVariant);
             StubI1 stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
-            ulong hash = WeatherDefinitionPart.Compute(sheet, surface, 0UL);
+            // S0 P11 (D10, D-TABLES-1): the home raster's hash from the runner's terrain store (the game's cache of an earlier start); 0 with a
+            // note when the store holds none (the first start after P11 builds the raster: its tables are a miss in the game, written back)
+            string terrainNote;
+            ulong rasterHash = TerrainRasterCache.HomeRasterHash(Environment.GetEnvironmentVariable(TerrainDirVariable), out terrainNote);
+            ulong hash = WeatherDefinitionPart.Compute(sheet, surface, rasterHash);
             var watch = System.Diagnostics.Stopwatch.StartNew();
             float[] ceiling;
             string note;
             DensityFieldSlice field = FieldTables.BuildProduct(stub, hash, dir, out ceiling, out note);
             ulong key = FieldTables.Key(field, stub, hash);
-            string line = "S0 tables warm-up: " + note + "; definition hash " + hash.ToString("x16") + "; file " + Path.GetFileName(FieldTables.PathFor(dir, key))
+            string line = "S0 tables warm-up: " + note + "; " + terrainNote + "; definition hash " + hash.ToString("x16") + "; file " + Path.GetFileName(FieldTables.PathFor(dir, key))
                           + "; " + watch.Elapsed.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s";
             File.WriteAllText(Path.Combine(dir, "warm-up.txt"), line + Environment.NewLine);
             Console.WriteLine(line);

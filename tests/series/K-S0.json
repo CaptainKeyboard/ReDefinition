@@ -2,7 +2,7 @@
   "$schema": "schema.json",
   "name": "K-S0",
   "owner": "S0 P08",
-  "description": "The S0 starts (S0-PLAN section 5, series K-S0; P9-v4 2.1, WP5, 7). S0Probe (src/Atmospheres/Testing/S0, module order 995) walks a cell list in ONE start (S0Cells; K1 first): the main menu (the 2 ms GPU dummy calibrated by the dxgi proxy's timestamps), the Space Center through the probe save with the sun 80 deg or more over P03's place (noon base), the flight with the held Mk1 pod alone (G0Scenes, G0Probe's scene switching and placement), then the views as data (S0Views: the field's own poses turned into game placements) with the S0 field host (S0FieldHost, switched by S0HostSwitch): host build at V5 (tables from the warm cache, D-TABLES-1), our clouds on/off live A-B-A-B (A on, B off) with batch means of 10 s windows raised to 20/40 s by the half-widths and the field's GPU segments Atmospheres/Field/<pass>, a picture per state, the 2 ms dummy marginal once (cross-start spread), the live switch from the native 1920x1080 base to the 2560x1440 whole-game context and back (O1; a record), one segment window and a picture per S0 pose, the host off at the end. Cells of P09/P10/P11 stand in the list with their plan estimate. Scenario hard end 17 min from the main menu (S0Clock). Every view of K1 is over P03's painted stub: records only, every row/picture/sidecar carries StubPlace.ViewDataLine; a verdict cell (acceptance, T0, T1, M2) would be refused by WeatherTexel.RequireGenerator. BASE (DECISIONS D-S0-BASE): cloud cost at NATIVE 1920x1080 without upscaler (the main mod's enabled = false), the product's s_v 3.5; the recorded whole-game context is NATIVE 2560x1440 (D-S0-BASE as amended: DLSS on D3D11 page-faults in NGX and runs on the D3D12 bridge, i.e. another start; a DLSS context belongs to a bridge start). Preconditions (S0-PLAN 3 as amended): Medium profile, 1920x1080 windowed, upscaler off, no FG, no vsync, no frame cap, our fog off by start parameter, the old layer pass, generator and painter off in A and B (-atmoSet), Clouds-Kerbin.cfg and EVE moved out by the mod set, other vessels removed, disk >= 40 GB, captures capped at 10 GB, the runner warms the field-tables cache before the start. Run with --free-memory-gb 7 (S0-PLAN 3).",
+  "description": "The S0 starts (S0-PLAN section 5, series K-S0; P9-v4 2.1, WP5, 7). S0Probe (src/Atmospheres/Testing/S0, module order 995) walks a cell list in ONE start (S0Cells; K1 first): the main menu (the 2 ms GPU dummy calibrated by the dxgi proxy's timestamps), the Space Center through the probe save with the sun 80 deg or more over P03's place (noon base), the flight with the held Mk1 pod alone (G0Scenes, G0Probe's scene switching and placement), then the views as data (S0Views: the field's own poses turned into game placements) with the S0 field host (S0FieldHost, switched by S0HostSwitch): host build at V5 (tables from the warm cache, D-TABLES-1), our clouds on/off live A-B-A-B (A on, B off) with batch means of 10 s windows raised to 20/40 s by the half-widths and the field's GPU segments Atmospheres/Field/<pass>, a picture per state, the 2 ms dummy marginal once (cross-start spread), the live switch from the native 1920x1080 base to the 2560x1440 whole-game context and back (O1; a record), one segment window and a picture per S0 pose, the host off at the end. P09's capture (V5.t3) and T1b (V5.t1b) cells and P11's raster cells run in the start; the P10 cell stands in the list with its plan estimate. Scenario hard end 17 min from the main menu (S0Clock). Every view of K1 is over P03's painted stub: records only, every row/picture/sidecar carries StubPlace.ViewDataLine; a verdict cell (acceptance, T0, T1, M2) would be refused by WeatherTexel.RequireGenerator. BASE (DECISIONS D-S0-BASE): cloud cost at NATIVE 1920x1080 without upscaler (the main mod's enabled = false), the product's s_v 3.5; the recorded whole-game context is NATIVE 2560x1440 (D-S0-BASE as amended: DLSS on D3D11 page-faults in NGX and runs on the D3D12 bridge, i.e. another start; a DLSS context belongs to a bridge start). Preconditions (S0-PLAN 3 as amended): Medium profile, 1920x1080 windowed, upscaler off, no FG, no vsync, no frame cap, our fog off by start parameter, the old layer pass, generator and painter off in A and B (-atmoSet), Clouds-Kerbin.cfg and EVE moved out by the mod set, other vessels removed, disk >= 40 GB, captures capped at 10 GB, the runner warms the field-tables cache before the start. Run with --free-memory-gb 7 (S0-PLAN 3).",
   "profile": "Medium",
   "exclusive": true,
   "bundle": true,
@@ -10,6 +10,7 @@
   "freeMemoryGb": 9,
   "minFreeDiskGb": 40,
   "fieldTablesWarm": true,
+  "terrainCache": true,
   "nativeCost": true,
   "plannedStarts": 10,
   "judgesGround": false,
@@ -20,7 +21,8 @@
   "sections": [
     { "id": "S0PRE", "package": "P08", "title": "Preconditions (S0-PLAN 3)" },
     { "id": "S0K1", "package": "P08", "title": "K1 thin path over the stub (records; gate floor)" },
-    { "id": "S0RUN", "package": "P08", "title": "Cells, clock, sizing (informative)" }
+    { "id": "S0RUN", "package": "P08", "title": "Cells, clock, sizing (informative)" },
+    { "id": "P11", "package": "P11", "title": "Terrain raster + disk cache (S0-PLAN P11; measured in K1 and K2a)" }
   ],
   "collect": [
     { "from": "GameData/ReDefinition/Atmospheres/PluginData/s0", "to": ".local/work/s0/series/K-S0", "optional": true, "capGb": 10 }
@@ -28,7 +30,7 @@
   "starts": [
     {
       "id": "k1",
-      "description": "K1 THIN PATH + UNITS (S0-PLAN 5): at native 1920x1080 without upscaler, V5 nadir 100 km over P03's stub on/off + pictures (labelled stub), dummy spread, live switch to the 2560x1440 context (record), segment windows and pictures at the S0 poses; P09 (T3, T1b), P10 (M2 kernels) and P11 (raster) cells are planned entries until those packages exist. About 12-13 min of scenario after the main menu",
+      "description": "K1 THIN PATH + UNITS (S0-PLAN 5): at native 1920x1080 without upscaler, V5 nadir 100 km over P03's stub on/off + pictures (labelled stub), dummy spread, live switch to the 2560x1440 context (record), segment windows and pictures at the S0 poses; P09: the composite-point capture at V5 (V5.t3, written to PluginData/s0/k1-capture-V5, about 191 MiB; T3's verdict is the player's p09-replay of it) and T1b's game side (V5.t1b: the capture replayed on the flight camera with the live host off, segments over >= 1 000 frames, t1b-game.txt); the P10 (M2 kernels) cell is a planned entry until P10 exists; P11: the loading-screen body sample, the terrain rasters in the main menu (frame time without / with them, fingerprint, cache, Stopwatch; the first start builds and writes the cache, a later start loads it) and the fingerprint again in the flight. About 12-13 min of scenario after the main menu",
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]

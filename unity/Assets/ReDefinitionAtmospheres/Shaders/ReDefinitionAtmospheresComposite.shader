@@ -2,7 +2,7 @@
 // WP2, WP5 one-depth form; DECISIONS D12; G0-RESULTS C02 cameras / depth, C05 Gamma ARGBHalf target). Hosts: the player scenes
 // s0-march and fs8-field, the game's S0 field host (P07).
 // Pass 0 MERGED DISTANCE (DS1): R32F linear metres along the pixel's ray = min(Camera 00's depth, the scaled-space camera's depth x the
-//        scale factor); a cleared depth (reversed Z: 0) = no geometry = MARCH_FAR. Reversed-Z decode z = f n / (depth (f - n) + n) (Reed
+//        scale factor, the body sphere's entry (S0 P09-CHECK N4)); a cleared depth (reversed Z: 0) = no geometry = MARCH_FAR. Reversed-Z decode z = f n / (depth (f - n) + n) (Reed
 //        2015), t = z / dot(ray, forward).
 // Pass 1 DEPTH WRITE before the transparent queue: d_c into the camera's hardware depth where a >= 0.5 (SV_Depth, ZWrite On, ColorMask 0,
 //        nearer-or-equal test: the nearer of scene and cloud stays); nothing where d_c lies beyond Camera 00's far plane.
@@ -120,6 +120,12 @@ Shader "Hidden/ReDefinition/AtmospheresComposite"
                 if (d0 > 0.0) t = min(t, ReversedToEye(d0, _Depth00Range.x, _Depth00Range.y) / cosF);
                 float ds = _DepthScaled.Load(int3(px, 0));
                 if (ds > 0.0) t = min(t, ReversedToEye(ds, _DepthScaledRange.x, _DepthScaledRange.y) * _DepthScaledRange.z / cosF);
+                // S0 P09-CHECK N4: the ray ends at the body's sphere (radius R, c_R in double from the CPU) also where no depth holds the
+                // planet (the player's scenes; in game the far planet may be missing from Camera 00's depth): without it the march went on
+                // through the planet into the far side of the shell. The CPU twin's rule (FieldRayMarch.PixelCore "ground"): the entry,
+                // or the exit when the camera is inside the sphere. min(): where a scene depth is nearer, t is unchanged bit for bit.
+                float r0, r1;
+                if (MarchSphere(d, MarchB(d), _MarchShellR.z, _MarchShellC.z, r0, r1) && r1 > 0.0) t = min(t, r0 > 0.0 ? r0 : r1);
                 return t;
             }
             ENDCG

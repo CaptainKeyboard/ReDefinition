@@ -1,0 +1,17 @@
+{
+  "$schema": "../schema.json",
+  "package": "P09",
+  "rows": [
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t3.recorded", "equals": 1, "note": "the composite-point capture recorded H = 64 consecutive drawn frames at V5 (S0CaptureWriter; I11-S subset, labelled stub)" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t3.written", "equals": 1, "note": "the capture folder <start>-capture-V5 written (record, scene colour + depth, state, outputs)" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t3.frames", "equals": 64, "note": "P9-v4 3.6 T3: H = 64 frames" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t3.depth_changed_px", "note": "record: pixels whose hardware depth changed between the first and the last captured frame (the replay uses the last frame's depth for all 64; 0 expected with the held pod)" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t3.mb", "note": "record: the capture's size (190.7 MiB at 1920x1080 in the player's p09-capture; inside the 10 GB cap)" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t3.history_live", "equals": 1, "note": "the first captured frame read a history drawn in the previous render frame (the steady state, not a fresh start)" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t1b.replayed", "equals": 1, "note": "T1b's game side: the capture's 64 frames replayed on the flight camera with the live host off" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t1b.constants_mismatch_frames", "equals": 0, "note": "the replay uploads the capture's constants bit for bit (same machine; a difference is a defect of the capture or the restore)" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t1b.core_mismatch_frames", "equals": 0, "note": "the replay's frame core index / history / dt equal the capture's and every frame draws" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t1b.projection_equal", "equals": 1, "note": "the flight camera's projection is the capture's (the same kernel at the same pixel count)" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.V5.t1b.seg.total_ms", "note": "T1b's game side: the field's segment span of the replayed capture over >= 1 000 frames; the verdict (<= 10 % from the player's) is computed by the player's p09-replay of the same folder (t1b-game.txt)" }
+  ]
+}

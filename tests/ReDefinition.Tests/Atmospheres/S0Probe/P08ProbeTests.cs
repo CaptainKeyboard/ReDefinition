@@ -208,7 +208,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 Assert.IsTrue(c.PlannedSeconds > 0.0 && !string.IsNullOrEmpty(c.PlanSource), c.Id);
                 if (c.ViewId != null) S0Views.Resolve(c.ViewId, ShellTopM, Sv);
                 if (!c.Built) CollectionAssert.Contains(new[] { "P09", "P10", "P11" }, c.Owner, c.Id);
-                else Assert.AreEqual("P08", c.Owner, c.Id);
+                else CollectionAssert.Contains(new[] { "P08", "P09", "P11" }, c.Owner, c.Id);
             }
             foreach (S0CellKind k in new[] { S0CellKind.DummyCalibrate, S0CellKind.Scene, S0CellKind.HostBuild, S0CellKind.OnOff, S0CellKind.DummySpread,
                          S0CellKind.ResolutionSwitch, S0CellKind.PoseSegments, S0CellKind.HostOffCheck, S0CellKind.Planned })

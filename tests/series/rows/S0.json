@@ -20,8 +20,9 @@
     { "series": "K-S0", "section": "S0PRE", "metric": "S0.scene.sun_elevation_pad_deg", "min": 80, "agg": "min", "note": "the noon base over P03's place (the noon search's elevation)" },
 
     { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.host.build.host_drawing", "equals": 1, "note": "P07 done: the S0 path draws when S0Probe switches it on" },
-    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.host.build.tables_hit", "equals": 1, "note": "D-TABLES-1: the runner's warm-up gave the game's key (a miss calibrates ~255 s)" },
-    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.host.build.to_first_draw_s", "max": 90, "note": "R38 / sizing: thermal table + bakes + bind + first lay on a warm cache" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.host.build.tables_hit", "note": "informative since P11 (D10: the home raster's hash is in the key; the start that builds the raster has no warm key, a miss calibrates ~255 s once and is written back); the verdict is P11's S0.cell.host.build.tables_hit_if_raster_cached" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.host.build.to_first_draw_s", "max": 420, "note": "the host draws within S0Probe.HostBuildTimeoutS (a cold tables cache included)" },
+    { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.host.build.to_first_draw_warm_s", "max": 90, "required": false, "note": "R38 / sizing on a warm tables cache: thermal table + bakes + bind + first lay (emitted only on a tables hit)" },
     { "series": "K-S0", "section": "S0K1", "metric": "S0.cell.host.build.right_agreement", "min": 0.99, "note": "P07 B1: the body frame reproduces the camera" },
     { "series": "K-S0", "section": "S0K1", "metric": "S0.view.V5_stub_nadir.aim_heading_error_deg", "max": 2, "agg": "max", "unit": "deg", "note": "|error|: the view as data reached (heading of the picture's top)" },
     { "series": "K-S0", "section": "S0K1", "metric": "S0.view.V5_stub_nadir.aim_elevation_error_deg", "max": 1.5, "agg": "max", "unit": "deg", "note": "nadir at the flight camera's 88.8 deg limit (1.2 deg)" },

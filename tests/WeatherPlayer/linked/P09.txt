@@ -1,0 +1,9 @@
+# S0 package P09 (player capture, T1b, T3): the composite-point capture (S0Capture: the record and its files; S0CaptureWriter: the
+# capture the game's S0Probe writes, run by the player's p09-capture from the same code), the new loader and replay (S0CaptureReplay), the
+# T3 comparator and the T1b verdict (S0T3). The scenes are tests/WeatherPlayer/Assets/Runner/P09CaptureScene.cs (p09-capture) and
+# P09ReplayScene.cs (p09-replay). The host's renderer, frame core and FieldBuild come through P07.txt (src/Atmospheres/DensityField/Host/*.cs),
+# S0Views / S0Cells through P08.txt.
+src/Atmospheres/Testing/S0/S0Capture.cs
+src/Atmospheres/Testing/S0/S0CaptureWriter.cs
+src/Atmospheres/Testing/S0/S0CaptureReplay.cs
+src/Atmospheres/Testing/S0/S0T3.cs

@@ -118,8 +118,16 @@ namespace ReDefinition.WeatherPlayer
                     case S0CellKind.HostOffCheck:
                         yield return Drive(null, false, 5);
                         break;
+                    case S0CellKind.TerrainRaster:
+                    case S0CellKind.TerrainFingerprint:
+                        source = "game only (the PQS; S0 P11): " + cell.PlanSource;
+                        carried = cell.PlannedSeconds;
+                        break;
                     default:
-                        source = "planned (" + cell.Owner + " not built): " + cell.PlanSource;
+                        // S0CellKind.Planned (P10) and the game-only cells of P09 (V5.t3 capture, V5.t1b replay on the flight camera; their player
+                        // counterparts are p09-capture / p09-replay): their planned seconds are carried
+                        source = (cell.Kind == S0CellKind.Planned ? "planned (" + cell.Owner + " not built): " : "game only (" + cell.Owner + "), planned seconds: ")
+                                 + cell.PlanSource;
                         carried = cell.PlannedSeconds;
                         break;
                 }
@@ -155,7 +163,13 @@ namespace ReDefinition.WeatherPlayer
             string tables = WeatherPass.Argument("-tablesDir") ?? Path.Combine(Output, "field-tables");
             string note;
             float[] ceiling;
-            DensityFieldSlice field = FieldTables.BuildProduct(stub, WeatherDefinitionPart.Compute(sheet, surface, 0UL), tables, out ceiling, out note);
+            // S0 P11: the home body's raster hash from the game's terrain cache (-terrainDir, e.g. the runner's terrain store), as the game
+            // host builds its definition hash (D10, D-TABLES-1); 0 with a note when no home raster is there
+            string terrainNote;
+            ulong rasterHash = TerrainRasterCache.HomeRasterHash(WeatherPass.Argument("-terrainDir"), out terrainNote);
+            Debug.Log("WEATHERPLAYER p08dry: terrain " + terrainNote);
+            Sink.Info("p08dry.terrain_raster_read", rasterHash != 0UL ? 1.0 : 0.0);
+            DensityFieldSlice field = FieldTables.BuildProduct(stub, WeatherDefinitionPart.Compute(sheet, surface, rasterHash), tables, out ceiling, out note);
             Sink.Info("p08dry.field_build_s", watch.Elapsed.TotalSeconds);
             Debug.Log("WEATHERPLAYER p08dry: tables " + note + "; " + S0Admission.Admit(S0Purpose.Record, stub.Source).Label);
             Sink.Flag("p08dry.stub_verdict_refused", !S0Admission.Admit(S0Purpose.M2, stub.Source).Runs);

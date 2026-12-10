@@ -91,6 +91,11 @@ FIELD_TABLES_REL = "GameData/ReDefinition/Atmospheres/PluginData/field-tables"
 FIELD_TABLES_STORE_REL = (".local", "work", "s0", "field-tables")
 FIELD_TABLES_VAR = "REDEFINITION_S0_TABLES_DIR"
 FIELD_TABLES_TEST = "FullyQualifiedName~S0TablesWarmUp"
+# S0 P11 (D9-WP2 P-3): the game's terrain raster cache, kept between starts in the main repository's .local (the snapshot puts the game's
+# PluginData back after each start); the tables warm-up reads the home raster's hash from it (REDEFINITION_S0_TERRAIN_DIR).
+TERRAIN_REL = "GameData/ReDefinition/Atmospheres/PluginData/terrain"
+TERRAIN_STORE_REL = (".local", "work", "s0", "terrain")
+TERRAIN_VAR = "REDEFINITION_S0_TERRAIN_DIR"
 
 # What a build deploys and what the worktree built: (worktree file, file in the KSP folder).
 BUILD_ARTIFACTS = [
@@ -978,12 +983,15 @@ def warm_tables_result(store, since):
     return True, text.strip()
 
 
-def warm_tables(repo, dotnet, store, run=subprocess.run, timeout=WARM_TABLES_TIMEOUT_S):
+def warm_tables(repo, dotnet, store, run=subprocess.run, timeout=WARM_TABLES_TIMEOUT_S, terrain_store=None):
     """Runs the warm-up into the store (P08-CHECK N3: with a time limit; exit 0 counts only with a fresh note and its tables file).
+    S0 P11: with terrain_store the warm-up reads the home raster's hash from it (the game's definition hash).
     Returns 0 or a non-zero code (124 on the time limit, 3 when no test wrote the note)."""
     os.makedirs(store, exist_ok=True)
     env = dict(os.environ)
     env[FIELD_TABLES_VAR] = store
+    if terrain_store:
+        env[TERRAIN_VAR] = terrain_store
     since = time.time() - 1.0
     try:
         code = run(warm_tables_command(repo, dotnet), cwd=repo, env=env, timeout=timeout).returncode
@@ -1022,6 +1030,40 @@ def tables_back_to_store(ksp, store):
             os.makedirs(store, exist_ok=True)
             shutil.copy2(os.path.join(src, name), os.path.join(store, name))
             copied.append(name)
+    return copied
+
+
+def terrain_into_game(store, ksp):
+    """S0 P11: copies the store's terrain raster files into the game's cache folder (after the side files were cleaned), so that a start
+    after the one that built them loads them (fingerprint and key checked by the game). Returns the names copied."""
+    dst = os.path.join(ksp, *TERRAIN_REL.split("/"))
+    copied = []
+    if not os.path.isdir(store):
+        return copied
+    for name in sorted(os.listdir(store)):
+        if name.startswith("terrain-") and name.endswith(".bin"):
+            os.makedirs(dst, exist_ok=True)
+            shutil.copy2(os.path.join(store, name), os.path.join(dst, name))
+            copied.append(name)
+    return copied
+
+
+def terrain_back_to_store(ksp, store):
+    """S0 P11: copies every terrain raster file the game holds after a start into the store (a rebuilt file replaces the old one), before
+    the snapshot removes them. Returns the names copied (new or changed)."""
+    src = os.path.join(ksp, *TERRAIN_REL.split("/"))
+    copied = []
+    if not os.path.isdir(src):
+        return copied
+    for name in sorted(os.listdir(src)):
+        if not (name.startswith("terrain-") and name.endswith(".bin")):
+            continue
+        dst = os.path.join(store, name)
+        if os.path.isfile(dst) and sha256(dst) == sha256(os.path.join(src, name)):
+            continue
+        os.makedirs(store, exist_ok=True)
+        shutil.copy2(os.path.join(src, name), dst)
+        copied.append(name)
     return copied
 
 
@@ -1074,7 +1116,9 @@ class Runner:
         self.bundle_log = h.get("bundle_log", os.path.join(repo, "build", "atmospheres-bundle.log"))
         # S0: the tables warm-up (D-TABLES-1), its store, and the free disk space of the game's drive (S0-PLAN 3: >= 40 GB).
         self.tables_store = h.get("tables_store", os.path.join(mainrepo, *FIELD_TABLES_STORE_REL))
-        self.warm_tables = h.get("warm_tables", lambda store: warm_tables(repo, dotnet, store))
+        # S0 P11: the terrain store (the game's raster cache between starts); the warm-up reads the home raster's hash from it.
+        self.terrain_store = h.get("terrain_store", os.path.join(mainrepo, *TERRAIN_STORE_REL))
+        self.warm_tables = h.get("warm_tables", lambda store: warm_tables(repo, dotnet, store, terrain_store=self.terrain_store))
         self.free_disk = h.get("free_disk", lambda: free_disk_gb(ksp))
         # The phases before the runner (lock wait, preflight), set by cmd_run: seconds each.
         self.lead_phases = []
@@ -1234,6 +1278,10 @@ class Runner:
                             warmed = tables_into_game(self.tables_store, self.ksp)
                             self.log("start %s: field tables from the store: %s" % (st["id"], ", ".join(warmed) or "none"))
                             info["tables_in"] = warmed
+                        if defn.get("terrainCache"):
+                            rasters = terrain_into_game(self.terrain_store, self.ksp)
+                            self.log("start %s: terrain rasters from the store: %s" % (st["id"], ", ".join(rasters) or "none"))
+                            info["terrain_in"] = rasters
                         need = defn.get("freeMemoryGb", 9)
                         free = self.free_gb()
                         if free < need:
@@ -1282,6 +1330,11 @@ class Runner:
                                 info["tables_back"] = tables_back_to_store(self.ksp, self.tables_store)
                             except OSError as e:
                                 report["warnings"].append("%s: the game's table files could not be kept (%s)" % (st["id"], e))
+                        if defn.get("terrainCache"):
+                            try:
+                                info["terrain_back"] = terrain_back_to_store(self.ksp, self.terrain_store)
+                            except OSError as e:
+                                report["warnings"].append("%s: the game's terrain rasters could not be kept (%s)" % (st["id"], e))
                         if c1 is not None:
                             phases.append(("collect / report", self.clock() - c1))
                         self.log(format_phases(phases, "start %s phases" % st["id"]))
@@ -1966,6 +2019,21 @@ def _selftest():
         back = tables_back_to_store(k15, store15)
         check("a table file the game wrote comes back into the store, the others stay", back == ["field-tables-00000000000000bb.bin"]
               and os.path.isfile(os.path.join(store15, "field-tables-00000000000000bb.bin")))
+        # S0 P11: the terrain store in and out (a rebuilt file replaces the stored one; an unchanged one is not copied)
+        tstore15 = os.path.join(root, "tstore15")
+        write(os.path.join(tstore15, "terrain-Home.bin"), b"raster v1", True)
+        tin = terrain_into_game(tstore15, k15)
+        game_terrain = os.path.join(k15, *TERRAIN_REL.split("/"))
+        check("the store's terrain rasters go into the game's cache folder", tin == ["terrain-Home.bin"]
+              and os.path.isfile(os.path.join(game_terrain, "terrain-Home.bin")))
+        tback_same = terrain_back_to_store(k15, tstore15)
+        write(os.path.join(game_terrain, "terrain-Home.bin"), b"raster v2", True)
+        write(os.path.join(game_terrain, "terrain-Other.bin"), b"other", True)
+        tback = terrain_back_to_store(k15, tstore15)
+        with open(os.path.join(tstore15, "terrain-Home.bin"), "rb") as f:
+            home_now = f.read()
+        check("terrain rasters come back: unchanged ones stay, a rebuilt one replaces the stored one, a new one is added",
+              tback_same == [] and tback == ["terrain-Home.bin", "terrain-Other.bin"] and home_now == b"raster v2", "%s %s" % (tback_same, tback))
         cap15 = os.path.join(root, "cap15")
         for i, n in enumerate(("a.png", "b.png", "c.json")):
             write(os.path.join(cap15, n), b"x" * 100, True)
@@ -2000,6 +2068,14 @@ def _selftest():
         check("the warm-up fails when no test wrote its note (filter matched nothing)", c_none == 3, str(c_none))
         check("the warm-up fails on its time limit", c_hang == 124, str(c_hang))
         check("the warm-up passes with a fresh note and its tables file", c_ok == 0, str(c_ok))
+        seen_env = {}
+
+        def run_sees(cmd, **kw):
+            seen_env.update(kw["env"])
+            return run_writes(cmd, **kw)
+        with contextlib.redirect_stdout(io.StringIO()):
+            warm_tables(repo, "dotnet", wstore, run=run_sees, terrain_store=tstore15)
+        check("S0 P11: the warm-up gets the terrain store (home raster hash)", seen_env.get(TERRAIN_VAR) == tstore15)
         # P08-CHECK N5: the collect cap prunes only this start's folder
         kc = os.path.join(root, "kspc15")
         mc = os.path.join(root, "mainc15")

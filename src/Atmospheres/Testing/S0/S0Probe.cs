@@ -25,7 +25,8 @@ namespace ReDefinition.Atmospheres
     // enabled = False and the window; rows S0.pre.upscaler_off, S0.pre.flight.native_render); the product's s_v 3.5 is the base.
     //   pose.<id>        each S0 pose: placed, one segment window of >= 1 000 frames, a picture (records; T8's measured side)
     //   host.off_check   off: no buffer on the camera, no pass
-    // Cells of P09 / P10 / P11 stand in the list as "planned" with their plan estimate. THE CLOCK (S0Clock): the scenario counts from the main
+    // Cells of P10 stand in the list as "planned" with their plan estimate. P09's cells (V5.t3 capture, V5.t1b) are in S0Probe.Capture.cs. P11's cells (menu.raster, flight.fingerprint and the
+    // loading-screen sample before the menu) are in S0Probe.Raster.cs. THE CLOCK (S0Clock): the scenario counts from the main
     // menu; a cell starts only if its planned seconds fit before the 17-minute hard end with the tail kept free; SeriesProbe's backstop at 19 min.
     // THE STUB RULE (S0Admission): every row, picture and sidecar of a view over P03's stub carries StubPlace.ViewDataLine; a verdict cell
     // (acceptance, T0, T1, M2) calls WeatherTexel.RequireGenerator and is refused on the stub. Our fog is off by start parameter, the old
@@ -78,13 +79,19 @@ namespace ReDefinition.Atmospheres
             world = new KspT09World();
             scenes = new G0Scenes("S0.", world, Emit, Emit, EmitText, Say);
             cells = S0Cells.K1();
+            // P11: the rasters wait for the menu cell, which measures the menu's frame time without and with them
+            TerrainRasterModule.Hold = true;
             return CellScenario();
         }
 
         private IEnumerator<ProbeWait> CellScenario()
         {
             Say("start " + start + ", " + cells.Count + " cells, planned " + S0Budget.Text(S0Cells.PlannedTotal(cells)) + " of scenario");
-            foreach (ProbeWait w in scenes.WaitFor(() => HighLogic.LoadedScene == GameScenes.MAINMENU, 450)) yield return w;
+            foreach (ProbeWait w in scenes.WaitFor(() =>
+                     {
+                         SampleLoading();
+                         return HighLogic.LoadedScene == GameScenes.MAINMENU;
+                     }, 450)) yield return w;
             if (!scenes.Waited)
             {
                 Fail("the main menu did not come up");
@@ -206,6 +213,10 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
                 case S0CellKind.HostOffCheck: return HostOffCheck(p);
+                case S0CellKind.TerrainRaster: return RasterCell(p);
+                case S0CellKind.TerrainFingerprint: return FlightFingerprint(p);
+                case S0CellKind.Capture: return CaptureCell(view, p);
+                case S0CellKind.T1bReplay: return T1bCell(view, p);
                 default: return new ProbeWait[0];
             }
         }
@@ -221,6 +232,9 @@ namespace ReDefinition.Atmospheres
 
         private IEnumerable<ProbeWait> SpaceCenter()
         {
+            // P11: never held past the menu (a left-out raster cell must not keep the D10 gate shut); the rest builds at 1 ms slices
+            LoadingRows();
+            TerrainRasterModule.Hold = false;
             foreach (ProbeWait w in scenes.ToSpaceCenter(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, NoonElevationDeg)) yield return w;
             Preconditions("spacecenter");
         }
@@ -274,10 +288,20 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in scenes.WaitFor(HostDraws, HostBuildTimeoutS)) yield return w;
             hostDrawing = scenes.Waited;
             Emit(p + "host_drawing", hostDrawing);
-            Emit(p + "to_first_draw_s", Elapsed - t0);
+            double toFirstDraw = Elapsed - t0;
+            Emit(p + "to_first_draw_s", toFirstDraw);
             Emit(p + "field_build_s", S0FieldHost.BuildSeconds);
             Row(p + "tables", S0FieldHost.TablesNote ?? "none");
             Emit(p + "tables_hit", S0FieldHost.TablesNote == "hit");
+            // P11: the home raster's hash in the definition hash (D10, D-TABLES-1); the runner's warm-up can only give the game's key when
+            // the home raster came from the cache (a start after the one that built it, the terrain store)
+            Row(p + "raster_hash", TerrainRasterModule.Hex(S0FieldHost.RasterHash));
+            Row(p + "definition_hash", TerrainRasterModule.Hex(S0FieldHost.DefinitionHash));
+            TerrainRasterModule.BodyRaster home = TerrainRasterModule.HomeState;
+            bool rasterCached = home != null && home.FromCache;
+            Emit(p + "raster_from_cache", rasterCached);
+            if (S0FieldHost.TablesNote == "hit") Emit(p + "to_first_draw_warm_s", toFirstDraw);
+            Emit(p + "tables_hit_if_raster_cached", !rasterCached || S0FieldHost.TablesNote == "hit");
             Row(p + "host_status", S0FieldHost.Status ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Emit(p + "region_top_m", S0FieldHost.RegionTopM);
@@ -672,6 +696,7 @@ namespace ReDefinition.Atmospheres
             ended = true;
             try
             {
+                TerrainRasterModule.Hold = false;
                 S0HostSwitch.Set(false);
                 FieldHostRenderer.SegmentMark = null;
                 if (TimeWarp.fetch != null && TimeWarp.CurrentRateIndex != 0) TimeWarp.SetRate(0, true, false);

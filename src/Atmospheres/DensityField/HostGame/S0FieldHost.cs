@@ -13,8 +13,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // the game's frame is unchanged (screen difference 0). Switched on in flight over the home body it:
     //   1. asks the game's thermal code for the daily-mean sea-level temperature per latitude (ThermalProbe.Session with
     //      SurfaceTemperatureFill.DailyMeanLayout, a few ms per frame on the main thread) -> SurfaceTemperatureProfile (P01);
+    //   1b. waits for the home body's terrain raster (S0 P11, TerrainRasterModule; D10 gate: no weather before it exists);
     //   2. on a WORKER THREAD (no stall of the main thread, R38): the home body's scale sheet (product variant), P03's painted stub I1
-    //      ("stub") at StubPlace, the weather definition hash (WeatherDefinitionPart, terrain raster hash 0 until P11), the product field
+    //      ("stub") at StubPlace, the weather definition hash (WeatherDefinitionPart with the home raster's hash), the product field
     //      with its threshold tables and the dome ceiling bake from the disk cache keyed by that hash (FieldTables; a miss calibrates, ~255 s, and writes the
     //      cache), the STBN;
     //   3. on the main thread: the bundle's shaders through the game's loader (AtmosphereShaders) and the bind (FieldHostRenderer);
@@ -55,17 +56,26 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // The last field build: the tables cache's note ("hit", "miss (..)") and its seconds on the worker (NaN before).
         internal static string TablesNote { get; private set; }
         internal static double BuildSeconds { get; private set; } = double.NaN;
+        // S0 P11: the home raster's hash and the definition hash of the last build (0 before).
+        internal static ulong RasterHash { get; private set; }
+        internal static ulong DefinitionHash { get; private set; }
+        // S0 P09 (I11-S): the last build (its inputs, the CPU field kept while the host is off) and every frame core step's pose and frame
+        // (called in Camera 00's pre-cull after the step and before the frame's passes are recorded; null records nothing). The test
+        // DLL's S0CaptureWriter (capture) and S0CaptureReplay (the T1b kernel in the game, the host off) use them.
+        internal static FieldBuild Built { get; private set; }
+        internal static Action<HostPose, HostFrame> PoseTap;
         internal const double MinRightAgreement = 0.99;
         // N2: this many failed frames in a row switch the host to Failed; switching it off and on again retries from the start.
         internal const int FrameFailureLimit = 5;
 
-        private enum Phase { Idle, Thermal, Building, Binding, Running, Failed }
+        private enum Phase { Idle, Thermal, Terrain, Building, Binding, Running, Failed }
 
         private Phase phase = Phase.Idle;
         private float[] ceiling;
         private int frameFailures;
         private bool mirrorWarned, wasEnabled;
         private ThermalProbe.Session thermal;
+        private SurfaceTemperatureProfile surfaceProfile;
         private CelestialBody home;
         private Thread worker;
         private volatile bool workerDone;
@@ -158,7 +168,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         Fail("the thermal probe failed: " + thermal.Note);
                         return;
                     }
-                    StartWorker(SurfaceTemperatureFill.FromSamples(thermal.Result));
+                    surfaceProfile = SurfaceTemperatureFill.FromSamples(thermal.Result);
+                    phase = Phase.Terrain;
+                    break;
+                case Phase.Terrain:
+                    // S0 P11, D10 gate: no weather of the home body before its terrain raster (and h_eff) exists; its raster hash enters the
+                    // definition hash and through it the tables' key (D-TABLES-1)
+                    if (!TerrainRasterModule.HomeReady)
+                    {
+                        TerrainRasterModule.BodyRaster t = TerrainRasterModule.HomeState;
+                        if (t != null && t.Stage == TerrainRasterModule.Stage.Failed)
+                        {
+                            Fail("the home body's terrain raster failed (" + t.Note + "): no weather (D10 gate)");
+                            return;
+                        }
+                        Say("on, waiting for the home body's terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")");
+                        return;
+                    }
+                    StartWorker(surfaceProfile, TerrainRasterModule.HomeState.RasterHash);
                     phase = Phase.Building;
                     break;
                 case Phase.Building:
@@ -179,8 +206,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
         }
 
-        private void StartWorker(SurfaceTemperatureProfile surface)
+        private void StartWorker(SurfaceTemperatureProfile surface, ulong rasterHash)
         {
+            RasterHash = rasterHash;
             double radius = home.Radius, day = home.rotationPeriod, kpa = home.atmospherePressureSeaLevel;
             bool solid = home.hasSolidSurface, ocean = home.ocean;
             string dir = CacheDir;
@@ -193,7 +221,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     ScaleSheet sheet = ScaleSheet.ForHomeBody(radius, day, solid, ocean, kpa, ScaleSheet.ProductVariant);
                     stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
                     WeatherSource = stub.Source;
-                    ulong hash = WeatherDefinitionPart.Compute(sheet, surface, 0UL);
+                    ulong hash = WeatherDefinitionPart.Compute(sheet, surface, rasterHash);
+                    DefinitionHash = hash;
                     var watch = System.Diagnostics.Stopwatch.StartNew();
                     string note;
                     // N5: the bakes' parallel loops at below-normal priority, one core left to the game
@@ -205,6 +234,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
                         SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
                     BuildSeconds = watch.Elapsed.TotalSeconds;
+                    Built = new FieldBuild(new FieldBuildInputs
+                    {
+                        RadiusM = radius, SiderealDayS = day, Solid = solid, Ocean = ocean, SurfaceKpa = kpa,
+                        SurfaceK = FieldBuildInputs.Values(surface), RasterHash = rasterHash,
+                    }, field, noise, cells, stub, hash, note, BuildSeconds);
                     AtmospheresLog.Say("S0 field host: field built in " + watch.Elapsed.TotalSeconds.ToString("0.0") + " s (tables: " + note
                                        + "; definition hash " + hash.ToString("x16") + "; weather input " + StubI1.Label + ", " + StubPlace.ViewDataLine + ")");
                 }
@@ -306,6 +340,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     RenderUt = Planetarium.GetUniversalTime(),
                 };
                 HostFrame f = frameCore.Step(pose);
+                Action<HostPose, HostFrame> tap = PoseTap;
+                if (tap != null) tap(pose, f);
                 LastRightAgreement = f.RightAgreement;
                 LastHandedness = pose.Body.WorldHandedness;
                 // B1: a body frame that does not reproduce the game camera's right would draw the clouds mirrored: draw nothing, warn once

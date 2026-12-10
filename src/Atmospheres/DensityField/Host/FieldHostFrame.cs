@@ -29,8 +29,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal readonly double WorldHandedness;
         // the game's longitude-90 direction against the orthonormalised Y (1 = the three points are orthogonal as a sphere's are)
         internal readonly double Orthogonality;
+        // S0 P09 (I11-S capture): the game's three surface points as given, so a capture rebuilds the frame bit for bit
+        internal readonly Double3 Lat0Lon0, Lat0Lon90, NorthPole;
 
-        private BodyFrame(Double3 origin, Double3 x, Double3 y, Double3 z, double handedness, double orthogonality)
+        private BodyFrame(Double3 origin, Double3 x, Double3 y, Double3 z, double handedness, double orthogonality, Double3 p0, Double3 p90, Double3 pn)
         {
             Origin = origin;
             X = x;
@@ -38,6 +40,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Z = z;
             WorldHandedness = handedness;
             Orthogonality = orthogonality;
+            Lat0Lon0 = p0;
+            Lat0Lon90 = p90;
+            NorthPole = pn;
         }
 
         // From the body's world position and three world points the game names: latitude 0 / longitude 0, latitude 0 / longitude 90 and
@@ -50,7 +55,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Double3 b = lat0Lon90 - bodyWorld;
             Double3 y = (b - z * Double3.Dot(b, z) - x * Double3.Dot(b, x)).Normalized;
             double hand = Math.Sign(Double3.Dot(Double3.Cross(z, x), y));
-            return new BodyFrame(bodyWorld, x, y, z, hand, Double3.Dot(b.Normalized, y));
+            return new BodyFrame(bodyWorld, x, y, z, hand, Double3.Dot(b.Normalized, y), lat0Lon0, lat0Lon90, northPole);
         }
 
         // A world point in the body frame (double).
@@ -91,6 +96,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal bool HistoryValid;
         internal double DtUt;               // game seconds since the previous frame (the clouds' reprojection shift)
         internal double RightAgreement;     // dot(the game camera's right in the body frame, MarchCamera.Right): +1 expected
+        internal long Index;                // the frame core's frame index of this frame (slice, slot and jitter follow from it)
     }
 
     internal sealed class FieldHostFrame
@@ -131,6 +137,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             prevCam = null;
             prevK = null;
             prevUt = double.NaN;
+        }
+
+        // S0 P09 (I11-S replay): the core as the game's stood before the frame with this index. With the pose of the frame before it, that
+        // frame is stepped again (its constants are a pure function of the pose and its index), so the next Step's previous camera,
+        // constants, Delta and DtUt are the game's; without one (the game's core had been reset) the next frame starts without history.
+        internal void Resume(long index, HostPose? previous)
+        {
+            Reset();
+            if (previous.HasValue)
+            {
+                frame = index - 1;
+                Step(previous.Value);
+            }
+            frame = index;
         }
 
         // FieldScene.Fs3Settings: the product march settings (FS3 N_max 256, one re-query, 1.5 m in-cloud floor, FS18's clear floor and
@@ -194,6 +214,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             var o = new HostFrame();
             MarchCamera cam = CameraOf(p);
             o.Camera = cam;
+            o.Index = frame;
             o.Slice = (int)(frame % SpatioTemporalBlueNoise.DefaultSlices);
             o.Cell = Cell;
             o.Slot = SlotOrder[(int)(frame % 9)];
@@ -364,6 +385,74 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             fillLay = null;
             drawIdx = -1;
             DrawVolume = -1;
+        }
+
+        // S0 P09 (I11-S): the schedule's whole state between two frames (the lays' centres, suns, camera points and volumes, the re-lay's
+        // next slice, the round-robin counter): what a capture carries so that a replay plans the same fills and draws (the volumes' GPU
+        // contents travel beside it). Taken before Next of a frame, restored before Next of the replay's first frame.
+        internal sealed class State
+        {
+            internal bool HasDraw, HasFill;
+            internal float ZBaseM, ZTopM;
+            internal float DrawCx, DrawCy, DrawCamX, DrawCamY, DrawSunE, DrawSunN, DrawSunU;
+            internal float FillCx, FillCy, FillCamX, FillCamY, FillSunE, FillSunN, FillSunU;
+            internal int DrawIdx, FillIdx, LayNext, FillFrame, Relays;
+            internal float[] DrawOrigins = new float[4 * FieldLightVolume.Cascades], FillOrigins = new float[4 * FieldLightVolume.Cascades];
+        }
+
+        internal State Snapshot()
+        {
+            var s = new State
+            {
+                HasDraw = drawLay != null, HasFill = fillLay != null, DrawIdx = drawIdx, FillIdx = fillIdx, LayNext = layNext, FillFrame = fillFrame,
+                Relays = Relays, DrawCx = drawCx, DrawCy = drawCy, DrawSunE = drawSunE, DrawSunN = drawSunN, DrawSunU = drawSunU, FillCx = fillCx,
+                FillCy = fillCy, FillSunE = fillSunE, FillSunN = fillSunN, FillSunU = fillSunU,
+            };
+            FieldLightVolume any = drawLay ?? fillLay;
+            if (any != null)
+            {
+                s.ZBaseM = any.ZBaseM;
+                s.ZTopM = any.ZTopM;
+            }
+            if (drawLay != null)
+            {
+                s.DrawCamX = drawLay.CameraX;
+                s.DrawCamY = drawLay.CameraY;
+            }
+            if (fillLay != null)
+            {
+                s.FillCamX = fillLay.CameraX;
+                s.FillCamY = fillLay.CameraY;
+            }
+            Array.Copy(DrawOrigins, s.DrawOrigins, DrawOrigins.Length);
+            Array.Copy(FillOrigins, s.FillOrigins, FillOrigins.Length);
+            return s;
+        }
+
+        // The lays are rebuilt from their centres and suns (the constructor's windows are a pure function of them); their camera points
+        // and the origins' slice columns are the snapshot's.
+        internal void Restore(State s)
+        {
+            drawLay = s.HasDraw ? new FieldLightVolume(s.DrawCx, s.DrawCy, s.ZBaseM, s.ZTopM, s.DrawSunE, s.DrawSunN, s.DrawSunU) { CameraX = s.DrawCamX, CameraY = s.DrawCamY } : null;
+            fillLay = s.HasFill ? new FieldLightVolume(s.FillCx, s.FillCy, s.ZBaseM, s.ZTopM, s.FillSunE, s.FillSunN, s.FillSunU) { CameraX = s.FillCamX, CameraY = s.FillCamY } : null;
+            drawIdx = s.DrawIdx;
+            fillIdx = s.FillIdx;
+            layNext = s.LayNext;
+            fillFrame = s.FillFrame;
+            Relays = s.Relays;
+            drawCx = s.DrawCx;
+            drawCy = s.DrawCy;
+            drawSunE = s.DrawSunE;
+            drawSunN = s.DrawSunN;
+            drawSunU = s.DrawSunU;
+            fillCx = s.FillCx;
+            fillCy = s.FillCy;
+            fillSunE = s.FillSunE;
+            fillSunN = s.FillSunN;
+            fillSunU = s.FillSunU;
+            Array.Copy(s.DrawOrigins, DrawOrigins, DrawOrigins.Length);
+            Array.Copy(s.FillOrigins, FillOrigins, FillOrigins.Length);
+            DrawVolume = drawLay != null ? drawIdx : -1;
         }
     }
 

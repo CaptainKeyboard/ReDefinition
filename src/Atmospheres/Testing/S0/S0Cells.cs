@@ -24,7 +24,15 @@ namespace ReDefinition.Atmospheres
         PoseSegments,
         // the host off at the end: nothing of S0 left on the camera
         HostOffCheck,
-        // a cell another package builds (P09 T3 / T1b, P10 M2 kernels, P11 raster); its plan estimate stands in the start's sizing
+        // S0 P09: the composite-point capture at the view (S0CaptureWriter, I11-S subset; T3's game side, compared in the player)
+        Capture,
+        // S0 P09: T1b's game side: the capture's frame replayed on the flight camera with the live host off, its segments over >= 1 000 frames
+        T1bReplay,
+        // S0 P11: the terrain rasters in the main menu (frame time without / with them, Stopwatch, fingerprint, cache)
+        TerrainRaster,
+        // S0 P11: every body's fingerprint again in the flight, bit for bit against the main menu's
+        TerrainFingerprint,
+        // a cell another package builds (P10 M2 kernels); its plan estimate stands in the start's sizing
         Planned,
     }
 
@@ -48,9 +56,10 @@ namespace ReDefinition.Atmospheres
 
     // THE K1 CELL LIST (S0-PLAN section 5, K1 "THIN PATH + UNITS": V5 over the stub on/off + picture (labelled stub); T3 on the stub; T1b;
     // T8 per S0 pose; M2 kernels x4 resolutions (menu); raster build + cache write + rows; live resolution switch check; dummy spread).
-    // P08 builds the probe's cells; the cells of P09 (T3, T1b), P10 (M2 kernels) and P11 (raster) stand in the list with the plan's sizing
-    // (S0-PLAN 5 SIZING: picture-only cell 0.3-0.5 min, segment-only cell 0.5-1 min; P11 "first start builds it, ~1 min in the menu") so
-    // that the start's length is judged with them. Every cell's view is P03's stub: Purpose Record (never acceptance, T0, T1, M2).
+    // P08 builds the probe's cells, P09 the capture and T1b cells (V5.t3, V5.t1b; S0Probe.Capture.cs), P11 the raster cells (menu.raster:
+    // "first start builds it, ~1 min in the menu"; flight.fingerprint); the cell of P10 (M2 kernels) stands in the list with its plan
+    // estimate so that the start's length is judged with it. Sizing per S0-PLAN 5 SIZING (picture-only cell 0.3-0.5 min, segment-only cell
+    // 0.5-1 min). Every cell's view is P03's stub: Purpose Record (never acceptance, T0, T1, M2).
     internal static class S0Cells
     {
         // THE BASE (DECISIONS D-S0-BASE, 2026-12-10): cloud cost at NATIVE 1920x1080 without upscaler (FEATURE-PLAN 409-412); 2560x1440 is the
@@ -76,9 +85,12 @@ namespace ReDefinition.Atmospheres
                 Cell("menu.calibrate", S0CellKind.DummyCalibrate, null, "P08", 10.0, "K-G0 full 12-04: G0.steps.Base.calibrate.s 6.0"),
                 Cell("menu.m2_kernels", S0CellKind.Planned, null, "P10", 150.0,
                     "estimate: 7 kernels x 4 resolutions x >= 1 000 frames (P10 done) = 28 000 frames at an assumed ~200 fps in the menu; P10 not built"),
-                Cell("menu.raster", S0CellKind.Planned, null, "P11", 60.0, "S0-PLAN 5: terrain raster, first start ~1 min in the menu; P11 not built"),
+                Cell("menu.raster", S0CellKind.TerrainRaster, null, "P11", 60.0,
+                    "S0-PLAN 5: terrain raster, first start ~1 min in the menu (WP2-REST 4: 5 s base window + all bodies 34-50 s at 4 ms slices); a cached start ~6 s"),
                 Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
                 Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("flight.fingerprint", S0CellKind.TerrainFingerprint, null, "P11", 2.0,
+                    "1 024 PQS calls per body at 4-11 us (WP2-REST 4) + a frame per body"),
                 Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
                     "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
                 Cell("V5.onoff", S0CellKind.OnOff, S0Views.V5StubNadir, "P08", OnOffSeconds(FirstWindowSeconds) + 2.0 * PictureSeconds,
@@ -87,8 +99,10 @@ namespace ReDefinition.Atmospheres
                     "A-B-A-B of the dummy at 10 s windows, our clouds off"),
                 Cell("V5.resolution", S0CellKind.ResolutionSwitch, S0Views.V5StubNadir, "P08", 30.0,
                     "two live switches + one segment window at the 2560x1440 context (own estimate)"),
-                Cell("V5.t3", S0CellKind.Planned, S0Views.V5StubNadir, "P09", 30.0, "S0-PLAN 5 SIZING: picture-only cell 0.3-0.5 min; P09 not built"),
-                Cell("V5.t1b", S0CellKind.Planned, S0Views.V5StubNadir, "P09", 60.0, "S0-PLAN 5 SIZING: segment-only cell 0.5-1 min; P09 not built"),
+                Cell("V5.t3", S0CellKind.Capture, S0Views.V5StubNadir, "P09", 30.0,
+                    "S0-PLAN 5 SIZING: picture-only cell 0.3-0.5 min (place 5 s + settle 4 s + 64 frames + readback and 191 MiB written, player p09cap 12-10)"),
+                Cell("V5.t1b", S0CellKind.T1bReplay, S0Views.V5StubNadir, "P09", 60.0,
+                    "S0-PLAN 5 SIZING: segment-only cell 0.5-1 min (place + settle + capture load and bind + 64 frames + 1 000 frames at >= 48 fps)"),
             };
             foreach (string id in S0Views.PoseIds)
             {
