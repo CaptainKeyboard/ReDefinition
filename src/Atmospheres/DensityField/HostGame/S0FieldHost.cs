@@ -1,0 +1,336 @@
+using System;
+using System.IO;
+using System.Threading;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.Sites;
+using UnityEngine;
+
+namespace ReDefinition.Atmospheres.DensityField.Host
+{
+    // S0 P07 THE GAME-SIDE S0 FIELD HOST (branch atmo/s0 only; S0-PLAN section 3 BRANCH: nothing of S0 reaches main or a shipped build).
+    // OFF BY DEFAULT: only the test DLL switches it (S0HostSwitch, P08's S0Probe later); off, it records nothing and attaches nothing, so
+    // the game's frame is unchanged (screen difference 0). Switched on in flight over the home body it:
+    //   1. asks the game's thermal code for the daily-mean sea-level temperature per latitude (ThermalProbe.Session with
+    //      SurfaceTemperatureFill.DailyMeanLayout, a few ms per frame on the main thread) -> SurfaceTemperatureProfile (P01);
+    //   2. on a WORKER THREAD (no stall of the main thread, R38): the home body's scale sheet (product variant), P03's painted stub I1
+    //      ("stub") at StubPlace, the weather definition hash (WeatherDefinitionPart, terrain raster hash 0 until P11), the product field
+    //      with its threshold tables and the dome ceiling bake from the disk cache keyed by that hash (FieldTables; a miss calibrates, ~255 s, and writes the
+    //      cache), the STBN;
+    //   3. on the main thread: the bundle's shaders through the game's loader (AtmosphereShaders) and the bind (FieldHostRenderer);
+    //   4. per frame, in Camera 00's pre-cull (after KSP moved the camera): the world pose -> FieldHostFrame (body frame in double, shell
+    //      constants, previous camera, slice / slot / jitter), the game's UT -> the field's reduced phases (_FsAdv; no UT on the GPU), the
+    //      game's sun direction -> the place's frame (I9 stand-in), and the renderer's command buffer at the census event.
+    // Lines "S0 field host: ..." in KSP.log say which step it is in and why it draws nothing.
+    [AtmospheresModule(960)]
+    internal sealed class S0FieldHost : IAtmospheresModule
+    {
+        private static volatile bool enabled;
+
+        // The test DLL's switch (S0HostSwitch; P08's S0Probe A-B-A-B). Off detaches at the next frame.
+        internal static bool Enabled
+        {
+            get { return enabled; }
+            set { enabled = value; }
+        }
+
+        // The last state line (for a probe's rows).
+        internal static string Status { get; private set; }
+        // The passes of the last frame (FieldHostPlan), empty when nothing was drawn.
+        internal static string[] LastPasses { get; private set; }
+        // dot(game camera right, MarchCamera.Right) of the last frame (+1 expected; below MinRightAgreement nothing is drawn) and the
+        // world's numeric handedness (BodyFrame.WorldHandedness: -1 expected in Unity).
+        internal static double LastRightAgreement { get; private set; }
+        internal static double LastHandedness { get; private set; }
+        internal const double MinRightAgreement = 0.99;
+        // N2: this many failed frames in a row switch the host to Failed; switching it off and on again retries from the start.
+        internal const int FrameFailureLimit = 5;
+
+        private enum Phase { Idle, Thermal, Building, Binding, Running, Failed }
+
+        private Phase phase = Phase.Idle;
+        private float[] ceiling;
+        private int frameFailures;
+        private bool mirrorWarned, wasEnabled;
+        private ThermalProbe.Session thermal;
+        private CelestialBody home;
+        private Thread worker;
+        private volatile bool workerDone;
+        private string workerError;
+        private DensityFieldSlice field;
+        private SpatioTemporalBlueNoise noise;
+        private StubI1 stub;
+        private FieldHostRenderer renderer;
+        private FieldHostFrame frameCore;
+        private bool hooked;
+
+        // The cache of the threshold tables (FieldTables) in the mod's PluginData.
+        private static string CacheDir
+        {
+            get
+            {
+                return Path.Combine(KSPUtil.ApplicationRootPath, Path.Combine("GameData", Path.Combine("ReDefinition",
+                    Path.Combine("Atmospheres", Path.Combine("PluginData", "field-tables")))));
+            }
+        }
+
+        public void Init()
+        {
+            LastPasses = new string[0];
+            Status = "off";
+        }
+
+        public void OnBodyChanged(CelestialBody oldBody, CelestialBody newBody)
+        {
+        }
+
+        public void Tick(float dt)
+        {
+            if (!enabled)
+            {
+                Unhook();
+                if (renderer != null)
+                {
+                    // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
+                    renderer.Dispose();
+                    renderer = null;
+                    if (phase == Phase.Running) phase = Phase.Binding;
+                }
+                wasEnabled = false;
+                Say(field != null ? "off (field kept on the CPU, nothing on the GPU)" : "off");
+                return;
+            }
+            if (!wasEnabled)
+            {
+                wasEnabled = true;
+                // N2: a failed host is retried from the start when switched on again
+                if (phase == Phase.Failed)
+                {
+                    phase = field != null ? Phase.Binding : Phase.Idle;
+                    frameFailures = 0;
+                }
+            }
+            if (!HighLogic.LoadedSceneIsFlight || FlightGlobals.fetch == null)
+            {
+                if (renderer != null) renderer.Detach();
+                Say("on, waiting for the flight scene");
+                return;
+            }
+            switch (phase)
+            {
+                case Phase.Idle:
+                    home = GameGlobals.HomeBody;
+                    if (home == null)
+                    {
+                        Say("on, no home body");
+                        return;
+                    }
+                    thermal = new ThermalProbe.Session(home, SurfaceTemperatureFill.DailyMeanLayout());
+                    phase = Phase.Thermal;
+                    Say("on, asking the game's thermal code");
+                    break;
+                case Phase.Thermal:
+                    if (!thermal.Run(2.0)) return;
+                    if (thermal.Result == null)
+                    {
+                        Fail("the thermal probe failed: " + thermal.Note);
+                        return;
+                    }
+                    StartWorker(SurfaceTemperatureFill.FromSamples(thermal.Result));
+                    phase = Phase.Building;
+                    break;
+                case Phase.Building:
+                    if (!workerDone) return;
+                    if (workerError != null)
+                    {
+                        Fail(workerError);
+                        return;
+                    }
+                    phase = Phase.Binding;
+                    break;
+                case Phase.Binding:
+                    Bind();
+                    break;
+                case Phase.Running:
+                    Hook();
+                    break;
+            }
+        }
+
+        private void StartWorker(SurfaceTemperatureProfile surface)
+        {
+            double radius = home.Radius, day = home.rotationPeriod, kpa = home.atmospherePressureSeaLevel;
+            bool solid = home.hasSolidSurface, ocean = home.ocean;
+            string dir = CacheDir;
+            workerDone = false;
+            workerError = null;
+            worker = new Thread(() =>
+            {
+                try
+                {
+                    ScaleSheet sheet = ScaleSheet.ForHomeBody(radius, day, solid, ocean, kpa, ScaleSheet.ProductVariant);
+                    stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
+                    ulong hash = WeatherDefinitionPart.Compute(sheet, surface, 0UL);
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    string note;
+                    // N5: the bakes' parallel loops at below-normal priority, one core left to the game
+                    FieldParallel.SetBackground(true);
+                    float[] cells;
+                    field = FieldTables.BuildProduct(stub, hash, dir, out cells, out note);
+                    ceiling = cells;
+                    noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
+                        SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
+                    AtmospheresLog.Say("S0 field host: field built in " + watch.Elapsed.TotalSeconds.ToString("0.0") + " s (tables: " + note
+                                       + "; definition hash " + hash.ToString("x16") + "; weather input " + StubI1.Label + ", " + StubPlace.ViewDataLine + ")");
+                }
+                catch (Exception e)
+                {
+                    workerError = "the field build failed: " + e.GetType().Name + ": " + e.Message;
+                    field = null;
+                }
+                finally
+                {
+                    FieldParallel.SetBackground(false);
+                    workerDone = true;
+                }
+            }) { IsBackground = true, Name = "ReDefinition S0 field build", Priority = System.Threading.ThreadPriority.BelowNormal };
+            worker.Start();
+            Say("on, building the field on a worker thread");
+        }
+
+        private void Bind()
+        {
+            string error;
+            renderer = FieldHostRenderer.Create(out error);
+            if (renderer == null)
+            {
+                Fail("the bundle's shaders: " + error);
+                return;
+            }
+            PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
+            try
+            {
+                renderer.Bind(field, place, noise, ceiling);
+            }
+            catch (Exception e)
+            {
+                Fail("the bind failed: " + e.GetType().Name + ": " + e.Message);
+                return;
+            }
+            OccupiedRegion region = FieldHostFrame.RegionOf(field, place, stub.HEffM);
+            frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), CoverUnion.DecorrelationLengthM(stub.Sheet));
+            phase = Phase.Running;
+            Say("on, bound; drawing in flight over " + home.bodyName);
+        }
+
+        private void Fail(string why)
+        {
+            phase = Phase.Failed;
+            Unhook();
+            if (renderer != null) renderer.Dispose();
+            renderer = null;
+            Say("FAILED: " + why);
+        }
+
+        private void Hook()
+        {
+            if (hooked) return;
+            Camera.onPreCull += PreCull;
+            hooked = true;
+        }
+
+        private void Unhook()
+        {
+            if (!hooked) return;
+            Camera.onPreCull -= PreCull;
+            hooked = false;
+            if (frameCore != null) frameCore.Reset();
+        }
+
+        // Camera 00's pre-cull: the pose of the frame that is about to render.
+        private void PreCull(Camera cam)
+        {
+            Camera main = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            if (cam == null || cam != main || renderer == null) return;
+            try
+            {
+                CelestialBody active = FlightGlobals.currentMainBody;
+                bool homeBody = active != null && active == home && !MapView.MapIsEnabled;
+                if (!enabled || !homeBody)
+                {
+                    LastPasses = renderer.Frame(null, null, false, false);
+                    frameCore.Reset();
+                    return;
+                }
+                Transform t = cam.transform;
+                Vector3d bodyWorld = home.position;
+                var pose = new HostPose
+                {
+                    CameraWorld = D(t.position),
+                    ForwardWorld = D(t.forward),
+                    UpWorld = D(t.up),
+                    RightWorld = D(t.right),
+                    SunWorld = D(Planetarium.fetch.Sun.position),
+                    Body = BodyFrame.FromSurfacePoints(D(bodyWorld), D(home.GetWorldSurfacePosition(0.0, 0.0, 0.0)),
+                        D(home.GetWorldSurfacePosition(0.0, 90.0, 0.0)), D(home.GetWorldSurfacePosition(90.0, 0.0, 0.0))),
+                    FovYDeg = cam.fieldOfView,
+                    Width = cam.pixelWidth,
+                    Height = cam.pixelHeight,
+                    DisplayHeight = Screen.height,
+                    RenderUt = Planetarium.GetUniversalTime(),
+                };
+                HostFrame f = frameCore.Step(pose);
+                LastRightAgreement = f.RightAgreement;
+                LastHandedness = pose.Body.WorldHandedness;
+                // B1: a body frame that does not reproduce the game camera's right would draw the clouds mirrored: draw nothing, warn once
+                if (f.RightAgreement < MinRightAgreement)
+                {
+                    if (!mirrorWarned)
+                    {
+                        mirrorWarned = true;
+                        AtmospheresLog.Say("S0 field host: WARNING the body frame does not reproduce the camera (right agreement "
+                                           + f.RightAgreement.ToString("0.000") + ", world handedness " + pose.Body.WorldHandedness.ToString("0")
+                                           + ", lon-90 orthogonality " + pose.Body.Orthogonality.ToString("0.000000") + "); nothing is drawn");
+                    }
+                    LastPasses = renderer.Frame(null, null, false, false);
+                    frameCore.Reset();
+                    return;
+                }
+                renderer.SetTime(pose.RenderUt);
+                LastPasses = renderer.Frame(cam, f, true, true);
+                frameFailures = 0;
+            }
+            catch (Exception e)
+            {
+                // N2: a single failed frame is skipped; FrameFailureLimit in a row stop the host (switch off and on to retry)
+                frameFailures++;
+                AtmospheresLog.Say("S0 field host: a frame failed (" + frameFailures + " in a row): " + e.GetType().Name + ": " + e.Message);
+                if (frameFailures >= FrameFailureLimit) Fail("a frame failed " + frameFailures + " times in a row: " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        private static Double3 D(Vector3d v)
+        {
+            return new Double3(v.x, v.y, v.z);
+        }
+
+        private static Double3 D(Vector3 v)
+        {
+            return new Double3(v.x, v.y, v.z);
+        }
+
+        private static void Say(string status)
+        {
+            if (status == Status) return;
+            Status = status;
+            AtmospheresLog.Say("S0 field host: " + status);
+        }
+
+        public void Shutdown()
+        {
+            Unhook();
+            if (renderer != null) renderer.Dispose();
+            renderer = null;
+        }
+    }
+}

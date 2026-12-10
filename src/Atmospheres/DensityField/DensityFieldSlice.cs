@@ -663,15 +663,7 @@ namespace ReDefinition.Atmospheres.DensityField
             // the excursion threshold per map cover so that the projected cover of the body is the map's (the product dome N and the knob
             // fs7form's FS7 dome N, each on its own form)
             if (!f.HeapProfileForm && calibrateCover)
-            {
-                var watchCal = Stopwatch.StartNew();
-                FieldColumnUnion.Rule marchRule = MarchRule(stub, shell);
-                foreach (FieldType t in types)
-                    f.CalibrateThreshold(t, marchRule);
-                f.UnionLog.Add("threshold calibration " + watchCal.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s; "
-                               + string.Join("; ", Array.ConvertAll(types, t => t.Name + " " + string.Join(" ", Array.ConvertAll(t.ThresholdCover,
-                                   v => v.ToString("0.0000", CultureInfo.InvariantCulture))))));
-            }
+                f.CalibrateThresholds(stub);
             if (!f.HeapProfileForm)
                 return f;
             // THE FS5 N (knob fs5form only): the heap channels from the product's footprint field (HeapCentred), tiles A and B, the eroding
@@ -707,6 +699,20 @@ namespace ReDefinition.Atmospheres.DensityField
                     FieldColumnUnion.Calibrate(f, t, FieldColumnUnion.Covers, rule, UnionCalibrationColumns, s => f.UnionLog.Add(s));
             }
             return f;
+        }
+
+        // The threshold calibration of every type (Build's step after the bakes; S0 P07 FieldTables runs it on a cache miss): the march rule
+        // of the stub and the types' shell, CalibrateThreshold per type, one log line. The shell is Build's (the types' [BaseM, TopM]).
+        internal void CalibrateThresholds(StubI1 stub)
+        {
+            float shell = Math.Max(Types[0].TopM, Types[1].TopM) - Math.Min(Types[0].BaseM, Types[1].BaseM);
+            var watchCal = Stopwatch.StartNew();
+            FieldColumnUnion.Rule marchRule = MarchRule(stub, shell);
+            foreach (FieldType t in Types)
+                CalibrateThreshold(t, marchRule);
+            UnionLog.Add("threshold calibration " + watchCal.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s; "
+                         + string.Join("; ", Array.ConvertAll(Types, t => t.Name + " " + string.Join(" ", Array.ConvertAll(t.ThresholdCover,
+                             v => v.ToString("0.0000", CultureInfo.InvariantCulture))))));
         }
 
         // The march's settings for its CPU twin (FieldColumnUnion.Rule defaults = the field scene's MarchSettings): the global overlap length

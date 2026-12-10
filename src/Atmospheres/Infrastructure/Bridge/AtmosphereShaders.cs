@@ -20,6 +20,9 @@ namespace ReDefinition.Atmospheres
         private static string pathOverride;
         private static readonly Dictionary<string, Shader> shaders = new Dictionary<string, Shader>();
         private static readonly Dictionary<string, string> errors = new Dictionary<string, string>();
+        // S0 P07: the bundle's compute shaders (the density field's march), by asset name (the file name without .compute), with their errors.
+        private static readonly Dictionary<string, ComputeShader> computes = new Dictionary<string, ComputeShader>();
+        private static readonly Dictionary<string, string> computeErrors = new Dictionary<string, string>();
 
         // The bundle's file in the game; a test names another.
         internal static string BundlePath
@@ -57,6 +60,54 @@ namespace ReDefinition.Atmospheres
                 return found;
             }
             errors[name] = error;
+            return null;
+        }
+
+        // The compute shader of that asset name from the bundle (S0 P07), or null with the reason in error; cached like Get, failures
+        // included. A device without compute support gets the reason, not the asset.
+        internal static ComputeShader GetCompute(string name, out string error)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                error = "no compute shader name given";
+                return null;
+            }
+            ComputeShader cached;
+            if (computes.TryGetValue(name, out cached))
+            {
+                error = null;
+                return cached;
+            }
+            if (computeErrors.TryGetValue(name, out error)) return null;
+            Open();
+            ComputeShader found = null;
+            if (!Opened) error = bundleError;
+            else found = FindComputeInBundle(name, out error);
+            if (found != null)
+            {
+                computes[name] = found;
+                error = null;
+                return found;
+            }
+            computeErrors[name] = error;
+            return null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ComputeShader FindComputeInBundle(string name, out string error)
+        {
+            if (!SystemInfo.supportsComputeShaders)
+            {
+                error = "this graphics device has no compute shaders";
+                return null;
+            }
+            foreach (ComputeShader loaded in bundle.LoadAllAssets<ComputeShader>())
+            {
+                if (loaded == null || loaded.name != name) continue;
+                error = null;
+                return loaded;
+            }
+            error = "the bundle has no compute shader " + name;
             return null;
         }
 
@@ -135,6 +186,8 @@ namespace ReDefinition.Atmospheres
             pathOverride = path;
             shaders.Clear();
             errors.Clear();
+            computes.Clear();
+            computeErrors.Clear();
         }
     }
 }

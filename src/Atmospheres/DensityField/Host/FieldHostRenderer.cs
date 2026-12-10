@@ -1,0 +1,552 @@
+using System;
+using System.Collections.Generic;
+using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.Stub;
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+using UnityEngine.Rendering;
+
+namespace ReDefinition.Atmospheres.DensityField.Host
+{
+    // S0 P07 THE ENGINE SIDE OF THE S0 FIELD HOST (no KSP type: the weather player links it for the bundle check). It binds the product
+    // field (DECISIONS D-FIELD-1: one density field) to the bundled compute ReDefinitionAtmospheresFieldMarch (kernels March, Accumulate,
+    // LightFill) and the composite Hidden/ReDefinition/AtmospheresComposite, as the player's FieldScene binds its product field (the
+    // fs8-field recon_9 cell: the same uniforms, textures, light volume and pass order), and records one command buffer per frame at the
+    // census event (G0Probe.CompositeEvent = BeforeForwardAlpha) of the camera it is attached to:
+    //   merged distance (Camera 00's depth decoded with the GPU projection's planes, DepthPlanes; the scaled-space depth is a "no geometry"
+    //   stand-in: the march stops at the body sphere itself) -> light volume fill (round-robin, or a re-lay chunk into the second volume,
+    //   LightLaySchedule: the drawn volume stays drawn) -> march (1 of 9 pixels, slot of the frame) -> accumulate (history ping-pong; the
+    //   history counts only when the previous render frame drew it) -> depth write (d_c into the camera's depth where alpha >= 0.5) ->
+    //   one-depth composite into the camera's colour.
+    // Not recorded: the contribution-weighted motion vectors (composite pass 3; C30: only while the upscaler runs, step 6).
+    // OFF (Detach): the buffer is removed from the camera and the Depth flag removed if the host added it, so the game's frame is
+    // untouched; the host's S0FieldHost disposes the renderer (textures released) when switched off.
+    //
+    // Stand-ins (labels as FieldScene's): the light is the field slice's stand-in (FieldLight / CloudFieldLight.cginc; P06 owns the
+    // network light) with FieldScene's sun colour and ambient; the weather is P03's painted stub with the FS3 meso map ("stub").
+    internal sealed class FieldHostRenderer : IDisposable
+    {
+        internal const string ComputeName = "ReDefinitionAtmospheresFieldMarch";
+        internal const string CompositeName = "Hidden/ReDefinition/AtmospheresComposite";
+
+        // FieldScene's light and look values (look values, no source; the stand-in light's).
+        private static readonly Vector4 SunColour = new Vector4(Mathf.PI * 1.0f, Mathf.PI * 0.97f, Mathf.PI * 0.92f, 1f);
+        private static readonly Vector4 Ambient = new Vector4(0.25f, 0.30f, 0.40f, 0f);
+
+        private readonly ComputeShader cs;
+        private readonly Material comp;
+        private readonly int kMarch, kAccum, kFill;
+        private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
+        private readonly List<RenderTexture> targets = new List<RenderTexture>();
+        private RenderTexture merged, cloud, stats, steps, accumA, accumB, distA, distB, reject;
+        // the two light volumes of LightLaySchedule (drawn / being re-laid)
+        private readonly RenderTexture[] volumes = new RenderTexture[2];
+        private readonly LightLaySchedule lay = new LightLaySchedule();
+        private readonly Vector4[] drawOrigins = new Vector4[FieldLightVolume.Cascades], fillOrigins = new Vector4[FieldLightVolume.Cascades];
+        private float zBase, zTop;
+        private Texture2D noGeometry;
+        private int width, height;
+        private DensityFieldSlice field;
+        private PlaceFrame place;
+        private readonly CommandBuffer cmd = new CommandBuffer { name = "ReDefinition S0 field" };
+        private Camera attached;
+        // whether Attach added the Depth flag (S3: Detach removes only that flag)
+        private bool depthAdded;
+        private bool pingPong;
+        // S2: the accumulation history holds a frame drawn in the previous render frame (never read before it was written)
+        private bool historyWritten;
+        private int lastDrawnFrame = int.MinValue;
+        // N1: SetTime's arrays, reused every frame
+        private float[] advFlat;
+        private Vector4[] adv;
+
+        // The light's lay steps (FieldScene.LayLightAt: GridNz / SlicesPerFrame dispatches of every cascade), one per frame.
+        internal const int LayFrames = FieldLightVolume.GridNz / FieldLightVolume.SlicesPerFrame;
+        private const int LightFillDepth = FieldLightVolume.SlicesPerFrame * FieldLightVolume.Cascades;
+
+        private FieldHostRenderer(ComputeShader cs, Material comp)
+        {
+            this.cs = cs;
+            this.comp = comp;
+            kMarch = cs.FindKernel("March");
+            kAccum = cs.FindKernel("Accumulate");
+            kFill = cs.FindKernel("LightFill");
+        }
+
+        // The renderer over the bundle's shaders (AtmosphereShaders, the game's loader), or null with the reason.
+        internal static FieldHostRenderer Create(out string error)
+        {
+            ComputeShader c = AtmosphereShaders.GetCompute(ComputeName, out error);
+            if (c == null) return null;
+            Shader s = AtmosphereShaders.Get(CompositeName, out error);
+            if (s == null) return null;
+            string formats = FormatProblem();
+            if (formats != null)
+            {
+                error = formats;
+                return null;
+            }
+            error = null;
+            return new FieldHostRenderer(c, new Material(s) { name = "ReDefinition S0 composite" });
+        }
+
+        // The texture formats the field needs (FieldScene's format gate), or null when all are there.
+        private static string FormatProblem()
+        {
+            if (!SystemInfo.supportsComputeShaders) return "no compute shaders";
+            foreach (GraphicsFormat g in new[] { GraphicsFormat.R16G16B16A16_SFloat, GraphicsFormat.R16_SFloat })
+                if (!SystemInfo.IsFormatSupported(g, FormatUsage.Sample) || !SystemInfo.IsFormatSupported(g, FormatUsage.Linear))
+                    return g + " cannot be sampled with linear filtering";
+            if (!SystemInfo.SupportsTextureFormat(TextureFormat.RFloat) || !SystemInfo.SupportsTextureFormat(TextureFormat.RGBAFloat))
+                return "RFloat / RGBAFloat textures are not supported";
+            if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf)) return "ARGBHalf render textures are not supported";
+            return null;
+        }
+
+        internal bool Bound { get { return field != null; } }
+        internal bool Laid { get { return lay.Laid; } }
+        internal int Relays { get { return lay.Relays; } }
+
+        // ---------------------------------------------------------------- bind (FieldScene.BindStbn, BindDome, Bind, BindLight, UploadCost)
+
+        // ceiling: the dome ceiling's bake (DensityFieldSlice.CeilingTexels, from FieldTables on the worker thread; review S6).
+        internal void Bind(DensityFieldSlice f, PlaceFrame placeFrame, SpatioTemporalBlueNoise noise, float[] ceiling)
+        {
+            field = f;
+            place = placeFrame;
+            int[] kernels = { kMarch, kFill };
+            var stbn = new Texture3D(noise.Size, noise.Size, noise.Slices, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Repeat };
+            stbn.SetPixelData(noise.Values, 0);
+            stbn.Apply(false, true);
+            owned.Add(stbn);
+            cs.SetTexture(kMarch, "_MarchStbn", stbn);
+            cs.SetVector("_MarchStbnSize", new Vector4(noise.Size, noise.Size, noise.Slices, 0f));
+            cs.SetVector("_MarchMeasure", Vector4.zero);
+            cs.SetVector("_FsStrip", Vector4.zero);
+            cs.SetVector("_FsMeasure", Vector4.zero);
+
+            BindDome(f, kernels, ceiling);
+            cs.SetVector("_FqVertical", new Vector4(f.VerticalFilterMaxM, f.GroundM, 0f, 0f));
+            FieldWeatherMap m = f.Map;
+            var map = new Texture2D(m.Nx, m.Ny, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            map.SetPixelData(m.Rgba, 0);
+            map.Apply(false, true);
+            owned.Add(map);
+            cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
+            cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
+            foreach (int kern in new[] { kMarch, kAccum, kFill })
+                cs.SetTexture(kern, "_FsMap", map);
+            int nt = f.Types.Length;
+            var layer = new Vector4[nt];
+            var shape = new Vector4[nt];
+            for (int t = 0; t < nt; t++)
+            {
+                FieldType ty = f.Types[t];
+                layer[t] = new Vector4(ty.BaseM, ty.TopM, ty.KappaPerM, ty.Plateau);
+                shape[t] = new Vector4(ty.WidthM, ty.DepthM, ty.LipschitzA, ty.DetailBound);
+            }
+            cs.SetVectorArray("_FsLayer", layer);
+            cs.SetVectorArray("_FsShape", shape);
+            SetTime(0.0);
+            cs.SetVector("_FsClear", new Vector4(DensityFieldSlice.ClearCoverMargin, DensityFieldSlice.ClearMaxM, 0f, 0f));
+            cs.SetVector("_FsPhase", new Vector4(FieldLight.G, 0f, 0f, 0f));
+            cs.SetVector("_FsLightReuse", new Vector4(FieldLight.ReuseM, FieldCost.LightCutW, FieldCost.LightCutAccum ? 1f : 0f, 0f));
+            cs.SetVector("_FsCost", new Vector4(FieldCost.BillowLodCut, FieldCost.BillowTCut, FieldCost.BillowTCutFirst, 0f));
+            cs.SetVector("_FsSunColour", SunColour);
+            cs.SetVector("_FsAmbient", Ambient);
+            cs.SetVector("_FsCloudShift", Vector4.zero);
+            cs.SetVector("_FsCloudShiftSc", Vector4.zero);
+            cs.SetVector("_FsProbeDir", Vector4.zero);
+            cs.SetVector("_MarchStep2", Vector4.zero);
+            cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
+            cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
+            BindLight(f);
+        }
+
+        private void BindDome(DensityFieldSlice f, int[] kernels, float[] ceil)
+        {
+            FootprintField ff = f.Foot;
+            var foot = new Texture2D(ff.Size, ff.Size, TextureFormat.RGBAHalf, true, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+            for (int k = 0; k < ff.Levels && k < foot.mipmapCount; k++) foot.SetPixelData(ff.Mips[k], k);
+            foot.Apply(false, true);
+            owned.Add(foot);
+            if (ff.ModMips == null) throw new InvalidOperationException("the footprint field has no modulation texture (size dome off)");
+            var mod = new Texture2D(FootprintField.ModTexSize, FootprintField.ModTexSize, TextureFormat.RHalf, true, true)
+                { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+            for (int k = 0; k < ff.ModLevels && k < mod.mipmapCount; k++) mod.SetPixelData(ff.ModMips[k], k);
+            mod.Apply(false, true);
+            owned.Add(mod);
+            BillowVolume bv = f.Billow;
+            var billow = new Texture3D(bv.Size, bv.Size, bv.Size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+            for (int k = 0; k < bv.Levels; k++) billow.SetPixelData(bv.Mips[k], k);
+            billow.Apply(false, true);
+            owned.Add(billow);
+            foreach (int kern in kernels)
+            {
+                cs.SetTexture(kern, "_FsFoot", foot);
+                cs.SetTexture(kern, "_FsModTex", mod);
+                cs.SetTexture(kern, "_FsBillow", billow);
+            }
+            cs.SetVector("_FsModInfo", new Vector4(1f / ff.ModPeriodM, ff.ModLodShift, 0f, 0f));
+            cs.SetVector("_FsSizeLaw", new Vector4(DensityFieldSlice.SizeAspectK * (float)ff.LambdaMinM, (float)ff.LambdaMinM, ff.AMean, 0f));
+            float rfc, rfs;
+            DensityFieldSlice.RotCosSin(DensityFieldSlice.RotFDeg, out rfc, out rfs);
+            cs.SetVector("_FsFootInfo", new Vector4(1f / ff.PeriodM, ff.TexelM, ff.GridM, FootprintField.GRange));
+            cs.SetVector("_FsFootLevelRot", new Vector4(ff.GradMax, ff.Levels - 1, rfc, rfs));
+            cs.SetVector("_FsFootBand", new Vector4(ff.GMean0, f.VStepFactor, f.BandFootFactor, f.FootLodK));
+            cs.SetVectorArray("_FsFootVar", Levels(ff.GVariance, ff.GCovariance, ff.Levels));
+            cs.SetVectorArray("_FsModVar", Levels(ff.MVariance, ff.MCovariance, ff.Levels));
+            cs.SetVectorArray("_FsSizeVar", Levels(ff.AVariance, ff.ACovariance, ff.Levels));
+            cs.SetVector("_FsBillowInfo", new Vector4(bv.ErosionGain, bv.Levels, bv.Size, f.OverlapLengthM));
+            var erode = new Vector4[8];
+            for (int k = 0; k < erode.Length; k++)
+            {
+                int l = Math.Min(k, bv.Levels - 1);
+                erode[k] = new Vector4(bv.ErodeMeanB[l], bv.ErodeMeanW[l], 0f, 0f);
+            }
+            cs.SetVectorArray("_FsBillowErode", erode);
+            var dome = new Vector4[f.Types.Length * 5];
+            for (int t = 0; t < f.Types.Length; t++)
+            {
+                FieldType ty = f.Types[t];
+                dome[5 * t] = new Vector4(ty.FootScale, ty.FootOffsetX, ty.FootOffsetY, ty.LowerShare);
+                dome[5 * t + 1] = new Vector4(ty.TopLo, ty.RimKnee, ty.TopGain, ty.TopFill);
+                dome[5 * t + 2] = new Vector4(ty.BaseLumpM, ty.BillowAmp, ty.BandM, ty.EdgePower);
+                dome[5 * t + 3] = new Vector4(ty.CurlM, ty.WispHeight, ty.BillowPeriodM, ty.SetChordM);
+                dome[5 * t + 4] = new Vector4(ty.TopMid, ty.TopCoverGain, ty.RimMaxM, 0f);
+            }
+            cs.SetVectorArray("_FsDome", dome);
+            cs.SetVector("_FsMod", new Vector4(FootprintField.ModScale, FootprintField.ModAmp, 0f, 0f));
+            int perType = FieldType.ThresholdCoverLevels * FieldType.ThresholdCoverNodes;
+            var thr = new float[f.Types.Length * perType];
+            for (int t = 0; t < f.Types.Length; t++)
+                for (int i = 0; i < perType; i++)
+                    thr[t * perType + i] = f.Types[t].ThresholdCover != null ? f.Types[t].ThresholdCover[i]
+                        : (i % FieldType.ThresholdCoverNodes) / (float)(FieldType.ThresholdCoverNodes - 1);
+            var thrTex = new Texture2D(FieldType.ThresholdCoverNodes, FieldType.ThresholdCoverLevels * f.Types.Length, TextureFormat.RFloat, false, true)
+                { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "S0 threshold cover" };
+            thrTex.SetPixelData(thr, 0);
+            thrTex.Apply(false, true);
+            owned.Add(thrTex);
+            if (ceil == null || ceil.Length != FieldTables.CeilingLength(f)) throw new ArgumentException("the ceiling bake is missing or has the wrong length");
+            var ceilTex = new Texture2D(2 * DensityFieldSlice.CeilingCoverSteps, DensityFieldSlice.CeilingCoverSteps * f.Types.Length, TextureFormat.RGBAFloat,
+                false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "S0 dome ceiling cells" };
+            ceilTex.SetPixelData(ceil, 0);
+            ceilTex.Apply(false, true);
+            owned.Add(ceilTex);
+            foreach (int kern in kernels)
+            {
+                cs.SetTexture(kern, "_FsThrCover", thrTex);
+                cs.SetTexture(kern, "_FsCeil", ceilTex);
+            }
+        }
+
+        // FieldScene's level packing: 12 variances then 12 covariances in 6 float4.
+        private static Vector4[] Levels(float[] variance, float[] covariance, int levels)
+        {
+            var fv = new float[24];
+            for (int k = 0; k < Math.Min(12, levels); k++)
+            {
+                fv[k] = variance[k];
+                fv[12 + k] = covariance[k];
+            }
+            var v = new Vector4[6];
+            for (int i = 0; i < 6; i++) v[i] = new Vector4(fv[4 * i], fv[4 * i + 1], fv[4 * i + 2], fv[4 * i + 3]);
+            return v;
+        }
+
+        private void BindLight(DensityFieldSlice f)
+        {
+            // two volumes (LightLaySchedule: the drawn one and the one a re-lay fills); bound per dispatch in the command buffer
+            for (int i = 0; i < 2; i++)
+            {
+                volumes[i] = new RenderTexture(FieldLightVolume.GridN, FieldLightVolume.GridN, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                {
+                    name = "S0 field light volume " + i, dimension = TextureDimension.Tex3D, volumeDepth = FieldLightVolume.GridNz * FieldLightVolume.Cascades,
+                    enableRandomWrite = true, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
+                };
+                volumes[i].Create();
+                owned.Add(volumes[i]);
+            }
+            cs.SetTexture(kMarch, "_FsLv", volumes[0]);
+            cs.SetTexture(kFill, "_FsLvOut", volumes[0]);
+            FieldLightVolume.ShellRange(f, out zBase, out zTop);
+            lay.Reset();
+            cs.SetVector("_FsLvGrid", new Vector4(FieldLightVolume.VoxelM0, FieldLightVolume.Cascades, FieldLightVolume.GridN, FieldLightVolume.GridNz));
+            cs.SetVector("_FsLvZ", new Vector4(zBase, zTop, FieldLightVolume.FadeVoxels, FieldLightVolume.StoreK));
+            cs.SetVector("_FsLvFill", new Vector4(0f, FieldLightVolume.SlicesPerFrame, FieldLightVolume.FillTapsMax, FieldLight.MaxPathM));
+            cs.SetVector("_FsLightPath", new Vector4(FieldLight.NearVoxels, FieldLightVolume.Log2Ratio, FieldLightVolume.FootLevelOffset, FieldLight.MinMu));
+        }
+
+        // ---------------------------------------------------------------- per frame
+
+        // FieldScene.SetTime: the band displacement wind x UT in DOUBLE, reduced on the CPU (DensityFieldSlice.SetAdvectionUt,
+        // FieldAdvectPhase); only the reduced phases reach the GPU (P10-v4 2.5 / A8: no UT on the GPU). The frozen knobs' _FsWind is not
+        // read by the product kernels and is not set.
+        internal void SetTime(double ut)
+        {
+            field.SetAdvectionUt(ut);
+            int nt = field.Types.Length, rows = FieldAdvectPhase.Rows;
+            if (advFlat == null || advFlat.Length != nt * rows * 4)
+            {
+                advFlat = new float[nt * rows * 4];
+                adv = new Vector4[nt * rows];
+            }
+            for (int t = 0; t < nt; t++) field.Types[t].Phase.Pack(advFlat, t * rows * 4);
+            for (int i = 0; i < adv.Length; i++) adv[i] = new Vector4(advFlat[4 * i], advFlat[4 * i + 1], advFlat[4 * i + 2], advFlat[4 * i + 3]);
+            cs.SetVectorArray("_FsAdv", adv);
+        }
+
+        // The per-band cloud shifts of the reprojection over dtS game seconds (FieldScene.SetCloudShift).
+        private void SetCloudShift(double dtS)
+        {
+            FieldType cu = field.Types[0], sc = field.Types[1];
+            Double3 cuS = place.East * (cu.WindEastMs * dtS) + place.North * (cu.WindNorthMs * dtS);
+            Double3 scS = place.East * (sc.WindEastMs * dtS) + place.North * (sc.WindNorthMs * dtS);
+            cs.SetVector("_FsCloudShift", new Vector4((float)cuS.X, (float)cuS.Y, (float)cuS.Z, 0f));
+            cs.SetVector("_FsCloudShiftSc", new Vector4((float)scS.X, (float)scS.Y, (float)scS.Z, 0f));
+        }
+
+        // THE SUN AND THE SKY IN THE STAND-IN (P07 review S7; labelled stand-in until P06 / P30 own the light, the night light included):
+        // the sun direction in the place's frame (FieldScene.SetLight, field light on); the sun's irradiance is 0 below the place's
+        // horizon (the march already drops the sun term there; the fill's zenith fallback then carries no sun), and the sky ambient follows
+        // the sun's elevation (SkyFactor: 0 below -5.7 deg, 1 above +5.7 deg, linear in sin(elevation) between), so the clouds do not glow
+        // at night. _FsSunColour.w (the display exposure) stays 1.
+        internal static float SkyFactor(float sunUp)
+        {
+            return Mathf.Clamp01((sunUp + 0.1f) / 0.2f);
+        }
+
+        private void SetSun(float e, float n, float u)
+        {
+            cs.SetVector("_FsSun", new Vector4(e, n, u, 1f));
+            float day = u > 0f ? 1f : 0f;
+            cs.SetVector("_FsSunColour", new Vector4(SunColour.x * day, SunColour.y * day, SunColour.z * day, SunColour.w));
+            float sky = SkyFactor(u);
+            cs.SetVector("_FsAmbient", new Vector4(Ambient.x * sky, Ambient.y * sky, Ambient.z * sky, 0f));
+        }
+
+        private static void Copy(float[] src, Vector4[] dst)
+        {
+            for (int c = 0; c < dst.Length; c++) dst[c] = new Vector4(src[4 * c], src[4 * c + 1], src[4 * c + 2], src[4 * c + 3]);
+        }
+
+        // Uploads one frame's constants and records its passes (FieldHostPlan.Passes) into the buffer at the census event of cam.
+        internal string[] Frame(Camera cam, HostFrame f, bool enabled, bool homeBody)
+        {
+            string[] plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid, homeBody, cam != null);
+            if (plan.Length == 0)
+            {
+                Detach();
+                return plan;
+            }
+            Attach(cam);
+            EnsureTargets(cam.pixelWidth, cam.pixelHeight);
+            Upload(f, cam);
+            SetSun(f.SunEast, f.SunNorth, f.SunUp);
+            // the light volumes' work of this frame (a re-lay fills the other volume; the drawn one stays drawn)
+            lay.Next(f.Camera, place, zBase, zTop, f.SunEast, f.SunNorth, f.SunUp);
+            plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid, homeBody, true);
+            cmd.Clear();
+            Copy(lay.FillOrigins, fillOrigins);
+            cmd.SetComputeVectorArrayParam(cs, "_FsLvOrigin", fillOrigins);
+            cmd.SetComputeVectorParam(cs, "_FsLvFill", new Vector4(lay.FillFirstSlice, FieldLightVolume.SlicesPerFrame, FieldLightVolume.FillTapsMax, FieldLight.MaxPathM));
+            cmd.SetComputeVectorParam(cs, "_FsLvCam", new Vector4(lay.FillCamX, lay.FillCamY, 0f, 0f));
+            cmd.SetComputeTextureParam(cs, kFill, "_FsLvOut", volumes[lay.FillVolume]);
+            cmd.DispatchCompute(cs, kFill, FieldLightVolume.GridN / 8, FieldLightVolume.GridN / 8, LightFillDepth);
+            if (!lay.Laid)
+            {
+                // the first lay after the bind: nothing drawn, so the next drawn frame starts a fresh history
+                historyWritten = false;
+                return plan;
+            }
+            // S2: the history counts only if the previous render frame drew it into these targets
+            bool history = f.HistoryValid && historyWritten && lastDrawnFrame == Time.frameCount - 1;
+            SetCloudShift(history ? f.DtUt : 0.0);
+            cs.SetVector("_FsInterleave", new Vector4(f.Cell, f.Slot, 0f, 0f));
+            cs.SetVector("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
+            cs.SetVector("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, 0f));
+            RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
+            RenderTexture hist = pingPong ? accumA : accumB, histDist = pingPong ? distA : distB;
+            pingPong = !pingPong;
+
+            // N6: Camera 00's depth texture by its documented identifier
+            cmd.SetGlobalTexture("_Depth00", BuiltinRenderTextureType.Depth);
+            cmd.SetRenderTarget(merged);
+            Draw(0);
+            // the march reads the drawn volume with its own windows
+            Copy(lay.DrawOrigins, drawOrigins);
+            cmd.SetComputeVectorArrayParam(cs, "_FsLvOrigin", drawOrigins);
+            cmd.SetComputeVectorParam(cs, "_FsLvCam", new Vector4(lay.DrawCamX, lay.DrawCamY, 0f, 0f));
+            cmd.SetComputeTextureParam(cs, kMarch, "_FsLv", volumes[lay.DrawVolume]);
+            cmd.DispatchCompute(cs, kMarch, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
+            cmd.SetComputeTextureParam(cs, kAccum, "_MarchColour", cloud);
+            cmd.SetComputeTextureParam(cs, kAccum, "_MarchStats", stats);
+            cmd.SetComputeTextureParam(cs, kAccum, "_MarchDistance", merged);
+            cmd.SetComputeTextureParam(cs, kAccum, "_FsHistory", hist);
+            cmd.SetComputeTextureParam(cs, kAccum, "_FsHistDist", histDist);
+            cmd.SetComputeTextureParam(cs, kAccum, "_FsAccum", acc);
+            cmd.SetComputeTextureParam(cs, kAccum, "_FsAccumDist", accDist);
+            cmd.SetComputeTextureParam(cs, kAccum, "_FsRejectOut", reject);
+            cmd.DispatchCompute(cs, kAccum, (width + 7) / 8, (height + 7) / 8, 1);
+            // the depth write and the composite read the ACCUMULATED colour and d_c (FS3-PLAUSIBILITY R3)
+            comp.SetTexture("_CloudColour", acc);
+            comp.SetTexture("_CloudStats", accDist);
+            cmd.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            Draw(1);
+            Draw(2);
+            historyWritten = true;
+            lastDrawnFrame = Time.frameCount;
+            return plan;
+        }
+
+        private void Draw(int pass)
+        {
+            cmd.DrawProcedural(Matrix4x4.identity, comp, pass, MeshTopology.Triangles, 3, 1);
+        }
+
+        // FieldScene.Upload: the march constants to the compute and the composite, the previous frame's camera for the reprojection.
+        private void Upload(HostFrame f, Camera cam)
+        {
+            MarchConstants k = f.Constants, prev = f.Previous;
+            Set("_MarchCamHi", k.CamHi);
+            Set("_MarchCamLo", k.CamLo);
+            Set("_MarchCamFwd", k.CamFwd);
+            Set("_MarchCamRight", k.CamRight);
+            Set("_MarchCamUp", k.CamUp);
+            Set("_MarchTarget", k.Target);
+            Set("_MarchShellC", k.ShellC);
+            Set("_MarchShellR", k.ShellR);
+            Set("_MarchPlaceE", k.PlaceE);
+            Set("_MarchPlaceN", k.PlaceN);
+            Set("_MarchPlaceU", k.PlaceU);
+            Set("_MarchPlaceA", k.PlaceA);
+            Set("_MarchPlaceP", k.PlaceP);
+            Set("_MarchPlaceLat", k.PlaceLat);
+            Set("_MarchBounds", k.Bounds);
+            Set("_MarchFootprint", k.Footprint);
+            Set("_MarchStep", k.Step);
+            Set("_MarchLimits", k.Limits);
+            Set("_MarchLight", k.Light);
+            Set("_MarchOverlap", k.Overlap);
+            Set("_MarchFloor2", k.Floor2);
+            comp.SetVector("_PrevFwd", V(prev.CamFwd));
+            comp.SetVector("_PrevRight", V(prev.CamRight));
+            comp.SetVector("_PrevUp", V(prev.CamUp));
+            comp.SetVector("_PrevDelta", new Vector4((float)f.Delta.X, (float)f.Delta.Y, (float)f.Delta.Z, Time.unscaledDeltaTime));
+            cs.SetVector("_FsPrevFwd", V(prev.CamFwd));
+            cs.SetVector("_FsPrevRight", V(prev.CamRight));
+            cs.SetVector("_FsPrevUp", V(prev.CamUp));
+            cs.SetVector("_FsPrevDelta", new Vector4((float)f.Delta.X, (float)f.Delta.Y, (float)f.Delta.Z, 0f));
+            // S1: the planes of the GPU's own projection (DepthPlanes), not the camera's near / far properties
+            Matrix4x4 p = cam.projectionMatrix;
+            float near, far;
+            DepthPlanes.FromProjection(p.m22, p.m23, out near, out far);
+            comp.SetVector("_Depth00Range", new Vector4(near, far, 0f, 0f));
+            comp.SetVector("_DepthScaledRange", new Vector4(1f, 2f, (float)MarchCamera.ScaledSpaceFactor, 0f));
+        }
+
+        private void Set(string name, float[] v)
+        {
+            Vector4 x = V(v);
+            cs.SetVector(name, x);
+            comp.SetVector(name, x);
+        }
+
+        private static Vector4 V(float[] a)
+        {
+            return new Vector4(a[0], a[1], a[2], a[3]);
+        }
+
+        // The march's targets at the camera's internal size (FieldScene.CreateTargets, the product's part), recreated on a size change.
+        private void EnsureTargets(int w, int h)
+        {
+            if (w == width && h == height && merged != null) return;
+            ReleaseTargets();
+            width = w;
+            height = h;
+            merged = Rt(RenderTextureFormat.RFloat, false, "S0 merged distance R32F");
+            cloud = Rt(RenderTextureFormat.ARGBHalf, true, "S0 march colour");
+            stats = Rt(RenderTextureFormat.ARGBFloat, true, "S0 march stats");
+            steps = Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds");
+            accumA = Rt(RenderTextureFormat.ARGBHalf, true, "S0 accumulation A");
+            accumB = Rt(RenderTextureFormat.ARGBHalf, true, "S0 accumulation B");
+            distA = Rt(RenderTextureFormat.RFloat, true, "S0 accumulated distance A");
+            distB = Rt(RenderTextureFormat.RFloat, true, "S0 accumulated distance B");
+            reject = Rt(RenderTextureFormat.RFloat, true, "S0 reject flags");
+            if (noGeometry == null)
+            {
+                // the scaled-space depth stand-in: one texel of reversed-Z 0 = no geometry (Load outside a texture reads 0 as well)
+                noGeometry = new Texture2D(1, 1, TextureFormat.RFloat, false, true) { name = "S0 no scaled geometry" };
+                noGeometry.SetPixelData(new float[] { 0f }, 0);
+                noGeometry.Apply(false, true);
+                owned.Add(noGeometry);
+            }
+            comp.SetTexture("_DepthScaled", noGeometry);
+            comp.SetTexture("_MergedDistance", merged);
+            comp.SetTexture("_CloudColour", cloud);
+            comp.SetTexture("_CloudStats", stats);
+            cs.SetTexture(kMarch, "_MarchDistance", merged);
+            cs.SetTexture(kMarch, "_MarchColour", cloud);
+            cs.SetTexture(kMarch, "_MarchStats", stats);
+            cs.SetTexture(kMarch, "_MarchSteps", steps);
+            pingPong = false;
+            // S2: new targets hold no history (their content after Create is undefined)
+            historyWritten = false;
+        }
+
+        private RenderTexture Rt(RenderTextureFormat f, bool random, string name)
+        {
+            var r = new RenderTexture(width, height, 0, f, RenderTextureReadWrite.Linear) { name = name, enableRandomWrite = random, filterMode = FilterMode.Point };
+            r.Create();
+            targets.Add(r);
+            return r;
+        }
+
+        private void ReleaseTargets()
+        {
+            foreach (RenderTexture r in targets)
+                if (r != null) UnityEngine.Object.Destroy(r);
+            targets.Clear();
+            merged = null;
+        }
+
+        // The buffer at the census event of cam (appended after the buffers already there, as G0's census saw them), with the camera's
+        // depth texture switched on for the merged distance.
+        private void Attach(Camera cam)
+        {
+            if (attached == cam) return;
+            Detach();
+            attached = cam;
+            depthAdded = (cam.depthTextureMode & DepthTextureMode.Depth) == 0;
+            cam.depthTextureMode |= DepthTextureMode.Depth;
+            cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cmd);
+        }
+
+        // Removes the buffer and only the Depth flag the host added (S3: flags other modules set meanwhile stay): the game's frame as
+        // without the host. The history is stale after a detach.
+        internal void Detach()
+        {
+            historyWritten = false;
+            if (attached == null) return;
+            attached.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cmd);
+            if (depthAdded) attached.depthTextureMode &= ~DepthTextureMode.Depth;
+            depthAdded = false;
+            attached = null;
+        }
+
+        internal bool Attached { get { return attached != null; } }
+
+        public void Dispose()
+        {
+            Detach();
+            ReleaseTargets();
+            foreach (UnityEngine.Object o in owned)
+                if (o != null) UnityEngine.Object.Destroy(o);
+            owned.Clear();
+            if (comp != null) UnityEngine.Object.Destroy(comp);
+            cmd.Release();
+            field = null;
+        }
+    }
+}

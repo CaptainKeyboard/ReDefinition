@@ -513,7 +513,7 @@ namespace ReDefinition.Atmospheres.DensityField
             for (int i = 0; i < k.Length; i++) k[i] /= ks;
             var t = new double[n * n];
             var o = new double[n * n];
-            Parallel.For(0, n, y =>
+            FieldParallel.For(0, n, y =>
             {
                 for (int x = 0; x < n; x++)
                 {
@@ -522,7 +522,7 @@ namespace ReDefinition.Atmospheres.DensityField
                     t[y * n + x] = s;
                 }
             });
-            Parallel.For(0, n, y =>
+            FieldParallel.For(0, n, y =>
             {
                 for (int x = 0; x < n; x++)
                 {
@@ -606,7 +606,7 @@ namespace ReDefinition.Atmospheres.DensityField
         {
             var re = new double[size * size];
             var im = new double[size * size];
-            Parallel.For(0, size, j =>
+            FieldParallel.For(0, size, j =>
             {
                 int ky = j < size / 2 ? j : j - size;
                 for (int i = 0; i < size; i++)
@@ -652,7 +652,7 @@ namespace ReDefinition.Atmospheres.DensityField
         private static double[] SmoothedGradient(double[] g, int n, double texel)
         {
             var d = new double[n * n];
-            Parallel.For(0, n, j =>
+            FieldParallel.For(0, n, j =>
             {
                 for (int i = 0; i < n; i++)
                 {
@@ -663,7 +663,7 @@ namespace ReDefinition.Atmospheres.DensityField
             });
             const int R = GradSmoothR;
             var h = new double[n * n];
-            Parallel.For(0, n, j =>
+            FieldParallel.For(0, n, j =>
             {
                 for (int i = 0; i < n; i++)
                 {
@@ -673,7 +673,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 }
             });
             var o = new double[n * n];
-            Parallel.For(0, n, j =>
+            FieldParallel.For(0, n, j =>
             {
                 for (int i = 0; i < n; i++)
                 {
@@ -705,7 +705,7 @@ namespace ReDefinition.Atmospheres.DensityField
 
         private static void Fft2(double[] re, double[] im, int n)
         {
-            Parallel.For(0, n, row =>
+            FieldParallel.For(0, n, row =>
             {
                 var r = new double[n];
                 var i2 = new double[n];
@@ -715,7 +715,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 Array.Copy(r, 0, re, row * n, n);
                 Array.Copy(i2, 0, im, row * n, n);
             });
-            Parallel.For(0, n, col =>
+            FieldParallel.For(0, n, col =>
             {
                 var r = new double[n];
                 var i2 = new double[n];

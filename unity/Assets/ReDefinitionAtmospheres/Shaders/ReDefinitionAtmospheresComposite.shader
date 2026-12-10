@@ -1,6 +1,6 @@
 // F4's full-screen passes around the march (S0 P05; P4-v4 3.4 DS1, "Transparent objects behind and in clouds", R28 MV by contribution,
-// WP2, WP5 one-depth form; DECISIONS D12; G0-RESULTS C02 cameras / depth, C05 Gamma ARGBHalf target). Host: the player scene s0-march,
-// later P07.
+// WP2, WP5 one-depth form; DECISIONS D12; G0-RESULTS C02 cameras / depth, C05 Gamma ARGBHalf target). Hosts: the player scenes
+// s0-march and fs8-field, the game's S0 field host (P07).
 // Pass 0 MERGED DISTANCE (DS1): R32F linear metres along the pixel's ray = min(Camera 00's depth, the scaled-space camera's depth x the
 //        scale factor); a cleared depth (reversed Z: 0) = no geometry = MARCH_FAR. Reversed-Z decode z = f n / (depth (f - n) + n) (Reed
 //        2015), t = z / dot(ray, forward).
@@ -16,12 +16,15 @@
 //        background's below; (iii) where the two differ by > 0.5 internal px and 0.05 <= s_c <= 0.95: mask 2 min(s_c, 1 - s_c). Never a
 //        blend of vectors. In game this pass runs only while the upscaler runs (C30); the player runs it always to measure it.
 // Twin: MotionVectorRule in src/Atmospheres/CloudRender/StepAllocator.cs.
+// S0 P07: the passes need the march's geometry only (MarchRay, the camera constants, MARCH_FAR), so the shader includes
+// CloudMarchCore.cginc, not CloudMarch.cginc: no code of the withdrawn site path (CloudSites.cginc, DECISIONS D-FIELD-1) is in the
+// bundled composite. Hosts: the field scene of the weather player and the game's S0 field host (FieldHostRenderer).
 Shader "Hidden/ReDefinition/AtmospheresComposite"
 {
     CGINCLUDE
     #pragma target 5.0
     #include "UnityCG.cginc"
-    #include "CloudMarch.cginc"
+    #include "CloudMarchCore.cginc"
 
     Texture2D<float> _Depth00;          // Camera 00's hardware depth (reversed Z)
     Texture2D<float> _DepthScaled;      // the scaled-space camera's hardware depth (reversed Z)

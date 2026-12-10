@@ -24,6 +24,7 @@ namespace ReDefinition.Atmospheres
         internal sealed class Session
         {
             private readonly CelestialBody body;
+            private readonly ThermalSamples layout;
             private Vector3d axis, e1, e2;
             private ThermalSamples samples;
             private int index, total;
@@ -32,6 +33,13 @@ namespace ReDefinition.Atmospheres
             {
                 this.body = body;
                 Note = "";
+            }
+
+            // With the latitudes, altitudes and hour angles of layout (S0 P07: SurfaceTemperatureFill.DailyMeanLayout, the G0 census
+            // table's grid); its Kelvin array is replaced.
+            internal Session(CelestialBody body, ThermalSamples layout) : this(body)
+            {
+                this.layout = layout;
             }
 
             internal bool Done { get; private set; }
@@ -97,7 +105,7 @@ namespace ReDefinition.Atmospheres
                 if (e1.sqrMagnitude < 1e-6) e1 = Vector3d.Cross(axis, Vector3d.forward);
                 e1 = e1.normalized;
                 e2 = Vector3d.Cross(axis, e1).normalized;
-                samples = new ThermalSamples();
+                samples = layout ?? new ThermalSamples();
                 total = samples.LatitudeDeg.Length * samples.AltitudeM.Length * samples.LongitudeDeg.Length;
                 samples.Kelvin = new double[total];
                 return true;

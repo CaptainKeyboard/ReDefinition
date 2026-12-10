@@ -41,8 +41,15 @@ def stats(fxc, name, rel, kernel):
     """Compile one kernel; return a dict with temps, slots, texture and indexed-cbuffer counts and the compile seconds."""
     os.makedirs(OUT, exist_ok=True)
     asm = os.path.join(OUT, '%s_%s.asm' % (name, kernel))
+    # the kernel's own "#pragma kernel NAME DEFINES" keywords, as Unity compiles it (S0 P06: MarchNet needs FS_NET; none for March)
+    text = open(os.path.join(PLAYER, rel), encoding='utf-8', errors='replace').read()
+    defines = []
+    for k, keywords in KERNEL_PRAGMA.findall(text):
+        if k == kernel:
+            for keyword in keywords.split():
+                defines += ['/D', keyword + '=1']
     t0 = time.time()
-    run = subprocess.run([fxc, '/nologo', '/T', 'cs_5_0', '/E', kernel, '/O3', '/I', '.', '/D', 'SHADER_API_D3D11=1', '/Fc', asm, rel],
+    run = subprocess.run([fxc, '/nologo', '/T', 'cs_5_0', '/E', kernel, '/O3', '/I', '.', '/D', 'SHADER_API_D3D11=1'] + defines + ['/Fc', asm, rel],
                          cwd=PLAYER, capture_output=True, text=True)
     seconds = time.time() - t0
     if run.returncode != 0:

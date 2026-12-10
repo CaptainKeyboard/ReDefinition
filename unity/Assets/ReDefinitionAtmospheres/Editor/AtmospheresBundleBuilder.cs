@@ -8,8 +8,12 @@ using UnityEngine.Rendering;
 namespace ReDefinition.EditorTools
 {
     // Builds the shaders of ReDefinition Atmospheres into an AssetBundle of their own, atmospheres.shaders, and puts it into the Atmospheres folder
-    // of the game. The atmospheres work without the rest of ReDefinition, so their bundle is not the main one (BundleBuilder), and it holds
-    // no compute shader: BundleBuilder refuses a bundle without one.
+    // of the game. The atmospheres work without the rest of ReDefinition, so their bundle is not the main one (BundleBuilder). It holds every
+    // *.shader of the folder and the compute shaders named in ComputeShaders (S0 P07: the density field's march, light fill and
+    // reconstruction; the game reads them with AtmosphereShaders.GetCompute).
+    //
+    // Before the build every bundled source's include closure is read: a bundle that would carry the withdrawn site path (CloudSites.cginc,
+    // DECISIONS D-FIELD-1) is refused. The unit test AtmospheresBundleContentTests repeats the check on the same lists.
     //
     // The same Unity version applies as for BundleBuilder: KSP 1.12.5 is Unity 2019.4.18f1, and the player rejects a bundle from
     // another version without a word.
@@ -28,6 +32,16 @@ namespace ReDefinition.EditorTools
         private const string ShaderFolder = "Assets/ReDefinitionAtmospheres/Shaders";
         private const string DefaultKspRoot =
             @"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program";
+
+        // BUNDLED COMPUTE SHADERS (file names in ShaderFolder). The test AtmospheresBundleContentTests reads this list from this file.
+        // ReDefinitionAtmospheresMarch.compute (P05's site-path march) and ReDefinitionAtmospheresSiteLists.compute are NOT bundled.
+        public static readonly string[] ComputeShaders =
+        {
+            "ReDefinitionAtmospheresFieldMarch.compute",
+        };
+
+        // The include that no bundled shader may reach (the withdrawn site path, DECISIONS D-FIELD-1).
+        public const string ForbiddenInclude = "CloudSites.cginc";
 
         [MenuItem("ReDefinition/Build Atmospheres AssetBundle")]
         public static void BuildFromMenu()
@@ -66,6 +80,26 @@ namespace ReDefinition.EditorTools
             {
                 message = "There is not a single shader in " + ShaderFolder + ".";
                 return false;
+            }
+            int shaderCount = shaders.Count;
+            foreach (string name in ComputeShaders)
+            {
+                string path = ShaderFolder + "/" + name;
+                if (!File.Exists(path))
+                {
+                    message = "The bundled compute shader " + path + " does not exist.";
+                    return false;
+                }
+                shaders.Add(path);
+            }
+            foreach (string path in shaders)
+            {
+                string chain = ForbiddenChain(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                if (chain != null)
+                {
+                    message = "Refused: " + chain + " (" + ForbiddenInclude + " is the withdrawn site path, DECISIONS D-FIELD-1).";
+                    return false;
+                }
             }
 
             string stagingDir = Path.Combine("Temp", "ReDefinitionAtmospheresBundle");
@@ -110,8 +144,31 @@ namespace ReDefinition.EditorTools
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             File.Copy(built, target, true);
             long kb = new FileInfo(target).Length / 1024;
-            message = shaders.Count + " shaders bundled (" + kb + " KB):\n" + target;
+            message = shaderCount + " shaders and " + (shaders.Count - shaderCount) + " compute shaders bundled (" + kb + " KB):\n" + target;
             return true;
+        }
+
+        // The include chain from a source to ForbiddenInclude ("a.shader -> b.cginc -> CloudSites.cginc"), or null. Includes are looked up
+        // beside the source and in the Include folder; Unity's own (UnityCG.cginc and the like) are not in the project and are skipped.
+        private static string ForbiddenChain(string path, HashSet<string> seen)
+        {
+            string name = Path.GetFileName(path);
+            if (string.Equals(name, ForbiddenInclude, StringComparison.OrdinalIgnoreCase)) return name;
+            if (!seen.Add(name) || !File.Exists(path)) return null;
+            foreach (string line in File.ReadAllLines(path))
+            {
+                string t = line.Trim();
+                if (!t.StartsWith("#include")) continue;
+                int a = t.IndexOf('"'), b = a >= 0 ? t.IndexOf('"', a + 1) : -1;
+                if (b <= a) continue;
+                string inc = t.Substring(a + 1, b - a - 1);
+                string next = Path.Combine(Path.GetDirectoryName(path), inc).Replace('\\', '/');
+                if (!File.Exists(next)) next = "Assets/ReDefinitionAtmospheres/Include/" + Path.GetFileName(inc);
+                if (!File.Exists(next) && !string.Equals(Path.GetFileName(inc), ForbiddenInclude, StringComparison.OrdinalIgnoreCase)) continue;
+                string sub = ForbiddenChain(next, seen);
+                if (sub != null) return name + " -> " + sub;
+            }
+            return null;
         }
 
         // The bundle carries the kernels of Direct3D 11 and Direct3D 12, as the main bundle does: the game may run on either.

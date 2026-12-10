@@ -1,0 +1,6 @@
+# S0 package P07 (bundle and in-game host): the game host's engine-side renderer and its frame core (src/Atmospheres/DensityField/Host;
+# the KSP adapter HostGame/S0FieldHost.cs is game-only and not linked) and the game's shader loader (AtmosphereShaders, the "game's loader
+# path" of P07's done criterion; its KSPUtil comes from the linked GameStubs.cs of the raytracing player, B11.txt). The scene is tests/WeatherPlayer/Assets/Runner/
+# P07HostScene.cs (p07-host); the field and the frame core's dependencies come through FS1.txt, S0P04.txt and S0P05.txt.
+src/Atmospheres/DensityField/Host/*.cs
+src/Atmospheres/Infrastructure/Bridge/AtmosphereShaders.cs

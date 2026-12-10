@@ -178,7 +178,7 @@ namespace ReDefinition.Atmospheres.DensityField
             var cells = new System.Collections.Generic.List<int>();
             for (int c = FirstCells; c * MinOctaveVoxels <= size; c *= 2) cells.Add(c);
             var total = new double[size * size * size];
-            Parallel.For(0, size, z =>
+            FieldParallel.For(0, size, z =>
             {
                 for (int y = 0; y < size; y++)
                     for (int x = 0; x < size; x++)
