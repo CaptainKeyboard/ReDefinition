@@ -10,8 +10,9 @@ namespace ReDefinition.Atmospheres
 {
     // S0 P09 THE COMPOSITE-POINT CAPTURE (P9-v4 2.2 R35, I11-S subset; S0-PLAN P09 "scene colour + depth + constants"). One folder:
     //   capture.txt      the record below, one line per entry ("key<TAB>values", numbers invariant, doubles G17 / floats G9: exact round trip)
-    //   *.npy            float32 (NumPy 1.0, rows bottom first as Unity reads back): the scene colour and the hardware depth at the composite
-    //                    point of the last frame (the census event, before our passes), and the last frame's outputs (the composited colour,
+    //   *.npy            float32 (NumPy 1.0, rows bottom first as Unity reads back): the scene colour at the composite point of the last
+    //                    frame (the census event, before our passes) and the depth its merged distance read (_Depth00 as bound, raw;
+    //                    S0CaptureWriter's T1b fix: before it, game captures held the colour's red channel here), and the last frame's outputs (the composited colour,
     //                    the accumulated cloud colour and d_c, the merged distance)
     //   *.bin            the bound resources the frames read as the game held them before the first frame (the history colour and d_c, both
     //                    light volumes), raw texel bytes in the texture's own format (exact restore)

@@ -318,6 +318,189 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
             Assert.AreEqual(0.0, first.DtUt);
         }
 
+        // K1 (12-10) V5.t1b: the game sets the pose tap in the frame it arms the writer, so the first drawing frame was the first pose the
+        // writer saw: a frame with history was recorded without the pose before it, and the replay's frame 0 ran without history (core
+        // "history False/True, dt 0/0.02", its constants differing). The writer now starts one frame later in that case.
+        [TestMethod]
+        public void TheCaptureStartsOnlyWhereThePoseBeforeIsKnown()
+        {
+            Assert.IsTrue(S0CaptureWriter.CanStartAt(false, 5, false, -1), "no history: nothing needed before");
+            Assert.IsFalse(S0CaptureWriter.CanStartAt(true, 5, false, -1), "history without a pose before");
+            Assert.IsFalse(S0CaptureWriter.CanStartAt(true, 5, true, 3), "a pose before that is not the previous step");
+            Assert.IsTrue(S0CaptureWriter.CanStartAt(true, 5, true, 4));
+            Assert.IsTrue(S0CaptureWriter.ConsistentStart(false, false));
+            Assert.IsFalse(S0CaptureWriter.ConsistentStart(true, false), "the K1 record: history in frame 0, no core.previous_pose");
+            Assert.IsTrue(S0CaptureWriter.ConsistentStart(true, true));
+
+            PlaceFrame place = S0MarchPoses.Place;
+            OccupiedRegion region = Region(place);
+            var game = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var poses = new List<HostPose>();
+            for (int i = 0; i < 12; i++) poses.Add(WorldPose(Moving(i, region.TopM), place.RadiusM, 100.0 + i * 0.02));
+            for (int i = 0; i < 5; i++) game.Step(poses[i]);
+            // the tap set now (as S0Probe.CaptureCell): the first pose the writer sees belongs to a frame with history
+            // (Arm / Dispose touch Unity objects and are left out here; the pose bookkeeping is engine-free)
+            var writer = new S0CaptureWriter();
+            HostFrame f5 = game.Step(poses[5]);
+            writer.OnPose(poses[5], f5);
+            Assert.IsTrue(f5.HistoryValid);
+            Assert.IsFalse(writer.CurrentFrameCanStart, "K1's frame 0: no pose before it seen");
+            HostFrame f6 = game.Step(poses[6]);
+            writer.OnPose(poses[6], f6);
+            Assert.IsTrue(writer.CurrentFrameCanStart);
+            HostPose? previous = writer.CurrentPrevious;
+            Assert.IsTrue(previous.HasValue);
+            // the replay resumed from what the writer records gives the game's frame core values for the first frame and after
+            var replay = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            replay.Resume(f6.Index, previous);
+            HostFrame r6 = replay.Step(poses[6]);
+            Assert.AreEqual(f6.Index, r6.Index);
+            Assert.AreEqual(f6.HistoryValid, r6.HistoryValid);
+            Assert.AreEqual(BitConverter.DoubleToInt64Bits(f6.DtUt), BitConverter.DoubleToInt64Bits(r6.DtUt), "dt of the first frame");
+            Assert.AreEqual(BitConverter.DoubleToInt64Bits(f6.Delta.X), BitConverter.DoubleToInt64Bits(r6.Delta.X), "delta of the first frame");
+            SameConstants(f6.Previous, r6.Previous, "previous constants of the first frame");
+            // what the record held before the fix (no previous pose) reproduces K1's mismatch
+            var broken = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            broken.Resume(f5.Index, null);
+            HostFrame b5 = broken.Step(poses[5]);
+            Assert.IsFalse(b5.HistoryValid);
+            Assert.AreEqual(0.0, b5.DtUt);
+            Assert.AreNotEqual(f5.HistoryValid, b5.HistoryValid);
+            // a core reset between (no history): the frame may start without a pose before
+            game.Reset();
+            HostFrame f7 = game.Step(poses[7]);
+            writer.OnPose(poses[7], f7);
+            Assert.IsFalse(f7.HistoryValid);
+            Assert.IsTrue(writer.CurrentFrameCanStart);
+            Assert.IsFalse(writer.CurrentPrevious.HasValue);
+        }
+
+        // K1 (12-10): a Blit of BuiltinRenderTextureType.Depth at BeforeForwardAlpha logged "built-in render texture type 3 not found
+        // ... (Blit source)" and wrote the camera's colour as the capture's depth. The capture copies the depth through the frame's own
+        // _Depth00 binding instead: composite pass PassDepthCopy loads _Depth00 raw, and the writer names no Depth identifier itself.
+        [TestMethod]
+        public void TheCapturedDepthIsTheBoundDepth00()
+        {
+            string dir = AppContext.BaseDirectory;
+            while (dir != null && !File.Exists(Path.Combine(dir, "ReDefinition.sln"))) dir = Path.GetDirectoryName(dir);
+            Assert.IsNotNull(dir, "repository root");
+            string shader = File.ReadAllText(Path.Combine(dir, "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "ReDefinitionAtmospheresComposite.shader"));
+            int sub = shader.IndexOf("SubShader", StringComparison.Ordinal);
+            string[] passes = System.Text.RegularExpressions.Regex.Split(shader.Substring(sub), @"\n\s*Pass\s*\n");
+            Assert.AreEqual(FieldHostRenderer.PassDepthSize + 2, passes.Length, "pass " + FieldHostRenderer.PassDepthSize + " is the last of the composite");
+            Assert.AreEqual(FieldHostRenderer.PassDepthCopy + 1, FieldHostRenderer.PassDepthSize);
+            StringAssert.Contains(passes[FieldHostRenderer.PassDepthSize + 1], "_CameraDepthTexture.GetDimensions(w, h);");
+            string copy = passes[FieldHostRenderer.PassDepthCopy + 1];
+            StringAssert.Contains(copy, "return RawDepth00(Pixel(i.pos));");
+            StringAssert.Contains(passes[1], "float d0 = RawDepth00(px);", "pass 0 loads the depth the same way");
+            string writer = File.ReadAllText(Path.Combine(dir, "src", "Atmospheres", "Testing", "S0", "S0CaptureWriter.cs"));
+            Assert.IsFalse(writer.Contains("Blit(BuiltinRenderTextureType.Depth"), "the writer blits no Depth identifier");
+            StringAssert.Contains(writer, "RecordDepthCopy(cmd, firstDepth)");
+            StringAssert.Contains(writer, "RecordDepthCopy(cmd, sceneDepth)");
+        }
+
+        // K1 (12-10), P07 N6: the live host bound BuiltinRenderTextureType.Depth by SetGlobalTexture ("not found" every frame in KSP).
+        // It now reads Unity's global _CameraDepthTexture by name in the composite, as the layer pass's depth copy does in game
+        // (ReDefinitionAtmospheresLayerDepth.shader, PRUEFPROTOKOLL 374 / 375), with the given _Depth00 only for a replay / the player.
+        [TestMethod]
+        public void TheHostReadsCamera00sDepthTheWayTheLayerPassDoesInGame()
+        {
+            string dir = AppContext.BaseDirectory;
+            while (dir != null && !File.Exists(Path.Combine(dir, "ReDefinition.sln"))) dir = Path.GetDirectoryName(dir);
+            Assert.IsNotNull(dir, "repository root");
+            string shaders = Path.Combine(dir, "unity", "Assets", "ReDefinitionAtmospheres", "Shaders");
+            string composite = File.ReadAllText(Path.Combine(shaders, "ReDefinitionAtmospheresComposite.shader"));
+            string layerDepth = File.ReadAllText(Path.Combine(shaders, "ReDefinitionAtmospheresLayerDepth.shader"));
+            StringAssert.Contains(layerDepth, "_CameraDepthTexture", "the proven in-game reader names the global");
+            StringAssert.Contains(composite, "Texture2D<float> _CameraDepthTexture;");
+            StringAssert.Contains(composite, "return _Depth00Live > 0.5 ? _CameraDepthTexture.Load(int3(px, 0)) : _Depth00.Load(int3(px, 0));");
+            StringAssert.Contains(composite, "if (!(_Depth00Range.w > 0.0) || z0 <= _Depth00Range.w) t = min(t, z0 / cosF);", "the layer pass's greatest depth");
+            string renderer = File.ReadAllText(Path.Combine(dir, "src", "Atmospheres", "DensityField", "Host", "FieldHostRenderer.cs"));
+            Assert.IsFalse(renderer.Contains("SetGlobalTexture(\"_Depth00\", BuiltinRenderTextureType.Depth)"), "no binding of the Depth identifier");
+            StringAssert.Contains(renderer, "cam.depthTextureMode |= DepthTextureMode.Depth;", "the camera is asked for its depth texture");
+            int frame = renderer.IndexOf("internal string[] Frame(Camera cam", StringComparison.Ordinal);
+            Assert.IsTrue(frame > 0 && renderer.IndexOf("cam.depthTextureMode |= DepthTextureMode.Depth;", frame, StringComparison.Ordinal) > frame,
+                "N3: asked every frame, as the layer pass does");
+            StringAssert.Contains(renderer, "new Vector4(near, far, 0f, SceneDepthMaxM)");
+            string host = File.ReadAllText(Path.Combine(dir, "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
+            StringAssert.Contains(host, "renderer.SceneDepthMaxM = DepthMaxM(home);");
+            StringAssert.Contains(host, "AerialPerspectivePlan.SceneDepthMaxM(GroundActive(b), unload)");
+        }
+
+        // The self-check's analysis on K1's picture (a constant 16 x 16 block as the only depth) and on a real one (ground everywhere, the
+        // pod in the centre); the replay takes the game frame's greatest depth from its constants.
+        [TestMethod]
+        public void TheDepthSelfCheckTellsK1sDepthFromARealOne()
+        {
+            const int w = 64, h = 48;
+            var raw = new float[w * h];
+            var merged = new float[w * h];
+            for (int i = 0; i < merged.Length; i++) merged[i] = 150000f;
+            for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                raw[y * w + x] = 0.33f;
+                merged[y * w + x] = 0.64f;
+            }
+            S0DepthResult k1 = S0DepthCheck.Analyse(raw, merged, w, h);
+            Assert.IsTrue(k1.CornerArtifact, "K1's corner block");
+            Assert.AreEqual(256.0 / (w * h), k1.Share, 1e-12);
+            Assert.IsTrue(k1.CentreMinM > S0DepthCheck.CentreMaxM, "no pod in K1's depth");
+            Assert.IsFalse(S0DepthCheck.GroundOk(true, k1.Share));
+            Assert.IsTrue(k1.FarMedianM >= S0DepthCheck.FarMedianMinM, "K1's far rays end at the sphere");
+
+            // K1-FIXES-CHECK N1: the camera's colour read as depth (K1 defect 2) passes share, corner and the centre's upper bound, but
+            // not the centre's lower bound nor the far median
+            var colour = new float[w * h];
+            var colourMerged = new float[w * h];
+            for (int i = 0; i < colour.Length; i++)
+            {
+                colour[i] = 0.035f + 0.65f * ((i * 7919) % 1000) / 1000f;
+                colourMerged[i] = 0.21f / colour[i];
+            }
+            S0DepthResult c = S0DepthCheck.Analyse(colour, colourMerged, w, h);
+            Assert.AreEqual(1.0, c.Share);
+            Assert.IsFalse(c.CornerArtifact);
+            Assert.IsTrue(c.CentreMinM <= S0DepthCheck.CentreMaxM, "the old upper bound alone passes it");
+            Assert.IsTrue(c.CentreMinM < S0DepthCheck.CentreMinM, "the lower bound catches it");
+            Assert.IsTrue(c.FarMedianM < S0DepthCheck.FarMedianMinM, "the far median catches it");
+            Assert.IsTrue(c.DistinctValues > 0);
+
+            var real = new float[w * h];
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                real[y * w + x] = 2e-6f * (1f + 0.001f * x + 0.1f * y);
+                merged[y * w + x] = 100000f - 10f * y;
+            }
+            merged[(h / 2) * w + w / 2] = 300f;
+            S0DepthResult ok = S0DepthCheck.Analyse(real, merged, w, h);
+            Assert.IsFalse(ok.CornerArtifact);
+            Assert.AreEqual(1.0, ok.Share);
+            Assert.AreEqual(300.0, ok.CentreMinM);
+            Assert.IsTrue(ok.CentreMinM <= S0DepthCheck.CentreMaxM);
+            Assert.IsTrue(S0DepthCheck.GroundOk(true, ok.Share));
+            Assert.IsTrue(S0DepthCheck.GroundOk(false, 0.0), "without the ground only the pod holds a depth");
+            Assert.IsTrue(ok.CentreMinM >= S0DepthCheck.CentreMinM);
+            Assert.IsTrue(ok.FarMedianM >= S0DepthCheck.FarMedianMinM);
+            Assert.AreEqual(w * h, ok.DistinctValues, "every pixel's depth differs in the ramp");
+            Assert.IsFalse(S0DepthCheck.DistinctOk(true, 999));
+            Assert.IsTrue(S0DepthCheck.DistinctOk(true, S0DepthCheck.DistinctMin));
+            Assert.IsTrue(S0DepthCheck.DistinctOk(false, 0));
+            Assert.IsTrue(S0DepthCheck.SizeEqual(1920f, 1080f, 1920, 1080));
+            Assert.IsFalse(S0DepthCheck.SizeEqual(1707f, 960f, 1920, 1080));
+            Assert.IsFalse(S0DepthCheck.SizeEqual(float.NaN, float.NaN, 1920, 1080), "not read: no pass");
+            // a constant block with depth elsewhere too is no artifact
+            var both = (float[])raw.Clone();
+            both[40 * w + 40] = 0.5f;
+            Assert.IsFalse(S0DepthCheck.CornerArtifact(both, w, h, 257));
+
+            var f = new S0CaptureFrame();
+            Assert.AreEqual(0f, S0CaptureReplay.CapturedDepthMaxM(f), "a capture before the cap");
+            f.Constants["comp._Depth00Range"] = new[] { 0.21f, 880804f, 0f, 45000f };
+            Assert.AreEqual(45000f, S0CaptureReplay.CapturedDepthMaxM(f));
+        }
+
         [TestMethod]
         public void TheLayScheduleRestoresToTheSamePlansInEveryState()
         {

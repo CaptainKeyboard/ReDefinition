@@ -13,16 +13,25 @@ namespace ReDefinition.Atmospheres
     // Arm() makes the next DRAWING frame M the first: at its Before stage the renderer's state (FieldHostRenderer.Snapshot: ping-pong, live
     // history, the lay schedule) is taken and the history colour / d_c and both light volumes are copied in the frame's own buffer, so they
     // are the contents the frame reads; then H = 64 consecutive drawing frames give their pose, frame core values and uploaded constants;
-    // at the Before stage of the last frame the camera's colour and hardware depth (the scene at the census event, before our passes) are
-    // copied, at its After stage the accumulation, d_c, the merged distance and the composited colour. Write() then reads everything back
-    // (blocking; outside any timing window) and writes the folder (S0Capture). A frame that is not drawn, a gap in the render frames or a
+    // at the Before stage of the last frame the camera's colour (the scene at the census event, before our passes) and at its DepthBound
+    // stage the depth the merged distance reads (_Depth00 as bound, composite pass 4) are copied, at its After stage the accumulation,
+    // d_c, the merged distance and the composited colour. Write() then reads everything back (blocking; outside any timing window) and
+    // writes the folder (S0Capture). A frame that is not drawn, a gap in the render frames or a
     // pose without its frame stops the capture (Failed with the reason).
+    // T1b FIX AFTER K1 (12-10): (1) the first frame M is taken only when the pose of frame M - 1 was seen (or M has no history): in the
+    // game the tap is set in the same frame as Arm(), so the first drawing frame was the first pose the writer saw and the record had no
+    // pose before a frame with history (K1 V5.t1b: frame 0 replayed without history, core and constants mismatched). (2) The scene depth
+    // (first and last frame) is copied at CompositeStage.DepthBound through the frame's own _Depth00 binding (composite pass 4), not by
+    // a Blit of BuiltinRenderTextureType.Depth: in K1 that Blit logged "built-in render texture type 3 not found ... (Blit source)" and
+    // wrote the camera's colour (scene_depth.npy equal to scene_colour.npy's red channel in every pixel).
     internal sealed class S0CaptureWriter : IDisposable
     {
         private enum Phase { Idle, Armed, Recording, Recorded, Failed }
 
         private Phase phase = Phase.Idle;
         private HostPose? lastPose, poseBefore;
+        // the frame core indices of lastPose and poseBefore (-1: none)
+        private long lastIndex = -1, beforeIndex = -1;
         private HostPose pose;
         private HostFrame frame;
         private bool posePending;
@@ -51,10 +60,37 @@ namespace ReDefinition.Atmospheres
         {
             if (phase == Phase.Recording && posePending) Stop("a pose came without its drawn frame (frame core index " + frame.Index + ")");
             poseBefore = lastPose;
+            beforeIndex = lastIndex;
             lastPose = p;
+            lastIndex = f.Index;
             pose = p;
             frame = f;
             posePending = true;
+        }
+
+        // Whether a frame may be the capture's first: without history it needs nothing before it; with history the pose of the frame
+        // core's previous step (index - 1) must be known, so the replay's FieldHostFrame.Resume steps it again. Engine-free.
+        internal static bool CanStartAt(bool historyValid, long index, bool poseBeforeKnown, long poseBeforeIndex)
+        {
+            return !historyValid || (poseBeforeKnown && poseBeforeIndex == index - 1);
+        }
+
+        // The current pose's frame could start the capture (the rule above for the last OnPose).
+        internal bool CurrentFrameCanStart
+        {
+            get { return frame != null && CanStartAt(frame.HistoryValid, frame.Index, poseBefore.HasValue, beforeIndex); }
+        }
+
+        // The pose a capture starting at the current frame records as the one before it (null without history).
+        internal HostPose? CurrentPrevious
+        {
+            get { return frame != null && frame.HistoryValid ? poseBefore : null; }
+        }
+
+        // A record is consistent when its first frame with history carries the pose before it. Engine-free.
+        internal static bool ConsistentStart(bool firstHistoryValid, bool previousKnown)
+        {
+            return !firstHistoryValid || previousKnown;
         }
 
         internal void OnCompositePoint(FieldHostRenderer.CompositeStage stage, CommandBuffer cmd, FieldHostRenderer r)
@@ -66,6 +102,7 @@ namespace ReDefinition.Atmospheres
                 return;
             }
             if (stage == FieldHostRenderer.CompositeStage.Before) Before(cmd, r);
+            else if (stage == FieldHostRenderer.CompositeStage.DepthBound) DepthBound(cmd, r);
             else After(cmd, r);
         }
 
@@ -76,9 +113,16 @@ namespace ReDefinition.Atmospheres
                 FieldHostRenderer.State s = r.Snapshot();
                 // the first frame must draw from a laid volume (a first lay draws nothing; the capture starts later)
                 if (!s.Lay.HasDraw || r.HistoryColour == null) return;
+                // the pose before a frame with history must be known (the tap may have been set in this very frame): start later
+                if (!CurrentFrameCanStart) return;
+                if (!r.CanCopyDepth)
+                {
+                    Stop("the composite has no depth-copy pass " + FieldHostRenderer.PassDepthCopy + " (a bundle built before the T1b fix)");
+                    return;
+                }
                 state = s;
                 firstIndex = frame.Index;
-                previous = frame.HistoryValid ? poseBefore : null;
+                previous = CurrentPrevious;
                 width = r.HistoryColour.width;
                 height = r.HistoryColour.height;
                 histColour = Like(r.HistoryColour, "S0 capture history colour");
@@ -90,17 +134,24 @@ namespace ReDefinition.Atmospheres
                 cmd.CopyTexture(r.Volume(0), vol0);
                 cmd.CopyTexture(r.Volume(1), vol1);
                 firstDepth = New(RenderTextureFormat.RFloat, "S0 capture first depth");
-                cmd.Blit(BuiltinRenderTextureType.Depth, firstDepth);
                 phase = Phase.Recording;
             }
-            if (frames.Count == S0Capture.H - 1)
+            if (phase == Phase.Recording && frames.Count == S0Capture.H - 1)
             {
-                // the last frame: the scene at the census event, before our passes
+                // the last frame: the scene colour at the census event, before our passes (its depth at DepthBound)
                 sceneColour = New(RenderTextureFormat.ARGBFloat, "S0 capture scene colour");
                 sceneDepth = New(RenderTextureFormat.RFloat, "S0 capture scene depth");
                 cmd.Blit(BuiltinRenderTextureType.CameraTarget, sceneColour);
-                cmd.Blit(BuiltinRenderTextureType.Depth, sceneDepth);
             }
+        }
+
+        // The depth the frame's merged distance reads (_Depth00 as bound), on the first and on the last frame.
+        private void DepthBound(CommandBuffer cmd, FieldHostRenderer r)
+        {
+            if (phase != Phase.Recording) return;
+            int k = frames.Count;
+            if (k == 0) r.RecordDepthCopy(cmd, firstDepth);
+            if (k == S0Capture.H - 1) r.RecordDepthCopy(cmd, sceneDepth);
         }
 
         private void After(CommandBuffer cmd, FieldHostRenderer r)
@@ -165,6 +216,12 @@ namespace ReDefinition.Atmospheres
             if (phase != Phase.Recorded)
             {
                 if (Failure == null) Failure = "nothing recorded";
+                return null;
+            }
+            if (frames.Count == 0 || !ConsistentStart(frames[0].HistoryValid, previous.HasValue))
+            {
+                Failure = "the first frame has history but its previous pose was not recorded";
+                Release();
                 return null;
             }
             try

@@ -307,6 +307,56 @@ namespace ReDefinition.Atmospheres
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Emit(p + "region_top_m", S0FieldHost.RegionTopM);
             Emit(p + "right_agreement", S0FieldHost.LastRightAgreement);
+            if (hostDrawing)
+            {
+                foreach (ProbeWait w in DepthSelfCheck(p + "depth.")) yield return w;
+            }
+        }
+
+        // The host's depth self-check at the view it draws (S0DepthCheck; K1 fix of P07 N6): one drawn frame's raw depth and merged distance.
+        private IEnumerable<ProbeWait> DepthSelfCheck(string p)
+        {
+            Row(p + "source", "_CameraDepthTexture (Unity's global depth texture of Camera 00, DepthTextureMode.Depth; the layer pass's in-game way)");
+            yield return ProbeWait.Seconds(1.0);
+            var tap = new S0DepthTap();
+            S0DepthResult r = null;
+            try
+            {
+                FieldHostRenderer.CompositePoint = tap.OnCompositePoint;
+                foreach (ProbeWait w in scenes.WaitFor(() => tap.Done, 10.0)) yield return w;
+                FieldHostRenderer.CompositePoint = null;
+                yield return ProbeWait.Frames(2);
+                r = tap.Read();
+            }
+            finally
+            {
+                FieldHostRenderer.CompositePoint = null;
+                tap.Dispose();
+            }
+            Emit(p + "read", r != null);
+            if (r == null)
+            {
+                Row(p + "failure", tap.Failure ?? "unknown");
+                yield break;
+            }
+            CelestialBody home = GameGlobals.HomeBody;
+            bool ground = S0FieldHost.GroundActive(home);
+            Texture global = Shader.GetGlobalTexture("_CameraDepthTexture");
+            Row(p + "global_texture", global == null ? "none" : global.name + " " + global.width + "x" + global.height);
+            Emit(p + "size", tap.Width * 10000 + tap.Height);
+            Emit(p + "share", r.Share);
+            Emit(p + "centre_min_m", r.CentreMinM);
+            Emit(p + "corner_artifact", r.CornerArtifact);
+            Emit(p + "corner_merged_m", r.CornerMergedM);
+            Emit(p + "ground_active", ground);
+            Emit(p + "max_m", S0FieldHost.DepthMaxM(home));
+            Emit(p + "ground_ok", S0DepthCheck.GroundOk(ground, r.Share));
+            Emit(p + "distinct_values", r.DistinctValues);
+            Emit(p + "distinct_ok", S0DepthCheck.DistinctOk(ground, r.DistinctValues));
+            Emit(p + "far_median_m", r.FarMedianM);
+            Emit(p + "texture_w", tap.TextureWidth);
+            Emit(p + "texture_h", tap.TextureHeight);
+            Emit(p + "size_equal", S0DepthCheck.SizeEqual(tap.TextureWidth, tap.TextureHeight, tap.Width, tap.Height));
         }
 
         // The host's draw count at the last switch or placement (P08-CHECK B1): HostDraws needs a frame drawn after it.

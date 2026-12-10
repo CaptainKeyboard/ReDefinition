@@ -12,7 +12,8 @@ namespace ReDefinition.Atmospheres
     // product field (rebuilt from the capture's inputs, or the game host's own build; the definition hash must be the capture's), puts the
     // frame core where the game's stood (FieldHostFrame.Resume with the pose before the first frame), restores the renderer's state and the
     // bound resources at its first frame (FieldHostRenderer.RestoreAtNextFrame: history colour / d_c, both light volumes, the lay schedule),
-    // binds the captured scene colour (blitted into the camera target at the composite point) and hardware depth (as _Depth00), and steps
+    // binds the captured scene colour (blitted into the camera target at the composite point) and depth (the game frame's _Depth00, bound
+    // as _Depth00), and steps
     // the H captured poses one render frame each. Every replayed frame's core values and uploaded constants are compared with the
     // capture's bit for bit (the I11-S "raw constant buffers as uploaded" check; _PrevDelta.w, the motion-vector pass's wall-clock dt, is
     // left out and named). After the H frames the replay holds the last pose (the game's UT stepping on by the captured mean dt): the
@@ -132,6 +133,7 @@ namespace ReDefinition.Atmospheres
             }
             HostFrame f = core.Step(p);
             renderer.SetTime(p.RenderUt);
+            renderer.SceneDepthMaxM = CapturedDepthMaxM(Capture.Frames[Math.Min(step, n - 1)]);
             string[] passes = renderer.Frame(cam, f, true, true);
             if (step < n) Check(Capture.Frames[step], f, passes);
             step++;
@@ -155,6 +157,14 @@ namespace ReDefinition.Atmospheres
                 ConstantsMismatchFrames++;
                 if (FirstMismatch == null) FirstMismatch = "frame " + step + ": " + diff;
             }
+        }
+
+        // The game frame's greatest counting scene depth (_Depth00Range.w, the host's AerialPerspectivePlan.SceneDepthMaxM); 0 in a capture
+        // made before it existed. Engine-free.
+        internal static float CapturedDepthMaxM(S0CaptureFrame f)
+        {
+            float[] v;
+            return f.Constants.TryGetValue("comp._Depth00Range", out v) && v.Length == 4 ? v[3] : 0f;
         }
 
         // null when every captured constant (NotCompared aside) was uploaded again with the same bits and nothing else was; else the first

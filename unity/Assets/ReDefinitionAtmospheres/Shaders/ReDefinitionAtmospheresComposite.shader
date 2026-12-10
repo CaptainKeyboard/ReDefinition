@@ -15,6 +15,22 @@
 //        |grad L(B)| below _MvRule.x per px): the cloud's vector where a >= 0.05; (ii) otherwise the cloud's where s_c >= 0.5, the
 //        background's below; (iii) where the two differ by > 0.5 internal px and 0.05 <= s_c <= 0.95: mask 2 min(s_c, 1 - s_c). Never a
 //        blend of vectors. In game this pass runs only while the upscaler runs (C30); the player runs it always to measure it.
+// Pass 4 S0 CAPTURE DEPTH COPY (S0 P09 T1b fix, K1): R32F = the raw depth exactly as pass 0 loads it (RawDepth00, no decode), drawn
+//        only by the capture and the host's depth self-check (FieldHostRenderer.RecordDepthCopy at CompositeStage.DepthBound).
+// Pass 5 DEPTH SIZE (self-check, K1-FIXES-CHECK N2): RG32F = the global _CameraDepthTexture's width and height at the frame's event
+//        (pass 0 loads it at the target's pixel, which assumes the same size); drawn only by the host's depth self-check.
+// CAMERA 00'S DEPTH (K1 fix of P07 N6): K1 showed that BuiltinRenderTextureType.Depth bound by SetGlobalTexture at BeforeForwardAlpha
+//        is "not found" in KSP (the passes read an unrelated 16 x 16 texture: no occlusion, a cloud-free corner block). The game's
+//        own proven way (the layer pass's depth copy ReDefinitionAtmospheresLayerDepth.shader on Camera 00 at BeforeForwardAlpha,
+//        PRUEFPROTOKOLL 374 / 375: deferred, reversed Z, 1707 distinct values in a 1707 px row, the ground where the sea's sphere is):
+//        the shader reads Unity's GLOBAL _CameraDepthTexture by name, the camera asked for it by DepthTextureMode.Depth. RawDepth00 reads
+//        it where _Depth00Live is 1 (the host without an override), else the given _Depth00 (a replay's captured depth; the player
+//        field scenes' synthetic depth, which set _Depth00 on the material and leave _Depth00Live at 0). Decode unchanged: the planes of the GPU projection
+//        (P07 S1, the same terms as ReDefinitionAtmospheresSceneDepth.cginc's SceneEyeDepth). _Depth00Range.w: the greatest depth that
+//        counts (0: all; AerialPerspectivePlan.SceneDepthMaxM, PRUEFPROTOKOLL 349: while the body's ground is not drawn only depths
+//        within twice the vessels' unload range, a ghost ground tile stays in the depth texture after a far jump). The scaled-space
+//        camera's depth stays the "no geometry" stand-in (no proven in-game way to read it at Camera 00's event); the body sphere
+//        (N4) ends the rays there.
 // Twin: MotionVectorRule in src/Atmospheres/CloudRender/StepAllocator.cs.
 // S0 P07: the passes need the march's geometry only (MarchRay, the camera constants, MARCH_FAR), so the shader includes
 // CloudMarchCore.cginc, not CloudMarch.cginc: no code of the withdrawn site path (CloudSites.cginc, DECISIONS D-FIELD-1) is in the
@@ -26,14 +42,16 @@ Shader "Hidden/ReDefinition/AtmospheresComposite"
     #include "UnityCG.cginc"
     #include "CloudMarchCore.cginc"
 
-    Texture2D<float> _Depth00;          // Camera 00's hardware depth (reversed Z)
+    Texture2D<float> _CameraDepthTexture; // Unity's global depth texture of the camera that renders (Camera 00 in game; reversed Z)
+    Texture2D<float> _Depth00;          // a given depth (raw, reversed Z): a replay's captured one, the player field scenes' synthetic one
+    float _Depth00Live;                 // 1: _CameraDepthTexture (FieldHostRenderer without an override); 0 (default): _Depth00
     Texture2D<float> _DepthScaled;      // the scaled-space camera's hardware depth (reversed Z)
     Texture2D<float> _MergedDistance;   // pass 0's output
     Texture2D<float4> _CloudColour;     // the march: C_fog, a
     Texture2D<float4> _CloudStats;      // the march: d_c, ...
     Texture2D<float4> _Background;      // the target's colour before the composite (pass 3)
     Texture2D<float4> _Final;           // the target's colour after the composite (pass 3)
-    float4 _Depth00Range;               // near, far (m) of Camera 00
+    float4 _Depth00Range;               // near, far (m) of Camera 00 (from the GPU projection), 0, the greatest depth that counts (m; 0: all)
     float4 _DepthScaledRange;           // near, far (scaled units) of the scaled-space camera, scale factor (m per unit)
     float4 _PrevFwd;                    // previous frame's unjittered camera: forward
     float4 _PrevRight;                  // right, w tan(half fov x)
@@ -62,6 +80,12 @@ Shader "Hidden/ReDefinition/AtmospheresComposite"
     float ReversedToEye(float depth, float n, float f)
     {
         return f * n / (depth * (f - n) + n);
+    }
+
+    // Camera 00's raw depth at a pixel: the global _CameraDepthTexture, or a replay's captured depth.
+    float RawDepth00(uint2 px)
+    {
+        return _Depth00Live > 0.5 ? _CameraDepthTexture.Load(int3(px, 0)) : _Depth00.Load(int3(px, 0));
     }
 
     float EyeToReversed(float z, float n, float f)
@@ -116,8 +140,12 @@ Shader "Hidden/ReDefinition/AtmospheresComposite"
                 float3 d = MarchRay(float2(px) + 0.5);
                 float cosF = dot(d, _MarchCamFwd.xyz);
                 float t = MARCH_FAR;
-                float d0 = _Depth00.Load(int3(px, 0));
-                if (d0 > 0.0) t = min(t, ReversedToEye(d0, _Depth00Range.x, _Depth00Range.y) / cosF);
+                float d0 = RawDepth00(px);
+                if (d0 > 0.0)
+                {
+                    float z0 = ReversedToEye(d0, _Depth00Range.x, _Depth00Range.y);
+                    if (!(_Depth00Range.w > 0.0) || z0 <= _Depth00Range.w) t = min(t, z0 / cosF);
+                }
                 float ds = _DepthScaled.Load(int3(px, 0));
                 if (ds > 0.0) t = min(t, ReversedToEye(ds, _DepthScaledRange.x, _DepthScaledRange.y) * _DepthScaledRange.z / cosF);
                 // S0 P09-CHECK N4: the ray ends at the body's sphere (radius R, c_R in double from the CPU) also where no depth holds the
@@ -201,6 +229,36 @@ Shader "Hidden/ReDefinition/AtmospheresComposite"
                 float differPx = length((vCloud - vBack) * _MarchTarget.xy);
                 o.mask = (differPx > _MvRule.y && sc >= 0.05 && sc <= 0.95) ? 2.0 * min(sc, 1.0 - sc) : 0.0;
                 return o;
+            }
+            ENDCG
+        }
+
+        // 4 S0 capture / depth self-check: the raw depth as pass 0 loads it
+        Pass
+        {
+            Cull Off ZWrite Off ZTest Always
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            float frag(v2f i) : SV_Target
+            {
+                return RawDepth00(Pixel(i.pos));
+            }
+            ENDCG
+        }
+
+        // 5 depth self-check: the global _CameraDepthTexture's size as the GPU sees it at this event (RG32F, drawn into 1 x 1)
+        Pass
+        {
+            Cull Off ZWrite Off ZTest Always
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            float2 frag(v2f i) : SV_Target
+            {
+                uint w, h;
+                _CameraDepthTexture.GetDimensions(w, h);
+                return float2(w, h);
             }
             ENDCG
         }

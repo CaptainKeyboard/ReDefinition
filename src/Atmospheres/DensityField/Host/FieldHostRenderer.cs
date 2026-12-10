@@ -83,13 +83,63 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // (the history, the light volumes and the lay schedule as the frame finds them; the camera's colour and depth as the scene left them
         // at the census event), After = after the composite (this frame's accumulation, merged distance and the composited colour). A
         // handler records copies into the buffer (the GPU order is the frame's own) and must leave the camera target bound after After.
+        // DepthBound (T1b fix after K1) = right after the frame chose its depth (BindDepth) and before the merged distance: RecordDepthCopy
+        // there copies exactly the raw depth pass 0 reads (a Blit of BuiltinRenderTextureType.Depth read the camera's colour in K1). The
+        // handler may change the render target there (the merged distance sets its own next).
         // null (the default) records nothing. The test DLL's S0CaptureWriter is the only user (S0Probe in the game, the player's p09-capture).
-        internal enum CompositeStage { Before, After }
+        internal enum CompositeStage { Before, DepthBound, After }
         internal static Action<CompositeStage, CommandBuffer, FieldHostRenderer> CompositePoint;
 
+        // The composite's pass 4: the raw depth as pass 0 loads it (RawDepth00).
+        internal const int PassDepthCopy = 4;
+
+        // False with a bundle built before pass 4 (the capture then refuses instead of writing an empty depth).
+        internal bool CanCopyDepth { get { return comp.passCount > PassDepthCopy; } }
+
+        // Records the copy of the frame's raw depth into dst (R32F, the camera's internal size). Valid only at CompositeStage.DepthBound.
+        internal void RecordDepthCopy(CommandBuffer c, RenderTexture dst)
+        {
+            c.SetRenderTarget(dst);
+            c.DrawProcedural(Matrix4x4.identity, comp, PassDepthCopy, MeshTopology.Triangles, 3, 1);
+        }
+
+        // The composite's pass 5: the global _CameraDepthTexture's size at the frame's event (the depth self-check).
+        internal const int PassDepthSize = 5;
+
+        internal bool CanReadDepthSize { get { return comp.passCount > PassDepthSize; } }
+
+        // Records the depth texture's width and height into dst (RGFloat, 1 x 1). Valid at CompositeStage.DepthBound.
+        internal void RecordDepthSize(CommandBuffer c, RenderTexture dst)
+        {
+            c.SetRenderTarget(dst);
+            c.DrawProcedural(Matrix4x4.identity, comp, PassDepthSize, MeshTopology.Triangles, 3, 1);
+        }
+
         // S0 P09 REPLAY INPUTS (S0CaptureReplay; null in the game host): the captured scene colour blitted into the camera target before the
-        // first pass, and the captured hardware depth bound as _Depth00 instead of the camera's own.
+        // first pass, and the captured depth (the raw depth pass 0 read, RecordDepthCopy) bound as _Depth00 instead of the camera's.
         internal Texture SceneOverride, DepthOverride;
+
+        // The greatest scene depth in m that ends a ray (_Depth00Range.w; 0: every depth counts). The game host sets it every frame from
+        // AerialPerspectivePlan.SceneDepthMaxM (the layer pass's rule, PRUEFPROTOKOLL 349: while the body's ground is not drawn only
+        // depths within twice the vessels' unload range count); a replay sets the captured frame's value.
+        internal float SceneDepthMaxM;
+
+        // Camera 00's depth for the merged distance (pass 0) and the copy (pass 4): the global _CameraDepthTexture, or the override.
+        private void BindDepth()
+        {
+            if (DepthOverride != null)
+            {
+                comp.SetTexture(DepthIds.Depth00, DepthOverride);
+                comp.SetFloat(DepthIds.Live, 0f);
+            }
+            else comp.SetFloat(DepthIds.Live, 1f);
+        }
+
+        // Property ids in a nested class (a static PropertyToID in a type the tests touch fails outside the engine).
+        private static class DepthIds
+        {
+            internal static readonly int Depth00 = Shader.PropertyToID("_Depth00"), Live = Shader.PropertyToID("_Depth00Live");
+        }
 
         // The state a capture carries (taken at Before, before the frame's lay step) and a replay restores before its first frame.
         internal sealed class State
@@ -464,6 +514,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 return plan;
             }
             Attach(cam);
+            // K1-FIXES-CHECK N3: the depth texture asked for every frame, as the layer pass does (another module may clear the flag);
+            // Detach still removes it only where Attach added it
+            cam.depthTextureMode |= DepthTextureMode.Depth;
             EnsureTargets(cam.pixelWidth, cam.pixelHeight);
             cmd.Clear();
             if (restoring)
@@ -511,9 +564,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             AccumulatedColour = acc;
             AccumulatedDistance = accDist;
 
-            // N6: Camera 00's depth texture by its documented identifier (a replay binds the captured depth instead)
-            if (DepthOverride != null) cmd.SetGlobalTexture("_Depth00", DepthOverride);
-            else cmd.SetGlobalTexture("_Depth00", BuiltinRenderTextureType.Depth);
+            // N6 (fixed after K1): Camera 00's depth as the game's layer pass reads it in game (PRUEFPROTOKOLL 374 / 375): the composite
+            // loads Unity's global _CameraDepthTexture by name (_Depth00Live 1; Attach asked the camera for it). K1: binding
+            // BuiltinRenderTextureType.Depth by SetGlobalTexture at BeforeForwardAlpha was "not found" in KSP every frame. A replay binds
+            // the captured depth as _Depth00 instead (_Depth00Live 0).
+            BindDepth();
+            if (tap != null) tap(CompositeStage.DepthBound, cmd, this);
             cmd.SetRenderTarget(merged);
             Draw(0);
             Mark(SegDistance);
@@ -607,7 +663,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Matrix4x4 p = cam.projectionMatrix;
             float near, far;
             DepthPlanes.FromProjection(p.m22, p.m23, out near, out far);
-            SetComp("_Depth00Range", new Vector4(near, far, 0f, 0f));
+            SetComp("_Depth00Range", new Vector4(near, far, 0f, SceneDepthMaxM));
             SetComp("_DepthScaledRange", new Vector4(1f, 2f, (float)MarchCamera.ScaledSpaceFactor, 0f));
         }
 

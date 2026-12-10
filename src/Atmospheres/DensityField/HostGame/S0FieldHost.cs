@@ -359,6 +359,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     return;
                 }
                 renderer.SetTime(pose.RenderUt);
+                renderer.SceneDepthMaxM = DepthMaxM(home);
                 LastPasses = renderer.Frame(cam, f, true, true);
                 if (FieldHostPlan.TouchesScreen(LastPasses)) DrawCount++;
                 frameFailures = 0;
@@ -370,6 +371,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 AtmospheresLog.Say("S0 field host: a frame failed (" + frameFailures + " in a row): " + e.GetType().Name + ": " + e.Message);
                 if (frameFailures >= FrameFailureLimit) Fail("a frame failed " + frameFailures + " times in a row: " + e.GetType().Name + ": " + e.Message);
             }
+        }
+
+        // The layer pass's rule for the greatest scene depth that counts (OwnCloudModule.Record, AerialPerspectivePlan.SceneDepthMaxM,
+        // PRUEFPROTOKOLL 349): every depth while the body's ground is drawn, else only within twice the active vessel's largest unload range.
+        internal static float DepthMaxM(CelestialBody b)
+        {
+            float unload = 0f;
+            Vessel active = GameGlobals.ActiveVessel;
+            VesselRanges ranges = active != null ? active.vesselRanges : null;
+            if (ranges != null)
+                unload = Mathf.Max(Mathf.Max(Mathf.Max(ranges.prelaunch.unload, ranges.landed.unload), Mathf.Max(ranges.splashed.unload, ranges.flying.unload)),
+                                   Mathf.Max(Mathf.Max(ranges.subOrbital.unload, ranges.orbit.unload), ranges.escaping.unload));
+            return AerialPerspectivePlan.SceneDepthMaxM(GroundActive(b), unload);
+        }
+
+        internal static bool GroundActive(CelestialBody b)
+        {
+            return b != null && b.pqsController != null && b.pqsController.isActive;
         }
 
         private static Double3 D(Vector3d v)
