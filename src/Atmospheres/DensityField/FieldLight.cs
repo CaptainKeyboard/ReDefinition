@@ -2,8 +2,8 @@ using System;
 
 namespace ReDefinition.Atmospheres.DensityField
 {
-    // FIELD LIGHT: CPU twin of CloudFieldLight.cginc (FieldLightJAt, FieldSunTau, FieldNearLength, FieldNearTau). Still a STAND-IN light: F5 / P06 own the cloud light
-    // (memory cloud-light-model-findings: first scattering + a trained network for the later scatterings).
+    // FIELD LIGHT: CPU twin of CloudFieldLight.cginc (FieldLightJAt, FieldSunTau, FieldNearLength, FieldNearTau). The product light:
+    // Eddington two-stream (D-LIGHT-2/3); EX extensions pending (P06-EX-REPORT).
     //
     // WHERE: J is evaluated only at samples with density > 0 (the march's MarchApply returns before MARCH_J when the query reports no
     //   cloud; Schneider 2017, Nubis, "light only at non-zero density", PDF p. 97). Lit() is the twin of that gate; the GPU gate itself is

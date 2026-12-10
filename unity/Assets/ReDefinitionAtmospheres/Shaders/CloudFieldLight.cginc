@@ -1,6 +1,6 @@
 // FIELD LIGHT. Included by CloudDensityField.cginc after the field query, before the march loop. CPU twin: src/Atmospheres/DensityField/
 // FieldLight.cs (J, the optical depths; the model, its constants and their sources are described there) and FieldLightVolume.cs (the
-// cascades' layout, fill and read). Still a STAND-IN light (F5 / P06 own it).
+// cascades' layout, fill and read). Eddington two-stream (D-LIGHT-2/3); EX extensions pending (P06-EX-REPORT).
 //
 // The density is the field's ENTRY POINT FieldSample (a black box here: mean extinction = c_vol x k), so the light follows whatever N
 // the field query computes; FieldLightCK is the light's call site (fill, probe); the march kernels query the near tap at their one site.
