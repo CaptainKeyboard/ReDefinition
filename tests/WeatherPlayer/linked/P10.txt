@@ -1,0 +1,8 @@
+# S0 package P10 (M2 unit-cost kernels, P9-v4 3.4): the game's host of the unit kernels (G0UnitCost: loads G0UnitCost.compute through the
+# game's loader AtmosphereShaders, which P07.txt links) with its engine-free table and data (G0UnitTable, G0UnitData), run by the player's
+# p10-units (tests/WeatherPlayer/Assets/Runner/P10UnitsScene.cs) and by p08-dry's menu.m2_kernels cell. The compute source is linked too, so
+# tools/shader_stats.py can compile it from Assets/Linked/Resources (the scenes load the bundle's copy).
+src/Atmospheres/Testing/Census/G0UnitTable.cs
+src/Atmospheres/Testing/Census/G0UnitData.cs
+src/Atmospheres/Testing/Census/G0UnitCost.cs
+unity/Assets/ReDefinitionAtmospheres/Shaders/G0UnitCost.compute

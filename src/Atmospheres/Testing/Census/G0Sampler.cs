@@ -536,6 +536,15 @@ namespace ReDefinition.Atmospheres
             recording = true;
         }
 
+        // The GPU frames of the running window that pass the test (S0 P10: frames with every unit kernel's segment).
+        internal int GpuCount(Func<G0GpuSample, bool> pick)
+        {
+            int n = 0;
+            foreach (G0GpuSample g in gpu)
+                if (pick(g)) n++;
+            return n;
+        }
+
         internal G0Window EndWindow()
         {
             recording = false;

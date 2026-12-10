@@ -35,9 +35,12 @@ namespace ReDefinition.EditorTools
 
         // BUNDLED COMPUTE SHADERS (file names in ShaderFolder). The test AtmospheresBundleContentTests reads this list from this file.
         // ReDefinitionAtmospheresMarch.compute (P05's site-path march) and ReDefinitionAtmospheresSiteLists.compute are NOT bundled.
+        // G0UnitCost.compute (S0 P10): the M2 unit-cost kernels, run by the test DLL's S0Probe in the main menu (cell menu.m2_kernels) and by
+        // the weather player's p10-units; no product code reads it.
         public static readonly string[] ComputeShaders =
         {
             "ReDefinitionAtmospheresFieldMarch.compute",
+            "G0UnitCost.compute",
         };
 
         // The include that no bundled shader may reach (the withdrawn site path, DECISIONS D-FIELD-1).

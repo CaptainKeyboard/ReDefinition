@@ -1,0 +1,287 @@
+// S0 P10 THE M2 UNIT-COST KERNELS (P9-v4 3.4 M2, 2.7; G0-UNITCOST-TODO.md; S0-PLAN P10). Each kernel does 64 units of one kind per pixel
+// and writes ONE R16F value per pixel (_UcOut, RenderTextureFormat.RHalf), so the compiler cannot drop the work. 8 x 8 thread groups;
+// threads outside _UcSize.xy return at once (the pixel count is exactly width x height). The host is src/Atmospheres/Testing/Census/
+// G0UnitCost.cs (game: S0Probe cell menu.m2_kernels; player: p10-units, p08-dry); it brackets every dispatch with proxy timestamp markers
+// and subtracts Empty. Every kernel writes the same output texture, so the driver serialises consecutive dispatches (UAV hazard) and a
+// marker pair holds one kernel only.
+//
+// Kernels (64 units per pixel each; positions in texels of the 128^3 volume, sampled with the repeat wrap):
+//   Empty        the same groups, no work: one R16F write per pixel (subtracted from every other kernel)
+//   U1cR8        3D fetch, coherent: 64 trilinear samples of the 128^3 R8 Texture3D along a ray stepping 1 texel per sample; the rays of
+//                neighbouring pixels start 1 texel apart
+//   U1cR8Array   the same samples from a 128 x 128 x 128-slice R8 Texture2DArray: two bilinear reads (slices z0, z0 + 1) and a lerp
+//   U1cBc4Array  the same from the BC4 Texture2DArray (Unity 2019.4 refuses a compressed Texture3D: "Texture3D does not support compressed
+//                formats", UnityPlayer.dll; the array is the only BC4 volume KSP's Unity can make)
+//   U1iR8, U1iR8Array, U1iBc4Array   3D fetch, incoherent: the same 64 samples at hashed positions (pixel and step hashed into the volume;
+//                the hash's ~10 integer ops per sample are part of the unit)
+//   U2Noise      one octave of 3D gradient noise per sample, analytic (no texture): 8 hashed corner gradients, quintic fade, trilinear blend
+//   U3Layer      one dense layer of width 16 per evaluation: 16 x 16 weights + bias + ReLU, weights in the constant buffer (1.1 KB); the
+//                64 evaluations are chained (the output is the next input)
+//   U4Light      one light step per sample: 1 trilinear fetch of the 128^3 R8 volume + exp (transmittance) + the Henyey-Greenstein phase
+//   U5Skip       one march step per sample over the 32^3 occupancy grid (4 x 4 x 4 fine texels per cell, 30 % occupied): an occupied cell
+//                -> one trilinear fetch of the 128^3 R8 volume and a 1-texel step; an empty cell -> a jump to the cell's exit (no fetch)
+
+#pragma kernel Empty
+#pragma kernel U1cR8
+#pragma kernel U1cR8Array
+#pragma kernel U1cBc4Array
+#pragma kernel U1iR8
+#pragma kernel U1iR8Array
+#pragma kernel U1iBc4Array
+#pragma kernel U2Noise
+#pragma kernel U3Layer
+#pragma kernel U4Light
+#pragma kernel U5Skip
+
+#define UC_SAMPLES 64
+#define UC_N 128.0
+#define UC_INV_N (1.0 / 128.0)
+#define UC_CELL 4.0
+
+RWTexture2D<float> _UcOut;
+Texture3D<float> _UcVol;
+Texture2DArray<float> _UcArrR8;
+Texture2DArray<float> _UcArrBc4;
+Texture3D<float> _UcOcc;
+SamplerState uc_linear_repeat_sampler;
+
+int4 _UcSize;        // x width, y height, z seed, w 0
+float4 _UcStep;      // xyz the coherent ray's step (1 texel long), w 0
+float4 _UcW[64];     // the layer's weights, row r = _UcW[4 r .. 4 r + 3] (16 inputs)
+float4 _UcB[4];      // the layer's biases, output r = _UcB[r / 4][r % 4]
+
+uint UcHash(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+// the trilinear value of an R8 / BC4 slice array at p (texels): two bilinear reads of the neighbouring slices and a lerp in z
+float UcArray(Texture2DArray<float> t, float3 p)
+{
+    float z = p.z - 0.5;
+    float z0 = floor(z);
+    float f = z - z0;
+    float s0 = z0 - UC_N * floor(z0 * UC_INV_N);
+    float s1 = s0 + 1.0 >= UC_N ? 0.0 : s0 + 1.0;
+    float2 uv = p.xy * UC_INV_N;
+    float a = t.SampleLevel(uc_linear_repeat_sampler, float3(uv, s0), 0);
+    float b = t.SampleLevel(uc_linear_repeat_sampler, float3(uv, s1), 0);
+    return lerp(a, b, f);
+}
+
+// the coherent ray's start: neighbouring pixels 1 texel apart
+float3 UcStart(uint2 id)
+{
+    return float3((float)id.x + 0.37, (float)id.y + 0.21, 0.13);
+}
+
+// the k-th incoherent sample position: pixel and step hashed into the volume, a sub-texel offset so the read interpolates
+float3 UcHashed(uint2 id, uint k)
+{
+    uint h = UcHash((id.y * (uint)_UcSize.x + id.x) * UC_SAMPLES + k + (uint)_UcSize.z);
+    return float3(h & 127u, (h >> 7) & 127u, (h >> 14) & 127u) + float3((h >> 21) & 7u, (h >> 24) & 7u, (h >> 27) & 7u) * 0.125 + 0.0625;
+}
+
+bool UcOutside(uint2 id)
+{
+    return id.x >= (uint)_UcSize.x || id.y >= (uint)_UcSize.y;
+}
+
+[numthreads(8, 8, 1)]
+void Empty(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    _UcOut[id.xy] = (float)((id.x ^ id.y) & 255u) * (1.0 / 256.0);
+}
+
+[numthreads(8, 8, 1)]
+void U1cR8(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    float3 p = UcStart(id.xy);
+    float s = 0.0;
+    [loop] for (int k = 0; k < UC_SAMPLES; k++)
+    {
+        s += _UcVol.SampleLevel(uc_linear_repeat_sampler, p * UC_INV_N, 0);
+        p += _UcStep.xyz;
+    }
+    _UcOut[id.xy] = s;
+}
+
+[numthreads(8, 8, 1)]
+void U1cR8Array(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    float3 p = UcStart(id.xy);
+    float s = 0.0;
+    [loop] for (int k = 0; k < UC_SAMPLES; k++)
+    {
+        s += UcArray(_UcArrR8, p);
+        p += _UcStep.xyz;
+    }
+    _UcOut[id.xy] = s;
+}
+
+[numthreads(8, 8, 1)]
+void U1cBc4Array(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    float3 p = UcStart(id.xy);
+    float s = 0.0;
+    [loop] for (int k = 0; k < UC_SAMPLES; k++)
+    {
+        s += UcArray(_UcArrBc4, p);
+        p += _UcStep.xyz;
+    }
+    _UcOut[id.xy] = s;
+}
+
+[numthreads(8, 8, 1)]
+void U1iR8(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    float s = 0.0;
+    [loop] for (uint k = 0; k < UC_SAMPLES; k++)
+        s += _UcVol.SampleLevel(uc_linear_repeat_sampler, UcHashed(id.xy, k) * UC_INV_N, 0);
+    _UcOut[id.xy] = s;
+}
+
+[numthreads(8, 8, 1)]
+void U1iR8Array(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    float s = 0.0;
+    [loop] for (uint k = 0; k < UC_SAMPLES; k++)
+        s += UcArray(_UcArrR8, UcHashed(id.xy, k));
+    _UcOut[id.xy] = s;
+}
+
+[numthreads(8, 8, 1)]
+void U1iBc4Array(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    float s = 0.0;
+    [loop] for (uint k = 0; k < UC_SAMPLES; k++)
+        s += UcArray(_UcArrBc4, UcHashed(id.xy, k));
+    _UcOut[id.xy] = s;
+}
+
+// one corner's gradient (components in [-1, 1]) from one hash of the lattice point
+float3 UcGradient(int3 c)
+{
+    uint h = UcHash((uint)c.x * 73856093u ^ (uint)c.y * 19349663u ^ (uint)c.z * 83492791u);
+    return float3(h & 1023u, (h >> 10) & 1023u, (h >> 20) & 1023u) * (2.0 / 1023.0) - 1.0;
+}
+
+// one octave of 3D gradient noise (Perlin 2002's quintic fade; gradients by hash, no table)
+float UcNoise(float3 p)
+{
+    float3 i = floor(p);
+    float3 f = p - i;
+    int3 c = (int3)i;
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float n000 = dot(UcGradient(c), f);
+    float n100 = dot(UcGradient(c + int3(1, 0, 0)), f - float3(1, 0, 0));
+    float n010 = dot(UcGradient(c + int3(0, 1, 0)), f - float3(0, 1, 0));
+    float n110 = dot(UcGradient(c + int3(1, 1, 0)), f - float3(1, 1, 0));
+    float n001 = dot(UcGradient(c + int3(0, 0, 1)), f - float3(0, 0, 1));
+    float n101 = dot(UcGradient(c + int3(1, 0, 1)), f - float3(1, 0, 1));
+    float n011 = dot(UcGradient(c + int3(0, 1, 1)), f - float3(0, 1, 1));
+    float n111 = dot(UcGradient(c + int3(1, 1, 1)), f - float3(1, 1, 1));
+    float x00 = lerp(n000, n100, u.x), x10 = lerp(n010, n110, u.x), x01 = lerp(n001, n101, u.x), x11 = lerp(n011, n111, u.x);
+    return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
+}
+
+[numthreads(8, 8, 1)]
+void U2Noise(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    // one noise cell = 8 texels: neighbouring pixels share cells, as the field's octave reads do
+    float3 p = UcStart(id.xy) * 0.125;
+    float3 d = _UcStep.xyz * 0.125;
+    float s = 0.0;
+    [loop] for (int k = 0; k < UC_SAMPLES; k++)
+    {
+        s += UcNoise(p);
+        p += d;
+    }
+    _UcOut[id.xy] = s;
+}
+
+[numthreads(8, 8, 1)]
+void U3Layer(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    float fx = (float)id.x * (1.0 / 2048.0), fy = (float)id.y * (1.0 / 2048.0);
+    float4 x0 = float4(fx, fy, fx * fy, 1.0 - fx);
+    float4 x1 = float4(1.0 - fy, fx + fy, fx - fy, 0.5);
+    float4 x2 = x0.wzyx;
+    float4 x3 = x1.yxwz;
+    [loop] for (int k = 0; k < UC_SAMPLES; k++)
+    {
+        float y[16];
+        [unroll] for (int r = 0; r < 16; r++)
+            y[r] = max(0.0, _UcB[r >> 2][r & 3] + dot(_UcW[4 * r], x0) + dot(_UcW[4 * r + 1], x1) + dot(_UcW[4 * r + 2], x2) + dot(_UcW[4 * r + 3], x3));
+        x0 = float4(y[0], y[1], y[2], y[3]);
+        x1 = float4(y[4], y[5], y[6], y[7]);
+        x2 = float4(y[8], y[9], y[10], y[11]);
+        x3 = float4(y[12], y[13], y[14], y[15]);
+    }
+    _UcOut[id.xy] = dot(x0 + x1 + x2 + x3, 1.0);
+}
+
+[numthreads(8, 8, 1)]
+void U4Light(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    const float g = 0.85;
+    float3 p = UcStart(id.xy);
+    float tr = 1.0, l = 0.0;
+    [loop] for (int k = 0; k < UC_SAMPLES; k++)
+    {
+        float sigma = _UcVol.SampleLevel(uc_linear_repeat_sampler, p * UC_INV_N, 0);
+        tr *= exp(-0.37 * sigma);
+        // the scattering angle's cosine changes every step (so the phase cannot move out of the loop)
+        float mu = frac(sigma * 7.31 + (float)k * 0.137) * 2.0 - 1.0;
+        float d = 1.0 + g * g - 2.0 * g * mu;
+        float phase = (1.0 - g * g) / (12.566370614 * d * sqrt(d));
+        l += tr * sigma * phase;
+        p += _UcStep.xyz;
+    }
+    _UcOut[id.xy] = l;
+}
+
+[numthreads(8, 8, 1)]
+void U5Skip(uint3 id : SV_DispatchThreadID)
+{
+    if (UcOutside(id.xy)) return;
+    // a perspective ray per pixel (its direction varies over the screen), 1 texel long, no zero component
+    float2 uv = (float2(id.xy) + 0.5) / float2(_UcSize.xy) * 2.0 - 1.0;
+    float3 dir = normalize(float3(uv.x * 0.6 + 0.11, uv.y * 0.6 + 0.07, 1.0));
+    dir = sign(dir) * max(abs(dir), 1e-4);
+    float3 p = float3(17.3, 9.1, 0.4) + float3(uv * 64.0, 0.0);
+    float s = 0.0;
+    [loop] for (int k = 0; k < UC_SAMPLES; k++)
+    {
+        float3 cell = floor(p * (1.0 / UC_CELL));
+        int3 oc = (int3)cell & 31;
+        [branch] if (_UcOcc.Load(int4(oc, 0)) > 0.5)
+        {
+            s += _UcVol.SampleLevel(uc_linear_repeat_sampler, p * UC_INV_N, 0);
+            p += dir;
+        }
+        else
+        {
+            // the empty cell's exit along the ray, a hair beyond it
+            float3 bound = cell * UC_CELL + (dir > 0.0 ? UC_CELL : 0.0);
+            float3 t = (bound - p) / dir;
+            p += dir * (max(min(t.x, min(t.y, t.z)), 0.0) + 1e-3);
+        }
+    }
+    _UcOut[id.xy] = s;
+}

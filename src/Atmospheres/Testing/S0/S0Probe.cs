@@ -25,9 +25,9 @@ namespace ReDefinition.Atmospheres
     // enabled = False and the window; rows S0.pre.upscaler_off, S0.pre.flight.native_render); the product's s_v 3.5 is the base.
     //   pose.<id>        each S0 pose: placed, one segment window of >= 1 000 frames, a picture (records; T8's measured side)
     //   host.off_check   off: no buffer on the camera, no pass
-    // Cells of P10 stand in the list as "planned" with their plan estimate. P09's cells (V5.t3 capture, V5.t1b) are in S0Probe.Capture.cs. P11's cells (menu.raster, flight.fingerprint and the
-    // loading-screen sample before the menu) are in S0Probe.Raster.cs. THE CLOCK (S0Clock): the scenario counts from the main
-    // menu; a cell starts only if its planned seconds fit before the 17-minute hard end with the tail kept free; SeriesProbe's backstop at 19 min.
+    // P09's cells (V5.t3 capture, V5.t1b) are in S0Probe.Capture.cs. P11's cells (menu.raster, flight.fingerprint and the loading-screen
+    // sample before the menu) are in S0Probe.Raster.cs. P10's cell (menu.m2_kernels, the M2 unit kernels) is in S0Probe.Units.cs.
+    // THE CLOCK (S0Clock): the scenario counts from the main menu; a cell starts only if its planned seconds fit before the 17-minute hard end with the tail kept free; SeriesProbe's backstop at 19 min.
     // THE STUB RULE (S0Admission): every row, picture and sidecar of a view over P03's stub carries StubPlace.ViewDataLine; a verdict cell
     // (acceptance, T0, T1, M2) calls WeatherTexel.RequireGenerator and is refused on the stub. Our fog is off by start parameter, the old
     // layer pass, generator and painter off in A and B (cloudSource None, ownClouds 0, weatherEffects 0), no vsync, no frame cap.
@@ -217,6 +217,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.TerrainFingerprint: return FlightFingerprint(p);
                 case S0CellKind.Capture: return CaptureCell(view, p);
                 case S0CellKind.T1bReplay: return T1bCell(view, p);
+                case S0CellKind.UnitKernels: return UnitsCell(p);
                 default: return new ProbeWait[0];
             }
         }

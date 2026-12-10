@@ -104,5 +104,16 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.IsTrue(File.Exists(Path.Combine(Shaders, "ReDefinitionAtmospheresComposite.shader.meta")));
             Assert.IsTrue(File.Exists(Path.Combine(Shaders, "ReDefinitionAtmospheresFieldMarch.compute.meta")));
         }
+
+        // S0 P10: the M2 unit kernels are bundled (the game's S0Probe loads them by name), stand alone (no include) and have a .meta.
+        [TestMethod]
+        public void TheUnitKernelsAreBundled()
+        {
+            CollectionAssert.Contains(BundledCompute(), "G0UnitCost.compute");
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Closure(Path.Combine(Shaders, "G0UnitCost.compute"), files);
+            Assert.AreEqual(1, files.Count, "no include");
+            Assert.IsTrue(File.Exists(Path.Combine(Shaders, "G0UnitCost.compute.meta")));
+        }
     }
 }

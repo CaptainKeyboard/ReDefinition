@@ -207,11 +207,12 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 Assert.AreEqual(S0Purpose.Record, c.Purpose, c.Id + ": K1 runs on the stub, records only");
                 Assert.IsTrue(c.PlannedSeconds > 0.0 && !string.IsNullOrEmpty(c.PlanSource), c.Id);
                 if (c.ViewId != null) S0Views.Resolve(c.ViewId, ShellTopM, Sv);
-                if (!c.Built) CollectionAssert.Contains(new[] { "P09", "P10", "P11" }, c.Owner, c.Id);
-                else CollectionAssert.Contains(new[] { "P08", "P09", "P11" }, c.Owner, c.Id);
+                // S0 P10: every K1 cell is built now (the M2 cell was the last planned one)
+                Assert.IsTrue(c.Built, c.Id + " is built");
+                CollectionAssert.Contains(new[] { "P08", "P09", "P10", "P11" }, c.Owner, c.Id);
             }
             foreach (S0CellKind k in new[] { S0CellKind.DummyCalibrate, S0CellKind.Scene, S0CellKind.HostBuild, S0CellKind.OnOff, S0CellKind.DummySpread,
-                         S0CellKind.ResolutionSwitch, S0CellKind.PoseSegments, S0CellKind.HostOffCheck, S0CellKind.Planned })
+                         S0CellKind.ResolutionSwitch, S0CellKind.PoseSegments, S0CellKind.HostOffCheck, S0CellKind.UnitKernels })
                 Assert.IsTrue(kinds.Contains(k), "K1 has a " + k + " cell");
             foreach (string id in S0Views.PoseIds)
                 if (id != S0Views.V5StubNadir) Assert.IsTrue(ids.Contains("pose." + id), "a segment cell at " + id);

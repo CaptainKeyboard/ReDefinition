@@ -28,8 +28,9 @@ namespace ReDefinition.WeatherPlayer
     //                      one segment window between (the player's camera renders into its fixed 1280x720 target: times, not cost)
     //   pose.<id>          the S0 pose, settle, one window of 1 000 frames, a picture
     //   host.off_check     off, five frames
-    // Game-only parts the player cannot run (the scene switches, the held pod's placement, the game's load and quit) and the planned cells of
-    // P09 / P10 / P11 carry their sources' seconds (S0Cells, S0Budget: K-G0 full of 2026-12-04). The total: S0Budget.WholeStartSeconds of the
+    //   menu.m2_kernels    S0 P10: the M2 unit kernels (G0UnitCost from the bundle, P10UnitsScene.Measure), rows p08dry.m2.*
+    // Game-only parts the player cannot run (the scene switches, the held pod's placement, the game's load and quit) and the game-only cells
+    // of P09 / P11 carry their sources' seconds (S0Cells, S0Budget: K-G0 full of 2026-12-04). The total: S0Budget.WholeStartSeconds of the
     // scenario (measured + game-only + planned) <= 20 min, and the scenario <= 17 min.
     // Rows: p08dry.cell.<id>.s (measured or carried), .source; p08dry.k1_scenario_min, p08dry.k1_whole_start_min (bars 17, 20).
     // -mode scene -scene p08-dry -atmoBundle <atmospheres.shaders> -tablesDir <folder>. KSP is not involved.
@@ -123,8 +124,11 @@ namespace ReDefinition.WeatherPlayer
                         source = "game only (the PQS; S0 P11): " + cell.PlanSource;
                         carried = cell.PlannedSeconds;
                         break;
+                    case S0CellKind.UnitKernels:
+                        yield return Units();
+                        break;
                     default:
-                        // S0CellKind.Planned (P10) and the game-only cells of P09 (V5.t3 capture, V5.t1b replay on the flight camera; their player
+                        // S0CellKind.Planned (none left in K1 since P10) and the game-only cells of P09 (V5.t3 capture, V5.t1b replay on the flight camera; their player
                         // counterparts are p09-capture / p09-replay): their planned seconds are carried
                         source = (cell.Kind == S0CellKind.Planned ? "planned (" + cell.Owner + " not built): " : "game only (" + cell.Owner + "), planned seconds: ")
                                  + cell.PlanSource;
@@ -325,6 +329,30 @@ namespace ReDefinition.WeatherPlayer
                 UnityEngine.Object.Destroy(tex);
             }
             yield return Frames(1);
+        }
+
+        // menu.m2_kernels (S0 P10): the game's unit-kernel host from the same bundle, every pixel count at the game cell's frames and cap
+        // (G0UnitTable), the rows of p10-units under p08dry.m2.; its seconds replace the cell's planned 150 s in the dry run.
+        private IEnumerator Units()
+        {
+            string error;
+            G0UnitCost units = G0UnitCost.Create(out error);
+            Sink.Flag("p08dry.m2.compute_loaded", units != null);
+            if (units == null)
+            {
+                Debug.Log("WEATHERPLAYER p08dry: m2 " + error);
+                yield break;
+            }
+            Sink.Info("p08dry.m2.setup_s", units.SetupSeconds);
+            int frame = 0;
+            foreach (G0UnitResolution res in G0UnitTable.Resolutions)
+            {
+                var run = new P10UnitsScene.UnitRun();
+                yield return P10UnitsScene.Measure(units, res, frame, G0UnitTable.FramesPerResolution, G0UnitTable.CapSeconds(res), false, -1, run);
+                frame = run.NextFrame;
+                P10UnitsScene.Report(Sink, "p08dry.m2.", res, run, units.Active, null);
+            }
+            units.Dispose();
         }
 
         private IEnumerator Calibrate()
