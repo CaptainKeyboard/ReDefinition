@@ -16,6 +16,9 @@
     "maxMinutes": { "type": "number", "minimum": 1, "maximum": 20, "description": "Per start; the runner ends the game after this long. Never above 20." },
     "freeMemoryGb": { "type": "number", "minimum": 9, "description": "The free memory the start needs (owner 2026-11-26: 9 GB by default)." },
     "plannedStarts": { "type": "integer", "minimum": 1, "description": "The starts master plan 9.3 plans for this series (without repeats)." },
+    "minFreeDiskGb": { "type": "number", "minimum": 0, "description": "The free disk space the KSP folder's drive needs before a start (S0-PLAN 3: 40 GB on C:); the preflight and the run refuse below it." },
+    "nativeCost": { "type": "boolean", "description": "S0 (DECISIONS D-S0-BASE): the series measures cloud cost at NATIVE 1920x1080 without upscaler: the preflight FAILs a start whose effective pins do not set the main mod's enabled = false, the 1920x1080 window and FULLSCREEN false." },
+    "fieldTablesWarm": { "type": "boolean", "description": "S0 (DECISIONS D-TABLES-1): before the snapshot the runner warms the field-tables store MAINREPO/.local/work/s0/field-tables (dotnet test of tests/ReDefinition.Tests -c Release -p:DeployToGameData=false --filter FullyQualifiedName~S0TablesWarmUp with REDEFINITION_S0_TABLES_DIR, called directly, not through tools/dotnet_test.py, which waits on the runner's own exclusive lock; a 900 s limit; it fails without a fresh warm-up.txt naming a tables file in the store), copies the store into the game's Atmospheres/PluginData/field-tables after the side files are cleaned, and copies a table file the game wrote back into the store after the start." },
     "bundle": { "type": "boolean", "description": "The series needs the shader bundle: the runner builds build/atmospheres.shaders with Unity in batch mode inside the unity lock after the DLL build, and refuses when it is missing afterwards." },
     "settings": { "type": "array", "items": { "$ref": "#/definitions/settingsFile" }, "description": "Settings the series pins for every start: per file, keys that must already stand in it and the values they get. The runner writes them after the Medium profile is applied and the snapshot restores the files byte for byte afterwards (never edit the installed files by hand)." },
     "expectProbeLine": { "type": "boolean", "description": "Whether the log must carry 'Probe: PASSED' and no 'Probe: FAILED' (default true)." },
@@ -45,7 +48,7 @@
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
         "description": { "type": "string" },
-        "disableMods": { "type": "array", "items": { "enum": ["EVE", "Scatterer", "Deferred", "TUFX", "Parallax", "Trajectories"] }, "description": "The mods whose GameData folders are moved away for this start." },
+        "disableMods": { "type": "array", "items": { "enum": ["EVE", "Scatterer", "Deferred", "TUFX", "Parallax", "Trajectories", "OwnCloudsCfg"] }, "description": "The mods whose GameData folders are moved away for this start. OwnCloudsCfg is a file, not a mod: the shipped GameData/ReDefinition/Atmospheres/Clouds/Clouds-Kerbin.cfg (S0-PLAN 3: moved out by the runner's mod set and restored)." },
         "productSwitches": { "type": "object", "description": "As the series-level key, for this start only (merged over the series': a key in both takes the start's value)." },
         "variants": { "type": "array", "items": { "type": "string" }, "description": "Variants the probe switches inside this one start (-atmoVariants a,b)." },
         "judgesGround": { "type": "boolean", "description": "As the series-level key, for this start only." },
@@ -80,7 +83,8 @@
       "properties": {
         "from": { "type": "string", "description": "A file or folder relative to the KSP folder." },
         "to": { "type": "string", "description": "Relative to the worktree (tests/data/...)." },
-        "optional": { "type": "boolean" }
+        "optional": { "type": "boolean" },
+        "capGb": { "type": "number", "minimum": 0, "description": "A folder item with a cap is copied into its own sub-folder per start (<time>-<start>) below 'to', and after the copy the oldest files of THAT sub-folder are removed until it holds at most this many GB (S0-PLAN 3, C rule 20: captures capped at 10 GB); earlier starts' folders are never pruned." }
       }
     },
     "row": {

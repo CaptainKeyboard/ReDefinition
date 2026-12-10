@@ -81,7 +81,16 @@ MOD_FOLDERS = {
     # Throws a NullReferenceException every few seconds in the flight scene (RealMaxAtmosphereAltitude, 96 a run in K-T2 start 42): CPU load that hides GPU cost.
     "Trajectories": ["Trajectories"],
     "Parallax": ["ParallaxContinued", "Parallax_StockPlanetTextures", "Parallax_StockScatterTextures", "Parallax_StockTerrainTextures"],
+    # S0-PLAN 3 (K-START PRECONDITIONS): the shipped cloud config of the old layer pass moved out for every S0 start and restored. A file under
+    # a folder that stays: the store keeps its relative path (ModSets creates the folders and removes them again).
+    "OwnCloudsCfg": ["ReDefinition/Atmospheres/Clouds/Clouds-Kerbin.cfg"],
 }
+
+# S0 (DECISIONS D-TABLES-1): the game host's tables cache, and the store the runner warms before a start (in the main repository's .local).
+FIELD_TABLES_REL = "GameData/ReDefinition/Atmospheres/PluginData/field-tables"
+FIELD_TABLES_STORE_REL = (".local", "work", "s0", "field-tables")
+FIELD_TABLES_VAR = "REDEFINITION_S0_TABLES_DIR"
+FIELD_TABLES_TEST = "FullyQualifiedName~S0TablesWarmUp"
 
 # What a build deploys and what the worktree built: (worktree file, file in the KSP folder).
 BUILD_ARTIFACTS = [
@@ -663,6 +672,7 @@ class ModSets:
                 src = os.path.join(self.ksp, "GameData", folder)
                 dst = os.path.join(self.store, folder)
                 if os.path.exists(src):
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)  # an entry below GameData's top level (OwnCloudsCfg)
                     os.rename(src, dst)
                     moved.append([folder, name])
                     self._write(moved)
@@ -685,9 +695,17 @@ class ModSets:
             if os.path.exists(src):
                 if os.path.exists(dst):
                     raise Refusal("cannot put back %s: %s exists" % (folder, dst))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
                 os.rename(src, dst)
                 back.append(folder)
         os.remove(self.journal)
+        # the folders an entry below GameData's top level left in the store (empty after the moves back)
+        for r, dirs, names in os.walk(self.store, topdown=False):
+            if not names and not os.listdir(r) and os.path.normcase(r) != os.path.normcase(self.store):
+                try:
+                    os.rmdir(r)
+                except OSError:
+                    pass
         try:
             os.rmdir(self.store)
         except OSError:
@@ -937,6 +955,99 @@ def plan_args(name, st):
     return args
 
 
+def warm_tables_command(repo, dotnet):
+    """The S0 tables warm-up (D-TABLES-1): the env-gated test S0TablesWarmUp, built in Release without deploy. dotnet test is called
+    directly, not through tools/dotnet_test.py, which waits while an exclusive lock is held (the runner holds it)."""
+    project = os.path.join(repo, "tests", "ReDefinition.Tests", "ReDefinition.Tests.csproj")
+    return [dotnet, "test", project, "-c", "Release", "-p:DeployToGameData=false", "--filter", FIELD_TABLES_TEST]
+
+
+WARM_TABLES_TIMEOUT_S = 900  # the test build + a cold calibration took 120 s on 2026-12-10 (112.6 s calibration); ~7x margin
+
+
+def warm_tables_result(store, since):
+    """Whether the warm-up wrote its note after `since` and the tables file it names stands in the store: (ok, why)."""
+    note = os.path.join(store, "warm-up.txt")
+    if not os.path.isfile(note) or os.path.getmtime(note) < since:
+        return False, "no warm-up note written (did the filter match the test?)"
+    with open(note, "r", encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"file (field-tables-[0-9a-f]{16}\.bin)", text)
+    if not m or not os.path.isfile(os.path.join(store, m.group(1))):
+        return False, "the note names no tables file in the store: " + text.strip()
+    return True, text.strip()
+
+
+def warm_tables(repo, dotnet, store, run=subprocess.run, timeout=WARM_TABLES_TIMEOUT_S):
+    """Runs the warm-up into the store (P08-CHECK N3: with a time limit; exit 0 counts only with a fresh note and its tables file).
+    Returns 0 or a non-zero code (124 on the time limit, 3 when no test wrote the note)."""
+    os.makedirs(store, exist_ok=True)
+    env = dict(os.environ)
+    env[FIELD_TABLES_VAR] = store
+    since = time.time() - 1.0
+    try:
+        code = run(warm_tables_command(repo, dotnet), cwd=repo, env=env, timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        print("tables warm-up: no end within %d s" % timeout, flush=True)
+        return 124
+    if code != 0:
+        return code
+    ok, why = warm_tables_result(store, since)
+    print("tables warm-up: " + why, flush=True)
+    return 0 if ok else 3
+
+
+def tables_into_game(store, ksp):
+    """Copies the store's table files into the game's cache folder (after the side files were cleaned). Returns the names copied."""
+    dst = os.path.join(ksp, *FIELD_TABLES_REL.split("/"))
+    copied = []
+    if not os.path.isdir(store):
+        return copied
+    for name in sorted(os.listdir(store)):
+        if name.startswith("field-tables-") and name.endswith(".bin"):
+            os.makedirs(dst, exist_ok=True)
+            shutil.copy2(os.path.join(store, name), os.path.join(dst, name))
+            copied.append(name)
+    return copied
+
+
+def tables_back_to_store(ksp, store):
+    """Copies a table file the game wrote (a miss in the game) into the store, before the snapshot removes it. Returns the names copied."""
+    src = os.path.join(ksp, *FIELD_TABLES_REL.split("/"))
+    copied = []
+    if not os.path.isdir(src):
+        return copied
+    for name in sorted(os.listdir(src)):
+        if name.startswith("field-tables-") and name.endswith(".bin") and not os.path.exists(os.path.join(store, name)):
+            os.makedirs(store, exist_ok=True)
+            shutil.copy2(os.path.join(src, name), os.path.join(store, name))
+            copied.append(name)
+    return copied
+
+
+def free_disk_gb(path):
+    """The free space of the drive that holds path, GiB."""
+    return shutil.disk_usage(path).free / float(1024 ** 3)
+
+
+def prune_oldest(folder, cap_bytes):
+    """Removes the oldest files of a folder (by modification time, then name) until it holds at most cap_bytes. Returns the paths removed."""
+    files = []
+    for r, _d, names in os.walk(folder):
+        for n in names:
+            p = os.path.join(r, n)
+            files.append((os.path.getmtime(p), p, os.path.getsize(p)))
+    total = sum(f[2] for f in files)
+    removed = []
+    for _t, p, size in sorted(files):
+        if total <= cap_bytes:
+            break
+        os.remove(p)
+        total -= size
+        removed.append(p)
+    return removed
+
+
 class Runner:
     def __init__(self, repo, ksp, mainrepo, who="series", dotnet=DEFAULT_DOTNET, hooks=None, log=print):
         self.repo = repo
@@ -961,6 +1072,10 @@ class Runner:
         # The clock of the phase timing, and the log Unity writes the bundle build into.
         self.clock = h.get("clock", time.time)
         self.bundle_log = h.get("bundle_log", os.path.join(repo, "build", "atmospheres-bundle.log"))
+        # S0: the tables warm-up (D-TABLES-1), its store, and the free disk space of the game's drive (S0-PLAN 3: >= 40 GB).
+        self.tables_store = h.get("tables_store", os.path.join(mainrepo, *FIELD_TABLES_STORE_REL))
+        self.warm_tables = h.get("warm_tables", lambda store: warm_tables(repo, dotnet, store))
+        self.free_disk = h.get("free_disk", lambda: free_disk_gb(ksp))
         # The phases before the runner (lock wait, preflight), set by cmd_run: seconds each.
         self.lead_phases = []
 
@@ -1042,6 +1157,19 @@ class Runner:
         # The run's phases before the first game start; the first start's record carries them, so that its table is the whole story.
         run_phases = list(self.lead_phases)
         idle_warnings = []
+        need_disk = defn.get("minFreeDiskGb")
+        if need_disk is not None:
+            disk = self.free_disk()
+            if disk < need_disk:
+                raise Refusal("only %.1f GB are free on the game's drive (%g needed, S0-PLAN 3)" % (disk, need_disk))
+        if defn.get("fieldTablesWarm"):
+            # BEFORE the deploying build: the warm-up's Release build writes the same build/ folder, which the Debug build then overwrites and
+            # deploys, so that the hash check compares the deployed build (D-TABLES-1: the runner warms the cache before K1).
+            t = self.clock()
+            code = self.warm_tables(self.tables_store)
+            run_phases.append(("tables warm-up", self.clock() - t))
+            if code != 0:
+                raise Refusal("the field-tables warm-up failed (exit %s): %s" % (code, " ".join(warm_tables_command(self.repo, self.dotnet))))
         t = self.clock()
         code = self.build()
         run_phases.append(("build", self.clock() - t))
@@ -1102,6 +1230,10 @@ class Runner:
                             self.log("pinned for %s: %s" % (st["id"], line))
                         modsets.disable(st.get("disableMods", []))
                         removed = clean_side_files(self.ksp)
+                        if defn.get("fieldTablesWarm"):
+                            warmed = tables_into_game(self.tables_store, self.ksp)
+                            self.log("start %s: field tables from the store: %s" % (st["id"], ", ".join(warmed) or "none"))
+                            info["tables_in"] = warmed
                         need = defn.get("freeMemoryGb", 9)
                         free = self.free_gb()
                         if free < need:
@@ -1143,8 +1275,13 @@ class Runner:
                         report["warnings"] += ["%s: %s" % (st["id"], w) for w in warnings]
                         if how.startswith("timeout") or how.startswith("aborted"):
                             failures.append(("start@" + st["id"], how))
-                        self.collect(defn, report)
+                        self.collect(defn, report, "%s-%s" % (stamp, st["id"]))
                     finally:
+                        if defn.get("fieldTablesWarm"):
+                            try:
+                                info["tables_back"] = tables_back_to_store(self.ksp, self.tables_store)
+                            except OSError as e:
+                                report["warnings"].append("%s: the game's table files could not be kept (%s)" % (st["id"], e))
                         if c1 is not None:
                             phases.append(("collect / report", self.clock() - c1))
                         self.log(format_phases(phases, "start %s phases" % st["id"]))
@@ -1182,12 +1319,17 @@ class Runner:
             json.dump(report, f, indent=1)
         return report
 
-    def collect(self, defn, report):
+    def collect(self, defn, report, start_folder=None):
         for item in defn.get("collect", []):
             src = os.path.join(self.ksp, *item["from"].split("/"))
             # Paths under .local/ belong to the main repository (the worktrees have none); everything else is the worktree's.
             base = self.mainrepo if item["to"].startswith(".local/") else self.repo
             dst = os.path.join(base, *item["to"].split("/"))
+            # A capped item goes into its own folder per start (<time>-<start>), and the cap prunes only that folder: earlier starts'
+            # sidecars, pictures and baselines are never removed (P08-CHECK N5).
+            capped = item.get("capGb") is not None and bool(start_folder) and os.path.isdir(src)
+            if capped:
+                dst = os.path.join(dst, start_folder)
             if not os.path.exists(src):
                 if not item.get("optional"):
                     report["warnings"].append("collect: %s is missing" % item["from"])
@@ -1203,6 +1345,10 @@ class Runner:
                         report["warnings"].append("collect: %s could not be copied to %s (%s)" % (rel, item["to"], e))
                         continue
                     collected.append({"file": rel, "to": item["to"], "bytes": os.path.getsize(target)})
+                if capped:
+                    pruned = prune_oldest(dst, int(item["capGb"] * 1024 ** 3))
+                    if pruned:
+                        report["warnings"].append("collect: %d oldest file(s) of %s removed (cap %g GB)" % (len(pruned), item["to"], item["capGb"]))
             else:
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
@@ -1796,6 +1942,88 @@ def _selftest():
         t14 = time.time()
         how, code = launch_game(root, [flog], 55, flog, exe_prefix=[sys.executable, script], poll=0.1)
         check("launch_game kills the game on the guard and says why", how.startswith("aborted: ") and time.time() - t14 < 30, how)
+
+        # 15. S0 P08: the mod set of a single file below GameData's top level (OwnCloudsCfg), the field-tables store in and out, the cap of a
+        # collected folder, the warm-up's command.
+        k15 = os.path.join(root, "ksp15")
+        cfg = os.path.join(k15, "GameData", "ReDefinition", "Atmospheres", "Clouds", "Clouds-Kerbin.cfg")
+        write(cfg, "CLOUDS { }\n")
+        write(os.path.join(k15, "GameData", "ReDefinition", "Atmospheres", "Clouds", "Other.cfg"), "x\n")
+        ms = ModSets(k15, lambda: False)
+        moved = ms.disable(["OwnCloudsCfg"])
+        check("OwnCloudsCfg moves only Clouds-Kerbin.cfg out", moved == [["ReDefinition/Atmospheres/Clouds/Clouds-Kerbin.cfg", "OwnCloudsCfg"]]
+              and not os.path.exists(cfg) and os.path.isfile(os.path.join(k15, "GameData", "ReDefinition", "Atmospheres", "Clouds", "Other.cfg")))
+        ms.restore()
+        check("OwnCloudsCfg comes back and the store is gone", os.path.isfile(cfg) and not os.path.exists(os.path.join(k15, DISABLED_DIR)))
+        store15 = os.path.join(root, "store15")
+        write(os.path.join(store15, "field-tables-00000000000000aa.bin"), b"tables", True)
+        write(os.path.join(store15, "warm-up.txt"), "note\n")
+        into = tables_into_game(store15, k15)
+        game_tables = os.path.join(k15, *FIELD_TABLES_REL.split("/"))
+        check("the store's table files go into the game's cache folder", into == ["field-tables-00000000000000aa.bin"]
+              and os.path.isfile(os.path.join(game_tables, "field-tables-00000000000000aa.bin")) and not os.path.exists(os.path.join(game_tables, "warm-up.txt")))
+        write(os.path.join(game_tables, "field-tables-00000000000000bb.bin"), b"game miss", True)
+        back = tables_back_to_store(k15, store15)
+        check("a table file the game wrote comes back into the store, the others stay", back == ["field-tables-00000000000000bb.bin"]
+              and os.path.isfile(os.path.join(store15, "field-tables-00000000000000bb.bin")))
+        cap15 = os.path.join(root, "cap15")
+        for i, n in enumerate(("a.png", "b.png", "c.json")):
+            write(os.path.join(cap15, n), b"x" * 100, True)
+            os.utime(os.path.join(cap15, n), (1000000 + i, 1000000 + i))
+        gone = prune_oldest(cap15, 150)
+        check("the cap removes the oldest files first", [os.path.basename(p) for p in gone] == ["a.png", "b.png"]
+              and os.path.isfile(os.path.join(cap15, "c.json")))
+        cmd15 = warm_tables_command(repo, "dotnet")
+        check("the warm-up builds without deploy and runs only the warm-up", "-p:DeployToGameData=false" in cmd15 and FIELD_TABLES_TEST in cmd15
+              and "dotnet_test.py" not in " ".join(cmd15))
+        # P08-CHECK N3: the warm-up's time limit and its proof of work
+        class _Done:
+            def __init__(self, code):
+                self.returncode = code
+        wstore = os.path.join(root, "wstore15")
+
+        def run_nothing(cmd, **kw):
+            return _Done(0)
+
+        def run_hangs(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+        def run_writes(cmd, **kw):
+            store = kw["env"][FIELD_TABLES_VAR]
+            write(os.path.join(store, "field-tables-00000000000000cc.bin"), b"t", True)
+            write(os.path.join(store, "warm-up.txt"), "S0 tables warm-up: hit; definition hash 0; file field-tables-00000000000000cc.bin; 1.0 s\n")
+            return _Done(0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            c_none = warm_tables(repo, "dotnet", wstore, run=run_nothing)
+            c_hang = warm_tables(repo, "dotnet", wstore, run=run_hangs, timeout=1)
+            c_ok = warm_tables(repo, "dotnet", wstore, run=run_writes)
+        check("the warm-up fails when no test wrote its note (filter matched nothing)", c_none == 3, str(c_none))
+        check("the warm-up fails on its time limit", c_hang == 124, str(c_hang))
+        check("the warm-up passes with a fresh note and its tables file", c_ok == 0, str(c_ok))
+        # P08-CHECK N5: the collect cap prunes only this start's folder
+        kc = os.path.join(root, "kspc15")
+        mc = os.path.join(root, "mainc15")
+        for n in ("a.png", "b.png"):
+            write(os.path.join(kc, "GameData", "s0", n), b"y" * 100, True)
+        old = os.path.join(mc, ".local", "work", "s0", "series", "K-S0", "20261201-000000-k1", "old.json")
+        write(old, b"z" * 500, True)
+        rc = Runner(repo, kc, mc, hooks={"vm": object()}, log=lambda *a: None)
+        rep15 = {"warnings": []}
+        rc.collect({"collect": [{"from": "GameData/s0", "to": ".local/work/s0/series/K-S0", "capGb": 150.0 / 1024 ** 3}]}, rep15, "20261210-120000-k1")
+        newdir = os.path.join(mc, ".local", "work", "s0", "series", "K-S0", "20261210-120000-k1")
+        check("the collect cap keeps earlier starts and caps this start's own folder",
+              os.path.isfile(old) and os.path.isdir(newdir) and sum(os.path.getsize(os.path.join(newdir, n)) for n in os.listdir(newdir)) <= 150)
+        ok15, errs15 = True, []
+        try:
+            d15, errs15 = load_series(DEFAULT_REPO, "K-S0")
+            pins15 = {e["file"]: e["set"] for e in effective_settings(d15, d15["starts"][0])}
+            ok15 = not errs15 and d15.get("fieldTablesWarm") is True and d15.get("minFreeDiskGb") == 40 and d15.get("nativeCost") is True \
+                and "OwnCloudsCfg" in d15["starts"][0].get("disableMods", []) \
+                and pins15.get("GameData/ReDefinition/Main/PluginData/settings.cfg", {}).get("enabled") is False \
+                and pins15.get("settings.cfg", {}).get("SCREEN_RESOLUTION_WIDTH") == 1920 and pins15.get("settings.cfg", {}).get("SCREEN_RESOLUTION_HEIGHT") == 1080
+        except Refusal as e:
+            ok15, errs15 = False, [str(e)]
+        check("K-S0 is valid: warm-up, 40 GB, cloud config out, native 1920x1080 without upscaler (D-S0-BASE)", ok15, "; ".join(errs15))
     finally:
         shutil.rmtree(root, ignore_errors=True)
     print("selftest: %s" % ("PASSED" if not failures else "FAILED (%s)" % ", ".join(failures)))

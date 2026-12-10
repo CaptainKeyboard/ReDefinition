@@ -1,0 +1,8 @@
+# S0 package P08 (S0 probe, series, views, segments): the engine-free parts of the game's S0 probe that the player's dry run of the K1 cell
+# list walks (tests/WeatherPlayer/Assets/Runner/P08DryScene.cs, p08-dry): the views as data, the cell list with the A-B-A-B schedule, the
+# start's clock and sizing, the stub label / RequireGenerator rule, and G0's batch means. The renderer, frame core and loader come through
+# P07.txt; FieldSlicePoses, StubPlace and WeatherStateRecord through FS1.txt / S0P04.txt / S0P05.txt.
+src/Atmospheres/Testing/S0/S0Views.cs
+src/Atmospheres/Testing/S0/S0Cells.cs
+src/Atmospheres/Testing/S0/S0Admission.cs
+src/Atmospheres/Testing/Census/G0Stats.cs

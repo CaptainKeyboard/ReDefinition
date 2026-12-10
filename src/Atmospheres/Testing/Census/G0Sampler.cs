@@ -22,6 +22,11 @@ namespace ReDefinition.Atmospheres
     internal struct G0GpuSample
     {
         internal double Time, PresentToPresentMs, SpanMs, DummyMs, PairMs, BracketMs;
+        // S0 P08: the named segments of a pass (G0Sampler.MarkSegment): Segments[k] = the GPU ms from the segment marker before k to marker k
+        // (NaN where marker k or its predecessor is missing), SegmentSpanMs = the first segment marker to the last; null / NaN in a frame
+        // without segment markers.
+        internal double[] Segments;
+        internal double SegmentSpanMs;
     }
 
     // The samples of one window.
@@ -69,6 +74,28 @@ namespace ReDefinition.Atmospheres
             }
             return G0Stats.BatchMeans(t, v, Start, Math.Max(1e-6, Seconds));
         }
+
+        // The batch means of segment k (S0 P08), and of the span from the first segment marker to the last.
+        internal double[] SegmentBatches(int k)
+        {
+            return GpuBatches(g => g.Segments != null && k >= 0 && k < g.Segments.Length ? g.Segments[k] : double.NaN);
+        }
+
+        internal double[] SegmentSpanBatches()
+        {
+            return GpuBatches(g => g.SegmentSpanMs);
+        }
+
+        // The GPU frames of the window that carried segment k.
+        internal int SegmentFrames(int k)
+        {
+            int n = 0;
+            foreach (G0GpuSample g in Gpu)
+            {
+                if (g.Segments != null && k >= 0 && k < g.Segments.Length && !double.IsNaN(g.Segments[k])) n++;
+            }
+            return n;
+        }
     }
 
     // The in-process timer of the measured base (P9-v4 3.1, method (a) plus GPU timestamps; PresentMon is not installed): per frame the
@@ -103,6 +130,8 @@ namespace ReDefinition.Atmospheres
         internal const int PresentId = 1;
         internal const int FrameBeginId = 900001, DummyBeginId = 900002, DummyEndId = 900003, PairBeginId = 900004, PairEndId = 900005;
         internal const int BracketBeginId = 900006, BracketEndId = 900007;
+        // S0 P08: the segment markers of a pass (FieldHostRenderer.SegmentMark: index 0 before the first pass, i after pass i), at 900100 + i.
+        internal const int SegmentBaseId = 900100, SegmentSlots = 16;
         private const int Capacity = 4096;
 
         private static G0Sampler instance;
@@ -361,6 +390,7 @@ namespace ReDefinition.Atmospheres
             GpuFramesRead++;
             if (!recording) return;
             double present = readIds[count - 1] == PresentId ? readMs[count - 1] : double.NaN;
+            double span;
             gpu.Add(new G0GpuSample
             {
                 Time = NowSeconds(),
@@ -368,8 +398,40 @@ namespace ReDefinition.Atmospheres
                 SpanMs = Between(count, FrameBeginId, PresentId),
                 DummyMs = Between(count, DummyBeginId, DummyEndId),
                 PairMs = Between(count, PairBeginId, PairEndId),
-                BracketMs = Between(count, BracketBeginId, BracketEndId)
+                BracketMs = Between(count, BracketBeginId, BracketEndId),
+                Segments = SegmentsOf(readIds, readMs, count, out span),
+                SegmentSpanMs = span
             });
+        }
+
+        // The segments of the frame read (S0 P08): per segment marker the ms from the segment marker before it; null where the frame has none.
+        internal static double[] SegmentsOf(int[] ids, float[] ms, int count, out double span)
+        {
+            double[] seg = null;
+            span = double.NaN;
+            double first = double.NaN, prev = double.NaN;
+            for (int i = 0; i < count; i++)
+            {
+                int k = ids[i] - SegmentBaseId;
+                if (k < 0 || k >= SegmentSlots) continue;
+                if (seg == null)
+                {
+                    seg = new double[SegmentSlots];
+                    for (int j = 0; j < SegmentSlots; j++) seg[j] = double.NaN;
+                }
+                double t = ms[i] >= 0f ? ms[i] : double.NaN;
+                seg[k] = t - prev;
+                if (double.IsNaN(first)) first = t;
+                prev = t;
+                span = t - first;
+            }
+            return seg;
+        }
+
+        // Puts segment marker k into a buffer (FieldHostRenderer.SegmentMark); nothing without the proxy.
+        internal void MarkSegment(CommandBuffer buffer, int k)
+        {
+            if (markerFunc != IntPtr.Zero && k >= 0 && k < SegmentSlots) buffer.IssuePluginEvent(markerFunc, SegmentBaseId + k);
         }
 
         // The milliseconds from the first marker of id a to the first marker of id b after it, in the frame read; NaN where one is missing.

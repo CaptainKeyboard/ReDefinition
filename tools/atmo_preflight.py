@@ -15,7 +15,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gpu_lock  # noqa: E402
-from atmo_series import (BUILD_ARTIFACTS, BUNDLE, DEFAULT_DOTNET, DEFAULT_REPO, DISABLED_DIR, MOD_FOLDERS, PROFILE_CACHE_REL,  # noqa: E402
+from atmo_series import (BUILD_ARTIFACTS, BUNDLE, DEFAULT_DOTNET, DEFAULT_REPO, DISABLED_DIR, FIELD_TABLES_STORE_REL, MOD_FOLDERS,  # noqa: E402
+                         PROFILE_CACHE_REL,
                          Refusal, Snapshot, apply_settings, free_memory_gb, is_texture_cache_file, ksp_running_tasklist, load_series,
                          plan_args, settings_text, sha256, tree_files, effective_settings, merge_settings)
 
@@ -242,6 +243,42 @@ def pf_ram(free_gb, need, states):
     if "Running" in (states.get("gameserver") or ""):
         return [(WARN, "free RAM", "%.1f GB free, %g needed; the gameserver VM runs and is stopped first, the run checks again" % (free_gb, need))]
     return [(FAIL, "free RAM", "%.1f GB free, %g needed; close Rider, OneDrive, Toolbox, Edge" % (free_gb, need))]
+
+
+def pf_disk(defn, free_gb):
+    """S0-PLAN 3: the free disk space of the game's drive a series asks for (minFreeDiskGb); no key, no check."""
+    need = defn.get("minFreeDiskGb")
+    if need is None:
+        return [(PASS, "free disk", "the series asks for none")]
+    if free_gb >= need:
+        return [(PASS, "free disk", "%.1f GB free, %g needed" % (free_gb, need))]
+    return [(FAIL, "free disk", "%.1f GB free on the game's drive, %g needed (S0-PLAN 3)" % (free_gb, need))]
+
+
+NATIVE_COST_PINS = {"GameData/ReDefinition/Main/PluginData/settings.cfg": {"enabled": "false"},
+                    "settings.cfg": {"SCREEN_RESOLUTION_WIDTH": "1920", "SCREEN_RESOLUTION_HEIGHT": "1080", "FULLSCREEN": "false"}}
+
+
+def pf_native_cost(defn, st, effective):
+    """DECISIONS D-S0-BASE: a nativeCost series measures cloud cost at native 1920x1080 without upscaler: the start's effective pins must
+    switch the main mod's upscaler off and set the 1920x1080 window."""
+    if not defn.get("nativeCost"):
+        return [(PASS, "native cost base [%s]" % st["id"], "the series asks for none")]
+    pins = {e["file"]: {k: str(v).lower() for k, v in e["set"].items()} for e in effective or []}
+    missing = ["%s %s = %s" % (f, k, v) for f, keys in NATIVE_COST_PINS.items() for k, v in keys.items() if pins.get(f, {}).get(k) != v.lower()]
+    if missing:
+        return [(FAIL, "native cost base [%s]" % st["id"], "D-S0-BASE needs the pins " + "; ".join(missing))]
+    return [(PASS, "native cost base [%s]" % st["id"], "native 1920x1080, the upscaler off (D-S0-BASE)")]
+
+
+def pf_field_tables(defn, store):
+    """D-TABLES-1: a series that warms the field-tables cache: the store's files (the run warms it before the build in any case)."""
+    if not defn.get("fieldTablesWarm"):
+        return [(PASS, "field tables warm-up", "the series has none")]
+    names = sorted(n for n in os.listdir(store) if n.startswith("field-tables-") and n.endswith(".bin")) if os.path.isdir(store) else []
+    if names:
+        return [(PASS, "field tables warm-up", "store %s holds %s; the run's warm-up confirms the key (a hit takes the bakes' seconds)" % (store, ", ".join(names)))]
+    return [(INFO, "field tables warm-up", "store %s is empty: the run's warm-up calibrates first (~255 s plus the test build, before the game starts)" % store)]
 
 
 def pf_locks(who, readers, now=None):
@@ -602,6 +639,7 @@ def run_preflight(repo, name, only_start, ksp, mainrepo, who, hooks=None, script
     for st in starts:
         results += pf_pins(ksp, profile_cache, st.get("settings"), st["id"])
         results += pf_resolution(st, effective_settings(defn, st))
+        results += pf_native_cost(defn, st, effective_settings(defn, st))
     results += pf_snapshot_selftest(merge_settings(defn.get("settings"), *[s.get("settings") for s in starts]))
     results += pf_ksp_running(h.get("ksp_running", ksp_running_tasklist)())
     results += pf_orphans(h.get("processes", list_processes)(), ksp)
@@ -619,6 +657,8 @@ def run_preflight(repo, name, only_start, ksp, mainrepo, who, hooks=None, script
     results += pf_profile_cache(profile_cache)
     results += pf_atmospheres_tier(ksp)
     results += pf_pictures(repo, ksp, mainrepo, defn, h.get("free_bytes"))
+    results += pf_disk(defn, h.get("free_disk", lambda: shutil.disk_usage(nearest_existing(ksp)).free / float(1024 ** 3))())
+    results += pf_field_tables(defn, h.get("tables_store", os.path.join(mainrepo, *FIELD_TABLES_STORE_REL)))
     for st in starts:
         results += pf_scene_path(defn, st)
         results += pf_product_switches(repo, ksp, defn, st)
@@ -755,6 +795,20 @@ def selftest(check):
         check("preflight RAM: 16 GB of 12 PASS", status(pf_ram(16, 12, states)) == PASS)
         check("preflight RAM: 8 GB of 12 FAILs", status(pf_ram(8, 12, states)) == FAIL)
         check("preflight RAM: 8 GB with the gameserver running WARNs", status(pf_ram(8, 12, {"gameserver": "Running"})) == WARN)
+        check("preflight disk: 39 GB of 40 FAILs", status(pf_disk({"minFreeDiskGb": 40}, 39.0)) == FAIL)
+        check("preflight disk: 41 GB of 40 PASS, no key PASS", status(pf_disk({"minFreeDiskGb": 40}, 41.0)) == PASS and status(pf_disk({}, 1.0)) == PASS)
+        nat_ok = [{"file": "GameData/ReDefinition/Main/PluginData/settings.cfg", "set": {"enabled": False}},
+                  {"file": "settings.cfg", "set": {"SCREEN_RESOLUTION_WIDTH": 1920, "SCREEN_RESOLUTION_HEIGHT": 1080, "FULLSCREEN": False}}]
+        nat_dlss = [{"file": "GameData/ReDefinition/Main/PluginData/settings.cfg", "set": {"quality": "Quality"}},
+                    {"file": "settings.cfg", "set": {"SCREEN_RESOLUTION_WIDTH": 2560, "SCREEN_RESOLUTION_HEIGHT": 1440, "FULLSCREEN": False}}]
+        check("preflight native cost: 1920x1080 with the upscaler off PASSes",
+              status(pf_native_cost({"nativeCost": True}, {"id": "s"}, nat_ok)) == PASS)
+        check("preflight native cost: 1440p DLSS pins FAIL, no key PASS",
+              status(pf_native_cost({"nativeCost": True}, {"id": "s"}, nat_dlss)) == FAIL and status(pf_native_cost({}, {"id": "s"}, nat_dlss)) == PASS)
+        tstore = os.path.join(root, "tables store")
+        check("preflight tables: an empty store is INFO (the run warms it)", status(pf_field_tables({"fieldTablesWarm": True}, tstore)) == INFO)
+        write(os.path.join(tstore, "field-tables-00000000000000aa.bin"))
+        check("preflight tables: a filled store PASSes", status(pf_field_tables({"fieldTablesWarm": True}, tstore)) == PASS)
 
         # locks
         now = time.time()

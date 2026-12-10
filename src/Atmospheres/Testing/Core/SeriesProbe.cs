@@ -322,6 +322,8 @@ namespace ReDefinition.Atmospheres
             elapsed += dt;
             if (elapsed > MaxSeconds)
             {
+                // the scenario's own finally blocks (clean-up) run on the backstop path too (P08-CHECK N8); outside MoveNext, so it is safe
+                DisposeScenario();
                 Finish("the scenario did not end within " + MaxSeconds.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " s");
                 return;
             }
@@ -361,8 +363,23 @@ namespace ReDefinition.Atmospheres
         {
             if (state == State.Running)
             {
+                DisposeScenario();
                 failures.Add("the game shut down before the scenario ended");
                 Finish(null);
+            }
+        }
+
+        // Ends an unfinished scenario so that its finally blocks run; an exception there is a failure of the probe.
+        private void DisposeScenario()
+        {
+            if (scenario == null) return;
+            try
+            {
+                scenario.Dispose();
+            }
+            catch (Exception e)
+            {
+                failures.Add("the scenario's clean-up threw " + e.GetType().Name + " " + e.Message);
             }
         }
 

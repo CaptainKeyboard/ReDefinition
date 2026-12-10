@@ -1,0 +1,244 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace ReDefinition.Atmospheres
+{
+    // What a cell of an S0 start does.
+    internal enum S0CellKind
+    {
+        // the 2 ms GPU dummy calibrated in the main menu (G0Probe.CalibrateDummy's method)
+        DummyCalibrate,
+        // a scene switch (Space Center through the probe save, then the flight with the held pod)
+        Scene,
+        // the S0 field host switched on at the view until it draws (thermal table, field from the tables cache, bind, first lay)
+        HostBuild,
+        // our clouds on / off live, A-B-A-B (P9-v4 2.1), with the field's segments and a picture in each state
+        OnOff,
+        // the 2 ms dummy's on-minus-off once per start with our clouds off (S0-PLAN 3 "the 2 ms dummy marginal once", cross-start spread)
+        DummySpread,
+        // the live resolution switch from the native 1920x1080 base to the 2560x1440 whole-game context and back (S0-PLAN O1: "a live switch,
+        // if it works, is used only in K1"; D-S0-BASE: the context is recorded, not the cloud bar)
+        ResolutionSwitch,
+        // a placed pose with our clouds on: one segment window and a picture (a record over the stub; T8's measured side per S0 pose)
+        PoseSegments,
+        // the host off at the end: nothing of S0 left on the camera
+        HostOffCheck,
+        // a cell another package builds (P09 T3 / T1b, P10 M2 kernels, P11 raster); its plan estimate stands in the start's sizing
+        Planned,
+    }
+
+    // One cell of a start (P9-v4 WP5 "runner in ONE start ... sidecar per cell"): what it is, at which view, who builds it, what it is for,
+    // and its planned seconds (the sizing before the dry run measures it).
+    internal sealed class S0Cell
+    {
+        internal string Id;
+        internal S0CellKind Kind;
+        internal string ViewId;
+        internal string Owner;
+        internal S0Purpose Purpose;
+        internal double PlannedSeconds;
+        internal string PlanSource;
+
+        internal bool Built
+        {
+            get { return Kind != S0CellKind.Planned; }
+        }
+    }
+
+    // THE K1 CELL LIST (S0-PLAN section 5, K1 "THIN PATH + UNITS": V5 over the stub on/off + picture (labelled stub); T3 on the stub; T1b;
+    // T8 per S0 pose; M2 kernels x4 resolutions (menu); raster build + cache write + rows; live resolution switch check; dummy spread).
+    // P08 builds the probe's cells; the cells of P09 (T3, T1b), P10 (M2 kernels) and P11 (raster) stand in the list with the plan's sizing
+    // (S0-PLAN 5 SIZING: picture-only cell 0.3-0.5 min, segment-only cell 0.5-1 min; P11 "first start builds it, ~1 min in the menu") so
+    // that the start's length is judged with them. Every cell's view is P03's stub: Purpose Record (never acceptance, T0, T1, M2).
+    internal static class S0Cells
+    {
+        // THE BASE (DECISIONS D-S0-BASE, 2026-12-10): cloud cost at NATIVE 1920x1080 without upscaler (FEATURE-PLAN 409-412); 2560x1440 is the
+        // whole-game frame context, recorded by the live switch cell; the product's s_v 3.5 (W-v, FS13) is the base (3.0 only K2d's comparison).
+        internal const int CostWidth = 1920, CostHeight = 1080;
+        internal const int ContextWidth = 2560, ContextHeight = 1440;
+        internal const double BaseSv = 3.5;
+
+        // Timing constants of a cell (G0Probe.Base's, the method T1 checked in K-G0).
+        internal const double ViewSettleSeconds = 4.0, SwitchSettleSeconds = 1.5, FirstWindowSeconds = 10.0;
+        internal static readonly double[] WindowLengths = { 10.0, 20.0, 40.0 };
+        // The held pod's placement per view (K-G0 full 12-04 12:41: G0.steps.place.* 4.1-5.0 s).
+        internal const double PlaceSeconds = 5.0;
+        // A picture: the end-of-frame read of the screen and its PNG (own estimate; the dry run measures it).
+        internal const double PictureSeconds = 3.0;
+        // A segment window over at least SegmentFrames frames (P9-v4 2.1 "GPU segments over >= 1 000 frames").
+        internal const int SegmentFrames = 1000;
+
+        internal static List<S0Cell> K1()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("menu.calibrate", S0CellKind.DummyCalibrate, null, "P08", 10.0, "K-G0 full 12-04: G0.steps.Base.calibrate.s 6.0"),
+                Cell("menu.m2_kernels", S0CellKind.Planned, null, "P10", 150.0,
+                    "estimate: 7 kernels x 4 resolutions x >= 1 000 frames (P10 done) = 28 000 frames at an assumed ~200 fps in the menu; P10 not built"),
+                Cell("menu.raster", S0CellKind.Planned, null, "P11", 60.0, "S0-PLAN 5: terrain raster, first start ~1 min in the menu; P11 not built"),
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+                Cell("V5.onoff", S0CellKind.OnOff, S0Views.V5StubNadir, "P08", OnOffSeconds(FirstWindowSeconds) + 2.0 * PictureSeconds,
+                    "A-B-A-B at 10 s windows (G0 method) + a picture per state"),
+                Cell("V5.dummy_spread", S0CellKind.DummySpread, S0Views.V5StubNadir, "P08", OnOffSeconds(FirstWindowSeconds),
+                    "A-B-A-B of the dummy at 10 s windows, our clouds off"),
+                Cell("V5.resolution", S0CellKind.ResolutionSwitch, S0Views.V5StubNadir, "P08", 30.0,
+                    "two live switches + one segment window at the 2560x1440 context (own estimate)"),
+                Cell("V5.t3", S0CellKind.Planned, S0Views.V5StubNadir, "P09", 30.0, "S0-PLAN 5 SIZING: picture-only cell 0.3-0.5 min; P09 not built"),
+                Cell("V5.t1b", S0CellKind.Planned, S0Views.V5StubNadir, "P09", 60.0, "S0-PLAN 5 SIZING: segment-only cell 0.5-1 min; P09 not built"),
+            };
+            foreach (string id in S0Views.PoseIds)
+            {
+                if (id == S0Views.V5StubNadir) continue;
+                list.Add(Cell("pose." + id, S0CellKind.PoseSegments, id, "P08", PlaceSeconds + ViewSettleSeconds + SegmentSecondsAt(48.0) + PictureSeconds,
+                    "place + settle + 1 000 frames at >= 48 fps + a picture"));
+            }
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
+            return list;
+        }
+
+        private static S0Cell Cell(string id, S0CellKind kind, string view, string owner, double seconds, string source)
+        {
+            return new S0Cell { Id = id, Kind = kind, ViewId = view, Owner = owner, Purpose = S0Purpose.Record, PlannedSeconds = seconds, PlanSource = source };
+        }
+
+        // An A-B-A-B cell: the view's settle and four windows, each after its switch settle.
+        internal static double OnOffSeconds(double windowSeconds)
+        {
+            return ViewSettleSeconds + 4.0 * (windowSeconds + SwitchSettleSeconds);
+        }
+
+        // A segment window of SegmentFrames frames at a frame rate.
+        internal static double SegmentSecondsAt(double fps)
+        {
+            return SegmentFrames / Math.Max(1.0, fps);
+        }
+
+        internal static double PlannedTotal(IList<S0Cell> cells)
+        {
+            double s = 0.0;
+            foreach (S0Cell c in cells) s += c.PlannedSeconds;
+            return s;
+        }
+    }
+
+    // WHETHER THE HOST DRAWS AFTER A SWITCH (P08-CHECK B1): running, the last frame's passes touch the screen, AND a frame was drawn after
+    // the switch (S0FieldHost.DrawCount advanced past the count taken at the switch). A pass list left from before the switch never counts.
+    internal static class S0HostState
+    {
+        internal static bool DrawsSince(bool running, bool lastTouchesScreen, long drawCount, long countAtSwitch)
+        {
+            return running && lastTouchesScreen && drawCount > countAtSwitch;
+        }
+    }
+
+    // Our clouds' state in an A-B-A-B window (S0-PLAN 3: "B = cloudSource None": A our clouds ON, B OFF).
+    internal enum S0CloudState
+    {
+        On,
+        Off,
+    }
+
+    // THE A-B-A-B SCHEDULE (P9-v4 2.1 "CLOUD COST = ON MINUS OFF IN THE SAME START (D1a), A-B-A-B with the live source switch"): four windows
+    // A, B, A, B; the first window runs at FirstWindowSeconds, the other three at the length the first window's half-widths ask for
+    // (G0Stats.WindowForBoth: GPU 0.22 ms, main 0.3 ms; 10 / 20 / 40 s), shortened (never below the first) when the start's hard end would
+    // not hold three more.
+    internal static class S0Schedule
+    {
+        internal static readonly S0CloudState[] Abab = { S0CloudState.On, S0CloudState.Off, S0CloudState.On, S0CloudState.Off };
+
+        internal static string Letter(int window)
+        {
+            return window % 2 == 0 ? "A" : "B";
+        }
+
+        // The window length after the first window: the chosen length halved until three windows with their settles fit before the latest
+        // end the clock allows (the first window's length at least).
+        internal static double RestWindow(double chosen, double first, double secondsLeft)
+        {
+            double w = chosen;
+            while (w > first && 3.0 * (w + S0Cells.SwitchSettleSeconds) > secondsLeft) w /= 2.0;
+            return Math.Max(first, w);
+        }
+    }
+
+    // THE START'S CLOCK (S0-PLAN 3: "WHOLE START <= 20 min including game load ..., scenario hard end <= 17 min"). The scenario counts from
+    // the main menu's arrival. A cell starts only if its planned seconds and the tail fit before the hard end; else it is left out with a
+    // row ("left out: the start ran out of time") and the start goes on to the tail.
+    internal sealed class S0Clock
+    {
+        internal const double ScenarioHardEndSeconds = 17.0 * 60.0;
+        // The end of the scenario: the host off, the clean-up, the verdict.
+        internal const double TailReserveSeconds = 15.0;
+        // The probe's own backstop from the registry's first tick (SeriesProbe.MaxSeconds): the main menu came 81 s after the first tick in
+        // K-G0 full 12-04, so 17 min of scenario end at about 18.4 min; 19 min ends a start whose menu never came or that hangs.
+        internal const double MaxElapsedSeconds = 19.0 * 60.0;
+
+        private double menuAt = double.NaN;
+
+        internal bool Started
+        {
+            get { return !double.IsNaN(menuAt); }
+        }
+
+        // The main menu arrived at this elapsed second.
+        internal void MenuArrived(double elapsed)
+        {
+            menuAt = elapsed;
+        }
+
+        internal double Scenario(double elapsed)
+        {
+            return Started ? elapsed - menuAt : 0.0;
+        }
+
+        // Seconds left before the hard end, the tail kept free.
+        internal double SecondsLeft(double elapsed)
+        {
+            return ScenarioHardEndSeconds - TailReserveSeconds - Scenario(elapsed);
+        }
+
+        // Whether a cell of that many planned seconds may start now.
+        internal bool CanStart(double elapsed, double plannedSeconds)
+        {
+            return Started && plannedSeconds <= SecondsLeft(elapsed);
+        }
+
+        // Whether the scenario has passed its hard end (the tail itself may run past it by TailReserveSeconds).
+        internal bool PastHardEnd(double elapsed)
+        {
+            return Started && Scenario(elapsed) > ScenarioHardEndSeconds;
+        }
+    }
+
+    // THE WHOLE START'S LENGTH from the cells' seconds (S0-PLAN P08 done "K1 total incl. load <= 20 min"): the game's parts that no player
+    // can measure come from the K-G0 full start of 2026-12-04 12:41 (runner json K-G0-20261204-124116, KSP.log of that start):
+    //   runner launch to KSP.log's first line 16.6 s (775.7 s whole start minus the log's 12:41:35.5 to 12:54:14.6),
+    //   KSP.log's first line to the probe's first tick 30.7 s (12:42:06.2), the probe's first tick to the main menu 81.0 s
+    //   (G0.scene.mainmenu.reached_after_s), the verdict line to the game's end 4.4 s plus SeriesProbe's quit delay 3 s.
+    internal static class S0Budget
+    {
+        internal const double LaunchToLogS = 16.6, LogToFirstTickS = 30.7, FirstTickToMenuS = 81.0, VerdictToEndS = 4.4 + SeriesProbeQuitDelayS;
+        internal const double SeriesProbeQuitDelayS = 3.0;
+        internal const double WholeStartLimitS = 20.0 * 60.0;
+
+        internal static double PreMenuSeconds
+        {
+            get { return LaunchToLogS + LogToFirstTickS + FirstTickToMenuS; }
+        }
+
+        // The whole start: before the menu, the scenario's cells, the tail, after the verdict.
+        internal static double WholeStartSeconds(double scenarioSeconds)
+        {
+            return PreMenuSeconds + scenarioSeconds + S0Clock.TailReserveSeconds + VerdictToEndS;
+        }
+
+        internal static string Text(double seconds)
+        {
+            return (seconds / 60.0).ToString("0.00", CultureInfo.InvariantCulture) + " min";
+        }
+    }
+}

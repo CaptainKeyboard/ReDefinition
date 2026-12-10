@@ -60,6 +60,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private float[] advFlat;
         private Vector4[] adv;
 
+        // S0 P08 SEGMENTS (S0-PLAN 3 "every pass has a proxy segment Atmospheres/<feature>/<pass>"): a marker into the frame's buffer before
+        // the first pass (index 0) and after each pass (1..5); segment i is the GPU time from the marker before it to marker i. The game's probe
+        // (S0Probe through G0Sampler) and the player (WeatherGpuTimer) set SegmentMark; null (the default) records no marker. The light fill
+        // runs every frame; the other four only once the light volume is laid (their markers are missing before).
+        internal const int SegStart = 0, SegLightFill = 1, SegDistance = 2, SegMarch = 3, SegAccumulate = 4, SegComposite = 5;
+        internal static readonly string[] SegmentNames =
+        {
+            "Atmospheres/Field/Start", "Atmospheres/Field/LightFill", "Atmospheres/Field/Distance", "Atmospheres/Field/March",
+            "Atmospheres/Field/Accumulate", "Atmospheres/Field/Composite",
+        };
+        internal static Action<CommandBuffer, int> SegmentMark;
+
+        private void Mark(int segment)
+        {
+            Action<CommandBuffer, int> m = SegmentMark;
+            if (m != null) m(cmd, segment);
+        }
+
         // The light's lay steps (FieldScene.LayLightAt: GridNz / SlicesPerFrame dispatches of every cascade), one per frame.
         internal const int LayFrames = FieldLightVolume.GridNz / FieldLightVolume.SlicesPerFrame;
         private const int LightFillDepth = FieldLightVolume.SlicesPerFrame * FieldLightVolume.Cascades;
@@ -348,12 +366,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             lay.Next(f.Camera, place, zBase, zTop, f.SunEast, f.SunNorth, f.SunUp);
             plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid, homeBody, true);
             cmd.Clear();
+            Mark(SegStart);
             Copy(lay.FillOrigins, fillOrigins);
             cmd.SetComputeVectorArrayParam(cs, "_FsLvOrigin", fillOrigins);
             cmd.SetComputeVectorParam(cs, "_FsLvFill", new Vector4(lay.FillFirstSlice, FieldLightVolume.SlicesPerFrame, FieldLightVolume.FillTapsMax, FieldLight.MaxPathM));
             cmd.SetComputeVectorParam(cs, "_FsLvCam", new Vector4(lay.FillCamX, lay.FillCamY, 0f, 0f));
             cmd.SetComputeTextureParam(cs, kFill, "_FsLvOut", volumes[lay.FillVolume]);
             cmd.DispatchCompute(cs, kFill, FieldLightVolume.GridN / 8, FieldLightVolume.GridN / 8, LightFillDepth);
+            Mark(SegLightFill);
             if (!lay.Laid)
             {
                 // the first lay after the bind: nothing drawn, so the next drawn frame starts a fresh history
@@ -374,12 +394,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cmd.SetGlobalTexture("_Depth00", BuiltinRenderTextureType.Depth);
             cmd.SetRenderTarget(merged);
             Draw(0);
+            Mark(SegDistance);
             // the march reads the drawn volume with its own windows
             Copy(lay.DrawOrigins, drawOrigins);
             cmd.SetComputeVectorArrayParam(cs, "_FsLvOrigin", drawOrigins);
             cmd.SetComputeVectorParam(cs, "_FsLvCam", new Vector4(lay.DrawCamX, lay.DrawCamY, 0f, 0f));
             cmd.SetComputeTextureParam(cs, kMarch, "_FsLv", volumes[lay.DrawVolume]);
             cmd.DispatchCompute(cs, kMarch, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
+            Mark(SegMarch);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchColour", cloud);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchStats", stats);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchDistance", merged);
@@ -389,12 +411,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cmd.SetComputeTextureParam(cs, kAccum, "_FsAccumDist", accDist);
             cmd.SetComputeTextureParam(cs, kAccum, "_FsRejectOut", reject);
             cmd.DispatchCompute(cs, kAccum, (width + 7) / 8, (height + 7) / 8, 1);
+            Mark(SegAccumulate);
             // the depth write and the composite read the ACCUMULATED colour and d_c (FS3-PLAUSIBILITY R3)
             comp.SetTexture("_CloudColour", acc);
             comp.SetTexture("_CloudStats", accDist);
             cmd.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
             Draw(1);
             Draw(2);
+            Mark(SegComposite);
             historyWritten = true;
             lastDrawnFrame = Time.frameCount;
             return plan;

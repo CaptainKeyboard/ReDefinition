@@ -35,11 +35,9 @@ namespace ReDefinition.Atmospheres
         // The dumps, relative to the game folder; the series collects the folder into tests/data/census/dumps.
         internal const string DumpFolder = "GameData/ReDefinition/Atmospheres/PluginData/census";
 
-        // The save the scenes are entered from (the recon's save, which the preflight checks).
-        private const string SaveFolderName = "ReDefinitionProbe";
-
-        // The launch pad, degrees (the scene probes' and the recon's).
-        private const double PadLatitude = -0.0972, PadLongitude = -74.5577;
+        // The save the scenes are entered from and the launch pad (G0Scenes, shared with S0Probe since S0 P08).
+        private const string SaveFolderName = G0Scenes.SaveFolderName;
+        private const double PadLatitude = G0Scenes.PadLatitude, PadLongitude = G0Scenes.PadLongitude;
 
         // After this many seconds from the main menu's arrival (scenarioT0) a step that is not a scene switch is left out. Elapsed counts from
         // the registry's first tick (AtmospheresStartup is Startup.Instantly), so it holds the game's load time; the budget is measured from the
@@ -78,6 +76,7 @@ namespace ReDefinition.Atmospheres
         private G0Sampler sampler;
         private G0EventLog events;
         private KspT09World world;
+        private G0Scenes scenes;
         private bool scattererPresent, evePresent;
 
         protected override string SeriesName
@@ -95,6 +94,7 @@ namespace ReDefinition.Atmospheres
             start = StartId ?? "full";
             host = ReconHost.Get();
             world = new KspT09World();
+            scenes = new G0Scenes("G0.", world, Emit, Emit, EmitText, Say);
             scattererPresent = AssemblyLoaded("Scatterer");
             evePresent = AssemblyLoaded("EVEManager");
             // The memory-isolation start (G0-RESULTS' open item): its own scenario (G0Probe.Memory.cs).
@@ -238,139 +238,36 @@ namespace ReDefinition.Atmospheres
 
         // --- scenes ---------------------------------------------------------------------------------------------------------------------
 
+        // The scene switching, the held pod and the placement live in G0Scenes (S0 P08: shared with S0Probe); the same rows ("G0." prefix).
         private IEnumerable<ProbeWait> ToSpaceCenter()
         {
-            bool template = File.Exists(Path.Combine(Path.Combine(Path.Combine(KSPUtil.ApplicationRootPath, "saves"), SaveFolderName), "probe.sfs"));
-            Game game = GamePersistence.LoadGame(template ? "probe" : "persistent", SaveFolderName, true, false);
-            if (game == null)
-            {
-                EmitText("G0.scene.spacecenter.error", "no save " + SaveFolderName);
-                yield break;
-            }
-            HighLogic.SaveFolder = SaveFolderName;
-            HighLogic.CurrentGame = game;
-            foreach (ProbeWait w in ToScene(GameScenes.SPACECENTER)) yield return w;
-            if (HighLogic.LoadedScene != GameScenes.SPACECENTER) yield break;
-            // The sun high over the pad, so that the flight and the orbit view are in daylight (the recon's search).
-            foreach (ProbeWait w in NoonSearch()) yield return w;
+            return scenes.ToSpaceCenter();
         }
 
-        // Loads a scene and waits until it stands and a few seconds more; the load time goes to a row.
         private IEnumerable<ProbeWait> ToScene(GameScenes scene)
         {
-            if (HighLogic.LoadedScene == scene) yield break;
-            double t0 = Time.realtimeSinceStartup;
-            Say("to the scene " + scene);
-            HighLogic.LoadScene(scene);
-            foreach (ProbeWait w in WaitFor(() => HighLogic.LoadedScene == scene, 240)) yield return w;
-            Emit("G0.scene." + scene.ToString().ToLowerInvariant() + ".load_s", Time.realtimeSinceStartup - t0);
-            if (!waited)
-            {
-                EmitText("G0.scene." + scene.ToString().ToLowerInvariant() + ".error", "the scene did not come up within 240 s");
-                yield break;
-            }
-            yield return ProbeWait.Seconds(8);
+            return scenes.ToScene(scene);
         }
 
-        private IEnumerable<ProbeWait> NoonSearch()
-        {
-            CelestialBody home = FlightGlobals.GetHomeBody();
-            CelestialBody sun = FlightGlobals.Bodies[0];
-            for (int i = 0; i < 40; i++)
-            {
-                Vector3d up = (home.GetWorldSurfacePosition(PadLatitude, PadLongitude, 0.0) - home.position).normalized;
-                Vector3d toSun = (sun.position - home.position).normalized;
-                double elevation = Math.Asin(Math.Max(-1.0, Math.Min(1.0, Vector3d.Dot(toSun, up)))) * 180.0 / Math.PI;
-                if (elevation >= 55.0)
-                {
-                    Emit("G0.scene.sun_elevation_pad_deg", elevation);
-                    yield break;
-                }
-                Planetarium.SetUniversalTime(Planetarium.GetUniversalTime() + 900.0);
-                yield return ProbeWait.Frames(3);
-            }
-            EmitText("G0.scene.noon_error", "no sun above 55 degrees within a day of searching");
-        }
-
-        // A Mk1 pod (the recon's) in the air over the pad, then the flight scene.
         private IEnumerable<ProbeWait> ToFlight()
         {
-            if (HighLogic.LoadedScene != GameScenes.SPACECENTER)
-            {
-                EmitText("G0.scene.flight.error", "not in the Space Center (" + HighLogic.LoadedScene + ")");
-                yield break;
-            }
-            // The noon again: the tracking station's warp step puts its clock back, this makes sure of the daylight anyway.
-            foreach (ProbeWait w in NoonSearch()) yield return w;
-            CelestialBody home = FlightGlobals.GetHomeBody();
-            Game current = HighLogic.CurrentGame;
-            current.flightState.universalTime = Planetarium.GetUniversalTime();
-            // Every other vessel out of the flight state (fix round 3): the save's Kerbal X stood on the pad under the held pod, and its clamps
-            // exploded and its debris was packed and deleted all through the flight_ground windows (6 772 Collision Enhancer lines in the
-            // killed rerun of 12:22). The game in memory only; the runner puts the save file back.
-            int removed = current.flightState.protoVessels.Count;
-            current.flightState.protoVessels.Clear();
-            Emit("G0.flight.vessels_removed_from_save", removed);
-            int index = AtmoRecon.AddVessel(current, home, Vessel.Situations.FLYING, PadLatitude, PadLongitude, 1000.0);
-            double t0 = Time.realtimeSinceStartup;
-            FlightDriver.StartAndFocusVessel(current, index);
-            foreach (ProbeWait w in WaitFor(FlightReady, 240)) yield return w;
-            Emit("G0.scene.flight.load_s", Time.realtimeSinceStartup - t0);
-            if (!waited) yield break;
-            yield return ProbeWait.Seconds(3);
+            return scenes.ToFlight();
         }
 
         private bool FlightReady()
         {
-            if (HighLogic.LoadedScene != GameScenes.FLIGHT || !FlightGlobals.ready) return false;
-            Vessel v = FlightGlobals.ActiveVessel;
-            return v != null && v.vesselName == AtmoRecon.ReconVesselName && v.loaded && !v.packed && FlightCamera.fetch != null
-                   && FlightCamera.fetch.mainCamera != null;
+            return scenes.FlightReady();
         }
 
-        // The vessel at rest at a place and height (over the terrain where aboveTerrain), held; the flight camera free, at a distance, a
-        // pitch and a heading (degrees; KSP's camPitch, positive above the vessel looking down). The pose goes to the dump of the view.
         private IEnumerable<ProbeWait> Place(string view, double lat, double lon, double height, bool aboveTerrain, double distance, double pitchDeg,
                                              double headingDeg)
         {
-            if (!FlightReady())
-            {
-                EmitText("G0.place." + view + ".error", "no flight");
-                yield break;
-            }
-            if (MapViewOpen()) global::MapView.ExitMapView();
-            double altitude = aboveTerrain ? Math.Max(0.0, world.TerrainAltitude(lat, lon)) + height : height;
-            world.PlaceVessel(lat, lon, altitude);
-            world.StartHold();
-            foreach (ProbeWait w in WaitFor(() => world.HoldReached, 30)) yield return w;
-            Emit("G0.place." + view + ".hold_reached", world.HoldReached);
-            world.UseFreeCamera();
-            world.SetCameraDistance(distance);
-            world.CameraPitch = (float)(pitchDeg * Math.PI / 180.0);
-            world.CameraHeading = (float)(headingDeg * Math.PI / 180.0);
-            yield return ProbeWait.Seconds(4);
-            T09Pose p = world.ReadPose();
-            EmitText("G0.place." + view + ".pose", "vessel " + Num(p.VesselAsl) + " m ASL (" + Num(p.VesselAgl) + " AGL), camera " + Num(p.CameraAsl) + " m ASL ("
-                     + Num(p.CameraAgl) + " AGL), view azimuth " + Num(p.AzimuthDeg) + ", elevation " + Num(p.ElevationDeg) + ", camera " + Num(p.CameraToVesselM) + " m from the vessel");
-            Emit("G0.place." + view + ".sun_elevation_deg", world.SunElevationDeg());
+            return scenes.Place(view, lat, lon, height, aboveTerrain, distance, pitchDeg, headingDeg);
         }
 
-        // Every vessel but our pod destroyed and gone (fix round 3): the flight state was emptied before the flight started; anything the
-        // scene still holds (a vessel KSP spawned, debris) dies here, and the step waits until the pod is the only vessel.
         private IEnumerable<ProbeWait> OnlyOurPod()
         {
-            Vessel pod = FlightGlobals.ActiveVessel;
-            int killed = 0;
-            foreach (Vessel v in FlightGlobals.Vessels.ToArray())
-            {
-                if (v == null || v == pod) continue;
-                v.Die();
-                killed++;
-            }
-            Emit("G0.flight.vessels_killed", killed);
-            foreach (ProbeWait w in WaitFor(() => FlightGlobals.Vessels.Count == 1 && FlightGlobals.Vessels[0] == pod, 20)) yield return w;
-            Emit("G0.flight.vessels_after_cleanup", FlightGlobals.Vessels.Count);
-            Emit("G0.flight.only_our_pod", waited);
+            return scenes.OnlyOurPod();
         }
 
         // The vessels loaded in the flight scene now (the base wants our pod alone); -1 outside the flight.
@@ -439,14 +336,7 @@ namespace ReDefinition.Atmospheres
 
         private static bool MapViewOpen()
         {
-            try
-            {
-                return HighLogic.LoadedSceneIsFlight && global::MapView.MapIsEnabled;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
+            return G0Scenes.MapViewOpen();
         }
 
         // The map view of the flight: its cameras and its base, then back.
@@ -616,39 +506,16 @@ namespace ReDefinition.Atmospheres
 
         // --- small helpers ----------------------------------------------------------------------------------------------------------------
 
-        private bool waited;
+        // Whether the last WaitFor came true (G0Scenes).
+        private bool waited
+        {
+            get { return scenes != null && scenes.Waited; }
+        }
 
         // Waits for a condition for up to that many real seconds; waited says whether it came true.
         private IEnumerable<ProbeWait> WaitFor(Func<bool> condition, double seconds)
         {
-            double end = Time.realtimeSinceStartup + seconds;
-            waited = false;
-            while (Time.realtimeSinceStartup < end)
-            {
-                bool ok;
-                try
-                {
-                    ok = condition();
-                }
-                catch (Exception)
-                {
-                    ok = false;
-                }
-                if (ok)
-                {
-                    waited = true;
-                    yield break;
-                }
-                yield return ProbeWait.Frames(1);
-            }
-            try
-            {
-                waited = condition();
-            }
-            catch (Exception)
-            {
-                waited = false;
-            }
+            return scenes.WaitFor(condition, seconds);
         }
 
         private void Say(string message)

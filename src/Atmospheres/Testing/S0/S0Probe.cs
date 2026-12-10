@@ -1,0 +1,760 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Core;
+using UnityEngine;
+
+namespace ReDefinition.Atmospheres
+{
+    // THE S0 PROBE (series K-S0; S0-PLAN P08, P9-v4 2.1, WP5, 7). One start walks a cell list (S0Cells.K1 for K1) in ONE start (testing rule:
+    // everything switched in the game): the main menu (the 2 ms GPU dummy calibrated), the Space Center through the probe save with the sun
+    // over P03's place, the flight with the held Mk1 pod alone (G0Scenes: G0Probe's scene switching, held pod and placement), then the views
+    // as data (S0Views) with the S0 field host (S0FieldHost, switched by S0HostSwitch):
+    //   host.build       the host on at V5 until it draws (field from the warm tables cache, D-TABLES-1)
+    //   V5.onoff         our clouds on / off live, A-B-A-B (A on, B off; P9-v4 2.1), batch means of 10 s windows raised to 20 / 40 s by the
+    //                    half-widths (G0's method), the field's GPU segments "Atmospheres/Field/<pass>" (FieldHostRenderer.SegmentMark through
+    //                    G0Sampler), a picture of each state outside the windows
+    //   V5.dummy_spread  the 2 ms dummy's on-minus-off once, our clouds off (the cross-start spread of the regression rule)
+    //   V5.resolution    the live switch from the native 1920x1080 base to the 2560x1440 whole-game context and back (O1, D-S0-BASE),
+    //                    one segment and frame-time window there (a record, not the cloud bar)
+    // THE BASE (DECISIONS D-S0-BASE): every cloud-cost cell runs at NATIVE 1920x1080 without upscaler (the series pins the main mod's
+    // enabled = False and the window; rows S0.pre.upscaler_off, S0.pre.flight.native_render); the product's s_v 3.5 is the base.
+    //   pose.<id>        each S0 pose: placed, one segment window of >= 1 000 frames, a picture (records; T8's measured side)
+    //   host.off_check   off: no buffer on the camera, no pass
+    // Cells of P09 / P10 / P11 stand in the list as "planned" with their plan estimate. THE CLOCK (S0Clock): the scenario counts from the main
+    // menu; a cell starts only if its planned seconds fit before the 17-minute hard end with the tail kept free; SeriesProbe's backstop at 19 min.
+    // THE STUB RULE (S0Admission): every row, picture and sidecar of a view over P03's stub carries StubPlace.ViewDataLine; a verdict cell
+    // (acceptance, T0, T1, M2) calls WeatherTexel.RequireGenerator and is refused on the stub. Our fog is off by start parameter, the old
+    // layer pass, generator and painter off in A and B (cloudSource None, ownClouds 0, weatherEffects 0), no vsync, no frame cap.
+    // Results: ATMORESULT lines (rows tests/series/rows/S0.json), a JSON sidecar per cell and the pictures in DumpFolder (capped at 10 GB).
+    [AtmospheresModule(995)]
+    internal sealed partial class S0Probe : SeriesProbe
+    {
+        internal const string Series = "K-S0";
+        internal const string DumpFolder = "GameData/ReDefinition/Atmospheres/PluginData/s0";
+        // The sun over P03's place for the noon base (S0-PLAN 3 "noon"): the clock steps 900 s (15 deg) until it stands 80 deg or more.
+        internal const double NoonElevationDeg = 80.0;
+        // The host's build on a cold tables cache (~255 s calibration + bakes, P07-REPORT 4) with margin; a warm cache takes ~23 s.
+        internal const double HostBuildTimeoutS = 420.0;
+        // After a switch on: the re-bind (textures) and the light volume's first lay until the host draws again.
+        internal const double DrawTimeoutS = 30.0;
+        internal const double SegmentWindowMaxS = 40.0;
+        internal static readonly string[] FogOffArguments = { "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction" };
+        internal const string CloudsKerbinCfg = "GameData/ReDefinition/Atmospheres/Clouds/Clouds-Kerbin.cfg";
+        private const double DummyTargetMs = 2.0;
+        private const int DummyMaxBlits = 400, DummyStartBlits = 8, DummyFallbackBlits = 12;
+
+        private string start = "k1";
+        private KspT09World world;
+        private G0Scenes scenes;
+        private G0Sampler sampler;
+        private readonly S0Clock clock = new S0Clock();
+        private List<S0Cell> cells;
+        private bool gpuLive;
+        private bool hostDrawing;
+        private readonly List<string> leftOut = new List<string>();
+        private readonly List<string> cellErrors = new List<string>();
+        // the rows and pictures of the cell that runs (its sidecar)
+        private readonly List<KeyValuePair<string, string>> cellRows = new List<KeyValuePair<string, string>>();
+        private readonly List<string> cellPictures = new List<string>();
+
+        protected override string SeriesName
+        {
+            get { return Series; }
+        }
+
+        protected override double MaxSeconds
+        {
+            get { return S0Clock.MaxElapsedSeconds; }
+        }
+
+        protected override IEnumerator<ProbeWait> Scenario()
+        {
+            start = StartId ?? "k1";
+            world = new KspT09World();
+            scenes = new G0Scenes("S0.", world, Emit, Emit, EmitText, Say);
+            cells = S0Cells.K1();
+            return CellScenario();
+        }
+
+        private IEnumerator<ProbeWait> CellScenario()
+        {
+            Say("start " + start + ", " + cells.Count + " cells, planned " + S0Budget.Text(S0Cells.PlannedTotal(cells)) + " of scenario");
+            foreach (ProbeWait w in scenes.WaitFor(() => HighLogic.LoadedScene == GameScenes.MAINMENU, 450)) yield return w;
+            if (!scenes.Waited)
+            {
+                Fail("the main menu did not come up");
+                yield break;
+            }
+            clock.MenuArrived(Elapsed);
+            Emit("S0.scene.mainmenu.reached_after_s", Elapsed);
+            yield return ProbeWait.Seconds(10);
+            Preconditions("mainmenu");
+            S0HostSwitch.Set(false);
+            sampler = G0Sampler.Get();
+            FieldHostRenderer.SegmentMark = (cb, k) => sampler.MarkSegment(cb, k);
+            yield return ProbeWait.Seconds(3);
+
+            // the clean-up in a finally (P08-CHECK N8): SeriesProbe disposes the scenario on its backstop and at shutdown
+            try
+            {
+                foreach (S0Cell cell in cells)
+                {
+                    foreach (ProbeWait w in RunCell(cell)) yield return w;
+                    if (cell.Kind == S0CellKind.Scene && cell.Id == "scene.flight" && !scenes.FlightReady())
+                    {
+                        EndScenario();
+                        Fail("the flight did not start");
+                        yield break;
+                    }
+                }
+                EndScenario();
+            }
+            finally
+            {
+                EndScenario();
+            }
+        }
+
+        // One cell: the clock's admission, the stub rule, the cell's work under a guard, its seconds and its sidecar.
+        private IEnumerable<ProbeWait> RunCell(S0Cell cell)
+        {
+            string p = "S0.cell." + cell.Id + ".";
+            if (!cell.Built)
+            {
+                EmitText(p + "state", "planned: built by " + cell.Owner + " (" + cell.PlanSource + "); " + cell.PlannedSeconds.ToString("0", CultureInfo.InvariantCulture)
+                                      + " s of the start's sizing");
+                yield break;
+            }
+            // the scene switches always run: without them no later cell can
+            if (cell.Kind != S0CellKind.Scene && !clock.CanStart(Elapsed, cell.PlannedSeconds))
+            {
+                leftOut.Add(cell.Id);
+                EmitText(p + "state", "left out: the start ran out of time (" + clock.Scenario(Elapsed).ToString("0", CultureInfo.InvariantCulture) + " s of scenario, "
+                                      + cell.PlannedSeconds.ToString("0", CultureInfo.InvariantCulture) + " s planned, " + clock.SecondsLeft(Elapsed).ToString("0", CultureInfo.InvariantCulture) + " s left)");
+                yield break;
+            }
+            S0View view = cell.ViewId != null ? S0Views.Resolve(cell.ViewId, ShellTopM(), ScaleSheet.VerticalScale(ScaleSheet.ProductVariant)) : null;
+            S0Admit admit = S0Admission.Admit(cell.Purpose, view != null && view.OverStub && S0FieldHost.WeatherSource == WeatherStateSource.Unknown
+                ? WeatherStateSource.PaintedStub : S0FieldHost.WeatherSource);
+            cellRows.Clear();
+            cellPictures.Clear();
+            string label = view != null ? (view.OverStub ? StubPlace.ViewDataLine : admit.Label) : "no field (" + cell.Kind + ")";
+            Row(p + "label", label);
+            if (view != null) Row(p + "view", view.DataLine);
+            if (!admit.Runs)
+            {
+                Row(p + "state", "refused: " + admit.Refusal);
+                WriteSidecar(cell, view, label, 0.0, "refused");
+                yield break;
+            }
+            double t0 = Elapsed;
+            Say(cell.Id + " begins");
+            bool stopped = false;
+            IEnumerator<ProbeWait> e = CellBody(cell, view, p).GetEnumerator();
+            while (true)
+            {
+                bool more;
+                try
+                {
+                    more = e.MoveNext();
+                }
+                catch (Exception ex)
+                {
+                    Say(cell.Id + " stopped by " + ex.GetType().Name + ": " + ex.Message);
+                    cellErrors.Add(cell.Id);
+                    Row(p + "error", ex.GetType().Name + ": " + ex.Message);
+                    more = false;
+                    stopped = true;
+                }
+                if (!more) break;
+                yield return e.Current;
+            }
+            try
+            {
+                e.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Say(cell.Id + ": its clean-up threw " + ex.GetType().Name + ": " + ex.Message);
+            }
+            if (sampler != null)
+            {
+                sampler.DummyOn = false;
+                sampler.CpuLoadOn = false;
+            }
+            double seconds = Elapsed - t0;
+            Emit(p + "s", seconds);
+            Emit(p + "scenario_end_s", clock.Scenario(Elapsed));
+            WriteSidecar(cell, view, label, seconds, stopped ? "stopped" : "done");
+            Say(cell.Id + " ended after " + seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s");
+        }
+
+        private IEnumerable<ProbeWait> CellBody(S0Cell cell, S0View view, string p)
+        {
+            switch (cell.Kind)
+            {
+                case S0CellKind.DummyCalibrate: return CalibrateDummy(p);
+                case S0CellKind.Scene: return cell.Id == "scene.spacecenter" ? SpaceCenter() : Flight();
+                case S0CellKind.HostBuild: return HostBuild(view, p);
+                case S0CellKind.OnOff: return OnOff(view, p);
+                case S0CellKind.DummySpread: return DummySpread(view, p);
+                case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
+                case S0CellKind.PoseSegments: return PoseSegments(view, p);
+                case S0CellKind.HostOffCheck: return HostOffCheck(p);
+                default: return new ProbeWait[0];
+            }
+        }
+
+        // The field's shell top for the limb's dip: the host's region top once bound; before, the FS tests' value (MarchTests.ShellTopM).
+        private static double ShellTopM()
+        {
+            double top = S0FieldHost.RegionTopM;
+            return double.IsNaN(top) ? 344.7 : top;
+        }
+
+        // --- the cells -------------------------------------------------------------------------------------------------------------------
+
+        private IEnumerable<ProbeWait> SpaceCenter()
+        {
+            foreach (ProbeWait w in scenes.ToSpaceCenter(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, NoonElevationDeg)) yield return w;
+            Preconditions("spacecenter");
+        }
+
+        private IEnumerable<ProbeWait> Flight()
+        {
+            foreach (ProbeWait w in scenes.ToFlight(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, NoonElevationDeg)) yield return w;
+            if (!scenes.FlightReady()) yield break;
+            Preconditions("flight");
+            // D-S0-BASE: native frames: the flight camera renders at the screen's size (no upscaler's lower internal size)
+            int cw, ch;
+            bool camera = world.CameraPixelSize(out cw, out ch);
+            Row("S0.pre.flight.camera_pixels", cw + "x" + ch + " (screen " + Screen.width + "x" + Screen.height + ")");
+            Emit("S0.pre.flight.native_render", camera && cw == Screen.width && ch == Screen.height);
+            foreach (ProbeWait w in scenes.OnlyOurPod()) yield return w;
+        }
+
+        // The held pod at the view's point, the flight camera along the view's look (heading corrected once from the measured aim).
+        private IEnumerable<ProbeWait> PlaceView(S0View view)
+        {
+            string p = "S0.view." + view.Id + ".";
+            foreach (ProbeWait w in scenes.Place(view.Id, view.LatitudeDeg, view.LongitudeDeg, view.AltitudeM, false, view.CameraDistanceM,
+                         view.CamPitchRad * 180.0 / Math.PI, view.LookHeadingDeg)) yield return w;
+            double az, el;
+            world.CameraAim(out az, out el);
+            double turn = Wrap(view.LookHeadingDeg - az);
+            world.CameraHeading += (float)(turn * Math.PI / 180.0);
+            yield return ProbeWait.Seconds(1.0);
+            world.CameraAim(out az, out el);
+            Row(p + "data", view.DataLine);
+            Emit(p + "heading_turned_deg", turn);
+            Emit(p + "aim_heading_error_deg", Math.Abs(Wrap(az - view.LookHeadingDeg)));
+            Emit(p + "aim_elevation_deg", el);
+            Emit(p + "aim_elevation_error_deg", Math.Abs(el - view.LookPitchDeg));
+            Emit(p + "pitch_clamped", view.PitchClamped);
+            Emit(p + "camera_fov_deg", world.CameraFovDeg);
+        }
+
+        private static double Wrap(double deg)
+        {
+            double d = (deg + 540.0) % 360.0 - 180.0;
+            return d;
+        }
+
+        private IEnumerable<ProbeWait> HostBuild(S0View view, string p)
+        {
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            double t0 = Elapsed;
+            S0HostSwitch.Set(true);
+            MarkDraws();
+            foreach (ProbeWait w in scenes.WaitFor(HostDraws, HostBuildTimeoutS)) yield return w;
+            hostDrawing = scenes.Waited;
+            Emit(p + "host_drawing", hostDrawing);
+            Emit(p + "to_first_draw_s", Elapsed - t0);
+            Emit(p + "field_build_s", S0FieldHost.BuildSeconds);
+            Row(p + "tables", S0FieldHost.TablesNote ?? "none");
+            Emit(p + "tables_hit", S0FieldHost.TablesNote == "hit");
+            Row(p + "host_status", S0FieldHost.Status ?? "");
+            Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
+            Emit(p + "region_top_m", S0FieldHost.RegionTopM);
+            Emit(p + "right_agreement", S0FieldHost.LastRightAgreement);
+        }
+
+        // The host's draw count at the last switch or placement (P08-CHECK B1): HostDraws needs a frame drawn after it.
+        private long drawMark;
+
+        private void MarkDraws()
+        {
+            drawMark = S0FieldHost.DrawCount;
+        }
+
+        private bool HostDraws()
+        {
+            return S0HostState.DrawsSince(S0FieldHost.Running, FieldHostPlan.TouchesScreen(S0FieldHost.LastPasses), S0FieldHost.DrawCount, drawMark);
+        }
+
+        // A-B-A-B (A our clouds on, B off) with the segments and a picture of each state (P9-v4 2.1).
+        private IEnumerable<ProbeWait> OnOff(S0View view, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            var on = new List<G0Window>();
+            var off = new List<G0Window>();
+            double w0 = S0Cells.FirstWindowSeconds, rest = w0;
+            var settle = new List<double>();
+            for (int i = 0; i < S0Schedule.Abab.Length; i++)
+            {
+                S0CloudState state = S0Schedule.Abab[i];
+                double t0 = Elapsed;
+                foreach (ProbeWait w in SwitchClouds(state == S0CloudState.On)) yield return w;
+                settle.Add(Elapsed - t0);
+                yield return ProbeWait.Seconds(S0Cells.SwitchSettleSeconds);
+                sampler.BeginWindow();
+                yield return ProbeWait.Seconds(i == 0 ? w0 : rest);
+                G0Window win = sampler.EndWindow();
+                (state == S0CloudState.On ? on : off).Add(win);
+                Emit(p + "w" + i + "." + S0Schedule.Letter(i) + ".drawn_frames", win.SegmentFrames(FieldHostRenderer.SegMarch));
+                Emit(p + "w" + i + "." + S0Schedule.Letter(i) + ".gpu_frames", win.Gpu.Length);
+                if (i < 2)
+                {
+                    // a picture of each state, outside the windows (P9-v4 WP5)
+                    foreach (ProbeWait w in Picture(p, state == S0CloudState.On ? "on" : "off")) yield return w;
+                }
+                if (i == 0)
+                {
+                    double hw = gpuLive ? G0Stats.Summarise(win.GpuBatches(g => g.SpanMs)).HalfWidth : G0Stats.Summarise(win.FrameBatches(f => f.FrameMs)).HalfWidth;
+                    double hwMain = G0Stats.Summarise(win.FrameBatches(f => f.MainMs)).HalfWidth;
+                    double chosen = G0Stats.WindowForBoth(hw, G0Stats.GpuHalfWidthLimitMs, hwMain, G0Stats.MainHalfWidthLimitMs, w0, S0Cells.WindowLengths);
+                    rest = S0Schedule.RestWindow(chosen, w0, clock.SecondsLeft(Elapsed) - 30.0);
+                    Emit(p + "first_window_hw_ms", hw);
+                    Emit(p + "first_window_main_hw_ms", hwMain);
+                    Emit(p + "window_s", rest);
+                }
+            }
+            Emit(p + "switch_settle_max_s", Max(settle));
+            ReportOnOff(p, on, off);
+        }
+
+        // Our clouds on or off; on waits until the host draws again (re-bind, first lay).
+        private IEnumerable<ProbeWait> SwitchClouds(bool on)
+        {
+            S0HostSwitch.Set(on);
+            MarkDraws();
+            if (on)
+            {
+                foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+            }
+            else
+            {
+                yield return ProbeWait.Frames(3);
+            }
+        }
+
+        private void ReportOnOff(string p, List<G0Window> on, List<G0Window> off)
+        {
+            BatchSummary frameOn = Pool(on, w => w.FrameBatches(f => f.FrameMs)), frameOff = Pool(off, w => w.FrameBatches(f => f.FrameMs));
+            BatchSummary mainOn = Pool(on, w => w.FrameBatches(f => f.MainMs)), mainOff = Pool(off, w => w.FrameBatches(f => f.MainMs));
+            BatchSummary spanOn = Pool(on, w => w.GpuBatches(g => g.SpanMs)), spanOff = Pool(off, w => w.GpuBatches(g => g.SpanMs));
+            Summary(p + "on.frame", frameOn);
+            Summary(p + "off.frame", frameOff);
+            Emit(p + "on.fps", frameOn.Mean > 0 ? 1000.0 / frameOn.Mean : double.NaN);
+            Emit(p + "off.fps", frameOff.Mean > 0 ? 1000.0 / frameOff.Mean : double.NaN);
+            Summary(p + "on.main", mainOn);
+            Summary(p + "off.main", mainOff);
+            Summary(p + "on.gpu_span", spanOn);
+            Summary(p + "off.gpu_span", spanOff);
+            Diff(p + "frame_on_minus_off", G0Stats.Difference(frameOn, frameOff));
+            Diff(p + "main_on_minus_off", G0Stats.Difference(mainOn, mainOff));
+            Diff(p + "gpu_on_minus_off", G0Stats.Difference(spanOn, spanOff));
+            Emit(p + "gpu_timed", gpuLive);
+            // the host draws in every A window and in no B window (S0-PLAN P07 done "draws when S0Probe switches it on and draws nothing when off")
+            Emit(p + "drawn_share_on", DrawnShare(on));
+            Emit(p + "drawn_frames_off", DrawnFrames(off));
+            Segments(p + "on.", on);
+            int errors = 0;
+            foreach (G0Window w in on) errors += w.LogErrors;
+            foreach (G0Window w in off) errors += w.LogErrors;
+            Emit(p + "log_errors", errors);
+        }
+
+        // The 2 ms dummy's on-minus-off with our clouds off (S0-PLAN 3: "the 2 ms dummy marginal once (cross-start spread)").
+        private IEnumerable<ProbeWait> DummySpread(S0View view, string p)
+        {
+            foreach (ProbeWait w in SwitchClouds(false)) yield return w;
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            var on = new List<G0Window>();
+            var off = new List<G0Window>();
+            for (int i = 0; i < 4; i++)
+            {
+                bool load = i % 2 == 1;
+                sampler.DummyOn = load;
+                yield return ProbeWait.Seconds(S0Cells.SwitchSettleSeconds);
+                sampler.BeginWindow();
+                yield return ProbeWait.Seconds(S0Cells.FirstWindowSeconds);
+                (load ? on : off).Add(sampler.EndWindow());
+            }
+            sampler.DummyOn = false;
+            BatchSummary spanOn = Pool(on, w => w.GpuBatches(g => g.SpanMs)), spanOff = Pool(off, w => w.GpuBatches(g => g.SpanMs));
+            BatchSummary frameOn = Pool(on, w => w.FrameBatches(f => f.FrameMs)), frameOff = Pool(off, w => w.FrameBatches(f => f.FrameMs));
+            BatchSummary direct = Pool(on, w => w.GpuBatches(g => g.DummyMs));
+            BatchDifference d = gpuLive ? G0Stats.Difference(spanOn, spanOff) : G0Stats.Difference(frameOn, frameOff);
+            Diff(p + "dummy_on_minus_off", d);
+            Summary(p + "dummy_direct", direct);
+            double gap, gapHw;
+            Emit(p + "dummy_agrees", gpuLive && G0Stats.StandInAgrees(d, direct, out gap, out gapHw));
+            Emit(p + "dummy_blits", sampler.DummyBlits);
+            Summary(p + "off.gpu_span", spanOff);
+            Summary(p + "off.frame", frameOff);
+        }
+
+        // The live resolution switch (S0-PLAN O1; D-S0-BASE): from the native 1920x1080 base to the 2560x1440 whole-game context, one segment
+        // window and a frame-time window there (records, not the cloud bar), back.
+        private IEnumerable<ProbeWait> ResolutionSwitch(S0View view, string p)
+        {
+            int w0 = Screen.width, h0 = Screen.height;
+            int cw0 = S0Cells.ContextWidth, ch0 = S0Cells.ContextHeight;
+            Row(p + "from", w0 + "x" + h0 + (Screen.fullScreen ? " full screen" : " windowed"));
+            if (hostDrawing) foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            double t0 = Elapsed;
+            Screen.SetResolution(cw0, ch0, false);
+            MarkDraws();
+            foreach (ProbeWait w in scenes.WaitFor(() => Screen.width == cw0 && Screen.height == ch0, 10.0)) yield return w;
+            bool switched = scenes.Waited;
+            Emit(p + "switched_to_1440", switched);
+            Emit(p + "switch_s", Elapsed - t0);
+            yield return ProbeWait.Seconds(3.0);
+            int cw, ch;
+            world.CameraPixelSize(out cw, out ch);
+            Row(p + "camera_at_1440", cw + "x" + ch);
+            if (switched && hostDrawing)
+            {
+                foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+                Emit(p + "host_draws_at_1440", scenes.Waited);
+                var list = new List<G0Window>();
+                foreach (ProbeWait w in SegmentWindow(list)) yield return w;
+                Segments(p + "at1440.", list);
+                BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
+                Summary(p + "at1440.frame", frame);
+                Emit(p + "at1440.fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+                foreach (ProbeWait w in Picture(p, "1440")) yield return w;
+            }
+            t0 = Elapsed;
+            Screen.SetResolution(w0, h0, false);
+            foreach (ProbeWait w in scenes.WaitFor(() => Screen.width == w0 && Screen.height == h0, 10.0)) yield return w;
+            Emit(p + "back", scenes.Waited);
+            Emit(p + "back_s", Elapsed - t0);
+            yield return ProbeWait.Seconds(3.0);
+            world.CameraPixelSize(out cw, out ch);
+            Row(p + "camera_back", cw + "x" + ch);
+            Row(p + "host_status", S0FieldHost.Status ?? "");
+            Emit(p + "host_failed", (S0FieldHost.Status ?? "").StartsWith("FAILED", StringComparison.Ordinal));
+        }
+
+        // A placed S0 pose: our clouds on, one segment window, a picture (a record over the stub).
+        private IEnumerable<ProbeWait> PoseSegments(S0View view, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            MarkDraws();
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+            Emit(p + "host_draws", scenes.Waited);
+            var list = new List<G0Window>();
+            foreach (ProbeWait w in SegmentWindow(list)) yield return w;
+            Segments(p, list);
+            BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
+            Summary(p + "frame", frame);
+            Emit(p + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+            foreach (ProbeWait w in Picture(p, "on")) yield return w;
+        }
+
+        // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
+        private IEnumerable<ProbeWait> SegmentWindow(List<G0Window> into)
+        {
+            sampler.BeginWindow();
+            double end = Time.realtimeSinceStartup + SegmentWindowMaxS;
+            int frames = 0;
+            while (Time.realtimeSinceStartup < end && frames < S0Cells.SegmentFrames)
+            {
+                yield return ProbeWait.Frames(10);
+                frames += 10;
+            }
+            into.Add(sampler.EndWindow());
+        }
+
+        private IEnumerable<ProbeWait> HostOffCheck(string p)
+        {
+            S0HostSwitch.Set(false);
+            yield return ProbeWait.Frames(5);
+            Emit(p + "buffer_attached", S0FieldHost.BufferAttached);
+            Emit(p + "passes", S0FieldHost.LastPasses != null ? S0FieldHost.LastPasses.Length : -1);
+            Row(p + "host_status", S0FieldHost.Status ?? "");
+        }
+
+        // The 2 ms dummy calibrated by the proxy's timestamps (G0Probe.CalibrateDummy's method).
+        private IEnumerable<ProbeWait> CalibrateDummy(string p)
+        {
+            int width = Math.Max(64, Screen.width), height = Math.Max(64, Screen.height);
+            double end = Time.realtimeSinceStartup + 5.0;
+            while (Time.realtimeSinceStartup < end && sampler.GpuFramesRead < 10) yield return ProbeWait.Frames(1);
+            gpuLive = sampler.GpuTimed && sampler.GpuFramesRead >= 10;
+            Emit("S0.gpu_timestamps", gpuLive);
+            Row("S0.gpu_source", gpuLive ? "dxgi proxy D3D11 timestamp queries (KspProfRead)" : "none: " + (sampler.GpuProblem ?? "no proxy frames were read"));
+            int blits = gpuLive ? DummyStartBlits : DummyFallbackBlits;
+            double measured = double.NaN;
+            for (int round = 0; round < (gpuLive ? 3 : 0); round++)
+            {
+                sampler.BuildDummy(blits, width, height);
+                sampler.DummyOn = true;
+                yield return ProbeWait.Seconds(1.0);
+                sampler.BeginWindow();
+                yield return ProbeWait.Seconds(2.0);
+                G0Window window = sampler.EndWindow();
+                sampler.DummyOn = false;
+                measured = G0Stats.Summarise(window.GpuBatches(g => g.DummyMs)).Mean;
+                int next = G0Stats.ScaleCount(blits, measured, DummyTargetMs, DummyMaxBlits);
+                if (next == blits) break;
+                blits = next;
+            }
+            sampler.BuildDummy(blits, width, height);
+            Emit(p + "dummy_blits", blits);
+            Emit(p + "dummy_calibration_ms", measured);
+        }
+
+        // --- the preconditions (S0-PLAN 3 "K-START PRECONDITIONS") ---------------------------------------------------------------------------
+
+        // The settings of the base in every scene (KSP may set the cap again on a scene load): our old cloud paths, the generator, the painter
+        // off in A and B; no vsync, no frame cap; and the rows that say the start's state.
+        private void Preconditions(string scene)
+        {
+            SetSetting(AtmospheresSettings.Keys.CloudSource, (double)(int)CloudSourceKind.None);
+            SetSetting(AtmospheresSettings.Keys.OwnClouds, 0.0);
+            SetSetting(AtmospheresSettings.Keys.WeatherEffects, 0.0);
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = -1;
+            string q = "S0.pre." + scene + ".";
+            Row(q + "switches", "cloudSource " + AtmospheresSettings.CloudSource + ", ownClouds " + AtmospheresSettings.OwnClouds + ", weatherEffects "
+                                 + AtmospheresSettings.Number(AtmospheresSettings.Keys.WeatherEffects) + ", vSyncCount " + QualitySettings.vSyncCount + ", targetFrameRate "
+                                 + Application.targetFrameRate);
+            Emit(q + "old_clouds_off", AtmospheresSettings.CloudSource == CloudSourceKind.None && !AtmospheresSettings.OwnClouds);
+            Emit(q + "no_cap", QualitySettings.vSyncCount == 0 && Application.targetFrameRate <= 0);
+            if (scene != "mainmenu") return;
+            string[] args = Args();
+            bool fogOff = true;
+            foreach (string a in FogOffArguments) fogOff &= CommandLine.Has(args, a, true);
+            Emit("S0.pre.fog_off_by_argument", fogOff);
+            Emit("S0.pre.clouds_kerbin_cfg_absent", !File.Exists(Path.Combine(KSPUtil.ApplicationRootPath, CloudsKerbinCfg.Replace('/', Path.DirectorySeparatorChar))));
+            Row("S0.pre.screen", Screen.width + "x" + Screen.height + (Screen.fullScreen ? " full screen" : " windowed"));
+            Emit("S0.pre.screen_1080", Screen.width == S0Cells.CostWidth && Screen.height == S0Cells.CostHeight && !Screen.fullScreen);
+            string upscaler = MainUpscalerEnabled();
+            Row("S0.pre.upscaler_setting", "GameData/ReDefinition/Main/PluginData/settings.cfg enabled = " + upscaler);
+            Emit("S0.pre.upscaler_off", string.Equals(upscaler, "False", StringComparison.OrdinalIgnoreCase));
+            Emit("S0.pre.quality_level", QualitySettings.GetQualityLevel());
+            Emit("S0.pre.eve_loaded", Loaded("EVEManager"));
+            Emit("S0.pre.scatterer_loaded", Loaded("scatterer"));
+            double sv = ScaleSheet.VerticalScale(ScaleSheet.ProductVariant);
+            Emit("S0.pre.product_sv", sv);
+            Emit("S0.pre.product_sv_is_base", Math.Abs(sv - S0Cells.BaseSv) < 1e-9);
+            Row("S0.pre.product_sv_note", "the field product's s_v (ScaleSheet.ProductVariant " + ScaleSheet.ProductVariant + "); D-S0-BASE: W-v 3.5 is the base, 3.0 only K2d's comparison");
+            Emit("S0.pre.captures_cap_gb", S0Captures.CapBytes / (1024.0 * 1024.0 * 1024.0));
+        }
+
+        // The main mod's upscaler switch as the start's file holds it (the series pins enabled = False: native frames, D-S0-BASE); "missing"
+        // where the file or the key is not there.
+        private static string MainUpscalerEnabled()
+        {
+            try
+            {
+                string path = Path.Combine(KSPUtil.ApplicationRootPath, Path.Combine("GameData", Path.Combine("ReDefinition", Path.Combine("Main",
+                    Path.Combine("PluginData", "settings.cfg")))));
+                if (!File.Exists(path)) return "missing";
+                foreach (string line in File.ReadAllLines(path))
+                {
+                    string t = line.Trim();
+                    if (!t.StartsWith("enabled", StringComparison.Ordinal)) continue;
+                    int eq = t.IndexOf('=');
+                    if (eq > 0 && t.Substring(0, eq).Trim() == "enabled") return t.Substring(eq + 1).Trim();
+                }
+                return "missing";
+            }
+            catch (Exception e)
+            {
+                return "unreadable (" + e.GetType().Name + ")";
+            }
+        }
+
+        private static bool Loaded(string name)
+        {
+            foreach (System.Reflection.Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        // --- pictures, rows, sidecars --------------------------------------------------------------------------------------------------------
+
+        // The screen as the player sees it, UI hidden, at the end of a frame (KSP's own screenshot path); the folder capped at 10 GB.
+        private IEnumerable<ProbeWait> Picture(string p, string state)
+        {
+            string name = start + "-" + p.Substring("S0.cell.".Length).TrimEnd('.') + "-" + state + ".png";
+            string path = Path.Combine(Folder(), name);
+            Directory.CreateDirectory(Folder());
+            GameEvents.onHideUI.Fire();
+            yield return ProbeWait.Frames(2);
+            ScreenCapture.CaptureScreenshot(path);
+            yield return ProbeWait.Frames(3);
+            GameEvents.onShowUI.Fire();
+            cellPictures.Add(name);
+            Row(p + "picture." + state, name);
+            List<string> removed = S0Captures.Prune(Folder(), S0Captures.CapBytes);
+            if (removed.Count > 0) Emit("S0.captures.pruned", removed.Count);
+        }
+
+        private string Folder()
+        {
+            return Path.Combine(KSPUtil.ApplicationRootPath, DumpFolder.Replace('/', Path.DirectorySeparatorChar));
+        }
+
+        // A text row of the cell, kept for its sidecar.
+        private void Row(string metric, string text)
+        {
+            EmitText(metric, text);
+            cellRows.Add(new KeyValuePair<string, string>(metric, text));
+        }
+
+        private void WriteSidecar(S0Cell cell, S0View view, string label, double seconds, string how)
+        {
+            try
+            {
+                var json = new ReconJson().BeginObject().Text("series", Series).Text("start", start).Text("cell", cell.Id).Text("kind", cell.Kind.ToString())
+                    .Text("owner", cell.Owner).Text("purpose", cell.Purpose.ToString()).Text("how", how).Text("label", label)
+                    .Number("plannedSeconds", cell.PlannedSeconds).Number("seconds", seconds).Number("scenarioSeconds", clock.Scenario(Elapsed))
+                    .Text("screen", Screen.width + "x" + Screen.height).Text("hostStatus", S0FieldHost.Status ?? "").Text("weatherSource", S0FieldHost.WeatherSource.ToString())
+                    .Text("tables", S0FieldHost.TablesNote ?? "").Number("productSv", ScaleSheet.VerticalScale(ScaleSheet.ProductVariant))
+                    .Text("cloudSource", AtmospheresSettings.CloudSource.ToString()).Flag("ownClouds", AtmospheresSettings.OwnClouds);
+                if (view != null) json.Text("view", view.DataLine);
+                json.BeginArray("pictures");
+                foreach (string pic in cellPictures) json.Text(null, pic);
+                json.EndArray().BeginObject("rows");
+                foreach (KeyValuePair<string, string> kv in cellRows) json.Text(kv.Key, kv.Value);
+                json.EndObject().EndObject();
+                json.Save(Path.Combine(Folder(), start + "-" + cell.Id + ".json"));
+            }
+            catch (Exception e)
+            {
+                Say("the sidecar of " + cell.Id + " could not be written (" + e.GetType().Name + " " + e.Message + ")");
+            }
+        }
+
+        private bool ended;
+
+        // Once: the host off, the seam cleared, the clock back at 1x, the hold off, the closing rows, the sampler released.
+        private void EndScenario()
+        {
+            if (ended) return;
+            ended = true;
+            try
+            {
+                S0HostSwitch.Set(false);
+                FieldHostRenderer.SegmentMark = null;
+                if (TimeWarp.fetch != null && TimeWarp.CurrentRateIndex != 0) TimeWarp.SetRate(0, true, false);
+                world.StopHold();
+            }
+            catch (Exception e)
+            {
+                Say("the clean-up at the end failed (" + e.GetType().Name + " " + e.Message + ")");
+            }
+            Emit("S0.cells.left_out", leftOut.Count);
+            EmitText("S0.cells.left_out_list", string.Join(", ", leftOut.ToArray()));
+            Emit("S0.cells.errors", cellErrors.Count);
+            EmitText("S0.cells.errors_list", string.Join(", ", cellErrors.ToArray()));
+            Emit("S0.scenario_s", clock.Scenario(Elapsed));
+            Emit("S0.scenario_within_hard_end", !clock.PastHardEnd(Elapsed));
+            G0Sampler.Release();
+            Say("the scenario ended");
+        }
+
+        // --- statistics rows ----------------------------------------------------------------------------------------------------------------
+
+        private static BatchSummary Pool(List<G0Window> windows, Func<G0Window, double[]> pick)
+        {
+            var all = new List<double>();
+            foreach (G0Window w in windows) all.AddRange(pick(w));
+            return G0Stats.Summarise(all);
+        }
+
+        private void Summary(string prefix, BatchSummary s)
+        {
+            Emit(prefix + "_ms", s.Mean);
+            Emit(prefix + "_hw_ms", s.HalfWidth);
+        }
+
+        private void Diff(string prefix, BatchDifference d)
+        {
+            Emit(prefix + "_ms", d.Mean);
+            Emit(prefix + "_hw_ms", d.HalfWidth);
+        }
+
+        // Per field segment (FieldHostRenderer.SegmentNames) its mean, half-width and frames, and the span from the first marker to the last.
+        private void Segments(string prefix, List<G0Window> windows)
+        {
+            for (int k = 1; k < FieldHostRenderer.SegmentNames.Length; k++)
+            {
+                int kk = k;
+                string name = FieldHostRenderer.SegmentNames[k].Substring("Atmospheres/Field/".Length).ToLowerInvariant();
+                Summary(prefix + "seg." + name, Pool(windows, w => w.SegmentBatches(kk)));
+                int frames = 0;
+                foreach (G0Window w in windows) frames += w.SegmentFrames(kk);
+                Emit(prefix + "seg." + name + ".frames", frames);
+            }
+            Summary(prefix + "seg.total", Pool(windows, w => w.SegmentSpanBatches()));
+        }
+
+        private static double DrawnShare(List<G0Window> windows)
+        {
+            int drawn = 0, all = 0;
+            foreach (G0Window w in windows)
+            {
+                drawn += w.SegmentFrames(FieldHostRenderer.SegMarch);
+                all += w.Gpu.Length;
+            }
+            return all > 0 ? drawn / (double)all : double.NaN;
+        }
+
+        private static int DrawnFrames(List<G0Window> windows)
+        {
+            int drawn = 0;
+            foreach (G0Window w in windows) drawn += w.SegmentFrames(FieldHostRenderer.SegMarch);
+            return drawn;
+        }
+
+        private static double Max(List<double> values)
+        {
+            double m = double.NaN;
+            foreach (double v in values) m = double.IsNaN(m) ? v : Math.Max(m, v);
+            return m;
+        }
+
+        private void Say(string message)
+        {
+            LogLine("Probe: S0: " + message);
+        }
+    }
+}

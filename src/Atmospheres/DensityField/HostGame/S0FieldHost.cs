@@ -42,6 +42,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // world's numeric handedness (BodyFrame.WorldHandedness: -1 expected in Unity).
         internal static double LastRightAgreement { get; private set; }
         internal static double LastHandedness { get; private set; }
+        // S0 P08 (the probe's rows): the weather the field was built from (Unknown until built; the stub's PaintedStub), the occupied region's
+        // top (body metres; NaN until bound: the limb pose's dip), whether the host is bound and drawing (phase Running), and whether its
+        // command buffer stands on a camera now (false after off: the game's frame untouched).
+        internal static WeatherStateSource WeatherSource { get; private set; }
+        internal static double RegionTopM { get; private set; } = double.NaN;
+        internal static bool Running { get; private set; }
+        internal static bool BufferAttached { get; private set; }
+        // The frames that drew on the screen since the game started (monotonic; P08-CHECK B1: a probe compares it with the count at its
+        // switch, so that "draws" means a frame drawn AFTER the switch, never the last list before it).
+        internal static long DrawCount { get; private set; }
+        // The last field build: the tables cache's note ("hit", "miss (..)") and its seconds on the worker (NaN before).
+        internal static string TablesNote { get; private set; }
+        internal static double BuildSeconds { get; private set; } = double.NaN;
         internal const double MinRightAgreement = 0.99;
         // N2: this many failed frames in a row switch the host to Failed; switching it off and on again retries from the start.
         internal const int FrameFailureLimit = 5;
@@ -86,6 +99,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         public void Tick(float dt)
         {
+            Step();
+            Running = enabled && phase == Phase.Running;
+            BufferAttached = renderer != null && renderer.Attached;
+        }
+
+        private void Step()
+        {
             if (!enabled)
             {
                 Unhook();
@@ -97,6 +117,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     if (phase == Phase.Running) phase = Phase.Binding;
                 }
                 wasEnabled = false;
+                // P08-CHECK B1: off draws nothing, so the published pass list is empty (no stale list of the last drawn frame)
+                LastPasses = new string[0];
                 Say(field != null ? "off (field kept on the CPU, nothing on the GPU)" : "off");
                 return;
             }
@@ -170,6 +192,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 {
                     ScaleSheet sheet = ScaleSheet.ForHomeBody(radius, day, solid, ocean, kpa, ScaleSheet.ProductVariant);
                     stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
+                    WeatherSource = stub.Source;
                     ulong hash = WeatherDefinitionPart.Compute(sheet, surface, 0UL);
                     var watch = System.Diagnostics.Stopwatch.StartNew();
                     string note;
@@ -178,8 +201,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     float[] cells;
                     field = FieldTables.BuildProduct(stub, hash, dir, out cells, out note);
                     ceiling = cells;
+                    TablesNote = note;
                     noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
                         SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
+                    BuildSeconds = watch.Elapsed.TotalSeconds;
                     AtmospheresLog.Say("S0 field host: field built in " + watch.Elapsed.TotalSeconds.ToString("0.0") + " s (tables: " + note
                                        + "; definition hash " + hash.ToString("x16") + "; weather input " + StubI1.Label + ", " + StubPlace.ViewDataLine + ")");
                 }
@@ -218,6 +243,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 return;
             }
             OccupiedRegion region = FieldHostFrame.RegionOf(field, place, stub.HEffM);
+            RegionTopM = region.TopM;
             frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), CoverUnion.DecorrelationLengthM(stub.Sheet));
             phase = Phase.Running;
             Say("on, bound; drawing in flight over " + home.bodyName);
@@ -298,6 +324,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 renderer.SetTime(pose.RenderUt);
                 LastPasses = renderer.Frame(cam, f, true, true);
+                if (FieldHostPlan.TouchesScreen(LastPasses)) DrawCount++;
                 frameFailures = 0;
             }
             catch (Exception e)
