@@ -26,7 +26,8 @@ namespace ReDefinition.Atmospheres
     //   pose.<id>        each S0 pose: placed, one segment window of >= 1 000 frames, a picture (records; T8's measured side)
     //   host.off_check   off: no buffer on the camera, no pass
     // P09's cells (V5.t3 capture, V5.t1b) are in S0Probe.Capture.cs. P11's cells (menu.raster, flight.fingerprint and the loading-screen
-    // sample before the menu) are in S0Probe.Raster.cs. P10's cell (menu.m2_kernels, the M2 unit kernels) is in S0Probe.Units.cs.
+    // sample before the menu) are in S0Probe.Raster.cs. P10's cell (menu.m2_kernels, the M2 unit kernels) is in S0Probe.Units.cs. P15's
+    // cells of the k5 start (time.physics, time.rails: I12's line fit, cuts and classes under warp) are in S0Probe.Time.cs.
     // THE CLOCK (S0Clock): the scenario counts from the main menu; a cell starts only if its planned seconds fit before the 17-minute hard end with the tail kept free; SeriesProbe's backstop at 19 min.
     // THE STUB RULE (S0Admission): every row, picture and sidecar of a view over P03's stub carries StubPlace.ViewDataLine; a verdict cell
     // (acceptance, T0, T1, M2) calls WeatherTexel.RequireGenerator and is refused on the stub. Our fog is off by start parameter, the old
@@ -78,7 +79,7 @@ namespace ReDefinition.Atmospheres
             start = StartId ?? "k1";
             world = new KspT09World();
             scenes = new G0Scenes("S0.", world, Emit, Emit, EmitText, Say);
-            cells = S0Cells.K1();
+            cells = S0Cells.ForStart(start);
             // P11: the rasters wait for the menu cell, which measures the menu's frame time without and with them
             TerrainRasterModule.Hold = true;
             return CellScenario();
@@ -206,7 +207,7 @@ namespace ReDefinition.Atmospheres
             switch (cell.Kind)
             {
                 case S0CellKind.DummyCalibrate: return CalibrateDummy(p);
-                case S0CellKind.Scene: return cell.Id == "scene.spacecenter" ? SpaceCenter() : Flight();
+                case S0CellKind.Scene: return cell.Id == "scene.spacecenter" ? SpaceCenter() : (start == "k5" ? CountedFlight(p) : Flight());
                 case S0CellKind.HostBuild: return HostBuild(view, p);
                 case S0CellKind.OnOff: return OnOff(view, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
@@ -218,6 +219,8 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.Capture: return CaptureCell(view, p);
                 case S0CellKind.T1bReplay: return T1bCell(view, p);
                 case S0CellKind.UnitKernels: return UnitsCell(p);
+                case S0CellKind.TimePhysics: return TimePhysicsCell(p);
+                case S0CellKind.TimeRails: return TimeRailsCell(p);
                 default: return new ProbeWait[0];
             }
         }

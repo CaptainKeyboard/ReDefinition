@@ -23,7 +23,8 @@
     { "id": "S0K1", "package": "P08", "title": "K1 thin path over the stub (records; gate floor)" },
     { "id": "S0RUN", "package": "P08", "title": "Cells, clock, sizing (informative)" },
     { "id": "P11", "package": "P11", "title": "Terrain raster + disk cache (S0-PLAN P11; measured in K1 and K2a)" },
-    { "id": "P10", "package": "P10", "title": "M2 unit-cost kernels (S0-PLAN P10; P9-v4 3.4; main menu of K1)" }
+    { "id": "P10", "package": "P10", "title": "M2 unit-cost kernels (S0-PLAN P10; P9-v4 3.4; main menu of K1)" },
+    { "id": "P15", "package": "P15", "title": "I12 time service: line fit, cuts and classes under warp (S0-PLAN P15; P10-v4 WP1, WP2; start k5)" }
   ],
   "collect": [
     { "from": "GameData/ReDefinition/Atmospheres/PluginData/s0", "to": ".local/work/s0/series/K-S0", "optional": true, "capGb": 10 }
@@ -32,6 +33,13 @@
     {
       "id": "k1",
       "description": "K1 THIN PATH + UNITS (S0-PLAN 5): at native 1920x1080 without upscaler, V5 nadir 100 km over P03's stub on/off + pictures (labelled stub), dummy spread, live switch to the 2560x1440 context (record), segment windows and pictures at the S0 poses; P09: the composite-point capture at V5 (V5.t3, written to PluginData/s0/k1-capture-V5, about 191 MiB; T3's verdict is the player's p09-replay of it) and T1b's game side (V5.t1b: the capture replayed on the flight camera with the live host off, segments over >= 1 000 frames, t1b-game.txt); P10: the M2 unit kernels in the main menu after the dummy's calibration (11 kernels incl. empty x 1920x1080 / 1707x960 / 1280x720 / 853x480, every kernel once per frame between the proxy's segment markers, >= 1 000 frames, capped at the pixel share of 120 s, at least 15 s: 49.3 / 39.0 / 21.9 / 15.0 s; measured 87 s in the player); P11: the loading-screen body sample, the terrain rasters in the main menu (frame time without / with them, fingerprint, cache, Stopwatch; the first start builds and writes the cache, a later start loads it) and the fingerprint again in the flight. About 12-13 min of scenario after the main menu",
+      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
+                     "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
+    },
+    {
+      "id": "k5",
+      "description": "K5 WARP (S0-PLAN 5), P15's PART so far: the Space Center and the flight with the held pod, then I12's line fit (RenderUt on a least-squares line in Time.time, largest residual <= 2 % of the mean per-frame increment in every 1 s real-time window) at physics 1x and 4x in the flight and at rails 1x, 1 000x and 100 000x in the tracking station (last), the classes per rate (R0, R0, R0, R2, W), zero cuts over each ramp, the W -> R0 prefetch lead on the way down and exactly one TimeJump cut when the UT is put back. P16 and P21 add their K5 cells (A6/A9 subsets, warp levers) and the start's dummy spread before the tracking-station cell; the k1 rows without a start key are then to be tagged k1 by whoever bundles K5. About 1.8 min of scenario for P15's cells",
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]

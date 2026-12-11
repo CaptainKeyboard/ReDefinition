@@ -34,6 +34,11 @@ namespace ReDefinition.Atmospheres
         TerrainFingerprint,
         // S0 P10: the M2 unit-cost kernels in the main menu (G0UnitCost, 4 pixel counts, >= 1 000 frames each, the empty kernel subtracted)
         UnitKernels,
+        // S0 P15: I12's line fit in the flight under physics warp 1x, 4x (S0Probe.Time.cs)
+        TimePhysics,
+        // S0 P15: I12's line fit in the tracking station under rails warp 1x, 1 000x, 100 000x, the ramp's cuts, the class change on the way
+        // down and the forced UT jump at the end (S0Probe.Time.cs)
+        TimeRails,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -116,6 +121,32 @@ namespace ReDefinition.Atmospheres
             }
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
+        }
+
+        // The cell list of a start: "k5" (S0-PLAN 5 K5 WARP) or K1's.
+        internal static List<S0Cell> ForStart(string start)
+        {
+            return start == "k5" ? K5() : K1();
+        }
+
+        // THE K5 CELL LIST, P15's PART (S0-PLAN 5 K5 "I12 line fit"; P15 done "K5 rows: line-fit residual <= 2 % per 1 s window at 1x, 4x,
+        // 1 000x, 100 000x"): the Space Center and the flight with the held pod (P08's scene cells), physics warp in the flight, rails warp
+        // in the tracking station (last: G0R 2b memory growth, S0-PLAN 3). In k5 the scene.flight cell also counts the cuts of the flight
+        // entry (S0Probe.CountedFlight). P16 and P21 add their K5 cells (the A6 / A9 subsets, the warp
+        // levers) before the tracking station cell; the start's dummy spread (S0-PLAN 3) comes with them. No field and no weather: Purpose
+        // Record. Sizing: per rate a wait until KSP's rate is its target (<= 3 s), 1 s settle and a 5 s window.
+        internal static List<S0Cell> K5()
+        {
+            return new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("time.physics", S0CellKind.TimePhysics, null, "P15", 35.0,
+                    "2 rates x (<= 3 s rate wait + 1 s settle + 5 s window) + back to 1x 3 s + KSP's Lerp ramp 1x -> 4x -> 1x (2 x <= 4 s + 0.5 s) (own estimate)"),
+                Cell("time.rails", S0CellKind.TimeRails, null, "P15", 75.0,
+                    "tracking station load (K-G0: about 10 s + 8 s standing) + 3 rates x (<= 3 s + 1 s + 5 s) + back to 1x 3 s + KSP's Lerp ramp "
+                    + "1x -> 1 000x -> 100 000x -> 1x (3 x <= 4 s + 0.5 s) + UT put back 1 s"),
+            };
         }
 
         private static S0Cell Cell(string id, S0CellKind kind, string view, string owner, double seconds, string source)
