@@ -22,6 +22,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         // skeleton-level fields for P19 / P20: belt presence, subtropical descent, pressure anomaly (Pa, reference), temperature anomaly (K),
         // front nearness, the moisture template's drying aloft, the Froude number at the BL top
         internal double Belt, Sub, PressurePa, TAnomK, ColdFront, WarmFront, DryMid, DryHigh, Froude;
+        // relative vorticity (reference 1/s) of the balanced flow at the BL top (Laplacian(p) / (rho |f|_capped), hemisphere-signed) and of
+        // the TCs (Holland, hemisphere-signed); P19's vortex substep rule reads |ZetaGeoE| + |ZetaTcE|
+        internal double ZetaGeoE, ZetaTcE;
         // how many systems were in reach (the cost row's count)
         internal int SystemsInReach;
 
@@ -39,6 +42,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             Array.Clear(ScratchN, 0, WindLevels);
             WEkman = WOrographic = 0.0;
             Belt = Sub = PressurePa = TAnomK = ColdFront = WarmFront = DryMid = DryHigh = Froude = 0.0;
+            ZetaGeoE = ZetaTcE = 0.0;
             SystemsInReach = 0;
         }
     }
@@ -198,7 +202,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                         if (!TropicalCyclones.Polar(s.Tc, Body.RadiusM, sinLat, cosLat, lonRad, out r, out bearing, out gamma)) break;
                         o.SystemsInReach++;
                         TropicalCyclones.Evaluate(Body, s.Tc, sinLat, cosLat, lonRad, o.WTc, o.WindE, o.WindN);
-                        zetaTc += TropicalCyclones.VorticityE(Body, s.Tc, r) * s.Tc.W;
+                        zetaTc += TropicalCyclones.VorticityE(Body, s.Tc, r) * s.Tc.W * TropicalCyclones.ReachTaper(s.Tc, r);
                         // the TC's pressure deficit (P18 fix minor item); its wind is the Holland vortex itself, not the balanced sum
                         o.PressurePa += TropicalCyclones.PressureE(s.Tc, r, Body.Sh);
                         break;
@@ -278,6 +282,8 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double ek = DMath.Sqrt(SkeletonReference.EkmanViscosityE / (2.0 * af));
                 double wek = ek * (lapE / (rho * af) + zetaTc * hs);
                 o.WEkman = Body.WFactor * wek;
+                o.ZetaGeoE = lapE / (rho * af) * hs;
+                o.ZetaTcE = zetaTc;
             }
 
             // ---- orographic lift at the BL top on P11's raster (NEW; P2 4.T)

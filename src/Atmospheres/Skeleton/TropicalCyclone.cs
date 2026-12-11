@@ -108,13 +108,16 @@ namespace ReDefinition.Atmospheres.Skeleton
             double eyewall = SkeletonReference.WTcEyewallE * DMath.Exp(-ew * ew);
             double eye = SkeletonReference.WTcEyeE * (1.0 - DMath.SmoothStep(SkeletonReference.TcEyeIn, SkeletonReference.TcEyeOut, rn));
             double bandW = SkeletonReference.WTcBandE * BandForcing(b, s, r, bearing);
-            double win = s.W;
+            // P19 FIX (step-doubling finding, P19-REPORT): the cull at the reach cut the Holland wind off (about 4 m/s body at 9-15 RMW), a
+            // step in the field every back trajectory crossing the reach lost RK2's order on; wind, w and vorticity now fade with the
+            // pressure's taper (Reach x (1 - TcPressureTaper) .. Reach)
+            double win = s.W * ReachTaper(s, r);
             wE[0] += win * (eyewall + eye + bandW);
             wE[1] += win * (eyewall + eye + bandW);
             wE[2] += win * (eyewall + eye + SkeletonReference.TcBandJetShare * bandW);
-            // wind
+            // wind (faded at the reach)
             double vE = HollandE(s, r * b.Sh);
-            double vBody = b.BodySpeed(vE);
+            double vBody = b.BodySpeed(vE) * ReachTaper(s, r);
             double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
             // outward radial unit (east, north) = (sin gamma, cos gamma); cyclonic tangential: NH counter-clockwise = the radial turned left
             double te = -cg * s.Hs, tn = sg * s.Hs;
@@ -154,8 +157,13 @@ namespace ReDefinition.Atmospheres.Skeleton
             double rE = r * radiusBodyToRef;
             double dp = s.DeficitE * s.W;
             double q = rE > 1.0 ? DMath.Pow(s.RmwE / rE, s.B) : 1e9;
-            double taper = 1.0 - DMath.SmoothStep((1.0 - SkeletonReference.TcPressureTaper) * s.ReachM, s.ReachM, r);
-            return -dp * (1.0 - DMath.Exp(-q)) * taper;
+            return -dp * (1.0 - DMath.Exp(-q)) * ReachTaper(s, r);
+        }
+
+        // 1 inside (1 - TcPressureTaper) of the reach, 0 at the reach (body radius r); the pressure's taper, also on wind, w and vorticity (P19)
+        internal static double ReachTaper(in TropicalCycloneState s, double r)
+        {
+            return 1.0 - DMath.SmoothStep((1.0 - SkeletonReference.TcPressureTaper) * s.ReachM, s.ReachM, r);
         }
 
         // The relative vorticity (reference 1/s) of the Holland vortex at body radius r: dv/dr + v / r, by a central difference (Ekman pumping)
