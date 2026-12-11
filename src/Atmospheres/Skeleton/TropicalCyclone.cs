@@ -7,10 +7,12 @@ namespace ReDefinition.Atmospheres.Skeleton
     // explicit spiral-band forcing)", 4.1 "TC arms: explicit band forcing in the TC template (principal band, 2-4 outer bands as log spirals
     // with sourced crossing angle and spacing)"). The old code had no TC (PRE-P18 section 1).
     // Wind: Holland 1980 (plan-cited, P2 46): v(r) = sqrt((B dp / rho) (R/r)^B exp(-(R/r)^B) + (r f / 2)^2) - r f / 2, evaluated in
-    // REFERENCE-EQUIVALENT units (r_E = r s_h, f_E, dp_E) and returned in body m/s (x s_t / s_h). The formula is written from the plan's
-    // citation; the paper was not read here (named in the report).
-    // Bands: the ported LogSpiral (old ST 269-290) with k = tan(crossing angle) (Claude's 15 deg, open); one principal band (amplitude 1) and
-    // 1-4 secondary bands (0.5), phases evenly spread; the band count 2-5 is D-P14-1 (3)'s Claude proposal.
+    // REFERENCE-EQUIVALENT units (r_E = r s_h, f_E, dp_E) and returned in body m/s (x s_t / s_h). The form was checked against Willoughby &
+    // Rahn 2004 (MWR 132, 3033-3048, eqs. 1-4, read): the mass distribution exp[-(Rmax/r)^B] with g (Z_e - Z_c) = dp / rho, here with the
+    // gradient-wind term; B = 1.31 +- 0.36 from the same paper (p. 3040). Holland 1980 itself could not be read (publisher 403).
+    // Bands: the ported LogSpiral (old ST 269-290) with k = tan(crossing angle) (Claude's 15 deg: no source could be read, P18-REPORT 0);
+    // one principal band (amplitude 1) and 1-4 secondary bands (0.5), phases evenly spread; the band count 2-5 is D-P14-1 (3)'s Claude
+    // proposal; the ridge width follows grid L2's rule (P18 fix C3).
     // w (reference m/s): eyewall ascent at the RMW, band ascent, eye subsidence. Never drawn (D-FIELD-1): a TC steers w, wind and pressure.
     internal struct TropicalCycloneState
     {
@@ -38,7 +40,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             s.CosLatC = DMath.Cos(lat);
             s.RmwE = SkeletonReference.TcRmwMinE + (SkeletonReference.TcRmwMaxE - SkeletonReference.TcRmwMinE) * Hash.Draw(hash, 10);
             s.DeficitE = SkeletonReference.TcDeficitMinE + (SkeletonReference.TcDeficitMaxE - SkeletonReference.TcDeficitMinE) * Hash.Draw(hash, 11);
-            s.B = SkeletonReference.TcHollandBMin + (SkeletonReference.TcHollandBMax - SkeletonReference.TcHollandBMin) * Hash.Draw(hash, 12);
+            // Willoughby & Rahn 2004 (p. 3040): B = 1.31 +- 0.36; drawn uniformly over the mean +- one standard deviation
+            s.B = SkeletonReference.TcHollandBMean + SkeletonReference.TcHollandBSd * (2.0 * Hash.Draw(hash, 12) - 1.0);
             s.W = w;
             s.Bands = SkeletonReference.TcBandsMin + (int)DMath.Floor((SkeletonReference.TcBandsMax - SkeletonReference.TcBandsMin + 1) * Hash.Draw(hash, 13));
             if (s.Bands > SkeletonReference.TcBandsMax) s.Bands = SkeletonReference.TcBandsMax;
@@ -47,7 +50,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             s.OuterE = s.RmwE * (SkeletonReference.TcBandOuterMin + (SkeletonReference.TcBandOuterMax - SkeletonReference.TcBandOuterMin) * Hash.Draw(hash, 15));
             s.RmwM = b.BodyLength(s.RmwE);
             s.ReachM = 1.5 * b.BodyLength(s.OuterE);
-            s.MinW = b.MinWidthM;
+            // the band width rule of grid L2 (P18 fix C3: P2 resolves TC bands on grid L1/L2), not grid L0's
+            s.MinW = b.MinWidthL2M;
             return s;
         }
 
@@ -100,26 +104,14 @@ namespace ReDefinition.Atmospheres.Skeleton
             if (!Polar(s, b.RadiusM, sinLat, cosLat, lonRad, out r, out bearing, out gamma)) return;
             double rn = r / s.RmwM;
             // w: eyewall, eye, bands
-            double ew = (rn - 1.0) / 0.3;
+            double ew = (rn - 1.0) / SkeletonReference.TcEyewallWidth;
             double eyewall = SkeletonReference.WTcEyewallE * DMath.Exp(-ew * ew);
-            double eye = SkeletonReference.WTcEyeE * (1.0 - DMath.SmoothStep(0.3, 0.8, rn));
-            // bands: the frame's cyclonic sense counter-clockwise (south mirrored); bearing (clockwise from north) -> math angle
-            double psi = DMath.HalfPi - bearing;
-            if (s.Hs < 0) psi = -psi;
-            double band = 0.0, outer = b.BodyLength(s.OuterE);
-            for (int k = 0; k < s.Bands; k++)
-            {
-                double amp = k == 0 ? 1.0 : 0.5;
-                double v = CycloneTemplates.LogSpiral(r, psi, outer, s.K, s.Phi0 + DMath.TwoPi * k / s.Bands, 2.5 * DMath.Pi, s.MinW) * amp;
-                if (v > band) band = v;
-            }
-            // the bands start outside the eyewall (inner 2 RMW have the eyewall only)
-            band *= DMath.SmoothStep(1.5, 2.5, rn);
-            double bandW = SkeletonReference.WTcBandE * band;
+            double eye = SkeletonReference.WTcEyeE * (1.0 - DMath.SmoothStep(SkeletonReference.TcEyeIn, SkeletonReference.TcEyeOut, rn));
+            double bandW = SkeletonReference.WTcBandE * BandForcing(b, s, r, bearing);
             double win = s.W;
             wE[0] += win * (eyewall + eye + bandW);
             wE[1] += win * (eyewall + eye + bandW);
-            wE[2] += win * (eyewall + eye + 0.3 * bandW);
+            wE[2] += win * (eyewall + eye + SkeletonReference.TcBandJetShare * bandW);
             // wind
             double vE = HollandE(s, r * b.Sh);
             double vBody = b.BodySpeed(vE);
@@ -129,13 +121,41 @@ namespace ReDefinition.Atmospheres.Skeleton
             double inflow = SkeletonReference.TcInflowDeg * SkeletonReference.Deg;
             for (int k = 0; k < 4; k++)
             {
-                double f = k == 0 ? 0.85 : (k == 1 ? 1.0 : (k == 2 ? 0.8 : -0.15));
+                double f = SkeletonReference.TcLevelFactor(k);
                 double ang = k <= 1 ? inflow : 0.0;
                 double ct = DMath.Cos(ang), st = DMath.Sin(ang);
                 // tangential with an inward radial share sin(ang)
                 windE[k] += f * vBody * (ct * te - st * sg);
                 windN[k] += f * vBody * (ct * tn - st * cg);
             }
+        }
+
+        // The band forcing 0..1 at body radius r and bearing (clockwise from north at the centre): the principal band (1) and the secondary
+        // bands (TcSecondaryBandAmp) as log spirals of the grid-L2 width rule; 0 inside the eyewall zone.
+        internal static double BandForcing(SkeletonBody b, in TropicalCycloneState s, double r, double bearing)
+        {
+            // the frame's cyclonic sense counter-clockwise (south mirrored); bearing -> math angle
+            double psi = DMath.HalfPi - bearing;
+            if (s.Hs < 0) psi = -psi;
+            double band = 0.0, outer = b.BodyLength(s.OuterE);
+            for (int k = 0; k < s.Bands; k++)
+            {
+                double amp = k == 0 ? 1.0 : SkeletonReference.TcSecondaryBandAmp;
+                double v = CycloneTemplates.LogSpiral(r, psi, outer, s.K, s.Phi0 + DMath.TwoPi * k / s.Bands, SkeletonReference.TcBandTurns * DMath.Pi, s.MinW) * amp;
+                if (v > band) band = v;
+            }
+            return band * DMath.SmoothStep(SkeletonReference.TcBandStartLo, SkeletonReference.TcBandStartHi, r / s.RmwM);
+        }
+
+        // The TC's pressure anomaly (Pa, reference) at body radius r: Holland's p(r) = p_c + dp exp(-(R/r)^B) relative to the environment,
+        // -dp (1 - exp(-(R/r)^B)), tapered to 0 over the last TcPressureTaper of the reach so the cull leaves no step [taper: CLAUDE].
+        internal static double PressureE(in TropicalCycloneState s, double r, double radiusBodyToRef)
+        {
+            double rE = r * radiusBodyToRef;
+            double dp = s.DeficitE * s.W;
+            double q = rE > 1.0 ? DMath.Pow(s.RmwE / rE, s.B) : 1e9;
+            double taper = 1.0 - DMath.SmoothStep((1.0 - SkeletonReference.TcPressureTaper) * s.ReachM, s.ReachM, r);
+            return -dp * (1.0 - DMath.Exp(-q)) * taper;
         }
 
         // The relative vorticity (reference 1/s) of the Holland vortex at body radius r: dv/dr + v / r, by a central difference (Ekman pumping)

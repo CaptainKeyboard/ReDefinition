@@ -6,10 +6,16 @@ namespace ReDefinition.Atmospheres.Skeleton
 {
     // THE KINDS OF THE SKELETON'S CATALOGUE (S0-PLAN P18 Out "LC1/LC2 with stages, anticyclones, TC (Holland + bands), MCS/squall";
     // P2-v4 4.0 point 1). Every kind is a WEATHER entity: it steers the weather state (w, wind, pressure) and is never drawn (D-FIELD-1).
+    // NAMES (P18-CHECK minor item): the two extratropical kinds are named by their FRONTAL MODEL, not by the baroclinic life-cycle labels.
+    // P2 101-102 lists "LC1/LC2 with Norwegian/Shapiro-Keyser stages"; whether the baroclinic life cycles LC1 / LC2 (Thorncroft, Hoskins &
+    // McIntyre 1993) map onto Norwegian / Shapiro-Keyser in that order was NOT verified at a source (read attempts in P18-REPORT 0): what was
+    // read (Steenburgh's lecture notes, Univ. of Utah, citing Schultz et al. 1998 and Davies et al. 1991) ties the Shapiro-Keyser T-bone and
+    // fracture to downstream CONFLUENCE and the Norwegian occlusion to downstream DIFFLUENCE, with anticyclonic vs cyclonic background shear
+    // as the idealised split; it states no LC1/LC2 pairing. So the code says what it builds.
     internal enum SystemKind
     {
-        CycloneLc1 = 0,
-        CycloneLc2 = 1,
+        CycloneNorwegian = 0,
+        CycloneShapiroKeyser = 1,
         SecondaryWave = 2,
         PolarLow = 3,
         SubtropicalHigh = 4,
@@ -67,8 +73,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         // the latitude scatter 0.8 L about the jet, latitude clamp [OLD Generator.cs:315-316; the lower clamp raised from 20 to 32 deg so every
         // cyclone starts inside the rigid steering band, CLAUDE]
         internal const double CycloneLatScatter = 0.8, CycloneLatMinDeg = 32.0, CycloneLatMaxDeg = 74.5;
-        // LC2 (Shapiro-Keyser) share of the parents [CLAUDE]
-        internal const double Lc2Share = 0.5;
+        // Shapiro-Keyser share of the parents [CLAUDE]
+        internal const double ShapiroKeyserShare = 0.5;
         // children: polar low p 0.4 from parent age 0.2, secondary wave p 0.35 from parent age 0.4 [OLD Generator.cs:386, 400]
         internal const double PolarLowShare = 0.4, PolarLowBirthAge = 0.2, PolarLowEndAge = 0.95;
         internal const double SecondaryShare = 0.35, SecondaryBirthAge = 0.4;
@@ -88,17 +94,30 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal const double MigratoryHighShare = 0.6, MigratoryHighLatOffsetDeg = 8.0, MigratoryHighPressureE = 1500.0;
 
         // ---- tropical cyclones (NEW): Holland 1980 profile [P2 46]; RMW 30-60 km reference [P2 139: 2.8-5.7 km Kerbin x 10.6]; central
-        // deficit 20-80 hPa, Holland B 1.0-2.5, genesis 8-20 deg, life 4-10 days, 12 longitude sectors, buckets of 10 days, genesis share 0.14
-        // per sector and bucket [CLAUDE]; bands: principal + 1-4 outer = 2-5 [D-P14-1 (3) CLAUDE]; crossing angle 15 deg [CLAUDE, open: P14
-        // left it open]; outer band start 6-10 RMW [CLAUDE]; air density 1.15 kg/m^3 [CLAUDE]
+        // deficit 20-80 hPa, genesis 8-20 deg, life 4-10 days, 12 longitude sectors, buckets of 10 days, genesis share 0.14 per sector and
+        // bucket [CLAUDE]; bands: principal + 1-4 outer = 2-5 [D-P14-1 (3) CLAUDE]; outer band start 6-10 RMW [CLAUDE]; air density 1.15 kg/m^3
+        // [CLAUDE].
+        // HOLLAND B (P18 fix C1, READ): Willoughby & Rahn 2004, MWR 132, 3033-3048, p. 3040: least-squares fits of the Holland profile to 493
+        // reconnaissance sorties, "The mean and standard deviation are 1.31 +- 0.36" (fit constrained to 0.5 <= B <= 2.5). The draw spans
+        // the mean +- one standard deviation, 0.95-1.67. The profile form used (TropicalCyclones.HollandE) is the gradient-wind form of their
+        // eqs. (1)-(4) (Holland's mass distribution exp[-(Rmax/r)^B]); Holland 1980 itself could not be read (publisher 403).
+        // CROSSING ANGLE (P18 fix C1, NOT SOURCED): 15 deg stays Claude's value. Read attempts: Houze 2010 (MWR 138, 293-344, full text read:
+        // band types, principal band "nearly tangent to the eyewall" at its downwind end, no angle); Willoughby, Marks & Feinberg 1984 and
+        // Holland 1980 (publisher pages 403, no open copy found); Senn & Hiser 1959 (no copy found). The coordinator records it (D-P18-1).
         internal const double TcRmwMinE = 30000.0, TcRmwMaxE = 60000.0, TcDeficitMinE = 2000.0, TcDeficitMaxE = 8000.0;
-        internal const double TcHollandBMin = 1.0, TcHollandBMax = 2.5, TcGenesisLatMinDeg = 8.0, TcGenesisLatMaxDeg = 20.0;
+        internal const double TcHollandBMean = 1.31, TcHollandBSd = 0.36, TcGenesisLatMinDeg = 8.0, TcGenesisLatMaxDeg = 20.0;
         internal const double TcLifeMinE = 4.0 * 86400.0, TcLifeMaxE = 10.0 * 86400.0, TcBucketE = 10.0 * 86400.0;
         internal const int TcSectors = 12;
         internal const double TcGenesisShare = 0.14;
         internal const int TcBandsMin = 2, TcBandsMax = 5;
         internal const double TcCrossingAngleDeg = 15.0, TcBandOuterMin = 6.0, TcBandOuterMax = 10.0, TcInflowDeg = 20.0;
         internal const double AirDensityE = 1.15;
+        // TC structure [CLAUDE]: eyewall half-width 0.3 RMW; eye subsidence fading 0.3-0.8 RMW; bands from 1.5-2.5 RMW outward; secondary
+        // band amplitude 0.5; band spiral length 2.5 pi; band w at the jet level 0.3; pressure taper over the last 0.3 of the reach
+        internal const double TcEyewallWidth = 0.3, TcEyeIn = 0.3, TcEyeOut = 0.8, TcBandStartLo = 1.5, TcBandStartHi = 2.5;
+        internal const double TcSecondaryBandAmp = 0.5, TcBandTurns = 2.5, TcBandJetShare = 0.3, TcPressureTaper = 0.3;
+        // the warm core's vertical structure per wind level [CLAUDE]: 0.85 surface (friction), 1.0 BL top, 0.8 mid, -0.15 outflow at the jet
+        internal static double TcLevelFactor(int k) { return k == 0 ? 0.85 : (k == 1 ? 1.0 : (k == 2 ? 0.8 : -0.15)); }
 
         // ---- MCS / squall lines: rows of 330 km reference [CLAUDE; old rows were 12 troposphere depths, BodyParams.cs:178], births per
         // (row, column, bucket of 12 h) [OLD BodyParams.cs:178], life 6-18 h [OLD BodyParams.cs:178, unsourced], radius 0.18-0.42 row, aspect
@@ -119,6 +138,24 @@ namespace ReDefinition.Atmospheres.Skeleton
         // 0.65 speed at the surface [OLD Generator.cs:1355-1356]
         internal static double WHeightRefM(int k) { return k == 0 ? 1000.0 : (k == 1 ? 5000.0 : 9000.0); }
         internal const double TroposphereE = 11000.0, SaturationJetFactor = 2.0, FrictionTurnDeg = 25.0, FrictionSpeed = 0.65;
+
+        // ---- climatological surface wind shape [CLAUDE]: trades at 15 deg (10 deg wide), westerlies +7 m/s at the jet latitude (12 deg wide),
+        // polar easterlies -3 m/s at 78 deg (8 deg wide), equatorward trade component 2 m/s
+        internal const double TradeLatDeg = 15.0, TradeWidthDeg = 10.0, WesterlySurfaceE = 7.0, WesterlyWidthDeg = 12.0;
+        internal const double PolarEasterlyE = 3.0, PolarEasterlyLatDeg = 78.0, PolarEasterlyWidthDeg = 8.0, TradeEquatorwardE = 2.0;
+
+        // ---- PV-blob flow per wind level [CLAUDE]: cyclone weights 1 / 1 / 0.9 / 0.7 and westward tilt 0 / 0 / 0.15 L / 0.3 L; highs
+        // 1 / 1 / 0.9 / 0.6
+        internal static double CycloneLevelAmp(int k) { return k <= 1 ? 1.0 : (k == 2 ? 0.9 : 0.7); }
+        internal static double CycloneLevelTilt(int k) { return k <= 1 ? 0.0 : (k == 2 ? 0.15 : 0.3); }
+        internal static double HighLevelAmp(int k) { return k <= 1 ? 1.0 : (k == 2 ? 0.9 : 0.6); }
+
+        // ---- MCS evaluation [CLAUDE]: cull at 4 major semi-axes; squall line's low-level core 0.3 of the across radius ahead of the line
+        internal const double McsReach = 4.0, SquallLeadShare = 0.3;
+
+        // ---- the track memo (P18 fix C2): P10-v4's RAM row "track memo <= 1 024 cells and systems x 504 steps x 24 B = 12 MB worst"
+        internal const int TrackMemoEntities = 1024, TrackMemoStepsPerEntity = 504;
+        internal const long TrackMemoBytes = (long)TrackMemoEntities * TrackMemoStepsPerEntity * 24L;
 
         // ---- reference Earth rotation (ScaleSheet's sidereal day)
         internal static double OmegaE { get { return 2.0 * Math.PI / DynamicsReferences.SiderealDayS(DynamicsReference.Earth); } }
@@ -146,6 +183,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         // map, 22 km)
         internal readonly double MinWidthM;
         internal readonly double GridL0TexelM;
+        // THE TC BAND WIDTH RULE (P18 fix C3): P2 R14 / 4.1 resolve TC bands as "grid L1/L2 realised detail", so the TC band forcing uses
+        // three texels of grid L2 (1024^2 per face): 3 x (pi / 2) / 1024 x R = 2.76 km on Kerbin
+        internal const int GridL2N = 1024;
+        internal readonly double MinWidthL2M;
         // speed (m/s) and vertical speed factors: U = U_E SpeedFactor, w = w_E WFactor; times: t = t_E / s_t
         internal readonly double SpeedFactor, WFactor;
         // the subtropical highs' longitudes (rad) per hemisphere [0..n) north, [n..2n) south, from the raster's water share (construction)
@@ -174,6 +215,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             WFactor = St / Sv;
             GridL0TexelM = 0.5 * Math.PI / L0Cube.N * radiusM;
             MinWidthM = 3.0 * GridL0TexelM;
+            MinWidthL2M = 3.0 * 0.5 * Math.PI / GridL2N * radiusM;
             if (raster != null && raster.Water != null)
             {
                 Water = new float[raster.Water.Length];

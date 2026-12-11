@@ -58,7 +58,7 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         internal static bool IsCyclone(SystemKind k)
         {
-            return k == SystemKind.CycloneLc1 || k == SystemKind.CycloneLc2 || k == SystemKind.SecondaryWave || k == SystemKind.PolarLow;
+            return k == SystemKind.CycloneNorwegian || k == SystemKind.CycloneShapiroKeyser || k == SystemKind.SecondaryWave || k == SystemKind.PolarLow;
         }
     }
 
@@ -70,15 +70,20 @@ namespace ReDefinition.Atmospheres.Skeleton
     // as birth anchors, the polar comma as a POLAR LOW type and the secondary wave as an entry with a parent id, the Slot wave train and the
     // dead MatureTerm / FrontTerm dropped; BuildRowBirths [OLD Generator.cs:2154-2216] for the MCS with life / s_t, fixed body-frame sites
     // and Advect tracks (the co-moving SystemRow index, Generator.cs:1797-1928, is dropped: the snapshot is the binned list); the subtropical
-    // highs [OLD Generator.cs:629-687]. NEW: LC2, migratory highs, TC, the squall-line mode.
-    // STATE: the only state is Advect's track memo (a memo of pure functions; P16's harness checks it) and its size cap (cleared whole, a
-    // value never changes). No static state, no ThreadStatic; a snapshot is built per call.
+    // highs [OLD Generator.cs:629-687]. NEW: the Shapiro-Keyser sequence, migratory highs, TC, the squall-line mode. ("LC1/LC2" of the
+    // plan's text = the Norwegian / Shapiro-Keyser kinds here; see the SystemKind header.)
+    // STATE: the only state is Advect's track memo (a memo of pure functions; P16's harness checks it) and its hygiene (P18 fix C2): after
+    // each snapshot every track that is not alive at that UT is forgotten (AdvectTracks.Forget), and the memo is cleared whole if it ever
+    // holds more than P10-v4's 1 024 entities. Neither changes a value. No static state, no ThreadStatic; a snapshot is built per call.
     internal sealed class SkeletonCatalogue
     {
         // salts of the system types (the "system type" coordinate of the hash)
         private const ulong SaltCyclone = 0x1C1C10E5UL, SaltHigh = 0x41A7C0DEUL, SaltTc = 0x7C7C7C7CUL, SaltMcs = 0x5157E3A7UL, SaltSub = 0x5B7A1C0FUL;
-        // track memo cap (entities); above it the memo is cleared (values unchanged)
-        internal const int MemoCap = 20000;
+        // track memo cap (entities; P10-v4 RAM row 1 024); above it the memo is cleared (values unchanged)
+        internal const int MemoCap = SkeletonReference.TrackMemoEntities;
+        // the tracks the memo holds from the last snapshot (forgotten when they are not alive at the next one); guarded by memoGate
+        private readonly Dictionary<long, WeatherEntity> memoEntities = new Dictionary<long, WeatherEntity>();
+        private readonly object memoGate = new object();
 
         internal readonly SkeletonBody Body;
         internal readonly ClimatologicalSteering Steering;
@@ -109,7 +114,7 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         private struct CycloneDraw
         {
-            internal bool Empty, HeadOnly, Lc2;
+            internal bool Empty, HeadOnly, ShapiroKeyser;
             internal double Life, Tb, LatBirthAbs, LonBirth, Scale;
             internal ulong Hg;
         }
@@ -130,7 +135,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             c.Hg = hg;
             c.Scale = Body.BodyLength(SkeletonReference.CycloneScaleMinE * DMath.Exp(SkeletonReference.CycloneScaleSpread * Hash.Draw(hg, 20)));
             c.HeadOnly = Hash.Draw(hg, 33) < SkeletonReference.CutOffShare;
-            c.Lc2 = !c.HeadOnly && Hash.Draw(hg, 60) < SkeletonReference.Lc2Share;
+            c.ShapiroKeyser = !c.HeadOnly && Hash.Draw(hg, 60) < SkeletonReference.ShapiroKeyserShare;
             double jetLat = Belts.JetLatitude(Body, hs, tm);
             double latMid = jetLat + (Hash.Draw(hg, 1) * 2.0 - 1.0) * SkeletonReference.CycloneLatScatter * c.Scale / a
                             - (c.HeadOnly ? 0.14 + 0.12 * Hash.Draw(hg, 34) : 0.0);
@@ -226,7 +231,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         {
             double amp, pAmp, bk;
             ParentAmplitudes(c, hs, ut, out amp, out pAmp, out bk);
-            return CycloneTemplates.Build(hs, lat, lon, c.Scale, u, LifeWindow(u), c.Hg, 21, amp, pAmp, bk, ClipLat, c.HeadOnly, c.Lc2, a, Body.MinWidthM);
+            return CycloneTemplates.Build(hs, lat, lon, c.Scale, u, LifeWindow(u), c.Hg, 21, amp, pAmp, bk, ClipLat, c.HeadOnly, c.ShapiroKeyser, a, Body.MinWidthM);
         }
 
         private void AddCyclones(SkeletonSnapshot snap, List<CycloneTemplate> templates, double ut)
@@ -253,7 +258,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     CycloneTemplate pt = ParentTemplate(c, hs, plat, plon, u, ut);
                     var ps = new SkeletonSystem
                     {
-                        Kind = c.Lc2 ? SystemKind.CycloneLc2 : SystemKind.CycloneLc1, Id = pid, ParentId = 0, Hs = hs, Entity = pe, Tracked = true,
+                        Kind = c.ShapiroKeyser ? SystemKind.CycloneShapiroKeyser : SystemKind.CycloneNorwegian, Id = pid, ParentId = 0, Hs = hs, Entity = pe, Tracked = true,
                         Position = pp, LatRad = plat, LonRad = plon, Age = u, Window = LifeWindow(u), Stage = pt.StageName, RadiusM = c.Scale,
                         Template = templates.Count,
                     };
@@ -339,7 +344,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         {
             var parents = new List<SkeletonSystem>();
             foreach (SkeletonSystem s in snap.Systems)
-                if (s.Kind == SystemKind.CycloneLc1 || s.Kind == SystemKind.CycloneLc2) parents.Add(s);
+                if (s.Kind == SystemKind.CycloneNorwegian || s.Kind == SystemKind.CycloneShapiroKeyser) parents.Add(s);
             var lat = new double[t.Length];
             var lon = new double[t.Length];
             var amp = new double[t.Length];
@@ -550,7 +555,6 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal SkeletonSnapshot At(double ut)
         {
             if (double.IsNaN(ut) || double.IsInfinity(ut)) throw new ArgumentOutOfRangeException("ut");
-            if (Advect.Tracks.MemoEntities > MemoCap) Advect.Tracks.Clear();
             var snap = new SkeletonSnapshot { Ut = ut, DeclinationLag = Body.DeclinationLag(ut) };
             var templates = new List<CycloneTemplate>();
             AddCyclones(snap, templates, ut);
@@ -560,7 +564,38 @@ namespace ReDefinition.Atmospheres.Skeleton
             AddMigratoryHighs(snap, ut);
             AddTropicalCyclones(snap, ut);
             AddMcs(snap, ut);
+            ForgetDead(snap);
             return snap;
+        }
+
+        // THE MEMO HYGIENE (P18 fix C2): every track the memo held from earlier snapshots that is not in this one is forgotten; then the cap.
+        // Every track placed while building this snapshot belongs to a listed system (a child's birth reads its parent's track, and the
+        // parent is listed), so after this call the memo holds the listed systems' tracks only (~60, each <= life / 300 s + 1 states).
+        private void ForgetDead(SkeletonSnapshot snap)
+        {
+            lock (memoGate)
+            {
+                var alive = new HashSet<long>();
+                foreach (SkeletonSystem s in snap.Systems)
+                {
+                    if (!s.Tracked) continue;
+                    alive.Add(s.Id);
+                    memoEntities[s.Id] = s.Entity;
+                }
+                var dead = new List<long>();
+                foreach (KeyValuePair<long, WeatherEntity> kv in memoEntities)
+                    if (!alive.Contains(kv.Key)) dead.Add(kv.Key);
+                foreach (long id in dead)
+                {
+                    Advect.Tracks.Forget(memoEntities[id]);
+                    memoEntities.Remove(id);
+                }
+                if (Advect.Tracks.MemoEntities > MemoCap)
+                {
+                    Advect.Tracks.Clear();
+                    memoEntities.Clear();
+                }
+            }
         }
     }
 }

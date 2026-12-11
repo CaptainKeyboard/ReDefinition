@@ -16,6 +16,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         // MCS; Ekman pumping and orographic lift at the BL top
         internal readonly double[] WFrontal = new double[WLevels], WBelts = new double[WLevels], WHighs = new double[WLevels];
         internal readonly double[] WTc = new double[WLevels], WMcs = new double[WLevels];
+        // per-call scratch of Skeleton.Sample (the summed pressure gradient per wind level), cleared by Clear
+        internal readonly double[] ScratchE = new double[WindLevels], ScratchN = new double[WindLevels];
         internal double WEkman, WOrographic;
         // skeleton-level fields for P19 / P20: belt presence, subtropical descent, pressure anomaly (Pa, reference), temperature anomaly (K),
         // front nearness, the moisture template's drying aloft, the Froude number at the BL top
@@ -33,6 +35,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             Array.Clear(WHighs, 0, WLevels);
             Array.Clear(WTc, 0, WLevels);
             Array.Clear(WMcs, 0, WLevels);
+            Array.Clear(ScratchE, 0, WindLevels);
+            Array.Clear(ScratchN, 0, WindLevels);
             WEkman = WOrographic = 0.0;
             Belt = Sub = PressurePa = TAnomK = ColdFront = WarmFront = DryMid = DryHigh = Froude = 0.0;
             SystemsInReach = 0;
@@ -75,10 +79,11 @@ namespace ReDefinition.Atmospheres.Skeleton
             double d = (lat < 0.0 ? -lat : lat) / SkeletonReference.Deg;
             int hs = lat < 0.0 ? -1 : 1;
             double jetDeg = SkeletonReference.JetLatDeg + SkeletonReference.BeltSeasonFactor * hs * snap.DeclinationLag / SkeletonReference.Deg;
-            double t = (d - 15.0) / 10.0, w = (d - jetDeg) / 12.0, p = (d - 78.0) / 8.0;
+            double t = (d - SkeletonReference.TradeLatDeg) / SkeletonReference.TradeWidthDeg, w = (d - jetDeg) / SkeletonReference.WesterlyWidthDeg;
+            double p = (d - SkeletonReference.PolarEasterlyLatDeg) / SkeletonReference.PolarEasterlyWidthDeg;
             double et = DMath.Exp(-t * t);
-            double u0 = -SkeletonReference.TradeSteerE * et + 7.0 * DMath.Exp(-w * w) - 3.0 * DMath.Exp(-p * p);
-            double v0 = -hs * 2.0 * et;
+            double u0 = -SkeletonReference.TradeSteerE * et + SkeletonReference.WesterlySurfaceE * DMath.Exp(-w * w) - SkeletonReference.PolarEasterlyE * DMath.Exp(-p * p);
+            double v0 = -hs * SkeletonReference.TradeEquatorwardE * et;
             double jw = (d - jetDeg) / SkeletonReference.JetWidthDeg;
             double jet = SkeletonReference.JetSpeedE * DMath.Exp(-jw * jw);
             double sf = SkeletonReference.LevelSurfaceFactor(k);
@@ -86,9 +91,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             north = k <= 1 ? Body.BodySpeed(sf * v0) : 0.0;
         }
 
-        private static double CycloneLevelAmp(int k) { return k <= 1 ? 1.0 : (k == 2 ? 0.9 : 0.7); }
-        private static double CycloneLevelTilt(int k) { return k <= 1 ? 0.0 : (k == 2 ? 0.15 : 0.3); }
-        private static double HighLevelAmp(int k) { return k <= 1 ? 1.0 : (k == 2 ? 0.9 : 0.6); }
+        private static double CycloneLevelAmp(int k) { return SkeletonReference.CycloneLevelAmp(k); }
+        private static double CycloneLevelTilt(int k) { return SkeletonReference.CycloneLevelTilt(k); }
+        private static double HighLevelAmp(int k) { return SkeletonReference.HighLevelAmp(k); }
 
         // an elliptical Gaussian high (Pa) in the local east / north plane about the system (equirectangular, as the old highs)
         private void HighPressure(SkeletonSystem s, double latRad, double lonRad, ref double p, ref double ge, ref double gn, ref double lap,
@@ -125,8 +130,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             // ---- cyclones: slabs (max over systems) and pressure per level (sum)
             var to = new TemplateOutput();
             to.Clear(sub);
-            var ge = new double[4];
-            var gn = new double[4];
+            // the caller's scratch (no allocation per call; P18 fix minor item)
+            double[] ge = o.ScratchE, gn = o.ScratchN;
             double lap1 = 0.0;
             CycloneTemplate[] t = snap.Templates;
             for (int i = 0; i < t.Length; i++)
@@ -194,6 +199,8 @@ namespace ReDefinition.Atmospheres.Skeleton
                         o.SystemsInReach++;
                         TropicalCyclones.Evaluate(Body, s.Tc, sinLat, cosLat, lonRad, o.WTc, o.WindE, o.WindN);
                         zetaTc += TropicalCyclones.VorticityE(Body, s.Tc, r) * s.Tc.W;
+                        // the TC's pressure deficit (P18 fix minor item); its wind is the Holland vortex itself, not the balanced sum
+                        o.PressurePa += TropicalCyclones.PressureE(s.Tc, r, Body.Sh);
                         break;
                     }
                     case SystemKind.Mcs:
@@ -201,7 +208,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     {
                         double a = Body.RadiusM;
                         double dx = DMath.WrapPi(lonRad - s.LonRad) * a * DMath.Cos(latRad), dy = (latRad - s.LatRad) * a;
-                        double reach = 4.0 * s.McsRadiusM * s.Aspect;
+                        double reach = SkeletonReference.McsReach * s.McsRadiusM * s.Aspect;
                         if (dx * dx + dy * dy > reach * reach) break;
                         o.SystemsInReach++;
                         double ca = DMath.Cos(s.AxisRad), sa = DMath.Sin(s.AxisRad);
@@ -212,7 +219,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                         double r2L = r2;
                         if (s.Kind == SystemKind.SquallLine)
                         {
-                            double dxL = dx - s.MotionEast * 0.3 * s.McsRadiusM / s.Aspect;
+                            double dxL = dx - s.MotionEast * SkeletonReference.SquallLeadShare * s.McsRadiusM / s.Aspect;
                             double qx = (dxL * ca + dy * sa) * invAlong, qy = (-dxL * sa + dy * ca) * invAcross;
                             r2L = qx * qx + qy * qy;
                         }

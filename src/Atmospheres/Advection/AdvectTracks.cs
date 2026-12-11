@@ -110,6 +110,33 @@ namespace ReDefinition.Atmospheres.Advection
 
         internal int MemoEntities { get { lock (gate) return memo.Count; } }
 
+        // the memo's states over all tracks (24 B each: three doubles), for the RAM row (P10-v4; P18 fix C2) and the largest per track
+        internal long MemoStates
+        {
+            get
+            {
+                lock (gate)
+                {
+                    long n = 0;
+                    foreach (List<Vec3d> l in memo.Values) n += l.Count;
+                    return n;
+                }
+            }
+        }
+
+        internal int MemoLongestTrack
+        {
+            get
+            {
+                lock (gate)
+                {
+                    int n = 0;
+                    foreach (List<Vec3d> l in memo.Values) if (l.Count > n) n = l.Count;
+                    return n;
+                }
+            }
+        }
+
         // Drop a track's memo (a dead entity; memory only, never a value change).
         internal void Forget(WeatherEntity e)
         {

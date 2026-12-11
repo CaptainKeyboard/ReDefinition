@@ -10,8 +10,10 @@ namespace ReDefinition.Atmospheres.Skeleton
     // CHANGES against the old file (PRE-P18 section 2 row "SynopticTemplate", (1)-(7)):
     // (1) every tunable is a const of SkeletonReference or a field of the immutable SkeletonBody; no public static (old ST 20, 25, 31);
     // (2) no ThreadStatic (old ST 10, 304-306): the warm-sector mean is computed without scratch, the texture is gone;
-    // (3) LC2 (Shapiro-Keyser) beside LC1 (Norwegian): T-bone cold front, frontal fracture near the triple point, bent-back warm front around
-    //     the low, warm seclusion [NEW; geometry = Claude's reading of the LC2 life cycle, P2 45 cites Shapiro & Keyser 1990, not read here];
+    // (3) the Shapiro-Keyser sequence beside the Norwegian one: T-bone cold front, frontal fracture near the triple point, bent-back warm
+    //     front around the low, warm seclusion [NEW; the four features as listed by Steenburgh's lecture notes (Univ. of Utah, citing
+    //     Shapiro & Keyser 1990 and Schultz et al. 1998; read); the geometry and stage times are Claude's]. Named by the frontal model, not
+    //     LC1/LC2 (the LC1/LC2 pairing was not verified; SystemKind header);
     // (4) the triple point T is the system's Advect() track position at the UT (SkeletonCatalogue), not a rigid zonal drift;
     // (5) the system texture is removed (P2 173-175: structure comes from RDF; TA stamped-repeat test);
     // (6) the slab set: the sheet kinds (cloud types) are not ported, they are P20's regime diagnosis; the cull stays;
@@ -23,11 +25,12 @@ namespace ReDefinition.Atmospheres.Skeleton
     internal struct CycloneTemplate
     {
         internal bool Valid;
-        internal bool Lc2;
+        internal bool ShapiroKeyser;
         internal double LatT, LonT, SinLatT, CosLatT;
         internal int Hs;
         internal double Rot, L;
-        // stage weights. LC1: wave, mature, occluded, decay. LC2: wave, fracture, bent-back, seclusion, decay (GM = the head's weight)
+        // stage weights. Norwegian: wave, mature, occluded, decay. Shapiro-Keyser: wave, fracture, bent-back, seclusion, decay (GM = the
+        // head's weight)
         internal double GW, GM, GO, GD, GF, GB, GS;
         internal double Amp, PAmp, Bk, W;
         internal double SinTc, CosTc, Kappa, Lc, Wc;
@@ -47,7 +50,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 if (GD > 0.5) return "decay";
                 if (HeadOnly) return "cut-off";
                 if (GW > 0.5) return "wave";
-                if (Lc2) return GS > 0.5 ? "seclusion" : (GB > 0.5 ? "bent-back" : "fracture");
+                if (ShapiroKeyser) return GS > 0.5 ? "seclusion" : (GB > 0.5 ? "bent-back" : "fracture");
                 return GO > GM ? "occluded" : "mature";
             }
         }
@@ -76,11 +79,11 @@ namespace ReDefinition.Atmospheres.Skeleton
         // Builds a system from its triple point, scale, life phase u (0 birth .. 1 death), life window w (0..1) and twelve draws h(k) 0..1
         // [OLD ST 83-161]. lc2: the Shapiro-Keyser sequence. minW: the body's minimum feature width.
         internal static CycloneTemplate Build(int hs, double latT, double lonT, double L, double u, double w, ulong drawHash, int drawBase,
-            double ampCloud, double pAmp, double bk, double clipLat, bool headOnly, bool lc2, double radiusM, double minW)
+            double ampCloud, double pAmp, double bk, double clipLat, bool headOnly, bool shapiroKeyser, double radiusM, double minW)
         {
             var s = new CycloneTemplate();
             s.Valid = w > 1e-4;
-            s.Lc2 = lc2 && !headOnly;
+            s.ShapiroKeyser = shapiroKeyser && !headOnly;
             s.Hs = hs;
             s.LatT = latT;
             s.LonT = lonT;
@@ -90,9 +93,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             s.MinW = minW;
             s.GW = headOnly ? 0.0 : 1.0 - DMath.SmoothStep(0.15, 0.35, u);
             s.GD = DMath.SmoothStep(0.8, 0.95, u);
-            if (s.Lc2)
+            if (s.ShapiroKeyser)
             {
-                // LC2 stages [NEW, Claude]: fracture from 0.2-0.4, bent-back front 0.35-0.6, warm seclusion 0.6-0.8 of the life
+                // Shapiro-Keyser stages [NEW, Claude]: fracture from 0.2-0.4, bent-back front 0.35-0.6, warm seclusion 0.6-0.8 of the life
                 s.GF = DMath.SmoothStep(0.2, 0.4, u) * (1.0 - s.GD);
                 s.GB = DMath.SmoothStep(0.35, 0.6, u) * (1.0 - s.GD);
                 s.GS = DMath.SmoothStep(0.6, 0.8, u) * (1.0 - s.GD);
@@ -110,9 +113,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             s.Bk = bk * w;
             s.W = w;
             s.Rot = (H(drawHash, drawBase, 10) * 2.0 - 1.0) * 0.349;
-            // cold-front band: LC1 15 to 55 deg west of due equatorward [OLD ST 100]; LC2 0 to 20 deg (the T-bone: the cold front runs
+            // cold-front band: Norwegian 15 to 55 deg west of due equatorward [OLD ST 100]; Shapiro-Keyser 0 to 20 deg (the T-bone: the cold front runs
             // equatorward, at right angles to the warm front) [NEW, Claude]
-            double tc = (s.Lc2 ? 20.0 * H(drawHash, drawBase, 0) : 15.0 + 40.0 * H(drawHash, drawBase, 0)) * (DMath.Pi / 180.0);
+            double tc = (s.ShapiroKeyser ? 20.0 * H(drawHash, drawBase, 0) : 15.0 + 40.0 * H(drawHash, drawBase, 0)) * (DMath.Pi / 180.0);
             s.SinTc = DMath.Sin(tc);
             s.CosTc = DMath.Cos(tc);
             s.Kappa = -(0.1 + 0.25 * H(drawHash, drawBase, 1)) / L;
@@ -290,7 +293,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             double frontsOn = s.HeadOnly ? 0.0 : fade * clip;
             double nearOn = frontsOn * DMath.Min(1.0, s.W);
 
-            // ---- cold-front band [OLD ST 417-447]; LC2: the frontal fracture weakens it near T [NEW]
+            // ---- cold-front band [OLD ST 417-447]; Shapiro-Keyser: the frontal fracture weakens it near T [NEW]
             double dcx = -s.SinTc, dcy = -s.CosTc;
             double ecx = s.CosTc, ecy = -s.SinTc;
             double along = x * dcx + y * dcy;
@@ -302,7 +305,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double prof = n >= 0.0 ? 1.0 - DMath.SmoothStep(0.25 * s.Wc, 0.25 * s.Wc + eL, n) : 1.0 - DMath.SmoothStep(0.5 * s.Wc, 0.5 * s.Wc + eT, -n);
                 double taper = DMath.SmoothStep(-0.05 * s.Lc, 0.15 * s.Lc, along) * (1.0 - DMath.SmoothStep(0.85 * s.Lc, s.Lc, along));
                 double fracture = 1.0;
-                if (s.Lc2 && s.GF > 0.0)
+                if (s.ShapiroKeyser && s.GF > 0.0)
                 {
                     // the gap between the cold front and the low: 0.9 of the band removed at T, falling off over 0.6 L along the band
                     double fa = along / (0.6 * L);
@@ -375,10 +378,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                 }
             }
 
-            // ---- LC2: the bent-back warm front around the low and the warm seclusion [NEW, Claude]: an arc of ascent at 0.7 Rh about C,
+            // ---- Shapiro-Keyser: the bent-back warm front around the low and the warm seclusion [NEW, Claude]: an arc of ascent at 0.7 Rh about C,
             // from the triple point's side counter-clockwise (cyclonic in the frame) over GB x 1.5 pi, closed to 2 pi by the seclusion;
             // inside the closed ring a warm, descending core (0.6 GS)
-            if (s.Lc2 && (s.GB > 0.0 || s.GS > 0.0))
+            if (s.ShapiroKeyser && (s.GB > 0.0 || s.GS > 0.0))
             {
                 double rb = 0.7 * s.Rh, wb = DMath.Max(0.12 * L, minW);
                 double dr = (hr - rb) / wb;

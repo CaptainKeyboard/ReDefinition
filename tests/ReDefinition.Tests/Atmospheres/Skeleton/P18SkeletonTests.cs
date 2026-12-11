@@ -297,7 +297,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 }
             foreach (var kv in life)
                 Console.WriteLine(kv.Key + ": life " + (kv.Value.Min() / 3600.0).ToString("0.0") + "-" + (kv.Value.Max() / 3600.0).ToString("0.0") + " h");
-            foreach (double v in life[SystemKind.CycloneLc1].Concat(life[SystemKind.CycloneLc2]))
+            foreach (double v in life[SystemKind.CycloneNorwegian].Concat(life[SystemKind.CycloneShapiroKeyser]))
                 Assert.IsTrue(v >= 3.0 * 86400.0 / st - 1e-6 && v <= 7.0 * 86400.0 / st + 1e-6, "cyclone life 3-7 days / s_t (P2 85): " + v);
             foreach (double v in life[SystemKind.Mcs].Concat(life[SystemKind.SquallLine]))
                 Assert.IsTrue(v >= 6.0 * 3600.0 / st - 1e-6 && v <= 18.0 * 3600.0 / st + 1e-6, "MCS life 6-18 h / s_t: " + v);
@@ -339,7 +339,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
         }
 
         [TestMethod]
-        public void Lc1AndLc2RunThroughTheirStages()
+        public void NorwegianAndShapiroKeyserCyclonesRunThroughTheirStages()
         {
             Skeleton sk = NewSkeleton();
             var stages = new Dictionary<string, int>();
@@ -348,7 +348,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 SkeletonSnapshot s = sk.At(ut);
                 foreach (SkeletonSystem y in s.Systems)
                 {
-                    if (y.Kind != SystemKind.CycloneLc1 && y.Kind != SystemKind.CycloneLc2) continue;
+                    if (y.Kind != SystemKind.CycloneNorwegian && y.Kind != SystemKind.CycloneShapiroKeyser) continue;
                     string key = y.Kind + "/" + y.Stage;
                     int c;
                     stages.TryGetValue(key, out c);
@@ -356,8 +356,8 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 }
             }
             Console.WriteLine(string.Join(", ", stages.OrderBy(kv => kv.Key).Select(kv => kv.Key + " " + kv.Value)));
-            foreach (string k in new[] { "CycloneLc1/wave", "CycloneLc1/mature", "CycloneLc1/occluded", "CycloneLc1/decay", "CycloneLc2/wave", "CycloneLc2/fracture",
-                         "CycloneLc2/bent-back", "CycloneLc2/seclusion", "CycloneLc2/decay" })
+            foreach (string k in new[] { "CycloneNorwegian/wave", "CycloneNorwegian/mature", "CycloneNorwegian/occluded", "CycloneNorwegian/decay", "CycloneShapiroKeyser/wave", "CycloneShapiroKeyser/fracture",
+                         "CycloneShapiroKeyser/bent-back", "CycloneShapiroKeyser/seclusion", "CycloneShapiroKeyser/decay" })
                 Assert.IsTrue(stages.ContainsKey(k), "stage " + k + " occurs");
         }
 
@@ -384,7 +384,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
         {
             Skeleton sk = NewSkeleton();
             SkeletonSnapshot s;
-            SkeletonSystem y = FirstOf(sk, q => q.Kind == SystemKind.CycloneLc1 && q.Stage == "mature" && q.Window > 0.8 && q.Hs > 0, out s);
+            SkeletonSystem y = FirstOf(sk, q => q.Kind == SystemKind.CycloneNorwegian && q.Stage == "mature" && q.Window > 0.8 && q.Hs > 0, out s);
             Assert.IsNotNull(y);
             CycloneTemplate t = s.Templates[y.Template];
             double lat, lon;
@@ -420,7 +420,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             Assert.IsTrue(o.W[1] < 0.0 && o.W[2] < 0.0, "subsidence");
 
             // the head: full classes radially smooth; warp tier the stamped log spiral (azimuthal contrast)
-            SkeletonSystem y = FirstOf(sk, q => q.Kind == SystemKind.CycloneLc1 && q.Stage == "occluded" && q.Window > 0.5, out s);
+            SkeletonSystem y = FirstOf(sk, q => q.Kind == SystemKind.CycloneNorwegian && q.Stage == "occluded" && q.Window > 0.5, out s);
             Assert.IsNotNull(y);
             CycloneTemplate t = s.Templates[y.Template];
             double full = 0.0, warp = 0.0;
@@ -465,9 +465,22 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             Assert.AreEqual(1.0, rBest, 0.1, "Holland maximum at the RMW");
             // P2 139: RMW 2.8-5.7 km Kerbin
             Assert.IsTrue(tc.RmwM >= 2700.0 && tc.RmwM <= 5800.0);
-            // T7-like (informative): band maxima on a ring at 4 RMW
-            var w = new List<double>();
+            // B from Willoughby & Rahn 2004: 1.31 +- 0.36
+            Assert.IsTrue(tc.B >= 1.31 - 0.36 - 1e-12 && tc.B <= 1.31 + 0.36 + 1e-12, "B " + tc.B);
+            // the TC's pressure deficit enters the pressure output (fix): Holland's -dp (1 - exp(-(R/r)^B)), -dp at the centre; in Sample the
+            // centre lies that much below the ring at 8 RMW (other systems add their own pressure to both)
+            Assert.AreEqual(-tc.DeficitE * tc.W, TropicalCyclones.PressureE(tc, 1.0, sk.Body.Sh), 1e-6 * tc.DeficitE);
             var o = new SkeletonSample();
+            sk.Sample(s, y.LatRad, y.LonRad, o);
+            double pCentre = o.PressurePa;
+            double d8 = 8.0 * tc.RmwM / KerbinRadius;
+            sk.Sample(s, y.LatRad + d8, y.LonRad, o);
+            double pRing = o.PressurePa, tcRing = TropicalCyclones.PressureE(tc, 8.0 * tc.RmwM, sk.Body.Sh);
+            Console.WriteLine("TC pressure: centre " + pCentre.ToString("0") + " Pa, 8 RMW north " + pRing.ToString("0") + " Pa (TC part there " + tcRing.ToString("0") +
+                              "; deficit x window " + (tc.DeficitE * tc.W).ToString("0") + ")");
+            Assert.AreEqual(-tc.DeficitE * tc.W - tcRing, pCentre - pRing, 0.1 * tc.DeficitE * tc.W);
+            // T7-like (P18 fix C3): the w on a ring at 4 RMW through Sample has one maximum per band (grid-L2 band width)
+            var w = new List<double>();
             for (int k = 0; k < 360; k++)
             {
                 double a = k * Math.PI / 180.0, d = 4.0 * tc.RmwM / KerbinRadius;
@@ -475,12 +488,84 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 sk.Sample(s, lat, lon, o);
                 w.Add(o.WTc[0]);
             }
-            int maxima = 0;
-            double mean = w.Average();
-            for (int k = 0; k < 360; k++)
-                if (w[k] > w[(k + 359) % 360] && w[k] >= w[(k + 1) % 360] && w[k] > mean) maxima++;
-            Console.WriteLine("band w maxima on the 4 RMW ring: " + maxima + " (bands " + tc.Bands + ")");
-            Assert.IsTrue(maxima >= 1);
+            int maxima = RingMaxima(w);
+            Console.WriteLine("band w maxima on the 4 RMW ring through Sample: " + maxima + " (bands " + tc.Bands + ")");
+            Assert.AreEqual(tc.Bands, maxima, "one maximum per band");
+        }
+
+        // maxima of a closed ring above 0.2 of its largest value
+        private static int RingMaxima(List<double> w)
+        {
+            int n = w.Count, maxima = 0;
+            double top = w.Max();
+            for (int k = 0; k < n; k++)
+                if (w[k] > w[(k + n - 1) % n] && w[k] >= w[(k + 1) % n] && w[k] > 0.2 * top) maxima++;
+            return maxima;
+        }
+
+        // P18 fix C3 over many TCs: the band forcing at 3, 4, 5 and 6 RMW (T7's 3-6 RMW) has one maximum per band on each ring; the grid-L0
+        // width (the first round's rule) is reported beside it
+        [TestMethod]
+        public void EveryTcRingAtThreeToSixRmwHasOneMaximumPerBand()
+        {
+            Skeleton sk = NewSkeleton();
+            var tcs = new List<TropicalCycloneState>();
+            foreach (double ut in SpreadUts(400, 0x7C7CUL))
+                foreach (SkeletonSystem y in sk.At(ut).Systems)
+                    if (y.Kind == SystemKind.TropicalCyclone && tcs.Count < 40) tcs.Add(y.Tc);
+            Assert.IsTrue(tcs.Count >= 20, "TCs found: " + tcs.Count);
+            int rings = 0, hitL2 = 0, hitL0 = 0;
+            foreach (TropicalCycloneState tc0 in tcs)
+            {
+                foreach (double rn in new[] { 3.0, 4.0, 5.0, 6.0 })
+                {
+                    rings++;
+                    var wL2 = new List<double>();
+                    var wL0 = new List<double>();
+                    TropicalCycloneState l0 = tc0;
+                    l0.MinW = sk.Body.MinWidthM;
+                    for (int k = 0; k < 720; k++)
+                    {
+                        double bearing = k * Math.PI / 360.0;
+                        wL2.Add(TropicalCyclones.BandForcing(sk.Body, tc0, rn * tc0.RmwM, bearing));
+                        wL0.Add(TropicalCyclones.BandForcing(sk.Body, l0, rn * tc0.RmwM, bearing));
+                    }
+                    if (RingMaxima(wL2) == tc0.Bands) hitL2++;
+                    if (RingMaxima(wL0) == tc0.Bands) hitL0++;
+                }
+            }
+            Console.WriteLine("rings at 3-6 RMW with one maximum per band: grid-L2 width " + hitL2 + " of " + rings + ", grid-L0 width (first round) " + hitL0 + " of " + rings +
+                              "; L2 width " + sk.Body.MinWidthL2M.ToString("0") + " m, L0 width " + sk.Body.MinWidthM.ToString("0") + " m");
+            Assert.IsTrue(hitL2 >= 0.9 * rings, "one maximum per band on >= 90 % of the rings");
+        }
+
+        // P18 fix C2: the track memo holds the listed systems only and stays inside P10-v4's RAM row (1 024 x 504 x 24 B)
+        [TestMethod]
+        public void TheTrackMemoForgetsDeadTracksAndStaysInsideTheRamRow()
+        {
+            Skeleton sk = NewSkeleton();
+            long worstStates = 0;
+            int worstEntities = 0, longest = 0, tracked = 0;
+            double[] uts = SpreadUts(300, 0x3E30UL);
+            // sequential (warm memo) then the same UTs again in random order
+            var all = uts.OrderBy(u => u).Concat(uts).ToArray();
+            foreach (double ut in all)
+            {
+                SkeletonSnapshot s = sk.At(ut);
+                AdvectTracks t = sk.Catalogue.Advect.Tracks;
+                tracked = s.Systems.Count(y => y.Tracked);
+                Assert.IsTrue(t.MemoEntities <= tracked, "memo " + t.MemoEntities + " > listed tracked " + tracked + " at UT " + ut);
+                worstEntities = Math.Max(worstEntities, t.MemoEntities);
+                worstStates = Math.Max(worstStates, t.MemoStates);
+                longest = Math.Max(longest, t.MemoLongestTrack);
+            }
+            long bytes = worstStates * 24L;
+            double tcLifeMax = SkeletonReference.TcLifeMaxE / sk.Body.St;
+            Console.WriteLine("track memo: at most " + worstEntities + " tracks, " + worstStates + " states = " + (bytes / 1e6).ToString("0.00") + " MB (row " +
+                              (SkeletonReference.TrackMemoBytes / 1e6).ToString("0.0") + " MB); longest track " + longest + " states; TC life max " +
+                              (tcLifeMax / 3600.0).ToString("0.0") + " h = " + Math.Ceiling(tcLifeMax / 300.0) + " steps (row: 504 per track)");
+            Assert.IsTrue(worstEntities <= SkeletonReference.TrackMemoEntities);
+            Assert.IsTrue(bytes <= SkeletonReference.TrackMemoBytes, "memo bytes inside the row");
         }
 
         [TestMethod]
