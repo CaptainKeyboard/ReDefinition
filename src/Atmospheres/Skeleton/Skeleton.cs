@@ -75,7 +75,6 @@ namespace ReDefinition.Atmospheres.Skeleton
             zH = SkeletonReference.WHeightRefM(2) / SkeletonReference.TroposphereE;
         }
 
-        internal SkeletonSnapshot At(double ut) { return Catalogue.At(ut); }
 
         // the climatological wind (body m/s) at level k and latitude lat (rad) at the snapshot's season
         internal void ClimateWind(SkeletonSnapshot snap, int k, double lat, out double east, out double north)
@@ -166,9 +165,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             o.WarmFront = to.WarmFront;
             o.DryMid = to.DryMid;
             o.DryHigh = to.DryHigh;
-            o.WFrontal[0] = SkeletonReference.WFrontE * to.AscentLow - SkeletonReference.WDryE * to.Descent;
-            o.WFrontal[1] = SkeletonReference.WFrontE * to.AscentMid - SkeletonReference.WDryE * to.Descent;
-            o.WFrontal[2] = SkeletonReference.WFrontE * to.AscentHigh - SkeletonReference.WDryE * to.Descent;
+            o.WFrontal[0] = SkeletonReference.WFrontE * (to.AscentLow + to.EnvLow) - SkeletonReference.WDryE * to.Descent;
+            o.WFrontal[1] = SkeletonReference.WFrontE * (to.AscentMid + to.EnvMid) - SkeletonReference.WDryE * to.Descent;
+            o.WFrontal[2] = SkeletonReference.WFrontE * (to.AscentHigh + to.EnvHigh) - SkeletonReference.WDryE * to.Descent;
 
             // ---- anticyclones, TC, MCS
             double mcs0 = 0.0, mcs1 = 0.0, mcs2 = 0.0, zetaTc = 0.0;
@@ -317,7 +316,49 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double ek = k == 0 ? o.WEkman : (k == 1 ? 0.5 * o.WEkman : 0.0);
                 double oro = k == 0 ? o.WOrographic : (k == 1 ? 0.5 * o.WOrographic : 0.0);
                 o.W[k] = o.WFrontal[k] + o.WBelts[k] + o.WHighs[k] + o.WTc[k] + o.WMcs[k] + ek + oro;
+                // the global mass balance (Balance): the snapshot's area mean, removed where the air does not rise
+                if (snap.WComp != null) o.W[k] -= snap.WComp[k] * BalanceWeight(o.W[k]);
             }
+        }
+
+        // the descent weight of a raw w (body m/s): 1 where the air does not rise, 0 above BalanceAscentE (reference)
+        internal double BalanceWeight(double wRaw)
+        {
+            return 1.0 - DMath.SmoothStep(0.0, SkeletonReference.BalanceAscentE * Body.WFactor, wRaw);
+        }
+
+        // THE CATALOGUE AT A UT WITH ITS MASS BALANCE (P19 round 2; continuity: the area-mean w per level is ~0). Per level m the raw w's
+        // area mean M_m and the mean descent weight D_m over BalancePoints Fibonacci points (equal-area) give WComp[m] = M_m / D_m; Sample
+        // subtracts WComp[m] x weight(w_raw), so the mean over the same points is 0 and the compensating subsidence sits where the air does
+        // not rise. Pure: a function of the snapshot.
+        internal SkeletonSnapshot At(double ut)
+        {
+            SkeletonSnapshot snap = Catalogue.At(ut);
+            Balance(snap);
+            return snap;
+        }
+
+        internal void Balance(SkeletonSnapshot snap)
+        {
+            snap.WComp = null;
+            int n = SkeletonReference.BalancePoints;
+            var o = new SkeletonSample();
+            double[] m = new double[3], d = new double[3];
+            double golden = Math.PI * (3.0 - Math.Sqrt(5.0));
+            for (int i = 0; i < n; i++)
+            {
+                double z = 1.0 - (2.0 * i + 1.0) / n;
+                double lat = Math.Asin(z), lon = DMath.WrapPi(golden * i);
+                Sample(snap, lat, lon, o);
+                for (int k = 0; k < 3; k++)
+                {
+                    m[k] += o.W[k];
+                    d[k] += BalanceWeight(o.W[k]);
+                }
+            }
+            var c = new double[3];
+            for (int k = 0; k < 3; k++) c[k] = d[k] > 0.0 ? m[k] / d[k] : 0.0;
+            snap.WComp = c;
         }
 
         // the wind (body m/s) at height z (m, body) above h_eff through P17's W(z) between the four heights (roughness by the water share)

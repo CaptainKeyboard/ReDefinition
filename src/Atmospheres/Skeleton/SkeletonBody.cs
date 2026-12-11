@@ -81,7 +81,13 @@ namespace ReDefinition.Atmospheres.Skeleton
         // pressure amplitude 0.025 x 101 325 Pa [OLD BodyParams.cs:166, Circulation.cs:98] x (0.85-1.4) [OLD Generator.cs:377]; front contrast
         // 4.5 K [OLD Circulation.cs:99]; slab amplitude 1.0-1.5, + 0.3 in winter [OLD Generator.cs:374-376]; envelope share 1.6 [OLD
         // SynopticTemplate.cs:20]
-        internal const double CyclonePressureE = 2533.0, FrontContrastK = 4.5, EnvelopeShare = 1.6;
+        // ENVELOPE AS w (P19 round 2, mass balance): weight 0.3 of the slab amplitude, core radius 1.0 L, compensating ring 2.0 L [CLAUDE;
+        // the old 1.6 was a cloud-amount share, OLD SynopticTemplate.cs:20; WP12 refits]
+        internal const double CyclonePressureE = 2533.0, FrontContrastK = 4.5, EnvelopeShare = 0.3, EnvelopeCoreL = 1.0, EnvelopeRingL = 2.0;
+        // GLOBAL MASS BALANCE of w per level and snapshot (Skeleton.Balance): the area mean of w over BalancePoints Fibonacci points is
+        // removed where the air does not rise, with the weight 1 - smoothstep(0, BalanceAscentE, w) [CLAUDE: 1 cm/s reference]
+        internal const int BalancePoints = 512;
+        internal const double BalanceAscentE = 0.01;
         // the life window rises over 0.3 of the life and falls over the last 0.3 [OLD BodyParams.cs:192 WindowRise 0.3, Generator.cs:439]
         internal const double WindowRise = 0.3;
 

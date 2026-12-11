@@ -64,6 +64,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double DryMid, DryHigh;
         internal double ColdSector, ColdFront, WarmFront;
         internal double TAnom;
+        // the envelope's signed ascent per w level (summed over the templates, P19 round 2)
+        internal double EnvLow, EnvMid, EnvHigh;
         // INPUT: the share of the envelope's ascent the place's subtropical descent removes (0..1) [OLD ST 226-228]
         internal double EnvelopeCut;
 
@@ -403,11 +405,21 @@ namespace ReDefinition.Atmospheres.Skeleton
                 }
             }
 
-            // ---- the broad weak ascent [OLD ST 526-535, no texture]
+            // ---- the broad weak ascent [OLD ST 526-535 as a SHAPE; P19 round 2 mass-balance fix]: the old envelope was a CLOUD-amount shape
+            // (Gaussian of radius 2.5 L at 1.6 x Amp, max-combined); read as w it made ~90 % of the planet rise (P19-CHECK 3: area-mean w
+            // +0.075 m/s ref). As w it is now a zero-integral pair: an ascent core of radius EnvelopeCoreL L and a compensating ring of
+            // radius EnvelopeRingL L (difference of Gaussians, plane integral 0: the system's own mass compensation), weight EnvelopeShare,
+            // SUMMED (signed), not max-combined; faded to 0 over 3-4 L (inside the cull); cut by the subtropical descent as before.
             if (headOn > 0.0 || frontsOn > 0.0)
             {
-                double env = DMath.Exp(-(rho * rho) / (6.25 * L * L)) * (1.0 - DMath.SmoothStep(2.5 * L, 3.8 * L, rho)) * DMath.Max(headOn, frontsOn);
-                Slab(ref o, s.EnvelopeShare * s.Amp * env, 0.05, 0.7, zL, zM, zH, true);
+                double a = SkeletonReference.EnvelopeCoreL * L, b = SkeletonReference.EnvelopeRingL * L;
+                double r2 = rho * rho;
+                double dog = DMath.Exp(-r2 / (a * a)) - (a * a) / (b * b) * DMath.Exp(-r2 / (b * b));
+                double env = dog * (1.0 - DMath.SmoothStep(3.0 * L, 4.0 * L, rho)) * DMath.Max(headOn, frontsOn);
+                double v = s.EnvelopeShare * s.Amp * env * (1.0 - o.EnvelopeCut);
+                o.EnvLow += v * Window(0.05, 0.7, zL);
+                o.EnvMid += v * Window(0.05, 0.7, zM);
+                o.EnvHigh += v * Window(0.05, 0.7, zH);
             }
 
             // ---- dry slot [OLD ST 537-555]

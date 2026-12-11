@@ -38,6 +38,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double DeclinationLag;
         internal readonly List<SkeletonSystem> Systems = new List<SkeletonSystem>();
         internal CycloneTemplate[] Templates;
+        // the global mass balance per w level (body m/s; Skeleton.Balance); null = raw w (while the balance itself is measured)
+        internal double[] WComp;
 
         // cyclones (LC1/LC2 parents, secondary waves, polar lows) of a hemisphere whose window exceeds minWindow (P2 T6 count)
         internal int Cyclones(int hs, double minWindow)
