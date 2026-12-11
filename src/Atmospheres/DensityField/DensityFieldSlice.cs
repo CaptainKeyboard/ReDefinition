@@ -409,7 +409,7 @@ namespace ReDefinition.Atmospheres.DensityField
 
         private readonly float[] map4 = new float[4], warp4 = new float[4], sa = new float[4], sb = new float[4], fh = new float[4];
         // P17: the vertical map's read at the sample and its cell ranges
-        private readonly float[] vert4 = new float[4], vLo4 = new float[4], vHi4 = new float[4];
+        private readonly float[] vert4 = new float[4], vLo4 = new float[4], vHi4 = new float[4], vDh2 = new float[2];
 
         private readonly int heapSize, tileSize;
 
@@ -2984,6 +2984,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 bool exit = EmptyCellExitOn && !Fs7DomeForm;
                 float r0 = exit ? EmptyCellExitM(px, py, vx, vy) : edgeM / Math.Max(hz, 1e-3f);
                 clearM = r0 >= 0f && r0 < float.PositiveInfinity ? Math.Min(r0, exit ? EmptyClearMaxM : ClearMaxM) : 0f;
+                clearM = Math.Max(clearM, LiftStepM(px, py, pz, vz, hz, w));
                 return ProceduralQuery.Combine(new QueryResult(), 0f, 0f);
             }
             bool anyBound = false;
@@ -3062,7 +3063,8 @@ namespace ReDefinition.Atmospheres.DensityField
                 float wHi = w + ClearFootSlope * ClearMaxM;
                 // P17: with the vertical map the type-frame slab [lo, hi] is carried to the real interval that holds it anywhere in the map
                 // cell (TerrainTransform.SlabBound over the cell's four texels; twin TtSlabBound with the _FsVert gathers)
-                if (vm != null) vm.CellRange(px, py, vLo4, vHi4);
+                if (vm != null) vm.CellRange(px, py, vLo4, vHi4, vDh2);
+                float topMax = float.MinValue, liftCell = 0f;
                 for (int ti = 0; ti < Types.Length; ti++)
                 {
                     FieldType t = Types[ti];
@@ -3072,6 +3074,14 @@ namespace ReDefinition.Atmospheres.DensityField
                         continue;
                     float bv = Math.Max(t.BandM, VStepFactor * delta * Math.Abs(vz)), bl = LayerBandM(bv, wHi, hz);
                     float lo = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl, hi = t.TopM + 0.5f * bl;
+                    // P17 fix round: the lifted cell step's top: the layer top without the dome ceiling (which holds at wHi only), its band at
+                    // the footprint after EmptyClearMaxM, carried to the cell's real material top
+                    if (vm != null)
+                    {
+                        float hiLong = t.TopM + 0.5f * LayerBandM(bv, w + ClearFootSlope * EmptyClearMaxM, hz), mLo, mHi;
+                        vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hiLong, out mLo, out mHi);
+                        topMax = Math.Max(topMax, mHi);
+                    }
                     // FS9 (5b): the map cell's ceiling part from the baked table (as the GPU's _FsCeil); a forced cover (tests) computes it
                     bool baked = !(Fs7DomeForm || ForcedCover != null);
                     CeilingCell cell = baked ? CeilingCellBaked(ti, CoverByte(fMin), CoverByte(fMax)) : CeilingCellOf(t, fMin, fMax);
@@ -3087,10 +3097,10 @@ namespace ReDefinition.Atmospheres.DensityField
                     if (vm != null)
                     {
                         float rLo, rHi, dummy, rHiL;
-                        vm.RealSlab(ti, vLo4, vHi4, lo, hi, out rLo, out rHi);
+                        vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hi, out rLo, out rHi);
                         if (!float.IsPositiveInfinity(hiL))
                         {
-                            vm.RealSlab(ti, vLo4, vHi4, lo, hiL, out dummy, out rHiL);
+                            vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hiL, out dummy, out rHiL);
                             hiL = rHiL;
                         }
                         lo = rLo;
@@ -3100,6 +3110,17 @@ namespace ReDefinition.Atmospheres.DensityField
                     clear = Math.Min(clear, Math.Max(ct, 0f));
                 }
                 float r = anyBound ? Math.Min(clear, edgeM) : edgeM / Math.Max(hz, 1e-3f);
+                // P17 fix round (P17-CHECK C1) ABOVE THE CELL'S MATERIAL in a lifted segment (above the flat shell top, so never on a sea
+                // ray): along the ray down to the cell's highest material top (no dome ceiling, the band at the footprint after
+                // EmptyClearMaxM) or to the
+                // ray's exit from the map cell, at most EmptyClearMaxM (twin CloudFieldDome.cginc's lifted cell step)
+                if (vm != null && vm.Lift != null && vm.MaxLiftM > 0f && anyBound && pz > LiftShellTopM && LiftCellStepOn)
+                {
+                    // a BALL (direction-free: the ray's v is the place frame's, not the local vertical far from the place): the height
+                    // above the cell's material top and the distance to the cell's nearest edge
+                    float rc = Math.Min(Math.Min(pz - topMax, edgeM), EmptyClearMaxM);
+                    if (rc > ClearMaxM) liftCell = rc;
+                }
                 // FS11 (D) measurement: the largest clear ball from the local ranges (InLayerBallClear), every genus in the cell
                 if (InLayerSkipOn && anyBound && ForcedCover == null && !Fs7DomeForm && vm == null)
                 {
@@ -3123,8 +3144,31 @@ namespace ReDefinition.Atmospheres.DensityField
                     }
                 }
                 clearM = r >= 0f && r < float.PositiveInfinity ? Math.Min(r, ClearMaxM) : 0f;
+                clearM = Math.Max(clearM, Math.Max(liftCell, LiftStepM(px, py, pz, vz, hz, w)));
             }
             return x;
+        }
+
+        // S0 P17 fix round (P17-CHECK C1) THE STEP ABOVE THE LIFTED LAYER (twin CloudFieldDome.cginc FieldLiftStep): only where the march's
+        // segment was extended above the flat shell (LiftShellTopM: the flat shell top the march sets; +infinity = never, every caller but the
+        // march) and above the flat shell top + the dilated lift at the sample (no material of any type within one lift tile of it below that
+        // height, FieldVerticalMap.PrepareLift): the ray goes on until it can reach that height (descending) or has moved one lift tile
+        // horizontally (|v_xy| + the chart's scale tolerance, as the empty cell's exit), at most EmptyClearMaxM. 0 otherwise. Along the ray,
+        // as the empty cell's exit. Inside the flat shell (every sea ray) it is 0, so sea views march as before.
+        internal float LiftShellTopM = float.PositiveInfinity;
+        // MEASUREMENT (tests; the product leaves both on): the two lifted steps, the tile step (LiftStepM) and the cell step
+        internal bool LiftTileStepOn = true, LiftCellStepOn = true;
+
+        internal float LiftStepM(float px, float py, float pz, float vz, float hz, float w)
+        {
+            Terrain.FieldVerticalMap vm = Vertical;
+            if (vm == null || vm.Lift == null || !(pz > LiftShellTopM) || !LiftTileStepOn) return 0f;
+            // the lift holds the band at BandM; the footprint's band (at the footprint after EmptyClearMaxM) on top
+            float top = LiftShellTopM + vm.LiftAt(px, py) + 0.5f * BandFootFactor * (w + ClearFootSlope * EmptyClearMaxM) * hz;
+            if (!(pz > top)) return 0f;
+            // a BALL (direction-free; the dilation holds within one tile of the sample; half a tile for the chart's scale): the height above
+            // that top and half a tile
+            return Math.Min(Math.Min(pz - top, 0.5f * vm.LiftTileM), EmptyClearMaxM);
         }
 
         // ---------------------------------------------------------------- the FS5 N (knob fs5form; twin of the shader's FieldSample in MarchFs5)

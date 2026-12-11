@@ -48,6 +48,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // command buffer stands on a camera now (false after off: the game's frame untouched).
         internal static WeatherStateSource WeatherSource { get; private set; }
         internal static double RegionTopM { get; private set; } = double.NaN;
+        // S0 P17: whether the bound field has a vertical map (the raster had h_eff); FieldHostRenderer.VerticalMapOn switches its drawing
+        internal static bool HasVerticalMap { get; private set; }
         internal static bool Running { get; private set; }
         internal static bool BufferAttached { get; private set; }
         // The frames that drew on the screen since the game started (monotonic; P08-CHECK B1: a probe compares it with the count at its
@@ -289,6 +291,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // the layer's top over the sea (the limb view's dip; P17: not the shell top the vertical map widens over land, so the views stay
             // where they were)
             RegionTopM = Math.Max(field.Types[0].TopM, field.Types[1].TopM);
+            HasVerticalMap = field.Vertical != null;
             frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), CoverUnion.DecorrelationLengthM(stub.Sheet));
             phase = Phase.Running;
             Say("on, bound; drawing in flight over " + home.bodyName);

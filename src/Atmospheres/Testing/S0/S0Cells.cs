@@ -39,6 +39,9 @@ namespace ReDefinition.Atmospheres
         // S0 P15: I12's line fit in the tracking station under rails warp 1x, 1 000x, 100 000x, the ramp's cuts, the class change on the way
         // down and the forced UT jump at the end (S0Probe.Time.cs)
         TimeRails,
+        // S0 P17 (P17-CHECK C2): the field's vertical map on / off live, A-B-A-B at a view (A the map drawn, B the flat field), with the
+        // field's segments and a picture in each state (S0Probe.VerticalOnOff; FieldHostRenderer.VerticalMapOn)
+        VerticalOnOff,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -126,7 +129,27 @@ namespace ReDefinition.Atmospheres
         // The cell list of a start: "k5" (S0-PLAN 5 K5 WARP) or K1's.
         internal static List<S0Cell> ForStart(string start)
         {
+            if (start == "k17") return K17();
             return start == "k5" ? K5() : K1();
+        }
+
+        // THE P17 CELL LIST (P17-CHECK C2 / section 4: "map on vs off ... in ONE start"): the scenes and the host as in K1, then per gated
+        // view the vertical map on / off A-B-A-B (segments, frame, a picture per state), the host off at the end. Land and coast views are
+        // the K start's own additions (S0Views has none yet). Purpose Record.
+        internal static List<S0Cell> K17()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+            };
+            foreach (string id in S0Views.PoseIds)
+                list.Add(Cell(id + ".vertical_onoff", S0CellKind.VerticalOnOff, id, "P17", PlaceSeconds + OnOffSeconds(FirstWindowSeconds) + 2.0 * PictureSeconds + 4.0,
+                    "place + A-B-A-B at 10 s windows + a picture per state + a re-lay per switch (own estimate)"));
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
+            return list;
         }
 
         // THE K5 CELL LIST, P15's PART (S0-PLAN 5 K5 "I12 line fit"; P15 done "K5 rows: line-fit residual <= 2 % per 1 s window at 1x, 4x,

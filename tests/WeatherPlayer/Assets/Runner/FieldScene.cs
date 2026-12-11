@@ -255,6 +255,24 @@ namespace ReDefinition.WeatherPlayer
             StubI1 stub = Stub(sheet);
             field = DensityFieldSlice.Build(stub);
             productField = field;
+            // S0 P17 (P17-CHECK C3): the vertical map, off by default. -terrainDir <folder>: the game's terrain cache (the home raster; the
+            // game host's map, FieldBuildInputs.Vertical); -p17TwoBase: P17's two-base test map (Cu base offset 0 / 150 m at x -10 km), for the
+            // GPU parity of the per-sample base. Neither: no map (the flat field as before).
+            string terrainDir = WeatherPass.Argument("-terrainDir");
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-p17TwoBase") >= 0)
+            {
+                field.Vertical = ReDefinition.Atmospheres.DensityField.Terrain.FieldVerticalMap.TwoBase(field.Map, 0, 0f, 150f, -10000f, field.GroundM,
+                    ReDefinition.Atmospheres.DensityField.Terrain.FieldVerticalMap.StubBlendDepthM(field.Types, field.GroundM, sheet.Sv));
+                field.Vertical.PrepareLift(field.Types);
+            }
+            else if (!string.IsNullOrEmpty(terrainDir))
+            {
+                string note;
+                TerrainRaster raster = ReDefinition.Atmospheres.DensityField.Host.FieldBuildInputs.HomeRasterFromCache(terrainDir, sheet, out note);
+                field.Vertical = ReDefinition.Atmospheres.DensityField.Host.FieldBuildInputs.Vertical(field, stub, sheet, raster, StubPlace.HomeRadiusM);
+                Debug.Log("WEATHERPLAYER p17: vertical map " + (field.Vertical != null ? field.Vertical.Note : "none") + " (" + note + ")");
+            }
+            Sink.Info("p17.vertical_map", field.Vertical != null ? 1 : 0);
             Sink.Info("fs8.field_build_s", watch.Elapsed.TotalSeconds);
             foreach (string line in field.UnionLog) Debug.Log("WEATHERPLAYER fs8 union calibration: " + line);
             Debug.Log("WEATHERPLAYER fs8: weather input = FS1 STUB map + FS3 mesoscale (" + StubI1.Label + "), light STAND-IN; " + StubPlace.ViewDataLine);
@@ -747,12 +765,18 @@ namespace ReDefinition.WeatherPlayer
             foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
                 cs.SetTexture(kern, "_FsMap", map);
             // S0 P17 the vertical map (FieldHostRenderer.VerticalTexture: the field's, or a 1 x 1 stand-in with the map off)
-            Vector4 vertInfo;
+            Vector4 vertInfo, liftInfo;
             Texture2D vert = ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.VerticalTexture(f, out vertInfo);
+            Texture2D lift = ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.LiftTexture(f, out liftInfo);
             owned.Add(vert);
+            owned.Add(lift);
             foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
+            {
                 cs.SetTexture(kern, "_FsVert", vert);
+                cs.SetTexture(kern, "_FsLift", lift);
+            }
             cs.SetVector("_FsVertInfo", vertInfo);
+            cs.SetVector("_FsLiftInfo", liftInfo);
 
             int nt = f.Types.Length;
             var layer = new Vector4[nt];
@@ -1266,7 +1290,7 @@ namespace ReDefinition.WeatherPlayer
         {
             float cx, cy, zb, zt;
             FieldLightVolume.ShellRange(field, out zb, out zt);
-            FieldLightVolume.LayCentre(cam, place, zt, 0.5f * (zb + zt), out cx, out cy);
+            FieldLightVolume.LayCentre(cam, place, zt, 0.5f * (zb + zt), out cx, out cy, field.Vertical);
             // FS12 review (2): the camera's chart point for the lay floor (FieldLightVolume.CameraX / Y, _FsLvCam)
             double camX, camY, camZ;
             place.Chart(cam.Position, out camX, out camY, out camZ);
@@ -1286,7 +1310,7 @@ namespace ReDefinition.WeatherPlayer
         {
             float zb, zt;
             FieldLightVolume.ShellRange(field, out zb, out zt);
-            lightLay = new FieldLightVolume(cx, cy, zb, zt, lightSun.x, lightSun.y, lightSun.z);
+            lightLay = new FieldLightVolume(cx, cy, zb, zt, lightSun.x, lightSun.y, lightSun.z) { Vertical = field.Vertical };
             if (!float.IsNaN(camX))
             {
                 lightLay.CameraX = camX;

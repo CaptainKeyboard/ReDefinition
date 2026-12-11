@@ -8,8 +8,11 @@ namespace ReDefinition.Atmospheres.BodyParameters
     // is a GHOST texel: the value at the ghost centre's TRUE direction (the face's coordinates continued past +-1, tan(pi/4 u) finite for |u|
     // < 2), read bilinearly on the face that holds that direction with its indices clamped to that face. Across an edge of the equiangular
     // cube the ghost column falls exactly on the neighbour's edge column (u' = +-(1 - 1/N)) and only its row position moves, so the ghost is
-    // the neighbour's field at the right place and both sides interpolate the same values; the residual jump at an edge is the bilinear
-    // error of a kinked grid (measured in P17's tests). Corners take the clamped read of the third face.
+    // the neighbour's field at the right place. NOT C0 ACROSS THE 12 FACE EDGES: the two sides interpolate over grids kinked at the edge,
+    // so the read jumps there by up to the bilinear error (measured on a smooth test field: jump 0.57 = 5.6 % of one texel's change, read
+    // error 0.37; P17CubeSamplerTests). FieldVerticalMap samples it only at the weather map's texel centres and the GPU interpolates those
+    // bilinearly, so a jump becomes a slope over one map texel. A reader that samples the cube per pixel (P20 / F2) must not take it as
+    // continuous. Corners take the clamped read of the third face.
     internal static class L0CubeSampler
     {
         private static readonly double[,] Axis = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };

@@ -1031,6 +1031,8 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         // P17: the vertical map's ranges over the map cell (the four texels; twin FieldVerticalMap.CellRange): the type-frame slab is carried
         // to the real interval that holds it anywhere in the cell (TtSlabBound; twin FieldVerticalMap.RealSlab)
         float4 vLo = 0.0, vHi = 0.0;
+        float2 vDh = 0.0;   // per type the cell minimum of (delta_t - h_eff) (twin FieldVerticalMap.CellRange's dhMin)
+        float topMax = -1e30;   // the highest real material top of the cell's types (the lifted cell step)
         [branch]
         if (vertOn && nTypes > 0)
         {
@@ -1042,6 +1044,8 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                          min(min(r2.x, r2.y), min(r2.z, r2.w)), min(min(r3.x, r3.y), min(r3.z, r3.w)));
             vHi = float4(max(max(r0.x, r0.y), max(r0.z, r0.w)), max(max(r1.x, r1.y), max(r1.z, r1.w)),
                          max(max(r2.x, r2.y), max(r2.z, r2.w)), max(max(r3.x, r3.y), max(r3.z, r3.w)));
+            float4 e0 = r0 - r2, e1 = r1 - r2;
+            vDh = float2(min(min(e0.x, e0.y), min(e0.z, e0.w)), min(min(e1.x, e1.y), min(e1.z, e1.w)));
         }
         [loop]
         for (int ct = 0; ct < nTypes; ct++)
@@ -1053,12 +1057,23 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 float bv = max(_FsDome[ct * FS_DOME_ROWS + 2].z, _FsFootBand.y * stepV);
                 float bl = max(bv, _FsFootBand.z * wHi * length(v.xy));
                 float lo = lay.x - FS_LUMP_CLAMP * _FsDome[ct * FS_DOME_ROWS + 2].x - 0.5 * bl;
+                // P17 fix round: the lifted cell step's top (twin DensityFieldSlice.SampleDome): the layer top without the dome ceiling, its
+                // band at the footprint after FS_EMPTY_CLEAR_MAX_M, carried to the cell's real material top
+                [branch]
+                if (vertOn)
+                {
+                    float blL = max(bv, _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy));
+                    float2 rsL = TtMaterialBound(lo, lay.y + 0.5 * blL, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
+                                                 ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
+                    topMax = max(topMax, rsL.y);
+                }
                 // _FsMeasure.w = 1: the ceiling off (FS9 diagnosis cell recon_9_ceiloff; 0 in the product)
                 float hi = _FsMeasure.w > 0.5 ? lay.y + 0.5 * bl
                     : min(lay.y + 0.5 * bl, FieldDomeCeiling(ct, ct == 0 ? boundLo.x : boundLo.y, cb, wHi, stepV, length(v.xy)));
                 if (vertOn)
                 {
-                    float2 rs = TtSlabBound(lo, hi, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w, _FsVertInfo.y);
+                    float2 rs = TtMaterialBound(lo, hi, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
+                                                ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
                     lo = rs.x;
                     hi = rs.y;
                 }
@@ -1069,6 +1084,25 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         if (anyBound) r = min(clear, edge);
         else r = FieldMapCellExit(p.xy, v.xy);   // FS11 (d): an empty cell, clear to the ray's exit from it
         clearM = (r >= 0.0 && r < 1e29) ? min(r, anyBound ? _FsClear.y : FS_EMPTY_CLEAR_MAX_M) : 0.0;
+        // S0 P17 fix round (P17-CHECK C1): above the flat shell top + the dilated lift (only in a segment the lift tiles extended; 0 inside
+        // the flat shell, so sea rays march as before; twin DensityFieldSlice.LiftStepM)
+        [branch]
+        if (vertOn && _FsLiftInfo.w > 0.0)
+        {
+            float shellTop = _MarchShellR.x - _MarchShellR.z;
+            // the lift holds the band at BandM; the footprint's band (at the footprint after FS_EMPTY_CLEAR_MAX_M) on top (twin LiftStepM)
+            float top = shellTop + FieldLiftAt(p.xy) + 0.5 * _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy);
+            // a ball (direction-free; the dilation holds within one tile): the height above that top and one tile
+            if (p.z > shellTop && p.z > top)
+                clearM = max(clearM, min(min(p.z - top, 0.5 * _FsLiftInfo.x), FS_EMPTY_CLEAR_MAX_M));
+            // above the cell's material (twin DensityFieldSlice.SampleDome's lifted cell step), a ball: the height above the cell's highest
+            // material top (no dome ceiling, the band at the footprint after FS_EMPTY_CLEAR_MAX_M) and the distance to the cell's nearest edge
+            if (anyBound && p.z > shellTop && p.z > topMax)
+            {
+                float rc = min(min(p.z - topMax, edge), FS_EMPTY_CLEAR_MAX_M);
+                if (rc > _FsClear.y) clearM = max(clearM, rc);
+            }
+        }
     }
     return s;
 }

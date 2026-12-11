@@ -10,9 +10,12 @@ namespace ReDefinition.Atmospheres.WeatherState
     // (TerrainRaster.HEff); h_real: the real ground (TerrainRaster.Heights, the sea surface 0 on sea texels, see FieldVerticalMap). Low
     // clouds and fog (d < H_b) follow the real ground with the share b; from d = H_b on heights keep their value above sea level.
     // P2-v4: "inside rock F3 sets density 0: peaks stand through decks": TtRock = z_real below the real ground.
-    // FOLD (named, P17-REPORT): with Delta = h_real - h_eff >= H_b the forward map decreases inside the band (slope 1 - Delta / H_b <= 0); every
-    // point it folds lies inside rock (z_real <= h_real), so the inverse on air (z_real >= h_real) is unique: the identity above h_eff + H_b,
-    // the band's linear piece below it (only reached when Delta < H_b).
+    // FOLD (named, P17-REPORT): with Delta = h_real - h_eff >= H_b the forward map decreases inside the band (slope 1 - Delta / H_b <= 0): its
+    // part above the effective ground (0 <= d < H_b) lies inside rock (z_real <= h_real); its part BELOW the effective ground (d < 0, b > 1,
+    // not capped by the plan) folds back above the real ground. The inverse takes the identity above h_eff + H_b and the band's linear piece
+    // below it only where the slope is > 0, so it never returns a height below h_eff on air: cloud material sits above the effective ground
+    // (bases >= h_eff), and the d < 0 branch is not evaluated (P17 fix round: an earlier header called the inverse on air unique, which holds
+    // only for d >= 0).
     internal static class TerrainTransform
     {
         // P2-v4 4.T: H_b = BL depth + 1 km Earth-eq / s_v.
@@ -87,6 +90,21 @@ namespace ReDefinition.Atmospheres.WeatherState
             float a = dl0 * bLo, b = dl0 * bHi, c = dl1 * bLo, d = dl1 * bHi;
             rLo = eLo + Math.Min(Math.Min(a, b), Math.Min(c, d));
             rHi = eHi + Math.Max(Math.Max(a, b), Math.Max(c, d));
+        }
+
+        // THE SAME FOR CLOUD MATERIAL (P17 fix round; twin I1Shared.cginc TtMaterialBound): the slab's points that are not inside rock. The
+        // lower end as SlabBound; the upper end is tighter: a material point is on the identity (z_real = z_eff <= hi + d1) or in the band
+        // with slope s > 0, where the map increases (z_real <= the map at the slab top); Delta b <= max(0, dl1) b_top with b_top = b at the
+        // slab top read with the per-texel (delta_t - h_eff), whose cell minimum is dh0 (bilinear like both):
+        //   rHi = hi + d1 + max(0, dl1) max(0, 1 - (hi + dh0) / H_b).
+        // (SlabBound's top takes b at the slab's LOW end for every point, rock included: 6.8 km on the home raster against 3.6 km here.)
+        internal static void MaterialBound(float lo, float hi, float d0, float d1, float h0, float h1, float dl0, float dl1, float dh0, float hb,
+            out float rLo, out float rHi)
+        {
+            float wide;
+            SlabBound(lo, hi, d0, d1, h0, h1, dl0, dl1, hb, out rLo, out wide);
+            float h = Math.Max(hb, MinBlendDepthM);
+            rHi = Math.Min(wide, hi + d1 + Math.Max(0f, dl1) * Math.Max(0f, 1f - (hi + dh0) / h));
         }
     }
 }

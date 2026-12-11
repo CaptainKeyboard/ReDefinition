@@ -35,7 +35,7 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             // ulp, 2.4e-4 m at 4 km). The bar is judged where s >= SlopeMin (5 %); the worst over all s is printed with its s.
             const double SlopeMin = 0.05;
             var r = new Random(4242);
-            double worstF = 0.0, worstI = 0.0, worstIAll = 0.0, worstIAllS = 0.0, worstRound = 0.0;
+            double worstF = 0.0, worstI = 0.0, worstIAll = 0.0, worstIAllS = 0.0, worstRound = 0.0, worstBack = 0.0;
             int band = 0;
             for (int n = 0; n < 200000; n++)
             {
@@ -61,12 +61,17 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
                 if (s >= SlopeMin || !(zReal < hEff + hb)) worstI = Math.Max(worstI, e);
                 // on air the inverse is the forward's inverse (the reference in double)
                 worstRound = Math.Max(worstRound, Math.Abs(TerrainTransform.ForwardRef(iRef, hEff, hEff + delta, hb) - zReal));
+                // P17-CHECK C5 THE BAR OVER ALL s (backward error): the FLOAT inverse carried back by the double forward lands on z_real
+                // within 0.01 m (the real height is what decides density and rock)
+                worstBack = Math.Max(worstBack, Math.Abs(TerrainTransform.ForwardRef(i, hEff, hEff + delta, hb) - zReal));
             }
             Console.WriteLine("terrain transform: forward |twin - ref| max " + F(worstF) + " m; inverse " + F(worstI) + " m (s >= " + SlopeMin +
-                              "), over all s " + F(worstIAll) + " m at s " + F(worstIAllS) + "; band samples " + band + "; ref forward(inverse) - z " + F(worstRound) + " m");
+                              "), over all s " + F(worstIAll) + " m at s " + F(worstIAllS) + "; band samples " + band + "; ref forward(inverse) - z " + F(worstRound) +
+                              " m; BACKWARD ERROR over all s |ForwardRef(Inverse_float(z)) - z| " + F(worstBack) + " m");
             Assert.IsTrue(band > 50000, "the band is exercised");
             Assert.IsTrue(worstF <= Bar, "forward " + worstF);
-            Assert.IsTrue(worstI <= Bar, "inverse " + worstI);
+            Assert.IsTrue(worstBack <= Bar, "backward error over all s " + worstBack);
+            Assert.IsTrue(worstI <= Bar, "inverse (s >= 0.05, information beside the backward bar) " + worstI);
             Assert.IsTrue(worstRound <= 1e-6, "forward(inverse(z)) = z on air: " + worstRound);
         }
 
@@ -94,7 +99,8 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
         public void TheSlabBoundHoldsEveryRealHeightOfTheSlabInTheCell()
         {
             var r = new Random(77);
-            int checks = 0;
+            int checks = 0, materialChecks = 0;
+            double widthSlab = 0.0, widthMaterial = 0.0;
             for (int n = 0; n < 20000; n++)
             {
                 var d = new float[4];
@@ -108,8 +114,11 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
                 }
                 float hb = (float)(300.0 + r.NextDouble() * 900.0);
                 float lo = (float)(r.NextDouble() * 400.0), hi = lo + (float)(r.NextDouble() * 600.0);
-                float rLo, rHi;
+                float rLo, rHi, mLo, mHi;
                 TerrainTransform.SlabBound(lo, hi, Min(d), Max(d), Min(h), Max(h), Min(dl), Max(dl), hb, out rLo, out rHi);
+                var dh = new float[4];
+                for (int k = 0; k < 4; k++) dh[k] = d[k] - h[k];
+                TerrainTransform.MaterialBound(lo, hi, Min(d), Max(d), Min(h), Max(h), Min(dl), Max(dl), Min(dh), hb, out mLo, out mHi);
                 for (int s = 0; s < 8; s++)
                 {
                     double fx = r.NextDouble(), fy = r.NextDouble();
@@ -120,10 +129,24 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
                         double zr = TerrainTransform.ForwardRef(zt + dd, hh, hh + dD, hb);
                         Assert.IsTrue(zr >= rLo - 1e-3 && zr <= rHi + 1e-3, "slab point " + zr + " outside [" + rLo + ", " + rHi + "]");
                         checks++;
+                        // P17 fix round: every MATERIAL point (not inside rock) inside the tighter material bound
+                        // the points the field evaluates: not inside rock, and the inverse's own preimage (the identity above h_eff + H_b,
+                        // or the band where its slope s > 0); with s <= 0 the part below the effective ground (d < 0) folds above the real
+                        // ground, but Inverse never returns it (cloud material sits above h_eff)
+                        double sl = 1.0 - dD / hb;
+                        bool fieldPoint = zt + dd - hh >= hb || sl > 0.0;
+                        if (fieldPoint && zr > hh + dD + 1e-6)
+                        {
+                            Assert.IsTrue(zr >= mLo - 1e-3 && zr <= mHi + 1e-3, "material point " + zr + " outside [" + mLo + ", " + mHi + "]");
+                            materialChecks++;
+                            widthSlab += rHi - rLo;
+                            widthMaterial += mHi - mLo;
+                        }
                     }
                 }
             }
-            Console.WriteLine("slab bound: " + checks + " points inside");
+            Console.WriteLine("slab bound: " + checks + " points inside; material bound: " + materialChecks + " material points inside, mean width " +
+                              F(widthMaterial / Math.Max(materialChecks, 1)) + " m against the slab bound's " + F(widthSlab / Math.Max(materialChecks, 1)) + " m");
             // identity: no widening at all
             float a, b;
             TerrainTransform.SlabBound(123.4f, 567.8f, 0f, 0f, 0f, 0f, 0f, 0f, 586f, out a, out b);

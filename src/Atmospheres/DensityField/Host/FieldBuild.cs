@@ -46,8 +46,33 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (raster == null || raster.HEff == null) return null;
             float hb = Terrain.FieldVerticalMap.StubBlendDepthM(field.Types, stub.HEffM, sheet.Sv);
-            return Terrain.FieldVerticalMap.FromTerrain(field.Map, raster.Heights, raster.HEff, raster.Ocean, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg,
-                radiusM, stub.HEffM, hb);
+            Terrain.FieldVerticalMap vm = Terrain.FieldVerticalMap.FromTerrain(field.Map, raster.Heights, raster.HEff, raster.Ocean, StubPlace.LatitudeDeg,
+                StubPlace.LongitudeDeg, radiusM, stub.HEffM, hb);
+            // P17-CHECK C1 / F4: the lift tiles (every cell's real slab) here, on the build worker
+            vm.PrepareLift(field.Types);
+            return vm;
+        }
+
+        // S0 P17 (P17-CHECK C3): the home body's raster from a terrain cache folder (the game's PluginData/terrain or the runner's store),
+        // h_eff derived for the sheet; null with the reason in note (the player's FieldScene binds the map from it, -terrainDir).
+        internal static TerrainRaster HomeRasterFromCache(string dir, ScaleSheet sheet, out string note)
+        {
+            string path = TerrainRasterCache.HomeFile(dir);
+            if (path == null)
+            {
+                note = "no home body raster in " + (dir ?? "(none)");
+                return null;
+            }
+            TerrainRasterCache.Entry e;
+            string why;
+            if (!TerrainRasterCache.TryLoad(path, out e, out why) || e.Raster == null)
+            {
+                note = System.IO.Path.GetFileName(path) + " unreadable (" + why + ")";
+                return null;
+            }
+            e.Raster.Derive(sheet);
+            note = e.Raster.HEff == null ? e.Raster.HEffNote : "raster " + e.BodyName + " from " + System.IO.Path.GetFileName(path);
+            return e.Raster.HEff == null ? null : e.Raster;
         }
 
         // S0FieldHost's worker step by step: sheet, P03's stub at StubPlace, the definition hash, the product field with its tables from

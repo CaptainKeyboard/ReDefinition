@@ -207,6 +207,29 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             }
         }
 
+        // CellRange plus, per type, the cell minimum of the per-texel (delta_t - h_eff) (the material bound's b at the slab top).
+        internal void CellRange(float x, float y, float[] lo4, float[] hi4, float[] dhMin)
+        {
+            CellRange(x, y, lo4, hi4);
+            float gx = (x - OriginXM) / TexelM - 0.5f, gy = (y - OriginYM) / TexelM - 0.5f;
+            int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy);
+            for (int t = 0; t < Types; t++)
+            {
+                float m = float.MaxValue;
+                for (int dj = 0; dj < 2; dj++)
+                for (int di = 0; di < 2; di++)
+                    m = Math.Min(m, Value(i0 + di, j0 + dj, t) - Value(i0 + di, j0 + dj, ChH));
+                dhMin[t] = m;
+            }
+        }
+
+        // The real interval that holds type t's MATERIAL (no rock points) of its type-frame slab [lo, hi] anywhere in the cell
+        // (TerrainTransform.MaterialBound; the clear distance's bound, twin TtMaterialBound).
+        internal void MaterialSlab(int t, float[] lo4, float[] hi4, float[] dhMin, float lo, float hi, out float rLo, out float rHi)
+        {
+            TerrainTransform.MaterialBound(lo, hi, lo4[t], hi4[t], lo4[ChH], hi4[ChH], lo4[ChD], hi4[ChD], dhMin[t], BlendDepthM, out rLo, out rHi);
+        }
+
         // The real interval that holds type t's type-frame slab [lo, hi] anywhere in the cell of the ranges (CellRange's).
         internal void RealSlab(int t, float[] lo4, float[] hi4, float lo, float hi, out float rLo, out float rHi)
         {
@@ -244,19 +267,106 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             return TerrainTransform.Inverse(z, s[ChH], s[ChD], BlendDepthM) - s[t];
         }
 
-        // The light volume's frame (type 0's) at (x, y): z_v = Inverse(z) - delta_0, and back.
+        // The light volume's frame (type 0's) at (x, y): z_v = Inverse(z) - delta_0, and back. (P17-CHECK F9: a per-thread buffer, no
+        // allocation per call.)
+        [ThreadStatic] private static float[] frameBuf;
+
         internal float FrameZ(float x, float y, float zReal)
         {
-            var s = new float[Channels];
+            float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             Sample(x, y, s);
             return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - s[0];
         }
 
         internal float RealZ(float x, float y, float zFrame)
         {
-            var s = new float[Channels];
+            float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             Sample(x, y, s);
             return TerrainTransform.Forward(zFrame + s[0], s[ChH], s[ChD], BlendDepthM);
+        }
+
+        // ---------------------------------------------------------------- the lift tiles (P17-CHECK C1)
+        //
+        // THE MARCH SHELL STAYS THE FLAT LAYER'S (FieldHostFrame.RegionOf, as before P17); where the map lifts the layer above it, the march
+        // extends the ray's segment through LIFT TILES (twin CloudDensityField.cginc FieldShellLift): tiles of LiftTileTexels map texels,
+        // each holding the largest lift of any type's cloud MATERIAL (not inside rock) above its flat slab top hi_t = TopM + BandM / 2
+        // (FieldLightVolume.ShellRange's slab) in any of its cells (the bound in PrepareLift), DILATED over the
+        // 3 x 3 neighbour tiles, so a lift read at a point bounds the lift anywhere within one tile of it. Over the sea the lift is 0 and the
+        // ray's segment is the flat shell's, bit for bit; the extra empty air above the flat shell is marched only above lifted tiles.
+        // RealRange over every cell runs here, on the build worker (P17-CHECK F4: not in Bind on the main thread).
+        internal const int LiftTileTexels = 32;
+        internal int LiftNx, LiftNy;
+        internal float LiftTileM, MaxLiftM;
+        // dilated lift per tile, row-major, x fastest (the GPU's _FsLift, RFloat, point read)
+        internal float[] Lift;
+
+        internal void PrepareLift(FieldType[] types)
+        {
+            LiftNx = (Nx + LiftTileTexels - 1) / LiftTileTexels;
+            LiftNy = (Ny + LiftTileTexels - 1) / LiftTileTexels;
+            LiftTileM = LiftTileTexels * TexelM;
+            var raw = new float[LiftNx * LiftNy];
+            float h = Math.Max(BlendDepthM, TerrainTransform.MinBlendDepthM);
+            for (int j = 0; j < Ny; j++)
+            for (int i = 0; i < Nx; i++)
+            {
+                // THE MATERIAL TOP of type t over the cell (fix round: SlabBound's top is far too loose for a shell, 6.8 km on the home
+                // raster): cloud material is never inside rock, so a material point is either on the identity (z_real = z_eff <= hi +
+                // delta) or in the band with slope s > 0 (T increasing: T(z) <= T(hi + delta)); with Delta b <= max(0, Delta_max) b_top and
+                // b_top = b at the slab top, read with the per-texel (delta_t - h_eff) (bilinear like both, so its cell minimum bounds it):
+                //   real top <= hi + delta_max + max(0, Delta_max) max(0, 1 - (hi + min(delta_t - h_eff)) / H_b)
+                float lift = 0f;
+                foreach (FieldType t in types)
+                {
+                    if (t.Index >= Types) continue;
+                    float hi = t.TopM + 0.5f * t.BandM, dMax = float.MinValue, dhMin = float.MaxValue, dlMax = float.MinValue;
+                    for (int dj = 0; dj < 2; dj++)
+                    for (int di = 0; di < 2; di++)
+                    {
+                        float dt = Value(i + di, j + dj, t.Index), he = Value(i + di, j + dj, ChH), dl = Value(i + di, j + dj, ChD);
+                        dMax = Math.Max(dMax, dt);
+                        dhMin = Math.Min(dhMin, dt - he);
+                        dlMax = Math.Max(dlMax, dl);
+                    }
+                    float bTop = Math.Max(0f, 1f - (hi + dhMin) / h);
+                    // relative to TopM (the flat shell's top is >= every TopM): where the layer is shifted up the band's half is part of
+                    // the lift; an unshifted cell (every sea cell) has none, so its rays keep the flat shell
+                    float shift = dMax + Math.Max(0f, dlMax) * bTop;
+                    if (shift > 0f) lift = Math.Max(lift, (hi - t.TopM) + shift);
+                }
+                // the cell (i, j) reaches the texel centres i .. i + 1: it belongs to the tiles of both corners
+                int k = (j / LiftTileTexels) * LiftNx + i / LiftTileTexels;
+                int k2 = (Math.Min(j + 1, Ny - 1) / LiftTileTexels) * LiftNx + Math.Min(i + 1, Nx - 1) / LiftTileTexels;
+                raw[k] = Math.Max(raw[k], lift);
+                raw[k2] = Math.Max(raw[k2], lift);
+            }
+            var dil = new float[raw.Length];
+            float max = 0f;
+            for (int ty = 0; ty < LiftNy; ty++)
+            for (int tx = 0; tx < LiftNx; tx++)
+            {
+                float m = 0f;
+                for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    int x = Math.Max(0, Math.Min(LiftNx - 1, tx + dx)), y = Math.Max(0, Math.Min(LiftNy - 1, ty + dy));
+                    m = Math.Max(m, raw[y * LiftNx + x]);
+                }
+                dil[ty * LiftNx + tx] = m;
+                max = Math.Max(max, m);
+            }
+            Lift = dil;
+            MaxLiftM = max;
+        }
+
+        // The dilated lift at a chart point (the tile that holds it, clamped to the map, as the map reads clamp to their edge texels).
+        internal float LiftAt(float x, float y)
+        {
+            if (Lift == null) return 0f;
+            int tx = (int)Math.Floor((x - OriginXM) / LiftTileM), ty = (int)Math.Floor((y - OriginYM) / LiftTileM);
+            tx = Math.Max(0, Math.Min(LiftNx - 1, tx));
+            ty = Math.Max(0, Math.Min(LiftNy - 1, ty));
+            return Lift[ty * LiftNx + tx];
         }
 
         // The share of map texels (and of land texels, Delta != 0) where type t's base (type frame BaseM) lies inside rock (P17-REPORT's

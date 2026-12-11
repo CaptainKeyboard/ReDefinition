@@ -126,7 +126,17 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
     float3 d = MarchRay(float2(pixel) + 0.5 + _MarchJitter.xy);
     float b = MarchB(d);
     float a0, a1;
+#if defined(MARCH_SHELL_LIFT)
+    // an includer's lifted shell top (S0 P17: the field over lifted tiles, CloudDensityField.cginc FieldShellLift): the segment's start and
+    // end through the shell top (a0, a1 when nothing is lifted, bit for bit)
+    bool hitTop = MarchSphere(d, b, _MarchShellR.x, _MarchShellC.x, a0, a1);
+    float e0, e1;
+    if (!MARCH_SHELL_LIFT(d, b, hitTop, a0, a1, e0, e1)) return o;
+    a0 = e0;
+    a1 = e1;
+#else
     if (!MarchSphere(d, b, _MarchShellR.x, _MarchShellC.x, a0, a1)) return o;
+#endif
     float g0, g1;
     bool below = MarchSphere(d, b, _MarchShellR.y, _MarchShellC.y, g0, g1);
     float3 bc = _MarchBounds.xyz;

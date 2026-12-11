@@ -117,13 +117,17 @@ namespace ReDefinition.Atmospheres.DensityField
         // at orbit_slant / limb the visible clouds lay 100 - 300 km from the sub-camera point, in the 5 - 20 km voxels of cascades 4 / 5 or on a
         // window's edge (FS12-REPORT 1 (3): the squared cu_high patch); the nearest point alone left the c3 window's edge across the patch
         // (FS12 CPU picture f3_slant_laycentre). The host (FieldScene.LayLight) and the CPU pictures (Fs12Explore) call this one function.
-        internal static void LayCentre(CloudRender.MarchCamera cam, CloudRender.PlaceFrame place, float zTopM, float zMidM, out float cx, out float cy)
+        // S0 P17 (P17-CHECK C7): with the field's vertical map the camera is compared with the REAL volume top above its chart point
+        // (zTopM is the volume frame's top); the layer hits stay on the flat zMidM sphere (a window-centre heuristic).
+        internal static void LayCentre(CloudRender.MarchCamera cam, CloudRender.PlaceFrame place, float zTopM, float zMidM, out float cx, out float cy,
+            Terrain.FieldVerticalMap vertical = null)
         {
             double x, y, z;
             place.Chart(cam.Position, out x, out y, out z);
             cx = (float)x;
             cy = (float)y;
-            if (!(z > zTopM)) return;
+            float top = vertical == null ? zTopM : vertical.RealZ(cx, cy, zTopM);
+            if (!(z > top)) return;
             double r = place.RadiusM + zMidM, best = double.MaxValue, nx = x, ny = y, mx = 0.0, my = 0.0;
             bool any = false, mid = false;
             for (int j = 0; j < 3; j++)

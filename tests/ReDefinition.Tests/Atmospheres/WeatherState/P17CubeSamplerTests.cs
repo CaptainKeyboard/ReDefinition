@@ -6,8 +6,8 @@ using ReDefinition.Atmospheres.BodyParameters;
 namespace ReDefinition.Tests.Atmospheres.WeatherState
 {
     // S0 P17 the bilinear read of a grid-L0 field (L0CubeSampler; "terrain transform on P11's cached raster" between the 3.7 km texels):
-    // texel centres give their own values, the read is continuous across the twelve face edges (the ghost texels), and its error against a
-    // smooth field is the bilinear error.
+    // texel centres give their own values; across the twelve face edges (the ghost texels) the read is NOT C0: it jumps by up to its own
+    // bilinear error (a kinked grid), far below the nearest-texel read's jump.
     [TestClass]
     public class P17CubeSamplerTests
     {
@@ -50,7 +50,7 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
         // Across every face edge: the jump between the reads just either side of the edge against the field's change over one texel; and a
         // nearest-texel read as the baseline that must show a jump of that order.
         [TestMethod]
-        public void TheReadIsContinuousAcrossTheFaceEdges()
+        public void TheReadsJumpAtTheFaceEdgesIsBoundedByItsBilinearError()
         {
             float[] v = Values;
             var r = new Random(5);

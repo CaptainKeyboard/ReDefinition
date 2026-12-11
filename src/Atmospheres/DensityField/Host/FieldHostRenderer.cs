@@ -308,12 +308,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             foreach (int kern in new[] { kMarch, kAccum, kFill })
                 cs.SetTexture(kern, "_FsMap", map);
             // S0 P17 the vertical map (_FsVert, _FsVertInfo; a 1 x 1 stand-in with the map off when the field has none)
-            Vector4 vertInfo;
             Texture2D vert = VerticalTexture(f, out vertInfo);
             owned.Add(vert);
+            Vector4 liftInfo;
+            Texture2D lift = LiftTexture(f, out liftInfo);
+            owned.Add(lift);
             foreach (int kern in new[] { kMarch, kAccum, kFill })
+            {
                 cs.SetTexture(kern, "_FsVert", vert);
-            cs.SetVector("_FsVertInfo", vertInfo);
+                cs.SetTexture(kern, "_FsLift", lift);
+            }
+            cs.SetVector("_FsLiftInfo", liftInfo);
+            // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
+            vertApplied = !(VerticalMapOn && f.Vertical != null);
+            ApplyVerticalSwitch();
             int nt = f.Types.Length;
             var layer = new Vector4[nt];
             var shape = new Vector4[nt];
@@ -344,6 +352,48 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // S0 P17 THE VERTICAL MAP'S TEXTURE (twin Terrain.FieldVerticalMap; CloudDensityField.cginc _FsVert): RGBAHalf on the weather map's
         // grid, bilinear, clamped; info x = 1 on, y = H_b (m). Without a vertical map a 1 x 1 texture and x = 0 (the shader reads nothing; a
         // kernel with an unbound texture would be dropped). The player's FieldScene binds the same.
+        // S0 P17 (P17-CHECK C2) THE MAP'S LIVE SWITCH: the S0 test DLL's cell (S0Probe's vertical on/off cell) sets it; the renderer applies it
+        // in the next frame: _FsVertInfo.x on / off, the lay schedule's map, and a fresh lay and history (the light volume's frame changes).
+        // Default on. With no map in the field the switch has nothing to switch.
+        internal static volatile bool VerticalMapOn = true;
+        private Vector4 vertInfo;
+        private bool vertApplied;
+
+        internal bool VerticalDrawn { get { return vertApplied; } }
+
+        private void ApplyVerticalSwitch()
+        {
+            bool on = VerticalMapOn && field != null && field.Vertical != null;
+            if (on == vertApplied) return;
+            vertApplied = on;
+            Vector4 v = on ? vertInfo : Vector4.zero;
+            cs.SetVector("_FsVertInfo", v);
+            Rec("_FsVertInfo", v);
+            lay.Vertical = on ? field.Vertical : null;
+            lay.Reset();
+            historyWritten = false;
+        }
+
+        // the lift tiles' texture (RFloat, point read; twin FieldVerticalMap.Lift); info x tile (m), y z tile counts, w the largest lift (0:
+        // none, a 1 x 1 stand-in)
+        internal static Texture2D LiftTexture(DensityFieldSlice f, out Vector4 info)
+        {
+            Terrain.FieldVerticalMap vm = f.Vertical;
+            if (vm == null || vm.Lift == null)
+            {
+                var none = new Texture2D(1, 1, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                none.SetPixelData(new float[1], 0);
+                none.Apply(false, true);
+                info = new Vector4(1f, 1f, 1f, 0f);
+                return none;
+            }
+            var tex = new Texture2D(vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            tex.SetPixelData(vm.Lift, 0);
+            tex.Apply(false, true);
+            info = new Vector4(vm.LiftTileM, vm.LiftNx, vm.LiftNy, vm.MaxLiftM);
+            return tex;
+        }
+
         internal static Texture2D VerticalTexture(DensityFieldSlice f, out Vector4 info)
         {
             Terrain.FieldVerticalMap vm = f.Vertical;
@@ -557,6 +607,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (SceneOverride != null) cmd.Blit(SceneOverride, BuiltinRenderTextureType.CameraTarget);
             Upload(f, cam);
             SetSun(f.SunEast, f.SunNorth, f.SunUp);
+            // P17: the map's live switch (a change re-lays the light volume in the new frame)
+            ApplyVerticalSwitch();
             // the light volumes' work of this frame (a re-lay fills the other volume; the drawn one stays drawn)
             lay.Next(f.Camera, place, zBase, zTop, f.SunEast, f.SunNorth, f.SunUp);
             plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid, homeBody, true);

@@ -86,27 +86,129 @@ float4 _FsVertInfo;
 
 float4 FieldVert(float2 xy)
 {
+    float4 v = float4(0.0, 0.0, _FqVertical.y, 0.0);
     [branch]
     if (_FsVertInfo.x > 0.5)
-        return _FsVert.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
-    return float4(0.0, 0.0, _FqVertical.y, 0.0);
+        v = _FsVert.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    return v;
+}
+
+// S0 P17 (P17-CHECK C1) THE LIFT TILES (twin FieldVerticalMap.PrepareLift / LiftAt; FieldRayMarch.ShellLift): _FsLift (RFloat, point
+// Load) holds per tile of _FsLiftInfo.x m (from the map's origin) the largest lift of the layer above its flat slab, dilated over the 3 x 3
+// neighbour tiles; _FsLiftInfo yz the tile counts, w the largest lift (0: no lift anywhere).
+Texture2D<float> _FsLift;
+float4 _FsLiftInfo;
+#define FS_LIFT_WALK 32                  // twin FieldRayMarch.LiftWalk
+
+float FieldLiftAt(float2 xy)
+{
+    int2 n = int2(_FsLiftInfo.yz + 0.5);
+    int2 tc = clamp((int2)floor((xy - _FsMapRect.xy) / _FsLiftInfo.x), int2(0, 0), n - 1);
+    return _FsLift.Load(int3(tc, 0));
+}
+
+// THE MARCH SEGMENT OVER LIFTED TILES (twin FieldRayMarch.ShellLift): the march shell stays the flat layer's (a0, a1 its top sphere's
+// roots; hitFlat whether the ray meets it). With the map on and a lift somewhere, the ray's first entry is searched from the extended top
+// sphere (flat top + the largest lift) forward to the flat entry, in stretches of half a lift tile (horizontal, the chart's rate at the
+// stretch start), each against the top sphere raised by the dilated lift at the stretch start; the last exit backward from the extended
+// exit to the flat exit the same way. A ray that meets no lifted tile keeps a0 / a1 bit for bit (sea views march as before); the walk's cap
+// takes the extended sphere's roots (conservative). Returns whether the ray has a segment.
+bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out float e0, out float e1)
+{
+    e0 = a0;
+    e1 = a1;
+    [branch]
+    if (!(_FsVertInfo.x > 0.5) || !(_FsLiftInfo.w > 0.0)) return hitFlat;
+    float r = _MarchShellR.x, c = _MarchShellC.x, lm = _FsLiftInfo.w;
+    float x0, x1;
+    if (!MarchSphere(d, b, r + lm, c - lm * (2.0 * r + lm), x0, x1) || x1 < 0.0) return hitFlat;
+    bool flatOk = hitFlat && a1 >= 0.0;
+    float half = 0.5 * _FsLiftInfo.x;
+    // entry
+    float stop = flatOk ? max(a0, 0.0) : x1;
+    float t = max(x0, 0.0), ent = stop;
+    bool done = false, any = flatOk;
+    [loop]
+    for (int i = 0; i < FS_LIFT_WALK; i++)
+    {
+        if (!(t < stop))
+        {
+            done = true;
+            break;
+        }
+        float2 p0 = FieldChart(t, d, b).xy, p1 = FieldChart(t + 100.0, d, b).xy;
+        float tn = min(t + half / max(length(p1 - p0) * 0.01, 1e-4), stop);
+        float l = FieldLiftAt(p0);
+        float s0, s1;
+        if (l > 0.0 && MarchSphere(d, b, r + l, c - l * (2.0 * r + l), s0, s1) && s1 >= t && s0 <= tn)
+        {
+            ent = max(s0, t);
+            any = true;
+            done = true;
+            break;
+        }
+        t = tn;
+    }
+    if (!done)
+    {
+        ent = max(x0, 0.0);
+        any = true;
+    }
+    if (!any) return false;
+    e0 = (flatOk && ent >= stop) ? a0 : ent;
+    // exit
+    float stopB = flatOk ? a1 : e0;
+    float ext = stopB;
+    t = x1;
+    done = false;
+    [loop]
+    for (int j = 0; j < FS_LIFT_WALK; j++)
+    {
+        if (!(t > stopB))
+        {
+            done = true;
+            break;
+        }
+        float2 p0 = FieldChart(t, d, b).xy, p1 = FieldChart(t + 100.0, d, b).xy;
+        float tp = max(t - half / max(length(p1 - p0) * 0.01, 1e-4), stopB);
+        float l = FieldLiftAt(p0);
+        float s0, s1;
+        if (l > 0.0 && MarchSphere(d, b, r + l, c - l * (2.0 * r + l), s0, s1) && s1 >= tp && s0 <= t)
+        {
+            ext = min(s1, t);
+            done = true;
+            break;
+        }
+        t = tp;
+    }
+    if (!done) ext = x1;
+    e1 = (flatOk && ext <= stopB) ? a1 : ext;
+    return true;
 }
 
 // The light volume's frame (type 0's; twin FieldVerticalMap.FrameZ / RealZ): z_v = TtInverse(z) - delta_0, and back. Off: z.
 float FieldFrameZ(float2 xy, float z)
 {
+    float r = z;
     [branch]
-    if (!(_FsVertInfo.x > 0.5)) return z;
-    float4 vm = FieldVert(xy);
-    return TtInverse(z, vm.z, vm.w, _FsVertInfo.y) - vm.x;
+    if (_FsVertInfo.x > 0.5)
+    {
+        float4 vm = FieldVert(xy);
+        r = TtInverse(z, vm.z, vm.w, _FsVertInfo.y) - vm.x;
+    }
+    return r;
 }
 
 float FieldRealZ(float2 xy, float zv)
 {
+    float r = zv;
     [branch]
-    if (!(_FsVertInfo.x > 0.5)) return zv;
-    float4 vm = FieldVert(xy);
-    return TtForward(zv + vm.x, vm.z, vm.w, _FsVertInfo.y);
+    if (_FsVertInfo.x > 0.5)
+    {
+        float4 vm = FieldVert(xy);
+        r = TtForward(zv + vm.x, vm.z, vm.w, _FsVertInfo.y);
+    }
+    return r;
 }
 
 float2 FieldRot(float2 q, float c, float s)
@@ -216,6 +318,7 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     return x;
 }
 
+#define MARCH_SHELL_LIFT(d, b, hit, a0, a1, e0, e1) FieldShellLift(d, b, hit, a0, a1, e0, e1)
 #define MARCH_CLEAR_DISTANCE(ts, d, b) (g_fsClear)
 #define MARCH_OVERLAP_LV (g_fsLv)
 // one field-query site and one light site in the march kernels (CloudMarchLoop.cginc); the light's near tap as a phase of that loop

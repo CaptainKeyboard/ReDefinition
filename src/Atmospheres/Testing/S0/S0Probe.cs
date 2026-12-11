@@ -210,6 +210,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.Scene: return cell.Id == "scene.spacecenter" ? SpaceCenter() : (start == "k5" ? CountedFlight(p) : Flight());
                 case S0CellKind.HostBuild: return HostBuild(view, p);
                 case S0CellKind.OnOff: return OnOff(view, p);
+                case S0CellKind.VerticalOnOff: return VerticalOnOff(view, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -420,6 +421,65 @@ namespace ReDefinition.Atmospheres
             }
             Emit(p + "switch_settle_max_s", Max(settle));
             ReportOnOff(p, on, off);
+        }
+
+        // S0 P17 (P17-CHECK C2): A-B-A-B of the field's vertical map (A on: terrain transform and per-sample base drawn; B off: the flat
+        // field), our clouds on throughout; each switch re-lays the light volume, so every window starts after the host draws again. Rows:
+        // <p>vertical_map (1 when the field has a map: otherwise A and B are the same picture), per window the drawn frames, the pooled
+        // frame / main / GPU span and their on-minus-off, the segments of A and B, a picture per state. The switch is left on.
+        private IEnumerable<ProbeWait> VerticalOnOff(S0View view, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            Emit(p + "vertical_map", S0FieldHost.HasVerticalMap ? 1 : 0);
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            var on = new List<G0Window>();
+            var off = new List<G0Window>();
+            var settle = new List<double>();
+            try
+            {
+                for (int i = 0; i < S0Schedule.Abab.Length; i++)
+                {
+                    bool a = S0Schedule.Abab[i] == S0CloudState.On;
+                    double t0 = Elapsed;
+                    FieldHostRenderer.VerticalMapOn = a;
+                    MarkDraws();
+                    yield return ProbeWait.Frames(2);
+                    foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+                    settle.Add(Elapsed - t0);
+                    yield return ProbeWait.Seconds(S0Cells.SwitchSettleSeconds);
+                    sampler.BeginWindow();
+                    yield return ProbeWait.Seconds(S0Cells.FirstWindowSeconds);
+                    G0Window win = sampler.EndWindow();
+                    (a ? on : off).Add(win);
+                    Emit(p + "w" + i + "." + S0Schedule.Letter(i) + ".drawn_frames", win.SegmentFrames(FieldHostRenderer.SegMarch));
+                    if (i < 2)
+                        foreach (ProbeWait w in Picture(p, a ? "map_on" : "map_off")) yield return w;
+                }
+            }
+            finally
+            {
+                FieldHostRenderer.VerticalMapOn = true;
+            }
+            Emit(p + "switch_settle_max_s", Max(settle));
+            BatchSummary frameOn = Pool(on, w => w.FrameBatches(f => f.FrameMs)), frameOff = Pool(off, w => w.FrameBatches(f => f.FrameMs));
+            BatchSummary spanOn = Pool(on, w => w.GpuBatches(g => g.SpanMs)), spanOff = Pool(off, w => w.GpuBatches(g => g.SpanMs));
+            BatchSummary mainOn = Pool(on, w => w.FrameBatches(f => f.MainMs)), mainOff = Pool(off, w => w.FrameBatches(f => f.MainMs));
+            Summary(p + "on.frame", frameOn);
+            Summary(p + "off.frame", frameOff);
+            Summary(p + "on.main", mainOn);
+            Summary(p + "off.main", mainOff);
+            Summary(p + "on.gpu_span", spanOn);
+            Summary(p + "off.gpu_span", spanOff);
+            Diff(p + "frame_on_minus_off", G0Stats.Difference(frameOn, frameOff));
+            Diff(p + "gpu_on_minus_off", G0Stats.Difference(spanOn, spanOff));
+            Emit(p + "gpu_timed", gpuLive);
+            Segments(p + "on.", on);
+            Segments(p + "off.", off);
         }
 
         // Our clouds on or off; on waits until the host draws again (re-bind, first lay).

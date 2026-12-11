@@ -167,21 +167,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldType cu = field.Types[0], sc = field.Types[1];
             double bottom = Math.Min(cu.BaseM, sc.BaseM), top = Math.Max(cu.TopM, sc.TopM);
             double radius = Math.Sqrt(2.0) * 0.5 * field.Map.Nx * field.Map.TexelM;
-            // S0 P17: with a vertical map the altitude range is every map cell's real interval of the types' layers (FieldVerticalMap.RealRange);
-            // h_cell keeps the layer's own depth (OccupiedRegion.LayerDepthM)
-            Terrain.FieldVerticalMap vm = field.Vertical;
-            if (vm != null)
-            {
-                double depth = top - bottom, lo = double.MaxValue, hi = double.MinValue;
-                foreach (FieldType t in field.Types)
-                {
-                    float rLo, rHi;
-                    vm.RealRange(t.Index, t.BaseM, t.TopM, out rLo, out rHi);
-                    lo = Math.Min(lo, rLo);
-                    hi = Math.Max(hi, rHi);
-                }
-                return new OccupiedRegion(lo, hi, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)), radius, hEffM, depth);
-            }
+            // S0 P17 (P17-CHECK C1): the region stays the flat layer's with a vertical map too; the march extends a ray's segment only over
+            // lifted tiles (FieldVerticalMap.Lift, CloudDensityField.cginc FieldShellLift), so sea views march as before
             return new OccupiedRegion(bottom, top, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)), radius, hEffM);
         }
 
@@ -312,6 +299,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal bool Laid { get { return drawLay != null; } }
         internal bool Relaying { get { return fillLay != null; } }
 
+        // S0 P17 (P17-CHECK C7): the field's vertical map while it is drawn (FieldHostRenderer's switch), null otherwise: the lays' volumes
+        // stand in its frame and LayCentre compares the camera with the real volume top above it
+        internal Terrain.FieldVerticalMap Vertical;
+
         // Plans this frame's fill and draw for the camera, the field's z range and the sun (place frame).
         internal void Next(MarchCamera cam, PlaceFrame place, float zb, float zt, float sunE, float sunN, float sunU)
         {
@@ -319,7 +310,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (fillLay == null)
             {
                 float cx, cy;
-                FieldLightVolume.LayCentre(cam, place, zt, 0.5f * (zb + zt), out cx, out cy);
+                FieldLightVolume.LayCentre(cam, place, zt, 0.5f * (zb + zt), out cx, out cy, Vertical);
                 float window = FieldLightVolume.GridN * FieldLightVolume.VoxelOf(0);
                 // against the drawn lay's CENTRE (P07-CHECK note 1: the lay's CameraX / Y hold the camera's chart point, km behind the centre
                 // for views from above the layer)
@@ -330,7 +321,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 {
                     double camX, camY, camZ;
                     place.Chart(cam.Position, out camX, out camY, out camZ);
-                    fillLay = new FieldLightVolume(cx, cy, zb, zt, sunE, sunN, sunU) { CameraX = (float)camX, CameraY = (float)camY };
+                    fillLay = new FieldLightVolume(cx, cy, zb, zt, sunE, sunN, sunU) { CameraX = (float)camX, CameraY = (float)camY, Vertical = Vertical };
                     fillIdx = drawIdx < 0 ? 0 : 1 - drawIdx;
                     fillCx = cx;
                     fillCy = cy;
@@ -448,8 +439,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // and the origins' slice columns are the snapshot's.
         internal void Restore(State s)
         {
-            drawLay = s.HasDraw ? new FieldLightVolume(s.DrawCx, s.DrawCy, s.ZBaseM, s.ZTopM, s.DrawSunE, s.DrawSunN, s.DrawSunU) { CameraX = s.DrawCamX, CameraY = s.DrawCamY } : null;
-            fillLay = s.HasFill ? new FieldLightVolume(s.FillCx, s.FillCy, s.ZBaseM, s.ZTopM, s.FillSunE, s.FillSunN, s.FillSunU) { CameraX = s.FillCamX, CameraY = s.FillCamY } : null;
+            drawLay = s.HasDraw ? new FieldLightVolume(s.DrawCx, s.DrawCy, s.ZBaseM, s.ZTopM, s.DrawSunE, s.DrawSunN, s.DrawSunU) { CameraX = s.DrawCamX, CameraY = s.DrawCamY, Vertical = Vertical } : null;
+            fillLay = s.HasFill ? new FieldLightVolume(s.FillCx, s.FillCy, s.ZBaseM, s.ZTopM, s.FillSunE, s.FillSunN, s.FillSunU) { CameraX = s.FillCamX, CameraY = s.FillCamY, Vertical = Vertical } : null;
             drawIdx = s.DrawIdx;
             fillIdx = s.FillIdx;
             layNext = s.LayNext;

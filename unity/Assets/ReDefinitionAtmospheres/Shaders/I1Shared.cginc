@@ -48,6 +48,16 @@ float2 TtSlabBound(float lo, float hi, float d0, float d1, float h0, float h1, f
     return float2(eLo + min(min(a, b), min(c, d)), eHi + max(max(a, b), max(c, d)));
 }
 
+// The same for cloud material (no rock points; twin TerrainTransform.MaterialBound): the top through the band's increasing part,
+// dh0 the cell minimum of the per-texel (delta_t - h_eff).
+float2 TtMaterialBound(float lo, float hi, float d0, float d1, float h0, float h1, float dl0, float dl1, float dh0, float hb)
+{
+    float2 r = TtSlabBound(lo, hi, d0, d1, h0, h1, dl0, dl1, hb);
+    float h = max(hb, TT_MIN_BLEND_DEPTH_M);
+    r.y = min(r.y, hi + d1 + max(0.0, dl1) * max(0.0, 1.0 - (hi + dh0) / h));
+    return r;
+}
+
 // ---------------------------------------------------------------- W(z) (twin WindProfile.At)
 // z above the texel's h_eff (m, body); zl the four level heights; u, v the four winds (m/s); z0 the roughness length. Log layer below level
 // 0, the vector linear in ln z between levels 0 and 1 (Ekman turning), linear in z above (thermal wind), level 3's wind above level 3.

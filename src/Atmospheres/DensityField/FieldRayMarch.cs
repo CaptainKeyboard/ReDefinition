@@ -92,6 +92,8 @@ namespace ReDefinition.Atmospheres.DensityField
             // FS13 (5) the near tap's stratified jitter: frac(xi + 1/2) of the pixel's STBN value (GPU CloudMarchLoop.cginc g_fsTapXi); back to
             // 1/2 (no jitter) after the pixel, so direct light calls (the light gate's twin, the tests) see the fixed points
             FieldLight.TapXi = FieldLight.TapJitterOn ? xi + 0.5f - (float)Math.Floor(xi + 0.5f) : 0.5f;
+            // S0 P17 fix round: the flat shell top for the field's step above the lifted layer (twin: the shader's _MarchShellR.x - .z)
+            f.LiftShellTopM = k.ShellR[0] - k.ShellR[2];
             try
             {
                 return PixelCore(f, cam, place, k, px, py, xi, rule, c, out lum);
@@ -99,6 +101,7 @@ namespace ReDefinition.Atmospheres.DensityField
             finally
             {
                 FieldLight.TapXi = 0.5f;
+                f.LiftShellTopM = float.PositiveInfinity;
             }
         }
 
@@ -110,7 +113,9 @@ namespace ReDefinition.Atmospheres.DensityField
             c.Rays++;
             double rTop = k.ShellR[0], rBot = k.ShellR[1], rG = k.ShellR[2];
             double a0, a1, g0, g1;
-            if (!Sphere(o, d, rTop, out a0, out a1)) return 0f;
+            bool hitTop = Sphere(o, d, rTop, out a0, out a1);
+            // S0 P17 (P17-CHECK C1): the segment through lifted tiles (twin CloudDensityField.cginc FieldShellLift)
+            if (!ShellLift(f, place, o, d, rTop, hitTop, ref a0, ref a1)) return 0f;
             bool below = Sphere(o, d, rBot, out g0, out g1);
             // the occupied region's sphere and the ground (the merged distance of the S0 poses over the sea)
             Double3 bc = new Double3(k.Bounds[0], k.Bounds[1], k.Bounds[2]);
@@ -142,6 +147,87 @@ namespace ReDefinition.Atmospheres.DensityField
             internal float M, Quiet, LStar, TLast, HLast, LightT, LightJ, LightW;
             internal int N;
             internal bool CloudBefore;
+        }
+
+        // THE MARCH SEGMENT OVER LIFTED TILES (S0 P17, P17-CHECK C1; GPU twin CloudDensityField.cginc FieldShellLift, the same walk in
+        // double): without a vertical map or a lift the flat shell's roots a0 / a1 unchanged; else the first entry from the extended top
+        // sphere (flat top + the largest lift) forward to the flat entry and the last exit backward from the extended exit to the flat exit,
+        // in stretches of half a lift tile, each against the top sphere raised by the dilated lift at the stretch start; the walk's cap takes
+        // the extended roots. Returns whether the ray has a segment.
+        internal const int LiftWalk = 32;
+
+        internal static bool ShellLift(DensityFieldSlice f, PlaceFrame place, Double3 o, Double3 d, double rTop, bool hitTop, ref double a0, ref double a1)
+        {
+            Terrain.FieldVerticalMap vm = f.Vertical;
+            if (vm == null || vm.Lift == null || !(vm.MaxLiftM > 0f)) return hitTop;
+            double x0, x1;
+            if (!Sphere(o, d, rTop + vm.MaxLiftM, out x0, out x1) || x1 < 0.0) return hitTop;
+            bool flatOk = hitTop && a1 >= 0.0;
+            double half = 0.5 * vm.LiftTileM;
+            double stop = flatOk ? Math.Max(a0, 0.0) : x1, t = Math.Max(x0, 0.0), ent = stop;
+            bool done = false, any = flatOk;
+            for (int i = 0; i < LiftWalk; i++)
+            {
+                if (!(t < stop))
+                {
+                    done = true;
+                    break;
+                }
+                double px, py, rate, tn;
+                ChartRate(place, o, d, t, out px, out py, out rate);
+                tn = Math.Min(t + half / Math.Max(rate, 1e-4), stop);
+                double l = vm.LiftAt((float)px, (float)py), s0, s1;
+                if (l > 0.0 && Sphere(o, d, rTop + l, out s0, out s1) && s1 >= t && s0 <= tn)
+                {
+                    ent = Math.Max(s0, t);
+                    any = true;
+                    done = true;
+                    break;
+                }
+                t = tn;
+            }
+            if (!done)
+            {
+                ent = Math.Max(x0, 0.0);
+                any = true;
+            }
+            if (!any) return false;
+            double e0 = flatOk && ent >= stop ? a0 : ent;
+            double stopB = flatOk ? a1 : e0, ext = stopB;
+            t = x1;
+            done = false;
+            for (int j = 0; j < LiftWalk; j++)
+            {
+                if (!(t > stopB))
+                {
+                    done = true;
+                    break;
+                }
+                double px, py, rate;
+                ChartRate(place, o, d, t, out px, out py, out rate);
+                double tp = Math.Max(t - half / Math.Max(rate, 1e-4), stopB);
+                double l = vm.LiftAt((float)px, (float)py), s0, s1;
+                if (l > 0.0 && Sphere(o, d, rTop + l, out s0, out s1) && s1 >= tp && s0 <= t)
+                {
+                    ext = Math.Min(s1, t);
+                    done = true;
+                    break;
+                }
+                t = tp;
+            }
+            if (!done) ext = x1;
+            a1 = flatOk && ext <= stopB ? a1 : ext;
+            a0 = e0;
+            return true;
+        }
+
+        // the chart point at t and the chart's horizontal rate per metre of t (over 100 m, as the shader)
+        private static void ChartRate(PlaceFrame place, Double3 o, Double3 d, double t, out double x, out double y, out double rate)
+        {
+            double z, x1, y1, z1;
+            place.Chart(o + d * t, out x, out y, out z);
+            place.Chart(o + d * (t + 100.0), out x1, out y1, out z1);
+            rate = Math.Sqrt((x1 - x) * (x1 - x) + (y1 - y) * (y1 - y)) * 0.01;
         }
 
         private static bool Sphere(Double3 o, Double3 d, double r, out double t0, out double t1)
