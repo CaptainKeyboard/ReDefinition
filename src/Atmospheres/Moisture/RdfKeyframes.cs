@@ -1,0 +1,166 @@
+using System;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.TimeBase;
+
+namespace ReDefinition.Atmospheres.Moisture
+{
+    internal enum RdfKeyState
+    {
+        Empty = 0,
+        Building,
+        Ready,
+    }
+
+    // ONE SLICE OF KEYFRAME WORK for the host this frame: keyframe buffer Buffer, its lattice UT, texels [First, First + Count).
+    internal struct RdfSliceWork
+    {
+        internal bool Any;
+        internal int Buffer;
+        internal double KeyUt;
+        internal int Slice, First, Count;
+    }
+
+    // THE KEYFRAME PLAN (engine-free; S0-PLAN P19 "keyframes on the 600 s lattice split over frames"; P2-v4 I1 time contract; P10-v4 O1-O3).
+    // - Keyframes ONLY at t_k = k x 600 s game time (RateClasses.LatticeSeconds); class Rn holds the bracket of level n (dk_n = 600 x 2^n s)
+    //   around I12's WeatherUt: t_a = floor(WeatherUt / dk_n) dk_n and t_a + dk_n, and builds t_a + 2 dk_n ahead. A keyframe is keyed by its
+    //   UT only, so a class-Rn keyframe IS the base keyframe at that lattice UT (P10 O1) and a change among R0..R3 keeps what is built.
+    // - A keyframe is built in Slices slices of contiguous texels, one slice per frame (P2 4.1 / T2: ~4 ms split over >= 10 frames, <= 0.5 ms
+    //   any frame; Slices 16 [CLAUDE], lever L-F2-5 raises it); it is READY only when every slice is done; no partial keyframe is ever read.
+    // - W (warp tier, P21) builds nothing here unless I12 names a slower PrefetchClass (P10 2.2 "W -> Rn: the bracketing keyframes are
+    //   built as soon as FilteredRate's target drops"). A cut (I12 Cut != None) drops everything (nothing crosses a cut).
+    // - Buffers: Held = 3 (the bracket plus one ahead); a buffer is reused for a needed UT once its keyframe is outside the needed set.
+    internal sealed class RdfKeyframePlan
+    {
+        internal const int Held = 3;
+        internal const int DefaultSlices = 16;
+        internal readonly int Slices, Texels;
+        private readonly double[] ut = new double[Held];
+        private readonly RdfKeyState[] state = new RdfKeyState[Held];
+        private readonly int[] done = new int[Held];
+        private int level = -1;
+
+        internal RdfKeyframePlan(int texels = L0Cube.Count, int slices = DefaultSlices)
+        {
+            if (slices < 1 || texels < slices) throw new ArgumentOutOfRangeException("slices");
+            Slices = slices;
+            Texels = texels;
+            Reset();
+        }
+
+        internal void Reset()
+        {
+            for (int b = 0; b < Held; b++)
+            {
+                ut[b] = double.NaN;
+                state[b] = RdfKeyState.Empty;
+                done[b] = 0;
+            }
+        }
+
+        // the snapshot-lattice index of a keyframe UT (RdfReference.LatticeSeconds units)
+        internal static long LatticeOf(double keyUt) { return (long)Math.Round(keyUt / RdfReference.LatticeSeconds); }
+
+        internal RdfKeyState State(int buffer) { return state[buffer]; }
+        internal double KeyUt(int buffer) { return ut[buffer]; }
+        internal int Level { get { return level; } }
+
+        // the slice's texel range
+        internal void SliceRange(int slice, out int first, out int count)
+        {
+            first = (int)((long)Texels * slice / Slices);
+            int end = (int)((long)Texels * (slice + 1) / Slices);
+            count = end - first;
+        }
+
+        // the lattice level a time record asks for (-1: none, the warp tier)
+        internal static int LevelOf(TimeRecord t)
+        {
+            if (t.RateClass != RateClass.W) return (int)t.RateClass;
+            return t.PrefetchClass != RateClass.W ? (int)t.PrefetchClass : -1;
+        }
+
+        // the three UTs level n needs at weatherUt, in build order
+        internal static void Needed(double weatherUt, int n, double[] into)
+        {
+            double dk = RateClasses.KeyframeStep(n);
+            double a = Math.Floor(weatherUt / dk) * dk;
+            into[0] = a;
+            into[1] = a + dk;
+            into[2] = a + 2.0 * dk;
+        }
+
+        private int Find(double u)
+        {
+            for (int b = 0; b < Held; b++)
+                if (state[b] != RdfKeyState.Empty && ut[b] == u) return b;
+            return -1;
+        }
+
+        // Per frame: takes I12 and returns at most one slice of work (Any false: nothing to do).
+        internal RdfSliceWork Update(TimeRecord t)
+        {
+            var w = new RdfSliceWork();
+            if (t.Cut != CutReason.None) Reset();
+            int n = LevelOf(t);
+            level = n;
+            if (n < 0) return w;
+            var need = new double[3];
+            Needed(t.WeatherUt, n, need);
+            // free every buffer whose keyframe is not needed
+            for (int b = 0; b < Held; b++)
+            {
+                if (state[b] == RdfKeyState.Empty) continue;
+                if (ut[b] != need[0] && ut[b] != need[1] && ut[b] != need[2])
+                {
+                    state[b] = RdfKeyState.Empty;
+                    ut[b] = double.NaN;
+                    done[b] = 0;
+                }
+            }
+            for (int k = 0; k < 3; k++)
+            {
+                int b = Find(need[k]);
+                if (b >= 0 && state[b] == RdfKeyState.Ready) continue;
+                if (b < 0)
+                {
+                    for (int c = 0; c < Held; c++)
+                        if (state[c] == RdfKeyState.Empty) { b = c; break; }
+                    if (b < 0) return w;
+                    ut[b] = need[k];
+                    state[b] = RdfKeyState.Building;
+                    done[b] = 0;
+                }
+                w.Any = true;
+                w.Buffer = b;
+                w.KeyUt = ut[b];
+                w.Slice = done[b];
+                SliceRange(done[b], out w.First, out w.Count);
+                return w;
+            }
+            return w;
+        }
+
+        // The host reports a dispatched slice (in order); the keyframe turns Ready after its last slice.
+        internal void Completed(RdfSliceWork w)
+        {
+            if (!w.Any || state[w.Buffer] != RdfKeyState.Building || ut[w.Buffer] != w.KeyUt || done[w.Buffer] != w.Slice) return;
+            done[w.Buffer]++;
+            if (done[w.Buffer] >= Slices) state[w.Buffer] = RdfKeyState.Ready;
+        }
+
+        // THE CONSUMER'S BRACKET at weatherUt (level n): both keyframes Ready, or false (never a partial keyframe). alpha = (t - t_a) / dk_n.
+        internal bool TryBracket(double weatherUt, out int bufA, out int bufB, out double alpha)
+        {
+            bufA = bufB = -1;
+            alpha = 0.0;
+            if (level < 0) return false;
+            var need = new double[3];
+            Needed(weatherUt, level, need);
+            bufA = Find(need[0]);
+            bufB = Find(need[1]);
+            if (bufA < 0 || bufB < 0 || state[bufA] != RdfKeyState.Ready || state[bufB] != RdfKeyState.Ready) return false;
+            alpha = (weatherUt - need[0]) / RateClasses.KeyframeStep(level);
+            return true;
+        }
+    }
+}

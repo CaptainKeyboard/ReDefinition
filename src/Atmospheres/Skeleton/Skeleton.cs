@@ -86,7 +86,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             double p = (d - SkeletonReference.PolarEasterlyLatDeg) / SkeletonReference.PolarEasterlyWidthDeg;
             double et = DMath.Exp(-t * t);
             double u0 = -SkeletonReference.TradeSteerE * et + SkeletonReference.WesterlySurfaceE * DMath.Exp(-w * w) - SkeletonReference.PolarEasterlyE * DMath.Exp(-p * p);
-            double v0 = -hs * SkeletonReference.TradeEquatorwardE * et;
+            double v0 = -SmoothSign(lat) * SkeletonReference.TradeEquatorwardE * et;
             double jw = (d - jetDeg) / SkeletonReference.JetWidthDeg;
             double jet = SkeletonReference.JetSpeedE * DMath.Exp(-jw * jw);
             double sf = SkeletonReference.LevelSurfaceFactor(k);
@@ -107,13 +107,24 @@ namespace ReDefinition.Atmospheres.Skeleton
             double ax2 = s.AxisEastM * s.AxisEastM, ay2 = s.AxisNorthM * s.AxisNorthM;
             double e = dx * dx / ax2 + dy * dy / ay2;
             weight = 0.0;
-            if (e > 16.0) return;
-            weight = DMath.Exp(-e);
-            double v = s.PressurePa * s.Window * weight;
-            p += v;
-            ge += -2.0 * dx / ax2 * v;
-            gn += -2.0 * dy / ay2 * v;
-            lap += v * (4.0 * dx * dx / (ax2 * ax2) - 2.0 / ax2 + 4.0 * dy * dy / (ay2 * ay2) - 2.0 / ay2);
+            if (e >= HighCut) return;
+            // P19 round 2 (smooth wind): the compact C1 Gaussian (CycloneTemplates.CompactGauss) instead of the hard cut at e 16
+            double g, g1, g2;
+            CycloneTemplates.CompactGauss(e, HighCut, out g, out g1, out g2);
+            weight = g;
+            double amp = s.PressurePa * s.Window;
+            p += amp * g;
+            ge += amp * g1 * 2.0 * dx / ax2;
+            gn += amp * g1 * 2.0 * dy / ay2;
+            lap += amp * (g2 * (4.0 * dx * dx / (ax2 * ax2) + 4.0 * dy * dy / (ay2 * ay2)) + g1 * (2.0 / ax2 + 2.0 / ay2));
+        }
+
+        internal const double HighCut = 16.0;
+
+        // a smooth hemisphere sign (-1 .. 1 over +-2 deg about the equator): the trades' equatorward wind changes sign without a step
+        internal static double SmoothSign(double latRad)
+        {
+            return 2.0 * DMath.SmoothStep(-2.0 * SkeletonReference.Deg, 2.0 * SkeletonReference.Deg, latRad) - 1.0;
         }
 
         // THE SKELETON'S FIELDS at (lat, lon) (rad) at the snapshot's UT. warpTier: the stamped head spiral of the warp tier (P21) instead

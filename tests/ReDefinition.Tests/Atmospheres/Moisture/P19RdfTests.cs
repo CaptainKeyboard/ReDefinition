@@ -1,0 +1,558 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.TimeBase;
+using ReDefinition.Tests.Atmospheres.BodyParameters;
+using ReDefinition.Tests.Atmospheres.WeatherState;
+
+namespace ReDefinition.Tests.Atmospheres.MoistureTests
+{
+    // inside the namespace: a referenced game assembly has a global-namespace Trajectory
+    using ReDefinition.Atmospheres.Advection;
+
+    // S0 P19 GPU RDF MOISTURE AND KEYFRAMES (S0-PLAN P19: "Out: back trajectories per texel and level (4.1 step rule); keyframes on the 600 s
+    // lattice split over frames. Done: parity CPU vs GPU <= 0.01; step-doubling error <= 0.25 texel."). Kerbin with the home raster (P11),
+    // s_v 3.5 (product). The GPU half of the parity is the player's (p19-rdf-parity); here: the float twin of the GPU (PackedSkeleton, the
+    // HLSL's operations) against the double twin, which PREDICTS the GPU parity, and the step-doubling criterion on 10 000 arrivals per level.
+    [TestClass]
+    public class P19RdfTests
+    {
+        private const double KerbinRadius = 600000.0, KerbinSiderealDay = 21549.425, KerbinYear = 9203544.6;
+        private const ulong Seed = 0x5EEDUL;
+        private static readonly object Gate = new object();
+        private static SkeletonBody body;
+        private static Skeleton sk;
+
+        private static Skeleton Kerbin()
+        {
+            lock (Gate)
+            {
+                if (sk != null) return sk;
+                ScaleSheet sheet = ScaleSheet.ForHomeBody(KerbinRadius, KerbinSiderealDay, true, true, 101.325, ScaleSheet.ProductVariant);
+                TerrainRaster r = P11TerrainRasterTests.HomeRaster();
+                r.Derive(sheet);
+                body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, r);
+                return sk = new Skeleton(body);
+            }
+        }
+
+        // keyframe UTs on the 600 s lattice, spread over ~240 Kerbin days
+        private static double[] KeyUts(int n, int salt)
+        {
+            var rng = new Random(salt);
+            var u = new double[n];
+            for (int i = 0; i < n; i++) u[i] = 1e7 + Math.Floor(rng.NextDouble() * 240.0 * KerbinSiderealDay / 600.0) * 600.0;
+            return u;
+        }
+
+        private static void Arrival(int texel, out double lat, out double lon)
+        {
+            double la, lo;
+            L0Cube.LatLon(texel, out la, out lo);
+            lat = la * Math.PI / 180.0;
+            lon = lo * Math.PI / 180.0;
+        }
+
+        // ================================================================ the schedule (P2-v4 4.1)
+
+        [TestMethod]
+        public void TheScheduleLiesOnTheLatticeAndFollowsThePlanRule()
+        {
+            Skeleton s = Kerbin();
+            RdfSchedule sch = RdfSchedule.GridL0(s.Body.St);
+            double w0 = RdfReference.WindowL0E / s.Body.St, dt0 = RdfReference.Dt0E / s.Body.St, tau = RdfReference.StepGrowthE / s.Body.St;
+            int plan = RdfSchedule.PlanStepCount(s.Body.St, RdfReference.WindowL0E);
+            Console.WriteLine("s_t " + s.Body.St.ToString("0.0000", CultureInfo.InvariantCulture) + "; W0 body " + w0.ToString("0", CultureInfo.InvariantCulture)
+                              + " s; dt0 body " + dt0.ToString("0.00", CultureInfo.InvariantCulture) + " s; steps " + sch.Steps + " (plan formula " + plan
+                              + "); window " + sch.Window + " s; RK2 evaluations per trajectory " + (2 * sch.Steps + 1) + "; distinct lattice UTs "
+                              + sch.Offsets().Length + "; last dt " + sch.Dt[sch.Steps - 1] + " s");
+            Assert.IsTrue(sch.Window >= w0 - 2.0 * RdfReference.LatticeSeconds, "window reaches W0 within one step unit");
+            Assert.IsTrue(Math.Abs(sch.Steps - plan) <= 5, "step count near the plan's formula");
+            double s0 = 0.0;
+            for (int j = 0; j < sch.Steps; j++)
+            {
+                double unit = 2.0 * RdfReference.LatticeSeconds;
+                Assert.AreEqual(0.0, Math.IEEERemainder(sch.Dt[j], unit), 1e-9, "dt a multiple of two lattice spacings");
+                double raw = dt0 * (1.0 + s0 / tau);
+                Assert.IsTrue(Math.Abs(sch.Dt[j] - raw) <= 0.5 * unit + 1e-9 || sch.Dt[j] == unit, "rounded to the nearest unit");
+                Assert.AreEqual(s0 / RdfReference.LatticeSeconds, sch.StartOffset[j], 1e-9);
+                Assert.AreEqual((s0 + 0.5 * sch.Dt[j]) / RdfReference.LatticeSeconds, sch.MidOffset[j], 1e-9);
+                s0 += sch.Dt[j];
+                Assert.AreEqual(s0 / RdfReference.LatticeSeconds, sch.EndOffset[j], 1e-9);
+            }
+            // the held set spans the bracket plus one ahead at level 3: 2 x dk_3 = 64 lattice units beyond the window (P19-CHECK F4)
+            int dk3 = (int)(RateClasses.KeyframeStep(3) / RdfReference.LatticeSeconds);
+            Console.WriteLine("slot ring: " + (sch.OriginOffset + 2 * dk3) + " of " + RdfPackLayout.SlotCount + " slots needed");
+            Assert.IsTrue(sch.OriginOffset + 2 * dk3 < RdfPackLayout.SlotCount, "the window plus two level-3 keyframe steps fits the slot ring");
+        }
+
+        // ================================================================ the HLSL constants
+
+        private static Dictionary<string, double> Defines(string file)
+        {
+            string text = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", file));
+            var d = new Dictionary<string, double>();
+            foreach (Match m in Regex.Matches(text, @"#define\s+((?:SR|RDF)_\w+)\s+(-?[0-9.]+)\s*$", RegexOptions.Multiline))
+                d[m.Groups[1].Value] = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+            return d;
+        }
+
+        private static double ConstOf(Type t, string name)
+        {
+            FieldInfo f = t.GetField(name, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Assert.IsNotNull(f, t.Name + "." + name + " missing");
+            return Convert.ToDouble(f.GetValue(null), CultureInfo.InvariantCulture);
+        }
+
+        [TestMethod]
+        public void TheHlslDefinesEqualTheCpuConstants()
+        {
+            var d = Defines("RdfSkeleton.cginc");
+            foreach (var kv in Defines("ReDefinitionAtmospheresRdf.compute")) d[kv.Key] = kv.Value;
+            int n = 0;
+            foreach (var kv in d)
+            {
+                string key = kv.Key;
+                double cpu;
+                if (key == "RDF_PI" || key == "RDF_TWO_PI" || key == "RDF_HALF_PI")
+                {
+                    Assert.AreEqual(key == "RDF_PI" ? Math.PI : (key == "RDF_TWO_PI" ? 2.0 * Math.PI : 0.5 * Math.PI), kv.Value, 1e-7, key);
+                    continue;
+                }
+                if (key == "RDF_CUBE_N")
+                {
+                    Assert.AreEqual(L0Cube.N, kv.Value, key);
+                    continue;
+                }
+                Match lv = Regex.Match(key, @"^SR_(\w+?)(\d)$");
+                if (lv.Success && typeof(SkeletonReference).GetMethod(lv.Groups[1].Value, BindingFlags.Static | BindingFlags.NonPublic) != null)
+                {
+                    MethodInfo mi = typeof(SkeletonReference).GetMethod(lv.Groups[1].Value, BindingFlags.Static | BindingFlags.NonPublic);
+                    cpu = (double)mi.Invoke(null, new object[] { int.Parse(lv.Groups[2].Value) });
+                }
+                else if (key.StartsWith("SR_")) cpu = ConstOf(typeof(SkeletonReference), key.Substring(3));
+                else
+                {
+                    string name = key.Substring(4);
+                    FieldInfo f = typeof(RdfReference).GetField(name, BindingFlags.Static | BindingFlags.NonPublic);
+                    cpu = f != null ? ConstOf(typeof(RdfReference), name) : ConstOf(typeof(RdfPackLayout), name);
+                }
+                Assert.AreEqual(cpu, kv.Value, 1e-9 * Math.Max(1.0, Math.Abs(cpu)), key);
+                n++;
+            }
+            string sk = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "RdfSkeleton.cginc"));
+            Assert.AreEqual(CycloneTemplates.BumpCut, double.Parse(Regex.Match(sk, @"#define\s+SK_BumpCut\s+(\S+)").Groups[1].Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual(Skeleton.HighCut, double.Parse(Regex.Match(sk, @"#define\s+SK_HighCut\s+(\S+)").Groups[1].Value, CultureInfo.InvariantCulture));
+            Console.WriteLine(n + " defines equal their C# constants (+ SK_BumpCut, SK_HighCut)");
+            Assert.IsTrue(n >= 80);
+        }
+
+        // ================================================================ packing and the float twin of the GPU
+
+        private static float[] PackKeyframe(Skeleton s, RdfSchedule sch, double keyUt, out int maxT, out int maxH, out int maxC, out int maxM, out bool overflow)
+        {
+            var slots = new float[RdfPackLayout.SlotCount * RdfPackLayout.SlotFloats];
+            long key = RdfKeyframePlan.LatticeOf(keyUt);
+            maxT = maxH = maxC = maxM = 0;
+            overflow = false;
+            foreach (int off in sch.Offsets())
+            {
+                int slot = RdfPackLayout.SlotOf(key - off);
+                SkeletonSnapshot snap = s.At((key - off) * RdfReference.LatticeSeconds);
+                if (!RdfPack.PackSnapshot(s.Body, snap, slots, slot * RdfPackLayout.SlotFloats)) overflow = true;
+                int o = slot * RdfPackLayout.SlotFloats;
+                maxT = Math.Max(maxT, (int)slots[o + 1]);
+                maxH = Math.Max(maxH, (int)slots[o + 2]);
+                maxC = Math.Max(maxC, (int)slots[o + 3]);
+                maxM = Math.Max(maxM, (int)slots[o + 4]);
+            }
+            return slots;
+        }
+
+        [TestMethod]
+        public void TheFloatTwinOfTheGpuSkeletonMatchesTheSkeleton()
+        {
+            Skeleton s = Kerbin();
+            float[] bc = RdfPack.Body(s.Body);
+            var rng = new Random(19);
+            var sample = new SkeletonSample();
+            var slot = new float[RdfPackLayout.SlotFloats];
+            double maxWind = 0.0, maxW = 0.0, maxZeta = 0.0, sumWind = 0.0;
+            int n = 0, overflows = 0, maxM = 0;
+            foreach (double ut in KeyUts(40, 7))
+            {
+                SkeletonSnapshot snap = s.At(ut);
+                if (!RdfPack.PackSnapshot(s.Body, snap, slot, 0)) overflows++;
+                maxM = Math.Max(maxM, (int)slot[4]);
+                // points: every system centre (where the gradients are largest) and random places
+                var pts = new List<double[]>();
+                foreach (SkeletonSystem y in snap.Systems) pts.Add(new[] { y.LatRad + 0.002 * (rng.NextDouble() - 0.5), y.LonRad + 0.002 * (rng.NextDouble() - 0.5) });
+                for (int i = 0; i < 200; i++) pts.Add(new[] { Math.Asin(2.0 * rng.NextDouble() - 1.0), Math.PI * (2.0 * rng.NextDouble() - 1.0) });
+                foreach (double[] p in pts)
+                {
+                    s.Sample(snap, p[0], p[1], sample);
+                    for (int m = 0; m < 3; m++)
+                    {
+                        double e, nn, w;
+                        SkeletonRdfField.LevelValues(sample, m, out e, out nn, out w);
+                        double zeta = (Math.Abs(sample.ZetaGeoE) + Math.Abs(sample.ZetaTcE)) * s.Body.St;
+                        float fe, fn, fw, fz;
+                        PackedSkeleton.Eval(slot, 0, bc, (float)p[0], (float)p[1], m, 0f, (la, lo) => (float)s.Body.WaterAt(la, lo),
+                            (la, lo) => (float)s.Body.HEffAt(la, lo), out fe, out fn, out fw, out fz);
+                        double dw = Math.Sqrt((fe - e) * (fe - e) + (fn - nn) * (fn - nn));
+                        maxWind = Math.Max(maxWind, dw);
+                        sumWind += dw;
+                        maxW = Math.Max(maxW, Math.Abs(fw - w));
+                        maxZeta = Math.Max(maxZeta, Math.Abs(fz - zeta) / Math.Max(1e-6, zeta));
+                        n++;
+                    }
+                }
+            }
+            Console.WriteLine("float twin vs double skeleton over " + n + " level samples: wind max " + maxWind.ToString("0.00000", CultureInfo.InvariantCulture)
+                              + " m/s (mean " + (sumWind / n).ToString("0.0000000", CultureInfo.InvariantCulture) + "), w max "
+                              + maxW.ToString("0.0000000", CultureInfo.InvariantCulture) + " m/s, |zeta| rel max (zeta > 1e-6) "
+                              + maxZeta.ToString("0.00000", CultureInfo.InvariantCulture) + "; slot overflows " + overflows + "; max MCS per slot " + maxM);
+            Assert.AreEqual(0, overflows, "no snapshot exceeds the slot caps");
+            // bars [CLAUDE]: float rounding of the same operations; the binding bar is the RH parity below
+            Assert.IsTrue(maxWind < 0.01, "wind");
+            Assert.IsTrue(maxW < 1e-3, "w (TC eyewall w reaches 1.1 m/s: float rounding 2e-4)");
+        }
+
+        [TestMethod]
+        public void TheSlotCapsHoldOver240KerbinDays()
+        {
+            Skeleton s = Kerbin();
+            var slot = new float[RdfPackLayout.SlotFloats];
+            int maxT = 0, maxH = 0, maxC = 0, maxM = 0, over = 0;
+            foreach (double ut in KeyUts(240, 3))
+            {
+                if (!RdfPack.PackSnapshot(s.Body, s.At(ut), slot, 0)) over++;
+                maxT = Math.Max(maxT, (int)slot[1]);
+                maxH = Math.Max(maxH, (int)slot[2]);
+                maxC = Math.Max(maxC, (int)slot[3]);
+                maxM = Math.Max(maxM, (int)slot[4]);
+            }
+            Console.WriteLine("max per slot over 240 UTs: templates " + maxT + "/" + RdfPackLayout.TemplateCap + ", highs " + maxH + "/" + RdfPackLayout.HighCap
+                              + ", TCs " + maxC + "/" + RdfPackLayout.TcCap + ", MCS " + maxM + "/" + RdfPackLayout.McsCap + "; overflows " + over);
+            Assert.AreEqual(0, over);
+        }
+
+        // ================================================================ parity prediction (double twin vs the GPU's float twin)
+
+        [TestMethod]
+        public void TheGpuFloatTwinPredictsParityWithinTheBar()
+        {
+            Skeleton s = Kerbin();
+            RdfSchedule sch = RdfSchedule.GridL0(s.Body.St);
+            float[] bc = RdfPack.Body(s.Body);
+            var rng = new Random(91);
+            double max = 0.0, sum = 0.0, maxOrigin = 0.0;
+            int n = 0, over = 0;
+            var all = new List<double>();
+            foreach (double keyUt in KeyUts(3, 11))
+            {
+                int mt, mh, mc, mm;
+                bool of;
+                float[] slots = PackKeyframe(s, sch, keyUt, out mt, out mh, out mc, out mm, out of);
+                Assert.IsFalse(of);
+                var dbl = new SkeletonRdfField(s, sch, keyUt, false);
+                dbl.Prepare();
+                var flt = new RdfTraceFloat(s.Body, slots, bc, sch, RdfKeyframePlan.LatticeOf(keyUt));
+                int[] texels = Enumerable.Range(0, 600).Select(i => rng.Next(L0Cube.Count)).ToArray();
+                var d = new double[texels.Length * 3];
+                var dO = new double[texels.Length * 3];
+                var info = new string[texels.Length * 3];
+                Parallel.For(0, texels.Length, i =>
+                {
+                    double lat, lon;
+                    Arrival(texels[i], out lat, out lon);
+                    for (int m = 0; m < 3; m++)
+                    {
+                        RdfResult a = RdfTrace.Trace(dbl, sch, s.Body.Sv, s.Body.St, s.Body.RadiusM, lat, lon, m);
+                        float oLat, oLon;
+                        int extra;
+                        float rhF = flt.Trace((float)lat, (float)lon, m, out oLat, out oLon, out extra);
+                        d[i * 3 + m] = Math.Abs(a.Rh - rhF);
+                        dO[i * 3 + m] = Sphere.Distance(a.Origin, RdfTrace.FromLatLonRad(oLat, oLon), s.Body.RadiusM);
+                        info[i * 3 + m] = "level " + m + " arrival " + (lat * 180 / Math.PI).ToString("0.00", CultureInfo.InvariantCulture) + " / "
+                                          + (lon * 180 / Math.PI).ToString("0.00", CultureInfo.InvariantCulture) + ", key UT " + keyUt + ": RH " + a.Rh.ToString("0.0000", CultureInfo.InvariantCulture)
+                                          + " vs " + rhF.ToString("0.0000", CultureInfo.InvariantCulture) + ", origins " + dO[i * 3 + m].ToString("0", CultureInfo.InvariantCulture)
+                                          + " m apart, substeps " + a.ExtraSubsteps + " / " + extra;
+                    }
+                });
+                foreach (int k in Enumerable.Range(0, d.Length).OrderByDescending(k => d[k]).Take(3))
+                    Console.WriteLine("   " + info[k]);
+                foreach (double v in d)
+                {
+                    all.Add(v);
+                    max = Math.Max(max, v);
+                    sum += v;
+                    if (v > 0.01) over++;
+                    n++;
+                }
+                foreach (double v in dO) maxOrigin = Math.Max(maxOrigin, v);
+            }
+            all.Sort();
+            Console.WriteLine("predicted parity (float twin vs double) over " + n + " arrivals x levels: |dRH| max " + max.ToString("0.000000", CultureInfo.InvariantCulture)
+                              + ", p99 " + all[(int)(0.99 * (all.Count - 1))].ToString("0.000000", CultureInfo.InvariantCulture) + ", mean "
+                              + (sum / n).ToString("0.0000000", CultureInfo.InvariantCulture) + ", > 0.01: " + over + "; origin distance max "
+                              + maxOrigin.ToString("0.0", CultureInfo.InvariantCulture) + " m");
+            // THE DONE BAR AS WRITTEN (parity <= 0.01, a maximum, D-P19-1): the float twin of the whole GPU trace against the double twin
+            Assert.IsTrue(max <= 0.01, "predicted parity: every arrival |dRH| <= 0.01; max " + max.ToString("0.0000", CultureInfo.InvariantCulture));
+        }
+
+        // ================================================================ the step criterion (P2-v4 4.1 / T2)
+
+        // THE DONE BAR AS WRITTEN (S0-PLAN P19 "step-doubling error <= 0.25 texel"; P2-v4 4.1 / T2 "on 10 000 random arrivals per level";
+        // D-P19-1: a MAXIMUM): every arrival of every level within 0.25 texel.
+        [TestMethod]
+        public void TheStepDoublingErrorIsWithinAQuarterTexelOn10000ArrivalsPerLevel()
+        {
+            int[] above;
+            double[] max;
+            bool ok = StepDoubling(10000, RdfReference.StepTolTexel, RdfReference.StepGate, 5, out above, out max);
+            Assert.IsTrue(ok, "every arrival <= 0.25 texel; max per level " + string.Join(" / ", max.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture))));
+        }
+
+        internal static bool StepDoubling(int perLevel, double tolTexel, double gate, int worst)
+        {
+            int[] above;
+            double[] max;
+            return StepDoubling(perLevel, tolTexel, gate, worst, out above, out max);
+        }
+
+        // The T2 step criterion: production (lattice schedule) against the halved schedule at exact UTs, perLevel arrivals per level in 8
+        // keyframe groups; prints the error distribution, the worst arrivals and the cost; true when every arrival is within the bar.
+        internal static bool StepDoubling(int perLevel, double tolTexel, double gate, int worst, out int[] above, out double[] maxOut)
+        {
+            above = new int[3];
+            maxOut = new double[3];
+            Skeleton s = Kerbin();
+            RdfSchedule sch = RdfSchedule.GridL0(s.Body.St), half = sch.Halved();
+            double texel = s.Body.GridL0TexelM;
+            const int groups = 8;
+            long evaluations = 0;
+            var rng = new Random(4711);
+            var err = new double[3][];
+            var rhDiff = new double[3][];
+            for (int m = 0; m < 3; m++)
+            {
+                err[m] = new double[perLevel];
+                rhDiff[m] = new double[perLevel];
+            }
+            int substepped = 0;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            double[] uts = KeyUts(groups, 29);
+            var where = new string[3][];
+            for (int m = 0; m < 3; m++) where[m] = new string[perLevel];
+            for (int g = 0; g < groups; g++)
+            {
+                var prod = new SkeletonRdfField(s, sch, uts[g], false);
+                var refr = new SkeletonRdfField(s, half, uts[g], true);
+                prod.Prepare();
+                refr.Prepare();
+                int per = perLevel / groups;
+                int[] texels = Enumerable.Range(0, per).Select(i => rng.Next(L0Cube.Count)).ToArray();
+                int gg = g;
+                var sub = new int[per];
+                var ev = new long[per];
+                Parallel.For(0, per, i =>
+                {
+                    double lat, lon;
+                    Arrival(texels[i], out lat, out lon);
+                    for (int m = 0; m < 3; m++)
+                    {
+                        RdfResult a = RdfTrace.Trace(prod, sch, s.Body.Sv, s.Body.St, s.Body.RadiusM, lat, lon, m, null, tolTexel, gate);
+                        RdfResult b = RdfTrace.Trace(refr, half, s.Body.Sv, s.Body.St, s.Body.RadiusM, lat, lon, m, null, tolTexel, gate);
+                        ev[i] += a.Evaluations;
+                        // RK2 is second order: the error of the production step is (4 / 3) of the difference to the halved run (Richardson)
+                        err[m][gg * per + i] = 4.0 / 3.0 * Sphere.Distance(a.Origin, b.Origin, s.Body.RadiusM) / texel;
+                        rhDiff[m][gg * per + i] = Math.Abs(a.Rh - b.Rh);
+                        if (a.ExtraSubsteps > 0) sub[i]++;
+                        double olat, olon;
+                        Sphere.ToLatLon(a.Origin, out olat, out olon);
+                        where[m][gg * per + i] = "arrival " + (lat * 180.0 / Math.PI).ToString("0.00", CultureInfo.InvariantCulture) + " / "
+                                                 + (lon * 180.0 / Math.PI).ToString("0.00", CultureInfo.InvariantCulture) + " deg, origin "
+                                                 + olat.ToString("0.00", CultureInfo.InvariantCulture) + " / " + olon.ToString("0.00", CultureInfo.InvariantCulture)
+                                                 + ", key UT " + uts[gg] + ", extra substeps " + a.ExtraSubsteps + " / " + b.ExtraSubsteps;
+                    }
+                });
+                substepped += sub.Count(x => x > 0);
+                evaluations += ev.Sum();
+            }
+            bool pass = true;
+            for (int m = 0; m < 3; m++)
+            {
+                double[] e = (double[])err[m].Clone();
+                Array.Sort(e);
+                double[] r = (double[])rhDiff[m].Clone();
+                Array.Sort(r);
+                Console.WriteLine("level " + m + ": step-doubling error (texels, Richardson 4/3) max " + e[e.Length - 1].ToString("0.0000", CultureInfo.InvariantCulture)
+                                  + ", p99 " + e[(int)(0.99 * (e.Length - 1))].ToString("0.0000", CultureInfo.InvariantCulture) + ", median "
+                                  + e[e.Length / 2].ToString("0.00000", CultureInfo.InvariantCulture) + "; arrival RH difference max "
+                                  + r[r.Length - 1].ToString("0.0000", CultureInfo.InvariantCulture) + ", p99 " + r[(int)(0.99 * (r.Length - 1))].ToString("0.0000", CultureInfo.InvariantCulture));
+                if (e[e.Length - 1] > RdfReference.StepDoublingBarTexels) pass = false;
+                above[m] = err[m].Count(v => v > RdfReference.StepDoublingBarTexels);
+                maxOut[m] = e[e.Length - 1];
+                // the worst arrivals (where the error comes from)
+                int[] order = Enumerable.Range(0, perLevel).OrderByDescending(k => err[m][k]).Take(worst).ToArray();
+                foreach (int k in order)
+                    Console.WriteLine("   " + err[m][k].ToString("0.000", CultureInfo.InvariantCulture) + " texel: " + where[m][k]);
+                Console.WriteLine("   above the bar: " + err[m].Count(v => v > RdfReference.StepDoublingBarTexels) + " of " + perLevel);
+            }
+            Console.WriteLine("tol " + tolTexel.ToString("0.###", CultureInfo.InvariantCulture) + " texel, gate " + gate.ToString("0.###", CultureInfo.InvariantCulture)
+                              + ": arrivals with substeps (any level) " + substepped
+                              + "; production RK2 evaluations per trajectory " + ((double)evaluations / (3.0 * perLevel)).ToString("0.0", CultureInfo.InvariantCulture)
+                              + " (no substeps: " + (2 * sch.Steps + 1) + "); " + watch.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s");
+            return pass;
+        }
+
+        // ================================================================ physics sanity and purity
+
+        [TestMethod]
+        public void ArrivalHumidityIsBoundedAndPure()
+        {
+            Skeleton s = Kerbin();
+            RdfSchedule sch = RdfSchedule.GridL0(s.Body.St);
+            double keyUt = KeyUts(1, 5)[0];
+            var f = new SkeletonRdfField(s, sch, keyUt, false);
+            f.Prepare();
+            var rng = new Random(3);
+            int[] texels = Enumerable.Range(0, 300).Select(i => rng.Next(L0Cube.Count)).ToArray();
+            var a = new RdfResult[texels.Length * 3];
+            Parallel.For(0, texels.Length, i =>
+            {
+                double lat, lon;
+                Arrival(texels[i], out lat, out lon);
+                for (int m = 0; m < 3; m++) a[i * 3 + m] = RdfTrace.Trace(f, sch, s.Body.Sv, s.Body.St, s.Body.RadiusM, lat, lon, m);
+            });
+            var mean = new double[3];
+            var sat = new int[3];
+            for (int i = 0; i < a.Length; i++)
+            {
+                Assert.IsTrue(a[i].Rh >= 0.0 && a[i].Rh <= 1.0 + 1e-12, "RH in [0, 1]");
+                mean[i % 3] += a[i].Rh / texels.Length;
+                if (a[i].Rh > 0.95) sat[i % 3]++;
+            }
+            Console.WriteLine("mean RH low / mid / high " + string.Join(" / ", mean.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))
+                              + "; RH > 0.95: " + string.Join(" / ", sat) + " of " + texels.Length + "; evaluations per trajectory " + a[0].Evaluations);
+            // purity: a fresh skeleton, the arrivals in reverse order, the same bits
+            var s2 = new Skeleton(s.Body);
+            var f2 = new SkeletonRdfField(s2, sch, keyUt, false);
+            for (int i = texels.Length - 1; i >= 0; i -= 7)
+            {
+                double lat, lon;
+                Arrival(texels[i], out lat, out lon);
+                for (int m = 0; m < 3; m++)
+                {
+                    RdfResult b = RdfTrace.Trace(f2, sch, s.Body.Sv, s.Body.St, s.Body.RadiusM, lat, lon, m);
+                    Assert.AreEqual(BitConverter.DoubleToInt64Bits(a[i * 3 + m].Rh), BitConverter.DoubleToInt64Bits(b.Rh), "bitwise RH");
+                    Assert.AreEqual(BitConverter.DoubleToInt64Bits(a[i * 3 + m].Origin.X), BitConverter.DoubleToInt64Bits(b.Origin.X), "bitwise origin");
+                }
+            }
+        }
+
+        // ================================================================ the keyframe plan (600 s lattice, slices, readiness)
+
+        private static TimeRecord Time(double ut, RateClass c, RateClass prefetch = RateClass.W, CutReason cut = CutReason.None)
+        {
+            return new TimeRecord { WeatherUt = ut, RateClass = c, PrefetchClass = c == RateClass.W ? prefetch : c, Cut = cut };
+        }
+
+        [TestMethod]
+        public void TheKeyframePlanBuildsTheBracketInSlicesOnTheLattice()
+        {
+            var plan = new RdfKeyframePlan();
+            double ut = 1e9 + 1234.5;
+            int frames = 0;
+            int bA, bB;
+            double alpha;
+            var seen = new HashSet<double>();
+            int maxCount = 0;
+            while (!plan.TryBracket(ut, out bA, out bB, out alpha))
+            {
+                RdfSliceWork w = plan.Update(Time(ut, RateClass.R0));
+                Assert.IsTrue(w.Any);
+                Assert.AreEqual(0.0, Math.IEEERemainder(w.KeyUt, RateClasses.LatticeSeconds), "keyframes only on the 600 s lattice");
+                seen.Add(w.KeyUt);
+                maxCount = Math.Max(maxCount, w.Count);
+                plan.Completed(w);
+                frames++;
+                Assert.IsTrue(frames < 1000);
+            }
+            Assert.AreEqual(2 * plan.Slices, frames, "the bracket after 2 x slices frames, never earlier (no partial keyframe)");
+            Assert.AreEqual(Math.Floor(ut / 600.0) * 600.0, plan.KeyUt(bA));
+            Assert.AreEqual(plan.KeyUt(bA) + 600.0, plan.KeyUt(bB));
+            Assert.AreEqual((ut - plan.KeyUt(bA)) / 600.0, alpha, 1e-12);
+            Assert.IsTrue(maxCount <= (L0Cube.Count + plan.Slices - 1) / plan.Slices);
+            // the one ahead
+            for (int i = 0; i < plan.Slices; i++) plan.Completed(plan.Update(Time(ut, RateClass.R0)));
+            Assert.IsFalse(plan.Update(Time(ut, RateClass.R0)).Any, "all three held keyframes ready: nothing to do");
+            // time moves into the next interval: the old one is freed, the ahead keyframe becomes the bracket's second
+            double ut2 = ut + 600.0;
+            Assert.IsTrue(plan.TryBracket(ut2, out bA, out bB, out alpha), "the next bracket is ready at once (built ahead)");
+            // a class change to R1 keeps the keyframes at its lattice UTs (a class-Rn keyframe IS the base keyframe)
+            double u1 = Math.Floor(ut2 / 1200.0) * 1200.0;
+            plan.Update(Time(ut2, RateClass.R1));
+            int kept = 0;
+            for (int b = 0; b < RdfKeyframePlan.Held; b++) if (plan.State(b) == RdfKeyState.Ready && (plan.KeyUt(b) == u1 || plan.KeyUt(b) == u1 + 1200.0)) kept++;
+            Assert.IsTrue(kept >= 1, "a ready keyframe on the coarser lattice is kept");
+            // a cut drops everything
+            plan.Update(Time(ut2, RateClass.R0, cut: CutReason.TimeJump));
+            Assert.IsFalse(plan.TryBracket(ut2, out bA, out bB, out alpha));
+            // W without a prefetch class builds nothing; with one, it builds that level
+            Assert.IsFalse(plan.Update(Time(ut2, RateClass.W)).Any);
+            Assert.IsTrue(plan.Update(Time(ut2, RateClass.W, RateClass.R2)).Any);
+            // slices cover every texel once
+            int total = 0;
+            for (int i = 0; i < plan.Slices; i++)
+            {
+                int first, count;
+                plan.SliceRange(i, out first, out count);
+                Assert.AreEqual(total, first);
+                total += count;
+            }
+            Assert.AreEqual(L0Cube.Count, total);
+        }
+
+        // ================================================================ u_p against P2's 4 m/s bound (D-P18-1 (4))
+
+        [TestMethod]
+        public void PatternVelocityAgainstTheFourMetrePerSecondBound()
+        {
+            Skeleton s = Kerbin();
+            ClimatologicalSteering st = s.Catalogue.Steering;
+            double max = 0.0, maxLat = 0.0, from = double.NaN, to = double.NaN;
+            for (double d = 0.0; d <= 90.0; d += 0.25)
+            {
+                double e, n;
+                st.AtLatitude(d * Math.PI / 180.0, out e, out n);
+                double v = Math.Sqrt(e * e + n * n);
+                if (v > max) { max = v; maxLat = d; }
+                if (v > 4.0 && double.IsNaN(from)) from = d;
+                if (v > 4.0) to = d;
+            }
+            Console.WriteLine("|u_p| = |steering| max " + max.ToString("0.00", CultureInfo.InvariantCulture) + " m/s at " + maxLat + " deg; above 4 m/s from "
+                              + from + " to " + to + " deg");
+            for (int n = 0; n < 4; n++)
+            {
+                double dk = RateClasses.KeyframeStep(n);
+                Console.WriteLine("level " + n + ": max offset dk x |u_p| " + (dk * max / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " km (bound "
+                                  + (dk * 4.0 / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " km); a 4 m/s clamp would leave "
+                                  + (Math.Max(0.0, max - 4.0) * dk / 2.0).ToString("0", CultureInfo.InvariantCulture) + " m = "
+                                  + (Math.Max(0.0, max - 4.0) * dk / 2.0 / s.Body.GridL0TexelM).ToString("0.00", CultureInfo.InvariantCulture)
+                                  + " texel position error at the interval's middle");
+            }
+            Assert.IsTrue(max > 4.0, "the steering exceeds P2's 4 m/s (D-P18-1 (4)): the report re-derives the bound");
+        }
+    }
+}

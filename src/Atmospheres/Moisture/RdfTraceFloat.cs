@@ -1,0 +1,285 @@
+using System;
+using ReDefinition.Atmospheres.Skeleton;
+
+namespace ReDefinition.Atmospheres.Moisture
+{
+    // THE FLOAT TWIN OF THE GPU TRAJECTORY (P19 round 2, P19-CHECK 1b step 4): ReDefinitionAtmospheresRdf.compute's RdfTraceLevel event loop
+    // in C# float, over the packed slots (PackedSkeleton), so the CPU predicts the GPU's parity against the double twin (RdfTrace), not half
+    // of it. Same phases, same quantised substep decisions, same stage selection as the kernel; the surface (water, h_eff) is read through
+    // the body's sampler rounded to float (the kernel has its own float cube read).
+    internal sealed class RdfTraceFloat
+    {
+        private readonly float[] slots, b;
+        private readonly SkeletonBody body;
+        private readonly float[] steps; // per step: dt, start, mid, end offsets
+        private readonly int n;
+        private readonly int keyMod;
+        private readonly float window;
+
+        internal RdfTraceFloat(SkeletonBody skeletonBody, float[] packedSlots, float[] bodyConstants, RdfSchedule sch, long keyLattice)
+        {
+            body = skeletonBody;
+            slots = packedSlots;
+            b = bodyConstants;
+            n = sch.Steps;
+            steps = new float[4 * n];
+            for (int j = 0; j < n; j++)
+            {
+                steps[4 * j] = (float)sch.Dt[j];
+                steps[4 * j + 1] = sch.StartOffset[j];
+                steps[4 * j + 2] = sch.MidOffset[j];
+                steps[4 * j + 3] = sch.EndOffset[j];
+            }
+            keyMod = RdfPackLayout.SlotOf(keyLattice);
+            window = (float)sch.Window;
+        }
+
+        private float Water(float la, float lo) { return (float)body.WaterAt(la, lo); }
+        private float HEff(float la, float lo) { return (float)body.HEffAt(la, lo); }
+
+        internal static float Qs(float lat, float zE)
+        {
+            float z = Fm.Clamp(zE, 0f, (float)RdfReference.TropopauseE);
+            float s = Fm.Sin(lat);
+            float ts = (float)RdfReference.TsEquatorK - (float)RdfReference.TsContrastK * s * s;
+            float t = ts - (float)RdfReference.LapseRateKPerM * z;
+            float tc = t - 273.15f;
+            float es = (float)RdfReference.BoltonA * Fm.Exp((float)RdfReference.BoltonB * tc / (tc + (float)RdfReference.BoltonC));
+            float p = (float)RdfReference.SurfacePressureHpa * Fm.Pow(t / ts, (float)RdfReference.BarometricExponent);
+            return (float)RdfReference.Epsilon * es / (p - (1f - (float)RdfReference.Epsilon) * es);
+        }
+
+        private struct V
+        {
+            internal float X, Y, Z;
+            internal V(float x, float y, float z) { X = x; Y = y; Z = z; }
+            public static V operator +(V a, V c) { return new V(a.X + c.X, a.Y + c.Y, a.Z + c.Z); }
+            public static V operator -(V a, V c) { return new V(a.X - c.X, a.Y - c.Y, a.Z - c.Z); }
+            public static V operator *(V a, float s) { return new V(a.X * s, a.Y * s, a.Z * s); }
+            internal float Dot(V c) { return X * c.X + Y * c.Y + Z * c.Z; }
+            internal V Cross(V c) { return new V(Y * c.Z - Z * c.Y, Z * c.X - X * c.Z, X * c.Y - Y * c.X); }
+            internal float Length { get { return Fm.Sqrt(X * X + Y * Y + Z * Z); } }
+            internal V Normalized { get { float l = Length; return new V(X / l, Y / l, Z / l); } }
+        }
+
+        private static V Tangent(V p, float e, float nn)
+        {
+            float r = Fm.Sqrt(p.X * p.X + p.Y * p.Y);
+            V E = r > 1e-12f ? new V(-p.Y / r, p.X / r, 0f) : new V(0f, 1f, 0f);
+            V N = p.Cross(E);
+            return E * e + N * nn;
+        }
+
+        private static V Move(V p, V v, float dt, float R)
+        {
+            V t = v - p * p.Dot(v);
+            float sp = t.Length;
+            if (sp == 0f || dt == 0f) return p;
+            float a = sp * dt / R;
+            return (p * Fm.Cos(a) + t * (1f / sp) * Fm.Sin(a)).Normalized;
+        }
+
+        private static V Carry(V a, V c, V v)
+        {
+            V k = a.Cross(c);
+            float s = k.Length;
+            if (s == 0f) return v;
+            k = k * (1f / s);
+            float ang = Fm.Atan2(s, a.Dot(c));
+            float co = Fm.Cos(ang), sn = Fm.Sin(ang);
+            return v * co + k.Cross(v) * sn + k * (k.Dot(v) * (1f - co));
+        }
+
+        private static void LatLon(V p, out float lat, out float lon)
+        {
+            lat = Fm.Atan2(p.Z, Fm.Sqrt(p.X * p.X + p.Y * p.Y));
+            lon = Fm.Atan2(p.Y, p.X);
+        }
+
+        private static float Quantise(float x) { return Fm.Floor(x * (float)RdfReference.StepQuantum + 0.5f) / (float)RdfReference.StepQuantum; }
+
+        private static int Count(float x) { return (int)Fm.Clamp((float)Math.Ceiling(Quantise(x)), 1f, RdfReference.MaxSubsteps); }
+
+        // RdfStage of the kernel: the step's lattice stages, both bracketing ones interpolated between them
+        private void Stage(int j, float rel, V p, int m, out float we, out float wn, out float w, out float zeta)
+        {
+            float lat, lon;
+            LatLon(p, out lat, out lon);
+            float dt = steps[4 * j], u = rel / dt * 2f, t = 0f;
+            int a, c;
+            if (u <= 0f) { a = c = 0; }
+            else if (u >= 2f) { a = c = 2; }
+            else
+            {
+                a = u < 1f ? 0 : 1;
+                t = u - a;
+                c = t > 0f ? a + 1 : a;
+            }
+            we = wn = w = zeta = 0f;
+            int count = c != a ? 2 : 1;
+            for (int q = 0; q < count; q++)
+            {
+                int s = q == 0 ? a : c;
+                float slotRel = 0.5f * s * dt;
+                int off = (int)steps[4 * j + 1 + s];
+                int slot = ((keyMod - off) % RdfPackLayout.SlotCount + RdfPackLayout.SlotCount) % RdfPackLayout.SlotCount;
+                float e1, n1, w1, z1;
+                PackedSkeleton.Eval(slots, slot * RdfPackLayout.SlotFloats, b, p.X, p.Y, p.Z, lat, lon, m, slotRel - rel, Water, HEff, out e1, out n1,
+                    out w1, out z1);
+                if (q == 0) { we = e1; wn = n1; w = w1; zeta = z1; }
+                else
+                {
+                    we += (e1 - we) * t;
+                    wn += (n1 - wn) * t;
+                    w += (w1 - w) * t;
+                    zeta += (z1 - zeta) * t;
+                }
+            }
+        }
+
+        // one level's back trajectory; returns RH, the origin (lat, lon) and the substep and doubling counts
+        internal float Trace(float latA, float lonA, int m, out float oLat, out float oLon, out int extra)
+        {
+            float R = b[0], Sv = b[2], St = b[3], tau = b[27];
+            float texelM = 0.5f * Fm.Pi * R / 256f;
+            var p = new V(Fm.Cos(latA) * Fm.Cos(lonA), Fm.Cos(latA) * Fm.Sin(lonA), Fm.Sin(latA));
+            float lat = latA, lon = lonA;
+            float h0 = Math.Max(HEff(lat, lon) * Sv, 0f);
+            float z = m == 0 ? h0 + 1000f : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
+            z = Math.Min(z, (float)RdfReference.TropopauseE);
+            float qsArr = Qs(lat, z);
+            float cC = 1f, cA = 1f, cB = 0f;
+            int j = 0, phase = 0, ns = 1, i = 0;
+            extra = 0;
+            float h = steps[0], zeta = 0f, q = 0f, tol = 0f;
+            float w1e = 0f, w1n = 0f, w2Fe = 0f, w2Fn = 0f, w2Fw = 0f;
+            V k1v = p, k2v = p, pmFull = p, pm = p, pFull = p, pq = p, p1 = p, pq2 = p;
+            for (int guard = 0; guard < 16384; guard++)
+            {
+                float dt = steps[4 * j];
+                V pe = phase == 1 ? pmFull : (phase == 3 ? pm : (phase == 5 ? pq : (phase == 6 ? p1 : (phase == 7 ? pq2 : p))));
+                float rel = phase == 0 ? 0f : (phase == 1 ? 0.5f * dt : (phase == 2 ? i * h : (phase == 3 ? i * h + 0.5f * h
+                    : (phase == 5 ? 0.25f * dt : (phase == 6 ? 0.5f * dt : (phase == 7 ? 0.75f * dt : dt))))));
+                float we, wn, wv, zv;
+                Stage(j, rel, pe, m, out we, out wn, out wv, out zv);
+                if (phase == 4)
+                {
+                    float wat = Water(lat, lon);
+                    float r0 = (float)RdfReference.RhClimLand + (float)(RdfReference.RhClimWater - RdfReference.RhClimLand) * Fm.Clamp(wat, 0f, 1f);
+                    float rr = Fm.Clamp(r0 - (float)RdfReference.RhClimDrop * z / (float)RdfReference.TropopauseE
+                                        + (float)RdfReference.RhClimW * Fm.Tanh(wv * Sv / St / (float)RdfReference.RhClimW0E),
+                        (float)RdfReference.RhClimMin, (float)RdfReference.RhClimMax);
+                    q = Math.Min(cC, cA * rr * Qs(lat, z) + cB);
+                    break;
+                }
+                bool apply = false, decide = false;
+                float awe = we, awn = wn, aw = wv;
+                if (phase == 0)
+                {
+                    w1e = we;
+                    w1n = wn;
+                    zeta = zv;
+                    k1v = Tangent(p, we, wn);
+                    pmFull = Move(p, k1v, -0.5f * dt, R);
+                    phase = 1;
+                }
+                else if (phase == 1)
+                {
+                    w2Fe = we;
+                    w2Fn = wn;
+                    w2Fw = wv;
+                    k2v = Carry(pmFull, p, Tangent(pmFull, we, wn));
+                    float dk = (k2v - k1v).Length;
+                    tol = (float)RdfReference.StepTolTexel * texelM * dt / window;
+                    ns = Count(dt * Math.Max(zeta, zv) / ((float)RdfReference.VortexStepShare * 4f * Fm.Pi));
+                    if (Quantise(dk * dt / ((float)RdfReference.StepGate * tol)) > 1f)
+                    {
+                        pFull = Move(p, k2v, -dt, R);
+                        pq = Move(p, k1v, -0.25f * dt, R);
+                        phase = 5;
+                    }
+                    else decide = true;
+                }
+                else if (phase == 5)
+                {
+                    p1 = Move(p, Carry(pq, p, Tangent(pq, we, wn)), -0.5f * dt, R);
+                    phase = 6;
+                }
+                else if (phase == 6)
+                {
+                    pq2 = Move(p1, Tangent(p1, we, wn), -0.25f * dt, R);
+                    phase = 7;
+                }
+                else if (phase == 7)
+                {
+                    V p2 = Move(p1, Carry(pq2, p1, Tangent(pq2, we, wn)), -0.5f * dt, R);
+                    float e = Fm.Atan2(pFull.Cross(p2).Length, pFull.Dot(p2)) * R;
+                    ns = Math.Max(ns, Count(Fm.Sqrt(4f * e / (3f * tol))));
+                    decide = true;
+                }
+                else if (phase == 2)
+                {
+                    pm = Move(p, Tangent(p, we, wn), -0.5f * h, R);
+                    phase = 3;
+                }
+                else apply = true;
+                if (decide)
+                {
+                    extra += ns - 1;
+                    h = dt / ns;
+                    i = 0;
+                    if (ns == 1)
+                    {
+                        pm = pmFull;
+                        awe = w2Fe;
+                        awn = w2Fn;
+                        aw = w2Fw;
+                        apply = true;
+                    }
+                    else
+                    {
+                        pm = Move(p, k1v, -0.5f * h, R);
+                        phase = 3;
+                    }
+                }
+                if (!apply) continue;
+                cC = Math.Min(cC, cA * Qs(lat, z) + cB);
+                V k2 = Carry(pm, p, Tangent(pm, awe, awn));
+                V pn = Move(p, k2, -h, R);
+                float latM, lonM, latN, lonN;
+                LatLon(pm, out latM, out lonM);
+                LatLon(pn, out latN, out lonN);
+                float hN = HEff(latN, lonN) * Sv;
+                float zN = z - aw * Sv * h;
+                zN = Math.Min(Math.Max(zN, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
+                float zMid = 0.5f * (z + zN);
+                float hM = HEff(latM, lonM) * Sv;
+                float beta = 1f - Fm.SmoothStep((float)RdfReference.BlDepthE, (float)(RdfReference.BlDepthE + RdfReference.BlEdgeE), zMid - hM);
+                float a = Fm.Exp(-beta * h / tau);
+                float rhEq = (float)RdfReference.RhEqLand + (float)(RdfReference.RhEqWater - RdfReference.RhEqLand) * Fm.Clamp(Water(latM, lonM), 0f, 1f);
+                float bb = (1f - a) * rhEq * Qs(latM, zMid);
+                cB = cA * bb + cB;
+                cA = cA * a;
+                p = pn;
+                lat = latN;
+                lon = lonN;
+                z = zN;
+                i++;
+                if (i < ns) phase = 2;
+                else
+                {
+                    j++;
+                    if (j < n) phase = 0;
+                    else
+                    {
+                        j = n - 1;
+                        phase = 4;
+                    }
+                }
+            }
+            oLat = lat;
+            oLon = lon;
+            return q / qsArr;
+        }
+    }
+}

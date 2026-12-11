@@ -1,0 +1,679 @@
+// S0 P19 THE SKELETON ON THE GPU (HLSL twin of src/Atmospheres/Moisture/PackedSkeleton.cs, which mirrors Skeleton.Sample of P18 for ONE
+// moisture level in float). Reads one catalogue snapshot packed by RdfPack into a slot of _RdfSlots (float4 records, layout RdfPackLayout);
+// gives the level's wind (body m/s east / north), w (body m/s) and |zeta| (body 1/s). w and wind only: nothing is drawn (D-FIELD-1).
+// The SR_* and RDF_* defines are the C# constants of SkeletonReference / RdfReference / RdfPackLayout under the same names; P19's test
+// compares every define with its C# value.
+#ifndef RDF_SKELETON_INCLUDED
+#define RDF_SKELETON_INCLUDED
+
+// ---- RdfPackLayout
+#define RDF_Header 8
+#define RDF_TemplateStride 10
+#define RDF_HighStride 2
+#define RDF_TcStride 4
+#define RDF_McsStride 3
+#define RDF_TemplateBase 8
+#define RDF_HighBase 488
+#define RDF_TcBase 552
+#define RDF_McsBase 584
+#define RDF_SlotFloat4 968
+#define RDF_SlotCount 512
+
+// ---- SkeletonReference (P18)
+#define SR_ItczSeasonFactor 0.55
+#define SR_SubtropicalLatDeg 30.0
+#define SR_JetLatDeg 48.0
+#define SR_BeltSeasonFactor 0.22
+#define SR_BeltWidth2 0.06
+#define SR_SubWidth2 0.03584
+#define SR_RigidBandLoDeg 18.0
+#define SR_RigidBandHiDeg 32.0
+#define SR_PolarFadeLoDeg 70.0
+#define SR_PolarFadeHiDeg 85.0
+#define SR_TradeSteerE 7.0
+#define SR_JetSpeedE 30.0
+#define SR_JetWidthDeg 12.0
+#define SR_AirDensityE 1.15
+#define SR_TcEyewallWidth 0.3
+#define SR_TcEyeIn 0.3
+#define SR_TcEyeOut 0.8
+#define SR_TcBandStartLo 1.5
+#define SR_TcBandStartHi 2.5
+#define SR_TcSecondaryBandAmp 0.5
+#define SR_TcBandTurns 2.5
+#define SR_TcBandJetShare 0.3
+#define SR_TcInflowDeg 20.0
+#define SR_TcPressureTaper 0.3
+#define SR_EnvelopeCoreL 1.0
+#define SR_EnvelopeRingL 2.0
+#define SR_BalanceAscentE 0.01
+// CycloneTemplates.BumpCut and Skeleton.HighCut (compact C1 Gaussians, P19 round 2)
+#define SK_BumpCut 6.25
+#define SK_HighCut 16.0
+#define SR_McsReach 4.0
+#define SR_SquallLeadShare 0.3
+#define SR_WFrontE 0.10
+#define SR_WDryE 0.05
+#define SR_WSubE 0.005
+#define SR_WHighE 0.008
+#define SR_WBeltE 0.01
+#define SR_WTcEyewallE 1.0
+#define SR_WTcBandE 0.3
+#define SR_WTcEyeE -0.1
+#define SR_EkmanViscosityE 10.0
+#define SR_BruntE 0.01
+#define SR_CoriolisCapDeg 12.0
+#define SR_SaturationJetFactor 2.0
+#define SR_TradeLatDeg 15.0
+#define SR_TradeWidthDeg 10.0
+#define SR_WesterlySurfaceE 7.0
+#define SR_WesterlyWidthDeg 12.0
+#define SR_PolarEasterlyE 3.0
+#define SR_PolarEasterlyLatDeg 78.0
+#define SR_PolarEasterlyWidthDeg 8.0
+#define SR_TradeEquatorwardE 2.0
+// level functions of SkeletonReference (wind levels 1, 2, 3)
+#define SR_LevelSurfaceFactor1 1.3
+#define SR_LevelSurfaceFactor2 1.0
+#define SR_LevelSurfaceFactor3 0.3
+#define SR_LevelJetFactor1 0.0
+#define SR_LevelJetFactor2 0.4
+#define SR_LevelJetFactor3 1.0
+#define SR_CycloneLevelAmp1 1.0
+#define SR_CycloneLevelAmp2 0.9
+#define SR_CycloneLevelAmp3 0.7
+#define SR_CycloneLevelTilt1 0.0
+#define SR_CycloneLevelTilt2 0.15
+#define SR_CycloneLevelTilt3 0.3
+#define SR_HighLevelAmp2 0.9
+#define SR_HighLevelAmp3 0.6
+#define SR_TcLevelFactor1 1.0
+#define SR_TcLevelFactor2 0.8
+#define SR_TcLevelFactor3 -0.15
+
+#define RDF_PI 3.14159265
+#define RDF_TWO_PI 6.28318531
+#define RDF_HALF_PI 1.57079633
+#define RDF_DEG (RDF_PI / 180.0)
+
+// the packed snapshots (RdfPackLayout.SlotCount slots of RDF_SlotFloat4 float4 each)
+StructuredBuffer<float4> _RdfSlots;
+// the body constants (RdfPack.Body): [0] R Sh Sv St, [1] SF WF MinW MinWL2, [2] texelM highAx OmegaE flags, [3] highLon 0-3,
+// [4] highLon 4-5 omegaP trade, [5] poleDrift tropicDrift zL zM, [6] zH lattice midShare tauBody
+float4 _RdfBody[8];
+// P11's L0 raster (6 x 256^2, L0Cube index order): water share 0/1 and h_eff (body m); flags in _RdfBody[2].w (1 water, 2 h_eff, 4 ocean)
+StructuredBuffer<float> _RdfWater;
+StructuredBuffer<float> _RdfHEff;
+
+#define RDF_B(i) (_RdfBody[(i) >> 2][(i) & 3])
+
+float RdfWrapPi(float x) { return x - RDF_TWO_PI * floor((x + RDF_PI) / RDF_TWO_PI); }
+float RdfSmooth(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3.0 - 2.0 * t); }
+float RdfTanh(float x) { if (x > 20.0) return 1.0; if (x < -20.0) return -1.0; return 1.0 - 2.0 / (exp(2.0 * x) + 1.0); }
+
+// ---- the bilinear L0-cube read with ghost texels across face edges (L0CubeSampler, float; L0 frame: x lat0/lon0, y north, z lon +90)
+static const float3 RDF_AXIS[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
+static const float3 RDF_E1[6] = { float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0), float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0) };
+static const float3 RDF_E2[6] = { float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1), float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0) };
+#define RDF_CUBE_N 256
+
+void RdfLocate(float3 d, out int face, out float gx, out float gy)
+{
+    float3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) face = d.x >= 0 ? 0 : 1;
+    else if (a.y >= a.z) face = d.y >= 0 ? 2 : 3;
+    else face = d.z >= 0 ? 4 : 5;
+    float dn = dot(d, RDF_AXIS[face]);
+    float u = dot(d, RDF_E1[face]) / dn, v = dot(d, RDF_E2[face]) / dn;
+    gx = (atan(u) * 4.0 / RDF_PI + 1.0) * 0.5 * RDF_CUBE_N - 0.5;
+    gy = (atan(v) * 4.0 / RDF_PI + 1.0) * 0.5 * RDF_CUBE_N - 0.5;
+}
+
+float RdfCubeRead(int which, int idx) { return which == 0 ? _RdfWater[idx] : _RdfHEff[idx]; }
+
+float RdfCubeTexel(int which, int face, int row, int col)
+{
+    if (row >= 0 && row < RDF_CUBE_N && col >= 0 && col < RDF_CUBE_N)
+        return RdfCubeRead(which, (face * RDF_CUBE_N + row) * RDF_CUBE_N + col);
+    float a = tan(RDF_PI / 4.0 * ((col + 0.5) / RDF_CUBE_N * 2.0 - 1.0)), b = tan(RDF_PI / 4.0 * ((row + 0.5) / RDF_CUBE_N * 2.0 - 1.0));
+    float3 d = RDF_AXIS[face] + a * RDF_E1[face] + b * RDF_E2[face];
+    int f2;
+    float gx, gy;
+    RdfLocate(d, f2, gx, gy);
+    gx = clamp(gx, 0.0, RDF_CUBE_N - 1.0);
+    gy = clamp(gy, 0.0, RDF_CUBE_N - 1.0);
+    int i0 = min((int)floor(gx), RDF_CUBE_N - 2), j0 = min((int)floor(gy), RDF_CUBE_N - 2);
+    float fx = gx - i0, fy = gy - j0;
+    int base = f2 * RDF_CUBE_N * RDF_CUBE_N;
+    float v00 = RdfCubeRead(which, base + j0 * RDF_CUBE_N + i0), v10 = RdfCubeRead(which, base + j0 * RDF_CUBE_N + i0 + 1);
+    float v01 = RdfCubeRead(which, base + (j0 + 1) * RDF_CUBE_N + i0), v11 = RdfCubeRead(which, base + (j0 + 1) * RDF_CUBE_N + i0 + 1);
+    return (1 - fy) * ((1 - fx) * v00 + fx * v10) + fy * ((1 - fx) * v01 + fx * v11);
+}
+
+float RdfCube(int which, float lat, float lon)
+{
+    float3 d = float3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
+    int face;
+    float gx, gy;
+    RdfLocate(d, face, gx, gy);
+    int i0 = (int)floor(gx), j0 = (int)floor(gy);
+    float fx = gx - i0, fy = gy - j0;
+    float v00 = RdfCubeTexel(which, face, j0, i0), v10 = RdfCubeTexel(which, face, j0, i0 + 1);
+    float v01 = RdfCubeTexel(which, face, j0 + 1, i0), v11 = RdfCubeTexel(which, face, j0 + 1, i0 + 1);
+    return (1 - fy) * ((1 - fx) * v00 + fx * v10) + fy * ((1 - fx) * v01 + fx * v11);
+}
+
+float RdfWaterAt(float lat, float lon)
+{
+    int flags = (int)_RdfBody[2].w;
+    if ((flags & 1) == 0) return (flags & 4) != 0 ? 1.0 : 0.0;
+    return RdfCube(0, lat, lon);
+}
+
+float RdfHEffAt(float lat, float lon)
+{
+    int flags = (int)_RdfBody[2].w;
+    if ((flags & 2) == 0) return 0.0;
+    return RdfCube(1, lat, lon);
+}
+
+// ---- the climatological steering (ClimatologicalSteering.AtLatitude)
+float2 RdfSteering(float lat)
+{
+    float d = abs(lat) / RDF_DEG;
+    float wm = RdfSmooth(SR_RigidBandLoDeg, SR_RigidBandHiDeg, d);
+    float wt = 1.0 - wm;
+    float east = RDF_B(18) * RDF_B(0) * cos(lat) * wm - RDF_B(19) * wt;
+    float pole = 1.0 - RdfSmooth(SR_PolarFadeLoDeg, SR_PolarFadeHiDeg, d);
+    float v = RDF_B(20) * wm * pole + RDF_B(21) * wt * RdfSmooth(0.0, 5.0, d);
+    return float2(east, lat < 0.0 ? -v : v);
+}
+
+// a centre moved on the sphere by en (east, north m/s) over dt s
+void RdfMoveCentre(float R, inout float lat, inout float lon, float2 en, float dt)
+{
+    float cl = cos(lat), sl = sin(lat), co = cos(lon), so = sin(lon);
+    float3 p = float3(cl * co, cl * so, sl);
+    float3 t = float3(-so * en.x - sl * co * en.y, co * en.x - sl * so * en.y, cl * en.y);
+    float sp = length(t);
+    if (sp == 0.0 || dt == 0.0) return;
+    float a = sp * dt / R;
+    float3 q = normalize(p * cos(a) + t / sp * sin(a));
+    lat = atan2(q.z, sqrt(q.x * q.x + q.y * q.y));
+    lon = atan2(q.y, q.x);
+}
+
+float RdfWindowZ(float b, float t, float z) { return RdfSmooth(b - 0.15, b, z) * (1.0 - RdfSmooth(t, t + 0.15, z)); }
+
+void RdfSlab(inout float asc, float a, float b, float t, float zm)
+{
+    if (!(a > 0.0)) return;
+    float v = a * RdfWindowZ(b, t, zm);
+    if (v > asc) asc = v;
+}
+
+float RdfLogSpiral(float r, float psi, float rh, float k, float phi0, float phiMax, float minW)
+{
+    if (phiMax <= 0.0 || r <= 0.0) return 0.0;
+    float best = 0.0;
+    float phiBase = psi - phi0;
+    phiBase -= RDF_TWO_PI * floor(phiBase / RDF_TWO_PI);
+    [loop] for (int n = 0; n < 3; n++)
+    {
+        float phi = phiBase + n * RDF_TWO_PI;
+        if (phi > phiMax) break;
+        float rr = rh * exp(-k * phi);
+        float w = 0.25 * rr + 0.5 * minW;
+        float dr = (r - rr) / w;
+        float v = exp(-dr * dr) * (1.0 - RdfSmooth(phiMax - RDF_PI, phiMax, phi)) * RdfSmooth(0.0, 0.5, phi);
+        if (v > best) best = v;
+    }
+    return best;
+}
+
+float RdfHolland(float rE, float rmwE, float b, float dp, float fAbs)
+{
+    if (!(rE > 1.0)) return 0.0;
+    float q = pow(rmwE / rE, b);
+    float a = b * dp / SR_AirDensityE * q * exp(-q);
+    float h = 0.5 * rE * fAbs;
+    float v = sqrt(a + h * h) - h;
+    return v > 0.0 ? v : 0.0;
+}
+
+// the compact C1 Gaussian (CycloneTemplates.CompactGauss): g, dg/de, d2g/de2
+float3 RdfCompactGauss(float e, float ec)
+{
+    if (e >= ec) return 0;
+    float ex = exp(-e), ee = exp(-ec);
+    return float3(ex - ee * (1.0 + ec - e), ee - ex, ex);
+}
+
+void RdfBump(float x, float y, float qx, float qy, float wd, float amp, inout float gx, inout float gy, inout float lap)
+{
+    float dx = x - qx, dy = y - qy;
+    float w2 = wd * wd;
+    float e = (dx * dx + dy * dy) / w2;
+    float3 g = RdfCompactGauss(e, SK_BumpCut);
+    gx += amp * g.y * 2.0 * dx / w2;
+    gy += amp * g.y * 2.0 * dy / w2;
+    lap += amp * (g.z * 4.0 * e / w2 + g.y * 4.0 / w2);
+}
+
+// SYSTEM-RELATIVE GEOMETRY from unit vectors (PackedSkeleton.FrameVec): x = cos c, y = rho, z = bearing of p at c, w = gamma at p
+float4 RdfFrameVec(float3 p, float3 c, float R)
+{
+    float cosC = dot(p, c);
+    float rc = sqrt(c.x * c.x + c.y * c.y);
+    float3 ec = rc > 1e-7 ? float3(-c.y / rc, c.x / rc, 0.0) : float3(0.0, 1.0, 0.0);
+    float3 nc = cross(c, ec);
+    float3 t = p - c * cosC;
+    float rho = atan2(length(t), cosC) * R;
+    float b = atan2(dot(t, ec), dot(t, nc));
+    float3 u = p * cosC - c;
+    float rp = sqrt(p.x * p.x + p.y * p.y);
+    float3 ep = rp > 1e-7 ? float3(-p.y / rp, p.x / rp, 0.0) : float3(0.0, 1.0, 0.0);
+    float3 np = cross(p, ep);
+    return float4(cosC, rho, b, atan2(dot(u, ep), dot(u, np)));
+}
+
+// a centre unit vector moved by the steering at its latitude over dt s (PackedSkeleton.MoveVec)
+float3 RdfMoveVec(float3 c, float dt)
+{
+    float rc = sqrt(c.x * c.x + c.y * c.y);
+    float2 en = RdfSteering(atan2(c.z, rc));
+    float3 e = rc > 1e-7 ? float3(-c.y / rc, c.x / rc, 0.0) : float3(0.0, 1.0, 0.0);
+    float3 n = cross(c, e);
+    float3 t = e * en.x + n * en.y;
+    float sp = length(t);
+    if (sp == 0.0 || dt == 0.0) return c;
+    float a = sp * dt / RDF_B(0);
+    return normalize(c * cos(a) + t / sp * sin(a));
+}
+
+float2 RdfBalanced(float ge, float gn, float sh, float rho, float fe, float vsat)
+{
+    float gE = ge / sh, gN = gn / sh;
+    float ug = -gN / rho * fe, vg = gE / rho * fe;
+    float vgm = sqrt(ug * ug + vg * vg);
+    if (vgm > 1e-9)
+    {
+        float sc = vsat * RdfTanh(vgm / vsat) / vgm;
+        ug *= sc;
+        vg *= sc;
+    }
+    return float2(ug, vg);
+}
+
+// ONE LEVEL m (0 low, 1 mid, 2 high) at the place pv (unit vector, P16 frame) = (lat, lon) from slot `slot`; shift: the stage's UT minus
+// the slot's UT (s): every tracked system (templates, migratory highs, TCs, MCS) is moved by the steering over it.
+// Out: wind (east, north, body m/s), w (body m/s), |zeta| (body 1/s).
+void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out float2 wind, out float w, out float zetaAbs)
+{
+    float R = RDF_B(0), Sh = RDF_B(1), Sv = RDF_B(2), St = RDF_B(3), SF = RDF_B(4), WF = RDF_B(5), minW = RDF_B(6), minWL2 = RDF_B(7);
+    float texelM = RDF_B(8), highAx = RDF_B(9), omegaE = RDF_B(10);
+    int flags = (int)RDF_B(11);
+    float zm = m == 0 ? RDF_B(22) : (m == 1 ? RDF_B(23) : RDF_B(24));
+    float sinLat = sin(lat), cosLat = cos(lat);
+    int o = slot * RDF_SlotFloat4;
+    float4 h0 = _RdfSlots[o], h1 = _RdfSlots[o + 1];
+    float declLag = h0.x;
+    int nT = (int)h0.y, nH = (int)h0.z, nC = (int)h0.w, nM = (int)h1.x;
+    float4 phA = _RdfSlots[o + 2], phB = _RdfSlots[o + 3], phC = _RdfSlots[o + 4], phD = _RdfSlots[o + 5];
+    // phases 0..12: phA = 0-3, phB = 4-7, phC = 8-11, phD.x = 12
+
+    // ---- belts
+    float itczLat = SR_ItczSeasonFactor * declLag;
+    float la = abs(lat);
+    float moist = RdfWaterAt(lat, lon);
+    float beltLat = lat - itczLat;
+    float beltW2 = SR_BeltWidth2, subOff = 0.0, subW2 = SR_SubWidth2;
+    if (abs(beltLat) < 0.9)
+    {
+        float mer = 0.060 * sin(lon + phA.x) + 0.045 * sin(2.0 * lon + phA.y) + 0.032 * sin(3.0 * lon + phA.z) + 0.022 * sin(4.0 * lon + phA.w);
+        beltLat -= mer + 0.9 * itczLat * (1.0 - moist);
+        float wmv = clamp(1.0 + 0.40 * sin(3.0 * lon + phC.w) + 0.25 * sin(5.0 * lon + phB.x), 0.55, 1.6);
+        beltW2 = SR_BeltWidth2 * wmv * wmv;
+    }
+    else beltLat = 9.0;
+    if (la < 1.3)
+    {
+        subOff = 0.08 * sin(2.0 * lon + phC.x) + 0.06 * sin(3.0 * lon + phC.y) + 0.04 * sin(5.0 * lon + phC.z);
+        subW2 = 0.0256 * (1.4 + 0.5 * sin(4.0 * lon + phD.x));
+    }
+    float belt = exp(-(beltLat * beltLat) / beltW2);
+    float e1 = SR_SubtropicalLatDeg * RDF_DEG + subOff;
+    float sub = exp(-((la - e1) * (la - e1)) / subW2);
+    {
+        float ax = highAx, ay = 0.45 * ax, sum = 0.0;
+        [loop] for (int hemi = 0; hemi < 2; hemi++)
+        {
+            float hsH = hemi == 0 ? 1.0 : -1.0;
+            float latH = hsH * (SR_SubtropicalLatDeg * RDF_DEG + SR_BeltSeasonFactor * hsH * declLag);
+            [loop] for (int k = 0; k < 3; k++)
+            {
+                float dx = RdfWrapPi(lon - RDF_B(12 + hemi * 3 + k)) * R * cosLat - 0.3 * ax;
+                float dy = (lat - latH) * R;
+                float e = dx * dx / (ax * ax) + dy * dy / (ay * ay);
+                if (e < 9.0) sum += exp(-e);
+            }
+        }
+        sub = max(0.4 * sub, min(1.0, sum));
+    }
+    float wBelt = SR_WBeltE * belt - (m == 0 ? 0.5 : 1.0) * SR_WSubE * sub;
+    float envCut = saturate(sub);
+
+    // ---- cyclone templates
+    float asc = 0.0, desc = 0.0, envSum = 0.0;
+    float2 g1 = 0, g2 = 0, g3 = 0;
+    float lap1 = 0.0;
+    [loop] for (int i = 0; i < nT; i++)
+    {
+        int p = o + RDF_TemplateBase + i * RDF_TemplateStride;
+        float4 A = _RdfSlots[p], Bq = _RdfSlots[p + 1];
+        float3 tc = A.xyz;
+        float rot = A.w, L = Bq.x, hs = Bq.y;
+        if (shift != 0.0) tc = RdfMoveVec(tc, shift);
+        int fl = (int)Bq.z;
+        bool sk = (fl & 1) != 0, headOnly = (fl & 2) != 0;
+        float4 fr = RdfFrameVec(pv, tc, R);
+        float4 Cq = _RdfSlots[p + 2], Dq = _RdfSlots[p + 3], Eq = _RdfSlots[p + 4], Fq = _RdfSlots[p + 5];
+        float4 Gq = _RdfSlots[p + 6], Hq = _RdfSlots[p + 7], Iq = _RdfSlots[p + 8], Jq = _RdfSlots[p + 9];
+        if (fr.x < Bq.w || fr.y > Cq.x) continue;
+        float rho = fr.y, bb = fr.z, gamma = fr.w;
+        float bm = hs > 0.0 ? bb : RDF_PI - bb;
+        float bf = bm + rot;
+        float sbf = sin(bf), cbf = cos(bf);
+        float x = rho * sbf, y = rho * cbf;
+        float GM = Cq.y, GO = Cq.z, GD = Cq.w, GF = Dq.x, GB = Dq.y, GS = Dq.z;
+        float amp = Dq.w, pAmp = Eq.x, clipLat = Eq.w;
+        float sTc = Fq.x, cTc = Fq.y, kappa = Fq.z, lc = Fq.w, wc = Gq.x;
+        float sTw = Gq.y, cTw = Gq.z, ds = Gq.w, cc = Hq.x, x0 = Hq.y, lw = Hq.z;
+        float cx = Hq.w, cy = Iq.x, rh = Iq.y, dsAx = Iq.z, dsAy = Iq.w, omg = Jq.x;
+        float envShare = Jq.z;
+
+        float fade = 1.0 - GD;
+        float clip = RdfSmooth(clipLat - 0.2618, clipLat, hs * lat);
+        float frontsOn = headOnly ? 0.0 : fade * clip;
+        // cold-front band
+        float along = x * -sTc + y * -cTc;
+        float n = x * cTc + y * -sTc - kappa * along * along;
+        if (frontsOn > 0.0 && along > -wc && along < lc + wc)
+        {
+            float eL = max(0.25 * wc, minW), eT = max(0.5 * wc, minW);
+            float prof = n >= 0.0 ? 1.0 - RdfSmooth(0.25 * wc, 0.25 * wc + eL, n) : 1.0 - RdfSmooth(0.5 * wc, 0.5 * wc + eT, -n);
+            float taper = RdfSmooth(-0.05 * lc, 0.15 * lc, along) * (1.0 - RdfSmooth(0.85 * lc, lc, along));
+            float fracture = 1.0;
+            if (sk && GF > 0.0)
+            {
+                float fa = along / (0.6 * L);
+                fracture = 1.0 - 0.9 * GF * exp(-fa * fa);
+            }
+            float band = prof * taper * frontsOn * fracture;
+            if (band > 0.0) RdfSlab(asc, amp * band, 0.05, 1.0 - 0.6 * saturate(along / lc), zm);
+        }
+        // warm-front shield
+        float xw = x * sTw + y * cTw, d = x * -cTw + y * sTw;
+        float dc = d - 0.25 * (xw - 0.45 * lw) * (xw - 0.45 * lw) / L;
+        if (frontsOn > 0.0 && xw > -0.35 * L && xw < lw + 0.2 * L && d > -(0.35 * ds + 2.0 * minW))
+        {
+            float q = (xw - x0) / lw;
+            float edge = ds * (1.0 + cc * (1.0 - q * q));
+            float ax0 = (xw - 0.45 * lw) / (0.62 * lw);
+            edge *= 1.0 - 0.45 * min(1.0, ax0 * ax0);
+            if (edge < 0.3 * ds) edge = 0.3 * ds;
+            float rel = d / edge, relRim = dc / edge;
+            float e = minW / edge;
+            float hwA = 0.62 * lw * (1.0 - 0.45 * rel * rel);
+            float axw = (xw - 0.45 * lw) / hwA;
+            float taper = axw < 0.0 ? 1.0 - RdfSmooth(0.35, 1.0, -axw) : 1.0 - RdfSmooth(0.15, 1.0, axw);
+            float eRim = max(0.2, e);
+            float a = amp * RdfSmooth(0.02 - eRim, 0.02, relRim) * (1.0 - RdfSmooth(1.0 - e, 1.0, rel)) * taper * frontsOn;
+            if (a > 0.0) RdfSlab(asc, a, 0.75 * saturate(rel), 1.0, zm);
+        }
+        // head
+        float hx = x - cx, hy = y - cy;
+        float hr = sqrt(hx * hx + hy * hy);
+        float headOn = headOnly ? 1.0 : (GM + GO + GD);
+        if (headOn > 0.0 && hr < rh + 3.0 * (0.25 * rh + minW))
+        {
+            float g = hr / (0.6 * rh);
+            float head = exp(-g * g) * headOn;
+            if (head > 1e-4) RdfSlab(asc, amp * head, 0.05, 1.0, zm);
+        }
+        // Shapiro-Keyser bent-back front and seclusion
+        if (sk && (GB > 0.0 || GS > 0.0))
+        {
+            float rb = 0.7 * rh, wb = max(0.12 * L, minW);
+            float dr = (hr - rb) / wb;
+            if (dr * dr < 16.0)
+            {
+                float start = atan2(-cy, -cx);
+                float ext = min(RDF_TWO_PI, GB * 1.5 * RDF_PI + GS * 0.5 * RDF_PI);
+                float phi = atan2(hy, hx) - start;
+                phi -= RDF_TWO_PI * floor(phi / RDF_TWO_PI);
+                float arc = RdfSmooth(0.0, 0.3, phi) * (1.0 - RdfSmooth(ext - 0.5, ext, phi));
+                float a = 0.8 * amp * exp(-dr * dr) * arc * fade;
+                if (a > 0.0) RdfSlab(asc, a, 0.05, 0.8, zm);
+            }
+            if (GS > 0.0)
+            {
+                float core = 1.0 - RdfSmooth(0.25 * rb, 0.5 * rb, hr);
+                desc = max(desc, 0.6 * GS * core);
+            }
+        }
+        // envelope: a zero-integral pair, summed (CycloneTemplates.Evaluate, P19 round 2)
+        if (headOn > 0.0 || frontsOn > 0.0)
+        {
+            float ea = SR_EnvelopeCoreL * L, eb = SR_EnvelopeRingL * L, r2 = rho * rho;
+            float dog = exp(-r2 / (ea * ea)) - ea * ea / (eb * eb) * exp(-r2 / (eb * eb));
+            float env = dog * (1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho)) * max(headOn, frontsOn);
+            envSum += envShare * amp * env * (1.0 - envCut) * RdfWindowZ(0.05, 0.7, zm);
+        }
+        // dry slot
+        if (!headOnly && (GM + GO + GD) > 0.0)
+        {
+            float al = (x * dsAx + y * dsAy) / L;
+            if (al > 0.0 && al < 1.1)
+            {
+                float perpM = abs(-x * dsAy + y * dsAx - 0.3 * hs * al * al * L);
+                float hwM = (0.08 + 0.3 * sqrt(al)) * L, eD = max(0.5 * hwM, 2.0 * minW);
+                float eA = max(0.2, 2.0 * minW / L);
+                float dsv = (1.0 - RdfSmooth(hwM - eD, hwM, perpM)) * RdfSmooth(0.0, eA, al) * (1.0 - RdfSmooth(1.1 - eA, 1.1, al)) * (GM + GO + GD) * 0.95;
+                desc = max(desc, dsv);
+            }
+        }
+        // warm sector
+        float env15 = exp(-(rho * rho) / (2.25 * L * L));
+        float ws = headOnly ? 0.0 : RdfSmooth(0.0, wc, n) * RdfSmooth(0.0, max(0.35 * ds, 3.0 * minW), -dc) * env15 * fade;
+        if (ws > 0.0) RdfSlab(asc, 0.3 * omg * ws, 0.0, 0.12, zm);
+
+        // pressure bumps, levels 1-3
+        [unroll] for (int k = 1; k < 4; k++)
+        {
+            float tilt = k == 1 ? SR_CycloneLevelTilt1 : (k == 2 ? SR_CycloneLevelTilt2 : SR_CycloneLevelTilt3);
+            float xs = x + tilt * L;
+            float gx = 0.0, gy = 0.0, lap = 0.0;
+            RdfBump(xs, y, cx, cy, 0.6 * L, -pAmp, gx, gy, lap);
+            if (!headOnly)
+            {
+                RdfBump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * pAmp, gx, gy, lap);
+                float bx = 0.5 * lc * -sTc - 0.8 * L * cTc, by = 0.5 * lc * -cTc - 0.8 * L * -sTc;
+                RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp, gx, gy, lap);
+            }
+            float2 dp = 0;
+            if (rho > 1.0)
+            {
+                float dRho = gx * sbf + gy * cbf;
+                float dBeta = hs * rho * (gx * cbf - gy * sbf);
+                float c = rho / R;
+                float tang = dBeta / (R * max(sin(c), 1e-9));
+                float sg = sin(gamma), cg = cos(gamma);
+                dp = float2(dRho * sg + tang * cg, dRho * cg - tang * sg);
+            }
+            if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; }
+            else if (k == 2) g2 += SR_CycloneLevelAmp2 * dp;
+            else g3 += SR_CycloneLevelAmp3 * dp;
+        }
+    }
+    float wFront = SR_WFrontE * (asc + envSum) - SR_WDryE * desc;
+
+    // ---- anticyclones
+    float wHigh = 0.0;
+    [loop] for (int ih = 0; ih < nH; ih++)
+    {
+        int p = o + RDF_HighBase + ih * RDF_HighStride;
+        float4 A = _RdfSlots[p], Bq = _RdfSlots[p + 1];
+        float hLat = A.x, hLon = A.y;
+        if (shift != 0.0 && Bq.y > 0.5) RdfMoveCentre(R, hLat, hLon, RdfSteering(hLat), shift);
+        float dx = RdfWrapPi(lon - hLon) * R * cosLat, dy = (lat - hLat) * R;
+        float ax2 = A.z * A.z, ay2 = A.w * A.w;
+        float e = dx * dx / ax2 + dy * dy / ay2;
+        if (e >= SK_HighCut) continue;
+        float3 g = RdfCompactGauss(e, SK_HighCut);
+        float wgt = g.x;
+        float2 hg = float2(Bq.x * g.y * 2.0 * dx / ax2, Bq.x * g.y * 2.0 * dy / ay2);
+        lap1 += Bq.x * (g.z * (4.0 * dx * dx / (ax2 * ax2) + 4.0 * dy * dy / (ay2 * ay2)) + g.y * (2.0 / ax2 + 2.0 / ay2));
+        g1 += hg;
+        g2 += SR_HighLevelAmp2 * hg;
+        g3 += SR_HighLevelAmp3 * hg;
+        if (Bq.y > 0.5) wHigh -= (m == 0 ? 0.5 : 1.0) * SR_WHighE * Bq.z * wgt;
+    }
+
+    // ---- tropical cyclones
+    float wTc = 0.0, zetaTc = 0.0;
+    float2 t1 = 0, t2 = 0, t3 = 0;
+    [loop] for (int ic = 0; ic < nC; ic++)
+    {
+        int p = o + RDF_TcBase + ic * RDF_TcStride;
+        float4 A = _RdfSlots[p], Bq = _RdfSlots[p + 1], Cq = _RdfSlots[p + 2], Dq = _RdfSlots[p + 3];
+        float3 cc = A.xyz;
+        if (shift != 0.0) cc = RdfMoveVec(cc, shift);
+        float hsC = Bq.x, rmwE = Bq.y, dpE = Bq.z, bH = Bq.w, win = Cq.x;
+        int bands = (int)Cq.y;
+        float kS = Cq.z, phi0 = Cq.w, outer = Dq.x, rmwM = Dq.y, reach = Dq.z, fAbs = Dq.w;
+        float4 fr = RdfFrameVec(pv, cc, R);
+        if (fr.x < cos(min(RDF_PI, reach / R))) continue;
+        float r = fr.y, bearing = fr.z, gamma = fr.w;
+        float taper = 1.0 - RdfSmooth((1.0 - SR_TcPressureTaper) * reach, reach, r);
+        win *= taper;
+        float rn = r / rmwM;
+        float ew = (rn - 1.0) / SR_TcEyewallWidth;
+        float eyewall = SR_WTcEyewallE * exp(-ew * ew);
+        float eye = SR_WTcEyeE * (1.0 - RdfSmooth(SR_TcEyeIn, SR_TcEyeOut, rn));
+        float psi = RDF_HALF_PI - bearing;
+        if (hsC < 0.0) psi = -psi;
+        float band = 0.0;
+        [loop] for (int kb = 0; kb < bands; kb++)
+        {
+            float ampB = kb == 0 ? 1.0 : SR_TcSecondaryBandAmp;
+            float v = RdfLogSpiral(r, psi, outer, kS, phi0 + RDF_TWO_PI * kb / bands, SR_TcBandTurns * RDF_PI, minWL2) * ampB;
+            if (v > band) band = v;
+        }
+        band *= RdfSmooth(SR_TcBandStartLo, SR_TcBandStartHi, r / rmwM);
+        float bandW = SR_WTcBandE * band;
+        wTc += win * (eyewall + eye + (m == 2 ? SR_TcBandJetShare : 1.0) * bandW);
+        float rE = r * Sh;
+        float vBody = RdfHolland(rE, rmwE, bH, dpE, fAbs) * SF * taper;
+        float sg = sin(gamma), cg = cos(gamma);
+        float tE = -cg * hsC, tN = sg * hsC;
+        float inflow = SR_TcInflowDeg * RDF_DEG, ci = cos(inflow), si = sin(inflow);
+        t1 += SR_TcLevelFactor1 * vBody * float2(ci * tE - si * sg, ci * tN - si * cg);
+        t2 += SR_TcLevelFactor2 * vBody * float2(tE, tN);
+        t3 += SR_TcLevelFactor3 * vBody * float2(tE, tN);
+        float rv = rE > 100.0 ? rE : 100.0;
+        float hv = 0.01 * rv;
+        float v0 = RdfHolland(rv, rmwE, bH, dpE, fAbs);
+        float dv = (RdfHolland(rv + hv, rmwE, bH, dpE, fAbs) - RdfHolland(rv - hv, rmwE, bH, dpE, fAbs)) / (2.0 * hv);
+        zetaTc += (dv + v0 / rv) * hsC * win;
+    }
+
+    // ---- MCS and squall lines
+    float mcs = 0.0;
+    [loop] for (int im = 0; im < nM; im++)
+    {
+        int p = o + RDF_McsBase + im * RDF_McsStride;
+        float4 A = _RdfSlots[p], Bq = _RdfSlots[p + 1], Cq = _RdfSlots[p + 2];
+        float mLat = A.x, mLon = A.y;
+        if (shift != 0.0) RdfMoveCentre(R, mLat, mLon, RdfSteering(mLat), shift);
+        float dx = RdfWrapPi(lon - mLon) * R * cosLat, dy = (lat - mLat) * R;
+        float ca = A.z, sa = A.w, asp = Bq.x, rad = Bq.y, stv = Bq.z;
+        float reachM = SR_McsReach * rad * asp;
+        if (dx * dx + dy * dy > reachM * reachM) continue;
+        float invAlong = 1.0 / (rad * asp), invAcross = asp / rad;
+        float px = (dx * ca + dy * sa) * invAlong, py = (-dx * sa + dy * ca) * invAcross;
+        float r2 = px * px + py * py;
+        float v;
+        if (m == 0)
+        {
+            float r2L = r2;
+            if (Bq.w > 0.5)
+            {
+                float dxL = dx - Cq.x * SR_SquallLeadShare * rad / asp;
+                float qx = (dxL * ca + dy * sa) * invAlong, qy = (-dxL * sa + dy * ca) * invAcross;
+                r2L = qx * qx + qy * qy;
+            }
+            v = stv * exp(-r2L);
+        }
+        else v = stv * exp(-r2 / (m == 1 ? 1.44 : 2.56));
+        if (v > mcs) mcs = v;
+    }
+
+    // ---- balanced flow + climatological wind + TC
+    float fCap = 2.0 * omegaE * sin(SR_CoriolisCapDeg * RDF_DEG);
+    float f0 = 2.0 * omegaE * sinLat;
+    float fe = f0 / (f0 * f0 + fCap * fCap);
+    float vsat = SR_SaturationJetFactor * SR_JetSpeedE;
+    float hsP = lat < 0.0 ? -1.0 : 1.0;
+    float jetDeg = SR_JetLatDeg + SR_BeltSeasonFactor * hsP * declLag / RDF_DEG;
+    float dd = la / RDF_DEG;
+    float tt = (dd - SR_TradeLatDeg) / SR_TradeWidthDeg, wwv = (dd - jetDeg) / SR_WesterlyWidthDeg;
+    float pp = (dd - SR_PolarEasterlyLatDeg) / SR_PolarEasterlyWidthDeg;
+    float et = exp(-tt * tt);
+    float u0 = -SR_TradeSteerE * et + SR_WesterlySurfaceE * exp(-wwv * wwv) - SR_PolarEasterlyE * exp(-pp * pp);
+    float v0c = -(2.0 * RdfSmooth(-2.0 * RDF_DEG, 2.0 * RDF_DEG, lat) - 1.0) * SR_TradeEquatorwardE * et;
+    float jw = (dd - jetDeg) / SR_JetWidthDeg;
+    float jet = SR_JetSpeedE * exp(-jw * jw);
+    float2 b1 = RdfBalanced(g1.x, g1.y, Sh, SR_AirDensityE, fe, vsat);
+    float2 b2 = RdfBalanced(g2.x, g2.y, Sh, SR_AirDensityE, fe, vsat);
+    float2 b3 = RdfBalanced(g3.x, g3.y, Sh, SR_AirDensityE, fe, vsat);
+    float2 w1 = float2(SF * (SR_LevelSurfaceFactor1 * u0 + SR_LevelJetFactor1 * jet) + SF * b1.x + t1.x, SF * (SR_LevelSurfaceFactor1 * v0c) + SF * b1.y + t1.y);
+    float2 w2 = float2(SF * (SR_LevelSurfaceFactor2 * u0 + SR_LevelJetFactor2 * jet) + SF * b2.x + t2.x, SF * b2.y + t2.y);
+    float2 w3 = float2(SF * (SR_LevelSurfaceFactor3 * u0 + SR_LevelJetFactor3 * jet) + SF * b3.x + t3.x, SF * b3.y + t3.y);
+    if (m == 0) wind = w1;
+    else if (m == 1) wind = w2 + (w3 - w2) * RDF_B(26);
+    else wind = w3;
+
+    // ---- Ekman pumping
+    float fE = 2.0 * omegaE * sinLat;
+    float af = max(abs(fE), fCap);
+    float lapE = lap1 / (Sh * Sh);
+    float ek = sqrt(SR_EkmanViscosityE / (2.0 * af));
+    float wEk = WF * ek * (lapE / (SR_AirDensityE * af) + zetaTc * hsP);
+    float zetaGeo = lapE / (SR_AirDensityE * af);
+
+    // ---- orographic lift
+    float wOro = 0.0;
+    if ((flags & 2) != 0 && m < 2)
+    {
+        float hh = RdfHEffAt(lat, lon);
+        if (hh > 0.0)
+        {
+            float dLon = texelM / (R * max(cosLat, 1e-6)), dLat = texelM / R;
+            float dhdx = (RdfHEffAt(lat, lon + dLon) - RdfHEffAt(lat, lon - dLon)) / (2.0 * texelM);
+            float dhdy = (RdfHEffAt(lat + dLat, lon) - RdfHEffAt(lat - dLat, lon)) / (2.0 * texelM);
+            float uE = sqrt(w1.x * w1.x + w1.y * w1.y) * Sh / St;
+            float fr = uE / (SR_BruntE * hh * Sv);
+            wOro = min(1.0, fr) * (w1.x * dhdx + w1.y * dhdy);
+        }
+    }
+
+    float share = m == 0 ? 1.0 : (m == 1 ? 0.5 : 0.0);
+    w = (wFront + wBelt + wHigh + wTc + mcs) * WF + share * (wEk + wOro);
+    // the global mass balance (Skeleton.Balance; header floats 5-7)
+    float comp = m == 0 ? h1.y : (m == 1 ? h1.z : h1.w);
+    w -= comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+    zetaAbs = (abs(zetaGeo) + abs(zetaTc)) * St;
+}
+
+#endif

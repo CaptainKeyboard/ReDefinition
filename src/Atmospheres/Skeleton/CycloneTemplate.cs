@@ -461,17 +461,36 @@ namespace ReDefinition.Atmospheres.Skeleton
         }
 
         // Gaussian bump amp exp(-|p - q|^2 / w^2): value, frame gradient and frame Laplacian [OLD ST 372-381 + Laplacian, NEW for Ekman]
+        // P19 round 2 (smooth wind): the bump is COMPACT and C1, g(e) = exp(-e) - exp(-Ec) (1 + Ec - e) for e < Ec, 0 beyond (g(Ec) = 0,
+        // g'(Ec) = 0), Ec = BumpCut = 6.25 (2.5 widths), so its support ends inside the template's cull (CullRho >= 4 L, the westward tilt
+        // 0.3 L included) and the old hard cuts (e > 16 here, CullRho in Pressure: e ~ 9 for the ridge) left no step in the wind.
+        internal const double BumpCut = 6.25;
+
+        internal static void CompactGauss(double e, double ec, out double g, out double g1, out double g2)
+        {
+            if (e >= ec)
+            {
+                g = g1 = g2 = 0.0;
+                return;
+            }
+            double ex = DMath.Exp(-e), ee = DMath.Exp(-ec);
+            g = ex - ee * (1.0 + ec - e);
+            g1 = ee - ex;
+            g2 = ex;
+        }
+
         private static void Bump(double x, double y, double qx, double qy, double w, double amp, ref double p, ref double gx, ref double gy, ref double lap)
         {
             double dx = x - qx, dy = y - qy;
             double w2 = w * w;
             double e = (dx * dx + dy * dy) / w2;
-            if (e > 16.0) return;
-            double v = amp * DMath.Exp(-e);
-            p += v;
-            gx += -2.0 * dx / w2 * v;
-            gy += -2.0 * dy / w2 * v;
-            lap += v * (4.0 * e - 4.0) / w2;
+            if (e >= BumpCut) return;
+            double g, g1, g2;
+            CompactGauss(e, BumpCut, out g, out g1, out g2);
+            p += amp * g;
+            gx += amp * g1 * 2.0 * dx / w2;
+            gy += amp * g1 * 2.0 * dy / w2;
+            lap += amp * (g2 * 4.0 * e / w2 + g1 * 4.0 / w2);
         }
 
         // THE TEMPLATE'S PRESSURE (Pa, reference amplitudes) at a place [OLD ST 575-596]: the low at C, the ridge east of T, the trough behind

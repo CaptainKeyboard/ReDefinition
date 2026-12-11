@@ -1,0 +1,344 @@
+// S0 P19 GPU RDF MOISTURE AND KEYFRAMES (S0-PLAN P19; P2-v4 4.0 point 2, 4.1). One thread per grid-L0 texel traces the three moisture
+// levels' back trajectories over the skeleton (RdfSkeleton.cginc) and writes the arrival relative humidity per level and the pattern
+// velocity u_p. HLSL twin of src/Atmospheres/Moisture/RdfTrace.cs (double CPU twin; the same steps in float).
+// Host: src/Atmospheres/Moisture/RdfKeyframeGpu.cs (slots, schedule, slices). Player: p19-rdf-parity (tests/WeatherPlayer).
+//
+// Kernel RdfKeyframe: thread i handles position _RdfDispatch.z + i (< _RdfDispatch.z + _RdfDispatch.w); the texel is that position
+// (keyframe mode, _RdfMode.x 0) or _RdfList[position] (list mode, the parity run); results go to _RdfOut / _RdfOutUp at the texel (keyframe
+// mode) or at the position (list mode). _RdfMode.y 1: _RdfDebug[position x 3 + level] = (origin lat, origin lon, origin z_E, arrival q).
+#pragma kernel RdfKeyframe
+
+#include "RdfSkeleton.cginc"
+
+// ---- RdfReference
+#define RDF_TsEquatorK 300.0
+#define RDF_TsContrastK 45.0
+#define RDF_LapseRateKPerM 0.0065
+#define RDF_BarometricExponent 5.2559
+#define RDF_SurfacePressureHpa 1013.25
+#define RDF_TropopauseE 11000.0
+#define RDF_BoltonA 6.112
+#define RDF_BoltonB 17.67
+#define RDF_BoltonC 243.5
+#define RDF_Epsilon 0.622
+#define RDF_BlDepthE 1500.0
+#define RDF_BlEdgeE 500.0
+#define RDF_RhEqWater 0.85
+#define RDF_RhEqLand 0.55
+#define RDF_RhClimWater 0.80
+#define RDF_RhClimLand 0.65
+#define RDF_RhClimDrop 0.40
+#define RDF_RhClimW 0.15
+#define RDF_RhClimW0E 0.02
+#define RDF_RhClimMin 0.05
+#define RDF_RhClimMax 0.95
+#define RDF_LevelGroundClearE 1000.0
+#define RDF_VortexStepShare 0.1
+#define RDF_MaxSubsteps 32
+#define RDF_StepTolTexel 0.125
+#define RDF_StepGate 4.0
+#define RDF_StepQuantum 256.0
+
+// per step: (dt body s, start, midpoint, end lattice offsets)
+StructuredBuffer<float4> _RdfSteps;
+StructuredBuffer<uint> _RdfList;
+RWStructuredBuffer<float4> _RdfOut;
+RWStructuredBuffer<float2> _RdfOutUp;
+RWStructuredBuffer<float4> _RdfDebug;
+// x: keyframe lattice index mod RDF_SlotCount (>= 0), y: steps, z: first position, w: positions in this slice
+int4 _RdfDispatch;
+// x: list mode, y: debug
+int4 _RdfMode;
+
+float RdfQs(float lat, float zE)
+{
+    float z = clamp(zE, 0.0, RDF_TropopauseE);
+    float s = sin(lat);
+    float ts = RDF_TsEquatorK - RDF_TsContrastK * s * s;
+    float t = ts - RDF_LapseRateKPerM * z;
+    float tc = t - 273.15;
+    float es = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
+    float p = RDF_SurfacePressureHpa * pow(t / ts, RDF_BarometricExponent);
+    return RDF_Epsilon * es / (p - (1.0 - RDF_Epsilon) * es);
+}
+
+float RdfLevelRef(int m) { return m == 0 ? 1000.0 : (m == 1 ? 5000.0 : 9000.0); }
+
+float RdfArrivalZ(int m, float hE)
+{
+    float h = max(hE, 0.0);
+    float z = m == 0 ? h + RdfLevelRef(0) : max(RdfLevelRef(m), h + RDF_LevelGroundClearE);
+    return min(z, RDF_TropopauseE);
+}
+
+float RdfClimateRh(float zE, float water, float wE)
+{
+    float r0 = RDF_RhClimLand + (RDF_RhClimWater - RDF_RhClimLand) * saturate(water);
+    float r = r0 - RDF_RhClimDrop * zE / RDF_TropopauseE + RDF_RhClimW * RdfTanh(wE / RDF_RhClimW0E);
+    return clamp(r, RDF_RhClimMin, RDF_RhClimMax);
+}
+
+// the window W (body s) of the schedule
+float _RdfWindow;
+
+// quantised substep inputs (RdfTrace.Quantise / Count)
+float RdfQuantise(float x) { return floor(x * RDF_StepQuantum + 0.5) / RDF_StepQuantum; }
+int RdfCount(float x) { return (int)clamp(ceil(RdfQuantise(x)), 1.0, (float)RDF_MaxSubsteps); }
+
+int RdfSlotOf(int offset)
+{
+    int s = (_RdfDispatch.x - offset) % RDF_SlotCount;
+    return s < 0 ? s + RDF_SlotCount : s;
+}
+
+// ---- the sphere (P16's Sphere in float; frame: z north, x lon 0, y lon +90)
+float3 RdfTangent(float3 p, float e, float n)
+{
+    float r = sqrt(p.x * p.x + p.y * p.y);
+    float3 E = r > 1e-12 ? float3(-p.y / r, p.x / r, 0.0) : float3(0.0, 1.0, 0.0);
+    float3 N = cross(p, E);
+    return E * e + N * n;
+}
+
+float3 RdfMove(float3 p, float3 v, float dt, float R)
+{
+    float3 t = v - p * dot(p, v);
+    float sp = length(t);
+    if (sp == 0.0 || dt == 0.0) return p;
+    float a = sp * dt / R;
+    return normalize(p * cos(a) + t / sp * sin(a));
+}
+
+float3 RdfCarry(float3 a, float3 b, float3 v)
+{
+    float3 k = cross(a, b);
+    float s = length(k);
+    if (s == 0.0) return v;
+    k /= s;
+    float ang = atan2(s, dot(a, b));
+    float c = cos(ang), sn = sin(ang);
+    return v * c + cross(k, v) * sn + k * (dot(k, v) * (1.0 - c));
+}
+
+void RdfLatLon(float3 p, out float lat, out float lon)
+{
+    lat = atan2(p.z, sqrt(p.x * p.x + p.y * p.y));
+    lon = atan2(p.y, p.x);
+}
+
+// a stage of step (start, mid, end offsets in st) at rel = its age minus the step's start age (SkeletonRdfField.Slots): on a lattice stage
+// that stage; between two, both (every tracked system moved by the steering to the stage's UT) interpolated linearly
+void RdfStage(float4 st, float rel, float3 p, int m, out float2 wind, out float w, out float zeta)
+{
+    float lat, lon;
+    RdfLatLon(p, lat, lon);
+    float u = rel / st.x * 2.0;
+    int a, b;
+    float t;
+    if (u <= 0.0) { a = 0; b = 0; t = 0.0; }
+    else if (u >= 2.0) { a = 2; b = 2; t = 0.0; }
+    else
+    {
+        a = u < 1.0 ? 0 : 1;
+        t = u - a;
+        b = t > 0.0 ? a + 1 : a;
+    }
+    // one call site of the skeleton (code size): q 0 reads slot a, q 1 slot b; the result is A + (B - A) t as on the CPU
+    wind = 0;
+    w = 0.0;
+    zeta = 0.0;
+    int count = b != a ? 2 : 1;
+    [loop] for (int q = 0; q < count; q++)
+    {
+        int s = q == 0 ? a : b;
+        float slotRel = 0.5 * s * st.x;
+        int off = s == 0 ? (int)st.y : (s == 1 ? (int)st.z : (int)st.w);
+        float2 wq;
+        float w1, z1;
+        SkelEval(RdfSlotOf(off), p, lat, lon, m, slotRel - rel, wq, w1, z1);
+        if (q == 0) { wind = wq; w = w1; zeta = z1; }
+        else
+        {
+            wind += (wq - wind) * t;
+            w += (w1 - w) * t;
+            zeta += (z1 - zeta) * t;
+        }
+    }
+}
+
+// ONE LEVEL'S BACK TRAJECTORY AND ARRIVAL RH (RdfTrace.Trace in float)
+float RdfTraceLevel(float latA, float lonA, int m, int dbg)
+{
+    float R = RDF_B(0), Sv = RDF_B(2), St = RDF_B(3), tau = RDF_B(27);
+    float3 p = float3(cos(latA) * cos(lonA), cos(latA) * sin(lonA), sin(latA));
+    float lat = latA, lon = lonA;
+    float z = RdfArrivalZ(m, RdfHEffAt(lat, lon) * Sv);
+    float qsArr = RdfQs(lat, z);
+    float cC = 1.0, cA = 1.0, cB = 0.0;
+    int n = _RdfDispatch.y;
+    // ONE EVENT LOOP, ONE SKELETON CALL SITE (fxc inlines every call: four call sites took over an hour to compile). Each iteration
+    // evaluates one stage and acts by phase: 0 the step's start (k1), 1 the full step's midpoint (k2 or the substep decision), 2 a
+    // substep's start, 3 a substep's midpoint (the move), 4 the origin (the start value). The arithmetic is RdfTrace.Trace's.
+    int j = 0, phase = 0, ns = 1, i = 0;
+    float4 st = _RdfSteps[0];
+    float h = st.x, zeta = 0.0, q = 0.0, tol = 0.0;
+    float texelM = 0.5 * RDF_PI * R / RDF_CUBE_N;
+    float2 w2F = 0;
+    float w2Fw = 0.0;
+    float3 k1v = 0, k2v = 0, pmFull = p, pm = p, pFull = p, pq = p, p1 = p, pq2 = p;
+    // phases: 0 start, 1 full midpoint, 5/6/7 the two half steps of the step-doubling estimate (stages at dt/4, dt/2, 3 dt/4), 2 a
+    // substep's start, 3 a substep's midpoint, 4 the origin (RdfTraceFloat has the same loop in C#)
+    [loop] for (int guard = 0; guard < 16384; guard++)
+    {
+        float dt = st.x;
+        float3 pe = phase == 1 ? pmFull : (phase == 3 ? pm : (phase == 5 ? pq : (phase == 6 ? p1 : (phase == 7 ? pq2 : p))));
+        float rel = phase == 0 ? 0.0 : (phase == 1 ? 0.5 * dt : (phase == 2 ? i * h : (phase == 3 ? i * h + 0.5 * h
+            : (phase == 5 ? 0.25 * dt : (phase == 6 ? 0.5 * dt : (phase == 7 ? 0.75 * dt : dt))))));
+        float2 wv;
+        float wvw, zv;
+        RdfStage(st, rel, pe, m, wv, wvw, zv);
+        if (phase == 4)
+        {
+            // the start value at the origin (the last step's end stage)
+            float q0 = RdfClimateRh(z, RdfWaterAt(lat, lon), wvw * Sv / St) * RdfQs(lat, z);
+            q = min(cC, cA * q0 + cB);
+            break;
+        }
+        bool apply = false, decide = false;
+        float2 aw = wv;
+        float aww = wvw;
+        if (phase == 0)
+        {
+            zeta = zv;
+            k1v = RdfTangent(p, wv.x, wv.y);
+            pmFull = RdfMove(p, k1v, -0.5 * dt, R);
+            phase = 1;
+        }
+        else if (phase == 1)
+        {
+            // the vortex rule and the step controller (RdfTrace.ErrorSubsteps), inputs quantised
+            w2F = wv;
+            w2Fw = wvw;
+            k2v = RdfCarry(pmFull, p, RdfTangent(pmFull, wv.x, wv.y));
+            float dk = length(k2v - k1v);
+            tol = RDF_StepTolTexel * texelM * dt / _RdfWindow;
+            ns = RdfCount(dt * max(zeta, zv) / (RDF_VortexStepShare * 4.0 * RDF_PI));
+            if (RdfQuantise(dk * dt / (RDF_StepGate * tol)) > 1.0)
+            {
+                pFull = RdfMove(p, k2v, -dt, R);
+                pq = RdfMove(p, k1v, -0.25 * dt, R);
+                phase = 5;
+            }
+            else decide = true;
+        }
+        else if (phase == 5)
+        {
+            p1 = RdfMove(p, RdfCarry(pq, p, RdfTangent(pq, wv.x, wv.y)), -0.5 * dt, R);
+            phase = 6;
+        }
+        else if (phase == 6)
+        {
+            pq2 = RdfMove(p1, RdfTangent(p1, wv.x, wv.y), -0.25 * dt, R);
+            phase = 7;
+        }
+        else if (phase == 7)
+        {
+            float3 p2 = RdfMove(p1, RdfCarry(pq2, p1, RdfTangent(pq2, wv.x, wv.y)), -0.5 * dt, R);
+            float e = atan2(length(cross(pFull, p2)), dot(pFull, p2)) * R;
+            ns = max(ns, RdfCount(sqrt(4.0 * e / (3.0 * tol))));
+            decide = true;
+        }
+        else if (phase == 2)
+        {
+            pm = RdfMove(p, RdfTangent(p, wv.x, wv.y), -0.5 * h, R);
+            phase = 3;
+        }
+        else apply = true;
+        if (decide)
+        {
+            h = dt / ns;
+            i = 0;
+            if (ns == 1)
+            {
+                pm = pmFull;
+                aw = w2F;
+                aww = w2Fw;
+                apply = true;
+            }
+            else
+            {
+                pm = RdfMove(p, k1v, -0.5 * h, R);
+                phase = 3;
+            }
+        }
+        if (!apply) continue;
+        wv = aw;
+        wvw = aww;
+        // ONE (SUB)STEP from p with the midpoint pm and its wind wv, w wvw: the cap at the newer node, RK2 backward, the parcel height, the
+        // source over the interval
+        cC = min(cC, cA * RdfQs(lat, z) + cB);
+        float3 k2 = RdfCarry(pm, p, RdfTangent(pm, wv.x, wv.y));
+        float3 pn = RdfMove(p, k2, -h, R);
+        float latM, lonM, latN, lonN;
+        RdfLatLon(pm, latM, lonM);
+        RdfLatLon(pn, latN, lonN);
+        float hN = RdfHEffAt(latN, lonN) * Sv;
+        float zN = z - wvw * Sv * h;
+        zN = min(max(zN, max(hN, 0.0)), RDF_TropopauseE);
+        float zMid = 0.5 * (z + zN);
+        float hM = RdfHEffAt(latM, lonM) * Sv;
+        float beta = 1.0 - RdfSmooth(RDF_BlDepthE, RDF_BlDepthE + RDF_BlEdgeE, zMid - hM);
+        float a = exp(-beta * h / tau);
+        float rhEq = RDF_RhEqLand + (RDF_RhEqWater - RDF_RhEqLand) * saturate(RdfWaterAt(latM, lonM));
+        float b = (1.0 - a) * rhEq * RdfQs(latM, zMid);
+        cB = cA * b + cB;
+        cA = cA * a;
+        p = pn;
+        lat = latN;
+        lon = lonN;
+        z = zN;
+        i++;
+        if (i < ns) phase = 2;
+        else
+        {
+            j++;
+            if (j < n)
+            {
+                st = _RdfSteps[j];
+                phase = 0;
+            }
+            else
+            {
+                st = _RdfSteps[n - 1];
+                phase = 4;
+            }
+        }
+    }
+    if (_RdfMode.y != 0) _RdfDebug[dbg] = float4(lat, lon, z, q);
+    return q / qsArr;
+}
+
+[numthreads(64, 1, 1)]
+void RdfKeyframe(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _RdfDispatch.w) return;
+    int pos = _RdfDispatch.z + i;
+    uint texel = _RdfMode.x != 0 ? _RdfList[pos] : (uint)pos;
+    // the texel centre (L0Cube.Direction; L0 frame y north)
+    uint face = texel / (uint)(RDF_CUBE_N * RDF_CUBE_N);
+    uint rest = texel - face * (uint)(RDF_CUBE_N * RDF_CUBE_N);
+    uint row = rest / (uint)RDF_CUBE_N, col = rest - row * (uint)RDF_CUBE_N;
+    float a = tan(RDF_PI / 4.0 * ((col + 0.5) / RDF_CUBE_N * 2.0 - 1.0)), b = tan(RDF_PI / 4.0 * ((row + 0.5) / RDF_CUBE_N * 2.0 - 1.0));
+    float3 d = normalize(RDF_AXIS[face] + a * RDF_E1[face] + b * RDF_E2[face]);
+    float lat = asin(clamp(d.y, -1.0, 1.0)), lon = atan2(d.z, d.x);
+    float4 rh = 0;
+    [loop] for (int m = 0; m < 3; m++)
+    {
+        float v = RdfTraceLevel(lat, lon, m, pos * 3 + m);
+        if (m == 0) rh.x = v; else if (m == 1) rh.y = v; else rh.z = v;
+    }
+    int outIndex = _RdfMode.x != 0 ? pos : (int)texel;
+    _RdfOut[outIndex] = rh;
+    _RdfOutUp[outIndex] = RdfSteering(lat);
+}
