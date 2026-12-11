@@ -11,6 +11,7 @@
 
 #include "CloudMarchCore.cginc"
 #include "FieldQueryProcedural.cginc"   // FqPart, FieldQueryCombine, the vertical box fraction (and the tiles' bindings the FS5 N reads)
+#include "I1Shared.cginc"               // S0 P17: the terrain transform (TtInverse, TtForward, TtRock, TtSlabBound)
 
 #define FS_TYPES 2
 #define FS_PI 3.14159265
@@ -75,6 +76,37 @@ float3 FieldLocalDir(float3 d)
 float4 FieldMap(float2 xy)
 {
     return _FsMap.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+}
+
+// S0 P17 THE VERTICAL MAP (twin src/Atmospheres/DensityField/FieldVerticalMap.cs; S0-PLAN P17): on the weather map's grid (_FsMapRect),
+// RGBAHalf (delta_0, delta_1: the types' base offsets; h_eff; Delta = h_real - h_eff), bilinear; _FsVertInfo x = 1 on (0: the flat field
+// of FS1-FS20, no read), y the blend depth H_b (m). Off: (0, 0, ground, 0), the identity.
+Texture2D<float4> _FsVert;
+float4 _FsVertInfo;
+
+float4 FieldVert(float2 xy)
+{
+    [branch]
+    if (_FsVertInfo.x > 0.5)
+        return _FsVert.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    return float4(0.0, 0.0, _FqVertical.y, 0.0);
+}
+
+// The light volume's frame (type 0's; twin FieldVerticalMap.FrameZ / RealZ): z_v = TtInverse(z) - delta_0, and back. Off: z.
+float FieldFrameZ(float2 xy, float z)
+{
+    [branch]
+    if (!(_FsVertInfo.x > 0.5)) return z;
+    float4 vm = FieldVert(xy);
+    return TtInverse(z, vm.z, vm.w, _FsVertInfo.y) - vm.x;
+}
+
+float FieldRealZ(float2 xy, float zv)
+{
+    [branch]
+    if (!(_FsVertInfo.x > 0.5)) return zv;
+    float4 vm = FieldVert(xy);
+    return TtForward(zv + vm.x, vm.z, vm.w, _FsVertInfo.y);
 }
 
 float2 FieldRot(float2 q, float c, float s)

@@ -36,7 +36,7 @@ namespace ReDefinition.Tests.Atmospheres.BodyParameters
 
         // The game's 1 deg heights of the home body (row 0 = south, column 0 = longitude -180, texel centres) at the L0 texel centres
         // (nearest 1 deg cell).
-        private static float[] HomeHeights()
+        internal static float[] HomeHeights()
         {
             if (homeHeights != null) return homeHeights;
             string path = Path.Combine(RepoRoot(), "tests", "data", "recon", "dumps", "run1-heights-Kerbin.json");
@@ -62,7 +62,7 @@ namespace ReDefinition.Tests.Atmospheres.BodyParameters
             return BitConverter.ToInt32(BitConverter.GetBytes(v), 0);
         }
 
-        private static TerrainRaster HomeRaster()
+        internal static TerrainRaster HomeRaster()
         {
             return new TerrainRaster("Home", true, (float[])HomeHeights().Clone());
         }

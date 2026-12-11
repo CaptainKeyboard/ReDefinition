@@ -746,6 +746,13 @@ namespace ReDefinition.WeatherPlayer
             // Accumulate reads the map (the band of the cloud shift); an unbound texture drops the whole dispatch
             foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
                 cs.SetTexture(kern, "_FsMap", map);
+            // S0 P17 the vertical map (FieldHostRenderer.VerticalTexture: the field's, or a 1 x 1 stand-in with the map off)
+            Vector4 vertInfo;
+            Texture2D vert = ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.VerticalTexture(f, out vertInfo);
+            owned.Add(vert);
+            foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
+                cs.SetTexture(kern, "_FsVert", vert);
+            cs.SetVector("_FsVertInfo", vertInfo);
 
             int nt = f.Types.Length;
             var layer = new Vector4[nt];

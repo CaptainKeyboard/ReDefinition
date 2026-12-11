@@ -1,0 +1,8 @@
+# S0 package P17 (grid and I1 layout): the I1 grid-L0 record layout and the shared twins of the terrain transform, W(z) and the overlap
+# rule (engine-free, src/Atmospheres/WeatherState), the bilinear L0-cube read of P11's raster, and their HLSL includes (I1Shared.cginc is
+# included by CloudDensityField.cginc; I1Record.cginc has no reader before P20). The field's vertical map itself
+# (src/Atmospheres/DensityField/FieldVerticalMap.cs) comes through FS1.txt.
+src/Atmospheres/WeatherState/*.cs
+src/Atmospheres/BodyParameters/Raster/L0CubeSampler.cs
+unity/Assets/ReDefinitionAtmospheres/**/I1Shared.cginc
+unity/Assets/ReDefinitionAtmospheres/**/I1Record.cginc

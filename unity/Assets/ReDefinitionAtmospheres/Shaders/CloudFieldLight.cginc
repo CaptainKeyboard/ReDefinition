@@ -109,15 +109,16 @@ float FieldLightMu0(float3 l)
     return max(l.z, _FsLightPath.w);
 }
 
-// The paths from z along l up to z_top and down to z_base (twin FieldLight.PathUpM / PathDownM).
-float FieldLightPathUp(float z, float3 l)
+// The paths from p along l up to z_top and down to z_base (twin FieldLight.PathUpM / PathDownM); S0 P17: z_top / z_base are the volume's
+// frame heights carried to real heights above p.xy (FieldRealZ; twin FieldLightVolume.TopRealM / BaseRealM).
+float FieldLightPathUp(float3 p, float3 l)
 {
-    return clamp((_FsLvZ.y - z) / FieldLightMu0(l), 0.0, _FsLvFill.w);
+    return clamp((FieldRealZ(p.xy, _FsLvZ.y) - p.z) / FieldLightMu0(l), 0.0, _FsLvFill.w);
 }
 
-float FieldLightPathDown(float z, float3 l)
+float FieldLightPathDown(float3 p, float3 l)
 {
-    return clamp((z - _FsLvZ.x) / FieldLightMu0(l), 0.0, _FsLvFill.w);
+    return clamp((p.z - FieldRealZ(p.xy, _FsLvZ.x)) / FieldLightMu0(l), 0.0, _FsLvFill.w);
 }
 
 // ---------------------------------------------------------------- the cascaded volume
@@ -142,7 +143,7 @@ float FieldLvFillFoot(int c, float2 xy)
 float3 FieldLvFillTau(float3 p, float vox)
 {
     float3 l = FieldLightDir();
-    float pu = FieldLightPathUp(p.z, l), pd = FieldLightPathDown(p.z, l);
+    float pu = FieldLightPathUp(p, l), pd = FieldLightPathDown(p, l);
     float step = min(vox, FS_LV_FILL_SLICES * (_FsLvZ.y - _FsLvZ.x) / _FsLvGrid.w / FieldLightMu0(l));
     int cap = clamp((int)(_FsLvFill.z + 0.5), 1, FS_LV_FILL_TAPS_MAX);
     int nu = pu > 0.0 ? clamp((int)ceil(pu / step), 1, cap) : 0;
@@ -240,7 +241,8 @@ float3 FieldLvSample(int c, float3 q)
     float nz = _FsLvGrid.w;
     float2 uv = (q.xy - o.xy) / (o.z * _FsLvGrid.z);
     float dz = (_FsLvZ.y - _FsLvZ.x) / nz;
-    float gz = clamp((q.z - _FsLvZ.x) / dz - 0.5, 0.0, nz - 1.0);
+    // S0 P17: the slice coordinate in the volume's frame (FieldFrameZ; twin FieldLightVolume.ReadStored)
+    float gz = clamp((FieldFrameZ(q.xy, q.z) - _FsLvZ.x) / dz - 0.5, 0.0, nz - 1.0);
     float4 s = _FsLv.SampleLevel(fs_linear_clamp_sampler, float3(uv, ((float)c * nz + gz + 0.5) / (nz * _FsLvGrid.y)), 0);
     return float3(-_FsLvZ.w * log(max(s.xy, FS_LV_MIN_STORED)), s.z);
 }
@@ -266,7 +268,7 @@ float3 FieldLvRead(float3 q, float level)
                         (f > 0.0 && c0 + 1 < nc) ? 1.0 : 0.0);
     if (c0 < nc) g_lightCascade += one;
 #endif
-    if (q.z >= _FsLvZ.y) t.x = 0.0;
+    if (FieldFrameZ(q.xy, q.z) >= _FsLvZ.y) t.x = 0.0;
     return t;
 }
 
@@ -277,7 +279,7 @@ float3 FieldLvRead(float3 q, float level)
 // at the footprint w_F (one at Ln / 2 for Ln <= 12 m).
 float FieldNearLength(float3 p, float wF, float3 l)
 {
-    float path = FieldLightPathUp(p.z, l);
+    float path = FieldLightPathUp(p, l);
     float vox = FieldLvVoxelAt(FieldLvLevel(p.xy, wF));
     return min(_FsLightPath.x * vox * saturate(2.0 - 2.0 * wF / vox), path);
 }

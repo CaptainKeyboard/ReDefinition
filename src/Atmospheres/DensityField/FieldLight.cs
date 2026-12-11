@@ -256,7 +256,7 @@ namespace ReDefinition.Atmospheres.DensityField
         // w_F = voxel / 2 to w_F = voxel, clamped to the path up; 0 = no tap.
         internal static float NearLength(FieldLightVolume v, float x, float y, float z, float wF)
         {
-            float path = PathUpM(v.ZTopM, z, v.LightZ);
+            float path = PathUpM(v.TopRealM(x, y), z, v.LightZ);   // S0 P17: the volume's top above (x, y)
             float vox = FieldLightVolume.VoxelAt(v.Level(x, y, wF));
             return Math.Min(NearVoxels * vox * Math.Max(0f, Math.Min(1f, 2f - 2f * wF / vox)), path);
         }

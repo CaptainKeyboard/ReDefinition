@@ -73,9 +73,39 @@ namespace ReDefinition.Atmospheres.DensityField
             zTopM = float.MinValue;
             foreach (FieldType t in f.Types)
             {
-                zBaseM = Math.Min(zBaseM, t.BaseM - DensityFieldSlice.LumpClamp * t.BaseLumpM - 0.5f * t.BandM);
-                zTopM = Math.Max(zTopM, t.TopM + 0.5f * t.BandM);
+                // S0 P17: in the vertical map's frame (type 0's) type 1's slab moves by delta_1 - delta_0 (its spread over the map; 0 for the
+                // stub, whose types share one offset)
+                float lo = t.Index == 1 && f.Vertical != null ? f.Vertical.SpreadLoM : 0f;
+                float hi = t.Index == 1 && f.Vertical != null ? f.Vertical.SpreadHiM : 0f;
+                zBaseM = Math.Min(zBaseM, t.BaseM - DensityFieldSlice.LumpClamp * t.BaseLumpM - 0.5f * t.BandM + lo);
+                zTopM = Math.Max(zTopM, t.TopM + 0.5f * t.BandM + hi);
             }
+        }
+
+        // S0 P17 THE VOLUME'S VERTICAL FRAME: with a vertical map (DensityFieldSlice.Vertical, set by whoever fills on the CPU; the GPU reads
+        // _FsVert) the slices stand in type 0's frame z_v = Inverse(z) - delta_0 (FieldVerticalMap.FrameZ), so the volume follows the
+        // terrain-following, base-shifted layer; null: the flat frame (z_v = z).
+        internal Terrain.FieldVerticalMap Vertical;
+
+        internal float FrameZ(float x, float y, float z)
+        {
+            return Vertical == null ? z : Vertical.FrameZ(x, y, z);
+        }
+
+        internal float RealZ(float x, float y, float zv)
+        {
+            return Vertical == null ? zv : Vertical.RealZ(x, y, zv);
+        }
+
+        // the volume's top and base as real heights above (x, y)
+        internal float TopRealM(float x, float y)
+        {
+            return RealZ(x, y, ZTopM);
+        }
+
+        internal float BaseRealM(float x, float y)
+        {
+            return RealZ(x, y, ZBaseM);
         }
 
         // FS12 (3) THE WINDOWS' CENTRE FOR A VIEW. A camera at or below the volume's top (ground, near and in-layer views): its own chart
@@ -155,7 +185,8 @@ namespace ReDefinition.Atmospheres.DensityField
             float v = VoxelOf(c);
             x = OriginX[c] + (i + 0.5f) * v;
             y = OriginY[c] + (j + 0.5f) * v;
-            z = ZBaseM + (k + 0.5f) * DzM;
+            // P17: the slice's real height above (x, y)
+            z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM);
         }
 
         // The fill of one voxel of cascade c (the LightFill kernel): the optical depths up and down from the centre.
@@ -176,8 +207,8 @@ namespace ReDefinition.Atmospheres.DensityField
             DensityFieldSlice.FillQuery = true;
             try
             {
-                up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(ZTopM, z, LightZ), footM, stepM);
-                down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(ZBaseM, z, LightZ), footM, stepM);
+                up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y), z, LightZ), footM, stepM);
+                down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y), z, LightZ), footM, stepM);
             }
             finally
             {
@@ -224,8 +255,8 @@ namespace ReDefinition.Atmospheres.DensityField
             DensityFieldSlice.FillQuery = true;
             try
             {
-                up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(ZTopM, z, LightZ), footM, stepM, out uu);
-                down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(ZBaseM, z, LightZ), footM, stepM, out ud);
+                up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y), z, LightZ), footM, stepM, out uu);
+                down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y), z, LightZ), footM, stepM, out ud);
             }
             finally
             {
@@ -385,7 +416,7 @@ namespace ReDefinition.Atmospheres.DensityField
             float v = VoxelOf(c);
             float gx = Math.Max(0f, Math.Min(GridN - 1f, (x - OriginX[c]) / v - 0.5f));
             float gy = Math.Max(0f, Math.Min(GridN - 1f, (y - OriginY[c]) / v - 0.5f));
-            float gz = Math.Max(0f, Math.Min(GridNz - 1f, (z - ZBaseM) / DzM - 0.5f));
+            float gz = Math.Max(0f, Math.Min(GridNz - 1f, (FrameZ(x, y, z) - ZBaseM) / DzM - 0.5f));
             int i0 = Math.Min((int)gx, GridN - 2), j0 = Math.Min((int)gy, GridN - 2), k0 = Math.Min((int)gz, GridNz - 2);
             float fx = gx - i0, fy = gy - j0, fz = gz - k0;
             float su = 0f, sd = 0f, sn = 0f;
@@ -434,7 +465,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 union += f * lastUnion;
                 fetches++;
             }
-            if (z >= ZTopM) up = 0f;
+            if (FrameZ(x, y, z) >= ZTopM) up = 0f;
         }
 
         // The volume's optical depths (up, down) at q at the level lambda (Level): (1 - f) R(c0) + f R(c0 + 1), R(Cascades) = 0. Above z_top:
@@ -461,7 +492,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 down += f * d;
                 fetches++;
             }
-            if (z >= ZTopM) up = 0f;
+            if (FrameZ(x, y, z) >= ZTopM) up = 0f;
         }
     }
 }

@@ -352,6 +352,10 @@ namespace ReDefinition.Atmospheres.DensityField
         // BillowAmp) and its billow period) on the same footprint field, billow volume and map, for comparison with the product dome.
         // Twin of the knob's CloudFieldDomeFs7Form.cginc; GPU: kernels MarchFs7Form, LightFillFs7Form (FS_DOME_FS7FORM).
         internal bool Fs7DomeForm;
+        // S0 P17 THE VERTICAL MAP (Terrain.FieldVerticalMap: the per-type base offset read per sample and the terrain transform on P11's
+        // raster; null = the flat field of FS1-FS20, bit for bit). Read by SampleDome only (the product dome N; the knobs fs5form / fs7form and
+        // the FS5 heap profile keep the flat frame). GPU twin: CloudFieldDome.cginc FieldSampleDome with _FsVert / _FsVertInfo.
+        internal Terrain.FieldVerticalMap Vertical;
 
         // the FS5 N's sample domain scale (4 x this square for its quantile rows and tables) and the tiles' texels from the build sizes
         internal float PeriodHM { get { return heapSize * TexelHM; } }
@@ -360,6 +364,11 @@ namespace ReDefinition.Atmospheres.DensityField
         {
             Map.WeightBits = bits;
             Map.WeightRound = round;
+            if (Vertical != null)
+            {
+                Vertical.WeightBits = bits;
+                Vertical.WeightRound = round;
+            }
             foreach (WaveletNoiseTile tile in new[] { A, B })
             {
                 if (tile == null) continue;
@@ -399,6 +408,8 @@ namespace ReDefinition.Atmospheres.DensityField
         internal float ForcedQx, ForcedQy;
 
         private readonly float[] map4 = new float[4], warp4 = new float[4], sa = new float[4], sb = new float[4], fh = new float[4];
+        // P17: the vertical map's read at the sample and its cell ranges
+        private readonly float[] vert4 = new float[4], vLo4 = new float[4], vHi4 = new float[4];
 
         private readonly int heapSize, tileSize;
 
@@ -2976,6 +2987,17 @@ namespace ReDefinition.Atmospheres.DensityField
                 return ProceduralQuery.Combine(new QueryResult(), 0f, 0f);
             }
             bool anyBound = false;
+            // P17 THE VERTICAL MAP (Terrain.FieldVerticalMap; twin of FieldSampleDome's _FsVert read): the type frame height z_t = the terrain
+            // transform's inverse of pz minus the type's base offset, both read bilinearly at the sample; below the real ground no density
+            Terrain.FieldVerticalMap vm = Vertical;
+            bool rock = false;
+            float zEff = pz;
+            if (vm != null)
+            {
+                vm.Sample(px, py, vert4);
+                rock = WeatherState.TerrainTransform.Rock(pz, vert4[Terrain.FieldVerticalMap.ChH], vert4[Terrain.FieldVerticalMap.ChD]);
+                zEff = WeatherState.TerrainTransform.Inverse(pz, vert4[Terrain.FieldVerticalMap.ChH], vert4[Terrain.FieldVerticalMap.ChD], vm.BlendDepthM);
+            }
             for (int ti = 0; ti < Types.Length; ti++)
             {
                 FieldType t = Types[ti];
@@ -2989,9 +3011,12 @@ namespace ReDefinition.Atmospheres.DensityField
                 if (!(coverBound > 0f))
                     continue;
                 anyBound = true;
+                // P17: the type frame's height and ground (pz and GroundM without the vertical map)
+                float pzT = vm != null ? zEff - vert4[ti] : pz;
+                float groundT = vm != null ? vert4[Terrain.FieldVerticalMap.ChH] - vert4[ti] : GroundM;
                 float bv = Math.Max(t.BandM, VStepFactor * delta * Math.Abs(vz)), bl = LayerBandM(bv, w, hz);
                 float lo = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl, hi = t.TopM + 0.5f * bl;
-                if (!(cover > 0f))
+                if (!(cover > 0f) || rock)
                     continue;
                 // FS19 (1) THE ADVECTED POSITION without the displacement: q = p + warp(p - D_warp); D enters every read as its reduced
                 // phase (t.Phase, FieldAdvectPhase), never as a float wind x time (GPU twin CloudFieldDome.cginc FieldSampleDome)
@@ -3005,8 +3030,8 @@ namespace ReDefinition.Atmospheres.DensityField
                     qy = ForcedQy;
                 }
                 bool stage = LastType < 0;
-                float c = DomeShare(t, cover, qx, qy, pz, w, delta * Math.Abs(vz), hz, stage);
-                if (stage && pz >= lo && pz <= hi)
+                float c = DomeShare(t, cover, qx, qy, pzT, w, delta * Math.Abs(vz), hz, stage);
+                if (stage && pzT >= lo && pzT <= hi)
                 {
                     LastType = ti;
                     LastQx = qx;
@@ -3018,7 +3043,7 @@ namespace ReDefinition.Atmospheres.DensityField
                     continue;
                 // k_in = kappa x the D3-P05 vertical box fraction of the region's slab [base - BandM / 2, TopM + BandM / 2] (FS5's rule with
                 // the region's base: the vertical filter dilutes extinction, never cover)
-                float fv = ProceduralQuery.VerticalFraction(pz, shareBaseM - 0.5f * bv, t.TopM + 0.5f * bv, wv, GroundM);
+                float fv = ProceduralQuery.VerticalFraction(pzT, shareBaseM - 0.5f * bv, t.TopM + 0.5f * bv, wv, groundT);
                 var g = new GenusPart { Genus = ti, Kind = GenusKind.Sheet, Kappa = t.KappaPerM, CObj = 1f, CTex = c, R = 0f };
                 g.KIn = t.KappaPerM * fv;
                 // FS8 (3): the product dome's own body chord; the knob fs7form keeps the type's sheet chord
@@ -3035,6 +3060,9 @@ namespace ReDefinition.Atmospheres.DensityField
                 // clear of the type outside the slab
                 float clear = float.PositiveInfinity;
                 float wHi = w + ClearFootSlope * ClearMaxM;
+                // P17: with the vertical map the type-frame slab [lo, hi] is carried to the real interval that holds it anywhere in the map
+                // cell (TerrainTransform.SlabBound over the cell's four texels; twin TtSlabBound with the _FsVert gathers)
+                if (vm != null) vm.CellRange(px, py, vLo4, vHi4);
                 for (int ti = 0; ti < Types.Length; ti++)
                 {
                     FieldType t = Types[ti];
@@ -3056,12 +3084,24 @@ namespace ReDefinition.Atmospheres.DensityField
                         rL = Math.Min(edgeM, LocalCeilingRadiusM);
                         hiL = LocalCeilingM(t, cell, fMin, fMax, localM[ti], localA[ti], localLod[ti], rL, wHi, delta * Math.Abs(vz), hz);
                     }
+                    if (vm != null)
+                    {
+                        float rLo, rHi, dummy, rHiL;
+                        vm.RealSlab(ti, vLo4, vHi4, lo, hi, out rLo, out rHi);
+                        if (!float.IsPositiveInfinity(hiL))
+                        {
+                            vm.RealSlab(ti, vLo4, vHi4, lo, hiL, out dummy, out rHiL);
+                            hiL = rHiL;
+                        }
+                        lo = rLo;
+                        hi = rHi;
+                    }
                     float ct = pz < lo ? lo - pz : (pz > hi ? pz - hi : (pz > hiL ? Math.Min(pz - hiL, rL) : 0f));
                     clear = Math.Min(clear, Math.Max(ct, 0f));
                 }
                 float r = anyBound ? Math.Min(clear, edgeM) : edgeM / Math.Max(hz, 1e-3f);
                 // FS11 (D) measurement: the largest clear ball from the local ranges (InLayerBallClear), every genus in the cell
-                if (InLayerSkipOn && anyBound && ForcedCover == null && !Fs7DomeForm)
+                if (InLayerSkipOn && anyBound && ForcedCover == null && !Fs7DomeForm && vm == null)
                 {
                     foreach (float rb in InLayerSkipRadiiM)
                     {

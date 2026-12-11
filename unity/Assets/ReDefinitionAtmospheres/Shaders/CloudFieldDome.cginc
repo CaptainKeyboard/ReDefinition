@@ -959,6 +959,12 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
     // FS10 (3) EARLY-OUT: no genus in the cell (every gathered cover 0): both genus loops run no iteration (no cloud; the clear distance
     // below is the ray's exit from the cell (FS11 (d)), anyBound false); twin DensityFieldSlice.SampleDome's early return
     int nTypes = max(bound.x, bound.y) > 0.0 ? FS_TYPES : 0;
+    // S0 P17 THE VERTICAL MAP (twin DensityFieldSlice.SampleDome / FieldVerticalMap): the type frame height = TtInverse(p.z) - delta_t, read
+    // bilinearly at the sample; below the real ground no density. Off (_FsVertInfo.x 0): p.z, the ground _FqVertical.y.
+    float4 vm = nTypes > 0 ? FieldVert(p.xy) : float4(0.0, 0.0, _FqVertical.y, 0.0);
+    bool vertOn = _FsVertInfo.x > 0.5;
+    bool rock = vertOn && TtRock(p.z, vm.z, vm.w);
+    float zEff = vertOn ? TtInverse(p.z, vm.z, vm.w, _FsVertInfo.y) : p.z;
     // a real loop over the genera: one inlined copy of FieldDomeShare per call site instead of FS_TYPES (about two thirds of the compiled
     // slots and half the compile time; the _FsDome / _FsLayer reads become indexed)
     [loop]
@@ -975,15 +981,19 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
             // the layer test's band: the dome's bvDome (twin DensityFieldSlice.LayerBandM)
             float bl = max(bv, _FsFootBand.z * w * length(v.xy));
             float lo = lay.x - FS_LUMP_CLAMP * _FsDome[type * FS_DOME_ROWS + 2].x - 0.5 * bl, hi = lay.y + 0.5 * bl;
+            // P17: the type frame's height and ground
+            float dT = type == 0 ? vm.x : vm.y;
+            float zT = vertOn ? zEff - dT : p.z;
+            float groundT = vertOn ? vm.z - dT : _FqVertical.y;
             [branch]
-            if (cover > 0.0)
+            if (cover > 0.0 && !rock)
             {
                 // FS19 (1) the advected position without the displacement: q = p + warp(p - D_warp); the displacement enters every read as
                 // its reduced phase (_FsAdv), never as wind x time (twin DensityFieldSlice.SampleDome)
                 float2 q = FieldAdvQ(type, p.xy);
                 bool stage = !staged;
-                float c = FieldDomeShare(type, cover, q, p.z, w, stepV, length(v.xy), stage);
-                if (stage && p.z >= lo && p.z <= hi)
+                float c = FieldDomeShare(type, cover, q, zT, w, stepV, length(v.xy), stage);
+                if (stage && zT >= lo && zT <= hi)
                 {
                     g_fsStage = float4(g_fsDomeStage.x, g_fsDomeStage.y, q);
                     staged = true;
@@ -996,7 +1006,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                     part.cObj = 1.0;
                     part.cTex = c;
                     // k_in = kappa x the D3-P05 vertical fraction of the region's slab (the vertical filter dilutes extinction, never cover)
-                    part.kIn = lay.z * FieldQueryVerticalFraction(p.z, g_fsDomeBase - 0.5 * bv, lay.y + 0.5 * bv, wv, _FqVertical.y);
+                    part.kIn = lay.z * FieldQueryVerticalFraction(zT, g_fsDomeBase - 0.5 * bv, lay.y + 0.5 * bv, wv, groundT);
                     part.r = 0.0;
                     // FS8 (3): the body's own chord (twin DensityFieldSlice.BodyChordM)
                     float hh = length(v.xy);
@@ -1018,6 +1028,21 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         float clear = 1e30;
         float stepV = delta * abs(v.z);
         float wHi = w + MarchFootprint(1.0) * _FsClear.y;
+        // P17: the vertical map's ranges over the map cell (the four texels; twin FieldVerticalMap.CellRange): the type-frame slab is carried
+        // to the real interval that holds it anywhere in the cell (TtSlabBound; twin FieldVerticalMap.RealSlab)
+        float4 vLo = 0.0, vHi = 0.0;
+        [branch]
+        if (vertOn && nTypes > 0)
+        {
+            float2 gv = (p.xy - _FsMapRect.xy) / _FsMapInfo.x - 0.5;
+            float2 uvv = (floor(gv) + 1.0) / _FsMapInfo.yz;
+            float4 r0 = _FsVert.GatherRed(fs_point_clamp_sampler, uvv), r1 = _FsVert.GatherGreen(fs_point_clamp_sampler, uvv);
+            float4 r2 = _FsVert.GatherBlue(fs_point_clamp_sampler, uvv), r3 = _FsVert.GatherAlpha(fs_point_clamp_sampler, uvv);
+            vLo = float4(min(min(r0.x, r0.y), min(r0.z, r0.w)), min(min(r1.x, r1.y), min(r1.z, r1.w)),
+                         min(min(r2.x, r2.y), min(r2.z, r2.w)), min(min(r3.x, r3.y), min(r3.z, r3.w)));
+            vHi = float4(max(max(r0.x, r0.y), max(r0.z, r0.w)), max(max(r1.x, r1.y), max(r1.z, r1.w)),
+                         max(max(r2.x, r2.y), max(r2.z, r2.w)), max(max(r3.x, r3.y), max(r3.z, r3.w)));
+        }
         [loop]
         for (int ct = 0; ct < nTypes; ct++)
         {
@@ -1031,6 +1056,12 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 // _FsMeasure.w = 1: the ceiling off (FS9 diagnosis cell recon_9_ceiloff; 0 in the product)
                 float hi = _FsMeasure.w > 0.5 ? lay.y + 0.5 * bl
                     : min(lay.y + 0.5 * bl, FieldDomeCeiling(ct, ct == 0 ? boundLo.x : boundLo.y, cb, wHi, stepV, length(v.xy)));
+                if (vertOn)
+                {
+                    float2 rs = TtSlabBound(lo, hi, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w, _FsVertInfo.y);
+                    lo = rs.x;
+                    hi = rs.y;
+                }
                 clear = min(clear, max(p.z < lo ? lo - p.z : (p.z > hi ? p.z - hi : 0.0), 0.0));
             }
         }

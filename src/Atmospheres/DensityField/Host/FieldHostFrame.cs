@@ -166,8 +166,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             FieldType cu = field.Types[0], sc = field.Types[1];
             double bottom = Math.Min(cu.BaseM, sc.BaseM), top = Math.Max(cu.TopM, sc.TopM);
-            return new OccupiedRegion(bottom, top, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)),
-                Math.Sqrt(2.0) * 0.5 * field.Map.Nx * field.Map.TexelM, hEffM);
+            double radius = Math.Sqrt(2.0) * 0.5 * field.Map.Nx * field.Map.TexelM;
+            // S0 P17: with a vertical map the altitude range is every map cell's real interval of the types' layers (FieldVerticalMap.RealRange);
+            // h_cell keeps the layer's own depth (OccupiedRegion.LayerDepthM)
+            Terrain.FieldVerticalMap vm = field.Vertical;
+            if (vm != null)
+            {
+                double depth = top - bottom, lo = double.MaxValue, hi = double.MinValue;
+                foreach (FieldType t in field.Types)
+                {
+                    float rLo, rHi;
+                    vm.RealRange(t.Index, t.BaseM, t.TopM, out rLo, out rHi);
+                    lo = Math.Min(lo, rLo);
+                    hi = Math.Max(hi, rHi);
+                }
+                return new OccupiedRegion(lo, hi, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)), radius, hEffM, depth);
+            }
+            return new OccupiedRegion(bottom, top, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)), radius, hEffM);
         }
 
         // The stub place's frame on a body of this radius (the stub is painted about StubPlace on the home body).

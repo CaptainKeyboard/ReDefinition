@@ -307,6 +307,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
             foreach (int kern in new[] { kMarch, kAccum, kFill })
                 cs.SetTexture(kern, "_FsMap", map);
+            // S0 P17 the vertical map (_FsVert, _FsVertInfo; a 1 x 1 stand-in with the map off when the field has none)
+            Vector4 vertInfo;
+            Texture2D vert = VerticalTexture(f, out vertInfo);
+            owned.Add(vert);
+            foreach (int kern in new[] { kMarch, kAccum, kFill })
+                cs.SetTexture(kern, "_FsVert", vert);
+            cs.SetVector("_FsVertInfo", vertInfo);
             int nt = f.Types.Length;
             var layer = new Vector4[nt];
             var shape = new Vector4[nt];
@@ -332,6 +339,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
             cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
             BindLight(f);
+        }
+
+        // S0 P17 THE VERTICAL MAP'S TEXTURE (twin Terrain.FieldVerticalMap; CloudDensityField.cginc _FsVert): RGBAHalf on the weather map's
+        // grid, bilinear, clamped; info x = 1 on, y = H_b (m). Without a vertical map a 1 x 1 texture and x = 0 (the shader reads nothing; a
+        // kernel with an unbound texture would be dropped). The player's FieldScene binds the same.
+        internal static Texture2D VerticalTexture(DensityFieldSlice f, out Vector4 info)
+        {
+            Terrain.FieldVerticalMap vm = f.Vertical;
+            if (vm == null)
+            {
+                var none = new Texture2D(1, 1, TextureFormat.RGBAHalf, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+                none.SetPixelData(new ushort[4], 0);
+                none.Apply(false, true);
+                info = Vector4.zero;
+                return none;
+            }
+            var tex = new Texture2D(vm.Nx, vm.Ny, TextureFormat.RGBAHalf, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            tex.SetPixelData(vm.Half, 0);
+            tex.Apply(false, true);
+            info = new Vector4(1f, vm.BlendDepthM, 0f, 0f);
+            return tex;
         }
 
         private void BindDome(DensityFieldSlice f, int[] kernels, float[] ceil)

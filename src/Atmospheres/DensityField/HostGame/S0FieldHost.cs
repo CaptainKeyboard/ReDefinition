@@ -185,7 +185,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         Say("on, waiting for the home body's terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")");
                         return;
                     }
-                    StartWorker(surfaceProfile, TerrainRasterModule.HomeState.RasterHash);
+                    StartWorker(surfaceProfile, TerrainRasterModule.HomeState.RasterHash, TerrainRasterModule.HomeState.Raster);
                     phase = Phase.Building;
                     break;
                 case Phase.Building:
@@ -206,7 +206,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
         }
 
-        private void StartWorker(SurfaceTemperatureProfile surface, ulong rasterHash)
+        private void StartWorker(SurfaceTemperatureProfile surface, ulong rasterHash, TerrainRaster raster)
         {
             RasterHash = rasterHash;
             double radius = home.Radius, day = home.rotationPeriod, kpa = home.atmospherePressureSeaLevel;
@@ -229,6 +229,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     FieldParallel.SetBackground(true);
                     float[] cells;
                     field = FieldTables.BuildProduct(stub, hash, dir, out cells, out note);
+                    // S0 P17 the terrain transform on P11's raster (FieldBuildInputs.Vertical: the vertical map, the stub's base offsets)
+                    field.Vertical = FieldBuildInputs.Vertical(field, stub, sheet, raster, radius);
+                    if (field.Vertical != null)
+                    {
+                        double share, landShare;
+                        field.Vertical.BaseInRock(0, field.Types[0].BaseM, out share, out landShare);
+                        AtmospheresLog.Say("S0 field host: vertical map " + field.Vertical.Note + ", H_b " + field.Vertical.BlendDepthM.ToString("0") +
+                                           " m; Cu base inside rock on " + (100.0 * landShare).ToString("0.0") + " % of the map's land texels");
+                    }
                     ceiling = cells;
                     TablesNote = note;
                     noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
@@ -277,7 +286,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 return;
             }
             OccupiedRegion region = FieldHostFrame.RegionOf(field, place, stub.HEffM);
-            RegionTopM = region.TopM;
+            // the layer's top over the sea (the limb view's dip; P17: not the shell top the vertical map widens over land, so the views stay
+            // where they were)
+            RegionTopM = Math.Max(field.Types[0].TopM, field.Types[1].TopM);
             frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), CoverUnion.DecorrelationLengthM(stub.Sheet));
             phase = Phase.Running;
             Say("on, bound; drawing in flight over " + home.bodyName);

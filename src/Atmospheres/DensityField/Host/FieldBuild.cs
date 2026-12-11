@@ -39,9 +39,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return WeatherDefinitionPart.Compute(Sheet(), Surface(), RasterHash);
         }
 
+        // S0 P17 THE FIELD'S VERTICAL MAP from the home body's raster (P11; null: no raster or no h_eff -> no map, the flat field): the
+        // terrain transform with the stub's base offsets h_eff - ground and the stub's blend depth (FieldVerticalMap.FromTerrain,
+        // StubBlendDepthM), on the field's weather-map grid about StubPlace on a sphere of the body's radius.
+        internal static Terrain.FieldVerticalMap Vertical(DensityFieldSlice field, StubI1 stub, ScaleSheet sheet, TerrainRaster raster, double radiusM)
+        {
+            if (raster == null || raster.HEff == null) return null;
+            float hb = Terrain.FieldVerticalMap.StubBlendDepthM(field.Types, stub.HEffM, sheet.Sv);
+            return Terrain.FieldVerticalMap.FromTerrain(field.Map, raster.Heights, raster.HEff, raster.Ocean, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg,
+                radiusM, stub.HEffM, hb);
+        }
+
         // S0FieldHost's worker step by step: sheet, P03's stub at StubPlace, the definition hash, the product field with its tables from
-        // the cache in tablesDir (null: no cache), the STBN.
-        internal FieldBuild Build(string tablesDir)
+        // the cache in tablesDir (null: no cache), the vertical map from the raster (P17; null: none), the STBN.
+        internal FieldBuild Build(string tablesDir, TerrainRaster raster = null)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             ScaleSheet sheet = Sheet();
@@ -51,6 +62,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             string note;
             float[] ceiling;
             DensityFieldSlice field = FieldTables.BuildProduct(stub, hash, tablesDir, out ceiling, out note);
+            field.Vertical = Vertical(field, stub, sheet, raster, RadiusM);
             SpatioTemporalBlueNoise noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
                 SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
             return new FieldBuild(this, field, noise, ceiling, stub, hash, note, watch.Elapsed.TotalSeconds);

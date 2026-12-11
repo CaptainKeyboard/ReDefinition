@@ -100,7 +100,9 @@ void FieldLightFillBody(uint3 id)
     int k = ((int)(o.w + 0.5) + s) % max(nz, 1);
     float vox = o.z;
     float dz = (_FsLvZ.y - _FsLvZ.x) / nz;
-    float3 p = float3(o.xy + (float2(id.xy) + 0.5) * vox, _FsLvZ.x + (k + 0.5) * dz);
+    float3 p = float3(o.xy + (float2(id.xy) + 0.5) * vox, 0.0);
+    // S0 P17: the slice's real height above the voxel (the volume's frame, FieldRealZ; twin FieldLightVolume.VoxelCentre)
+    p.z = FieldRealZ(p.xy, _FsLvZ.x + (k + 0.5) * dz);
     // FS14 phase E (2) THE CASCADE HANDOVER (twin FieldLightVolume.FillFootM): c >= 1 fills with the finer cascade's footprint inside its
     // window and blends to its own over FS_LV_HANDOVER_VOXELS of its voxels outside it (geometric, CascadeRatio 4 = exp2(2 t))
     float foot = FieldLvFillFoot(c, p.xy);

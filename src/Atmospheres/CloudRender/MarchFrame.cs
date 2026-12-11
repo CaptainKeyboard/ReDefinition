@@ -200,13 +200,18 @@ namespace ReDefinition.Atmospheres.CloudRender
         internal readonly double RadiusM;
         internal readonly double GroundM;   // ground under the region (h_eff; the stub lies over the sea: 0)
 
-        internal OccupiedRegion(double bottomM, double topM, Double3 centre, double radiusM, double groundM = 0.0)
+        // S0 P17: the layer's own depth for h_cell when the altitude range is wider than the layer (a terrain-following, base-shifted layer:
+        // FieldHostFrame.RegionOf with a vertical map); NaN = TopM - BottomM (every region before P17).
+        internal readonly double LayerDepthM;
+
+        internal OccupiedRegion(double bottomM, double topM, Double3 centre, double radiusM, double groundM = 0.0, double layerDepthM = double.NaN)
         {
             BottomM = bottomM;
             TopM = topM;
             Centre = centre;
             RadiusM = radiusM;
             GroundM = groundM;
+            LayerDepthM = layerDepthM;
         }
     }
 
@@ -242,7 +247,7 @@ namespace ReDefinition.Atmospheres.CloudRender
             double far = (region.Centre - o).Length + region.RadiusM;
             // D3-P05: the field's vertical filter is min(w_f, shell / 4) wide, so the shell grows by half of that at most; never below the
             // ground (the filter is clipped there).
-            double hCellM = (region.TopM - region.BottomM) / s.VerticalCells;
+            double hCellM = (double.IsNaN(region.LayerDepthM) ? region.TopM - region.BottomM : region.LayerDepthM) / s.VerticalCells;
             double halfW = 0.5 * Math.Min(s.KLod * thetaDisp * far, hCellM);
             k.ShellBottomM = Math.Max(region.BottomM - halfW, region.GroundM);
             k.ShellTopM = region.TopM + halfW;
