@@ -1,0 +1,499 @@
+using System;
+using AtmoSim.Core;
+
+namespace ReDefinition.Atmospheres.Skeleton
+{
+    // ONE EXTRATROPICAL SYSTEM AS A PURE FUNCTION OF THE PLACE (PRE-P18 "SynopticTemplate geometry ... TAKE OVER with changes"). Ported from
+    // the old item-1b template [OLD tools/atmosphere-sim/AtmoSim.Core/SynopticTemplate.cs]: cold-front band trailing equatorward with its tail
+    // turning west, warm-front lens shield, comma head about the low, dry-slot tongue, warm and cold sector, broad envelope ascent, pressure
+    // bumps, temperature anomaly. The parts are SLABS OF ASCENT per level (w terms), never cloud (D-FIELD-1; the old file says so too, ST 3-7).
+    // CHANGES against the old file (PRE-P18 section 2 row "SynopticTemplate", (1)-(7)):
+    // (1) every tunable is a const of SkeletonReference or a field of the immutable SkeletonBody; no public static (old ST 20, 25, 31);
+    // (2) no ThreadStatic (old ST 10, 304-306): the warm-sector mean is computed without scratch, the texture is gone;
+    // (3) LC2 (Shapiro-Keyser) beside LC1 (Norwegian): T-bone cold front, frontal fracture near the triple point, bent-back warm front around
+    //     the low, warm seclusion [NEW; geometry = Claude's reading of the LC2 life cycle, P2 45 cites Shapiro & Keyser 1990, not read here];
+    // (4) the triple point T is the system's Advect() track position at the UT (SkeletonCatalogue), not a rigid zonal drift;
+    // (5) the system texture is removed (P2 173-175: structure comes from RDF; TA stamped-repeat test);
+    // (6) the slab set: the sheet kinds (cloud types) are not ported, they are P20's regime diagnosis; the cull stays;
+    // (7) MinWidthM is the body record's three grid-L0 texels (11 km on Kerbin; old three texels of the 512 x 256 map, 22 km): every
+    //     ridge and edge width that used it (old ST 283, 407, 429, 549; G 394) uses the new value.
+    // THE HEAD: in the full classes a broad head ascent (P2 142/175: comma arms emerge from the RDF winding of P19); the stamped log-spiral
+    // arms and the dry spiral [OLD ST 499-524] are kept ONLY for the warp tier (warpTier = true; P2 228, PRE-P18 row "Comma head").
+    // Frame: azimuthal-equidistant about T, x east, y poleward (mirrored in the south, so the cyclonic sense is counter-clockwise in the frame).
+    internal struct CycloneTemplate
+    {
+        internal bool Valid;
+        internal bool Lc2;
+        internal double LatT, LonT, SinLatT, CosLatT;
+        internal int Hs;
+        internal double Rot, L;
+        // stage weights. LC1: wave, mature, occluded, decay. LC2: wave, fracture, bent-back, seclusion, decay (GM = the head's weight)
+        internal double GW, GM, GO, GD, GF, GB, GS;
+        internal double Amp, PAmp, Bk, W;
+        internal double SinTc, CosTc, Kappa, Lc, Wc;
+        internal double SinTw, CosTw, Ds, C, X0, Lw;
+        internal double Cx, Cy, Rh, K, Phi0, PhiMax;
+        internal double DsAx, DsAy, Omega;
+        internal bool HeadOnly;
+        internal double ClipLat;
+        internal double WsMean, EnvelopeShare;
+        internal double RadiusM, CullCos, MinW;
+
+        // the frontal stages' names (for the list and the tests)
+        internal string StageName
+        {
+            get
+            {
+                if (GD > 0.5) return "decay";
+                if (HeadOnly) return "cut-off";
+                if (GW > 0.5) return "wave";
+                if (Lc2) return GS > 0.5 ? "seclusion" : (GB > 0.5 ? "bent-back" : "fracture");
+                return GO > GM ? "occluded" : "mature";
+            }
+        }
+    }
+
+    // What a template gives a point (the skeleton's w terms and the moisture template's drying; maxima over the parts).
+    internal struct TemplateOutput
+    {
+        internal double AscentLow, AscentMid, AscentHigh;
+        internal double Descent;
+        internal double DryMid, DryHigh;
+        internal double ColdSector, ColdFront, WarmFront;
+        internal double TAnom;
+        // INPUT: the share of the envelope's ascent the place's subtropical descent removes (0..1) [OLD ST 226-228]
+        internal double EnvelopeCut;
+
+        internal void Clear(double envelopeCut)
+        {
+            this = new TemplateOutput();
+            EnvelopeCut = envelopeCut < 0.0 ? 0.0 : (envelopeCut > 1.0 ? 1.0 : envelopeCut);
+        }
+    }
+
+    internal static class CycloneTemplates
+    {
+        // Builds a system from its triple point, scale, life phase u (0 birth .. 1 death), life window w (0..1) and twelve draws h(k) 0..1
+        // [OLD ST 83-161]. lc2: the Shapiro-Keyser sequence. minW: the body's minimum feature width.
+        internal static CycloneTemplate Build(int hs, double latT, double lonT, double L, double u, double w, ulong drawHash, int drawBase,
+            double ampCloud, double pAmp, double bk, double clipLat, bool headOnly, bool lc2, double radiusM, double minW)
+        {
+            var s = new CycloneTemplate();
+            s.Valid = w > 1e-4;
+            s.Lc2 = lc2 && !headOnly;
+            s.Hs = hs;
+            s.LatT = latT;
+            s.LonT = lonT;
+            s.SinLatT = DMath.Sin(latT);
+            s.CosLatT = DMath.Cos(latT);
+            s.L = L;
+            s.MinW = minW;
+            s.GW = headOnly ? 0.0 : 1.0 - DMath.SmoothStep(0.15, 0.35, u);
+            s.GD = DMath.SmoothStep(0.8, 0.95, u);
+            if (s.Lc2)
+            {
+                // LC2 stages [NEW, Claude]: fracture from 0.2-0.4, bent-back front 0.35-0.6, warm seclusion 0.6-0.8 of the life
+                s.GF = DMath.SmoothStep(0.2, 0.4, u) * (1.0 - s.GD);
+                s.GB = DMath.SmoothStep(0.35, 0.6, u) * (1.0 - s.GD);
+                s.GS = DMath.SmoothStep(0.6, 0.8, u) * (1.0 - s.GD);
+                s.GO = 0.0;
+                s.GM = DMath.Max(0.0, 1.0 - s.GW - s.GD);
+            }
+            else
+            {
+                s.GO = headOnly ? 0.0 : DMath.SmoothStep(0.55, 0.8, u);
+                s.GM = headOnly ? 1.0 - s.GD : DMath.Max(0.0, 1.0 - s.GW - s.GO);
+                if (!headOnly) s.GO = DMath.Max(0.0, s.GO - s.GD);
+            }
+            s.Amp = ampCloud * w;
+            s.PAmp = pAmp * w;
+            s.Bk = bk * w;
+            s.W = w;
+            s.Rot = (H(drawHash, drawBase, 10) * 2.0 - 1.0) * 0.349;
+            // cold-front band: LC1 15 to 55 deg west of due equatorward [OLD ST 100]; LC2 0 to 20 deg (the T-bone: the cold front runs
+            // equatorward, at right angles to the warm front) [NEW, Claude]
+            double tc = (s.Lc2 ? 20.0 * H(drawHash, drawBase, 0) : 15.0 + 40.0 * H(drawHash, drawBase, 0)) * (DMath.Pi / 180.0);
+            s.SinTc = DMath.Sin(tc);
+            s.CosTc = DMath.Cos(tc);
+            s.Kappa = -(0.1 + 0.25 * H(drawHash, drawBase, 1)) / L;
+            s.Lc = L * (2.0 + H(drawHash, drawBase, 2)) * (0.4 + 0.6 * DMath.SmoothStep(0.0, 0.4, u));
+            s.Wc = DMath.Max(L * (0.15 + 0.07 * H(drawHash, drawBase, 3)), minW);
+            double tw = (70.0 + 40.0 * H(drawHash, drawBase, 4)) * (DMath.Pi / 180.0);
+            s.SinTw = DMath.Sin(tw);
+            s.CosTw = DMath.Cos(tw);
+            s.Ds = L * (0.6 + 0.5 * H(drawHash, drawBase, 5)) * (0.4 + 0.6 * DMath.SmoothStep(0.0, 0.5, u));
+            s.C = 0.15 + 0.2 * H(drawHash, drawBase, 6);
+            s.Lw = 1.2 * L;
+            s.X0 = (0.3 + 0.3 * H(drawHash, drawBase, 7)) * s.Lw;
+            double gHeadOld = s.GO + s.GD + s.GS;
+            s.Cx = L * (-0.15 * s.GM - 0.3 * gHeadOld);
+            s.Cy = L * (0.15 * s.GM + 0.35 * gHeadOld);
+            if (headOnly) { s.Cx = 0.0; s.Cy = 0.0; }
+            s.Rh = L * (0.35 + 0.25 * H(drawHash, drawBase, 8));
+            s.K = 0.2 * (0.8 + 0.5 * H(drawHash, drawBase, 9));
+            s.Phi0 = DMath.Atan2(s.CosTw, s.SinTw);
+            s.PhiMax = headOnly ? 3.5 * DMath.Pi : 2.0 * DMath.Pi * s.GM + 3.5 * DMath.Pi * (s.GO + s.GD + s.GS);
+            double ax = -s.SinTc, ay = -s.CosTc;
+            double cl = DMath.Sqrt(s.Cx * s.Cx + s.Cy * s.Cy);
+            double bx = cl > 1.0 ? s.Cx / cl : -1.0, by = cl > 1.0 ? s.Cy / cl : 0.0;
+            double dx = ax + bx, dy = ay + by, dl = DMath.Sqrt(dx * dx + dy * dy);
+            s.DsAx = dl > 1e-6 ? dx / dl : -1.0;
+            s.DsAy = dl > 1e-6 ? dy / dl : 0.0;
+            s.Omega = H(drawHash, drawBase, 11);
+            s.HeadOnly = headOnly;
+            s.ClipLat = clipLat;
+            // the warm sector's mean share under exp(-rho^2 / 4 L^2) on 12 x 12 points over +-3 L [OLD ST 137-156; no scratch array]
+            double sw = 0.0, sws = 0.0, step = 6.0 * L / 12.0;
+            for (int iy = 0; iy < 12 && s.Valid; iy++)
+            {
+                double py = -3.0 * L + (iy + 0.5) * step;
+                double ey = DMath.Exp(-(py * py) / (4.0 * L * L));
+                for (int ix = 0; ix < 12; ix++)
+                {
+                    double px = -3.0 * L + (ix + 0.5) * step;
+                    double env = DMath.Exp(-(px * px) / (4.0 * L * L)) * ey;
+                    double along = px * -s.SinTc + py * -s.CosTc, nRaw = px * s.CosTc + py * -s.SinTc;
+                    double n = nRaw - s.Kappa * along * along;
+                    double d = px * -s.CosTw + py * s.SinTw;
+                    sw += env;
+                    if (n > 0.0 && d < 0.0) sws += env;
+                }
+            }
+            s.WsMean = sw > 0.0 ? sws / sw : 0.25;
+            s.EnvelopeShare = SkeletonReference.EnvelopeShare;
+            s.RadiusM = radiusM;
+            SetCull(ref s);
+            return s;
+        }
+
+        // draw k of a template's chain
+        private static double H(ulong hash, int drawBase, int k) { return Hash.Draw(hash, drawBase + k); }
+
+        // THE FAMILY [OLD ST 170-192]: the band bends onto the triple point q (frame coordinates) of its western neighbour (found in the
+        // catalogue by position, not by slot index: SkeletonCatalogue.ChainFamily); wN the neighbour's presence 0..1.
+        internal static bool ChainTo(ref CycloneTemplate s, double qx, double qy, double wN)
+        {
+            if (s.HeadOnly || !s.Valid || !(wN > 0.0)) return false;
+            double along = qx * -s.SinTc + qy * -s.CosTc;
+            double nq = qx * s.CosTc + qy * -s.SinTc;
+            double L = s.L;
+            double wAlong = DMath.SmoothStep(1.3 * L, 1.6 * L, along) * (1.0 - DMath.SmoothStep(3.8 * L, 4.2 * L, along));
+            if (!(wAlong > 0.0)) return false;
+            double kq = nq / (along * along) * L;
+            double wK = DMath.SmoothStep(-0.7, -0.55, kq) * (1.0 - DMath.SmoothStep(-0.05, -0.02, kq));
+            double wt = wN * wAlong * wK * (1.0 - s.GD);
+            if (!(wt > 0.0)) return false;
+            s.Kappa = s.Kappa + (kq / L - s.Kappa) * wt;
+            double lq = along + 0.15 * L;
+            if (lq > s.Lc) s.Lc = s.Lc + (lq - s.Lc) * wt;
+            SetCull(ref s);
+            return true;
+        }
+
+        internal static double CullRho(in CycloneTemplate s) { return DMath.Max(4.0 * s.L, 1.3 * (s.Lc + s.Wc) + s.Wc); }
+
+        private static void SetCull(ref CycloneTemplate s) { s.CullCos = DMath.Cos(DMath.Min(DMath.Pi, CullRho(s) / s.RadiusM)); }
+
+        // frame point -> place [OLD ST 199-207]
+        internal static void FrameToLatLon(in CycloneTemplate s, double x, double y, out double lat, out double lon)
+        {
+            double bf = DMath.Atan2(x, y) - s.Rot;
+            double b = s.Hs > 0 ? bf : DMath.Pi - bf;
+            double c = DMath.Sqrt(x * x + y * y) / s.RadiusM;
+            double sinLat = s.SinLatT * DMath.Cos(c) + s.CosLatT * DMath.Sin(c) * DMath.Cos(b);
+            lat = DMath.Asin(DMath.Clamp(sinLat, -1.0, 1.0));
+            lon = DMath.WrapPi(s.LonT + DMath.Atan2(DMath.Sin(b) * DMath.Sin(c) * s.CosLatT, DMath.Cos(c) - s.SinLatT * sinLat));
+        }
+
+        internal static void LatLonToFrame(in CycloneTemplate s, double lat, double lon, out double x, out double y)
+        {
+            double rho, bf, gamma;
+            Frame(s, DMath.Sin(lat), DMath.Cos(lat), lon, out x, out y, out rho, out bf, out gamma);
+        }
+
+        // [OLD ST 351-369]
+        private static void Frame(in CycloneTemplate s, double sinLat, double cosLat, double lon, out double x, out double y, out double rho,
+            out double bf, out double gamma)
+        {
+            double dl = DMath.WrapPi(lon - s.LonT);
+            double sdl = DMath.Sin(dl), cdl = DMath.Cos(dl);
+            double cosC = s.SinLatT * sinLat + s.CosLatT * cosLat * cdl;
+            if (cosC > 1.0) cosC = 1.0; else if (cosC < -1.0) cosC = -1.0;
+            double c = DMath.Acos(cosC);
+            rho = c * s.RadiusM;
+            double b = DMath.Atan2(sdl * cosLat, s.CosLatT * sinLat - s.SinLatT * cosLat * cdl);
+            double bpt = DMath.Atan2(-sdl * s.CosLatT, cosLat * s.SinLatT - sinLat * s.CosLatT * cdl);
+            gamma = bpt + DMath.Pi;
+            double bm = s.Hs > 0 ? b : DMath.Pi - b;
+            bf = bm + s.Rot;
+            x = rho * DMath.Sin(bf);
+            y = rho * DMath.Cos(bf);
+        }
+
+        // A log spiral's ridge nearness [OLD ST 269-290, unchanged; the ridge width 0.25 r + 0.5 minW with the NEW minW]: the ridge
+        // r = rh exp(-k phi), phi in [0, phiMax] counter-clockwise from phi0. Used by the warp-tier head and the TC band forcing.
+        internal static double LogSpiral(double r, double psi, double rh, double k, double phi0, double phiMax, double minW)
+        {
+            if (phiMax <= 0.0 || r <= 0.0) return 0.0;
+            double best = 0.0;
+            double phiBase = psi - phi0;
+            phiBase -= DMath.TwoPi * DMath.Floor(phiBase / DMath.TwoPi);
+            for (int n = 0; n < 3; n++)
+            {
+                double phi = phiBase + n * DMath.TwoPi;
+                if (phi > phiMax) break;
+                double rr = rh * DMath.Exp(-k * phi);
+                double w = 0.25 * rr + 0.5 * minW;
+                double dr = (r - rr) / w;
+                double v = DMath.Exp(-dr * dr) * (1.0 - DMath.SmoothStep(phiMax - DMath.Pi, phiMax, phi)) * DMath.SmoothStep(0.0, 0.5, phi);
+                if (v > best) best = v;
+            }
+            return best;
+        }
+
+        private const double WindowEdge = 0.15;
+
+        private static double Window(double b, double t, double z)
+        {
+            return DMath.SmoothStep(b - WindowEdge, b, z) * (1.0 - DMath.SmoothStep(t, t + WindowEdge, z));
+        }
+
+        // a slab of ascent a over [b, t] (troposphere shares) at the three w levels; the envelope is cut by the subtropical descent
+        private static void Slab(ref TemplateOutput o, double a, double b, double t, double zL, double zM, double zH, bool envelope = false)
+        {
+            if (envelope) a *= 1.0 - o.EnvelopeCut;
+            if (!(a > 0.0)) return;
+            double aL = a * Window(b, t, zL), aM = a * Window(b, t, zM), aH = a * Window(b, t, zH);
+            if (aL > o.AscentLow) o.AscentLow = aL;
+            if (aM > o.AscentMid) o.AscentMid = aM;
+            if (aH > o.AscentHigh) o.AscentHigh = aH;
+        }
+
+        // Is the place within the template's cull? (the cheap cosine test first)
+        internal static bool InReach(in CycloneTemplate s, double sinLat, double cosLat, double lonRad)
+        {
+            return s.Valid && s.SinLatT * sinLat + s.CosLatT * cosLat * DMath.Cos(lonRad - s.LonT) >= s.CullCos;
+        }
+
+        // THE SKELETON'S W TERMS OF ONE SYSTEM [OLD ST 394-574 without texture, sheet kinds, nearness-only parts kept]: slabs of ascent per
+        // level (zL, zM, zH: the three w heights as troposphere shares), the dry slot's descent, the sectors' drying, front nearness, T anomaly.
+        internal static void Evaluate(in CycloneTemplate s, double sinLat, double cosLat, double latRad, double lonRad, double zL, double zM,
+            double zH, bool warpTier, ref TemplateOutput o)
+        {
+            if (!InReach(s, sinLat, cosLat, lonRad)) return;
+            double x, y, rho, bf, gamma;
+            Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
+            double L = s.L, minW = s.MinW;
+            if (rho > CullRho(s)) return;
+            double fade = 1.0 - s.GD;
+            double clip = DMath.SmoothStep(s.ClipLat - 0.2618, s.ClipLat, s.Hs * latRad);
+            double frontsOn = s.HeadOnly ? 0.0 : fade * clip;
+            double nearOn = frontsOn * DMath.Min(1.0, s.W);
+
+            // ---- cold-front band [OLD ST 417-447]; LC2: the frontal fracture weakens it near T [NEW]
+            double dcx = -s.SinTc, dcy = -s.CosTc;
+            double ecx = s.CosTc, ecy = -s.SinTc;
+            double along = x * dcx + y * dcy;
+            double nRaw = x * ecx + y * ecy;
+            double n = nRaw - s.Kappa * along * along;
+            if (frontsOn > 0.0 && along > -s.Wc && along < s.Lc + s.Wc)
+            {
+                double eL = DMath.Max(0.25 * s.Wc, minW), eT = DMath.Max(0.5 * s.Wc, minW);
+                double prof = n >= 0.0 ? 1.0 - DMath.SmoothStep(0.25 * s.Wc, 0.25 * s.Wc + eL, n) : 1.0 - DMath.SmoothStep(0.5 * s.Wc, 0.5 * s.Wc + eT, -n);
+                double taper = DMath.SmoothStep(-0.05 * s.Lc, 0.15 * s.Lc, along) * (1.0 - DMath.SmoothStep(0.85 * s.Lc, s.Lc, along));
+                double fracture = 1.0;
+                if (s.Lc2 && s.GF > 0.0)
+                {
+                    // the gap between the cold front and the low: 0.9 of the band removed at T, falling off over 0.6 L along the band
+                    double fa = along / (0.6 * L);
+                    fracture = 1.0 - 0.9 * s.GF * DMath.Exp(-fa * fa);
+                }
+                double band = prof * taper * frontsOn * fracture;
+                if (band > 0.0)
+                {
+                    double tBand = 1.0 - 0.6 * DMath.Clamp(along / s.Lc, 0.0, 1.0);
+                    Slab(ref o, s.Amp * band, 0.05, tBand, zL, zM, zH);
+                }
+                double sn = s.Wc + minW;
+                double near = DMath.Exp(-(n * n) / (sn * sn)) * taper * nearOn * fracture;
+                if (near > o.ColdFront) o.ColdFront = near;
+            }
+
+            // ---- warm-front shield [OLD ST 449-497]
+            double dwx = s.SinTw, dwy = s.CosTw;
+            double ewx = -s.CosTw, ewy = s.SinTw;
+            double xw = x * dwx + y * dwy, d = x * ewx + y * ewy;
+            double dc = d - 0.25 * (xw - 0.45 * s.Lw) * (xw - 0.45 * s.Lw) / L;
+            if (frontsOn > 0.0 && xw > -0.35 * L && xw < s.Lw + 0.2 * L && d > -(0.35 * s.Ds + 2.0 * minW))
+            {
+                double q = (xw - s.X0) / s.Lw;
+                double edge = s.Ds * (1.0 + s.C * (1.0 - q * q));
+                double ax0 = (xw - 0.45 * s.Lw) / (0.62 * s.Lw);
+                edge *= 1.0 - 0.45 * DMath.Min(1.0, ax0 * ax0);
+                if (edge < 0.3 * s.Ds) edge = 0.3 * s.Ds;
+                double rel = d / edge, relRim = dc / edge;
+                double e = minW / edge;
+                double xm = 0.45 * s.Lw, hwA = 0.62 * s.Lw * (1.0 - 0.45 * rel * rel);
+                double ax = (xw - xm) / hwA;
+                double taper = ax < 0.0 ? 1.0 - DMath.SmoothStep(0.35, 1.0, -ax) : 1.0 - DMath.SmoothStep(0.15, 1.0, ax);
+                double eRim = DMath.Max(0.2, e);
+                double a = s.Amp * DMath.SmoothStep(0.02 - eRim, 0.02, relRim) * (1.0 - DMath.SmoothStep(1.0 - e, 1.0, rel)) * taper * frontsOn;
+                if (a > 0.0) Slab(ref o, a, 0.75 * DMath.Clamp(rel, 0.0, 1.0), 1.0, zL, zM, zH);
+            }
+            if (frontsOn > 0.0)
+            {
+                double sw = 0.15 * s.Ds + minW;
+                double taperN = DMath.SmoothStep(-0.35 * L, 0.25 * L, xw) * (1.0 - DMath.SmoothStep(0.55 * s.Lw, s.Lw + 0.2 * L, xw));
+                double rim = DMath.Exp(-(d * d) / (sw * sw)) * taperN * nearOn;
+                if (rim > o.WarmFront) o.WarmFront = rim;
+            }
+
+            // ---- the head about the low C
+            double hx = x - s.Cx, hy = y - s.Cy;
+            double hr = DMath.Sqrt(hx * hx + hy * hy);
+            double headOn = s.HeadOnly ? 1.0 : (s.GM + s.GO + s.GD);
+            if (headOn > 0.0 && hr < s.Rh + 3.0 * (0.25 * s.Rh + minW))
+            {
+                if (warpTier)
+                {
+                    // WARP TIER ONLY: the stamped log-spiral arm and the dry spiral [OLD ST 499-524]
+                    double psi = DMath.Atan2(hy, hx);
+                    double arm = LogSpiral(hr, psi, s.Rh, s.K, s.Phi0, s.PhiMax, minW) * headOn;
+                    if (arm > 0.0) Slab(ref o, s.Amp * arm, 0.05, 1.0, zL, zM, zH);
+                    if (s.PhiMax > DMath.Pi)
+                    {
+                        double dryArm = LogSpiral(hr, psi, s.Rh * DMath.Exp(-s.K * DMath.Pi), s.K, s.Phi0, s.PhiMax - DMath.Pi, 4.0 * minW) * headOn * 0.9;
+                        if (dryArm > o.Descent) o.Descent = dryArm;
+                    }
+                }
+                else
+                {
+                    // FULL CLASSES: one broad head ascent (P2 142/175; the arms come from P19's winding) [Claude: Gaussian of 0.6 Rh]
+                    double g = hr / (0.6 * s.Rh);
+                    double head = DMath.Exp(-g * g) * headOn;
+                    if (head > 1e-4) Slab(ref o, s.Amp * head, 0.05, 1.0, zL, zM, zH);
+                }
+            }
+
+            // ---- LC2: the bent-back warm front around the low and the warm seclusion [NEW, Claude]: an arc of ascent at 0.7 Rh about C,
+            // from the triple point's side counter-clockwise (cyclonic in the frame) over GB x 1.5 pi, closed to 2 pi by the seclusion;
+            // inside the closed ring a warm, descending core (0.6 GS)
+            if (s.Lc2 && (s.GB > 0.0 || s.GS > 0.0))
+            {
+                double rb = 0.7 * s.Rh, wb = DMath.Max(0.12 * L, minW);
+                double dr = (hr - rb) / wb;
+                if (dr * dr < 16.0)
+                {
+                    double start = DMath.Atan2(-s.Cy, -s.Cx);
+                    double ext = DMath.Min(DMath.TwoPi, s.GB * 1.5 * DMath.Pi + s.GS * 0.5 * DMath.Pi);
+                    double phi = DMath.Atan2(hy, hx) - start;
+                    phi -= DMath.TwoPi * DMath.Floor(phi / DMath.TwoPi);
+                    double arc = DMath.SmoothStep(0.0, 0.3, phi) * (1.0 - DMath.SmoothStep(ext - 0.5, ext, phi));
+                    double a = 0.8 * s.Amp * DMath.Exp(-dr * dr) * arc * fade;
+                    if (a > 0.0) Slab(ref o, a, 0.05, 0.8, zL, zM, zH);
+                }
+                if (s.GS > 0.0)
+                {
+                    double core = 1.0 - DMath.SmoothStep(0.25 * rb, 0.5 * rb, hr);
+                    double ds = 0.6 * s.GS * core;
+                    if (ds > o.Descent) o.Descent = ds;
+                }
+            }
+
+            // ---- the broad weak ascent [OLD ST 526-535, no texture]
+            if (headOn > 0.0 || frontsOn > 0.0)
+            {
+                double env = DMath.Exp(-(rho * rho) / (6.25 * L * L)) * (1.0 - DMath.SmoothStep(2.5 * L, 3.8 * L, rho)) * DMath.Max(headOn, frontsOn);
+                Slab(ref o, s.EnvelopeShare * s.Amp * env, 0.05, 0.7, zL, zM, zH, true);
+            }
+
+            // ---- dry slot [OLD ST 537-555]
+            if (!s.HeadOnly && (s.GM + s.GO + s.GD) > 0.0)
+            {
+                double al = (x * s.DsAx + y * s.DsAy) / L;
+                if (al > 0.0 && al < 1.1)
+                {
+                    double perpM = DMath.Abs(-x * s.DsAy + y * s.DsAx - 0.3 * s.Hs * al * al * L);
+                    double hwM = (0.08 + 0.3 * DMath.Sqrt(al)) * L, eD = DMath.Max(0.5 * hwM, 2.0 * minW);
+                    double eA = DMath.Max(0.2, 2.0 * minW / L);
+                    double ds = (1.0 - DMath.SmoothStep(hwM - eD, hwM, perpM)) * DMath.SmoothStep(0.0, eA, al) * (1.0 - DMath.SmoothStep(1.1 - eA, 1.1, al))
+                                * (s.GM + s.GO + s.GD) * 0.95;
+                    if (ds > o.Descent) o.Descent = ds;
+                }
+            }
+
+            // ---- warm and cold sector [OLD ST 557-573]
+            double env15 = DMath.Exp(-(rho * rho) / (2.25 * L * L));
+            double ws = s.HeadOnly ? 0.0 : DMath.SmoothStep(0.0, s.Wc, n) * DMath.SmoothStep(0.0, DMath.Max(0.35 * s.Ds, 3.0 * minW), -dc) * env15 * fade;
+            if (ws > 0.0)
+            {
+                Slab(ref o, 0.3 * s.Omega * ws, 0.0, 0.12, zL, zM, zH);
+                double dAloft = 0.5 * ws;
+                if (dAloft > o.DryMid) o.DryMid = dAloft;
+                if (dAloft > o.DryHigh) o.DryHigh = dAloft;
+            }
+            double cs = s.HeadOnly ? 0.0 : DMath.SmoothStep(-2.0 * s.Wc, -6.0 * s.Wc, n) * DMath.Exp(-(rho * rho) / (4.0 * L * L)) * (s.GM + s.GO + s.GD);
+            if (cs > o.ColdSector) o.ColdSector = cs;
+            if (0.3 * cs > o.DryMid) o.DryMid = 0.3 * cs;
+            if (0.3 * cs > o.DryHigh) o.DryHigh = 0.3 * cs;
+
+            // ---- temperature anomaly [OLD ST 597-606]
+            if (!s.HeadOnly)
+            {
+                double wsT = 0.5 * (1.0 + DMath.Tanh(n / s.Wc)) * 0.5 * (1.0 + DMath.Tanh(-d / (0.15 * s.Ds)));
+                o.TAnom += 0.6 * s.Bk * DMath.Exp(-(rho * rho) / (4.0 * L * L)) * (wsT - s.WsMean) * fade;
+            }
+        }
+
+        // Gaussian bump amp exp(-|p - q|^2 / w^2): value, frame gradient and frame Laplacian [OLD ST 372-381 + Laplacian, NEW for Ekman]
+        private static void Bump(double x, double y, double qx, double qy, double w, double amp, ref double p, ref double gx, ref double gy, ref double lap)
+        {
+            double dx = x - qx, dy = y - qy;
+            double w2 = w * w;
+            double e = (dx * dx + dy * dy) / w2;
+            if (e > 16.0) return;
+            double v = amp * DMath.Exp(-e);
+            p += v;
+            gx += -2.0 * dx / w2 * v;
+            gy += -2.0 * dy / w2 * v;
+            lap += v * (4.0 * e - 4.0) / w2;
+        }
+
+        // THE TEMPLATE'S PRESSURE (Pa, reference amplitudes) at a place [OLD ST 575-596]: the low at C, the ridge east of T, the trough behind
+        // the band; shiftM moves the whole pattern WEST by shiftM (body metres, frame x) for the PV-blob flow's westward tilt with height
+        // [NEW]. Out: anomaly, gradient (Pa per body metre, east and north) and Laplacian (Pa per body metre^2). Returns false out of reach.
+        internal static bool Pressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
+            out double dpdE, out double dpdN, out double lap)
+        {
+            p = dpdE = dpdN = lap = 0.0;
+            if (!InReach(s, sinLat, cosLat, lonRad)) return false;
+            double x, y, rho, bf, gamma;
+            Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
+            double L = s.L;
+            if (rho > CullRho(s)) return false;
+            double xs = x + shiftM;
+            double gx = 0.0, gy = 0.0;
+            Bump(xs, y, s.Cx, s.Cy, 0.6 * L, -s.PAmp, ref p, ref gx, ref gy, ref lap);
+            if (!s.HeadOnly)
+            {
+                Bump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * s.PAmp, ref p, ref gx, ref gy, ref lap);
+                double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
+                double bx = 0.5 * s.Lc * dcx - 0.8 * L * ecx, by = 0.5 * s.Lc * dcy - 0.8 * L * ecy;
+                Bump(xs, y, bx, by, 0.6 * L, 0.4 * s.PAmp, ref p, ref gx, ref gy, ref lap);
+            }
+            if (rho > 1.0)
+            {
+                // frame -> east / north [OLD ST 585-596]
+                double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
+                double dRho = gx * sbf + gy * cbf;
+                double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
+                double c = rho / s.RadiusM;
+                double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
+                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
+                dpdE = dRho * sg + tang * cg;
+                dpdN = dRho * cg - tang * sg;
+            }
+            return true;
+        }
+    }
+}

@@ -95,7 +95,8 @@ namespace ReDefinition.Tests.Atmospheres.AdvectionTests
 
         // ---------------------------------------------------------------- the purity harness (P10-v4 WP4, A1)
 
-        private sealed class PurityResult
+        // (internal: P18's skeleton tests run the same harness)
+        internal sealed class PurityResult
         {
             internal int Uts;
             internal long Values;
@@ -107,7 +108,7 @@ namespace ReDefinition.Tests.Atmospheres.AdvectionTests
 
         // One fresh instance evaluates the UTs in ascending order, another fresh instance in a random order; every output value is compared
         // bitwise per UT. evaluate(instance, canonical index, ut) returns the output values as raw 64-bit patterns.
-        private static PurityResult RunPurity<T>(Func<T> fresh, Func<T, int, double, ulong[]> evaluate, double[] sortedUts, ulong shuffleSeed)
+        internal static PurityResult RunPurity<T>(Func<T> fresh, Func<T, int, double, ulong[]> evaluate, double[] sortedUts, ulong shuffleSeed)
         {
             int n = sortedUts.Length;
             var seq = new ulong[n][];
@@ -155,7 +156,7 @@ namespace ReDefinition.Tests.Atmospheres.AdvectionTests
         // 10 000 lattice UTs (t_k = k x 600 s) incl. 0, 1e6 s and 1e9 s (the two are named by the plan; they are not lattice multiples and
         // are added as they are), 300 consecutive lattice UTs from 0 and 300 ending at 1e9 (phase borders, the warm memo), the rest drawn
         // from k in [0, 1 666 666].
-        private static double[] LatticeUts(int count)
+        internal static double[] LatticeUts(int count)
         {
             var set = new HashSet<double> { 0.0, 1e6, 1e9 };
             for (long k = 0; k < 300; k++) set.Add(k * 600.0);
