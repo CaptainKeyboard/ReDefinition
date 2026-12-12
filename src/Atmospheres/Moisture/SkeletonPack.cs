@@ -212,7 +212,8 @@ namespace ReDefinition.Atmospheres.Moisture
         }
     }
 
-    // FLOAT MATH in the shader's operations (Math in double, rounded to float per operation; the GPU's intrinsics differ by a few ulp)
+    // FLOAT MATH in the shader's operations (Math in double, rounded to float per operation; the GPU's intrinsics differ by a few ulp; the
+    // arcs are the kernel's own function, Atan2)
     internal static class Fm
     {
         internal const float Pi = 3.14159265f, TwoPi = 6.28318531f, HalfPi = 1.57079633f, Deg = Pi / 180f;
@@ -220,7 +221,27 @@ namespace ReDefinition.Atmospheres.Moisture
         internal static float Cos(float x) { return (float)Math.Cos(x); }
         internal static float Exp(float x) { return (float)Math.Exp(x); }
         internal static float Sqrt(float x) { return (float)Math.Sqrt(x); }
-        internal static float Atan2(float y, float x) { return (float)Math.Atan2(y, x); }
+        // THE KERNEL'S ARC (RdfSkeleton.cginc RdfAtan01 / RdfAtan2, RDF-COST-PARITY-ANALYSIS C.6 point 2): the same float operations in the
+        // same order (fxc's own atan2 is a low-order polynomial, 1.2e-5 rad; this one is near float precision). Every arc of the float twin
+        // goes through it.
+        internal static float Atan01(float t)
+        {
+            bool big = t > 0.414213562f;
+            float x = big ? (t - 1f) / (t + 1f) : t;
+            float z = x * x;
+            float y = (((0.0805374449538f * z - 0.138776856032f) * z + 0.199777106478f) * z - 0.333329491539f) * z * x + x;
+            return big ? y + 0.785398163f : y;
+        }
+
+        internal static float Atan2(float y, float x)
+        {
+            float ax = Abs(x), ay = Abs(y);
+            float mx = Max(ax, ay), mn = Min(ax, ay);
+            float r = Atan01(mx > 0f ? mn / mx : 0f);
+            if (ay > ax) r = HalfPi - r;
+            if (x < 0f) r = Pi - r;
+            return y < 0f ? -r : r;
+        }
         internal static float Pow(float x, float y) { return (float)Math.Pow(x, y); }
         internal static float Floor(float x) { return (float)Math.Floor(x); }
         internal static float Abs(float x) { return x < 0f ? -x : x; }

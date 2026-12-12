@@ -27,7 +27,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal readonly RdfSlotTable Slots;
         private readonly Vector4[] staging = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
-        private ComputeBuffer slots, steps, water, heff, list, debug, listOut, listUp;
+        private ComputeBuffer slots, steps, water, heff, list, debug, listOut, listUp, arrival;
         private readonly ComputeBuffer[] outRh = new ComputeBuffer[RdfKeyframePlan.Held], outUp = new ComputeBuffer[RdfKeyframePlan.Held];
         private readonly RdfPackedSnapshot syncPack = new RdfPackedSnapshot();
         private readonly List<long> missing = new List<long>();
@@ -56,6 +56,8 @@ namespace ReDefinition.Atmospheres.Moisture
             water.SetData(b.Water ?? new float[1]);
             heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
             heff.SetData(b.HEff ?? new float[1]);
+            arrival = new ComputeBuffer(L0Cube.Count, 8);
+            arrival.SetData(ArrivalTable());
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
@@ -68,6 +70,21 @@ namespace ReDefinition.Atmospheres.Moisture
             listOut = new ComputeBuffer(lc, 16);
             listUp = new ComputeBuffer(lc, 8);
             debug = new ComputeBuffer(lc * 3, 16);
+        }
+
+        // THE EXACT ARRIVAL (RDF-COST-PARITY-ANALYSIS C.6 point 1): per grid-L0 texel (lat, lon) in rad, L0Cube.LatLon in double rounded to
+        // float, interleaved; the same float values the float twin (RdfTraceFloat) starts from. 3.1 MB, uploaded once per host.
+        internal static float[] ArrivalTable()
+        {
+            var a = new float[2 * L0Cube.Count];
+            for (int i = 0; i < L0Cube.Count; i++)
+            {
+                double la, lo;
+                L0Cube.LatLon(i, out la, out lo);
+                a[2 * i] = (float)(la * Math.PI / 180.0);
+                a[2 * i + 1] = (float)(lo * Math.PI / 180.0);
+            }
+            return a;
         }
 
         internal ComputeBuffer KeyframeRh(int buffer) { return outRh[buffer]; }
@@ -136,6 +153,7 @@ namespace ReDefinition.Atmospheres.Moisture
             cs.SetBuffer(kernel, "_RdfWater", water);
             cs.SetBuffer(kernel, "_RdfHEff", heff);
             cs.SetBuffer(kernel, "_RdfList", list);
+            cs.SetBuffer(kernel, "_RdfArrival", arrival);
             cs.SetBuffer(kernel, "_RdfDebug", debug);
             cs.SetBuffer(kernel, "_RdfOut", outR);
             cs.SetBuffer(kernel, "_RdfOutUp", outU);
@@ -169,13 +187,13 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, steps, water, heff, list, debug, listOut, listUp }) if (b != null) b.Release();
+            foreach (ComputeBuffer b in new[] { slots, steps, water, heff, list, debug, listOut, listUp, arrival }) if (b != null) b.Release();
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 if (outRh[k] != null) outRh[k].Release();
                 if (outUp[k] != null) outUp[k].Release();
             }
-            slots = steps = water = heff = list = debug = listOut = listUp = null;
+            slots = steps = water = heff = list = debug = listOut = listUp = arrival = null;
         }
     }
 }

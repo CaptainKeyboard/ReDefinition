@@ -6,6 +6,7 @@
 // Kernel RdfKeyframe: thread i handles position _RdfDispatch.z + i (< _RdfDispatch.z + _RdfDispatch.w); the texel is that position
 // (keyframe mode, _RdfMode.x 0) or _RdfList[position] (list mode, the parity run); results go to _RdfOut / _RdfOutUp at the texel (keyframe
 // mode) or at the position (list mode). _RdfMode.y 1: _RdfDebug[position x 3 + level] = (origin lat, origin lon, origin z_E, arrival q).
+// ARCS: every arc is RdfAtan2 (RdfSkeleton.cginc); the arrival comes from _RdfArrival. No bare asin / acos / atan / atan2 (shader lint).
 #pragma kernel RdfKeyframe
 
 #include "RdfSkeleton.cginc"
@@ -43,6 +44,8 @@
 // per step: (dt body s, start, midpoint, end lattice offsets)
 StructuredBuffer<float4> _RdfSteps;
 StructuredBuffer<uint> _RdfList;
+// per grid-L0 texel (L0Cube index order): the arrival (lat, lon) rad, computed in double on the CPU (RdfKeyframeGpu.ArrivalTable)
+StructuredBuffer<float2> _RdfArrival;
 RWStructuredBuffer<float4> _RdfOut;
 RWStructuredBuffer<float2> _RdfOutUp;
 RWStructuredBuffer<float4> _RdfDebug;
@@ -116,15 +119,15 @@ float3 RdfCarry(float3 a, float3 b, float3 v)
     float s = length(k);
     if (s == 0.0) return v;
     k /= s;
-    float ang = atan2(s, dot(a, b));
+    float ang = RdfAtan2(s, dot(a, b));
     float c = cos(ang), sn = sin(ang);
     return v * c + cross(k, v) * sn + k * (dot(k, v) * (1.0 - c));
 }
 
 void RdfLatLon(float3 p, out float lat, out float lon)
 {
-    lat = atan2(p.z, sqrt(p.x * p.x + p.y * p.y));
-    lon = atan2(p.y, p.x);
+    lat = RdfAtan2(p.z, sqrt(p.x * p.x + p.y * p.y));
+    lon = RdfAtan2(p.y, p.x);
 }
 
 // a stage of step (start, mid, end offsets in st) at rel = its age minus the step's start age (SkeletonRdfField.Slots): on a lattice stage
@@ -250,7 +253,7 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         else if (phase == 7)
         {
             float3 p2 = RdfMove(p1, RdfCarry(pq2, p1, RdfTangent(pq2, wv.x, wv.y)), -0.5 * dt, R);
-            float e = atan2(length(cross(pFull, p2)), dot(pFull, p2)) * R;
+            float e = RdfAtan2(length(cross(pFull, p2)), dot(pFull, p2)) * R;
             ns = max(ns, RdfCount(sqrt(4.0 * e / (3.0 * tol))));
             float ez = abs(w2Fw - 0.5 * (wq1 + wvw)) * Sv * dt;
             ns = max(ns, RdfCount(sqrt(4.0 * ez / (3.0 * tolZ))));
@@ -333,13 +336,10 @@ void RdfKeyframe(uint3 id : SV_DispatchThreadID)
     if (i >= _RdfDispatch.w) return;
     int pos = _RdfDispatch.z + i;
     uint texel = _RdfMode.x != 0 ? _RdfList[pos] : (uint)pos;
-    // the texel centre (L0Cube.Direction; L0 frame y north)
-    uint face = texel / (uint)(RDF_CUBE_N * RDF_CUBE_N);
-    uint rest = texel - face * (uint)(RDF_CUBE_N * RDF_CUBE_N);
-    uint row = rest / (uint)RDF_CUBE_N, col = rest - row * (uint)RDF_CUBE_N;
-    float a = tan(RDF_PI / 4.0 * ((col + 0.5) / RDF_CUBE_N * 2.0 - 1.0)), b = tan(RDF_PI / 4.0 * ((row + 0.5) / RDF_CUBE_N * 2.0 - 1.0));
-    float3 d = normalize(RDF_AXIS[face] + a * RDF_E1[face] + b * RDF_E2[face]);
-    float lat = asin(clamp(d.y, -1.0, 1.0)), lon = atan2(d.z, d.x);
+    // the texel centre: THE EXACT ARRIVAL (RDF-COST-PARITY-ANALYSIS C.6 point 1), L0Cube.LatLon in double on the CPU rounded to float, the
+    // same float values the float twin starts from (fxc's inline asin put the arrival up to 41 m off)
+    float2 arr = _RdfArrival[texel];
+    float lat = arr.x, lon = arr.y;
     float4 rh = 0;
     [loop] for (int m = 0; m < 3; m++)
     {

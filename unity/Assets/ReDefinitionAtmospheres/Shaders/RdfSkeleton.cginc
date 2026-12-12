@@ -115,6 +115,32 @@ float RdfWrapPi(float x) { return x - RDF_TWO_PI * floor((x + RDF_PI) / RDF_TWO_
 float RdfSmooth(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3.0 - 2.0 * t); }
 float RdfTanh(float x) { if (x > 20.0) return 1.0; if (x < -20.0) return -1.0; return 1.0 - 2.0 / (exp(2.0 * x) + 1.0); }
 
+// THE ACCURATE ARC (RDF-COST-PARITY-ANALYSIS C.3 / C.6, RDF-ANALYSIS-CHECK C4): fxc lowers atan / atan2 / asin inline into the
+// Abramowitz & Stegun 4.4.47 / 4.4.45 polynomials (max error 1.2e-5 / 6.8e-5 rad = 7 / 41 m on Kerbin), which broke the GPU parity. Every
+// arc of the RDF shaders goes through RdfAtan2 (a shader-lint test fails on any bare asin / acos / atan / atan2 here). The float twin
+// (Fm.Atan2, SkeletonPack.cs) runs the same operations in the same order. Form: t = min / max in [0, 1]; above tan(pi/8) the reduction
+// atan(t) = pi/4 + atan((t - 1) / (t + 1)), so |x| <= tan(pi/8); there the Cephes atanf minimax polynomial (S. L. Moshier, Cephes Math
+// Library, atanf.c: relative error 1.9e-7 over its domain); then the octant and quadrant fixes. Max error measured against the double arc:
+// see P19RdfTests.TheAccurateAtan2MeetsTheDoubleArc.
+float RdfAtan01(float t)
+{
+    bool big = t > 0.414213562;
+    float x = big ? (t - 1.0) / (t + 1.0) : t;
+    float z = x * x;
+    float y = (((0.0805374449538 * z - 0.138776856032) * z + 0.199777106478) * z - 0.333329491539) * z * x + x;
+    return big ? y + 0.785398163 : y;
+}
+
+float RdfAtan2(float y, float x)
+{
+    float ax = abs(x), ay = abs(y);
+    float mx = max(ax, ay), mn = min(ax, ay);
+    float r = RdfAtan01(mx > 0.0 ? mn / mx : 0.0);
+    if (ay > ax) r = RDF_HALF_PI - r;
+    if (x < 0.0) r = RDF_PI - r;
+    return y < 0.0 ? -r : r;
+}
+
 // ---- the bilinear L0-cube read with ghost texels across face edges (L0CubeSampler, float; L0 frame: x lat0/lon0, y north, z lon +90)
 static const float3 RDF_AXIS[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 static const float3 RDF_E1[6] = { float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0), float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0) };
@@ -129,8 +155,8 @@ void RdfLocate(float3 d, out int face, out float gx, out float gy)
     else face = d.z >= 0 ? 4 : 5;
     float dn = dot(d, RDF_AXIS[face]);
     float u = dot(d, RDF_E1[face]) / dn, v = dot(d, RDF_E2[face]) / dn;
-    gx = (atan(u) * 4.0 / RDF_PI + 1.0) * 0.5 * RDF_CUBE_N - 0.5;
-    gy = (atan(v) * 4.0 / RDF_PI + 1.0) * 0.5 * RDF_CUBE_N - 0.5;
+    gx = (RdfAtan2(u, 1.0) * 4.0 / RDF_PI + 1.0) * 0.5 * RDF_CUBE_N - 0.5;
+    gy = (RdfAtan2(v, 1.0) * 4.0 / RDF_PI + 1.0) * 0.5 * RDF_CUBE_N - 0.5;
 }
 
 float RdfCubeRead(int which, int idx) { return which == 0 ? _RdfWater[idx] : _RdfHEff[idx]; }
@@ -203,8 +229,8 @@ void RdfMoveCentre(float R, inout float lat, inout float lon, float2 en, float d
     if (sp == 0.0 || dt == 0.0) return;
     float a = sp * dt / R;
     float3 q = normalize(p * cos(a) + t / sp * sin(a));
-    lat = atan2(q.z, sqrt(q.x * q.x + q.y * q.y));
-    lon = atan2(q.y, q.x);
+    lat = RdfAtan2(q.z, sqrt(q.x * q.x + q.y * q.y));
+    lon = RdfAtan2(q.y, q.x);
 }
 
 float RdfWindowZ(float b, float t, float z) { return RdfSmooth(b - 0.15, b, z) * (1.0 - RdfSmooth(t, t + 0.15, z)); }
@@ -272,20 +298,20 @@ float4 RdfFrameVec(float3 p, float3 c, float R)
     float3 ec = rc > 1e-7 ? float3(-c.y / rc, c.x / rc, 0.0) : float3(0.0, 1.0, 0.0);
     float3 nc = cross(c, ec);
     float3 t = p - c * cosC;
-    float rho = atan2(length(t), cosC) * R;
-    float b = atan2(dot(t, ec), dot(t, nc));
+    float rho = RdfAtan2(length(t), cosC) * R;
+    float b = RdfAtan2(dot(t, ec), dot(t, nc));
     float3 u = p * cosC - c;
     float rp = sqrt(p.x * p.x + p.y * p.y);
     float3 ep = rp > 1e-7 ? float3(-p.y / rp, p.x / rp, 0.0) : float3(0.0, 1.0, 0.0);
     float3 np = cross(p, ep);
-    return float4(cosC, rho, b, atan2(dot(u, ep), dot(u, np)));
+    return float4(cosC, rho, b, RdfAtan2(dot(u, ep), dot(u, np)));
 }
 
 // a centre unit vector moved by the steering at its latitude over dt s (PackedSkeleton.MoveVec)
 float3 RdfMoveVec(float3 c, float dt)
 {
     float rc = sqrt(c.x * c.x + c.y * c.y);
-    float2 en = RdfSteering(atan2(c.z, rc));
+    float2 en = RdfSteering(RdfAtan2(c.z, rc));
     float3 e = rc > 1e-7 ? float3(-c.y / rc, c.x / rc, 0.0) : float3(0.0, 1.0, 0.0);
     float3 n = cross(c, e);
     float3 t = e * en.x + n * en.y;
@@ -451,9 +477,9 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
             float dr = (hr - rb) / wb;
             if (dr * dr < 16.0)
             {
-                float start = atan2(-cy, -cx);
+                float start = RdfAtan2(-cy, -cx);
                 float ext = min(RDF_TWO_PI, GB * 1.5 * RDF_PI + GS * 0.5 * RDF_PI);
-                float phi = atan2(hy, hx) - start;
+                float phi = RdfAtan2(hy, hx) - start;
                 phi -= RDF_TWO_PI * floor(phi / RDF_TWO_PI);
                 float arc = RdfSmooth(0.0, 0.3, phi) * (1.0 - RdfSmooth(ext - 0.5, ext, phi));
                 float a = 0.8 * amp * exp(-dr * dr) * arc * fade;

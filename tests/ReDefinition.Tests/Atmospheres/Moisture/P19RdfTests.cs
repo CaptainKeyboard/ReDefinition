@@ -159,6 +159,69 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.IsTrue(n >= 80);
         }
 
+        // ================================================================ the arcs (RDF-COST-PARITY-ANALYSIS C.3 / C.6, RDF-ANALYSIS-CHECK C4)
+
+        // THE SHADER LINT: fxc lowers asin / acos / atan / atan2 inline into low-order polynomials (A&S 4.4.45 / 4.4.47; 41 m / 7 m on Kerbin),
+        // which broke the GPU parity; every arc of the RDF shaders must be RdfAtan2 (the arrival comes from the CPU's _RdfArrival). Comments
+        // are stripped first.
+        [TestMethod]
+        public void TheRdfShadersCallNoBareArcIntrinsic()
+        {
+            int calls = 0;
+            foreach (string file in new[] { "RdfSkeleton.cginc", "ReDefinitionAtmospheresRdf.compute" })
+            {
+                string text = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", file));
+                string code = Regex.Replace(Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");
+                var bare = Regex.Matches(code, @"\b(asin|acos|atan|atan2)\s*\(").Cast<Match>().Select(m => m.Value).ToArray();
+                Assert.AreEqual(0, bare.Length, file + ": bare arc intrinsic(s) " + string.Join(", ", bare));
+                calls += Regex.Matches(code, @"\bRdfAtan2\s*\(").Count;
+            }
+            Console.WriteLine("RdfAtan2 call sites (incl. its definition) in the RDF shaders: " + calls);
+            Assert.IsTrue(calls >= 15, "the arcs go through RdfAtan2");
+        }
+
+        // the kernel's arc (Fm.Atan2 = RdfAtan2) against the double arc: max |error| over 2 M random and edge arguments [CLAUDE bar: 4e-7 rad =
+        // 0.24 m on Kerbin, about 3 float ulps at pi; fxc's own atan2 is 1.2e-5 rad]
+        [TestMethod]
+        public void TheAccurateAtan2MeetsTheDoubleArc()
+        {
+            var rng = new Random(4447);
+            double max = 0.0, maxRel = 0.0;
+            float wy = 0f, wx = 0f;
+            var edge = new[] { 0f, 1f, -1f, 1e-30f, -1e-30f, 0.414213562f, 0.4142136f, 2.4142137f, 1e7f, -1e7f, 3.4e38f };
+            int n = 0;
+            for (int k = 0; k < 2000000 + edge.Length * edge.Length; k++)
+            {
+                float y, x;
+                if (k < edge.Length * edge.Length)
+                {
+                    y = edge[k / edge.Length];
+                    x = edge[k % edge.Length];
+                    if (y == 0f && x == 0f) continue;
+                }
+                else
+                {
+                    // magnitudes over 1e-6 .. 1e6, both signs, and near-equal pairs
+                    y = (float)((rng.NextDouble() * 2.0 - 1.0) * Math.Pow(10.0, rng.NextDouble() * 12.0 - 6.0));
+                    x = k % 3 == 0 ? y * (float)(1.0 + (rng.NextDouble() - 0.5) * 1e-3) : (float)((rng.NextDouble() * 2.0 - 1.0) * Math.Pow(10.0, rng.NextDouble() * 12.0 - 6.0));
+                }
+                double exact = Math.Atan2(y, x), got = Fm.Atan2(y, x);
+                double e = Math.Abs(got - exact);
+                if (e > max)
+                {
+                    max = e;
+                    wy = y;
+                    wx = x;
+                }
+                if (Math.Abs(exact) > 1e-30) maxRel = Math.Max(maxRel, e / Math.Abs(exact));
+                n++;
+            }
+            Console.WriteLine("Fm.Atan2 (= RdfAtan2) vs Math.Atan2 over " + n + " arguments: max |error| " + max.ToString("0.00E0", CultureInfo.InvariantCulture) + " rad ("
+                              + (max * KerbinRadius).ToString("0.000", CultureInfo.InvariantCulture) + " m on Kerbin) at (" + wy.ToString("R", CultureInfo.InvariantCulture) + ", "
+                              + wx.ToString("R", CultureInfo.InvariantCulture) + "); max relative " + maxRel.ToString("0.00E0", CultureInfo.InvariantCulture));
+            Assert.IsTrue(max <= 4e-7, "max |error| " + max);
+        }
+
         // ================================================================ packing and the float twin of the GPU
 
         internal static float[] PackKeyframe(Skeleton s, RdfSchedule sch, double keyUt, out int maxT, out int maxH, out int maxC, out int maxM, out bool overflow)
