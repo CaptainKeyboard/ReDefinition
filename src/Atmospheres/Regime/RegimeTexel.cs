@@ -1,0 +1,27 @@
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.WeatherState;
+
+namespace ReDefinition.Atmospheres.Regime
+{
+    // ONE TEXEL'S DIAGNOSIS FROM THE GENERATOR'S PARTS (engine-free): the skeleton sampled at the keyframe's snapshot, the RDF arrival RH per
+    // level (CPU twin or a GPU readback), the body's raster and the climatological steering as u_p (D-P19-1). Used by the P20 tests and the
+    // player's amount-parity scene; the GPU keyframe pass (P20b) does the same per texel.
+    internal static class RegimeTexel
+    {
+        internal static void Diagnose(Skeleton.Skeleton sk, SkeletonSnapshot snap, double latRad, double lonRad, double rhLow, double rhMid, double rhHigh,
+            SkeletonSample scratch, I1Record o, double lvBodyM)
+        {
+            SkeletonBody b = sk.Body;
+            sk.Sample(snap, latRad, lonRad, scratch);
+            double ue, un;
+            sk.Catalogue.Steering.AtLatitude(latRad, out ue, out un);
+            var x = new RegimeInput
+            {
+                LatRad = latRad, LonRad = lonRad, Water = b.WaterAt(latRad, lonRad), HEffBodyM = b.HEffAt(latRad, lonRad),
+                RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
+                SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM,
+            };
+            RegimeDiagnosis.Diagnose(ref x, o);
+        }
+    }
+}

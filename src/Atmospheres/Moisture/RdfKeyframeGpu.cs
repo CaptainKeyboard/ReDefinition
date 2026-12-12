@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.Skeleton;
 using UnityEngine;
@@ -9,9 +10,11 @@ namespace ReDefinition.Atmospheres.Moisture
     // the snapshot slots (one catalogue per lattice UT, uploaded once while it lies in some held keyframe's window), the schedule, P11's
     // raster (water, h_eff), and Held keyframe buffers (float4 RH low / mid / high per texel + float2 u_p); it dispatches one slice per call.
     // The compute shader is the caller's (game: AtmosphereShaders.GetCompute("ReDefinitionAtmospheresRdf"); player: Resources.Load).
-    // CPU COST (named, P19 open point): the catalogue snapshots are built on the calling thread, at most `budget` per call; a cold start
-    // needs every lattice UT of the window (~135 on Kerbin, ~2.5 ms each: P18-REPORT 0). Moving them to a worker is P20 / P21's.
-    // No game caller in S0 P19 (the I1 writer is P20); the player's p19-rdf-parity scene runs it.
+    // CPU COST: with a RdfSnapshotWorker (P20, D-P19-1 hard condition) the catalogue snapshots are built on the worker and this host only
+    // uploads finished packs, at most `budget` per call; without one (tests, the P19 scene) they are built on the calling thread, at most
+    // `budget` per call (~6 ms each with the mass balance).
+    // P20 GUARDS (RdfSlotTable): the off-lattice key UT is refused; the slot overflow is per slot with recovery and a log, no longer sticky.
+    // No game caller in S0 P20a (the game host is P20b); the player's p19-rdf-parity, p20-rdf-timing and p20-amount-parity scenes run it.
     internal sealed class RdfKeyframeGpu : IDisposable
     {
         internal const string ComputeName = "ReDefinitionAtmospheresRdf";
@@ -19,29 +22,30 @@ namespace ReDefinition.Atmospheres.Moisture
 
         private readonly ComputeShader cs;
         private readonly int kernel;
-        private readonly SkeletonBody body;
         private readonly Skeleton.Skeleton skeleton;
         internal readonly RdfSchedule Schedule;
-        private readonly int[] offsets;
-        private readonly long[] slotLattice = new long[RdfPackLayout.SlotCount];
-        private readonly float[] stagingF = new float[RdfPackLayout.SlotFloats];
+        internal readonly RdfSlotTable Slots;
         private readonly Vector4[] staging = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
         private ComputeBuffer slots, steps, water, heff, list, debug, listOut, listUp;
         private readonly ComputeBuffer[] outRh = new ComputeBuffer[RdfKeyframePlan.Held], outUp = new ComputeBuffer[RdfKeyframePlan.Held];
+        private readonly RdfPackedSnapshot syncPack = new RdfPackedSnapshot();
+        private readonly List<long> missing = new List<long>();
+        private readonly RdfSnapshotWorker worker;
         internal int SnapshotsBuilt { get; private set; }
-        internal bool Overflow { get; private set; }
 
-        internal RdfKeyframeGpu(ComputeShader compute, SkeletonBody b, Skeleton.Skeleton sk, int listCapacity = 0)
+        // a slot that overflowed is held now (any keyframe); Slots.KeyframeOverflows(keyUt) answers per keyframe
+        internal bool Overflow { get { return Slots.AnyOverflow; } }
+
+        internal RdfKeyframeGpu(ComputeShader compute, SkeletonBody b, Skeleton.Skeleton sk, int listCapacity = 0, RdfSnapshotWorker snapshotWorker = null)
         {
             if (compute == null) throw new ArgumentNullException("compute");
+            worker = snapshotWorker;
             cs = compute;
             kernel = cs.FindKernel("RdfKeyframe");
-            body = b;
             skeleton = sk;
             Schedule = RdfSchedule.GridL0(b.St);
-            offsets = Schedule.Offsets();
-            for (int i = 0; i < slotLattice.Length; i++) slotLattice[i] = long.MinValue;
+            Slots = new RdfSlotTable(Schedule, Debug.LogWarning);
             slots = new ComputeBuffer(RdfPackLayout.SlotCount * RdfPackLayout.SlotFloat4, 16);
             steps = new ComputeBuffer(Schedule.Steps, 16);
             var st = new Vector4[Schedule.Steps];
@@ -71,37 +75,58 @@ namespace ReDefinition.Atmospheres.Moisture
 
         internal static long LatticeOf(double keyUt) { return RdfKeyframePlan.LatticeOf(keyUt); }
 
-        // Builds and uploads the missing snapshots of the keyframe at keyUt, at most budget of them; true when all are present.
+        // Drops every held snapshot (a cut) and the worker's queue.
+        internal void Reset()
+        {
+            Slots.Reset();
+            if (worker != null) worker.Clear();
+        }
+
+        // Brings the snapshots of the keyframe at keyUt into their slots, at most budget uploads per call; true when all are present.
+        // With a worker: the missing ones are requested and finished packs uploaded (no skeleton call on this thread); without: built here.
         internal bool EnsureSnapshots(double keyUt, int budget)
         {
-            long key = LatticeOf(keyUt);
-            int built = 0;
-            bool all = true;
-            foreach (int off in offsets)
+            int uploads = 0;
+            if (worker != null)
             {
-                long li = key - off;
-                int s = RdfPackLayout.SlotOf(li);
-                if (slotLattice[s] == li) continue;
-                if (built >= budget)
+                RdfPackedSnapshot pack;
+                while (uploads < budget && worker.TryTake(out pack))
                 {
-                    all = false;
+                    Upload(pack);
+                    worker.Recycle(pack);
+                    uploads++;
+                }
+            }
+            Slots.Missing(keyUt, missing);
+            foreach (long li in missing)
+            {
+                if (worker != null)
+                {
+                    worker.Request(li);
                     continue;
                 }
-                SkeletonSnapshot snap = skeleton.At(li * RdfReference.LatticeSeconds);
-                if (!RdfPack.PackSnapshot(body, snap, stagingF, 0)) Overflow = true;
-                for (int i = 0; i < staging.Length; i++)
-                    staging[i] = new Vector4(stagingF[4 * i], stagingF[4 * i + 1], stagingF[4 * i + 2], stagingF[4 * i + 3]);
-                slots.SetData(staging, 0, s * RdfPackLayout.SlotFloat4, RdfPackLayout.SlotFloat4);
-                slotLattice[s] = li;
-                built++;
-                SnapshotsBuilt++;
+                if (uploads >= budget) break;
+                RdfSnapshotWorker.Build(skeleton, li, syncPack);
+                Upload(syncPack);
+                uploads++;
             }
-            return all;
+            Slots.Missing(keyUt, missing);
+            return missing.Count == 0;
+        }
+
+        private void Upload(RdfPackedSnapshot pack)
+        {
+            int s = RdfPackLayout.SlotOf(pack.Lattice);
+            float[] d = pack.Data;
+            for (int i = 0; i < staging.Length; i++) staging[i] = new Vector4(d[4 * i], d[4 * i + 1], d[4 * i + 2], d[4 * i + 3]);
+            slots.SetData(staging, 0, s * RdfPackLayout.SlotFloat4, RdfPackLayout.SlotFloat4);
+            Slots.Filled(pack);
+            SnapshotsBuilt++;
         }
 
         private void Bind(double keyUt, int first, int count, bool listMode, bool dbg, ComputeBuffer outR, ComputeBuffer outU)
         {
-            long key = LatticeOf(keyUt);
+            long key = RdfSlotTable.CheckedLattice(keyUt);
             cs.SetVectorArray("_RdfBody", bodyVec);
             cs.SetInts("_RdfDispatch", RdfPackLayout.SlotOf(key), Schedule.Steps, first, count);
             cs.SetInts("_RdfMode", listMode ? 1 : 0, dbg ? 1 : 0, 0, 0);
@@ -116,17 +141,12 @@ namespace ReDefinition.Atmospheres.Moisture
             cs.SetBuffer(kernel, "_RdfOutUp", outU);
         }
 
-        // One slice of a keyframe (RdfKeyframePlan's work); the keyframe's snapshots must be present (EnsureSnapshots).
-        // Returns false (nothing dispatched) while a packed slot overflowed its caps (P19-CHECK F7: a truncated slot would make the GPU
-        // differ from the CPU silently); the caller must not mark the slice done.
+        // One slice of a keyframe (RdfKeyframePlan's work). Returns false (nothing dispatched) while one of THIS keyframe's snapshots is
+        // missing or overflowed its caps (P19-CHECK F7; RdfSlotTable); the caller must not mark the slice done.
         internal bool Dispatch(RdfSliceWork w)
         {
-            if (Overflow)
-            {
-                Debug.LogWarning("[ReDefinition] RDF keyframe not dispatched: a catalogue snapshot exceeds the GPU slot caps");
-                return false;
-            }
             if (!w.Any || w.Count <= 0) return false;
+            if (!Slots.Ready(w.KeyUt)) return false;
             Bind(w.KeyUt, w.First, w.Count, false, false, outRh[w.Buffer], outUp[w.Buffer]);
             cs.Dispatch(kernel, (w.Count + GroupSize - 1) / GroupSize, 1, 1);
             return true;
@@ -136,7 +156,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal bool DispatchList(int[] texels, double keyUt, bool dbg)
         {
             if (texels.Length > list.count) throw new ArgumentOutOfRangeException("texels", "list capacity " + list.count);
-            if (Overflow) return false;
+            if (!Slots.Ready(keyUt)) return false;
             list.SetData(texels);
             Bind(keyUt, 0, texels.Length, true, dbg, listOut, listUp);
             cs.Dispatch(kernel, (texels.Length + GroupSize - 1) / GroupSize, 1, 1);

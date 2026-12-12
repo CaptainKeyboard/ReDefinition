@@ -1,0 +1,425 @@
+using System;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.WeatherState;
+using R = ReDefinition.Atmospheres.Regime.RegimeReference;
+
+namespace ReDefinition.Atmospheres.Regime
+{
+    // WHAT THE DIAGNOSIS OF ONE TEXEL READS (all at the keyframe UT): the place, the surface (P11 raster), the RDF arrival humidity per level
+    // (P19), the skeleton's fields (P18), the body's scale factors and the pattern velocity. RhSpread: the RH standard deviation inside the
+    // texel per level (the texel mean of the closure; 0 = the point closure); Deformation / DeformationAxis: the caller's (0 without).
+    internal struct RegimeInput
+    {
+        internal double LatRad, LonRad, Water, HEffBodyM;
+        internal double RhLow, RhMid, RhHigh;
+        internal double SpreadLow, SpreadMid, SpreadHigh;
+        internal SkeletonSample Skeleton;
+        // s_v, s_t; w = w_E WFactor and U = U_E SpeedFactor (SkeletonBody)
+        internal double Sv, St, WFactor, SpeedFactor;
+        internal double UpEast, UpNorth;
+        internal double Deformation, DeformationAxis;
+        // the overlap rule's decorrelation length (body m; CoverUnion.DecorrelationLengthM)
+        internal double LvBodyM;
+    }
+
+    // THE REGIME DIAGNOSIS (S0-PLAN P20 Out "10 genera amount / base / top / tau_E, precipitation with rain / snow fraction, fog"; P2-v4 4.0
+    // point 3 "genus amounts, base, top and optical depth per genus, precipitation, fog, regime scalars, total projected cover by the shared
+    // overlap rule"). DOUBLE REFERENCE, engine-free and pure: one texel's I1 record from RegimeInput, no state (a few small scratch arrays
+    // per call: the reference is not the per-frame path; the GPU pass is). The HLSL twin (the GPU keyframe's diagnosis pass) is P20b's. Constants: RegimeReference (origin per line).
+    // D-FIELD-1: the output is the weather state (amounts, heights, tau, rates); nothing here places or draws a cloud.
+    //
+    // CHAIN per texel:
+    //  1. the column: the reference temperature (RdfReference: T_s(lat) and 6.5 K/km) plus the skeleton's thermal anomaly near the surface and a
+    //     warm-front nose aloft; pressure barometric. From it: T surface, the wet-bulb freezing level, EIS (Wood and Bretherton 2006 Eq. 4) with
+    //     the free troposphere at 700 hPa under the weak temperature gradient, CAPE-equivalent (moist static energy, one layer).
+    //  2. level fractions f_low / f_mid / f_high = smoothstep(RHc, 1, RH) as the texel mean over the RH spread (CoverBudget, ported); over
+    //     water the low stratiform floor CF = 0.14 + 0.060 EIS of Wood and Bretherton (ocean stratus regions) times the BL wetness.
+    //  3. genera: high -> Cs (sheet share by w_high) / Cc / Ci (+ anvil cirrus from Cb); mid -> Ns (deep saturated ascent) / As (sheet) / Ac;
+    //     low -> Cb (free convection by CAPE and mid moisture; organised by the skeleton's MCS / squall / TC ascent) / Cu (shallow drive,
+    //     suppressed by stability) / St / Sc (the stable share).
+    //  4. heights (EWH11 bases for the low genera), tau_E (HRW01 means), total cover by the shared overlap rule (OverlapRule).
+    //  5. precipitation: stratiform condensation of the Ns ascent + Cb / Cu congestus in-cloud rates + Sc / St drizzle; type by Bourgouin's
+    //     area method on the column; convective fraction.
+    //  6. fog (advection, frontal, radiation), regime scalars.
+    internal static class RegimeDiagnosis
+    {
+        internal const int Ci = 0, Cc = 1, Cs = 2, Ac = 3, As = 4, Ns = 5, Sc = 6, St = 7, Cu = 8, Cb = 9;
+
+        // ---------------------------------------------------------------- column
+
+        // the column's temperature (K) at reference height zE (m above sea level)
+        internal static double ColumnT(double latRad, double zE, double tAnomK, double warmFront)
+        {
+            double t = RdfReference.TemperatureK(latRad, zE);
+            double fade = 1.0 - Smooth(0.0, R.AnomTopE, zE);
+            double nose = R.WarmNoseK * warmFront;
+            double u = (zE - R.WarmNoseZE) / R.WarmNoseWE;
+            return t + tAnomK * fade + nose * Math.Exp(-u * u) - 0.5 * nose * (1.0 - Smooth(0.0, R.WarmNoseZE, zE));
+        }
+
+        internal static double PressureHpa(double latRad, double zE) { return RdfReference.PressureHpa(latRad, zE); }
+
+        // saturation mixing ratio (kg/kg) at T (K) and p (hPa) (Bolton 1980 eq. 10 over water, RdfReference's form)
+        internal static double Qs(double tK, double pHpa)
+        {
+            double tc = tK - 273.15;
+            double es = RdfReference.BoltonA * Math.Exp(RdfReference.BoltonB * tc / (tc + RdfReference.BoltonC));
+            return RdfReference.Epsilon * es / Math.Max(pHpa - (1.0 - RdfReference.Epsilon) * es, 1e-3);
+        }
+
+        // the height (m above sea level) of a pressure level in the reference column (barometric inversion)
+        internal static double HeightOfPressure(double latRad, double pHpa)
+        {
+            double ts = RdfReference.SurfaceTemperatureK(latRad);
+            return ts / RdfReference.LapseRateKPerM * (1.0 - Math.Pow(pHpa / RdfReference.SurfacePressureHpa, 1.0 / RdfReference.BarometricExponent));
+        }
+
+        // the moist-adiabatic lapse rate (K/m) at T, p (textbook, AMS glossary form): g (1 + Lv r / (Rd T)) / (cp + Lv^2 r eps / (Rd T^2))
+        internal static double MoistLapse(double tK, double pHpa)
+        {
+            double r = Qs(tK, pHpa);
+            return R.G * (1.0 + R.Lv * r / (R.Rd * tK)) / (R.Cp + R.Lv * R.Lv * r * RdfReference.Epsilon / (R.Rd * tK * tK));
+        }
+
+        // dewpoint (K) from T and RH (Bolton's form inverted)
+        internal static double Dewpoint(double tK, double rh)
+        {
+            double tc = tK - 273.15;
+            double es = RdfReference.BoltonA * Math.Exp(RdfReference.BoltonB * tc / (tc + RdfReference.BoltonC));
+            double e = Math.Max(rh, 1e-3) * es;
+            double l = Math.Log(e / RdfReference.BoltonA);
+            return RdfReference.BoltonC * l / (RdfReference.BoltonB - l) + 273.15;
+        }
+
+        // EIS (K), Wood and Bretherton 2006 Eq. 4: LTS - Gamma_m^850 (z700 - LCL), LTS = theta700 - theta0; T700 of the free troposphere
+        // under the weak temperature gradient (RegimeReference.Wtg*)
+        internal static double Eis(double latRad, double z0E, double t0K, double rhLow, double tAnomK, double warmFront)
+        {
+            double z700 = HeightOfPressure(latRad, 700.0);
+            double tLocal = ColumnT(latRad, z700, tAnomK, warmFront);
+            double tEq = RdfReference.TemperatureK(0.0, z700);
+            double alat = Math.Abs(latRad) * 180.0 / Math.PI;
+            double wtg = 1.0 - Smooth(R.WtgLoDeg, R.WtgHiDeg, alat);
+            double t700 = tLocal + (tEq - RdfReference.TemperatureK(latRad, z700)) * wtg;
+            double p0 = PressureHpa(latRad, z0E);
+            double th0 = t0K * Math.Pow(1000.0 / p0, R.Kappa), th700 = t700 * Math.Pow(1000.0 / 700.0, R.Kappa);
+            double lcl = z0E + R.LclPerK * Math.Max(0.0, t0K - Dewpoint(t0K, rhLow));
+            double g850 = MoistLapse(0.5 * (t0K + t700), 850.0);
+            return th0 > 0.0 ? th700 - th0 - g850 * Math.Max(0.0, z700 - lcl) : 0.0;
+        }
+
+        // the surface parcel's buoyancy index (K, moist static energy excess over the saturated environment at the mid level, divided by cp
+        // and the moist factor) and the CAPE-equivalent (J/kg, >= 0)
+        internal static void Convective(double latRad, double z0E, double t0K, double rhLow, double tAnomK, double warmFront, out double indexK, out double cape)
+        {
+            double zm = RdfReference.LevelRefM(1);
+            double p0 = PressureHpa(latRad, z0E), pm = PressureHpa(latRad, zm);
+            double tm = ColumnT(latRad, zm, tAnomK, warmFront);
+            double hb = R.Cp * t0K + R.G * z0E + R.Lv * Clamp01(rhLow) * Qs(t0K, p0);
+            double qm = Qs(tm, pm);
+            double hm = R.Cp * tm + R.G * zm + R.Lv * qm;
+            double moist = 1.0 + R.Lv * R.Lv * qm * RdfReference.Epsilon / (R.Cp * R.Rd * tm * tm);
+            indexK = (hb - hm) / (R.Cp * moist);
+            cape = indexK > 0.0 ? R.G * indexK / tm * R.CapeDepthE : 0.0;
+        }
+
+        // the wet-bulb temperature (K) at T, p, RH (isobaric: cp (T - Tw) = Lv (q_s(Tw) - q); bisection, 30 steps)
+        internal static double WetBulb(double tK, double pHpa, double rh)
+        {
+            double q = Clamp01(rh) * Qs(tK, pHpa);
+            double lo = tK - 40.0, hi = tK;
+            for (int i = 0; i < 30; i++)
+            {
+                double m = 0.5 * (lo + hi);
+                double f = R.Cp * (tK - m) - R.Lv * (Qs(m, pHpa) - q);
+                if (f > 0.0) hi = m;
+                else lo = m;
+            }
+            return 0.5 * (lo + hi);
+        }
+
+        // the RH of the column at zE: low level up to its height, linear to mid and high, high above
+        internal static double ColumnRh(double zE, double z0E, double rhL, double rhM, double rhH)
+        {
+            double zl = z0E + RdfReference.LevelRefM(0), zm = Math.Max(RdfReference.LevelRefM(1), zl + 1.0), zh = Math.Max(RdfReference.LevelRefM(2), zm + 1.0);
+            if (zE <= zl) return rhL;
+            if (zE <= zm) return rhL + (rhM - rhL) * (zE - zl) / (zm - zl);
+            if (zE <= zh) return rhM + (rhH - rhM) * (zE - zm) / (zh - zm);
+            return rhH;
+        }
+
+        // the wet-bulb freezing level (reference m above sea level): the lowest height from the ground where Tw <= 0 C (steps of
+        // ProfileDzE, linear between); the ground when it is frozen; the tropopause at most
+        internal static double WetBulbFreezingLevel(double latRad, double z0E, double rhL, double rhM, double rhH, double tAnomK, double warmFront)
+        {
+            double zPrev = z0E, fPrev = 0.0;
+            for (double z = z0E; z <= RdfReference.TropopauseE; z += R.ProfileDzE)
+            {
+                double tw = WetBulb(ColumnT(latRad, z, tAnomK, warmFront), PressureHpa(latRad, z), ColumnRh(z, z0E, rhL, rhM, rhH)) - 273.15;
+                if (tw <= 0.0)
+                {
+                    if (z == z0E) return z0E;
+                    return zPrev + (z - zPrev) * fPrev / Math.Max(fPrev - tw, 1e-9);
+                }
+                zPrev = z;
+                fPrev = tw;
+            }
+            return RdfReference.TropopauseE;
+        }
+
+        // BOURGOUIN'S AREA METHOD on the column (RegimeReference.Bg*): the rain, snow and ice-pellet / freezing-rain fractions (sum 1)
+        internal static void PrecipType(double latRad, double z0E, double tAnomK, double warmFront, out double rain, out double snow, out double sleet)
+        {
+            // signed areas of the layers from the ground up: segment 0 touches the ground, 1 above it, 2 above that (the first three sign
+            // segments carry every case of the paper)
+            double a0 = 0.0, a1 = 0.0, a2 = 0.0;
+            int seg = 0, sign0 = 0, sign = 0;
+            double z = z0E;
+            double tB = ColumnT(latRad, z, tAnomK, warmFront), pB = PressureHpa(latRad, z);
+            double thB = tB * Math.Pow(1000.0 / pB, R.Kappa);
+            while (z < R.ProfileTopE && seg < 3)
+            {
+                double zt = z + R.ProfileDzE;
+                double tT = ColumnT(latRad, zt, tAnomK, warmFront), pT = PressureHpa(latRad, zt);
+                double thT = tT * Math.Pow(1000.0 / pT, R.Kappa);
+                double tm = 0.5 * (tB + tT) - 273.15;
+                int s = tm > 0.0 ? 1 : -1;
+                if (sign == 0)
+                {
+                    sign = s;
+                    sign0 = s;
+                }
+                else if (s != sign)
+                {
+                    seg++;
+                    sign = s;
+                    if (seg >= 3) break;
+                }
+                double a = R.Cp * Math.Abs(tm) * Math.Log(thT / thB);
+                if (seg == 0) a0 += a;
+                else if (seg == 1) a1 += a;
+                else a2 += a;
+                z = zt;
+                tB = tT;
+                thB = thT;
+            }
+            rain = snow = sleet = 0.0;
+            if (sign0 < 0)
+            {
+                // surface negative area a0 under a warm layer aloft a1 (0 without): Eq. 4 splits freezing rain (below 46 + 0.66 PA) from ice
+                // pellets (above 66 + 0.66 PA); the I1 byte "sleet-freezing" holds both, so the split only matters for the snow limit
+                if (a1 < R.BgAloftMinPa || a0 > R.BgSnowNa) snow = 1.0;
+                else sleet = 1.0;
+                return;
+            }
+            // surface positive area a0
+            if (seg >= 2 && a2 >= R.BgAloftMinPa)
+            {
+                // a warm layer aloft (a2) over a refreezing layer (a1) over the warm surface layer: freezing rain aloft melts to rain; ice
+                // pellets aloft melt by Eq. 5 on the surface area
+                double ip = Ramp(R.BgFzraA + R.BgSlope * a2, R.BgIpA + R.BgSlope * a2, a1);
+                double melt = Ramp(R.BgSnowPa, R.BgRainPa, a0);
+                rain = (1.0 - ip) + ip * melt;
+                sleet = ip * (1.0 - melt);
+                return;
+            }
+            double r = Ramp(R.BgSnowPa, R.BgRainPa, a0);
+            rain = r;
+            snow = 1.0 - r;
+        }
+
+        // ---------------------------------------------------------------- the closure
+
+        internal static double Fraction(int level, double rh)
+        {
+            return Smooth(R.Rhc(level), 1.0, rh);
+        }
+
+        // the texel mean of the closure over a uniform RH spread of standard deviation sd (5-point Gauss-Legendre, CoverBudget's form)
+        internal static double FractionMean(int level, double rh, double sd)
+        {
+            if (!(sd > 1e-6)) return Fraction(level, rh);
+            double h = 1.7320508075688772 * sd, sum = 0.0;
+            for (int i = 0; i < 5; i++) sum += R.GlW[i] * Fraction(level, Math.Min(1.0, Math.Max(0.0, rh + h * R.GlX[i])));
+            return 0.5 * sum;
+        }
+
+        // ---------------------------------------------------------------- the diagnosis
+
+        internal static void Diagnose(ref RegimeInput x, I1Record o)
+        {
+            SkeletonSample s = x.Skeleton;
+            double lat = x.LatRad, water = Clamp01(x.Water);
+            double hE = Math.Max(0.0, x.HEffBodyM * x.Sv);
+            double wf = x.WFactor > 0.0 ? x.WFactor : 1.0;
+            double wL = s.W[0] / wf, wM = s.W[1] / wf, wH = s.W[2] / wf;
+            double tAnom = s.TAnomK, warmFront = Clamp01(s.WarmFront);
+
+            // ---- 1. the column
+            double t0 = ColumnT(lat, hE, tAnom, warmFront);
+            double eis = Eis(lat, hE, t0, x.RhLow, tAnom, warmFront);
+            double bIndex, cape;
+            Convective(lat, hE, t0, x.RhLow, tAnom, warmFront, out bIndex, out cape);
+            double stable = Smooth(R.StableLoK, R.StableHiK, eis);
+            double wetLow = Smooth(R.BlMoistLo, R.BlMoistHi, x.RhLow);
+            double moistMid = Smooth(R.MidMoistLo, R.MidMoistHi, x.RhMid);
+
+            // ---- 2. level fractions
+            double fL = FractionMean(0, x.RhLow, x.SpreadLow);
+            double fM = FractionMean(1, x.RhMid, x.SpreadMid);
+            double fH = FractionMean(2, x.RhHigh, x.SpreadHigh);
+            double wb = Clamp01(R.WbA + R.WbB * eis) * wetLow * water;
+            if (wb > fL) fL = wb;
+
+            // ---- 3. genera
+            double deep = Smooth(0.0, R.CapeDeepJ, cape) * moistMid;
+            double wOrg = Math.Max(0.0, (s.WMcs[1] + s.WTc[1]) / wf);
+            double cbOrg = R.CbOrgMax * Smooth(0.0, R.WOrgE, wOrg);
+            double cbFree = R.CbFreeMax * deep * (1.0 - stable);
+            double cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
+            double shallow = Smooth(-R.ShallowSpanK, 0.0, bIndex) * (1.0 - stable) * wetLow;
+            double cu = R.CuMax * shallow * (1.0 - cb);
+
+            double ns = Math.Min(fM, fL) * Smooth(0.0, R.WNsE, wM);
+            double asA = (fM - ns) * Smooth(0.0, R.WSheetE, wM);
+            double ac = Math.Max(0.0, fM - ns - asA);
+            double fLs = Math.Max(0.0, fL - ns);
+            double stShare = R.StShareMax * Smooth(R.StLoK, R.StHiK, eis);
+            double st = fLs * stShare, sc = fLs - st;
+            double cs = fH * Smooth(0.0, R.WSheetE, wH);
+            double cc = R.CcShare * (fH - cs);
+            double anvil = Math.Min(Math.Max(0.0, 1.0 - fH), R.AnvilPerCb * cb);
+            double ci = Math.Max(0.0, fH - cs - cc) + anvil;
+
+            float[] amount = o.Amount;
+            amount[Ci] = (float)Clamp01(ci);
+            amount[Cc] = (float)Clamp01(cc);
+            amount[Cs] = (float)Clamp01(cs);
+            amount[Ac] = (float)Clamp01(ac);
+            amount[As] = (float)Clamp01(asA);
+            amount[Ns] = (float)Clamp01(ns);
+            amount[Sc] = (float)Clamp01(sc);
+            amount[St] = (float)Clamp01(st);
+            amount[Cu] = (float)Clamp01(cu);
+            amount[Cb] = (float)Clamp01(cb);
+
+            // ---- 4. heights (reference m above sea level), tau, total cover
+            var baseE = new double[I1Layout.Genera];
+            var topE = new double[I1Layout.Genera];
+            double clear = hE + R.GroundClearE;
+            baseE[St] = hE + Lerp(R.StBaseLand, R.StBaseOcean, water);
+            topE[St] = baseE[St] + R.StDepthE;
+            baseE[Sc] = hE + Lerp(R.ScBaseLand, R.ScBaseOcean, water);
+            topE[Sc] = baseE[Sc] + R.ScDepthE;
+            baseE[Cu] = hE + Lerp(R.CuBaseLand, R.CuBaseOcean, water);
+            topE[Cu] = baseE[Cu] + R.CuDepthMinE + R.CuDepthSpanE * Smooth(-R.ShallowSpanK, R.ShallowSpanK, bIndex);
+            baseE[Cb] = hE + Lerp(R.CbBaseLand, R.CbBaseOcean, water);
+            topE[Cb] = Math.Min(RdfReference.TropopauseE, Math.Max(baseE[Cb] + 1000.0, R.CbTopMinE + R.CbTopSpanE * Math.Max(deep, cbOrg / R.CbOrgMax)));
+            baseE[Ns] = hE + R.NsBaseE;
+            topE[Ns] = Math.Max(R.NsTopE, baseE[Ns] + 2000.0);
+            SetLayer(baseE, topE, Ac, R.AcBaseE, R.AcTopE, clear);
+            SetLayer(baseE, topE, As, R.AsBaseE, R.AsTopE, clear);
+            SetLayer(baseE, topE, Cc, R.CcBaseE, R.CcTopE, clear);
+            SetLayer(baseE, topE, Cs, R.CsBaseE, R.CsTopE, clear);
+            SetLayer(baseE, topE, Ci, R.CiBaseE, R.CiTopE, clear);
+            for (int g = 0; g < I1Layout.Genera; g++)
+            {
+                o.BaseM[g] = (float)(baseE[g] / x.Sv);
+                o.TopM[g] = (float)(topE[g] / x.Sv);
+                double tl, to;
+                R.TauLandOcean(g, out tl, out to);
+                o.TauE[g] = amount[g] > 0f ? (float)Lerp(tl, to, water) : 0f;
+            }
+            var bb = new double[I1Layout.Genera];
+            var tb = new double[I1Layout.Genera];
+            var am = new double[I1Layout.Genera];
+            for (int g = 0; g < I1Layout.Genera; g++)
+            {
+                bb[g] = o.BaseM[g];
+                tb[g] = o.TopM[g];
+                am[g] = amount[g];
+            }
+            double total = OverlapRule.TotalCoverRef(am, bb, tb, x.LvBodyM);
+
+            // ---- 5. precipitation (mm/h, real)
+            double pNs = PressureHpa(lat, baseE[Ns]), pNt = PressureHpa(lat, topE[Ns]);
+            double dq = Math.Max(0.0, Qs(ColumnT(lat, baseE[Ns], tAnom, warmFront), pNs) - Qs(ColumnT(lat, topE[Ns], tAnom, warmFront), pNt));
+            double pStrat = R.EffStrat * R.AirDensity0 * dq * Math.Max(0.0, wM) * 3600.0 * amount[Ns];
+            double pConv = amount[Cb] * R.CbRainMmH * moistMid + amount[Cu] * R.CuShowerMmH * deep;
+            double pDriz = (amount[Sc] + amount[St]) * R.DrizzleMmH * wetLow;
+            double rate = pStrat + pConv + pDriz;
+            double rainF = 0.0, snowF = 0.0, sleetF = 0.0;
+            if (rate > 0.0) PrecipType(lat, hE, tAnom, warmFront, out rainF, out snowF, out sleetF);
+
+            // ---- 6. fog (index 0..1), regime scalars
+            double windLowE = Math.Sqrt(s.WindE[1] * s.WindE[1] + s.WindN[1] * s.WindN[1]) / (x.SpeedFactor > 0.0 ? x.SpeedFactor : 1.0);
+            double fogAdv = water * Smooth(R.FogRhLo, 1.0, x.RhLow) * Smooth(0.0, R.FogWarmK, tAnom);
+            double fogFront = Smooth(R.FogRhLo, 1.0, x.RhLow) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
+            double fogRad = (1.0 - water) * Smooth(R.FogRadRhLo, 1.0, x.RhLow) * Clamp01(1.0 - fL - fM) * (1.0 - Smooth(0.0, R.FogCalmE, windLowE)) * R.FogNightShare;
+            double fog = Math.Max(fogAdv, Math.Max(fogFront, fogRad));
+            double vis = R.ClearVisM * Math.Pow(R.FogVisOnsetM / R.ClearVisM, Smooth(0.0, 0.05, fog)) * Math.Pow(R.FogVisDenseM / R.FogVisOnsetM, fog);
+            double cao = water * Smooth(0.0, 4.0, -tAnom);
+            double blTopE = Math.Max(amount[Sc] > 0f ? topE[Sc] : 0.0, Math.Max(amount[St] > 0f ? topE[St] : 0.0, amount[Cu] > 0f ? baseE[Cu] : 0.0));
+            if (!(blTopE > hE)) blTopE = hE + R.BlDepthDefaultE;
+
+            o["h_eff"] = (float)x.HEffBodyM;
+            o["bl_depth"] = (float)((blTopE - hE) / x.Sv);
+            o["fog_top"] = (float)((hE + R.FogDepthE * fog) / x.Sv);
+            o["fog_visibility"] = (float)vis;
+            for (int k = 0; k < 4; k++)
+            {
+                o["wind_u" + k] = (float)s.WindE[k];
+                o["wind_v" + k] = (float)s.WindN[k];
+            }
+            o["w_bl_top"] = (float)s.W[0];
+            o["w_mid"] = (float)s.W[1];
+            o["w_jet"] = (float)s.W[2];
+            o["u_p"] = (float)x.UpEast;
+            o["v_p"] = (float)x.UpNorth;
+            o["t_surface"] = (float)(t0 - 273.15);
+            o["freezing_level"] = (float)(WetBulbFreezingLevel(lat, hE, x.RhLow, x.RhMid, x.RhHigh, tAnom, warmFront) / x.Sv);
+            o["eis"] = (float)eis;
+            o["cape"] = (float)cape;
+            o["precip_rate"] = (float)rate;
+            o["deformation"] = (float)x.Deformation;
+            o["total_cover"] = (float)total;
+            o["rh_low"] = (float)Clamp01(x.RhLow);
+            o["rh_mid"] = (float)Clamp01(x.RhMid);
+            o["rh_high"] = (float)Clamp01(x.RhHigh);
+            o["rain_fraction"] = (float)rainF;
+            o["snow_fraction"] = (float)snowF;
+            o["sleet_fraction"] = (float)sleetF;
+            o["convective_fraction"] = rate > 0.0 ? (float)(pConv / rate) : 0f;
+            o["cell_regime"] = (float)Math.Max(-1.0, Math.Min(1.0, 2.0 * stable * (1.0 - cao) - 1.0));
+            o["organisation"] = cb > 1e-9 ? (float)Clamp01(cbOrg / cb) : 0f;
+            o["cirrus_origin"] = ci > 1e-9 ? (float)Clamp01(anvil / ci) : 0f;
+            o["deformation_axis"] = (float)Clamp01(x.DeformationAxis);
+        }
+
+        private static void SetLayer(double[] b, double[] t, int g, double baseE, double topE, double clear)
+        {
+            b[g] = Math.Max(baseE, clear);
+            t[g] = b[g] + (topE - baseE);
+        }
+
+        internal static double Smooth(double a, double b, double x)
+        {
+            double t = (x - a) / (b - a);
+            if (t <= 0.0) return 0.0;
+            if (t >= 1.0) return 1.0;
+            return t * t * (3.0 - 2.0 * t);
+        }
+
+        private static double Ramp(double a, double b, double x)
+        {
+            if (x <= a) return 0.0;
+            if (x >= b) return 1.0;
+            return (x - a) / (b - a);
+        }
+
+        private static double Clamp01(double x) { return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x); }
+
+        private static double Lerp(double land, double ocean, double water) { return land + (ocean - land) * water; }
+    }
+}

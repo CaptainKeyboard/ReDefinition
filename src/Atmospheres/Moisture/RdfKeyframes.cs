@@ -37,6 +37,8 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly double[] ut = new double[Held];
         private readonly RdfKeyState[] state = new RdfKeyState[Held];
         private readonly int[] done = new int[Held];
+        // the three needed UTs (P20 / P19-FINAL-CHECK 4d: a field, not a per-call allocation; the plan runs per frame once wired)
+        private readonly double[] need = new double[3];
         private int level = -1;
 
         internal RdfKeyframePlan(int texels = L0Cube.Count, int slices = DefaultSlices)
@@ -104,7 +106,6 @@ namespace ReDefinition.Atmospheres.Moisture
             int n = LevelOf(t);
             level = n;
             if (n < 0) return w;
-            var need = new double[3];
             Needed(t.WeatherUt, n, need);
             // free every buffer whose keyframe is not needed
             for (int b = 0; b < Held; b++)
@@ -154,7 +155,6 @@ namespace ReDefinition.Atmospheres.Moisture
             bufA = bufB = -1;
             alpha = 0.0;
             if (level < 0) return false;
-            var need = new double[3];
             Needed(weatherUt, level, need);
             bufA = Find(need[0]);
             bufB = Find(need[1]);

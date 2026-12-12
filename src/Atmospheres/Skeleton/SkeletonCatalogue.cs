@@ -40,6 +40,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal CycloneTemplate[] Templates;
         // the global mass balance per w level (body m/s; Skeleton.Balance); null = raw w (while the balance itself is measured)
         internal double[] WComp;
+        // the cell coefficients the fold guard raised to its bound in this snapshot (Skeleton.Balance; 0 in every measured snapshot, P20)
+        internal int WCompClamped;
 
         // cyclones (LC1/LC2 parents, secondary waves, polar lows) of a hemisphere whose window exceeds minWindow (P2 T6 count)
         internal int Cyclones(int hs, double minWindow)

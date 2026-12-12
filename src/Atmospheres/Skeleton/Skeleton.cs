@@ -431,8 +431,25 @@ namespace ReDefinition.Atmospheres.Skeleton
                 Solve(a, r);
                 for (int j = 0; j < nc; j++) c[k * nc + j] = r[j];
             }
+            // THE FOLD GUARD (D-P18-2 "the fold bound ... or a runtime check in Balance before game wiring"; P20): w -> w - C weight(w) is
+            // monotone only while -C < BalanceAscentE / 1.5 (smoothstep's slope 1.5 / width); C(lat) is a convex combination of the cell
+            // coefficients, so a coefficient at or below -FoldBound could fold. Such a coefficient is raised to FoldGuardShare x the bound
+            // and counted (WCompClamped: the snapshot's mass closure is then incomplete by that part, never folded). The 240-UT sweep
+            // (P20 test) asserts that the guard never acts on Kerbin.
+            double bound = FoldGuardShare * SkeletonReference.BalanceAscentE * Body.WFactor / 1.5;
+            int clamped = 0;
+            for (int i = 0; i < c.Length; i++)
+                if (c[i] < -bound)
+                {
+                    c[i] = -bound;
+                    clamped++;
+                }
             snap.WComp = c;
+            snap.WCompClamped = clamped;
         }
+
+        // the share of the fold bound the guard keeps a cell coefficient above [CLAUDE: a 1 % margin below the exact fold]
+        internal const double FoldGuardShare = 0.99;
 
         // Gaussian elimination with partial pivoting of the small symmetric system a x = r (r becomes x); a cell without descent weight
         // (a zero pivot) keeps 0 compensation
