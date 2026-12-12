@@ -13,7 +13,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
     // independent of the balance's own Fibonacci points), per w level, raw (WComp null) and balanced.
     // THE SOURCED ORDER OF THE SUBSIDENCE (reference m/s; per level the upper clear-air subsidence of the sources at that height):
     //   level 0 (1 km): 0.65 cm/s (Siebesma et al. 2003, JAS 60, Table B1, BOMEX trades: -0.65 cm/s at 1.5 km; Wood 2012, MWR 140,
-    //                   sect. 4c1: 2-4 mm/s at the subtropical inversion);
+    //                   sect. 6c(1), p. 2406: 2-4 mm/s at the subtropical inversion);
     //   levels 1-2 (5 / 9 km): 0.34 cm/s (Bony et al. 2004, Clim. Dyn. 22, p. 74: clear-sky -2 K/day at 5 K/km -> 15-20 hPa/day, "a few
     //                   mm/s"; the tropical omega500 PDF peaks at 10-20 hPa/day = 0.17-0.34 cm/s; level 2 uses the 500 hPa value [CLAUDE]).
     // The ascending area: O'Gorman 2011, JAS 68, sect. 4 (NCEP2, 6-hourly, extratropics): "the area fraction of updrafts is generally less

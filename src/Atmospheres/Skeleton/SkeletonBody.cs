@@ -146,7 +146,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         // D-P18-2 REFIT (Claude, against SOURCED bars, P18MassBalanceTests): the slab and ITCZ scales were 0.10 and 0.01; with them the raw
         // ascent mass flux needed a closure descent of 1.1-1.6 cm/s ref where applied, 3-5x the sourced clear-sky subsidence (Bony et al.
         // 2004, Clim. Dyn. 22, p. 74: -2 K/day at 5 K/km -> 15-20 hPa/day, "a few mm/s", PDF peak of omega500 at 10-20 hPa/day = 0.17-0.34
-        // cm/s; Wood 2012, MWR 140, sect. 4c1: 2-4 mm/s at the subtropical inversion; Siebesma et al. 2003, JAS 60, Table B1: -0.65 cm/s at
+        // cm/s; Wood 2012, MWR 140, sect. 6c(1), p. 2406: 2-4 mm/s at the subtropical inversion; Siebesma et al. 2003, JAS 60, Table B1: -0.65 cm/s at
         // 1.5 km in the trades). 0.03 (3-4.5 cm/s in a slab: "a few cm/s" of large-scale ascent) and 0.004 bring the closure into that range;
         // the dry slot keeps 0.05 (strong dynamic descent, not part of the ascent bias). WP12 refits all of them.
         internal const double WFrontE = 0.03, WDryE = 0.05, WSubE = 0.005, WHighE = 0.008, WBeltE = 0.004, WMcsE = 0.2;
