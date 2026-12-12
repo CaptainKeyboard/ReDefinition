@@ -37,17 +37,55 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             Assert.IsTrue(minC > -bound, "no coefficient at the fold bound");
         }
 
-        // the guard itself: a coefficient past the bound is raised to 0.99 of it and counted
+        // the guard itself, through Balance's real clamp path (P20A-CHECK C5b): with the guard's share lowered below the snapshots' own
+        // coefficients (seam Balance(snap, share)), the guard must act, count, hold every coefficient at the bound, and leave the closure map
+        // w -> w - C weight(w) monotone
         [TestMethod]
         public void TheFoldGuardRaisesACoefficientPastTheBound()
         {
             Skeleton s = P19RdfTests.Kerbin();
-            SkeletonSnapshot snap = s.At(P19RdfTests.KeyUts(1, 4)[0]);
-            Assert.AreEqual(0, snap.WCompClamped);
-            double bound = SkeletonReference.BalanceAscentE * s.Body.WFactor / 1.5;
-            // the guard's arithmetic on a forced coefficient (Balance recomputes WComp from the snapshot, so the check is the rule's)
-            double c = -2.0 * bound, guarded = Math.Max(c, -Skeleton.FoldGuardShare * bound);
-            Assert.IsTrue(guarded > -bound && guarded < 0.0);
+            int acted = 0;
+            foreach (double ut in P19RdfTests.KeyUts(12, 4))
+            {
+                SkeletonSnapshot snap = s.At(ut);
+                Assert.AreEqual(0, snap.WCompClamped, "production share: no act");
+                double minC = snap.WComp.Min();
+                if (!(minC < 0.0)) continue;
+                double share = 0.5 * -minC / s.FoldBound;
+                s.Balance(snap, share);
+                double bound = share * s.FoldBound;
+                Assert.IsTrue(snap.WCompClamped > 0, "the guard acts below the snapshot's own coefficient");
+                acted += snap.WCompClamped;
+                foreach (double c in snap.WComp) Assert.IsTrue(c >= -bound - 1e-15, "every coefficient at or above the guarded bound");
+                // monotone map for the most negative coefficient
+                double cMin = snap.WComp.Min(), prev = double.NegativeInfinity;
+                for (int i = -2000; i <= 2000; i++)
+                {
+                    double w = i * 1e-5 * s.Body.WFactor;
+                    double mapped = w - cMin * s.BalanceWeight(w);
+                    Assert.IsTrue(mapped >= prev - 1e-15, "monotone closure map");
+                    prev = mapped;
+                }
+            }
+            Assert.IsTrue(acted > 0, "the clamp path ran");
+        }
+
+        // P20A-CHECK C5a: the worker is the skeleton's only user, enforced: Skeleton.At from another thread throws while a worker owns it
+        [TestMethod]
+        public void TheWorkerIsTheSkeletonsOnlyUser()
+        {
+            Skeleton s = P19RdfTests.Kerbin();
+            var own = new Skeleton(s.Body);
+            double ut = P19RdfTests.KeyUts(1, 13)[0];
+            using (var w = new RdfSnapshotWorker(own))
+            {
+                Assert.ThrowsException<InvalidOperationException>(() => own.At(ut), "At from the test thread while the worker owns the skeleton");
+                Assert.ThrowsException<InvalidOperationException>(() => new RdfSnapshotWorker(own), "a second owner");
+                w.Request(RdfKeyframePlan.LatticeOf(ut));
+                w.WaitIdle();
+            }
+            Assert.IsNull(own.Owner, "released at Dispose");
+            Assert.IsNotNull(own.At(ut));
         }
 
         // D-P19-1 / D-P19-3 (c): snapshots built on the worker are the same bits as on the calling thread, in any request order, from a

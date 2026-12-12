@@ -26,6 +26,9 @@ namespace ReDefinition.Atmospheres.Moisture
         // only where the Euler-vs-midpoint distance exceeds StepGate x the step's budget [CLAUDE: gate 4, measured in P19-REPORT R2]; the
         // substep inputs quantised to 1/StepQuantum
         internal const double StepTolTexel = 0.5 * StepDoublingBarTexels, StepGate = 4.0, StepQuantum = 256.0;
+        // the parcel height's error budget over the window (reference m) [CLAUDE, P20a R2 / P20A-CHECK C4: the arrival RH is a last-saturation
+        // value by height; outliers on the amounts came from height errors of 0.1-1.8 km at horizontally converged origins]
+        internal const double StepTolZE = 100.0;
         // the step criterion: the RK2 arrival-position error by step doubling <= 0.25 texel of the grid level [P2 136]
         internal const double StepDoublingBarTexels = 0.25;
 

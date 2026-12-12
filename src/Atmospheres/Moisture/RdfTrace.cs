@@ -115,8 +115,14 @@ namespace ReDefinition.Atmospheres.Moisture
                 Vec3d k1v = Sphere.Tangent(p, e1, n1), k2v = Sphere.Carry(pmFull, p, Sphere.Tangent(pmFull, e2F, n2F));
                 double dk = (k2v - k1v).Length;
                 double tol = tolTexel * texelM * dt / sch.Window;
+                // P20a R2 (P20A-CHECK C4): the parcel HEIGHT is controlled too. The step-accuracy outliers on the amounts were trajectories
+                // whose origins agreed within 0.05 texel but whose heights differed by 0.1-1.8 km (the w integration), so the arrival RH
+                // (last saturation by height) flipped. Vertical budget tolZ = StepTolZE x dt / W; Euler-vs-midpoint height distance
+                // |w_mid - w_start| s_v dt against the same gate; step doubling gives e_z = |w_mid - (w_q1 + w_q3) / 2| s_v dt.
+                double tolZ = RdfReference.StepTolZE * dt / sch.Window;
+                double dzGate = Math.Abs(w2F - w1) * sv * dt;
                 int ns = Substeps(dt, Math.Max(zeta, zetaM));
-                if (Quantise(dk * dt / (gate * tol)) > 1.0)
+                if (Quantise(dk * dt / (gate * tol)) > 1.0 || Quantise(dzGate / (gate * tolZ)) > 1.0)
                 {
                     // step doubling: the full step against two half steps (stages at dt/4, dt/2, 3 dt/4)
                     Vec3d pFull = Sphere.Move(p, k2v, -dt, radiusM);
@@ -124,7 +130,8 @@ namespace ReDefinition.Atmospheres.Moisture
                     double la, lo, ea, na, wa, za;
                     LatLon(pq, out la, out lo);
                     f.Eval(sc, j, age0 + 0.25 * dt, la, lo, m, out ea, out na, out wa, out za);
-                    Vec3d p1 = Sphere.Move(p, Sphere.Carry(pq, p, Sphere.Tangent(pq, ea, na)), -0.5 * dt, radiusM);
+                    double wq1 = wa;
+                    Vec3d p1 =Sphere.Move(p, Sphere.Carry(pq, p, Sphere.Tangent(pq, ea, na)), -0.5 * dt, radiusM);
                     LatLon(p1, out la, out lo);
                     f.Eval(sc, j, age0 + 0.5 * dt, la, lo, m, out ea, out na, out wa, out za);
                     Vec3d k1b = Sphere.Tangent(p1, ea, na);
@@ -135,6 +142,8 @@ namespace ReDefinition.Atmospheres.Moisture
                     r.Evaluations += 3;
                     r.Doubled++;
                     ns = Math.Max(ns, ErrorSubsteps(Sphere.Distance(pFull, p2, radiusM), tol));
+                    double ez = Math.Abs(w2F - 0.5 * (wq1 + wa)) * sv * dt;
+                    ns = Math.Max(ns, ErrorSubsteps(ez, tolZ));
                 }
                 r.ExtraSubsteps += ns - 1;
                 double h = dt / ns;

@@ -9,7 +9,7 @@ namespace ReDefinition.Atmospheres.Regime
     internal static class RegimeTexel
     {
         internal static void Diagnose(Skeleton.Skeleton sk, SkeletonSnapshot snap, double latRad, double lonRad, double rhLow, double rhMid, double rhHigh,
-            SkeletonSample scratch, I1Record o, double lvBodyM)
+            SkeletonSample scratch, I1Record o, double lvBodyM, double[] inCloudRate = null)
         {
             SkeletonBody b = sk.Body;
             sk.Sample(snap, latRad, lonRad, scratch);
@@ -21,7 +21,7 @@ namespace ReDefinition.Atmospheres.Regime
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
                 SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM,
             };
-            RegimeDiagnosis.Diagnose(ref x, o);
+            RegimeDiagnosis.Diagnose(ref x, o, inCloudRate);
         }
     }
 }

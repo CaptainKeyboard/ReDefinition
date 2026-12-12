@@ -14,6 +14,100 @@ namespace ReDefinition.Atmospheres.WeatherState
     {
         internal const int MaxLayers = 10;
 
+        // ---------------------------------------------------------------- the column of the ten genera (P20a R2, P20A-CHECK D2)
+
+        // THE TOTAL COVER OF AN I1 TEXEL from its ten genus amounts (genus order Ci Cc Cs Ac As Ns Sc St Cu Cb; I1Layout). The genus amounts
+        // are NOT ten independent layers: the regime diagnosis splits each level's fraction into DISJOINT shares (low St + Sc, mid Ac + As,
+        // high Ci + Cc + Cs), Ns is the part where the low and mid fractions coincide (the deep layer), and Cu / Cb come from their own
+        // convective drives. Treating the shares as stacked layers maximum-overlaps them (gap <= 0) and lets Ns / Cb chain through every
+        // later layer (round 1: 0.531 instead of 0.686 on the check's example texel). THE RULE [CLAUDE, one rule for the CPU, the GPU pass
+        // and the field]:
+        //   level layers: low = St + Sc, mid = Ac + As, high = Ci + Cc + Cs (sums of disjoint shares, at most 1), each spanning from the
+        //     lowest base to the highest top of its covered shares;
+        //   the stratiform column S = Ns + (1 - Ns) E(low / (1 - Ns), mid / (1 - Ns), high), E = the exponential-random rule above
+        //     (TotalCover) over the three level layers: low and mid lie outside the Ns area by construction, high is independent of it;
+        //   the convective drives are independent of the stratiform cloud: total = 1 - (1 - Cb)(1 - Cu)(1 - S).
+        // HLSL twin: I1Shared.cginc I1ColumnCover (float, the float twin below in the shader's order).
+        internal const int GCi = 0, GCc = 1, GCs = 2, GAc = 3, GAs = 4, GNs = 5, GSc = 6, GSt = 7, GCu = 8, GCb = 9;
+
+        internal static double ColumnCoverRef(double[] amount, double[] baseM, double[] topM, double lvM)
+        {
+            var la = new double[3];
+            var lb = new double[3];
+            var lt = new double[3];
+            LevelRef(amount, baseM, topM, GSt, GSc, -1, out la[0], out lb[0], out lt[0]);
+            LevelRef(amount, baseM, topM, GAc, GAs, -1, out la[1], out lb[1], out lt[1]);
+            LevelRef(amount, baseM, topM, GCi, GCc, GCs, out la[2], out lb[2], out lt[2]);
+            double ns = Math.Max(0.0, Math.Min(1.0, amount[GNs]));
+            double outside = 1.0 - ns;
+            la[0] = outside > 1e-9 ? Math.Min(1.0, la[0] / outside) : 0.0;
+            la[1] = outside > 1e-9 ? Math.Min(1.0, la[1] / outside) : 0.0;
+            double s = ns + outside * TotalCoverRef(la, lb, lt, lvM);
+            double cu = Math.Max(0.0, Math.Min(1.0, amount[GCu])), cb = Math.Max(0.0, Math.Min(1.0, amount[GCb]));
+            return 1.0 - (1.0 - cb) * (1.0 - cu) * (1.0 - s);
+        }
+
+        private static void LevelRef(double[] amount, double[] baseM, double[] topM, int g0, int g1, int g2, out double a, out double b, out double t)
+        {
+            a = 0.0;
+            b = double.MaxValue;
+            t = double.MinValue;
+            foreach (int g in new[] { g0, g1, g2 })
+            {
+                if (g < 0 || !(amount[g] > 0.0)) continue;
+                a += amount[g];
+                b = Math.Min(b, baseM[g]);
+                t = Math.Max(t, topM[g]);
+            }
+            a = Math.Min(1.0, a);
+            if (!(a > 0.0))
+            {
+                b = 0.0;
+                t = 0.0;
+            }
+        }
+
+        // float twin (the shader's operations and order)
+        internal static float ColumnCover(float[] amount, float[] baseM, float[] topM, float lvM)
+        {
+            var la = new float[3];
+            var lb = new float[3];
+            var lt = new float[3];
+            Level(amount, baseM, topM, GSt, GSc, GSc, out la[0], out lb[0], out lt[0]);
+            Level(amount, baseM, topM, GAc, GAs, GAs, out la[1], out lb[1], out lt[1]);
+            Level(amount, baseM, topM, GCi, GCc, GCs, out la[2], out lb[2], out lt[2]);
+            float ns = CoverageMarch.Clamp01(amount[GNs]);
+            float outside = 1f - ns;
+            la[0] = outside > 1e-6f ? Math.Min(1f, la[0] / outside) : 0f;
+            la[1] = outside > 1e-6f ? Math.Min(1f, la[1] / outside) : 0f;
+            float s = ns + outside * TotalCover(la, lb, lt, lvM);
+            return 1f - (1f - CoverageMarch.Clamp01(amount[GCb])) * (1f - CoverageMarch.Clamp01(amount[GCu])) * (1f - s);
+        }
+
+        // a level layer of up to three genera (g2 == g1: two genera; the shader's form)
+        private static void Level(float[] amount, float[] baseM, float[] topM, int g0, int g1, int g2, out float a, out float b, out float t)
+        {
+            a = 0f;
+            b = 3.0e38f;
+            t = -3.0e38f;
+            int[] g = { g0, g1, g2 };
+            for (int k = 0; k < 3; k++)
+            {
+                if (k == 2 && g2 == g1) continue;
+                int i = g[k];
+                if (!(amount[i] > 0f)) continue;
+                a += amount[i];
+                b = Math.Min(b, baseM[i]);
+                t = Math.Max(t, topM[i]);
+            }
+            a = Math.Min(1f, a);
+            if (!(a > 0f))
+            {
+                b = 0f;
+                t = 0f;
+            }
+        }
+
         // ---------------------------------------------------------------- double reference
 
         internal static double TotalCoverRef(double[] amount, double[] baseM, double[] topM, double lvM)

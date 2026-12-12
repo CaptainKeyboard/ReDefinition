@@ -11,6 +11,11 @@ namespace ReDefinition.Atmospheres.Moisture
     //      not ready (never dispatched: a truncated slot would differ from the CPU silently); the mark clears when the slot is refilled with
     //      a pack that fits (the keyframes move on past that window), Reset clears all (a cut). Each overflowing lattice index is reported
     //      once (Log) with its counts against the caps, and each refused keyframe once.
+    //      WHILE A KEYFRAME IS REFUSED (P20A-CHECK C5c; the contract for P20b's host): the refusal lasts until the window has passed the bad
+    //      lattice index (window / 150 s x 600 s: about 37 keyframes, about 6 h UT at 1x). RdfKeyframePlan.TryBracket is false for a bracket
+    //      that needs the refused keyframe, so I1 HOLDS THE LAST READY BRACKET (frozen at its last blend weight, flagged "held" in the
+    //      host's rows); it never falls back to the painted stub on the acceptance path (S0-PLAN section 3 PAINTED FIELD) and never reads
+    //      a partial or truncated keyframe. Kerbin's caps hold over 240 days (P19 TheSlotCapsHoldOver240KerbinDays); this is for other bodies.
     internal sealed class RdfSlotTable
     {
         private readonly int[] offsets;

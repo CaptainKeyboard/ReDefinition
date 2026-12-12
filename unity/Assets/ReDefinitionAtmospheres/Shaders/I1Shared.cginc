@@ -131,4 +131,45 @@ float I1TotalCover(float amount[I1_MAX_LAYERS], float baseM[I1_MAX_LAYERS], floa
     return 1.0 - clearFolded * (1.0 - c);
 }
 
+// a level layer of the genera g0, g1, g2 (g2 == g1: two genera); twin OverlapRule.Level
+void I1Level(float amount[I1_MAX_LAYERS], float baseM[I1_MAX_LAYERS], float topM[I1_MAX_LAYERS], int g0, int g1, int g2, out float a, out float b, out float t)
+{
+    a = 0.0;
+    b = 3.0e38;
+    t = -3.0e38;
+    int g[3] = { g0, g1, g2 };
+    [unroll]
+    for (int k = 0; k < 3; k++)
+    {
+        if (k == 2 && g2 == g1) continue;
+        int i = g[k];
+        if (!(amount[i] > 0.0)) continue;
+        a += amount[i];
+        b = min(b, baseM[i]);
+        t = max(t, topM[i]);
+    }
+    a = min(1.0, a);
+    if (!(a > 0.0)) { b = 0.0; t = 0.0; }
+}
+
+// THE TOTAL COVER OF AN I1 TEXEL from its ten genus amounts (P20a R2; twin OverlapRule.ColumnCover): level layers low = St + Sc, mid =
+// Ac + As, high = Ci + Cc + Cs; S = Ns + (1 - Ns) I1TotalCover(low / (1 - Ns), mid / (1 - Ns), high); total = 1 - (1 - Cb)(1 - Cu)(1 - S).
+// Genus order Ci 0 Cc 1 Cs 2 Ac 3 As 4 Ns 5 Sc 6 St 7 Cu 8 Cb 9.
+float I1ColumnCover(float amount[I1_MAX_LAYERS], float baseM[I1_MAX_LAYERS], float topM[I1_MAX_LAYERS], float lv)
+{
+    float la[I1_MAX_LAYERS] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    float lb[I1_MAX_LAYERS] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    float lt[I1_MAX_LAYERS] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    float a, b, t;
+    I1Level(amount, baseM, topM, 7, 6, 6, a, b, t); la[0] = a; lb[0] = b; lt[0] = t;
+    I1Level(amount, baseM, topM, 3, 4, 4, a, b, t); la[1] = a; lb[1] = b; lt[1] = t;
+    I1Level(amount, baseM, topM, 0, 1, 2, a, b, t); la[2] = a; lb[2] = b; lt[2] = t;
+    float ns = saturate(amount[5]);
+    float outside = 1.0 - ns;
+    la[0] = outside > 1e-6 ? min(1.0, la[0] / outside) : 0.0;
+    la[1] = outside > 1e-6 ? min(1.0, la[1] / outside) : 0.0;
+    float s = ns + outside * I1TotalCover(la, lb, lt, lv);
+    return 1.0 - (1.0 - saturate(amount[9])) * (1.0 - saturate(amount[8])) * (1.0 - s);
+}
+
 #endif // REDEFINITION_I1_SHARED_INCLUDED

@@ -10,9 +10,10 @@ namespace ReDefinition.Atmospheres.Regime
     internal static class RegimeReference
     {
         // ---- the RH -> amount closure per level (low 1 km above h_eff, mid 5 km, high 9 km: RdfReference's levels) [PORT: CoverBudget.Fraction,
-        // smoothstep(RHc, 1, RH); the old RHc 0.72 / 0.60 / 0.50 were "coarse calibration" on the old humidity law. CLAUDE: re-set once on the
-        // RDF humidity of P19 toward EWH11's genus amounts (P20-REPORT section 3), refitted in WP12]
-        internal const double RhcLow = 0.60, RhcMid = 0.50, RhcHigh = 0.45;
+        // smoothstep(RHc, 1, RH); the ported RHc 0.72 / 0.60 / 0.50 were "coarse calibration" on the old humidity law. CLAUDE: ONE step on
+        // the RDF humidity of P19 after the R2 fixes (P20A-CHECK F4; ported values: total 0.363, GOCCP classes low / mid / high 0.206 /
+        // 0.204 / 0.212 against 0.372 / 0.182 / 0.329): low and high lowered toward their class targets, mid kept; refitted in WP12]
+        internal const double RhcLow = 0.60, RhcMid = 0.60, RhcHigh = 0.40;
         internal static double Rhc(int level) { return level == 0 ? RhcLow : (level == 1 ? RhcMid : RhcHigh); }
 
         // ---- organised ascent: the share of a level's cloud that is a sheet (Cs / As) and the deep layer ascent that makes Ns [CLAUDE]:
@@ -23,7 +24,8 @@ namespace ReDefinition.Atmospheres.Regime
 
         // ---- stability (EIS, Wood & Bretherton 2006, J. Climate 19, Eq. 4 p. 6428: EIS = LTS - Gamma_m^850 (z700 - LCL), Gamma_m^850 at the
         // mean of T0 and T700) [SRC]; LOW CLOUD AND EIS: "CF = a + b x EIS, where a = 0.14 +- 0.06 and b = 0.060 +- 0.010 K-1" (p. 6431, ocean
-        // stratus regions) [SRC], used over water as the floor of the low stratiform amount
+        // stratus regions) [SRC]; ITS PER-TEXEL USE as the floor of the low stratiform amount over all water x the BL wetness is a Claude
+        // application of a fit to regional / seasonal means [CLAUDE]
         internal const double WbA = 0.14, WbB = 0.060;
         // the stability weight S = smoothstep(StableLoK, StableHiK, EIS) for Sc / St and the suppression of convection [CLAUDE]
         internal const double StableLoK = 2.0, StableHiK = 8.0;
@@ -115,6 +117,6 @@ namespace ReDefinition.Atmospheres.Regime
         internal static readonly double[] GlW = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
 
         // ---- physical constants (textbook)
-        internal const double G = 9.81, Cp = 1004.0, Rd = 287.0, Lv = 2.5e6, Kappa = 0.2857;
+        internal const double G = 9.81, Cp = 1004.0, Rd = 287.0, Rv = 461.5, Lv = 2.5e6, Kappa = 0.2857;
     }
 }

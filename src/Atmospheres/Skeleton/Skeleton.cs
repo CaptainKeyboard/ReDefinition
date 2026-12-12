@@ -387,12 +387,45 @@ namespace ReDefinition.Atmospheres.Skeleton
         // ascent it balances. Pure: a function of the snapshot.
         internal SkeletonSnapshot At(double ut)
         {
+            System.Threading.Thread o = owner;
+            if (o != null && o != System.Threading.Thread.CurrentThread)
+                throw new InvalidOperationException("the skeleton is owned by the thread '" + o.Name + "' (RdfSnapshotWorker): its catalogue's track memo is not "
+                                                    + "shared across threads");
             SkeletonSnapshot snap = Catalogue.At(ut);
             Balance(snap);
             return snap;
         }
 
+        // THE SINGLE USER (P20a R2, P20A-CHECK C5a): while a thread owns the skeleton (RdfSnapshotWorker claims it for its thread), At from
+        // any other thread throws. Sample on a built snapshot stays free for every thread (it reads the immutable snapshot and the body only).
+        private volatile System.Threading.Thread owner;
+
+        internal void ClaimOwner(System.Threading.Thread t)
+        {
+            if (t == null) throw new ArgumentNullException("t");
+            lock (Catalogue)
+            {
+                if (owner != null && owner != t) throw new InvalidOperationException("the skeleton already has an owner thread '" + owner.Name + "'");
+                owner = t;
+            }
+        }
+
+        internal void ReleaseOwner(System.Threading.Thread t)
+        {
+            lock (Catalogue)
+                if (owner == t) owner = null;
+        }
+
+        internal System.Threading.Thread Owner { get { return owner; } }
+
         internal void Balance(SkeletonSnapshot snap)
+        {
+            Balance(snap, FoldGuardShare);
+        }
+
+        // foldShare: the guard's share of the exact fold bound (FoldGuardShare in production; a test seam drives the clamp path with a
+        // smaller share, P20A-CHECK C5b)
+        internal void Balance(SkeletonSnapshot snap, double foldShare)
         {
             snap.WComp = null;
             int n = SkeletonReference.BalancePoints, nc = SkeletonReference.BalanceCells;
@@ -436,7 +469,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             // coefficients, so a coefficient at or below -FoldBound could fold. Such a coefficient is raised to FoldGuardShare x the bound
             // and counted (WCompClamped: the snapshot's mass closure is then incomplete by that part, never folded). The 240-UT sweep
             // (P20 test) asserts that the guard never acts on Kerbin.
-            double bound = FoldGuardShare * SkeletonReference.BalanceAscentE * Body.WFactor / 1.5;
+            double bound = foldShare * FoldBound;
             int clamped = 0;
             for (int i = 0; i < c.Length; i++)
                 if (c[i] < -bound)
@@ -450,6 +483,9 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         // the share of the fold bound the guard keeps a cell coefficient above [CLAUDE: a 1 % margin below the exact fold]
         internal const double FoldGuardShare = 0.99;
+
+        // the exact fold bound of the closure map (body m/s): -C must stay below BalanceAscentE x WFactor / 1.5
+        internal double FoldBound { get { return SkeletonReference.BalanceAscentE * Body.WFactor / 1.5; } }
 
         // Gaussian elimination with partial pivoting of the small symmetric system a x = r (r becomes x); a cell without descent weight
         // (a zero pivot) keeps 0 compensation

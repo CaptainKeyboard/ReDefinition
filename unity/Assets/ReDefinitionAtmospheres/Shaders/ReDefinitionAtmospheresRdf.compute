@@ -38,6 +38,7 @@
 #define RDF_StepTolTexel 0.125
 #define RDF_StepGate 4.0
 #define RDF_StepQuantum 256.0
+#define RDF_StepTolZE 100.0
 
 // per step: (dt body s, start, midpoint, end lattice offsets)
 StructuredBuffer<float4> _RdfSteps;
@@ -181,7 +182,7 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
     // substep's start, 3 a substep's midpoint (the move), 4 the origin (the start value). The arithmetic is RdfTrace.Trace's.
     int j = 0, phase = 0, ns = 1, i = 0;
     float4 st = _RdfSteps[0];
-    float h = st.x, zeta = 0.0, q = 0.0, tol = 0.0;
+    float h = st.x, zeta = 0.0, q = 0.0, tol = 0.0, tolZ = 0.0, w1w = 0.0, wq1 = 0.0;
     float texelM = 0.5 * RDF_PI * R / RDF_CUBE_N;
     float2 w2F = 0;
     float w2Fw = 0.0;
@@ -210,6 +211,7 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         if (phase == 0)
         {
             zeta = zv;
+            w1w = wvw;
             k1v = RdfTangent(p, wv.x, wv.y);
             pmFull = RdfMove(p, k1v, -0.5 * dt, R);
             phase = 1;
@@ -222,8 +224,11 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
             k2v = RdfCarry(pmFull, p, RdfTangent(pmFull, wv.x, wv.y));
             float dk = length(k2v - k1v);
             tol = RDF_StepTolTexel * texelM * dt / _RdfWindow;
+            // P20a R2: the parcel height's budget too (RdfTrace.Trace)
+            tolZ = RDF_StepTolZE * dt / _RdfWindow;
+            float dzGate = abs(wvw - w1w) * Sv * dt;
             ns = RdfCount(dt * max(zeta, zv) / (RDF_VortexStepShare * 4.0 * RDF_PI));
-            if (RdfQuantise(dk * dt / (RDF_StepGate * tol)) > 1.0)
+            if (RdfQuantise(dk * dt / (RDF_StepGate * tol)) > 1.0 || RdfQuantise(dzGate / (RDF_StepGate * tolZ)) > 1.0)
             {
                 pFull = RdfMove(p, k2v, -dt, R);
                 pq = RdfMove(p, k1v, -0.25 * dt, R);
@@ -233,7 +238,8 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         }
         else if (phase == 5)
         {
-            p1 = RdfMove(p, RdfCarry(pq, p, RdfTangent(pq, wv.x, wv.y)), -0.5 * dt, R);
+            wq1 = wvw;
+            p1 =RdfMove(p, RdfCarry(pq, p, RdfTangent(pq, wv.x, wv.y)), -0.5 * dt, R);
             phase = 6;
         }
         else if (phase == 6)
@@ -246,6 +252,8 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
             float3 p2 = RdfMove(p1, RdfCarry(pq2, p1, RdfTangent(pq2, wv.x, wv.y)), -0.5 * dt, R);
             float e = atan2(length(cross(pFull, p2)), dot(pFull, p2)) * R;
             ns = max(ns, RdfCount(sqrt(4.0 * e / (3.0 * tol))));
+            float ez = abs(w2Fw - 0.5 * (wq1 + wvw)) * Sv * dt;
+            ns = max(ns, RdfCount(sqrt(4.0 * ez / (3.0 * tolZ))));
             decide = true;
         }
         else if (phase == 2)

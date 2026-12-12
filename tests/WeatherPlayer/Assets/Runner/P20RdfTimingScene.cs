@@ -28,6 +28,8 @@ namespace ReDefinition.WeatherPlayer
     {
         private const double KerbinRadius = 600000.0, KerbinSiderealDay = 21549.425, KerbinYear = 9203544.6;
         private const ulong Seed = 0x5EEDUL;
+        // the warm 64-texel probe above which the slice is not dispatched: 2 000 ms TDR / 4 (up to ~3 waves + margin) [CLAUDE]
+        internal const double WarmProbeLimitMs = 500.0;
 
         private static double Arg(string name, double fallback)
         {
@@ -104,7 +106,19 @@ namespace ReDefinition.WeatherPlayer
                     yield return null;
                 }
                 Sink.Info("p20t.warm_probe_ms", Median(warm));
-                Sink.Info("p20t.warm_probe_ms_max", Math.Max(warm[0], Math.Max(warm[1], warm[2])));
+                double warmMax = Math.Max(warm[0], Math.Max(warm[1], warm[2]));
+                Sink.Info("p20t.warm_probe_ms_max", warmMax);
+                // THE GUARD BEFORE THE SLICE (P20A-CHECK C5d; TDR history: a > 2 s dispatch resets the driver): the 64-texel probe is one group,
+                // i.e. about one wave's latency; the 384-group slice runs in about 1-3 waves at the kernel's low occupancy (P19-FINAL-CHECK 4b),
+                // so with a factor 4 for safety the slice stays under the 2 000 ms TDR only while the warm probe stays under WarmProbeLimitMs
+                Sink.AtMost("p20t.warm_probe_safe_for_slice", warmMax, WarmProbeLimitMs);
+                if (!(warmMax <= WarmProbeLimitMs))
+                {
+                    Debug.LogWarning("WEATHERPLAYER p20t: warm probe " + warmMax.ToString("0.0", CultureInfo.InvariantCulture) + " ms > " + WarmProbeLimitMs
+                                     + " ms: the 24 576-texel slice is NOT dispatched (TDR guard)");
+                    Sink.Flag("p20t.slice_skipped_by_guard", false);
+                    yield break;
+                }
 
                 // ---- 3. timed slices of the plan's size (slice 0 of the keyframe at keyUt, buffer 0), one warm-up first
                 int first, count;

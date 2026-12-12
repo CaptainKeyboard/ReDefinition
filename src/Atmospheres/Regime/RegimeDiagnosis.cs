@@ -75,11 +75,14 @@ namespace ReDefinition.Atmospheres.Regime
             return ts / RdfReference.LapseRateKPerM * (1.0 - Math.Pow(pHpa / RdfReference.SurfacePressureHpa, 1.0 / RdfReference.BarometricExponent));
         }
 
-        // the moist-adiabatic lapse rate (K/m) at T, p (textbook, AMS glossary form): g (1 + Lv r / (Rd T)) / (cp + Lv^2 r eps / (Rd T^2))
-        internal static double MoistLapse(double tK, double pHpa)
+        // THE MOIST-ADIABATIC POTENTIAL-TEMPERATURE GRADIENT (K/m) of Wood and Bretherton 2006 Eq. 5 (p. 6428), the Gamma_m of their EIS:
+        // g / cp [1 - (1 + L q_s / (R_a T)) / (1 + L^2 q_s / (cp R_v T^2))]. NOT the temperature lapse rate (P20a R2, P20A-CHECK D1: the
+        // round-1 code passed the moist-adiabatic temperature lapse rate, roughly g / cp minus this, and gave mid- and high-latitude EIS of
+        // the wrong sign).
+        internal static double MoistThetaGradient(double tK, double pHpa)
         {
-            double r = Qs(tK, pHpa);
-            return R.G * (1.0 + R.Lv * r / (R.Rd * tK)) / (R.Cp + R.Lv * R.Lv * r * RdfReference.Epsilon / (R.Rd * tK * tK));
+            double q = Qs(tK, pHpa);
+            return R.G / R.Cp * (1.0 - (1.0 + R.Lv * q / (R.Rd * tK)) / (1.0 + R.Lv * R.Lv * q / (R.Cp * R.Rv * tK * tK)));
         }
 
         // dewpoint (K) from T and RH (Bolton's form inverted)
@@ -105,7 +108,7 @@ namespace ReDefinition.Atmospheres.Regime
             double p0 = PressureHpa(latRad, z0E);
             double th0 = t0K * Math.Pow(1000.0 / p0, R.Kappa), th700 = t700 * Math.Pow(1000.0 / 700.0, R.Kappa);
             double lcl = z0E + R.LclPerK * Math.Max(0.0, t0K - Dewpoint(t0K, rhLow));
-            double g850 = MoistLapse(0.5 * (t0K + t700), 850.0);
+            double g850 = MoistThetaGradient(0.5 * (t0K + t700), 850.0);
             return th0 > 0.0 ? th700 - th0 - g850 * Math.Max(0.0, z700 - lcl) : 0.0;
         }
 
@@ -247,7 +250,21 @@ namespace ReDefinition.Atmospheres.Regime
 
         // ---------------------------------------------------------------- the diagnosis
 
-        internal static void Diagnose(ref RegimeInput x, I1Record o)
+        // THE RAINING AREA of a texel (P20a R2, P20A-CHECK F3; Trenberth and Zhang 2018's rain area is a fraction of AREA at or above the
+        // threshold): the union of the shares of the genera whose IN-CLOUD rate reaches the threshold. Within a level the shares are
+        // disjoint (added), across the stratiform level, Cu and Cb independent (random): 1 - (1 - Cb)(1 - Cu)(1 - (Ns + Sc + St)), each term
+        // only where its in-cloud rate >= threshold. NOT the texel mean rate (round 1 counted a texel with 3 % Cb at 10 mm/h as wholly
+        // raining).
+        internal static double RainArea(float[] amount, double[] inCloudRate, double thresholdMmH)
+        {
+            double strat = 0.0;
+            foreach (int g in new[] { Ns, Sc, St })
+                if (inCloudRate[g] >= thresholdMmH) strat += amount[g];
+            double cb = inCloudRate[Cb] >= thresholdMmH ? amount[Cb] : 0.0, cu = inCloudRate[Cu] >= thresholdMmH ? amount[Cu] : 0.0;
+            return 1.0 - (1.0 - Clamp01(cb)) * (1.0 - Clamp01(cu)) * (1.0 - Clamp01(strat));
+        }
+
+        internal static void Diagnose(ref RegimeInput x, I1Record o, double[] inCloudRate = null)
         {
             SkeletonSample s = x.Skeleton;
             double lat = x.LatRad, water = Clamp01(x.Water);
@@ -340,14 +357,26 @@ namespace ReDefinition.Atmospheres.Regime
                 tb[g] = o.TopM[g];
                 am[g] = amount[g];
             }
-            double total = OverlapRule.TotalCoverRef(am, bb, tb, x.LvBodyM);
+            double total = OverlapRule.ColumnCoverRef(am, bb, tb, x.LvBodyM);
 
             // ---- 5. precipitation (mm/h, real)
             double pNs = PressureHpa(lat, baseE[Ns]), pNt = PressureHpa(lat, topE[Ns]);
             double dq = Math.Max(0.0, Qs(ColumnT(lat, baseE[Ns], tAnom, warmFront), pNs) - Qs(ColumnT(lat, topE[Ns], tAnom, warmFront), pNt));
-            double pStrat = R.EffStrat * R.AirDensity0 * dq * Math.Max(0.0, wM) * 3600.0 * amount[Ns];
-            double pConv = amount[Cb] * R.CbRainMmH * moistMid + amount[Cu] * R.CuShowerMmH * deep;
-            double pDriz = (amount[Sc] + amount[St]) * R.DrizzleMmH * wetLow;
+            // in-cloud rates per genus (mm/h inside the genus' share; the texel mean is the amount-weighted sum)
+            double rNs = R.EffStrat * R.AirDensity0 * dq * Math.Max(0.0, wM) * 3600.0;
+            double rCb = R.CbRainMmH * moistMid, rCu = R.CuShowerMmH * deep, rDr = R.DrizzleMmH * wetLow;
+            if (inCloudRate != null)
+            {
+                Array.Clear(inCloudRate, 0, inCloudRate.Length);
+                inCloudRate[Ns] = amount[Ns] > 0f ? rNs : 0.0;
+                inCloudRate[Cb] = amount[Cb] > 0f ? rCb : 0.0;
+                inCloudRate[Cu] = amount[Cu] > 0f ? rCu : 0.0;
+                inCloudRate[Sc] = amount[Sc] > 0f ? rDr : 0.0;
+                inCloudRate[St] = amount[St] > 0f ? rDr : 0.0;
+            }
+            double pStrat = rNs * amount[Ns];
+            double pConv = amount[Cb] * rCb + amount[Cu] * rCu;
+            double pDriz = (amount[Sc] + amount[St]) * rDr;
             double rate = pStrat + pConv + pDriz;
             double rainF = 0.0, snowF = 0.0, sleetF = 0.0;
             if (rate > 0.0) PrecipType(lat, hE, tAnom, warmFront, out rainF, out snowF, out sleetF);

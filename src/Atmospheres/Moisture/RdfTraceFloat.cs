@@ -151,8 +151,8 @@ namespace ReDefinition.Atmospheres.Moisture
             float cC = 1f, cA = 1f, cB = 0f;
             int j = 0, phase = 0, ns = 1, i = 0;
             extra = 0;
-            float h = steps[0], zeta = 0f, q = 0f, tol = 0f;
-            float w1e = 0f, w1n = 0f, w2Fe = 0f, w2Fn = 0f, w2Fw = 0f;
+            float h = steps[0], zeta = 0f, q = 0f, tol = 0f, tolZ = 0f;
+            float w1e = 0f, w1n = 0f, w1w = 0f, w2Fe = 0f, w2Fn = 0f, w2Fw = 0f, wq1 = 0f;
             V k1v = p, k2v = p, pmFull = p, pm = p, pFull = p, pq = p, p1 = p, pq2 = p;
             for (int guard = 0; guard < 16384; guard++)
             {
@@ -178,6 +178,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 {
                     w1e = we;
                     w1n = wn;
+                    w1w = wv;
                     zeta = zv;
                     k1v = Tangent(p, we, wn);
                     pmFull = Move(p, k1v, -0.5f * dt, R);
@@ -191,8 +192,10 @@ namespace ReDefinition.Atmospheres.Moisture
                     k2v = Carry(pmFull, p, Tangent(pmFull, we, wn));
                     float dk = (k2v - k1v).Length;
                     tol = (float)RdfReference.StepTolTexel * texelM * dt / window;
+                    tolZ = (float)RdfReference.StepTolZE * dt / window;
+                    float dzGate = Math.Abs(wv - w1w) * Sv * dt;
                     ns = Count(dt * Math.Max(zeta, zv) / ((float)RdfReference.VortexStepShare * 4f * Fm.Pi));
-                    if (Quantise(dk * dt / ((float)RdfReference.StepGate * tol)) > 1f)
+                    if (Quantise(dk * dt / ((float)RdfReference.StepGate * tol)) > 1f || Quantise(dzGate / ((float)RdfReference.StepGate * tolZ)) > 1f)
                     {
                         pFull = Move(p, k2v, -dt, R);
                         pq = Move(p, k1v, -0.25f * dt, R);
@@ -202,6 +205,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 }
                 else if (phase == 5)
                 {
+                    wq1 = wv;
                     p1 = Move(p, Carry(pq, p, Tangent(pq, we, wn)), -0.5f * dt, R);
                     phase = 6;
                 }
@@ -215,6 +219,8 @@ namespace ReDefinition.Atmospheres.Moisture
                     V p2 = Move(p1, Carry(pq2, p1, Tangent(pq2, we, wn)), -0.5f * dt, R);
                     float e = Fm.Atan2(pFull.Cross(p2).Length, pFull.Dot(p2)) * R;
                     ns = Math.Max(ns, Count(Fm.Sqrt(4f * e / (3f * tol))));
+                    float ez = Math.Abs(w2Fw - 0.5f * (wq1 + wv)) * Sv * dt;
+                    ns = Math.Max(ns, Count(Fm.Sqrt(4f * ez / (3f * tolZ))));
                     decide = true;
                 }
                 else if (phase == 2)

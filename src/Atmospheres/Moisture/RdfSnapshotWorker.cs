@@ -40,6 +40,8 @@ namespace ReDefinition.Atmospheres.Moisture
             if (sk == null) throw new ArgumentNullException("sk");
             skeleton = sk;
             thread = new Thread(Run) { IsBackground = true, Name = "ReDefinition RDF snapshots" };
+            // the worker is the skeleton's only user, enforced: Skeleton.At from any other thread throws until Dispose (P20A-CHECK C5a)
+            sk.ClaimOwner(thread);
             thread.Start();
         }
 
@@ -179,6 +181,7 @@ namespace ReDefinition.Atmospheres.Moisture
             stop = true;
             wake.Set();
             if (thread.IsAlive) thread.Join(2000);
+            if (!thread.IsAlive) skeleton.ReleaseOwner(thread);
             wake.Close();
         }
     }
