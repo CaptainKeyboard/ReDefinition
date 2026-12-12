@@ -138,7 +138,7 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // one level's back trajectory; returns RH, the origin (lat, lon) and the substep and doubling counts
-        internal float Trace(float latA, float lonA, int m, out float oLat, out float oLon, out int extra)
+        internal float Trace(float latA, float lonA, int m, out float oLat, out float oLon, out int extra, System.Collections.Generic.List<double[]> log = null)
         {
             float R = b[0], Sv = b[2], St = b[3], tau = b[27];
             float texelM = 0.5f * Fm.Pi * R / 256f;
@@ -260,6 +260,8 @@ namespace ReDefinition.Atmospheres.Moisture
                 float bb = (1f - a) * rhEq * Qs(latM, zMid);
                 cB = cA * bb + cB;
                 cA = cA * a;
+                // diagnosis (P19 R3): the same row as RdfTrace's log
+                if (log != null) log.Add(new double[] { j, steps[4 * j + 1] * (float)RdfReference.LatticeSeconds + i * h, latN, lonN, z, zN, aw, Qs(lat, z), cC, cA, cB, ns });
                 p = pn;
                 lat = latN;
                 lon = lonN;

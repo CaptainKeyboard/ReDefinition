@@ -88,7 +88,7 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // sv, st: the body's scale factors; radiusM: the body radius; level m 0..2
         internal static RdfResult Trace(IRdfField f, RdfSchedule sch, double sv, double st, double radiusM, double latArr, double lonArr, int m,
-            List<Vec3d> path = null, double tolTexel = RdfReference.StepTolTexel, double gate = RdfReference.StepGate)
+            List<Vec3d> path = null, double tolTexel = RdfReference.StepTolTexel, double gate = RdfReference.StepGate, List<double[]> log = null)
         {
             double texelM = 0.5 * Math.PI * radiusM / ReDefinition.Atmospheres.BodyParameters.L0Cube.N;
             var r = new RdfResult();
@@ -185,6 +185,9 @@ namespace ReDefinition.Atmospheres.Moisture
                     double b = (1.0 - a) * RdfReference.EquilibriumRh(f.WaterAt(latM, lonM)) * RdfReference.SaturationQ(latM, zMid);
                     cB = cA * b + cB;
                     cA = cA * a;
+                    // diagnosis (P19 R3): per substep the step, its start age, the new node, the height before / after, the w used, q_s at
+                    // the newer node and the composed C, A, B
+                    if (log != null) log.Add(new[] { j, a0, latN, lonN, z, zN, w2, qsN, cC, cA, cB, ns });
                     p = pn;
                     lat = latN;
                     lon = lonN;
@@ -221,8 +224,13 @@ namespace ReDefinition.Atmospheres.Moisture
         // TC-shifted copies (vortex substeps), keyed by (lattice snapshot UT, shift)
         private readonly Dictionary<KeyValuePair<double, double>, SkeletonSnapshot> shifted = new Dictionary<KeyValuePair<double, double>, SkeletonSnapshot>();
 
+        // LATTICE MODE REQUIRES A LATTICE KEY UT (P19 round 3): the GPU and its float twin read the slots of the lattice index
+        // RdfKeyframePlan.LatticeOf(keyUt); this field reads the catalogue at keyUt - age. Off the lattice the two twins integrate fields that
+        // are up to half a lattice spacing apart in time (the round-2 parity "miss" was exactly that), so an off-lattice key UT is refused.
         internal SkeletonRdfField(Skeleton.Skeleton skeleton, RdfSchedule schedule, double keyframeUt, bool exactTimes)
         {
+            if (!exactTimes && keyframeUt != RdfKeyframePlan.LatticeOf(keyframeUt) * schedule.Lattice)
+                throw new ArgumentException("lattice mode needs a key UT on the " + schedule.Lattice + " s lattice: " + keyframeUt, "keyframeUt");
             sk = skeleton;
             sch = schedule;
             keyUt = keyframeUt;

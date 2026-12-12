@@ -32,7 +32,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         private static SkeletonBody body;
         private static Skeleton sk;
 
-        private static Skeleton Kerbin()
+        internal static Skeleton Kerbin()
         {
             lock (Gate)
             {
@@ -45,16 +45,19 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
         }
 
-        // keyframe UTs on the 600 s lattice, spread over ~240 Kerbin days
-        private static double[] KeyUts(int n, int salt)
+        // keyframe UTs on the 600 s lattice, spread over ~240 Kerbin days. P19 R3: the base is itself a lattice UT (1e7 is not: 1e7 mod 600 =
+        // 400, so the double twin read the catalogue at keyUt - age while the packed slots held keyUt + 50 s - age; that 50 s offset was the
+        // round-2 "parity miss", see P19-REPORT round 3)
+        internal static double[] KeyUts(int n, int salt)
         {
             var rng = new Random(salt);
             var u = new double[n];
-            for (int i = 0; i < n; i++) u[i] = 1e7 + Math.Floor(rng.NextDouble() * 240.0 * KerbinSiderealDay / 600.0) * 600.0;
+            double base0 = Math.Floor(1e7 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
+            for (int i = 0; i < n; i++) u[i] = base0 + Math.Floor(rng.NextDouble() * 240.0 * KerbinSiderealDay / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
             return u;
         }
 
-        private static void Arrival(int texel, out double lat, out double lon)
+        internal static void Arrival(int texel, out double lat, out double lon)
         {
             double la, lo;
             L0Cube.LatLon(texel, out la, out lo);
@@ -158,7 +161,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
 
         // ================================================================ packing and the float twin of the GPU
 
-        private static float[] PackKeyframe(Skeleton s, RdfSchedule sch, double keyUt, out int maxT, out int maxH, out int maxC, out int maxM, out bool overflow)
+        internal static float[] PackKeyframe(Skeleton s, RdfSchedule sch, double keyUt, out int maxT, out int maxH, out int maxC, out int maxM, out bool overflow)
         {
             var slots = new float[RdfPackLayout.SlotCount * RdfPackLayout.SlotFloats];
             long key = RdfKeyframePlan.LatticeOf(keyUt);
@@ -254,6 +257,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Skeleton s = Kerbin();
             RdfSchedule sch = RdfSchedule.GridL0(s.Body.St);
             float[] bc = RdfPack.Body(s.Body);
+            // both twins read the same lattice UTs: an off-lattice key UT is refused (P19 round 3)
+            Assert.ThrowsException<ArgumentException>(() => new SkeletonRdfField(s, sch, KeyUts(1, 11)[0] + 100.0, false));
             var rng = new Random(91);
             double max = 0.0, sum = 0.0, maxOrigin = 0.0;
             int n = 0, over = 0;
