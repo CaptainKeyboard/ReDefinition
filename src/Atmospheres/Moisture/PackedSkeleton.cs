@@ -201,7 +201,6 @@ namespace ReDefinition.Atmospheres.Moisture
                 sub = Fm.Max(0.4f * sub, Fm.Min(1f, sum));
             }
             float wBelt = (float)S.WBeltE * belt - (m == 0 ? 0.5f : 1f) * (float)S.WSubE * sub;
-            float envCut = Fm.Clamp(sub, 0f, 1f);
 
             // ---- cyclone templates: level m's slabs and descent; the pressure gradient at wind levels 1-3 and the level-1 Laplacian
             float asc = 0f, desc = 0f, envSum = 0f;
@@ -227,7 +226,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 float sTc = Sl[p + 20], cTc = Sl[p + 21], kappa = Sl[p + 22], lc = Sl[p + 23], wc = Sl[p + 24];
                 float sTw = Sl[p + 25], cTw = Sl[p + 26], ds = Sl[p + 27], cc = Sl[p + 28], x0 = Sl[p + 29], lw = Sl[p + 30];
                 float cx = Sl[p + 31], cy = Sl[p + 32], rh = Sl[p + 33], dsAx = Sl[p + 34], dsAy = Sl[p + 35], omg = Sl[p + 36];
-                float envShare = Sl[p + 38];
+                float envAmp = Sl[p + 38], envRing = Sl[p + 39];
 
                 float fade = 1f - GD;
                 float clip = Fm.SmoothStep(clipLat - 0.2618f, clipLat, hs * lat);
@@ -299,13 +298,12 @@ namespace ReDefinition.Atmospheres.Moisture
                         desc = Fm.Max(desc, 0.6f * GS * core);
                     }
                 }
-                // broad weak ascent as a zero-integral pair, summed (CycloneTemplates.Evaluate, P19 round 2)
-                if (headOn > 0f || frontsOn > 0f)
+                // broad weak ascent as a pair with zero integral on the sphere, summed (CycloneTemplates.Evaluate / SetEnvelope, D-P18-2)
+                if (envAmp > 0f)
                 {
                     float ea = (float)S.EnvelopeCoreL * L, eb = (float)S.EnvelopeRingL * L, r2 = rho * rho;
-                    float dog = Fm.Exp(-r2 / (ea * ea)) - ea * ea / (eb * eb) * Fm.Exp(-r2 / (eb * eb));
-                    float env = dog * (1f - Fm.SmoothStep(3f * L, 4f * L, rho)) * Fm.Max(headOn, frontsOn);
-                    envSum += envShare * amp * env * (1f - envCut) * Window(0.05f, 0.7f, zm);
+                    float dog = Fm.Exp(-r2 / (ea * ea)) - envRing * Fm.Exp(-r2 / (eb * eb));
+                    envSum += envAmp * dog * (1f - Fm.SmoothStep(3f * L, 4f * L, rho)) * Window(0.05f, 0.7f, zm);
                 }
                 // dry slot
                 if (!headOnly && (GM + GO + GD) > 0f)
@@ -515,7 +513,10 @@ namespace ReDefinition.Atmospheres.Moisture
             float af = Fm.Max(Fm.Abs(fE), fCap);
             float lapE = lap1 / (Sh * Sh);
             float ek = Fm.Sqrt((float)S.EkmanViscosityE / (2f * af));
-            float wEk = WF * ek * (lapE / (rhoA * af) + zetaTc * hsP);
+            // the divergence form's dG/dy dp/dy (Skeleton.Sample, D-P18-2)
+            float dfdy = Fm.Abs(fE) > fCap ? 2f * omegaE * cosLat * hsP / (R * Sh) : 0f;
+            float flux = -1.5f / af * dfdy * gn1 / Sh;
+            float wEk = WF * ek * ((lapE + flux) / (rhoA * af) + zetaTc * hsP);
             float zetaGeo = lapE / (rhoA * af);
 
             // ---- orographic lift at the BL top
@@ -536,8 +537,16 @@ namespace ReDefinition.Atmospheres.Moisture
 
             float share = m == 0 ? 1f : (m == 1 ? 0.5f : 0f);
             w = (wFront + wBelt + wHigh + wTc + mcs) * WF + share * (wEk + wOro);
-            // the global mass balance (Skeleton.Balance; header floats 5-7)
-            w -= Sl[o + 5 + m] * (1f - Fm.SmoothStep(0f, (float)S.BalanceAscentE * WF, w));
+            // the mass balance per meridional cell (Skeleton.Balance / CellWeights; header floats 24 + 4 m + j)
+            {
+                float hc = (float)S.BalanceCellBlendDeg * Fm.Deg, sh = (float)S.BeltSeasonFactor * declLag;
+                float sc = (float)S.SubtropicalLatDeg * Fm.Deg, itc = (float)S.ItczSeasonFactor * declLag;
+                float s0 = Fm.SmoothStep(-sc + sh - hc, -sc + sh + hc, lat), s1 = Fm.SmoothStep(itc - hc, itc + hc, lat);
+                float s2 = Fm.SmoothStep(sc + sh - hc, sc + sh + hc, lat);
+                int cb = o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * m;
+                float comp = Sl[cb] * (1f - s0) + Sl[cb + 1] * (s0 - s1) + Sl[cb + 2] * (s1 - s2) + Sl[cb + 3] * s2;
+                w -= comp * (1f - Fm.SmoothStep(0f, (float)S.BalanceAscentE * WF, w));
+            }
             zetaAbs = (Fm.Abs(zetaGeo) + Fm.Abs(zetaTc)) * St;
         }
 

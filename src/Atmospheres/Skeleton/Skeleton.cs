@@ -16,6 +16,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         // MCS; Ekman pumping and orographic lift at the BL top
         internal readonly double[] WFrontal = new double[WLevels], WBelts = new double[WLevels], WHighs = new double[WLevels];
         internal readonly double[] WTc = new double[WLevels], WMcs = new double[WLevels];
+        // the cyclone envelopes' signed share of WFrontal (m/s, body; a diagnostic of the mass budget, already inside WFrontal)
+        internal readonly double[] WEnvelope = new double[WLevels];
         // per-call scratch of Skeleton.Sample (the summed pressure gradient per wind level), cleared by Clear
         internal readonly double[] ScratchE = new double[WindLevels], ScratchN = new double[WindLevels];
         internal double WEkman, WOrographic;
@@ -38,6 +40,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             Array.Clear(WHighs, 0, WLevels);
             Array.Clear(WTc, 0, WLevels);
             Array.Clear(WMcs, 0, WLevels);
+            Array.Clear(WEnvelope, 0, WLevels);
             Array.Clear(ScratchE, 0, WindLevels);
             Array.Clear(ScratchN, 0, WindLevels);
             WEkman = WOrographic = 0.0;
@@ -179,6 +182,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             o.WFrontal[0] = SkeletonReference.WFrontE * (to.AscentLow + to.EnvLow) - SkeletonReference.WDryE * to.Descent;
             o.WFrontal[1] = SkeletonReference.WFrontE * (to.AscentMid + to.EnvMid) - SkeletonReference.WDryE * to.Descent;
             o.WFrontal[2] = SkeletonReference.WFrontE * (to.AscentHigh + to.EnvHigh) - SkeletonReference.WDryE * to.Descent;
+            o.WEnvelope[0] = SkeletonReference.WFrontE * to.EnvLow;
+            o.WEnvelope[1] = SkeletonReference.WFrontE * to.EnvMid;
+            o.WEnvelope[2] = SkeletonReference.WFrontE * to.EnvHigh;
 
             // ---- anticyclones, TC, MCS
             double mcs0 = 0.0, mcs1 = 0.0, mcs2 = 0.0, zetaTc = 0.0;
@@ -285,12 +291,18 @@ namespace ReDefinition.Atmospheres.Skeleton
                 o.WindN[k] += cn + Body.BodySpeed(vg);
             }
 
-            // ---- Ekman pumping at the BL top (NEW): zeta_g = Laplacian(p) / (rho f); w = sqrt(K / 2|f|) zeta_g sign(f)
+            // ---- Ekman pumping at the BL top (NEW): zeta_g = Laplacian(p) / (rho f); w = sqrt(K / 2|f|) zeta_g sign(f). D-P18-2: in the
+            // DIVERGENCE form w = div(G grad p), G = sqrt(K / 2|f|) / (rho |f|) (|f| capped): G Laplacian(p) + dG/dy dp/dy. The plain
+            // G Laplacian(p) left a net +0.35 cm/s ref over 0-15 deg (G grows toward the equator under the highs' flanks); the divergence of a
+            // flux integrates to 0 over the sphere.
             {
                 double af = DMath.Max(DMath.Abs(fE), fCap);
                 double lapE = lap1 / (Body.Sh * Body.Sh);
                 double ek = DMath.Sqrt(SkeletonReference.EkmanViscosityE / (2.0 * af));
-                double wek = ek * (lapE / (rho * af) + zetaTc * hs);
+                // d|f|/dy (1 / (s ref m)) where |f| is above the cap, 0 below it; dG/dy = -1.5 G / |f| d|f|/dy; dp/dy = gn[1] / s_h
+                double dfdy = DMath.Abs(fE) > fCap ? 2.0 * SkeletonReference.OmegaE * cosLat * hs / (Body.RadiusM * Body.Sh) : 0.0;
+                double flux = -1.5 / af * dfdy * gn[1] / Body.Sh;
+                double wek = ek * ((lapE + flux) / (rho * af) + zetaTc * hs);
                 o.WEkman = Body.WFactor * wek;
                 o.ZetaGeoE = lapE / (rho * af) * hs;
                 o.ZetaTcE = zetaTc;
@@ -317,9 +329,12 @@ namespace ReDefinition.Atmospheres.Skeleton
 
             // ---- w per level (body m/s)
             double wf = Body.WFactor;
+            double c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0;
+            if (snap.WComp != null) CellWeights(latRad, snap.DeclinationLag, out c0, out c1, out c2, out c3);
             for (int k = 0; k < 3; k++)
             {
                 o.WFrontal[k] *= wf;
+                o.WEnvelope[k] *= wf;
                 o.WBelts[k] *= wf;
                 o.WHighs[k] *= wf;
                 o.WTc[k] *= wf;
@@ -327,9 +342,34 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double ek = k == 0 ? o.WEkman : (k == 1 ? 0.5 * o.WEkman : 0.0);
                 double oro = k == 0 ? o.WOrographic : (k == 1 ? 0.5 * o.WOrographic : 0.0);
                 o.W[k] = o.WFrontal[k] + o.WBelts[k] + o.WHighs[k] + o.WTc[k] + o.WMcs[k] + ek + oro;
-                // the global mass balance (Balance): the snapshot's area mean, removed where the air does not rise
-                if (snap.WComp != null) o.W[k] -= snap.WComp[k] * BalanceWeight(o.W[k]);
+                // the mass balance per meridional cell (Balance): the cells' compensation, removed where the air does not rise
+                if (snap.WComp != null)
+                {
+                    double[] c = snap.WComp;
+                    int b = k * SkeletonReference.BalanceCells;
+                    double comp = c[b] * c0 + c[b + 1] * c1 + c[b + 2] * c2 + c[b + 3] * c3;
+                    o.W[k] -= comp * BalanceWeight(o.W[k]);
+                }
             }
+        }
+
+        // THE MERIDIONAL CELLS (D-P18-2): a smooth partition of unity in latitude, south to north: south extratropics, south Hadley, north
+        // Hadley, north extratropics. Edges: the subtropical edges (Belts.HighLatitude: 30 deg shifted by BeltSeasonFactor x the lagged
+        // declination) and the ITCZ (ItczSeasonFactor x the lagged declination); each blends over +- BalanceCellBlendDeg. The weights are
+        // >= 0 and sum to 1.
+        internal static void CellWeights(double latRad, double declLag, out double c0, out double c1, out double c2, out double c3)
+        {
+            double h = SkeletonReference.BalanceCellBlendDeg * SkeletonReference.Deg;
+            double shift = SkeletonReference.BeltSeasonFactor * declLag;
+            double sub = SkeletonReference.SubtropicalLatDeg * SkeletonReference.Deg;
+            double s0 = DMath.SmoothStep(-sub + shift - h, -sub + shift + h, latRad);
+            double itcz = SkeletonReference.ItczSeasonFactor * declLag;
+            double s1 = DMath.SmoothStep(itcz - h, itcz + h, latRad);
+            double s2 = DMath.SmoothStep(sub + shift - h, sub + shift + h, latRad);
+            c0 = 1.0 - s0;
+            c1 = s0 - s1;
+            c2 = s1 - s2;
+            c3 = s2;
         }
 
         // the descent weight of a raw w (body m/s): 1 where the air does not rise, 0 above BalanceAscentE (reference)
@@ -338,10 +378,13 @@ namespace ReDefinition.Atmospheres.Skeleton
             return 1.0 - DMath.SmoothStep(0.0, SkeletonReference.BalanceAscentE * Body.WFactor, wRaw);
         }
 
-        // THE CATALOGUE AT A UT WITH ITS MASS BALANCE (P19 round 2; continuity: the area-mean w per level is ~0). Per level m the raw w's
-        // area mean M_m and the mean descent weight D_m over BalancePoints Fibonacci points (equal-area) give WComp[m] = M_m / D_m; Sample
-        // subtracts WComp[m] x weight(w_raw), so the mean over the same points is 0 and the compensating subsidence sits where the air does
-        // not rise. Pure: a function of the snapshot.
+        // THE CATALOGUE AT A UT WITH ITS MASS BALANCE (P19 round 2, D-P18-2; continuity). The mean meridional circulation closes its mass
+        // within each cell: the zonal-mean streamfunction is 0 on the cell edges, so the area integral of w over a cell's latitude band is 0
+        // at every level. Per level m, with the cell weights phi_j (CellWeights) and the descent weight d = weight(w_raw), over BalancePoints
+        // Fibonacci points (equal area): M_j = sum phi_j w_raw, D_jk = sum phi_j phi_k d; the compensation C(lat) = sum_k c_k phi_k(lat) with
+        // D c = M (Galerkin: every cell's weighted mean of w_raw - C d is 0, so the global mean is 0 too). WComp[m x BalanceCells + j] = c_j;
+        // Sample subtracts C(lat) x weight(w_raw): the compensating subsidence sits in the air that does not rise, inside the cell whose
+        // ascent it balances. Pure: a function of the snapshot.
         internal SkeletonSnapshot At(double ut)
         {
             SkeletonSnapshot snap = Catalogue.At(ut);
@@ -352,24 +395,87 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal void Balance(SkeletonSnapshot snap)
         {
             snap.WComp = null;
-            int n = SkeletonReference.BalancePoints;
+            int n = SkeletonReference.BalancePoints, nc = SkeletonReference.BalanceCells;
             var o = new SkeletonSample();
-            double[] m = new double[3], d = new double[3];
+            var m = new double[3, nc];
+            var d = new double[3, nc, nc];
+            var phi = new double[nc];
             double golden = Math.PI * (3.0 - Math.Sqrt(5.0));
             for (int i = 0; i < n; i++)
             {
                 double z = 1.0 - (2.0 * i + 1.0) / n;
                 double lat = Math.Asin(z), lon = DMath.WrapPi(golden * i);
                 Sample(snap, lat, lon, o);
+                CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
                 for (int k = 0; k < 3; k++)
                 {
-                    m[k] += o.W[k];
-                    d[k] += BalanceWeight(o.W[k]);
+                    double bw = BalanceWeight(o.W[k]);
+                    for (int j = 0; j < nc; j++)
+                    {
+                        if (phi[j] == 0.0) continue;
+                        m[k, j] += phi[j] * o.W[k];
+                        for (int q = 0; q < nc; q++) d[k, j, q] += phi[j] * phi[q] * bw;
+                    }
                 }
             }
-            var c = new double[3];
-            for (int k = 0; k < 3; k++) c[k] = d[k] > 0.0 ? m[k] / d[k] : 0.0;
+            var c = new double[3 * nc];
+            var a = new double[nc, nc];
+            var r = new double[nc];
+            for (int k = 0; k < 3; k++)
+            {
+                for (int j = 0; j < nc; j++)
+                {
+                    r[j] = m[k, j];
+                    for (int q = 0; q < nc; q++) a[j, q] = d[k, j, q];
+                }
+                Solve(a, r);
+                for (int j = 0; j < nc; j++) c[k * nc + j] = r[j];
+            }
             snap.WComp = c;
+        }
+
+        // Gaussian elimination with partial pivoting of the small symmetric system a x = r (r becomes x); a cell without descent weight
+        // (a zero pivot) keeps 0 compensation
+        private static void Solve(double[,] a, double[] r)
+        {
+            int n = r.Length;
+            for (int col = 0; col < n; col++)
+            {
+                int p = col;
+                for (int i = col + 1; i < n; i++)
+                    if (Math.Abs(a[i, col]) > Math.Abs(a[p, col])) p = i;
+                if (p != col)
+                {
+                    for (int q = 0; q < n; q++)
+                    {
+                        double t = a[col, q];
+                        a[col, q] = a[p, q];
+                        a[p, q] = t;
+                    }
+                    double tr = r[col];
+                    r[col] = r[p];
+                    r[p] = tr;
+                }
+                if (!(Math.Abs(a[col, col]) > 1e-12)) continue;
+                for (int i = col + 1; i < n; i++)
+                {
+                    double f = a[i, col] / a[col, col];
+                    if (f == 0.0) continue;
+                    for (int q = col; q < n; q++) a[i, q] -= f * a[col, q];
+                    r[i] -= f * r[col];
+                }
+            }
+            for (int i = n - 1; i >= 0; i--)
+            {
+                if (!(Math.Abs(a[i, i]) > 1e-12))
+                {
+                    r[i] = 0.0;
+                    continue;
+                }
+                double s = r[i];
+                for (int q = i + 1; q < n; q++) s -= a[i, q] * r[q];
+                r[i] = s / a[i, i];
+            }
         }
 
         // the wind (body m/s) at height z (m, body) above h_eff through P17's W(z) between the four heights (roughness by the water share)

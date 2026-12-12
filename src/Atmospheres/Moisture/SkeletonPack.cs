@@ -8,8 +8,9 @@ namespace ReDefinition.Atmospheres.Moisture
     // flow at the four wind heights AND its w terms (the moisture sink needs the lift; P2 4.0 point 2), from the parameters below; the
     // template FRAMES and their slabs are evaluated, never stamped (D-FIELD-1: w and wind only, nothing is drawn).
     // Layout (float4 units; the HLSL RdfSkeleton.cginc reads the same offsets, RDF_* defines; P19's test compares them):
-    //   header  8 float4: (declLag, nTemplates, nHighs, nTcs) (nMcs, WComp 0, WComp 1, WComp 2) then the 13 belt-wave phases (rad, reduced in
-    //   double); template and TC centres are unit vectors (P16 frame) in their first three floats
+    //   header 10 float4: (declLag, nTemplates, nHighs, nTcs) (nMcs, -, -, -) then the 13 belt-wave phases (rad, reduced in double) in floats
+    //   8-20; the mass balance per level m and meridional cell j (Skeleton.Balance, D-P18-2) in floats 24 + 4 m + j (float4 6 + m);
+    //   template and TC centres are unit vectors (P16 frame) in their first three floats
     //   templates  TemplateCap x 10 float4 (CycloneTemplate fields of Evaluate / Pressure, full classes; the warp-tier spiral is not packed)
     //   highs      HighCap x 2 float4
     //   TCs        TcCap x 4 float4
@@ -17,7 +18,7 @@ namespace ReDefinition.Atmospheres.Moisture
     // A snapshot with more systems than a cap is an error (Overflow), never silently truncated in a verdict run.
     internal static class RdfPackLayout
     {
-        internal const int Header = 8, TemplateStride = 10, HighStride = 2, TcStride = 4, McsStride = 3;
+        internal const int Header = 10, BalanceFloat = 24, BalanceLevelFloats = 4, TemplateStride = 10, HighStride = 2, TcStride = 4, McsStride = 3;
         internal const int TemplateCap = 48, HighCap = 32, TcCap = 8, McsCap = 128;
         internal const int TemplateBase = Header;
         internal const int HighBase = TemplateBase + TemplateCap * TemplateStride;
@@ -121,9 +122,11 @@ namespace ReDefinition.Atmospheres.Moisture
             dst[o + 2] = nH;
             dst[o + 3] = nC;
             dst[o + 4] = nM;
-            // the mass balance per w level (Skeleton.Balance), body m/s
+            // the mass balance per w level and meridional cell (Skeleton.Balance), body m/s
             if (s.WComp != null)
-                for (int k = 0; k < 3; k++) dst[o + 5 + k] = (float)s.WComp[k];
+                for (int k = 0; k < 3; k++)
+                    for (int j = 0; j < SkeletonReference.BalanceCells; j++)
+                        dst[o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * k + j] = (float)s.WComp[k * SkeletonReference.BalanceCells + j];
             for (int k = 0; k < RdfPackLayout.Phases; k++) dst[o + 8 + k] = (float)Belts.Phase(b, k, s.Ut);
             return ok;
         }
@@ -169,7 +172,9 @@ namespace ReDefinition.Atmospheres.Moisture
             d[p + 35] = (float)t.DsAy;
             d[p + 36] = (float)t.Omega;
             d[p + 37] = (float)t.WsMean;
-            d[p + 38] = (float)t.EnvelopeShare;
+            // the envelope pair's per-template constants (CycloneTemplates.SetEnvelope, D-P18-2)
+            d[p + 38] = (float)t.EnvAmp;
+            d[p + 39] = (float)t.EnvRing;
         }
 
         // The body constants (BodyFloat4 float4 = 32 floats); the HLSL reads them as _RdfBody[8].

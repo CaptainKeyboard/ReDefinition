@@ -40,6 +40,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal bool HeadOnly;
         internal double ClipLat;
         internal double WsMean, EnvelopeShare;
+        // the envelope pair as w (SetEnvelope, D-P18-2): the core's amplitude (slab units) and the ring's weight that makes the pair's
+        // integral over the sphere exactly 0
+        internal double EnvAmp, EnvRing;
         internal double RadiusM, CullCos, MinW;
 
         // the frontal stages' names (for the list and the tests)
@@ -405,18 +408,15 @@ namespace ReDefinition.Atmospheres.Skeleton
                 }
             }
 
-            // ---- the broad weak ascent [OLD ST 526-535 as a SHAPE; P19 round 2 mass-balance fix]: the old envelope was a CLOUD-amount shape
-            // (Gaussian of radius 2.5 L at 1.6 x Amp, max-combined); read as w it made ~90 % of the planet rise (P19-CHECK 3: area-mean w
-            // +0.075 m/s ref). As w it is now a zero-integral pair: an ascent core of radius EnvelopeCoreL L and a compensating ring of
-            // radius EnvelopeRingL L (difference of Gaussians, plane integral 0: the system's own mass compensation), weight EnvelopeShare,
-            // SUMMED (signed), not max-combined; faded to 0 over 3-4 L (inside the cull); cut by the subtropical descent as before.
-            if (headOn > 0.0 || frontsOn > 0.0)
+            // ---- the broad weak ascent [OLD ST 526-535 as a SHAPE; P19 round 2 mass-balance fix; D-P18-2]: the old envelope was a CLOUD-amount
+            // shape (Gaussian of radius 2.5 L at 1.6 x Amp, max-combined); read as w it made ~90 % of the planet rise (P19-CHECK 3). As w it is
+            // a pair: an ascent core of radius EnvelopeCoreL L and a compensating ring of radius EnvelopeRingL L, faded to 0 over 3-4 L
+            // (inside the cull), SUMMED (signed). Its integral over the SPHERE is exactly 0 (the system's own mass compensation): the ring's
+            // weight EnvRing and the amplitude EnvAmp (share x Amp x presence x the subtropical cut, all taken at the triple point) are
+            // per-template constants (SetEnvelope), so no factor that varies over the footprint breaks the balance.
+            if (s.EnvAmp > 0.0)
             {
-                double a = SkeletonReference.EnvelopeCoreL * L, b = SkeletonReference.EnvelopeRingL * L;
-                double r2 = rho * rho;
-                double dog = DMath.Exp(-r2 / (a * a)) - (a * a) / (b * b) * DMath.Exp(-r2 / (b * b));
-                double env = dog * (1.0 - DMath.SmoothStep(3.0 * L, 4.0 * L, rho)) * DMath.Max(headOn, frontsOn);
-                double v = s.EnvelopeShare * s.Amp * env * (1.0 - o.EnvelopeCut);
+                double v = s.EnvAmp * EnvelopeShape(s, rho);
                 o.EnvLow += v * Window(0.05, 0.7, zL);
                 o.EnvMid += v * Window(0.05, 0.7, zM);
                 o.EnvHigh += v * Window(0.05, 0.7, zH);
@@ -458,6 +458,45 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double wsT = 0.5 * (1.0 + DMath.Tanh(n / s.Wc)) * 0.5 * (1.0 + DMath.Tanh(-d / (0.15 * s.Ds)));
                 o.TAnom += 0.6 * s.Bk * DMath.Exp(-(rho * rho) / (4.0 * L * L)) * (wsT - s.WsMean) * fade;
             }
+        }
+
+        // THE ENVELOPE PAIR'S SHAPE at the arc distance rho (body m) from T: (core - EnvRing x ring) x the 3-4 L fade
+        internal static double EnvelopeShape(in CycloneTemplate s, double rho)
+        {
+            double a = SkeletonReference.EnvelopeCoreL * s.L, b = SkeletonReference.EnvelopeRingL * s.L;
+            double r2 = rho * rho;
+            return (DMath.Exp(-r2 / (a * a)) - s.EnvRing * DMath.Exp(-r2 / (b * b))) * (1.0 - DMath.SmoothStep(3.0 * s.L, 4.0 * s.L, rho));
+        }
+
+        // THE ENVELOPE PAIR'S CONSTANTS (D-P18-2; the catalogue calls it once per template with the subtropical descent share at T):
+        // EnvRing = I_core / I_ring, I = integral over the spherical cap of exp(-rho^2 / r^2) x fade(rho) x 2 pi R sin(rho / R) d rho
+        // (Simpson, EnvelopeNodes intervals, the fade's knee at 3 L on a node), so the pair's integral over the sphere is 0 (the plane
+        // form's a^2 / b^2 leaves +16-25 % net ascent on Kerbin's sphere with the fade, P18-FIX-CHECK 1a); EnvAmp = EnvelopeShare x Amp x
+        // max(head presence, front presence at T) x (1 - the subtropical cut at T).
+        internal const int EnvelopeNodes = 128;
+
+        internal static void SetEnvelope(ref CycloneTemplate s, double cutAtT)
+        {
+            s.EnvAmp = 0.0;
+            s.EnvRing = 0.0;
+            if (!s.Valid) return;
+            double L = s.L, R = s.RadiusM;
+            double a = SkeletonReference.EnvelopeCoreL * L, b = SkeletonReference.EnvelopeRingL * L;
+            double top = DMath.Min(4.0 * L, DMath.Pi * R), h = top / EnvelopeNodes;
+            double ic = 0.0, ir = 0.0;
+            for (int i = 0; i <= EnvelopeNodes; i++)
+            {
+                double rho = i * h;
+                double wgt = (i == 0 || i == EnvelopeNodes ? 1.0 : (i % 2 == 1 ? 4.0 : 2.0)) * DMath.Sin(rho / R) * (1.0 - DMath.SmoothStep(3.0 * L, 4.0 * L, rho));
+                ic += wgt * DMath.Exp(-rho * rho / (a * a));
+                ir += wgt * DMath.Exp(-rho * rho / (b * b));
+            }
+            s.EnvRing = ir > 0.0 ? ic / ir : 0.0;
+            double headOn = s.HeadOnly ? 1.0 : (s.GM + s.GO + s.GD);
+            double clip = DMath.SmoothStep(s.ClipLat - 0.2618, s.ClipLat, s.Hs * s.LatT);
+            double frontsOn = s.HeadOnly ? 0.0 : (1.0 - s.GD) * clip;
+            double cut = cutAtT < 0.0 ? 0.0 : (cutAtT > 1.0 ? 1.0 : cutAtT);
+            s.EnvAmp = s.EnvelopeShare * s.Amp * DMath.Max(headOn, frontsOn) * (1.0 - cut);
         }
 
         // Gaussian bump amp exp(-|p - q|^2 / w^2): value, frame gradient and frame Laplacian [OLD ST 372-381 + Laplacian, NEW for Ekman]

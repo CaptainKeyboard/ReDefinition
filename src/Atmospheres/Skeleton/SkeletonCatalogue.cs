@@ -562,6 +562,13 @@ namespace ReDefinition.Atmospheres.Skeleton
             AddCyclones(snap, templates, ut);
             snap.Templates = templates.ToArray();
             ChainFamily(snap, snap.Templates);
+            // the envelope pairs' constants, the subtropical cut taken at the triple point (D-P18-2)
+            for (int i = 0; i < snap.Templates.Length; i++)
+            {
+                double belt, sub;
+                Belts.At(Body, snap.Templates[i].LatT, snap.Templates[i].LonT, ut, out belt, out sub);
+                CycloneTemplates.SetEnvelope(ref snap.Templates[i], sub);
+            }
             AddSubtropicalHighs(snap, ut);
             AddMigratoryHighs(snap, ut);
             AddTropicalCyclones(snap, ut);

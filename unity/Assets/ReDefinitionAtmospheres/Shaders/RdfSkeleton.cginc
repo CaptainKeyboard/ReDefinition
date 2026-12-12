@@ -7,16 +7,18 @@
 #define RDF_SKELETON_INCLUDED
 
 // ---- RdfPackLayout
-#define RDF_Header 8
+#define RDF_Header 10
+#define RDF_BalanceFloat 24
+#define RDF_BalanceLevelFloats 4
 #define RDF_TemplateStride 10
 #define RDF_HighStride 2
 #define RDF_TcStride 4
 #define RDF_McsStride 3
-#define RDF_TemplateBase 8
-#define RDF_HighBase 488
-#define RDF_TcBase 552
-#define RDF_McsBase 584
-#define RDF_SlotFloat4 968
+#define RDF_TemplateBase 10
+#define RDF_HighBase 490
+#define RDF_TcBase 554
+#define RDF_McsBase 586
+#define RDF_SlotFloat4 970
 #define RDF_SlotCount 512
 
 // ---- SkeletonReference (P18)
@@ -46,17 +48,19 @@
 #define SR_TcPressureTaper 0.3
 #define SR_EnvelopeCoreL 1.0
 #define SR_EnvelopeRingL 2.0
-#define SR_BalanceAscentE 0.01
+#define SR_BalanceAscentE 0.02
+#define SR_BalanceCells 4
+#define SR_BalanceCellBlendDeg 5.0
 // CycloneTemplates.BumpCut and Skeleton.HighCut (compact C1 Gaussians, P19 round 2)
 #define SK_BumpCut 6.25
 #define SK_HighCut 16.0
 #define SR_McsReach 4.0
 #define SR_SquallLeadShare 0.3
-#define SR_WFrontE 0.10
+#define SR_WFrontE 0.03
 #define SR_WDryE 0.05
 #define SR_WSubE 0.005
 #define SR_WHighE 0.008
-#define SR_WBeltE 0.01
+#define SR_WBeltE 0.004
 #define SR_WTcEyewallE 1.0
 #define SR_WTcBandE 0.3
 #define SR_WTcEyeE -0.1
@@ -361,7 +365,6 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
         sub = max(0.4 * sub, min(1.0, sum));
     }
     float wBelt = SR_WBeltE * belt - (m == 0 ? 0.5 : 1.0) * SR_WSubE * sub;
-    float envCut = saturate(sub);
 
     // ---- cyclone templates
     float asc = 0.0, desc = 0.0, envSum = 0.0;
@@ -390,7 +393,7 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
         float sTc = Fq.x, cTc = Fq.y, kappa = Fq.z, lc = Fq.w, wc = Gq.x;
         float sTw = Gq.y, cTw = Gq.z, ds = Gq.w, cc = Hq.x, x0 = Hq.y, lw = Hq.z;
         float cx = Hq.w, cy = Iq.x, rh = Iq.y, dsAx = Iq.z, dsAy = Iq.w, omg = Jq.x;
-        float envShare = Jq.z;
+        float envAmp = Jq.z, envRing = Jq.w;
 
         float fade = 1.0 - GD;
         float clip = RdfSmooth(clipLat - 0.2618, clipLat, hs * lat);
@@ -462,13 +465,12 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
                 desc = max(desc, 0.6 * GS * core);
             }
         }
-        // envelope: a zero-integral pair, summed (CycloneTemplates.Evaluate, P19 round 2)
-        if (headOn > 0.0 || frontsOn > 0.0)
+        // envelope: a pair with zero integral on the sphere, summed (CycloneTemplates.Evaluate / SetEnvelope, D-P18-2)
+        if (envAmp > 0.0)
         {
             float ea = SR_EnvelopeCoreL * L, eb = SR_EnvelopeRingL * L, r2 = rho * rho;
-            float dog = exp(-r2 / (ea * ea)) - ea * ea / (eb * eb) * exp(-r2 / (eb * eb));
-            float env = dog * (1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho)) * max(headOn, frontsOn);
-            envSum += envShare * amp * env * (1.0 - envCut) * RdfWindowZ(0.05, 0.7, zm);
+            float dog = exp(-r2 / (ea * ea)) - envRing * exp(-r2 / (eb * eb));
+            envSum += envAmp * dog * (1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho)) * RdfWindowZ(0.05, 0.7, zm);
         }
         // dry slot
         if (!headOnly && (GM + GO + GD) > 0.0)
@@ -649,7 +651,10 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     float af = max(abs(fE), fCap);
     float lapE = lap1 / (Sh * Sh);
     float ek = sqrt(SR_EkmanViscosityE / (2.0 * af));
-    float wEk = WF * ek * (lapE / (SR_AirDensityE * af) + zetaTc * hsP);
+    // the divergence form's dG/dy dp/dy (Skeleton.Sample, D-P18-2)
+    float dfdy = abs(fE) > fCap ? 2.0 * omegaE * cosLat * hsP / (R * Sh) : 0.0;
+    float flux = -1.5 / af * dfdy * g1.y / Sh;
+    float wEk = WF * ek * ((lapE + flux) / (SR_AirDensityE * af) + zetaTc * hsP);
     float zetaGeo = lapE / (SR_AirDensityE * af);
 
     // ---- orographic lift
@@ -670,9 +675,16 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
 
     float share = m == 0 ? 1.0 : (m == 1 ? 0.5 : 0.0);
     w = (wFront + wBelt + wHigh + wTc + mcs) * WF + share * (wEk + wOro);
-    // the global mass balance (Skeleton.Balance; header floats 5-7)
-    float comp = m == 0 ? h1.y : (m == 1 ? h1.z : h1.w);
-    w -= comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+    // the mass balance per meridional cell (Skeleton.Balance / CellWeights; header floats 24 + 4 m + j = float4 6 + m)
+    {
+        float hc = SR_BalanceCellBlendDeg * RDF_DEG, sh = SR_BeltSeasonFactor * declLag;
+        float sc = SR_SubtropicalLatDeg * RDF_DEG, itc = SR_ItczSeasonFactor * declLag;
+        float s0 = RdfSmooth(-sc + sh - hc, -sc + sh + hc, lat), s1 = RdfSmooth(itc - hc, itc + hc, lat);
+        float s2 = RdfSmooth(sc + sh - hc, sc + sh + hc, lat);
+        float4 ca = _RdfSlots[o + RDF_BalanceFloat / 4 + m];
+        float comp = ca.x * (1.0 - s0) + ca.y * (s0 - s1) + ca.z * (s1 - s2) + ca.w * s2;
+        w -= comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+    }
     zetaAbs = (abs(zetaGeo) + abs(zetaTc)) * St;
 }
 

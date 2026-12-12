@@ -84,10 +84,17 @@ namespace ReDefinition.Atmospheres.Skeleton
         // ENVELOPE AS w (P19 round 2, mass balance): weight 0.3 of the slab amplitude, core radius 1.0 L, compensating ring 2.0 L [CLAUDE;
         // the old 1.6 was a cloud-amount share, OLD SynopticTemplate.cs:20; WP12 refits]
         internal const double CyclonePressureE = 2533.0, FrontContrastK = 4.5, EnvelopeShare = 0.3, EnvelopeCoreL = 1.0, EnvelopeRingL = 2.0;
-        // GLOBAL MASS BALANCE of w per level and snapshot (Skeleton.Balance): the area mean of w over BalancePoints Fibonacci points is
-        // removed where the air does not rise, with the weight 1 - smoothstep(0, BalanceAscentE, w) [CLAUDE: 1 cm/s reference]
-        internal const int BalancePoints = 512;
-        internal const double BalanceAscentE = 0.01;
+        // MASS BALANCE of w per level, snapshot and MERIDIONAL CELL (Skeleton.Balance; D-P18-2): the compensation is solved per cell of the
+        // mean meridional circulation, over BalancePoints Fibonacci points, and removed where the air does not rise, with the weight
+        // 1 - smoothstep(0, BalanceAscentE, w) [CLAUDE: 2 cm/s reference; the map w -> w - C weight(w) is monotone while
+        // -C < BalanceAscentE / 1.5, and a cell whose raw w descends on balance gets C < 0: measured down to -0.92 cm/s ref, so 1 cm/s
+        // (bound 0.67) folded the map; P18MassBalanceTests asserts the bound]. Cells (BalanceCells = 4): per hemisphere the Hadley cell from
+        // the ITCZ to the subtropical edge (Vallis 2006, AOFD 11.1.3-11.1.4, p. 456-457: the Hadley cell "extends to about 30 deg", where the
+        // mean meridional overturning "vanishes") and the extratropics poleward of it (Ferrel cell plus the polar cell, which Vallis calls
+        // "weak and not always present": a separate polar closure over 7 % of the sphere put up to 14 cm/s of descent behind one polar
+        // cyclone, measured 12-12). The edges blend over +- BalanceCellBlendDeg [CLAUDE].
+        internal const int BalancePoints = 512, BalanceCells = 4;
+        internal const double BalanceAscentE = 0.02, BalanceCellBlendDeg = 5.0;
         // the life window rises over 0.3 of the life and falls over the last 0.3 [OLD BodyParams.cs:192 WindowRise 0.3, Generator.cs:439]
         internal const double WindowRise = 0.3;
 
@@ -133,10 +140,16 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal const double McsRadiusMin = 0.18, McsRadiusMax = 0.42, McsShare = 0.03, McsLatMaxDeg = 35.0;
         internal const double SquallShare = 0.3, SquallAspectMin = 3.0, SquallAspectSpan = 2.0;
 
-        // ---- w terms (reference m/s) [CLAUDE: orders of magnitude, no source read]: frontal / conveyor ascent per unit slab 0.10, dry slot
-        // 0.05, subtropical subsidence 0.005, migratory-high subsidence 0.008, ITCZ mean ascent 0.01, MCS core 0.2, TC eyewall 1.0, bands 0.3,
-        // eye -0.1; Ekman: eddy viscosity 10 m^2/s; orography: N 0.01 1/s (P2 4.T Froude rule); Coriolis cap at 12 deg [OLD Generator.cs:191]
-        internal const double WFrontE = 0.10, WDryE = 0.05, WSubE = 0.005, WHighE = 0.008, WBeltE = 0.01, WMcsE = 0.2;
+        // ---- w terms (reference m/s) [CLAUDE: orders of magnitude, no source read]: frontal / conveyor ascent per unit slab 0.03, dry slot
+        // 0.05, subtropical subsidence 0.005, migratory-high subsidence 0.008, ITCZ mean ascent 0.004, MCS core 0.2, TC eyewall 1.0, bands 0.3,
+        // eye -0.1; Ekman: eddy viscosity 10 m^2/s; orography: N 0.01 1/s (P2 4.T Froude rule); Coriolis cap at 12 deg [OLD Generator.cs:191].
+        // D-P18-2 REFIT (Claude, against SOURCED bars, P18MassBalanceTests): the slab and ITCZ scales were 0.10 and 0.01; with them the raw
+        // ascent mass flux needed a closure descent of 1.1-1.6 cm/s ref where applied, 3-5x the sourced clear-sky subsidence (Bony et al.
+        // 2004, Clim. Dyn. 22, p. 74: -2 K/day at 5 K/km -> 15-20 hPa/day, "a few mm/s", PDF peak of omega500 at 10-20 hPa/day = 0.17-0.34
+        // cm/s; Wood 2012, MWR 140, sect. 4c1: 2-4 mm/s at the subtropical inversion; Siebesma et al. 2003, JAS 60, Table B1: -0.65 cm/s at
+        // 1.5 km in the trades). 0.03 (3-4.5 cm/s in a slab: "a few cm/s" of large-scale ascent) and 0.004 bring the closure into that range;
+        // the dry slot keeps 0.05 (strong dynamic descent, not part of the ascent bias). WP12 refits all of them.
+        internal const double WFrontE = 0.03, WDryE = 0.05, WSubE = 0.005, WHighE = 0.008, WBeltE = 0.004, WMcsE = 0.2;
         internal const double WTcEyewallE = 1.0, WTcBandE = 0.3, WTcEyeE = -0.1;
         internal const double EkmanViscosityE = 10.0, BruntE = 0.01, CoriolisCapDeg = 12.0;
         // the three w heights (I1 "w at BL top, mid, jet"): 1 000, 5 000, 9 000 m reference [CLAUDE: BL top and jet = I1 wind levels 1 and 3]
