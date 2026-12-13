@@ -181,8 +181,8 @@ namespace ReDefinition.WeatherPlayer
                 host.Rdf.BeforeDispatch = host.Rdf.AfterDispatch = null;
                 host.Regime.BeforeDispatch = host.Regime.AfterDispatch = null;
 
-                int bufA, bufB;
-                double al;
+                int bufA = -1, bufB = -1;
+                double al = 0.0;
                 // the steady phase's bracket (its first keyframe was built cold, at ut0 + 600)
                 double tParity = ut0 + 1.0 + RateClasses.LatticeSeconds;
                 bool bracket = !guard && host.TryBracket(tParity, out bufA, out bufB, out al);
