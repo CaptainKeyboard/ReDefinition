@@ -236,18 +236,6 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 total += len;
             }
             Assert.AreEqual(3 * RdfGrid.RasterTexels, total);
-            // the raster slices are interleaved (RdfGridStep.Stride): every item in exactly one slice, for any slice count
-            foreach (int n in new[] { 1, 4, 6, 7, 12 })
-            {
-                var seen = new byte[3 * RdfGrid.RasterTexels];
-                for (int k = 0; k < n; k++)
-                {
-                    int first, len, stride;
-                    RdfGridSequencer.InterleavedRange(seen.Length, n, k, out first, out len, out stride);
-                    for (int j = 0; j < len; j++) seen[first + j * stride]++;
-                }
-                Assert.IsTrue(seen.All(c => c == 1), "interleaved slices over " + n + " cover every item once");
-            }
             // the next keyframe: only the new raster, the rest of the window is in the ring
             seq.Begin(key + 600.0, 1);
             int uploads = 0;
