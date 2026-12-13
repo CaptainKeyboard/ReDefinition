@@ -15,34 +15,46 @@ namespace ReDefinition.Atmospheres.Moisture
     // can bracket it (BeforeDispatch / AfterDispatch: the player's GPU timestamps). The finished counter is read asynchronously after a
     // trace dispatch (CommandBuffer.RequestAsyncReadback; never a stall); a read of an earlier keyframe is ignored (generation).
     // CPU COST: with a RdfSnapshotWorker the packs are built on the worker; without one (the player's scenes) on the calling thread, at most
-    // one per Step.
+    // one per Step. ALLOCATION-FREE per Step in steady state (RDF-GRID-PROD-CHECK C1): the decisions and the pack pool are RdfGridHostCore's;
+    // here the dispatch parameters live in a cached int[4], the property ids are cached and the finished-counter readback has ONE cached
+    // callback (the generation it belongs to is a field).
     internal sealed class RdfGridGpu : IDisposable
     {
         internal const string ComputeName = "ReDefinitionAtmospheresRdfGrid";
         internal const int GroupSize = 64;
         internal const int StateFloat4 = 12;
 
+        private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdRing = Shader.PropertyToID("_GridRing");
+        private static readonly int IdSteps = Shader.PropertyToID("_GridSteps"), IdWindow = Shader.PropertyToID("_RdfWindow");
+        private static readonly int IdWater = Shader.PropertyToID("_RdfWater"), IdHEff = Shader.PropertyToID("_RdfHEff");
+        private static readonly int IdDispatch = Shader.PropertyToID("_GridDispatch"), IdSlots = Shader.PropertyToID("_RdfSlots");
+        private static readonly int IdRaster = Shader.PropertyToID("_GridRaster"), IdRasterRead = Shader.PropertyToID("_GridRasterRead");
+        private static readonly int IdStepBuf = Shader.PropertyToID("_RdfSteps"), IdArrival = Shader.PropertyToID("_RdfArrival");
+        private static readonly int IdState = Shader.PropertyToID("_GridState"), IdNodes = Shader.PropertyToID("_GridNodes");
+        private static readonly int IdDone = Shader.PropertyToID("_GridDone"), IdTc = Shader.PropertyToID("_GridTc");
+        private static readonly int IdNodesRead = Shader.PropertyToID("_GridNodesRead"), IdL0Arrival = Shader.PropertyToID("_GridL0Arrival");
+        private static readonly int IdOut = Shader.PropertyToID("_RdfOut"), IdOutUp = Shader.PropertyToID("_RdfOutUp");
+
         private readonly ComputeShader cs;
         private readonly int kRaster, kInit, kTrace, kUp;
-        private readonly Skeleton.Skeleton skeleton;
         internal readonly RdfSchedule Schedule;
         internal readonly RdfGridSequencer Sequencer;
-        private readonly RdfSnapshotWorker worker;
+        internal readonly RdfGridHostCore Core;
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
         private readonly Vector4[] stagingV = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly Vector4[] tcV = new Vector4[RdfGridRaster.TcFloat4];
+        private readonly int[] dispatchParams = new int[4];
         private ComputeBuffer slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival;
         private readonly ComputeBuffer[] outRh = new ComputeBuffer[RdfKeyframePlan.Held], outUp = new ComputeBuffer[RdfKeyframePlan.Held];
-        private readonly Dictionary<long, RdfPackedSnapshot> packs = new Dictionary<long, RdfPackedSnapshot>();
-        private readonly RdfPackedSnapshot syncPack = new RdfPackedSnapshot();
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition RDF grid" };
-        private int generation;
+        private readonly Action<AsyncGPUReadbackRequest> onFinishedRead;
+        private int generation, readGeneration;
         private bool readPending;
 
         // brackets around every dispatch (the player's timestamp markers); the step is the one being dispatched
         internal Action<CommandBuffer, RdfGridStep> BeforeDispatch, AfterDispatch;
         // a pack whose snapshot exceeded a cap (never silently truncated in a verdict run)
-        internal int PackOverflows { get; private set; }
+        internal int PackOverflows { get { return Core.PackOverflows; } }
         internal int Dispatches { get; private set; }
         // the step dispatched by the last Step call (Kind None: nothing was dispatched)
         internal RdfGridStep LastStep { get; private set; }
@@ -57,11 +69,11 @@ namespace ReDefinition.Atmospheres.Moisture
             kInit = cs.FindKernel("RdfGridInit");
             kTrace = cs.FindKernel("RdfGridTrace");
             kUp = cs.FindKernel("RdfGridUpsample");
-            skeleton = sk;
-            worker = snapshotWorker;
             Schedule = RdfSchedule.GridL0(b.St);
             Sequencer = new RdfGridSequencer(Schedule, rasterSlices, RdfGridSequencer.DefaultInitSlices, RdfGridSequencer.DefaultUpsampleSlices,
                 iterationBudget, maxIterations);
+            Core = new RdfGridHostCore(Sequencer, sk, snapshotWorker);
+            onFinishedRead = OnFinishedRead;
             int ring = Sequencer.Ring.Size;
             slots = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
             raster = new ComputeBuffer(ring * 3 * RdfGrid.RasterTexels, 8);
@@ -116,63 +128,47 @@ namespace ReDefinition.Atmospheres.Moisture
         // a cut: drops the ring, the keyframe in progress, the packs and the worker's queue
         internal void Reset()
         {
-            Sequencer.Reset();
+            Core.Reset();
             generation++;
-            packs.Clear();
-            if (worker != null) worker.Clear();
         }
 
-        private static long LatticeOfRaster(long index) { return (long)Math.Round(index * RdfGrid.RasterSpacing / RdfReference.LatticeSeconds); }
+        // the worker builds the packs of the next `ahead` rasters of the keyframe at keyUt before the raster stage reaches them
+        internal void Prefetch(double keyUt, int ahead) { Core.Prefetch(keyUt, ahead); }
 
-        private bool PackReady(long index)
+        private void Upload(int ringSlot)
         {
-            long li = LatticeOfRaster(index);
-            if (packs.ContainsKey(li)) return true;
-            if (worker != null)
-            {
-                RdfPackedSnapshot p;
-                while (worker.TryTake(out p))
-                {
-                    var copy = new RdfPackedSnapshot { Lattice = p.Lattice, Fits = p.Fits };
-                    Array.Copy(p.Data, copy.Data, p.Data.Length);
-                    packs[p.Lattice] = copy;
-                    worker.Recycle(p);
-                }
-                if (packs.ContainsKey(li)) return true;
-                if (!worker.IsPending(li)) worker.Request(li);
-                return false;
-            }
-            // no worker: built here (one per call)
-            var own = new RdfPackedSnapshot();
-            RdfSnapshotWorker.Build(skeleton, li, own);
-            packs[li] = own;
-            return true;
-        }
-
-        private void Upload(long index, int ringSlot)
-        {
-            long li = LatticeOfRaster(index);
-            RdfPackedSnapshot p = packs[li];
-            packs.Remove(li);
-            if (!p.Fits) PackOverflows++;
-            float[] tcb = RdfGridRaster.TcBlock(p.Data, 0);
-            for (int i = 0; i < tcV.Length; i++) tcV[i] = new Vector4(tcb[4 * i], tcb[4 * i + 1], tcb[4 * i + 2], tcb[4 * i + 3]);
+            float[] t = Core.TcFloats;
+            for (int i = 0; i < tcV.Length; i++) tcV[i] = new Vector4(t[4 * i], t[4 * i + 1], t[4 * i + 2], t[4 * i + 3]);
             tc.SetData(tcV, 0, ringSlot * RdfGridRaster.TcFloat4, RdfGridRaster.TcFloat4);
-            float[] d = p.Data;
+            float[] d = Core.StagingFloats;
             for (int i = 0; i < stagingV.Length; i++) stagingV[i] = new Vector4(d[4 * i], d[4 * i + 1], d[4 * i + 2], d[4 * i + 3]);
-            // the raster holds no TC (header float 3: the TC count)
-            stagingV[0].w = 0f;
             slots.SetData(stagingV);
         }
 
         private void BindCommon(int kernel)
         {
-            cb.SetComputeVectorArrayParam(cs, "_RdfBody", bodyVec);
-            cb.SetComputeIntParam(cs, "_GridRing", Sequencer.Ring.Size);
-            cb.SetComputeIntParam(cs, "_GridSteps", Schedule.Steps);
-            cb.SetComputeFloatParam(cs, "_RdfWindow", (float)Schedule.Window);
-            cb.SetComputeBufferParam(cs, kernel, "_RdfWater", water);
-            cb.SetComputeBufferParam(cs, kernel, "_RdfHEff", heff);
+            cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
+            cb.SetComputeIntParam(cs, IdRing, Sequencer.Ring.Size);
+            cb.SetComputeIntParam(cs, IdSteps, Schedule.Steps);
+            cb.SetComputeFloatParam(cs, IdWindow, (float)Schedule.Window);
+            cb.SetComputeBufferParam(cs, kernel, IdWater, water);
+            cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
+        }
+
+        private void SetDispatch(int x, int y, int z, int w)
+        {
+            dispatchParams[0] = x;
+            dispatchParams[1] = y;
+            dispatchParams[2] = z;
+            dispatchParams[3] = w;
+            cb.SetComputeIntParams(cs, IdDispatch, dispatchParams);
+        }
+
+        private void OnFinishedRead(AsyncGPUReadbackRequest r)
+        {
+            readPending = false;
+            if (r.hasError || readGeneration != generation) return;
+            Core.Observed((int)r.GetData<uint>()[0]);
         }
 
         // ONE STEP of the keyframe the plan hands out (w from RdfKeyframePlan.Update of a plan made with one slice). Returns true when the
@@ -181,12 +177,10 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             LastStep = new RdfGridStep();
             if (!w.Any) return false;
-            Sequencer.Begin(w.KeyUt, w.Buffer);
-            if (Sequencer.Complete) return true;
-            RdfGridStep s = Sequencer.Next(PackReady);
+            RdfGridStep s = Core.Next(w);
             if (s.Kind == RdfGridStepKind.None || s.Kind == RdfGridStepKind.WaitPack) return Sequencer.Complete;
             LastStep = s;
-            if (s.Kind == RdfGridStepKind.Raster && s.UploadPack) Upload(s.RasterIndex, s.RingSlot);
+            if (s.Kind == RdfGridStepKind.Raster && s.UploadPack) Upload(s.RingSlot);
             cb.Clear();
             if (BeforeDispatch != null) BeforeDispatch(cb, s);
             int key = RdfGrid.RingSlot(RdfGrid.KeyIndex(w.KeyUt), Sequencer.Ring.Size);
@@ -194,40 +188,40 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 case RdfGridStepKind.Raster:
                     BindCommon(kRaster);
-                    cb.SetComputeIntParams(cs, "_GridDispatch", s.RingSlot, s.First, s.Count, 0);
-                    cb.SetComputeBufferParam(cs, kRaster, "_RdfSlots", slots);
-                    cb.SetComputeBufferParam(cs, kRaster, "_GridRaster", raster);
+                    SetDispatch(s.RingSlot, s.First, s.Count, 0);
+                    cb.SetComputeBufferParam(cs, kRaster, IdSlots, slots);
+                    cb.SetComputeBufferParam(cs, kRaster, IdRaster, raster);
                     cb.DispatchCompute(cs, kRaster, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
                     break;
                 case RdfGridStepKind.Init:
                     generation++;
                     BindCommon(kInit);
-                    cb.SetComputeIntParams(cs, "_GridDispatch", key, s.First, s.Count, 0);
-                    cb.SetComputeBufferParam(cs, kInit, "_RdfSteps", steps);
-                    cb.SetComputeBufferParam(cs, kInit, "_RdfArrival", arrival);
-                    cb.SetComputeBufferParam(cs, kInit, "_GridState", state);
-                    cb.SetComputeBufferParam(cs, kInit, "_GridNodes", nodes);
-                    cb.SetComputeBufferParam(cs, kInit, "_GridDone", done);
+                    SetDispatch(key, s.First, s.Count, 0);
+                    cb.SetComputeBufferParam(cs, kInit, IdStepBuf, steps);
+                    cb.SetComputeBufferParam(cs, kInit, IdArrival, arrival);
+                    cb.SetComputeBufferParam(cs, kInit, IdState, state);
+                    cb.SetComputeBufferParam(cs, kInit, IdNodes, nodes);
+                    cb.SetComputeBufferParam(cs, kInit, IdDone, done);
                     cb.DispatchCompute(cs, kInit, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
                     break;
                 case RdfGridStepKind.Trace:
                     BindCommon(kTrace);
-                    cb.SetComputeIntParams(cs, "_GridDispatch", key, s.First, s.Count, s.Budget);
-                    cb.SetComputeBufferParam(cs, kTrace, "_RdfSteps", steps);
-                    cb.SetComputeBufferParam(cs, kTrace, "_GridRasterRead", raster);
-                    cb.SetComputeBufferParam(cs, kTrace, "_GridTc", tc);
-                    cb.SetComputeBufferParam(cs, kTrace, "_GridState", state);
-                    cb.SetComputeBufferParam(cs, kTrace, "_GridNodes", nodes);
-                    cb.SetComputeBufferParam(cs, kTrace, "_GridDone", done);
+                    SetDispatch(key, s.First, s.Count, s.Budget);
+                    cb.SetComputeBufferParam(cs, kTrace, IdStepBuf, steps);
+                    cb.SetComputeBufferParam(cs, kTrace, IdRasterRead, raster);
+                    cb.SetComputeBufferParam(cs, kTrace, IdTc, tc);
+                    cb.SetComputeBufferParam(cs, kTrace, IdState, state);
+                    cb.SetComputeBufferParam(cs, kTrace, IdNodes, nodes);
+                    cb.SetComputeBufferParam(cs, kTrace, IdDone, done);
                     cb.DispatchCompute(cs, kTrace, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
                     break;
                 case RdfGridStepKind.Upsample:
                     BindCommon(kUp);
-                    cb.SetComputeIntParams(cs, "_GridDispatch", key, s.First, s.Count, 0);
-                    cb.SetComputeBufferParam(cs, kUp, "_GridNodesRead", nodes);
-                    cb.SetComputeBufferParam(cs, kUp, "_GridL0Arrival", l0Arrival);
-                    cb.SetComputeBufferParam(cs, kUp, "_RdfOut", outRh[w.Buffer]);
-                    cb.SetComputeBufferParam(cs, kUp, "_RdfOutUp", outUp[w.Buffer]);
+                    SetDispatch(key, s.First, s.Count, 0);
+                    cb.SetComputeBufferParam(cs, kUp, IdNodesRead, nodes);
+                    cb.SetComputeBufferParam(cs, kUp, IdL0Arrival, l0Arrival);
+                    cb.SetComputeBufferParam(cs, kUp, IdOut, outRh[w.Buffer]);
+                    cb.SetComputeBufferParam(cs, kUp, IdOutUp, outUp[w.Buffer]);
                     cb.DispatchCompute(cs, kUp, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
                     break;
             }
@@ -235,16 +229,11 @@ namespace ReDefinition.Atmospheres.Moisture
             if (s.Kind == RdfGridStepKind.Trace && !readPending)
             {
                 readPending = true;
-                int gen = generation;
-                cb.RequestAsyncReadback(done, 4, 0, r =>
-                {
-                    readPending = false;
-                    if (r.hasError || gen != generation) return;
-                    Sequencer.Observed((int)r.GetData<uint>()[0]);
-                });
+                readGeneration = generation;
+                cb.RequestAsyncReadback(done, 4, 0, onFinishedRead);
             }
             Graphics.ExecuteCommandBuffer(cb);
-            Sequencer.Dispatched(s);
+            Core.Dispatched(s);
             Dispatches++;
             return Sequencer.Complete;
         }
