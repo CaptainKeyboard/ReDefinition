@@ -827,9 +827,11 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
 
         // ================================================================ the step criterion on the gridded field (P2-v4 4.1 / T2)
 
-        // P19's TheStepDoublingErrorIsWithinAQuarterTexelOn10000ArrivalsPerLevel measures the ANALYTIC field (now the test reference; it stays
-        // as it is). The production trace runs over the rasters: the same bar, sample and Richardson estimate on the gridded field. The
-        // gridded field reads by age only (no lattice stages), so the halved schedule runs over the same field.
+        // REPLACES P19's TheStepDoublingErrorIsWithinAQuarterTexelOn10000ArrivalsPerLevel, which measured the ANALYTIC field (now only the
+        // test reference): the production trace runs over the rasters, so the same bar, sample, key UTs and Richardson estimate apply to the
+        // gridded field. It reads by age only (no lattice stages), so the halved schedule runs over the same field. The bar is P19-OPEN
+        // (D-P19-3): measured 12-13 max 0.306 / 0.470 / 0.119 texel, 2 of 30 000 above 0.25, at the same TC-core arrivals as the analytic
+        // test (key UT 11 688 000; extra vortex substeps 78 / 110).
         [TestMethod]
         public void TheGriddedStepDoublingErrorIsWithinAQuarterTexelOn10000ArrivalsPerLevel()
         {

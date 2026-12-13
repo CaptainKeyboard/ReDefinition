@@ -384,7 +384,10 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
 
         // THE DONE BAR AS WRITTEN (S0-PLAN P19 "step-doubling error <= 0.25 texel"; P2-v4 4.1 / T2 "on 10 000 random arrivals per level";
         // D-P19-1: a MAXIMUM): every arrival of every level within 0.25 texel.
-        [TestMethod]
+        // D-RDF-1 / D-RDF-3 (12-13): the production trace runs over the gridded skeleton; this test measured the ANALYTIC field, which stays
+        // only as a test reference, so it is no longer the production criterion. REPLACED by the equivalent bar on the gridded field
+        // (GridRdfTests.TheGriddedStepDoublingErrorIsWithinAQuarterTexelOn10000ArrivalsPerLevel: the same bar, sample, key UTs and
+        // Richardson estimate). The method stays callable (P19RdfExplore uses StepDoubling); it is no longer in the suite.
         public void TheStepDoublingErrorIsWithinAQuarterTexelOn10000ArrivalsPerLevel()
         {
             int[] above;

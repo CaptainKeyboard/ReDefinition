@@ -99,9 +99,12 @@ namespace ReDefinition.Atmospheres.Moisture
     // snapshot, every trace iteration a function of the stored state, the upsample of the node values.
     internal sealed class RdfGridSequencer
     {
-        // [CLAUDE] defaults, to be set from the rdf-grid-gates timing (each dispatch <= 0.5 ms); none of them changes a result
-        internal const int DefaultRasterSlices = 24, DefaultInitSlices = 1, DefaultUpsampleSlices = 2;
-        internal const int DefaultIterationBudget = 500000, DefaultMaxIterations = 64;
+        // [CLAUDE] defaults, to be set from the rdf-grid-gates timing (each dispatch <= 0.5 ms); none of them changes a result. Basis: a point
+        // raster measured 0.12 ms GPU (P2-v4 8), the area-mean raster evaluates 9 sub-points (~1.1 ms, not timed) -> 6 slices ~0.18 ms; the
+        // keyframe measured 28.1 ms for ~41 M trajectory iterations (~0.69 ns each) -> 500 000 iterations ~0.35 ms per dispatch; the cap on
+        // iterations per trajectory bounds the latency-bound tail rounds (few active trajectories).
+        internal const int DefaultRasterSlices = 6, DefaultInitSlices = 1, DefaultUpsampleSlices = 2;
+        internal const int DefaultIterationBudget = 500000, DefaultMaxIterations = 32;
 
         private enum Stage
         {
@@ -115,7 +118,9 @@ namespace ReDefinition.Atmospheres.Moisture
 
         internal readonly RdfSchedule Schedule;
         internal readonly RdfRasterRing Ring;
-        internal readonly int RastersPerKeyframe, InitSlices, UpsampleSlices, IterationBudget, MaxIterations;
+        internal readonly int RastersPerKeyframe, InitSlices, UpsampleSlices;
+        // the trace's dispatch pattern; may change at any time (never a result: the split is pure)
+        internal int IterationBudget, MaxIterations;
         private Stage stage = Stage.Idle;
         private double keyUt = double.NaN;
         private int buffer = -1;

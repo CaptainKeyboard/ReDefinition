@@ -44,6 +44,8 @@ namespace ReDefinition.Atmospheres.Moisture
         // a pack whose snapshot exceeded a cap (never silently truncated in a verdict run)
         internal int PackOverflows { get; private set; }
         internal int Dispatches { get; private set; }
+        // the step dispatched by the last Step call (Kind None: nothing was dispatched)
+        internal RdfGridStep LastStep { get; private set; }
 
         internal RdfGridGpu(ComputeShader compute, SkeletonBody b, Skeleton.Skeleton sk, RdfSnapshotWorker snapshotWorker = null,
             int rasterSlices = RdfGridSequencer.DefaultRasterSlices, int iterationBudget = RdfGridSequencer.DefaultIterationBudget,
@@ -177,11 +179,13 @@ namespace ReDefinition.Atmospheres.Moisture
         // keyframe is complete (the caller then reports RdfKeyframePlan.Completed(w)); false while it is being built (or nothing to do).
         internal bool Step(RdfSliceWork w)
         {
+            LastStep = new RdfGridStep();
             if (!w.Any) return false;
             Sequencer.Begin(w.KeyUt, w.Buffer);
             if (Sequencer.Complete) return true;
             RdfGridStep s = Sequencer.Next(PackReady);
             if (s.Kind == RdfGridStepKind.None || s.Kind == RdfGridStepKind.WaitPack) return Sequencer.Complete;
+            LastStep = s;
             if (s.Kind == RdfGridStepKind.Raster && s.UploadPack) Upload(s.RasterIndex, s.RingSlot);
             cb.Clear();
             if (BeforeDispatch != null) BeforeDispatch(cb, s);
