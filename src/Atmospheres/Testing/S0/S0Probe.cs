@@ -628,8 +628,31 @@ namespace ReDefinition.Atmospheres
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Emit(p + "field_i1_alpha", S0FieldHost.FieldI1Alpha);
+            // S0 P20 R4: the march's work rows at this pose (after the timed window: the work kernel's frame is not in it)
+            foreach (ProbeWait w in WorkRows(p)) yield return w;
             foreach (ProbeWait w in Picture(p, "on")) yield return w;
         }
+
+        // S0 P20 R4 (FIELD-I1-R4 task 1): one frame's work rows of the march at the placed pose, measured on the GPU (FieldHostRenderer's
+        // MarchWork, FieldWorkRows): <p>work.samples_per_px, cloudy_per_px, clear_per_px, clear_skipped_per_px, taps_per_px,
+        // j_computed_per_px, j_requested_per_px, iterations_per_px, marched_share, active_lanes (warp of 32), active_lanes64, pixels; and
+        // <p>work.state ("measured", or why not).
+        private IEnumerable<ProbeWait> WorkRows(string p)
+        {
+            int before = FieldHostRenderer.WorkResults;
+            FieldHostRenderer.WorkRequests++;
+            foreach (ProbeWait w in scenes.WaitFor(() => FieldHostRenderer.WorkResults != before, WorkTimeoutS)) yield return w;
+            FieldWorkRows rows = FieldHostRenderer.LastWork;
+            if (!scenes.Waited || rows == null)
+            {
+                Row(p + "work.state", "not measured: no work readback within " + WorkTimeoutS + " s (a bundle without MarchWork, or the host did not draw)");
+                yield break;
+            }
+            Row(p + "work.state", "measured");
+            rows.Each(p, (k, v) => Emit(k, v));
+        }
+
+        private const double WorkTimeoutS = 10.0;
 
         // S0 P20: the host drawing at the view, the wait until the field reads the generator's I1 (bounded by S0Cells.FieldI1WaitSeconds),
         // then the input's rows: the status line (generator or stub fallback with its reason), the generator's counters, the reader's last

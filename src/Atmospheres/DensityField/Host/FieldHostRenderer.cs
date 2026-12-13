@@ -28,6 +28,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     {
         internal const string ComputeName = "ReDefinitionAtmospheresFieldMarch";
         internal const string CompositeName = "Hidden/ReDefinition/AtmospheresComposite";
+        // S0 P20 R4 the march with the work counters (FieldWorkRows)
+        internal const string WorkKernel = "MarchWork";
 
         // FieldScene's light and look values (look values, no source; the stand-in light's).
         private static readonly Vector4 SunColour = new Vector4(Mathf.PI * 1.0f, Mathf.PI * 0.97f, Mathf.PI * 0.92f, 1f);
@@ -35,10 +37,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private readonly ComputeShader cs;
         private readonly Material comp;
-        private readonly int kMarch, kAccum, kFill;
+        private readonly int kMarch, kAccum, kFill, kWork;
         private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
         private readonly List<RenderTexture> targets = new List<RenderTexture>();
         private RenderTexture merged, cloud, stats, steps, accumA, accumB, distA, distB, reject;
+        // S0 P20 R4 the work kernel's own targets (MarchWork; never read by the frame's passes)
+        private RenderTexture workColour, workStats, workSteps;
         // the two light volumes of LightLaySchedule (drawn / being re-laid)
         private readonly RenderTexture[] volumes = new RenderTexture[2];
         private readonly LightLaySchedule lay = new LightLaySchedule();
@@ -242,6 +246,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             kMarch = cs.FindKernel("March");
             kAccum = cs.FindKernel("Accumulate");
             kFill = cs.FindKernel("LightFill");
+            kWork = cs.HasKernel(WorkKernel) ? cs.FindKernel(WorkKernel) : -1;
+            cells = FieldCellBake.For(cs);
+        }
+
+        // S0 P20 R4 LEVER (a) the per-cell bake of the map and the vertical map (FieldCellBake), redone at every weather build
+        private readonly FieldCellBake cells;
+
+        // the kernels that run the march body (March, and MarchWork when the bundle has it): the same resources
+        private int[] MarchKernels
+        {
+            get { return kWork >= 0 ? new[] { kMarch, kWork } : new[] { kMarch }; }
+        }
+
+        // the kernels that read the cell bake (FieldSampleDome; Accumulate and LightFill bind it as well, unread there)
+        private int[] CellKernels
+        {
+            get { return kWork >= 0 ? new[] { kMarch, kWork, kAccum, kFill } : new[] { kMarch, kAccum, kFill }; }
         }
 
         // The renderer over the bundle's shaders (AtmosphereShaders, the game's loader), or null with the reason.
@@ -249,6 +270,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             ComputeShader c = AtmosphereShaders.GetCompute(ComputeName, out error);
             if (c == null) return null;
+            if (!c.HasKernel(FieldCellBake.KernelName))
+            {
+                error = "the bundle's " + ComputeName + " predates S0 P20 R4 (no " + FieldCellBake.KernelName + " kernel): rebuild the bundle";
+                return null;
+            }
             Shader s = AtmosphereShaders.Get(CompositeName, out error);
             if (s == null) return null;
             string formats = FormatProblem();
@@ -285,12 +311,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             field = f;
             place = placeFrame;
-            int[] kernels = { kMarch, kFill };
+            var kl = new List<int>(MarchKernels) { kFill };
+            int[] kernels = kl.ToArray();
             var stbn = new Texture3D(noise.Size, noise.Size, noise.Slices, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Repeat };
             stbn.SetPixelData(noise.Values, 0);
             stbn.Apply(false, true);
             owned.Add(stbn);
-            cs.SetTexture(kMarch, "_MarchStbn", stbn);
+            foreach (int k in MarchKernels) cs.SetTexture(k, "_MarchStbn", stbn);
             cs.SetVector("_MarchStbnSize", new Vector4(noise.Size, noise.Size, noise.Slices, 0f));
             cs.SetVector("_MarchMeasure", Vector4.zero);
             cs.SetVector("_FsStrip", Vector4.zero);
@@ -304,7 +331,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             owned.Add(mapTex);
             cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
             cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
-            foreach (int kern in new[] { kMarch, kAccum, kFill })
+            foreach (int kern in CellKernels)
                 cs.SetTexture(kern, "_FsMap", mapTex);
             // S0 P17 the vertical map (_FsVert, _FsVertInfo; a 1 x 1 stand-in with the map off when the field has none)
             vertTex = VerticalTexture(f, out vertInfo, true);
@@ -312,12 +339,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Vector4 liftInfo;
             liftTex = LiftTexture(f, out liftInfo, true);
             owned.Add(liftTex);
-            foreach (int kern in new[] { kMarch, kAccum, kFill })
+            foreach (int kern in CellKernels)
             {
                 cs.SetTexture(kern, "_FsVert", vertTex);
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
+            // S0 P20 R4 lever (a): the cells of this map and vertical map
+            cells.Bake(mapTex, vertTex, m.Nx, m.Ny, CellKernels);
             // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
             vertApplied = !(VerticalMapOn && f.Vertical != null);
             ApplyVerticalSwitch();
@@ -380,13 +409,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             else Replace(ref vertTex, VerticalTexture(field, out vertInfo, true));
             if (vm != null && vm.Lift != null && Refill(liftTex, vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, vm.Lift)) liftInfo = LiftInfo(vm);
             else Replace(ref liftTex, LiftTexture(field, out liftInfo, true));
-            foreach (int kern in new[] { kMarch, kAccum, kFill })
+            foreach (int kern in CellKernels)
             {
                 cs.SetTexture(kern, "_FsMap", mapTex);
                 cs.SetTexture(kern, "_FsVert", vertTex);
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
+            // S0 P20 R4 lever (a): the cells of the new map and vertical map (the march reads them from the next dispatch on)
+            cells.Bake(mapTex, vertTex, m.Nx, m.Ny, CellKernels);
             // the switch's state with the new map (a field that gained or lost its vertical map switches here)
             bool on = VerticalMapOn && field.Vertical != null;
             if (on && vertApplied)
@@ -600,7 +631,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 volumes[i].Create();
                 owned.Add(volumes[i]);
             }
-            cs.SetTexture(kMarch, "_FsLv", volumes[0]);
+            foreach (int k in MarchKernels) cs.SetTexture(k, "_FsLv", volumes[0]);
             cs.SetTexture(kFill, "_FsLvOut", volumes[0]);
             FieldLightVolume.ShellRange(f, out zBase, out zTop);
             lay.Reset();
@@ -765,7 +796,70 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             historyWritten = true;
             lastDrawnFrame = Time.frameCount;
             if (tap != null) tap(CompositeStage.After, cmd, this);
+            // S0 P20 R4 the work rows on request: after the composite and outside every segment marker
+            if (kWork >= 0 && workServed != WorkRequests)
+            {
+                workServed = WorkRequests;
+                RecordWork(f);
+            }
             return plan;
+        }
+
+        // ---------------------------------------------------------------- S0 P20 R4 THE WORK ROWS (FieldWorkRows)
+        //
+        // A probe or a scene asks for one frame's work rows by incrementing WorkRequests; the next drawing frame records, after its composite,
+        // the kernel MarchWork (the march with counters: the same samples as this frame's March, its own targets) over the same lattice and two
+        // readbacks; their callback reduces them (FieldWorkRows.Reduce) into LastWork and counts WorkResults. Not timed (no segment marker).
+        // The player reads the pictures at once instead (ReadWorkNow).
+        internal static volatile int WorkRequests;
+        internal static volatile int WorkResults;
+        internal static FieldWorkRows LastWork;
+        private int workServed;
+        private int workCell = 1, workSlot;
+        private float[] workStepsData, workStatsData;
+
+        // Whether the bundle carries the work kernel.
+        internal bool CanCountWork { get { return kWork >= 0; } }
+
+        private void RecordWork(HostFrame f)
+        {
+            workCell = f.Cell;
+            workSlot = f.Slot;
+            workStepsData = null;
+            workStatsData = null;
+            cmd.SetComputeTextureParam(cs, kWork, "_FsLv", volumes[lay.DrawVolume]);
+            cmd.DispatchCompute(cs, kWork, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
+            int w = width, h = height, cell = f.Cell, slot = f.Slot;
+            cmd.RequestAsyncReadback(workSteps, r => WorkArrived(r, true, w, h, cell, slot));
+            cmd.RequestAsyncReadback(workStats, r => WorkArrived(r, false, w, h, cell, slot));
+        }
+
+        private void WorkArrived(AsyncGPUReadbackRequest r, bool isSteps, int w, int h, int cell, int slot)
+        {
+            if (r.hasError) return;
+            float[] data = r.GetData<float>().ToArray();
+            if (isSteps) workStepsData = data;
+            else workStatsData = data;
+            if (workStepsData == null || workStatsData == null) return;
+            LastWork = FieldWorkRows.Reduce(workStepsData, workStatsData, w, h, cell, slot);
+            workStepsData = null;
+            workStatsData = null;
+            WorkResults++;
+        }
+
+        // The work rows of the last recorded MarchWork, read at once (the player: after the frame that recorded it was rendered).
+        internal FieldWorkRows ReadWorkNow()
+        {
+            if (kWork < 0 || workSteps == null) return null;
+            float[] st = ReadNow(workSteps), sa = ReadNow(workStats);
+            return st != null && sa != null ? FieldWorkRows.Reduce(st, sa, width, height, workCell, workSlot) : null;
+        }
+
+        private static float[] ReadNow(RenderTexture rt)
+        {
+            AsyncGPUReadbackRequest req = AsyncGPUReadback.Request(rt, 0, TextureFormat.RGBAFloat);
+            req.WaitForCompletion();
+            return req.hasError ? null : req.GetData<float>().ToArray();
         }
 
         // The capture's state into this frame: the CPU flags and the lay schedule, the history it reads and both volumes by GPU copies at
@@ -875,6 +969,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetTexture(kMarch, "_MarchColour", cloud);
             cs.SetTexture(kMarch, "_MarchStats", stats);
             cs.SetTexture(kMarch, "_MarchSteps", steps);
+            // S0 P20 R4 the work kernel: the same distance, its own colour and work pictures (FieldWorkRows)
+            if (kWork >= 0)
+            {
+                workColour = Rt(RenderTextureFormat.ARGBHalf, true, "S0 work colour");
+                workStats = Rt(RenderTextureFormat.ARGBFloat, true, "S0 work stats");
+                workSteps = Rt(RenderTextureFormat.ARGBFloat, true, "S0 work steps");
+                cs.SetTexture(kWork, "_MarchDistance", merged);
+                cs.SetTexture(kWork, "_MarchColour", workColour);
+                cs.SetTexture(kWork, "_MarchStats", workStats);
+                cs.SetTexture(kWork, "_MarchSteps", workSteps);
+            }
             pingPong = false;
             // S2: new targets hold no history (their content after Create is undefined)
             historyWritten = false;
@@ -928,6 +1033,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             Detach();
             ReleaseTargets();
+            if (cells != null) cells.Dispose();
             foreach (UnityEngine.Object o in owned)
                 if (o != null) UnityEngine.Object.Destroy(o);
             owned.Clear();

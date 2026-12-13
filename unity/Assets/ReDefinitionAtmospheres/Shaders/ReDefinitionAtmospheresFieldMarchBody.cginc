@@ -73,8 +73,17 @@ void MarchBody(uint3 id)
     }
     if (!(all(c == c) && a == a)) { c = 0.0; a = 0.0; }
     _MarchColour[px] = float4(c, a);
+#if defined(MARCH_WORK_COUNT)
+    // S0 P20 R4 THE WORK ROWS (kernel MarchWork; FieldWorkRows reads them back): _MarchSteps (march queries, of them with cloud, near-tap
+    // queries, loop iterations), _MarchStats (march queries whose density was skipped outside the slabs, J computed, J requested, 1 when
+    // the march loop ran: the ray met the shell)
+    _MarchSteps[px] = float4(o.samples, g_workCloudy, g_lightCount.z, g_workIters);
+    _MarchStats[px] = float4(g_workSkipped, g_lightCount.y, g_lightCount.x, g_workIters > 0.0 ? 1.0 : 0.0);
+#else
     _MarchStats[px] = float4(o.dc, o.samples, o.capHit, o.entries);
-#if defined(FS_LIGHT_COUNT)
+#endif
+#if defined(MARCH_WORK_COUNT)
+#elif defined(FS_LIGHT_COUNT)
     // the light's counters (kernel MarchLightCount): _FsMeasure.z <= 1.5 the counts, > 1.5 the per-cascade reads (CloudFieldLight.cginc)
     _MarchSteps[px] = _FsMeasure.z > 1.5 ? g_lightCascade : g_lightCount;
 #else

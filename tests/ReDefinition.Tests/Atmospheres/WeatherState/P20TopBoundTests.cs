@@ -43,7 +43,7 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
 
         private static string F(double v, string f = "0.000") { return v.ToString(f, CultureInfo.InvariantCulture); }
 
-        private static FieldI1Keyframe Keyframe(double ut, SkeletonBody b, PlaceFrame place)
+        internal static FieldI1Keyframe Keyframe(double ut, SkeletonBody b, PlaceFrame place)
         {
             var raw = new byte[I1Layout.KeyframeBytes()];
             for (int i = 0; i < L0Cube.Count; i++)

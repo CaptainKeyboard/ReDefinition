@@ -189,6 +189,10 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
     [loop]
     for (int it = 0; it < MARCH_ONE_SITE_ITERATIONS; it++)
     {
+#if defined(MARCH_WORK_COUNT)
+        // S0 P20 R4 the loop's iterations (the lanes' work for the active-lane share; kernel MarchWork only)
+        g_workIters += 1.0;
+#endif
         if (phase == MARCH_PHASE_STEP && !(t < tB && L.n < nMax))
         {
             // the segment ends: its remainder in _MarchFloor2.y equal steps when N_max ended it, else the next segment
@@ -266,6 +270,9 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
 #endif
         {
             L.n += 1.0;
+#if defined(MARCH_WORK_COUNT)
+            if (any) g_workCloudy += 1.0;
+#endif
             if (phase == MARCH_PHASE_REQUERY) L.bound.x += 1.0;
 #ifdef MARCH_CLEAR_DISTANCE
             // A clear first sample: the proven cloud-free distance around it (read before any re-query replaces the query's state).

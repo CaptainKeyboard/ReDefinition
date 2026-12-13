@@ -44,6 +44,14 @@ float4 _FsCost;                      // FS18 (3) x the billow fade's lod cut (0 
                                      // octave it cuts (0 = the turret and all), w 0 (twin FieldCost.BillowLodCut / BillowTCut / BillowTCutFirst)
 float4 _FsMeasure;                   // measurement switches (0 in the product): y = 1 empties the field, z = 1 writes the step split, w = 1 the
                                      // dome ceiling off (FS9 diagnosis)
+// S0 P20 R4 LEVER (a) THE CELL BAKE (kernel CellBake, FieldCellBakeBody below; twin src/Atmospheres/DensityField/FieldCellTable.cs): per
+// bilinear map cell, index i0 + 1 with i0 = floor of the sample's texel coordinate clamped to [-1, n] (the clamp sampler's gathers give
+// the border cells' values beyond), the gathers' minima and maxima of the cell's four texels, written once per weather build from the same
+// gathers the march made per clear sample before (the same values bit for bit):
+Texture2D<float4> _FsCellMap;        // max Cu, max deck, min Cu, min deck (_FsMap R, G)
+Texture2D<float4> _FsCellVLo;        // the four vertical channels' minima (_FsVert: delta_0, delta_1, h_eff, Delta)
+Texture2D<float4> _FsCellVHi;        // their maxima
+Texture2D<float2> _FsCellVDh;        // per type the minimum of (delta_t - h_eff)
 
 static float g_fsClear;              // the clear distance of the last MarchQuery (MARCH_CLEAR_DISTANCE)
 static float g_fsLv;                 // the vertical union length of the last FieldSample (MARCH_OVERLAP_LV)
@@ -56,6 +64,14 @@ static float3 g_lightJ = 0.0;
 static float g_lightW = 0.0;         // FS18 (1) the kept sample's weight T_before x step opacity (MARCH_LIGHT_WEIGHT; twin FieldRayMarch.J)
 static float g_lightWAcc = 0.0;      // FS18 (1) the summed weight of the samples the last J served
 static float g_fsRayT = 1.0;         // FS18 (3) the ray's transmittance before the current march query (1: taps, fill, probes; MARCH_RAY_T)
+static bool g_fsPrevClear = true;     // S0 P20 R4 lever (b): the last march query of this thread's ray was clear (the slabs-first order)
+#if defined(MARCH_WORK_COUNT)
+// S0 P20 R4 THE WORK COUNTERS (kernel MarchWork only; the product March kernel has none): per pixel the march queries that held cloud,
+// the march queries whose density work was skipped outside every material slab (FieldSampleDome, lever (b)) and the loop's iterations
+static float g_workCloudy = 0.0;
+static float g_workSkipped = 0.0;
+static float g_workIters = 0.0;
+#endif
 // ---------------------------------------------------------------- chart and helpers
 
 float3 FieldChart(float t, float3 d, float b)

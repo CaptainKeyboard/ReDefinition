@@ -48,16 +48,23 @@ namespace ReDefinition.Atmospheres.DensityField
             // MEASUREMENT (S0 P20 R3 descent fix, P20TopBoundTests): every kept march sample of the step phase as { ts, dl, c_vol } in march
             // order; null = no log
             internal System.Collections.Generic.List<float[]> Log;
+            // MEASUREMENT (S0 P20 R4, P20R4LeverTests): every march query in order as { ts, dl, c_vol, k, r, L_par, clear }; null = no log
+            internal System.Collections.Generic.List<float[]> Queries;
         }
 
         internal sealed class Counts
         {
             internal long Rays, MarchedRays, Samples, Requeries, RequeriesAfterClear, Steps, StepsAfterClear, FloorSteps, SkipSteps, CapSteps, CapHits;
             internal long EmptySkips, EmptySkipViolations, SkipChecks, SkipViolations;
+            // S0 P20 R4 the work split: march queries with cloud, queries whose density loop was skipped outside the slabs (lever (b))
+            internal long CloudySamples, SlabSkips, SlabFirstCloudy;
             internal double Alpha;
 
             internal void Add(Counts o)
             {
+                CloudySamples += o.CloudySamples;
+                SlabSkips += o.SlabSkips;
+                SlabFirstCloudy += o.SlabFirstCloudy;
                 SkipChecks += o.SkipChecks;
                 SkipViolations += o.SkipViolations;
                 EmptySkips += o.EmptySkips;
@@ -97,12 +104,17 @@ namespace ReDefinition.Atmospheres.DensityField
             FieldLight.TapXi = FieldLight.TapJitterOn ? xi + 0.5f - (float)Math.Floor(xi + 0.5f) : 0.5f;
             // S0 P17 fix round: the flat shell top for the field's step above the lifted layer (twin: the shader's _MarchShellR.x - .z)
             f.LiftShellTopM = k.ShellR[0] - k.ShellR[2];
+            long skips0 = f.SlabSkips, first0 = f.SlabFirstCloudy;
+            // S0 P20 R4: a ray starts with the slabs-first order (the GPU thread's g_fsPrevClear)
+            f.SlabPrevClear = true;
             try
             {
                 return PixelCore(f, cam, place, k, px, py, xi, rule, c, out lum);
             }
             finally
             {
+                c.SlabSkips += f.SlabSkips - skips0;
+                c.SlabFirstCloudy += f.SlabFirstCloudy - first0;
                 FieldLight.TapXi = 0.5f;
                 f.LiftShellTopM = float.PositiveInfinity;
             }
@@ -275,6 +287,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 f.RayT = 1f;
             }
             if (!rule.Ceiling && !(s.CVol > 0f)) clear = SlabClear(f, (float)x, (float)y, h, Math.Max(Math.Max(w, 0.25f * dl), 1e-6f), dl, vx, vy, vz);
+            if (rule.Queries != null) rule.Queries.Add(new[] { ts, dl, s.CVol, s.K, s.R, s.LPar, clear });
             s.Omega0 = k.Light[3];
             s.LPar = Math.Max(s.LPar, 1e-3f);
             return s;
@@ -334,6 +347,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 CoverageSample x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy, rayT);
                 st.N++;
                 bool any = x.CVol > 0f;
+                if (any) c.CloudySamples++;
                 float clearHere = any ? 0f : clear;
                 if (!any && rule.OracleStepM > 0f) clearHere = Math.Max(clearHere, Oracle(f, place, k, o, d, ts, clearFloor, rule.OracleStepM));
                 if (!any && rule.CheckEmptySkips && clearHere > 0f) CheckEmptySkip(f, place, o, d, ts, clearHere, qx, qy, rule.CheckStepM, c);
@@ -353,6 +367,7 @@ namespace ReDefinition.Atmospheres.DensityField
                         c.Requeries++;
                         if (afterClear) c.RequeriesAfterClear++;
                         any = x.CVol > 0f;
+                        if (any) c.CloudySamples++;
                         if (!any) break;
                     }
                 }
@@ -384,6 +399,7 @@ namespace ReDefinition.Atmospheres.DensityField
                     st.N++;
                     c.CapSteps++;
                     bool any = x.CVol > 0f;
+                    if (any) c.CloudySamples++;
                     float lv = f.LastUnionLvM > 0f ? f.LastUnionLvM : k.Overlap[0];
                     Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts, x, dl) : 0f);
                     t += dl;

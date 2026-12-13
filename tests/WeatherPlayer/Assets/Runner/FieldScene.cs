@@ -143,6 +143,8 @@ namespace ReDefinition.WeatherPlayer
         private int kMarch, kAccum, kProbe, kDump, kFill, kLightProbe;
         // FS8 (1): the product march with the light's counters (MarchLightCount, define FS_LIGHT_COUNT; not timed)
         private int kMarchCount;
+        // S0 P20 R4 the product kernels' cell bake (lever (a))
+        private ReDefinition.Atmospheres.DensityField.Host.FieldCellBake cellBake;
         // the march kernels: March (the dome N), MarchFs5 (knob fs5form), MarchFs7Form (knob fs7form)
         private int kMarchN6, kMarchFs5, kMarchFs7;
         // the light-fill kernels: LightFill (the dome N), LightFillFs5 (knob fs5form), LightFillFs7Form (knob fs7form)
@@ -777,6 +779,10 @@ namespace ReDefinition.WeatherPlayer
             }
             cs.SetVector("_FsVertInfo", vertInfo);
             cs.SetVector("_FsLiftInfo", liftInfo);
+            // S0 P20 R4 lever (a): the product kernels with a clear distance read the cell bake (FieldCellBake; unbound, the dispatch drops)
+            if (cellBake == null) cellBake = ReDefinition.Atmospheres.DensityField.Host.FieldCellBake.For(cs.Of(kMarchN6));
+            if (cellBake != null)
+                cellBake.Bake(map, vert, m.Nx, m.Ny, new[] { cs.Index(kMarchN6), cs.Index(kProbe), cs.Index(kMarchCount), cs.Index(kFillProduct), cs.Index(kLightProbe) });
 
             int nt = f.Types.Length;
             var layer = new Vector4[nt];

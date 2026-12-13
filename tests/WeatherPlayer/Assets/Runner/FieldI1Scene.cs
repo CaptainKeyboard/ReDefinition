@@ -40,6 +40,8 @@ namespace ReDefinition.WeatherPlayer
     //   THE FALLBACK: before the first bracket the feed's status is the stub fallback with its reason (fi.status_before); after the views a
     //     cut (GeneratorI1Host.Reset) drops the bracket: fi.cut.falls_back (the stub comes back, its status starts "stub fallback") and a
     //     picture field-i1-V5_stub_nadir-after-cut.png.
+    //   WORK ROWS (S0 P20 R4): per view the march's GPU work counters of its last frame (FieldWorkRows: fi.view.<view>.work.samples_per_px,
+    //     cloudy / clear / clear_skipped / taps / j_computed / iterations per px, marched_share, active_lanes), a "work:" line per view.
     // -mode scene -scene field-i1 -atmoBundle <file> -terrainDir <folder> [-tablesDir <folder>] [-fiUt u] [-fiAlpha a] [-fiColumns n].
     // Table field-i1.txt. KSP is not involved; the in-game pictures are the k20 start's (K-S0).
     [WeatherScene("field-i1")]
@@ -224,6 +226,8 @@ namespace ReDefinition.WeatherPlayer
                 foreach (string id in S0Views.PoseIds)
                     yield return View(renderer, core, place, id, sv, renderUt, "field-i1-" + id + ".png");
                 table.Add("pictures: " + string.Join(", ", S0Views.PoseIds) + " (field-i1-<view>.png, 1920x1080, generator I1, stand-in light)");
+                // S0 P20 R4: the work rows per view (the stub view's first, then the generator views in picture order)
+                table.AddRange(WorkLines);
 
                 // ---- a cut: the bracket goes, the stub comes back with its status
                 host.Reset();
@@ -259,10 +263,13 @@ namespace ReDefinition.WeatherPlayer
             MarchCamera pose = S0Views.Camera(id, core.Region.TopM, sv);
             core.Reset();
             int drawn = 0;
-            for (int i = 0; i < FieldHostRenderer.LayFrames + FrameSettle; i++)
+            int frames = FieldHostRenderer.LayFrames + FrameSettle;
+            for (int i = 0; i < frames; i++)
             {
                 HostFrame f = core.Step(World(pose, place, renderUt));
                 renderer.SetTime(renderUt);
+                // S0 P20 R4: the last frame also records the work kernel (after its composite, into its own targets: the picture is untouched)
+                if (i == frames - 1) FieldHostRenderer.WorkRequests++;
                 if (FieldHostPlan.TouchesScreen(renderer.Frame(Cam, f, true, true))) drawn++;
                 yield return Frames(1);
             }
@@ -270,7 +277,18 @@ namespace ReDefinition.WeatherPlayer
             float[] px = Read(Cam.targetTexture);
             WritePng(px, png);
             Sink.Info("fi.view." + id + ".pixel_share_not_background", NotBackground(px));
+            // S0 P20 R4 (FIELD-I1-R4 task 1): the march's work rows of the view's last frame (GPU counters, FieldWorkRows)
+            FieldWorkRows work = renderer.ReadWorkNow();
+            if (work != null)
+            {
+                work.Each("fi.view." + id + ".", (k, v) => Sink.Info(k, v));
+                WorkLines.Add(id + " " + work.Line());
+            }
+            else WorkLines.Add(id + " work: not measured (the bundle has no MarchWork kernel)");
         }
+
+        // the views' work lines for the table (field-i1.txt)
+        private readonly List<string> WorkLines = new List<string>();
 
         // The field's realised projected cover in a band on the CPU twin: columns at random chart points of the band (x over the chart, y
         // over the band's latitudes inside the chart), weighted by cos(lat); a column counts when c_vol > 0.5 at any height through both
