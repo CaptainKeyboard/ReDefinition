@@ -622,6 +622,8 @@ namespace ReDefinition.Atmospheres
             BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
             Summary(p + "frame", frame);
             Emit(p + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+            // S0 P20 M1: the frame-time tail and the frames that applied a field I1 build
+            FrameTail(p, list);
             // S0 P20: what the field shows in this picture (the generator's I1 or the stub fallback, with its reason)
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
@@ -664,6 +666,39 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in Picture(p, scenes.Waited ? "generator" : "stub_fallback")) yield return w;
         }
 
+        // S0 P20 M1 (FIELD-I1-CHECK M1; memory fps-48-always-ours): rows of the windows' frame-time tail (S0FrameTail: frame_p99_ms,
+        // fps_1pct_low, frame_max_ms, frames) and of the frames that applied a field I1 build inside them (build_frames, build_frame_ms_max,
+        // build_frame_ms_mean, build_after_frame_ms_max, build_frames_over_48: an applied frame or the frame after it longer than 1 000 / 48 ms).
+        private void FrameTail(string p, List<G0Window> windows)
+        {
+            var starts = new List<double[]>();
+            var ms = new List<double[]>();
+            var applies = new List<double>();
+            foreach (G0Window w in windows)
+            {
+                var s = new double[w.Frames.Length];
+                var m = new double[w.Frames.Length];
+                for (int i = 0; i < w.Frames.Length; i++)
+                {
+                    s[i] = w.Frames[i].Time;
+                    m[i] = w.Frames[i].FrameMs;
+                }
+                starts.Add(s);
+                ms.Add(m);
+                S0FieldHost.ApplyTimesBetween(w.Start, w.End, applies);
+            }
+            S0FrameTail t = S0FrameTail.Of(starts, ms, applies);
+            Emit(p + "frames", t.Frames);
+            Emit(p + "frame_p99_ms", t.P99Ms);
+            Emit(p + "fps_1pct_low", t.OnePercentLowFps);
+            Emit(p + "frame_max_ms", t.MaxMs);
+            Emit(p + "build_frames", t.BuildFrames);
+            Emit(p + "build_frame_ms_max", t.BuildFrameMsMax);
+            Emit(p + "build_frame_ms_mean", t.BuildFrameMsMean);
+            Emit(p + "build_after_frame_ms_max", t.AfterBuildFrameMsMax);
+            Emit(p + "build_frames_over_48", t.BuildFramesOver48);
+        }
+
         // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
         private IEnumerable<ProbeWait> SegmentWindow(List<G0Window> into)
         {
@@ -691,6 +726,15 @@ namespace ReDefinition.Atmospheres
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Emit(p + "field_i1_builds", S0FieldHost.FieldI1Builds);
             Emit(p + "field_i1_fallbacks", S0FieldHost.FieldI1Fallbacks);
+            Emit(p + "field_i1_decode_errors", S0FieldHost.FieldI1DecodeErrors);
+            Emit(p + "field_i1_build_errors", S0FieldHost.FieldI1BuildErrors);
+            // S0 P20 M1: every frame that applied a field I1 build over the host's time (also outside the pose windows), read one frame later
+            Emit(p + "field_i1_applies", S0FieldHost.FieldI1Applies);
+            Emit(p + "field_i1_apply_frames_measured", S0FieldHost.FieldI1ApplyFramesMeasured);
+            Emit(p + "field_i1_apply_frame_ms_max", S0FieldHost.FieldI1ApplyFrameMsMax);
+            Emit(p + "field_i1_apply_frame_ms_mean", S0FieldHost.FieldI1ApplyFrameMsMean);
+            Emit(p + "field_i1_after_apply_frame_ms_max", S0FieldHost.FieldI1AfterApplyFrameMsMax);
+            Emit(p + "field_i1_apply_frames_over_48", S0FieldHost.FieldI1ApplyFramesOver48);
             S0HostSwitch.Set(false);
             yield return ProbeWait.Frames(5);
             Emit(p + "buffer_attached", S0FieldHost.BufferAttached);

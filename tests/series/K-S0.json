@@ -24,7 +24,8 @@
     { "id": "S0RUN", "package": "P08", "title": "Cells, clock, sizing (informative)" },
     { "id": "P11", "package": "P11", "title": "Terrain raster + disk cache (S0-PLAN P11; measured in K1 and K2a)" },
     { "id": "P10", "package": "P10", "title": "M2 unit-cost kernels (S0-PLAN P10; P9-v4 3.4; main menu of K1)" },
-    { "id": "P15", "package": "P15", "title": "I12 time service: line fit, cuts and classes under warp (S0-PLAN P15; P10-v4 WP1, WP2; start k5)" }
+    { "id": "P15", "package": "P15", "title": "I12 time service: line fit, cuts and classes under warp (S0-PLAN P15; P10-v4 WP1, WP2; start k5)" },
+    { "id": "P20", "package": "P20", "title": "The field reads the generator's I1: validity, 48 fps per pose, frame-time tail, build frames (DECISIONS D-P20-3 (1), D-P20-4; FIELD-I1-CHECK B4, M1; start k20, Release)" }
   ],
   "collect": [
     { "from": "GameData/ReDefinition/Atmospheres/PluginData/s0", "to": ".local/work/s0/series/K-S0", "optional": true, "capGb": 10 }
@@ -39,7 +40,8 @@
     },
     {
       "id": "k20",
-      "description": "P20 THE FIELD READS THE GENERATOR'S I1 (DECISIONS D-P20-3 item 1; owner 12-13: in-game result first): at native 1920x1080 without upscaler, the Space Center and the flight with the held pod, the S0 field host built at V5 (tables from the warm cache), then field.i1_wait: the generator's I1 (GeneratorI1Host, natural weather, no I11-Force) reaches the field through FieldI1Feed (chunked readback, FieldI1Reader with the O3 blend, the field's map and vertical map), rows S0.cell.field.i1_wait.* (reached, wait_s, field_input, readbacks, builds, fallbacks, alpha, map means, base_below_shell_texels, band0..bandN: I1 total cover vs the S0 cover by I1ColumnCover per 10-degree band) and a picture; then one segment window and a picture at every S0 view (V5 nadir, orbit_slant, limb far; flight_20km, flight_3km, low_above, ground_up, near_side near) with the field input per picture; the host off at the end (field_input_after_off = off). Records only (Purpose Record). About 9-10 min of scenario after the main menu",
+      "description": "P20 THE FIELD READS THE GENERATOR'S I1 (DECISIONS D-P20-3 item 1; owner 12-13: in-game result first): at native 1920x1080 without upscaler, the Space Center and the flight with the held pod, the S0 field host built at V5 (tables from the warm cache), then field.i1_wait: the generator's I1 (GeneratorI1Host, natural weather, no I11-Force) reaches the field through FieldI1Feed (chunked readback, FieldI1Reader with the O3 blend, the field's map and vertical map), rows S0.cell.field.i1_wait.* (reached, wait_s, field_input, readbacks, builds, fallbacks, alpha, map means, base_below_shell_texels, band0..bandN: I1 total cover vs the S0 cover by I1ColumnCover per 10-degree band) and a picture; then one segment window and a picture at every S0 view (V5 nadir, orbit_slant, limb far; flight_20km, flight_3km, low_above, ground_up, near_side near) with the field input per picture; the host off at the end (field_input_after_off = off). The field draws Cu and the low stratiform deck Sc + St + Ns (D-P20-4). Rows tests/series/rows/S0-P20.json: >= 48 fps per pose (memory fps-48-always-ours), the frame-time tail (frame_p99_ms, fps_1pct_low) and the frames that applied a build (build_frame_ms_max per pose; field_i1_apply_frames_over_48 = 0 over the host's time; FIELD-I1-CHECK M1). Built in RELEASE (fps verdicts need the Release build). About 9-10 min of scenario after the main menu",
+      "configuration": "Release",
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]

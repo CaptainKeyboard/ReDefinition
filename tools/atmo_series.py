@@ -17,7 +17,8 @@ guard; any FAIL refuses the run. A run, inside the GPU lock (tools/gpu_lock.py, 
 
   1. refuses while KSP_x64 runs (every start is written to MAINREPO/.local/work/atmo-series-starts.jsonl);
   2. builds src/ReDefinition.csproj of THIS worktree in the configuration of the definition ("configuration": "Debug" by default,
-     "Release" for a series whose rows are Release limits, such as K-W3a with the audio CPU budget; the report names the
+     "Release" for a series whose rows are Release limits, such as K-W3a with the audio CPU budget; a start may carry its own
+     "configuration" over the series', e.g. K-S0's k20 with its fps rows; the selected starts must agree; the report names the
      configuration that ran) with the default deploy into the KSP folder (and, for a series with
      "bundle": true, the shader bundle through tools/build_atmospheres_bundle.ps1 inside the unity lock; a missing bundle refuses
      the run), then compares the deployed DLLs
@@ -853,6 +854,16 @@ def start_selected(only_start, sid):
     return only_start is None or sid in [x.strip() for x in only_start.split(",")]
 
 
+def run_configuration(defn, starts):
+    """The build configuration of a run: a start's own "configuration" over the series' (default Debug). The run builds once, so the
+    selected starts must agree; returns (configuration, None) or (None, the refusal text)."""
+    configs = sorted({s.get("configuration", defn.get("configuration", "Debug")) for s in starts})
+    if len(configs) > 1:
+        return None, "the selected starts ask for different build configurations (%s); run them separately" % ", ".join(
+            "%s %s" % (s["id"], s.get("configuration", defn.get("configuration", "Debug"))) for s in starts)
+    return (configs[0] if configs else defn.get("configuration", "Debug")), None
+
+
 def build_command(repo, ksp, dotnet, configuration="Debug"):
     """The command line of the build with deploy, in the given configuration."""
     return [dotnet, "build", os.path.join(repo, "src", "ReDefinition.csproj"), "-c", configuration, "-nologo", "-v:minimal",
@@ -1196,7 +1207,10 @@ class Runner:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.now()))
         out_dir = os.path.join(self.repo, "build", "atmo-series")
         os.makedirs(out_dir, exist_ok=True)
-        self.configuration = defn.get("configuration", "Debug")
+        configuration, refusal = run_configuration(defn, starts)
+        if refusal:
+            raise Refusal(refusal)
+        self.configuration = configuration
         self.log("build: configuration %s" % self.configuration)
         # The run's phases before the first game start; the first start's record carries them, so that its table is the whole story.
         run_phases = list(self.lead_phases)
@@ -1710,6 +1724,10 @@ def _selftest():
         release_command = build_command("wt", "ksp", "dotnet", "Release")
         check("the build command carries the configuration of the definition", release_command[release_command.index("-c") + 1] == "Release"
               and build_command("wt", "ksp", "dotnet")[release_command.index("-c") + 1] == "Debug")
+        cdef = {"configuration": "Debug"}
+        check("a start's own configuration wins over the series'", run_configuration(cdef, [{"id": "a", "configuration": "Release"}]) == ("Release", None)
+              and run_configuration({}, [{"id": "a"}]) == ("Debug", None) and run_configuration({"configuration": "Release"}, [{"id": "a"}]) == ("Release", None))
+        check("starts that disagree on the configuration are refused", run_configuration(cdef, [{"id": "a"}, {"id": "b", "configuration": "Release"}])[0] is None)
         text = format_table("K-test", rep["table"])
         check("the table has the fixed columns", text.splitlines()[1].split() == ["metric", "value", "threshold", "result"])
 
