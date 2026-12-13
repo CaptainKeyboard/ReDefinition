@@ -185,6 +185,25 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info("fi.vertical_max_lift_m", field.Vertical != null ? field.Vertical.MaxLiftM : 0f);
                 table.Add("build: bracket " + Fs(r.KeyUtA, "0") + " .. " + Fs(r.KeyUtB, "0") + ", a " + Fs(r.Alpha) + ", " + Fs(r.Seconds, "0.00") + " s; map means Cu "
                           + Fs(r.MeanCu) + " deck (Sc+St+Ns, D-P20-4) " + Fs(r.MeanSc) + "; texels with a base below the flat shell " + r.BaseBelowShellTexels);
+                // S0 P20 R3: the light volume's height (32 slices) with the cover-weighted frame against type 0's frame before R3 (the same
+                // ShellRange with type 0 at offset 0 and type 1 widened by delta_1 - delta_0)
+                if (field.Vertical != null)
+                {
+                    float zb, zt, ob = float.MaxValue, ot = float.MinValue;
+                    FieldLightVolume.ShellRange(field, out zb, out zt);
+                    foreach (FieldType ft in field.Types)
+                    {
+                        float lo = ft.Index == 1 ? field.Vertical.SpreadLoM : 0f, hi = ft.Index == 1 ? field.Vertical.SpreadHiM : 0f;
+                        ob = Math.Min(ob, ft.BaseM - DensityFieldSlice.LumpClamp * ft.BaseLumpM - 0.5f * ft.BandM + lo);
+                        ot = Math.Max(ot, ft.TopM + 0.5f * ft.BandM + hi);
+                    }
+                    Sink.Info("fi.lv_dz_m", (zt - zb) / FieldLightVolume.GridNz);
+                    Sink.Info("fi.lv_dz_m_type0_frame", (ot - ob) / FieldLightVolume.GridNz);
+                    table.Add("light volume: " + Fs(zb, "0.0") + " .. " + Fs(zt, "0.0") + " m, slice " + Fs((zt - zb) / FieldLightVolume.GridNz, "0.00") + " m (R3 cover-weighted frame; "
+                              + "Cu " + Fs(field.Vertical.FrameLoM(0), "0.0") + " .. " + Fs(field.Vertical.FrameHiM(0), "0.0") + ", deck " + Fs(field.Vertical.FrameLoM(1), "0.0") + " .. "
+                              + Fs(field.Vertical.FrameHiM(1), "0.0") + " m); type 0's frame (before R3) " + Fs(ob, "0.0") + " .. " + Fs(ot, "0.0") + " m, slice "
+                              + Fs((ot - ob) / FieldLightVolume.GridNz, "0.00") + " m");
+                }
 
                 // ---- the band rows and the field's realised cover on its CPU twin
                 renderer.SetTime(renderUt);
