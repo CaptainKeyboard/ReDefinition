@@ -41,6 +41,9 @@ namespace ReDefinition.EditorTools
         {
             "ReDefinitionAtmospheresFieldMarch.compute",
             "G0UnitCost.compute",
+            // S0 P20b: the generator's I1 on the game path (S0FieldHost, only while its switch is on)
+            "ReDefinitionAtmospheresRdfGrid.compute",
+            "ReDefinitionAtmospheresRegime.compute",
         };
 
         // The include that no bundled shader may reach (the withdrawn site path, DECISIONS D-FIELD-1).

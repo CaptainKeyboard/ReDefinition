@@ -3,7 +3,11 @@ using System.IO;
 using System.Threading;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Regime;
 using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.TimeBase;
 using UnityEngine;
 
 namespace ReDefinition.Atmospheres.DensityField.Host
@@ -89,6 +93,80 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private FieldHostFrame frameCore;
         private bool hooked;
 
+        // S0 P20b THE GENERATOR'S I1 ON THE GAME PATH (D-P20-1; GeneratorI1Host: keyframe plan + gridded RDF with the snapshot worker + the
+        // regime pass): started once the host draws, stepped every Tick from I12 (TimeService), released when the host is switched off.
+        // Off (the default, S0HostSwitch) nothing of it exists. Its compute shaders come from the bundle; without them it logs why and stays
+        // off. The field itself is still built from P03's stub (P20B-REPORT: the field's two-type weather input reads no I1 yet).
+        private GeneratorI1Host generator;
+        private bool generatorTried;
+        // [S0 stand-in] the generator's seed until I12 carries Seed (P10-v4 WP3); the player's scenes use the same
+        internal const ulong GeneratorSeed = 0x5EEDUL;
+        internal static string GeneratorStatus { get; private set; } = "off";
+        internal static int GeneratorKeyframesReady { get; private set; }
+        internal static int GeneratorSnapshots { get; private set; }
+        internal static int GeneratorPackOverflows { get; private set; }
+        internal static int GeneratorDispatches { get; private set; }
+
+        private void RunGenerator()
+        {
+            if (generator == null)
+            {
+                if (generatorTried) return;
+                generatorTried = true;
+                string e1, e2;
+                ComputeShader rdf = AtmosphereShaders.GetCompute(RdfGridGpu.ComputeName, out e1);
+                ComputeShader reg = AtmosphereShaders.GetCompute(RegimeI1Gpu.ComputeName, out e2);
+                if (rdf == null || reg == null)
+                {
+                    SayGenerator("not started: " + (rdf == null ? e1 : e2));
+                    return;
+                }
+                TerrainRaster raster = TerrainRasterModule.HomeState != null ? TerrainRasterModule.HomeState.Raster : null;
+                double year = home.orbit != null ? home.orbit.period : 0.0;
+                try
+                {
+                    var body = new SkeletonBody(stub.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster);
+                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(stub.Sheet));
+                    SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
+                }
+                catch (Exception e)
+                {
+                    generator = null;
+                    SayGenerator("failed to start: " + e.GetType().Name + ": " + e.Message);
+                }
+                return;
+            }
+            if (!TimeService.Running) return;
+            try
+            {
+                generator.Frame(TimeService.Current);
+                if (generator.LastDispatch != 0) GeneratorDispatches++;
+                if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
+                    SayGenerator("first I1 keyframe ready (" + generator.SnapshotsBuilt + " snapshots on the worker, " + generator.PackOverflows + " overflowed)");
+                GeneratorKeyframesReady = generator.KeyframesReady;
+                GeneratorSnapshots = generator.SnapshotsBuilt;
+                GeneratorPackOverflows = generator.PackOverflows;
+            }
+            catch (Exception e)
+            {
+                SayGenerator("stopped: " + e.GetType().Name + ": " + e.Message);
+                StopGenerator();
+            }
+        }
+
+        private void StopGenerator()
+        {
+            if (generator != null) generator.Dispose();
+            generator = null;
+        }
+
+        private static void SayGenerator(string status)
+        {
+            if (status == GeneratorStatus) return;
+            GeneratorStatus = status;
+            AtmospheresLog.Say("S0 field host: generator I1 " + status);
+        }
+
         // The cache of the threshold tables (FieldTables) in the mod's PluginData.
         private static string CacheDir
         {
@@ -113,6 +191,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             Step();
             Running = enabled && phase == Phase.Running;
+            if (Running) RunGenerator();
             BufferAttached = renderer != null && renderer.Attached;
         }
 
@@ -121,6 +200,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (!enabled)
             {
                 Unhook();
+                // P20b: off releases the generator (GPU buffers, the snapshot worker); switched on again it starts anew
+                if (generator != null) SayGenerator("off");
+                StopGenerator();
+                generatorTried = false;
                 if (renderer != null)
                 {
                     // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
@@ -301,6 +384,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             phase = Phase.Failed;
             Unhook();
+            StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
             Say("FAILED: " + why);
@@ -425,6 +509,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         public void Shutdown()
         {
             Unhook();
+            StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
         }
