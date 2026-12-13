@@ -17,7 +17,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
     {
         // The game's own build inputs of k1 (2026-12-10 14:25, .local\work\s0\series\K-S0\20261210-142522-k1\k1-capture-V5_stub_nadir\
         // capture.txt: build.body, build.surface_k, build.raster_hash) and the definition hash the game logged for them (also on 12-13, k20).
-        private static readonly double[] GameSurfaceK =
+        internal static readonly double[] GameSurfaceK =
         {
             240.65000000000003, 246.36000000000001, 256.91300000000001, 262.15787499999999, 267.998625, 278, 294.75999999999999, 299.76299999999998,
             305.41725000000002, 309.64999999999998, 305.41725000000002, 299.76299999999998, 294.75999999999999, 278, 267.998625, 262.15787499999999,
@@ -33,7 +33,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             return d;
         }
 
-        private static FieldBuildInputs Game(double[] surfaceK)
+        internal static FieldBuildInputs Game(double[] surfaceK)
         {
             return new FieldBuildInputs
             {
