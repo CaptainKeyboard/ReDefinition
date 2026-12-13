@@ -334,6 +334,30 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     return x;
 }
 
+// S0 P20 L4-2 THE RAY'S FIELD STATE AS A FRESH THREAD HOLDS IT: the lane-compacted march (MarchQueue) runs several rays on one thread, so
+// before each ray the per-thread statics that carry state from one query or sample of a ray to the next get their declared initial
+// values (uninitialised statics 0): the clear distance, the union length, the site point, the ray transmittance, the light reuse (where J
+// was computed, J, the weights), the light phase's mode, tap length, tap index and summed depth, and the tap jitter (MARCH_TAP_XI sets it
+// again for a ray with a segment). The statics written before every read within a query (the dome's base, chord, union share, stages)
+// need none.
+void FieldRayReset()
+{
+    g_fsClear = 0.0;
+    g_fsLv = 0.0;
+    g_fsSiteP = 0.0;
+    g_fsRayT = 1.0;
+    g_lightT = -1e30;
+    g_lightJ = 0.0;
+    g_lightW = 0.0;
+    g_lightWAcc = 0.0;
+    g_lightMode = 0;
+    g_lightLn = 0.0;
+    g_lightTapI = 0;
+    g_lightTauN = 0.0;
+    g_fsTapXi = 0.5;
+}
+
+#define MARCH_RAY_RESET FieldRayReset()
 #define MARCH_SHELL_LIFT(d, b, hit, a0, a1, e0, e1) FieldShellLift(d, b, hit, a0, a1, e0, e1)
 #define MARCH_CLEAR_DISTANCE(ts, d, b) (g_fsClear)
 #define MARCH_OVERLAP_LV (g_fsLv)

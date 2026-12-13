@@ -30,9 +30,13 @@
 //   MarchLightCount  March with the light's counters (FS_LIGHT_COUNT): _MarchSteps gets the counts (_FsMeasure.z <= 1.5) or the
 //               per-cascade reads (> 1.5) instead of the step bounds (CloudFieldLight.cginc); not timed.
 //   MarchWork   (S0 P20 R4) March with the work counters: _MarchSteps / _MarchStats get the work rows (FieldWorkRows); not timed.
+//   MarchQueue  (S0 P20 L4-2) March lane-compacted (persistent threads over a tile, the same pixels and results).
+//   LaneClear, LaneCount (S0 P20 L4-2) the lane gate's count: March and MarchQueue (MARCH_LANE_ITERS) write each pixel's loop iterations
+//               into _MarchIters; LaneClear sets _FsLaneOut to 0 before the march, LaneCount adds the frame's active-lane sums after it
+//               (FieldHostRenderer's lane gate).
 // The form-knob kernels (MarchFs5, LightFillFs5, MarchFs7Form, LightFillFs7Form) are in a test asset of the weather player.
 
-#pragma kernel March
+#pragma kernel March MARCH_LANE_ITERS
 #pragma kernel Accumulate
 #pragma kernel Probe
 #pragma kernel StageDump
@@ -40,6 +44,9 @@
 #pragma kernel LightProbe
 #pragma kernel MarchLightCount FS_LIGHT_COUNT
 #pragma kernel MarchWork FS_LIGHT_COUNT MARCH_WORK_COUNT
+#pragma kernel MarchQueue MARCH_LANE_ITERS
+#pragma kernel LaneClear
+#pragma kernel LaneCount
 
 #include "ReDefinitionAtmospheresFieldMarchBody.cginc"
 
@@ -59,6 +66,28 @@ void MarchWork(uint3 id : SV_DispatchThreadID)
 void March(uint3 id : SV_DispatchThreadID)
 {
     MarchBody(id);
+}
+
+// S0 P20 L4-2 THE LANE-COMPACTED MARCH (ReDefinitionAtmospheresFieldMarchBody.cginc MarchQueueBody): the same pixels and results as March,
+// dispatched over tiles of FS_QUEUE_TILE x FS_QUEUE_TILE lattice pixels; the host runs it in the frames its lane gate picks.
+[numthreads(8, FS_QUEUE_THREADS / 8, 1)]
+void MarchQueue(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    MarchQueueBody(gid, gi);
+}
+
+// S0 P20 L4-2 the lane gate's sums to 0 before the frame's march
+[numthreads(4, 1, 1)]
+void LaneClear(uint3 id : SV_DispatchThreadID)
+{
+    _FsLaneOut[id.x] = 0;
+}
+
+// S0 P20 L4-2 the lane gate's count of the frame's march (after March or MarchQueue, over March's lattice dispatch)
+[numthreads(8, 8, 1)]
+void LaneCount(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    FsLaneCountBody(id, gi);
 }
 
 [numthreads(8, 8, 1)]

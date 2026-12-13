@@ -74,6 +74,11 @@ namespace ReDefinition.WeatherPlayer
             Sink.Flag("fi.bundle_given", !string.IsNullOrEmpty(bundle) && File.Exists(bundle));
             if (string.IsNullOrEmpty(bundle) || !File.Exists(bundle)) yield break;
             timeFrames = (int)Math.Max(0, ArgD("-fiTime", 0));
+            // S0 P20 L4-2 the lane gate: -fiLanes auto (the product's), off (March only), on (MarchQueue only)
+            string lanes = WeatherPass.Argument("-fiLanes") ?? "auto";
+            FieldHostRenderer.LaneSetting = (int)(lanes == "on" ? FieldHostRenderer.LaneMode.On : lanes == "off" ? FieldHostRenderer.LaneMode.Off
+                : lanes == "alt" ? FieldHostRenderer.LaneMode.Alternate : FieldHostRenderer.LaneMode.Auto);
+            Sink.Info("fi.lanes_setting", FieldHostRenderer.LaneSetting);
             if (timeFrames > 0) Sink.Flag("fi.timers_available", WeatherGpuTimer.Start());
             if (timeFrames > 0 && !WeatherGpuTimer.Available) timeFrames = 0;
             AtmosphereShaders.Reset(bundle);
@@ -270,7 +275,7 @@ namespace ReDefinition.WeatherPlayer
         {
             MarchCamera pose = S0Views.Camera(id, core.Region.TopM, sv);
             core.Reset();
-            int drawn = 0;
+            int drawn = 0, queued = 0, firstQ = -1, lastQ = -1;
             int frames = FieldHostRenderer.LayFrames + FrameSettle;
             for (int i = 0; i < frames; i++)
             {
@@ -278,9 +283,19 @@ namespace ReDefinition.WeatherPlayer
                 renderer.SetTime(renderUt);
                 // S0 P20 R4: the last frame also records the work kernel (after its composite, into its own targets: the picture is untouched)
                 if (i == frames - 1) FieldHostRenderer.WorkRequests++;
-                if (FieldHostPlan.TouchesScreen(renderer.Frame(Cam, f, true, true))) drawn++;
+                bool touched = FieldHostPlan.TouchesScreen(renderer.Frame(Cam, f, true, true));
+                if (touched) drawn++;
+                // S0 P20 L4-2 the settle frames the lane gate marched with MarchQueue
+                if (touched && renderer.LastMarchQueued)
+                {
+                    queued++;
+                    if (firstQ < 0) firstQ = i;
+                    lastQ = i;
+                }
                 yield return Frames(1);
             }
+            WorkLines.Add(id + " lane gate: " + queued + " of " + drawn + " drawn settle frames with MarchQueue (frames " + firstQ + " .. " + lastQ + " of "
+                          + frames + ")");
             Sink.Info("fi.view." + id + ".frames_drawn", drawn);
             float[] px = Read(Cam.targetTexture);
             WritePng(px, png);
@@ -317,11 +332,18 @@ namespace ReDefinition.WeatherPlayer
             var seg = new float[8];
             var parts = new List<double>[7];
             for (int i = 0; i < parts.Length; i++) parts[i] = new List<double>();
+            int queued = 0, counted = 0;
             for (int i = 0; i < TimeWarm + timeFrames + 8 && parts[0].Count < timeFrames; i++)
             {
                 HostFrame f = core.Step(World(pose, place, renderUt));
                 renderer.SetTime(renderUt);
                 renderer.Frame(Cam, f, true, true);
+                // S0 P20 L4-2 the frames the lane gate marched with MarchQueue (after the warm frames)
+                if (i >= TimeWarm)
+                {
+                    counted++;
+                    if (renderer.LastMarchQueued) queued++;
+                }
                 yield return Frames(1);
                 float tot;
                 int frame;
@@ -347,6 +369,12 @@ namespace ReDefinition.WeatherPlayer
                 line += " " + names[i] + " " + Fs(m, "0.00");
             }
             Sink.Info("fi.time." + id + ".frames", parts[0].Count);
+            // S0 P20 L4-2 the lane gate's state: the share of the frames marched lane-compacted and the newest measured active-lane share
+            double qShare = counted > 0 ? (double)queued / counted : double.NaN;
+            Sink.Info("fi.time." + id + ".queue_share", qShare);
+            Sink.Info("fi.time." + id + ".lanes", renderer.LaneShare);
+            line += " | lane gate: queue frames " + Fs(qShare, "0.00") + ", active lanes " + Fs(renderer.LaneShare, "0.000") + " ("
+                    + (renderer.CanCompactLanes ? "MarchQueue in the bundle" : "no MarchQueue") + ")";
             TimeLines.Add(line);
             Debug.Log("WEATHERPLAYER field-i1 " + line);
         }

@@ -35,12 +35,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private static readonly Vector4 SunColour = new Vector4(Mathf.PI * 1.0f, Mathf.PI * 0.97f, Mathf.PI * 0.92f, 1f);
         private static readonly Vector4 Ambient = new Vector4(0.25f, 0.30f, 0.40f, 0f);
 
+        // S0 P20 L4-2 the lane-compacted march and the lane gate's clear and count (ReDefinitionAtmospheresFieldMarch.compute)
+        internal const string QueueKernel = "MarchQueue", LaneClearKernel = "LaneClear", LaneCountKernel = "LaneCount";
+        // FS_QUEUE_TILE: lattice pixels per side of a MarchQueue group's tile
+        internal const int QueueTile = 16;
+
         private readonly ComputeShader cs;
         private readonly Material comp;
-        private readonly int kMarch, kAccum, kFill, kWork;
+        private readonly int kMarch, kAccum, kFill, kWork, kQueue, kLaneClear, kLaneCount;
         private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
         private readonly List<RenderTexture> targets = new List<RenderTexture>();
         private RenderTexture merged, cloud, stats, steps, accumA, accumB, distA, distB, reject;
+        // S0 P20 L4-2 each march pixel's loop iterations (March / MarchQueue write it, LaneCount reads it)
+        private RenderTexture iters;
         // S0 P20 R4 the work kernel's own targets (MarchWork; never read by the frame's passes)
         private RenderTexture workColour, workStats, workSteps;
         // the two light volumes of LightLaySchedule (drawn / being re-laid)
@@ -247,18 +254,86 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             kAccum = cs.FindKernel("Accumulate");
             kFill = cs.FindKernel("LightFill");
             kWork = cs.HasKernel(WorkKernel) ? cs.FindKernel(WorkKernel) : -1;
+            bool lanes = cs.HasKernel(QueueKernel) && cs.HasKernel(LaneClearKernel) && cs.HasKernel(LaneCountKernel);
+            kQueue = lanes ? cs.FindKernel(QueueKernel) : -1;
+            kLaneClear = lanes ? cs.FindKernel(LaneClearKernel) : -1;
+            kLaneCount = lanes ? cs.FindKernel(LaneCountKernel) : -1;
+            if (lanes)
+            {
+                laneBuf = new ComputeBuffer(4, sizeof(uint));
+                cs.SetBuffer(kLaneClear, "_FsLaneOut", laneBuf);
+                cs.SetBuffer(kLaneCount, "_FsLaneOut", laneBuf);
+                laneArrived = LaneArrived;
+            }
         }
 
-        // the kernels that run the march body (March, and MarchWork when the bundle has it): the same resources
+        // the kernels that run the march body (March, MarchQueue and MarchWork when the bundle has them): the same resources
         private int[] MarchKernels
         {
-            get { return kWork >= 0 ? new[] { kMarch, kWork } : new[] { kMarch }; }
+            get
+            {
+                var l = new List<int> { kMarch };
+                if (kQueue >= 0) l.Add(kQueue);
+                if (kWork >= 0) l.Add(kWork);
+                return l.ToArray();
+            }
         }
 
         // the kernels that bind the weather map, the vertical map and the lift tiles (the march kernels, Accumulate, LightFill)
         private int[] MapKernels
         {
-            get { return kWork >= 0 ? new[] { kMarch, kWork, kAccum, kFill } : new[] { kMarch, kAccum, kFill }; }
+            get { return new List<int>(MarchKernels) { kAccum, kFill }.ToArray(); }
+        }
+
+        // ---------------------------------------------------------------- S0 P20 L4-2 THE LANE GATE
+        //
+        // P4-v4 lever L4-2 (lane compaction, persistent threads) is allowed only below 0.60 active lanes (FieldWorkRows' share). Every frame
+        // LaneCount (after the march, either kernel) adds the active-lane share's two sums of the loop iterations per lattice pixel
+        // (_MarchIters, written by the march) into a 4-word buffer (cleared by LaneClear before the march). The buffer is read back
+        // asynchronously, and each frame's march kernel follows the newest share that has arrived: MarchQueue below LaneCompactionBelow, else
+        // March (and March while no share has arrived). Both march the same rays with the same source, so the choice is meant to change only
+        // the time (the picture check of FPS-LEVERS-REPORT.md tests it). LaneSetting (the player's -fiLanes) forces either kernel for
+        // measurement; the product keeps Auto.
+        internal const double LaneCompactionBelow = 0.60;
+        // Alternate (measurement only): MarchQueue in every other frame, March in the others
+        internal enum LaneMode { Auto = 0, Off = 1, On = 2, Alternate = 3 }
+        internal static volatile int LaneSetting = (int)LaneMode.Auto;
+        private readonly ComputeBuffer laneBuf;
+        private readonly Action<AsyncGPUReadbackRequest> laneArrived;
+
+        // The newest measured active-lane share (NaN before the first readback), the readbacks counted, and whether the last frame marched
+        // with MarchQueue.
+        internal double LaneShare { get; private set; } = double.NaN;
+        internal int LaneReadbacks { get; private set; }
+        internal bool LastMarchQueued { get; private set; }
+
+        // Whether the bundle carries the lane-compacted march and the gate's count.
+        internal bool CanCompactLanes { get { return kQueue >= 0; } }
+
+        // The kernel choice: Auto = MarchQueue below LaneCompactionBelow (a share must have been measured), Off = March, On = MarchQueue.
+        internal static bool UseQueue(LaneMode mode, double share)
+        {
+            if (mode == LaneMode.On) return true;
+            if (mode == LaneMode.Off) return false;
+            return !double.IsNaN(share) && share < LaneCompactionBelow;
+        }
+
+        // The share from the buffer's words (iterations low, carry; warps' 32 x largest low, carry); NaN when nothing was marched.
+        internal static double LaneShareOf(uint sumLo, uint sumHi, uint maxLo, uint maxHi)
+        {
+            double sum = sumLo + 4294967296.0 * sumHi, max = maxLo + 4294967296.0 * maxHi;
+            return max > 0.0 ? sum / max : double.NaN;
+        }
+
+        private void LaneArrived(AsyncGPUReadbackRequest r)
+        {
+            if (r.hasError) return;
+            Unity.Collections.NativeArray<uint> a = r.GetData<uint>();
+            if (a.Length < 4) return;
+            double s = LaneShareOf(a[0], a[1], a[2], a[3]);
+            // a frame with nothing marched keeps the share before it
+            if (!double.IsNaN(s)) LaneShare = s;
+            LaneReadbacks++;
         }
 
         // The renderer over the bundle's shaders (AtmosphereShaders, the game's loader), or null with the reason.
@@ -760,9 +835,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Rec("_FsLvCam.draw", new Vector4(lay.DrawCamX, lay.DrawCamY, 0f, 0f));
             cmd.SetComputeVectorArrayParam(cs, "_FsLvOrigin", drawOrigins);
             cmd.SetComputeVectorParam(cs, "_FsLvCam", new Vector4(lay.DrawCamX, lay.DrawCamY, 0f, 0f));
+            // S0 P20 L4-2 the lane gate: this frame's march kernel from the newest measured share; the gate's count cleared before it
+            bool queue = kQueue >= 0 && (LaneSetting == (int)LaneMode.Alternate ? (Time.frameCount & 1) == 0 : UseQueue((LaneMode)LaneSetting, LaneShare));
+            if (kLaneClear >= 0) cmd.DispatchCompute(cs, kLaneClear, 1, 1, 1);
+            // the drawn volume on BOTH march kernels every frame: a kernel the gate picks after frames of the other must not read the volume
+            // bound at its last own frame (the lay schedule swaps the drawn volume between the two)
             cmd.SetComputeTextureParam(cs, kMarch, "_FsLv", volumes[lay.DrawVolume]);
-            cmd.DispatchCompute(cs, kMarch, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
+            if (kQueue >= 0) cmd.SetComputeTextureParam(cs, kQueue, "_FsLv", volumes[lay.DrawVolume]);
+            if (queue) cmd.DispatchCompute(cs, kQueue, (width / f.Cell + QueueTile - 1) / QueueTile, (height / f.Cell + QueueTile - 1) / QueueTile, 1);
+            else cmd.DispatchCompute(cs, kMarch, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
+            if (kLaneCount >= 0) cmd.DispatchCompute(cs, kLaneCount, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             Mark(SegMarch);
+            LastMarchQueued = queue;
+            if (laneBuf != null) cmd.RequestAsyncReadback(laneBuf, laneArrived);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchColour", cloud);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchStats", stats);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchDistance", merged);
@@ -956,6 +1041,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetTexture(kMarch, "_MarchColour", cloud);
             cs.SetTexture(kMarch, "_MarchStats", stats);
             cs.SetTexture(kMarch, "_MarchSteps", steps);
+            // S0 P20 L4-2 the lane-compacted march: the same targets
+            if (kQueue >= 0)
+            {
+                cs.SetTexture(kQueue, "_MarchDistance", merged);
+                cs.SetTexture(kQueue, "_MarchColour", cloud);
+                cs.SetTexture(kQueue, "_MarchStats", stats);
+                cs.SetTexture(kQueue, "_MarchSteps", steps);
+                iters = Rt(RenderTextureFormat.RFloat, true, "S0 march iterations");
+                foreach (int k in new[] { kMarch, kQueue, kLaneCount }) cs.SetTexture(k, "_MarchIters", iters);
+            }
             // S0 P20 R4 the work kernel: the same distance, its own colour and work pictures (FieldWorkRows)
             if (kWork >= 0)
             {
@@ -1024,6 +1119,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (o != null) UnityEngine.Object.Destroy(o);
             owned.Clear();
             if (comp != null) UnityEngine.Object.Destroy(comp);
+            if (laneBuf != null) laneBuf.Release();
             cmd.Release();
             field = null;
         }

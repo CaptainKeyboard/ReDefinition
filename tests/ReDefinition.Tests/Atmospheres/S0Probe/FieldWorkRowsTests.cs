@@ -39,5 +39,25 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             // groups of 64: group 0 = warp 0 + warp 1 (10 + 128) / (64 x 10), group 1 = 256 / 256
             Assert.AreEqual((138.0 + 256.0) / (640.0 + 256.0), r.Lanes64, 1e-12);
         }
+
+        // S0 P20 L4-2 THE LANE GATE (FieldHostRenderer): the share from the GPU's 64-bit sums (low word, carry word) and the kernel choice:
+        // MarchQueue only below 0.60 (P4-v4 L4-2) in Auto, and only once a share was measured; Off / On force March / MarchQueue.
+        [TestMethod]
+        public void TheLaneGateCompactsOnlyBelowTheMeasuredSixtyPercent()
+        {
+            Assert.AreEqual(394.0 / 704.0, FieldHostRenderer.LaneShareOf(394u, 0u, 704u, 0u), 1e-15);
+            // the carry words count 2^32 each
+            Assert.AreEqual((5.0 + 4294967296.0) / (10.0 + 2.0 * 4294967296.0), FieldHostRenderer.LaneShareOf(5u, 1u, 10u, 2u), 1e-15);
+            Assert.IsTrue(double.IsNaN(FieldHostRenderer.LaneShareOf(0u, 0u, 0u, 0u)), "nothing marched: no share");
+            Assert.AreEqual(0.60, FieldHostRenderer.LaneCompactionBelow);
+            FieldHostRenderer.LaneMode auto = FieldHostRenderer.LaneMode.Auto;
+            Assert.IsTrue(FieldHostRenderer.UseQueue(auto, 0.344));
+            Assert.IsTrue(FieldHostRenderer.UseQueue(auto, 0.5999));
+            Assert.IsFalse(FieldHostRenderer.UseQueue(auto, 0.60));
+            Assert.IsFalse(FieldHostRenderer.UseQueue(auto, 0.881));
+            Assert.IsFalse(FieldHostRenderer.UseQueue(auto, double.NaN), "no share measured yet: March");
+            Assert.IsTrue(FieldHostRenderer.UseQueue(FieldHostRenderer.LaneMode.On, 0.881));
+            Assert.IsFalse(FieldHostRenderer.UseQueue(FieldHostRenderer.LaneMode.Off, 0.344));
+        }
     }
 }

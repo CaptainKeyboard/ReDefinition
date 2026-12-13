@@ -11,6 +11,7 @@ Texture2D<float> _MarchDistance;
 RWTexture2D<float4> _MarchColour;
 RWTexture2D<float4> _MarchStats;
 RWTexture2D<float4> _MarchSteps;
+RWTexture2D<float> _MarchIters;   // S0 P20 L4-2 per pixel the march loop's iterations (MARCH_LANE_ITERS kernels; read by LaneCount)
 float4 _FsStrip;        // x0, y0 of the dispatch (lattice units with the interleave), z 1 = linear output, w 0
 float4 _FsInterleave;   // x cell size n (1 = off), y slot (0 .. n^2 - 1), zw 0
 
@@ -57,13 +58,21 @@ bool FsMarchedThisFrame(int2 px)
     return all(r == 0);
 }
 
-void MarchBody(uint3 id)
+// The pixel of lattice position (i, j) of the dispatch (the compact interleaved dispatch: cell n, this frame's slot).
+uint2 FsLatticePixel(uint2 ij)
 {
     int n = FsCell();
-    uint2 px = n > 1 ? (uint)n * (id.xy + (uint2)_FsStrip.xy) + (uint2)FsSlot() : id.xy + (uint2)_FsStrip.xy;
-    if (px.x >= (uint)_MarchTarget.x || px.y >= (uint)_MarchTarget.y) return;
-    float dist = _MarchDistance.Load(int3(px, 0));
-    MarchOut o = MarchPixel(px, dist);
+    return n > 1 ? (uint)n * (ij + (uint2)_FsStrip.xy) + (uint2)FsSlot() : ij + (uint2)_FsStrip.xy;
+}
+
+bool FsOutsideTarget(uint2 px)
+{
+    return px.x >= (uint)_MarchTarget.x || px.y >= (uint)_MarchTarget.y;
+}
+
+// The march's outputs of one pixel.
+void MarchWrite(uint2 px, MarchOut o)
+{
     float a = o.colour.a;
     float3 c = o.colour.rgb;
     if (_FsStrip.z < 0.5)
@@ -73,6 +82,10 @@ void MarchBody(uint3 id)
     }
     if (!(all(c == c) && a == a)) { c = 0.0; a = 0.0; }
     _MarchColour[px] = float4(c, a);
+#if defined(MARCH_LANE_ITERS)
+    // S0 P20 L4-2 the loop's iterations for the lane gate (LaneCount; kernels March and MarchQueue)
+    _MarchIters[px] = o.iters;
+#endif
 #if defined(MARCH_WORK_COUNT)
     // S0 P20 R4 THE WORK ROWS (kernel MarchWork; FieldWorkRows reads them back): _MarchSteps (march queries, of them with cloud, near-tap
     // queries, loop iterations), _MarchStats (0: no query skips its density since the slabs-first lever was reverted, J computed, J
@@ -90,6 +103,155 @@ void MarchBody(uint3 id)
     // _FsMeasure.z = 1 writes the split of the floor / end / skip steps instead
     _MarchSteps[px] = _FsMeasure.z > 0.5 ? o.steps2 : o.steps;
 #endif
+}
+
+void MarchBody(uint3 id)
+{
+    uint2 px = FsLatticePixel(id.xy);
+    if (FsOutsideTarget(px)) return;
+    float dist = _MarchDistance.Load(int3(px, 0));
+    MarchOut o = MarchPixel(px, dist);
+    MarchWrite(px, o);
+}
+
+// ---------------------------------------------------------------- S0 P20 L4-2 THE LANE GATE AND THE LANE-COMPACTED MARCH
+//
+// THE LANE-COMPACTED MARCH (P4-v4 lever L4-2, "M9 lane compaction / persistent threads", allowed below 0.60 active lanes): an 8 x 8 group
+// marches the FS_QUEUE_RAYS lattice pixels of its tile; each thread starts with ray gi and, when its ray ends, takes the next ray index
+// from the group's counter (gsQueueNext), so a warp keeps marching live rays instead of idling behind its longest one (persistent threads
+// with work pulling: Aila and Laine 2009, see the credits). Each ray runs the same source as March (MarchRayStart, MarchLoopStart,
+// CloudMarchLoopBody.cginc, MarchRayOut, MarchWrite) from the same per-thread field state (MARCH_RAY_RESET): the same samples in the same
+// order, the same result; only the lane that runs it changes.
+// THE LANE GATE'S COUNT (kernel LaneCount after the frame's march, either kernel): per lattice pixel its loop's iterations (_MarchIters, the
+// work of its lane), summed, and per warp of March (8 x 4 lattice pixels of an 8 x 8 group, rows 0-3 / 4-7) 32 x the largest, summed; their
+// ratio is FieldWorkRows.Lanes32's active-lane share (pixels outside the target and without a segment count 0). Into _FsLaneOut as 64-bit
+// sums (low word, carry word).
+#define FS_QUEUE_TILE 16                                // lattice pixels per side of a MarchQueue group's tile (a multiple of 8)
+#define FS_QUEUE_RAYS (FS_QUEUE_TILE * FS_QUEUE_TILE)   // rays per group
+#define FS_QUEUE_THREADS 64                             // threads per MarchQueue group (8 x 8, 4 rays per thread; measured: 8 x 4 with 8 rays
+                                                        // per thread was 0.6-1.0 ms faster at flight_20km and 1.7 ms slower at orbit_slant)
+// the literal guard of the thread's loop: every ray's iterations and one pull per ray
+#define FS_QUEUE_GUARD (FS_QUEUE_RAYS * (MARCH_ONE_SITE_ITERATIONS + 1) + 64)
+
+RWStructuredBuffer<uint> _FsLaneOut;   // 0, 1 the iterations (low, carry); 2, 3 the warps' 32 x largest (low, carry)
+groupshared uint gsLaneSum;
+groupshared uint gsLaneMax[2];
+groupshared uint gsQueueNext;
+
+void FsLaneAdd(uint slot, uint v)
+{
+    uint before;
+    InterlockedAdd(_FsLaneOut[slot], v, before);
+    if (before + v < before) InterlockedAdd(_FsLaneOut[slot + 1], 1u);
+}
+
+void FsLaneCountBody(uint3 id, uint gi)
+{
+    if (gi == 0) gsLaneSum = 0;
+    if (gi < 2) gsLaneMax[gi] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint2 px = FsLatticePixel(id.xy);
+    uint s = FsOutsideTarget(px) ? 0u : (uint)(_MarchIters[px] + 0.5);
+    InterlockedAdd(gsLaneSum, s);
+    InterlockedMax(gsLaneMax[gi >> 5], s);
+    GroupMemoryBarrierWithGroupSync();
+    if (gi == 0)
+    {
+        FsLaneAdd(0, gsLaneSum);
+        FsLaneAdd(2, 32u * (gsLaneMax[0] + gsLaneMax[1]));
+    }
+}
+
+// ray r of a tile -> its lattice offset: 8 x 8 blocks in row order (block r / 64), row-major inside
+uint2 FsQueueOffset(uint r)
+{
+    uint blk = r >> 6, per = FS_QUEUE_TILE / 8;
+    return uint2(((blk % per) << 3) + (r & 7u), ((blk / per) << 3) + ((r >> 3) & 7u));
+}
+
+void MarchQueueBody(uint3 gid, uint gi)
+{
+    // the queue's first free ray after the FS_QUEUE_THREADS the threads start with
+    if (gi == 0) gsQueueNext = FS_QUEUE_THREADS;
+    GroupMemoryBarrierWithGroupSync();
+    uint2 tile0 = gid.xy * FS_QUEUE_TILE;
+    uint ray = gi, rayIt = 0;
+    bool live = false, fresh = true;
+    uint2 px = uint2(0, 0);
+    // the ray's state as MarchPixel holds it
+    float3 d = float3(0.0, 0.0, 1.0);
+    float b = 0.0, xi = 0.0, sA = 0.0, sB = 0.0, s2A = 0.0, s2B = 0.0;
+    bool second = false;
+    MarchLoop L = MarchLoopStart();
+    float nMax = min(_MarchLimits.x, 4096.0);
+    int reqMax = min((int)_MarchLimits.z, 8);
+    int seg = -1, phase = MARCH_PHASE_STEP, k = 0, which = 0, kc = 0, ks = 1;
+    float t = 0.0, tB = 0.0, pred = MARCH_FAR, dl = 0.0, ts = 0.0, geo = 0.0, cosZ = 1.0, clear = 0.0;
+    bool capped = false;
+#if defined(MARCH_LIGHT_TAP)
+    CoverageSample xPend = (CoverageSample)0;
+    int phasePend = MARCH_PHASE_STEP;
+#endif
+#define MARCH_BODY_NEXT break
+#define MARCH_BODY_END { ended = true; break; }
+    [loop]
+    for (uint guard = 0; guard < FS_QUEUE_GUARD; guard++)
+    {
+        if (!live)
+        {
+            // the next ray of the tile (the thread's own first, then the group's counter)
+            if (!fresh) InterlockedAdd(gsQueueNext, 1u, ray);
+            fresh = false;
+            if (ray >= FS_QUEUE_RAYS) break;
+            px = FsLatticePixel(tile0 + FsQueueOffset(ray));
+            if (FsOutsideTarget(px)) continue;
+#ifdef MARCH_RAY_RESET
+            MARCH_RAY_RESET;
+#endif
+            float dist = _MarchDistance.Load(int3(px, 0));
+            if (!MarchRayStart(px, dist, d, b, xi, sA, sB, second, s2A, s2B))
+            {
+                MarchWrite(px, MarchNone());
+                continue;
+            }
+            L = MarchLoopStart();
+            seg = -1;
+            phase = MARCH_PHASE_STEP;
+            k = 0;
+            which = 0;
+            kc = 0;
+            ks = 1;
+            t = 0.0;
+            tB = 0.0;
+            pred = MARCH_FAR;
+            dl = 0.0;
+            ts = 0.0;
+            geo = 0.0;
+            cosZ = 1.0;
+            clear = 0.0;
+            capped = false;
+#if defined(MARCH_LIGHT_TAP)
+            xPend = (CoverageSample)0;
+            phasePend = MARCH_PHASE_STEP;
+#endif
+            rayIt = 0;
+            live = true;
+        }
+        // one iteration of the ray's loop (MarchPixel's body)
+        bool ended = false;
+        do
+        {
+#include "CloudMarchLoopBody.cginc"
+        } while (false);
+        rayIt += 1;
+        if (ended || rayIt >= MARCH_ONE_SITE_ITERATIONS)
+        {
+            MarchWrite(px, MarchRayOut(L, capped, (float)rayIt));
+            live = false;
+        }
+    }
+#undef MARCH_BODY_NEXT
+#undef MARCH_BODY_END
 }
 
 RWTexture3D<float4> _FsLvOut;   // the cascaded light volume as the fill writes it (the same texture as _FsLv)
