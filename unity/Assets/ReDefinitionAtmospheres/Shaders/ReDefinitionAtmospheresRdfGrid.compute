@@ -1,0 +1,559 @@
+// THE GRIDDED-SKELETON RDF (D-RDF-1, D-RDF-3; production). The RDF back trajectories trace through skeleton RASTERS instead of evaluating the
+// analytic skeleton per stage. Layout and rules: src/Atmospheres/Moisture/RdfGrid.cs. Host: RdfGridGpu.cs (one dispatch per frame,
+// sequenced by RdfGridSequencer). Twins: RdfGridRaster.Build (raster, double), RdfGridField + RdfTrace (trace, double),
+// RdfGridTraceFloat (trace, float; the same event loop and state), RdfGrid.Upsample / UpsampleF.
+// Kernels (thread i handles item _GridDispatch.y + i, i < _GridDispatch.z):
+//   RdfGridRaster    item = level x RasterTexels + texel of the raster in ring slot _GridDispatch.x, from the packed snapshot in _RdfSlots
+//                    slot 0 (its TC count stripped: the raster holds no TC): wind (E1, E2) and |zeta| at the texel centre, w the plain mean
+//                    of GR_SUB^2 equal-angle sub-points (AREA MEAN), stored as IEEE halves (scales wind x 1, w x 1000, |zeta| x 1e4)
+//   RdfGridInit      item = trajectory t (level-major: m = t / NodeCount): the start state from the node arrival table _RdfArrival
+//   RdfGridTrace     item = trajectory t: at most _GridDispatch.w loop iterations of the P19 event loop from the stored state (THE
+//                    IN-TIME SPLIT, P2-v4 8); a finished trajectory writes its RH to _GridNodes[t] and counts itself in _GridDone[0].
+//                    Every iteration is a pure function of the stored state: the result is bit-identical for any split pattern.
+//                    The key's raster index mod the ring is _GridDispatch.x; raster k (UT key - 600 k) is ring slot (x - k) mod _GridRing.
+//   RdfGridUpsample  item = grid-L0 texel: the manual bilinear of the four nodes on its face (1/9 density) per level -> _RdfOut, and the
+//                    pattern velocity u_p (the climatological steering) -> _RdfOutUp.
+// ARCS: RdfAtan2 only (shader lint).
+#pragma kernel RdfGridRaster
+#pragma kernel RdfGridInit
+#pragma kernel RdfGridTrace
+#pragma kernel RdfGridUpsample
+
+#include "RdfSkeleton.cginc"
+#include "RdfTraceCommon.cginc"
+
+// ---- RdfGrid (C#: RdfGrid / RdfGridLayout / RdfGridRaster; P19's define test compares the RDF_Grid* defines)
+#define RDF_GridRasterN 64
+#define RDF_GridSubPoints 3
+#define RDF_GridNodeN 85
+#define RDF_GridTcFloat4 33
+#define RDF_GridStateFloat4 12
+#define RDF_GridPhaseDone 8
+#define RDF_GridGuard 16384
+#define GR_M (RDF_GridRasterN + 2)
+#define GR_TEXELS (6 * GR_M * GR_M)
+#define GR_NODE_M (RDF_GridNodeN + 2)
+#define GR_NODES (6 * GR_NODE_M * GR_NODE_M)
+#define GR_SPACING 600.0
+// (float)(1 / 600), (float)(2 n / pi) for n = 64, 0.5 n - 0.5: exact float literals (9 digits)
+#define GR_INV_SPACING 0.00166666671
+#define GR_LOCATE_SCALE 40.7436638
+#define GR_LOCATE_OFFSET 31.5
+#define GR_SCALE_W 1000.0
+#define GR_SCALE_ZETA 10000.0
+#define GR_INV_SCALE_W 0.001
+#define GR_INV_SCALE_ZETA 0.0001
+
+// x: ring slot (raster) or the key's raster index mod the ring (trace); y: first item; z: items; w: iterations per trajectory (trace)
+int4 _GridDispatch;
+int _GridRing;
+int _GridSteps;
+StructuredBuffer<float4> _RdfSteps;
+StructuredBuffer<float2> _RdfArrival;
+StructuredBuffer<float2> _GridL0Arrival;
+RWStructuredBuffer<uint2> _GridRaster;
+StructuredBuffer<uint2> _GridRasterRead;
+StructuredBuffer<float4> _GridTc;
+RWStructuredBuffer<float4> _GridState;
+RWStructuredBuffer<float> _GridNodes;
+StructuredBuffer<float> _GridNodesRead;
+RWStructuredBuffer<uint> _GridDone;
+RWStructuredBuffer<float4> _RdfOut;
+RWStructuredBuffer<float2> _RdfOutUp;
+
+// the cube faces in the P16 frame (z north): L0Cube's frames with (x, y, z) -> (x, z, y) (RdfGrid.FA / FE1 / FE2)
+static const float3 GR_A[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 0, 1), float3(0, 0, -1), float3(0, 1, 0), float3(0, -1, 0) };
+static const float3 GR_E1[6] = { float3(0, -1, 0), float3(0, 1, 0), float3(1, 0, 0), float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0) };
+static const float3 GR_E2[6] = { float3(0, 0, 1), float3(0, 0, 1), float3(0, -1, 0), float3(0, 1, 0), float3(0, 0, 1), float3(0, 0, 1) };
+
+int GrBase(int ring, int m, int face, int row, int col)
+{
+    return ((ring * 3 + m) * 6 + face) * GR_M * GR_M + (row + 1) * GR_M + col + 1;
+}
+
+int GrRingOf(int k)
+{
+    int s = (_GridDispatch.x - k) % _GridRing;
+    return s < 0 ? s + _GridRing : s;
+}
+
+// ================================================================ RdfGridRaster
+
+[numthreads(64, 1, 1)]
+void RdfGridRaster(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _GridDispatch.z) return;
+    int item = _GridDispatch.y + i;
+    if (item >= 3 * GR_TEXELS) return;
+    int m = item / GR_TEXELS, texel = item - m * GR_TEXELS;
+    int face = texel / (GR_M * GR_M), rest = texel - face * GR_M * GR_M;
+    int row = rest / GR_M - 1, col = rest - (rest / GR_M) * GR_M - 1;
+    float wSum = 0.0;
+    float2 cw = 0;
+    float cz = 0.0;
+    float3 cp = GR_A[face];
+    // one SkelEval call site (fxc inlines every call)
+    [loop] for (int s = 0; s < RDF_GridSubPoints * RDF_GridSubPoints; s++)
+    {
+        int a = s / RDF_GridSubPoints, b = s - a * RDF_GridSubPoints;
+        float oa = (a + 0.5) / RDF_GridSubPoints - 0.5, ob = (b + 0.5) / RDF_GridSubPoints - 0.5;
+        float ta = tan(RDF_PI / 4.0 * ((col + oa + 0.5) / RDF_GridRasterN * 2.0 - 1.0));
+        float tb = tan(RDF_PI / 4.0 * ((row + ob + 0.5) / RDF_GridRasterN * 2.0 - 1.0));
+        float3 p = normalize(GR_A[face] + ta * GR_E1[face] + tb * GR_E2[face]);
+        float lat, lon;
+        RdfLatLon(p, lat, lon);
+        float2 wind;
+        float w, zeta;
+        SkelEval(0, p, lat, lon, m, 0.0, wind, w, zeta);
+        wSum += w;
+        if (a == RDF_GridSubPoints / 2 && b == RDF_GridSubPoints / 2)
+        {
+            cw = wind;
+            cz = zeta;
+            cp = p;
+        }
+    }
+    float3 v = RdfTangent(cp, cw.x, cw.y);
+    float4 o = float4(dot(v, GR_E1[face]), dot(v, GR_E2[face]), wSum / (RDF_GridSubPoints * RDF_GridSubPoints) * GR_SCALE_W, cz * GR_SCALE_ZETA);
+    _GridRaster[GrBase(_GridDispatch.x, m, face, row, col)] = uint2(f32tof16(o.x) | (f32tof16(o.y) << 16), f32tof16(o.z) | (f32tof16(o.w) << 16));
+}
+
+// ================================================================ the raster read and the TC term (RdfGridRaster.SampleF, RdfGridTraceFloat)
+
+// manual bilinear of ring slot `ring`, level m at q: the 3-D tangent wind at q, w, |zeta|
+void GrRead(int ring, int m, float3 q, out float3 wind, out float w, out float zeta)
+{
+    int face = 0;
+    float pa = -2.0;
+    [unroll] for (int f = 0; f < 6; f++)
+    {
+        float d = dot(q, GR_A[f]);
+        if (d > pa) { pa = d; face = f; }
+    }
+    float u = dot(q, GR_E1[face]) / pa, v = dot(q, GR_E2[face]) / pa;
+    float gx = RdfAtan2(u, 1.0) * GR_LOCATE_SCALE + GR_LOCATE_OFFSET;
+    float gy = RdfAtan2(v, 1.0) * GR_LOCATE_SCALE + GR_LOCATE_OFFSET;
+    int i0 = clamp((int)floor(gx), -1, RDF_GridRasterN - 1), j0 = clamp((int)floor(gy), -1, RDF_GridRasterN - 1);
+    float fx = saturate(gx - i0), fy = saturate(gy - j0);
+    int b00 = GrBase(ring, m, face, j0, i0);
+    uint2 r00 = _GridRasterRead[b00], r10 = _GridRasterRead[b00 + 1], r01 = _GridRasterRead[b00 + GR_M], r11 = _GridRasterRead[b00 + GR_M + 1];
+    float4 v00 = float4(f16tof32(r00.x), f16tof32(r00.x >> 16), f16tof32(r00.y) * GR_INV_SCALE_W, f16tof32(r00.y >> 16) * GR_INV_SCALE_ZETA);
+    float4 v10 = float4(f16tof32(r10.x), f16tof32(r10.x >> 16), f16tof32(r10.y) * GR_INV_SCALE_W, f16tof32(r10.y >> 16) * GR_INV_SCALE_ZETA);
+    float4 v01 = float4(f16tof32(r01.x), f16tof32(r01.x >> 16), f16tof32(r01.y) * GR_INV_SCALE_W, f16tof32(r01.y >> 16) * GR_INV_SCALE_ZETA);
+    float4 v11 = float4(f16tof32(r11.x), f16tof32(r11.x >> 16), f16tof32(r11.y) * GR_INV_SCALE_W, f16tof32(r11.y >> 16) * GR_INV_SCALE_ZETA);
+    float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+    float4 s = w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11;
+    float c3 = -(s.x * dot(q, GR_E1[face]) + s.y * dot(q, GR_E2[face])) / pa;
+    wind = GR_E1[face] * s.x + GR_E2[face] * s.y + GR_A[face] * c3;
+    w = s.z;
+    zeta = s.w;
+}
+
+// THE TC TERM of ring slot `ring` at pv (TCs moved by the steering over shift = stage UT - raster UT): wind (east, north), w (body m/s incl.
+// the TC Ekman share), signed zeta_TC (SkelEval's TC block)
+void GrTcTerm(int ring, float3 pv, float lat, int m, float shift, out float2 wind, out float w, out float zetaTc)
+{
+    float R = RDF_B(0), Sh = RDF_B(1), SF = RDF_B(4), WF = RDF_B(5), minWL2 = RDF_B(7), omegaE = RDF_B(10);
+    int o = ring * RDF_GridTcFloat4;
+    int nC = (int)_GridTc[o].x;
+    float2 t1 = 0, t2 = 0, t3 = 0;
+    float wTc = 0.0;
+    zetaTc = 0.0;
+    [loop] for (int ic = 0; ic < nC; ic++)
+    {
+        int p = o + 1 + ic * RDF_TcStride;
+        float4 A = _GridTc[p], Bq = _GridTc[p + 1], Cq = _GridTc[p + 2], Dq = _GridTc[p + 3];
+        float3 cc = A.xyz;
+        if (shift != 0.0) cc = RdfMoveVec(cc, shift);
+        float hsC = Bq.x, rmwE = Bq.y, dpE = Bq.z, bH = Bq.w, win = Cq.x;
+        int bands = (int)Cq.y;
+        float kS = Cq.z, phi0 = Cq.w, outer = Dq.x, rmwM = Dq.y, reach = Dq.z, fAbs = Dq.w;
+        float4 fr = RdfFrameVec(pv, cc, R);
+        if (fr.x < cos(min(RDF_PI, reach / R))) continue;
+        float r = fr.y, bearing = fr.z, gamma = fr.w;
+        float taper = 1.0 - RdfSmooth((1.0 - SR_TcPressureTaper) * reach, reach, r);
+        win *= taper;
+        float rn = r / rmwM;
+        float ew = (rn - 1.0) / SR_TcEyewallWidth;
+        float eyewall = SR_WTcEyewallE * exp(-ew * ew);
+        float eye = SR_WTcEyeE * (1.0 - RdfSmooth(SR_TcEyeIn, SR_TcEyeOut, rn));
+        float psi = RDF_HALF_PI - bearing;
+        if (hsC < 0.0) psi = -psi;
+        float band = 0.0;
+        [loop] for (int kb = 0; kb < bands; kb++)
+        {
+            float ampB = kb == 0 ? 1.0 : SR_TcSecondaryBandAmp;
+            float bv = RdfLogSpiral(r, psi, outer, kS, phi0 + RDF_TWO_PI * kb / bands, SR_TcBandTurns * RDF_PI, minWL2) * ampB;
+            if (bv > band) band = bv;
+        }
+        band *= RdfSmooth(SR_TcBandStartLo, SR_TcBandStartHi, r / rmwM);
+        wTc += win * (eyewall + eye + (m == 2 ? SR_TcBandJetShare : 1.0) * SR_WTcBandE * band);
+        float rE = r * Sh;
+        float vBody = RdfHolland(rE, rmwE, bH, dpE, fAbs) * SF * taper;
+        float sg = sin(gamma), cg = cos(gamma);
+        float tE = -cg * hsC, tN = sg * hsC;
+        float inflow = SR_TcInflowDeg * RDF_DEG, ci = cos(inflow), si = sin(inflow);
+        t1 += SR_TcLevelFactor1 * vBody * float2(ci * tE - si * sg, ci * tN - si * cg);
+        t2 += SR_TcLevelFactor2 * vBody * float2(tE, tN);
+        t3 += SR_TcLevelFactor3 * vBody * float2(tE, tN);
+        float rv = rE > 100.0 ? rE : 100.0;
+        float hv = 0.01 * rv;
+        float v0 = RdfHolland(rv, rmwE, bH, dpE, fAbs);
+        float dv = (RdfHolland(rv + hv, rmwE, bH, dpE, fAbs) - RdfHolland(rv - hv, rmwE, bH, dpE, fAbs)) / (2.0 * hv);
+        zetaTc += (dv + v0 / rv) * hsC * win;
+    }
+    wind = m == 0 ? t1 : (m == 1 ? t2 + (t3 - t2) * RDF_B(26) : t3);
+    float fCap = 2.0 * omegaE * sin(SR_CoriolisCapDeg * RDF_DEG);
+    float fE = 2.0 * omegaE * sin(lat);
+    float af = max(abs(fE), fCap);
+    float ek = sqrt(SR_EkmanViscosityE / (2.0 * af));
+    float hsP = lat < 0.0 ? -1.0 : 1.0;
+    float share = m == 0 ? 1.0 : (m == 1 ? 0.5 : 0.0);
+    w = WF * (wTc + share * ek * zetaTc * hsP);
+}
+
+// THE STAGE at age (body s since the arrival) for level m at p: rasters k = floor(age / 600) and k + 1, linear in time, each with its TC term
+void GrStage(float age, float3 p, int m, out float2 wind, out float w, out float zeta)
+{
+    float lat, lon;
+    RdfLatLon(p, lat, lon);
+    float u = age * GR_INV_SPACING;
+    int kA = (int)floor(u);
+    float t = u - kA;
+    float3 v = 0;
+    w = 0.0;
+    float z = 0.0, zTc = 0.0;
+    int count = t > 0.0 ? 2 : 1;
+    [loop] for (int q = 0; q < count; q++)
+    {
+        int k = kA + q;
+        float wt = q == 0 ? (t > 0.0 ? 1.0 - t : 1.0) : t;
+        int ring = GrRingOf(k);
+        float shift = GR_SPACING * k - age;
+        float3 wv;
+        float ww, zz;
+        GrRead(ring, m, p, wv, ww, zz);
+        v += wv * wt;
+        w += ww * wt;
+        z += zz * wt;
+        float2 tw;
+        float tww, tz;
+        GrTcTerm(ring, p, lat, m, shift, tw, tww, tz);
+        v += RdfTangent(p, tw.x, tw.y) * wt;
+        w += tww * wt;
+        zTc += tz * wt;
+    }
+    float r = sqrt(p.x * p.x + p.y * p.y);
+    float3 E = r > 1e-12 ? float3(-p.y / r, p.x / r, 0.0) : float3(0.0, 1.0, 0.0);
+    float3 N = cross(p, E);
+    wind = float2(dot(v, E), dot(v, N));
+    zeta = z + abs(zTc) * RDF_B(3);
+}
+
+// ================================================================ the trajectory state (RdfGridTraceFloat.State)
+// [0] j, phase, ns, i (as uint bits)   [1] p.xyz, iter   [2] lat, lon, z, qsArr   [3] cC, cA, cB, h   [4] zeta, tol, tolZ, w1w
+// [5] wq1, w2F.xy, w2Fw   [6..11] k1v, k2v, pmFull, pm, pFull, pq, p1, pq2 packed three floats each
+
+struct GrState
+{
+    int j, phase, ns, i, iter;
+    float3 p, k1v, k2v, pmFull, pm, pFull, pq, p1, pq2;
+    float lat, lon, z, qsArr, cC, cA, cB, h, zeta, tol, tolZ, w1w, wq1, w2Fw;
+    float2 w2F;
+};
+
+GrState GrLoad(int t)
+{
+    int o = t * RDF_GridStateFloat4;
+    float4 a0 = _GridState[o], a1 = _GridState[o + 1], a2 = _GridState[o + 2], a3 = _GridState[o + 3], a4 = _GridState[o + 4], a5 = _GridState[o + 5];
+    float4 a6 = _GridState[o + 6], a7 = _GridState[o + 7], a8 = _GridState[o + 8], a9 = _GridState[o + 9], a10 = _GridState[o + 10], a11 = _GridState[o + 11];
+    GrState s;
+    s.j = asint(a0.x);
+    s.phase = asint(a0.y);
+    s.ns = asint(a0.z);
+    s.i = asint(a0.w);
+    s.p = a1.xyz;
+    s.iter = asint(a1.w);
+    s.lat = a2.x;
+    s.lon = a2.y;
+    s.z = a2.z;
+    s.qsArr = a2.w;
+    s.cC = a3.x;
+    s.cA = a3.y;
+    s.cB = a3.z;
+    s.h = a3.w;
+    s.zeta = a4.x;
+    s.tol = a4.y;
+    s.tolZ = a4.z;
+    s.w1w = a4.w;
+    s.wq1 = a5.x;
+    s.w2F = a5.yz;
+    s.w2Fw = a5.w;
+    s.k1v = a6.xyz;
+    s.k2v = float3(a6.w, a7.x, a7.y);
+    s.pmFull = float3(a7.z, a7.w, a8.x);
+    s.pm = a8.yzw;
+    s.pFull = a9.xyz;
+    s.pq = float3(a9.w, a10.x, a10.y);
+    s.p1 = float3(a10.z, a10.w, a11.x);
+    s.pq2 = a11.yzw;
+    return s;
+}
+
+void GrStore(int t, GrState s)
+{
+    int o = t * RDF_GridStateFloat4;
+    _GridState[o] = float4(asfloat(s.j), asfloat(s.phase), asfloat(s.ns), asfloat(s.i));
+    _GridState[o + 1] = float4(s.p, asfloat(s.iter));
+    _GridState[o + 2] = float4(s.lat, s.lon, s.z, s.qsArr);
+    _GridState[o + 3] = float4(s.cC, s.cA, s.cB, s.h);
+    _GridState[o + 4] = float4(s.zeta, s.tol, s.tolZ, s.w1w);
+    _GridState[o + 5] = float4(s.wq1, s.w2F, s.w2Fw);
+    _GridState[o + 6] = float4(s.k1v, s.k2v.x);
+    _GridState[o + 7] = float4(s.k2v.yz, s.pmFull.xy);
+    _GridState[o + 8] = float4(s.pmFull.z, s.pm);
+    _GridState[o + 9] = float4(s.pFull, s.pq.x);
+    _GridState[o + 10] = float4(s.pq.yz, s.p1.xy);
+    _GridState[o + 11] = float4(s.p1.z, s.pq2);
+}
+
+// ================================================================ RdfGridInit
+
+[numthreads(64, 1, 1)]
+void RdfGridInit(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _GridDispatch.z) return;
+    int t = _GridDispatch.y + i;
+    if (t >= 3 * GR_NODES) return;
+    if (t == 0) _GridDone[0] = 0;
+    int m = t / GR_NODES, node = t - m * GR_NODES;
+    float2 arr = _RdfArrival[node];
+    float latA = arr.x, lonA = arr.y;
+    float Sv = RDF_B(2);
+    GrState s;
+    s.j = 0;
+    s.phase = 0;
+    s.ns = 1;
+    s.i = 0;
+    s.iter = 0;
+    s.p = float3(cos(latA) * cos(lonA), cos(latA) * sin(lonA), sin(latA));
+    s.lat = latA;
+    s.lon = lonA;
+    float h0 = max(RdfHEffAt(latA, lonA) * Sv, 0.0);
+    s.z = min(m == 0 ? h0 + 1000.0 : max(m == 1 ? 5000.0 : 9000.0, h0 + RDF_LevelGroundClearE), RDF_TropopauseE);
+    s.qsArr = RdfQs(latA, s.z);
+    s.cC = 1.0;
+    s.cA = 1.0;
+    s.cB = 0.0;
+    s.h = _RdfSteps[0].x;
+    s.zeta = 0.0;
+    s.tol = 0.0;
+    s.tolZ = 0.0;
+    s.w1w = 0.0;
+    s.wq1 = 0.0;
+    s.w2F = 0;
+    s.w2Fw = 0.0;
+    s.k1v = s.p;
+    s.k2v = s.p;
+    s.pmFull = s.p;
+    s.pm = s.p;
+    s.pFull = s.p;
+    s.pq = s.p;
+    s.p1 = s.p;
+    s.pq2 = s.p;
+    GrStore(t, s);
+    _GridNodes[t] = 0.0;
+}
+
+// ================================================================ RdfGridTrace (the P19 event loop over the rasters, resumable)
+
+[numthreads(64, 1, 1)]
+void RdfGridTrace(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _GridDispatch.z) return;
+    int t = _GridDispatch.y + i;
+    if (t >= 3 * GR_NODES) return;
+    int m = t / GR_NODES;
+    GrState s = GrLoad(t);
+    if (s.phase == RDF_GridPhaseDone) return;
+    float R = RDF_B(0), Sv = RDF_B(2), St = RDF_B(3), tau = RDF_B(27), lattice = RDF_B(25);
+    float texelM = 0.5 * RDF_PI * R / RDF_CUBE_N;
+    int n = _GridSteps;
+    float rh = 0.0;
+    bool done = false;
+    // ONE STAGE CALL SITE per iteration (fxc inlines every call); the arithmetic is RdfGridTraceFloat.Advance's
+    [loop] for (int it = 0; it < _GridDispatch.w; it++)
+    {
+        if (s.iter >= RDF_GridGuard)
+        {
+            // the unsplit loop leaves with q = 0
+            rh = 0.0 / s.qsArr;
+            done = true;
+            break;
+        }
+        s.iter++;
+        float4 st = _RdfSteps[s.j];
+        float dt = st.x;
+        int phase = s.phase;
+        float3 pe = phase == 1 ? s.pmFull : (phase == 3 ? s.pm : (phase == 5 ? s.pq : (phase == 6 ? s.p1 : (phase == 7 ? s.pq2 : s.p))));
+        float rel = phase == 0 ? 0.0 : (phase == 1 ? 0.5 * dt : (phase == 2 ? s.i * s.h : (phase == 3 ? s.i * s.h + 0.5 * s.h
+            : (phase == 5 ? 0.25 * dt : (phase == 6 ? 0.5 * dt : (phase == 7 ? 0.75 * dt : dt))))));
+        float2 wv;
+        float wvw, zv;
+        GrStage(st.y * lattice + rel, pe, m, wv, wvw, zv);
+        if (phase == 4)
+        {
+            float r0 = RDF_RhClimLand + (RDF_RhClimWater - RDF_RhClimLand) * saturate(RdfWaterAt(s.lat, s.lon));
+            float rr = clamp(r0 - RDF_RhClimDrop * s.z / RDF_TropopauseE + RDF_RhClimW * RdfTanh(wvw * Sv / St / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
+            float q = min(s.cC, s.cA * rr * RdfQs(s.lat, s.z) + s.cB);
+            rh = q / s.qsArr;
+            done = true;
+            break;
+        }
+        bool apply = false, decide = false;
+        float2 aw = wv;
+        float aww = wvw;
+        if (phase == 0)
+        {
+            s.w1w = wvw;
+            s.zeta = zv;
+            s.k1v = RdfTangent(s.p, wv.x, wv.y);
+            s.pmFull = RdfMove(s.p, s.k1v, -0.5 * dt, R);
+            s.phase = 1;
+        }
+        else if (phase == 1)
+        {
+            s.w2F = wv;
+            s.w2Fw = wvw;
+            s.k2v = RdfCarry(s.pmFull, s.p, RdfTangent(s.pmFull, wv.x, wv.y));
+            float dk = length(s.k2v - s.k1v);
+            s.tol = RDF_StepTolTexel * texelM * dt / _RdfWindow;
+            s.tolZ = RDF_StepTolZE * dt / _RdfWindow;
+            float dzGate = abs(wvw - s.w1w) * Sv * dt;
+            s.ns = RdfCount(dt * max(s.zeta, zv) / (RDF_VortexStepShare * 4.0 * RDF_PI));
+            if (RdfQuantise(dk * dt / (RDF_StepGate * s.tol)) > 1.0 || RdfQuantise(dzGate / (RDF_StepGate * s.tolZ)) > 1.0)
+            {
+                s.pFull = RdfMove(s.p, s.k2v, -dt, R);
+                s.pq = RdfMove(s.p, s.k1v, -0.25 * dt, R);
+                s.phase = 5;
+            }
+            else decide = true;
+        }
+        else if (phase == 5)
+        {
+            s.wq1 = wvw;
+            s.p1 = RdfMove(s.p, RdfCarry(s.pq, s.p, RdfTangent(s.pq, wv.x, wv.y)), -0.5 * dt, R);
+            s.phase = 6;
+        }
+        else if (phase == 6)
+        {
+            s.pq2 = RdfMove(s.p1, RdfTangent(s.p1, wv.x, wv.y), -0.25 * dt, R);
+            s.phase = 7;
+        }
+        else if (phase == 7)
+        {
+            float3 p2 = RdfMove(s.p1, RdfCarry(s.pq2, s.p1, RdfTangent(s.pq2, wv.x, wv.y)), -0.5 * dt, R);
+            float e = RdfAtan2(length(cross(s.pFull, p2)), dot(s.pFull, p2)) * R;
+            s.ns = max(s.ns, RdfCount(sqrt(4.0 * e / (3.0 * s.tol))));
+            float ez = abs(s.w2Fw - 0.5 * (s.wq1 + wvw)) * Sv * dt;
+            s.ns = max(s.ns, RdfCount(sqrt(4.0 * ez / (3.0 * s.tolZ))));
+            decide = true;
+        }
+        else if (phase == 2)
+        {
+            s.pm = RdfMove(s.p, RdfTangent(s.p, wv.x, wv.y), -0.5 * s.h, R);
+            s.phase = 3;
+        }
+        else apply = true;
+        if (decide)
+        {
+            s.h = dt / s.ns;
+            s.i = 0;
+            if (s.ns == 1)
+            {
+                s.pm = s.pmFull;
+                aw = s.w2F;
+                aww = s.w2Fw;
+                apply = true;
+            }
+            else
+            {
+                s.pm = RdfMove(s.p, s.k1v, -0.5 * s.h, R);
+                s.phase = 3;
+            }
+        }
+        if (!apply) continue;
+        // ONE (SUB)STEP from p with the midpoint pm and its wind aw, w aww: the cap at the newer node, RK2 backward, the parcel height, the
+        // source over the interval
+        float h = s.h;
+        s.cC = min(s.cC, s.cA * RdfQs(s.lat, s.z) + s.cB);
+        float3 k2 = RdfCarry(s.pm, s.p, RdfTangent(s.pm, aw.x, aw.y));
+        float3 pn = RdfMove(s.p, k2, -h, R);
+        float latM, lonM, latN, lonN;
+        RdfLatLon(s.pm, latM, lonM);
+        RdfLatLon(pn, latN, lonN);
+        float hN = RdfHEffAt(latN, lonN) * Sv;
+        float zN = min(max(s.z - aww * Sv * h, max(hN, 0.0)), RDF_TropopauseE);
+        float zMid = 0.5 * (s.z + zN);
+        float hM = RdfHEffAt(latM, lonM) * Sv;
+        float beta = 1.0 - RdfSmooth(RDF_BlDepthE, RDF_BlDepthE + RDF_BlEdgeE, zMid - hM);
+        float a = exp(-beta * h / tau);
+        float rhEq = RDF_RhEqLand + (RDF_RhEqWater - RDF_RhEqLand) * saturate(RdfWaterAt(latM, lonM));
+        float bb = (1.0 - a) * rhEq * RdfQs(latM, zMid);
+        s.cB = s.cA * bb + s.cB;
+        s.cA = s.cA * a;
+        s.p = pn;
+        s.lat = latN;
+        s.lon = lonN;
+        s.z = zN;
+        s.i++;
+        if (s.i < s.ns) s.phase = 2;
+        else
+        {
+            s.j++;
+            if (s.j < n) s.phase = 0;
+            else
+            {
+                s.j = n - 1;
+                s.phase = 4;
+            }
+        }
+    }
+    if (done)
+    {
+        s.phase = RDF_GridPhaseDone;
+        _GridNodes[t] = rh;
+        InterlockedAdd(_GridDone[0], 1);
+    }
+    GrStore(t, s);
+}
+
+// ================================================================ RdfGridUpsample
+
+[numthreads(64, 1, 1)]
+void RdfGridUpsample(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _GridDispatch.z) return;
+    int t = _GridDispatch.y + i;
+    if (t >= 6 * RDF_CUBE_N * RDF_CUBE_N) return;
+    int face = t / (RDF_CUBE_N * RDF_CUBE_N), rest = t - face * RDF_CUBE_N * RDF_CUBE_N;
+    int row = rest / RDF_CUBE_N, col = rest - row * RDF_CUBE_N;
+    float gx = (col + 0.5) * RDF_GridNodeN / (float)RDF_CUBE_N - 0.5, gy = (row + 0.5) * RDF_GridNodeN / (float)RDF_CUBE_N - 0.5;
+    int i0 = clamp((int)floor(gx), -1, RDF_GridNodeN - 1), j0 = clamp((int)floor(gy), -1, RDF_GridNodeN - 1);
+    float fx = saturate(gx - i0), fy = saturate(gy - j0);
+    int b00 = (face * GR_NODE_M + j0 + 1) * GR_NODE_M + i0 + 1, b10 = b00 + 1, b01 = b00 + GR_NODE_M, b11 = b01 + 1;
+    float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+    float4 rh = 0;
+    [unroll] for (int m = 0; m < 3; m++)
+    {
+        int o = m * GR_NODES;
+        float v = w00 * _GridNodesRead[o + b00] + w10 * _GridNodesRead[o + b10] + w01 * _GridNodesRead[o + b01] + w11 * _GridNodesRead[o + b11];
+        if (m == 0) rh.x = v; else if (m == 1) rh.y = v; else rh.z = v;
+    }
+    _RdfOut[t] = rh;
+    _RdfOutUp[t] = RdfSteering(_GridL0Arrival[t].x);
+}

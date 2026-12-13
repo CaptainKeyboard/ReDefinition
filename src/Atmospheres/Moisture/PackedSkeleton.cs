@@ -26,7 +26,7 @@ namespace ReDefinition.Atmospheres.Moisture
             if (v > asc) asc = v;
         }
 
-        private static float LogSpiral(float r, float psi, float rh, float k, float phi0, float phiMax, float minW)
+        internal static float LogSpiral(float r, float psi, float rh, float k, float phi0, float phiMax, float minW)
         {
             if (phiMax <= 0f || r <= 0f) return 0f;
             float best = 0f;
@@ -129,7 +129,7 @@ namespace ReDefinition.Atmospheres.Moisture
             g2 = ex;
         }
 
-        private static float Holland(float rE, float rmwE, float b, float dp, float fAbs)
+        internal static float Holland(float rE, float rmwE, float b, float dp, float fAbs)
         {
             if (!(rE > 1f)) return 0f;
             float q = Fm.Pow(rmwE / rE, b);

@@ -120,6 +120,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheHlslDefinesEqualTheCpuConstants()
         {
             var d = Defines("RdfSkeleton.cginc");
+            // D-RDF-3: the RdfReference defines moved into the include both RDF computes share
+            foreach (var kv in Defines("RdfTraceCommon.cginc")) d[kv.Key] = kv.Value;
             foreach (var kv in Defines("ReDefinitionAtmospheresRdf.compute")) d[kv.Key] = kv.Value;
             int n = 0;
             foreach (var kv in d)
@@ -168,7 +170,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheRdfShadersCallNoBareArcIntrinsic()
         {
             int calls = 0;
-            foreach (string file in new[] { "RdfSkeleton.cginc", "ReDefinitionAtmospheresRdf.compute" })
+            foreach (string file in new[] { "RdfSkeleton.cginc", "RdfTraceCommon.cginc", "ReDefinitionAtmospheresRdf.compute", "ReDefinitionAtmospheresRdfGrid.compute" })
             {
                 string text = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", file));
                 string code = Regex.Replace(Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");
