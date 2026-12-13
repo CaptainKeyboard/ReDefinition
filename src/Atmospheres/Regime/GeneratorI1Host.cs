@@ -26,7 +26,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal readonly RegimeI1Gpu Regime;
         internal readonly RdfKeyframePlan Plan = new RdfKeyframePlan(ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
 
-        // rows: keyframes made Ready, frames that waited for the key snapshot, regime passes refused for an overflowed key snapshot
+        // rows: keyframes made Ready, frames that waited for the key snapshot, frames whose regime pass was refused for an overflowed key
+        // snapshot (the plan then holds the last ready bracket)
         internal int KeyframesReady { get; private set; }
         internal int KeyPackWaits { get; private set; }
         internal int KeyPackOverflows { get; private set; }

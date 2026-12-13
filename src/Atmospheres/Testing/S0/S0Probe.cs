@@ -638,11 +638,19 @@ namespace ReDefinition.Atmospheres
 
         private IEnumerable<ProbeWait> HostOffCheck(string p)
         {
+            // S0 P20b K2a rows: the generator's I1 on the game path over the probe's whole host time (keyframes made ready, snapshots built
+            // on the worker, overflowed packs (expected 0), frames that dispatched (at most one dispatch per frame by construction))
+            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
+            Emit(p + "generator_snapshots", S0FieldHost.GeneratorSnapshots);
+            Emit(p + "generator_pack_overflows", S0FieldHost.GeneratorPackOverflows);
+            Emit(p + "generator_dispatch_frames", S0FieldHost.GeneratorDispatches);
             S0HostSwitch.Set(false);
             yield return ProbeWait.Frames(5);
             Emit(p + "buffer_attached", S0FieldHost.BufferAttached);
             Emit(p + "passes", S0FieldHost.LastPasses != null ? S0FieldHost.LastPasses.Length : -1);
             Row(p + "host_status", S0FieldHost.Status ?? "");
+            Row(p + "generator_status_after_off", S0FieldHost.GeneratorStatus ?? "");
         }
 
         // The 2 ms dummy calibrated by the proxy's timestamps (G0Probe.CalibrateDummy's method).
