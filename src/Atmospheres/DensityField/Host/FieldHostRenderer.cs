@@ -281,13 +281,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // ---------------------------------------------------------------- bind (FieldScene.BindStbn, BindDome, Bind, BindLight, UploadCost)
 
         // ceiling: the dome ceiling's bake (DensityFieldSlice.CeilingTexels, from FieldTables on the worker thread; review S6).
-        // MEASUREMENT (the player's before/after pictures, S0 P20 R3; never in the game): the descent step off (_FsMeasure.x = 1) until the
-        // next Bind, which sets _FsMeasure back to 0.
-        internal void MeasureDescentOff(bool off)
-        {
-            cs.SetVector("_FsMeasure", new Vector4(off ? 1f : 0f, 0f, 0f, 0f));
-        }
-
         internal void Bind(DensityFieldSlice f, PlaceFrame placeFrame, SpatioTemporalBlueNoise noise, float[] ceiling)
         {
             field = f;

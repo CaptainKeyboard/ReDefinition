@@ -1058,17 +1058,15 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 float bl = max(bv, _FsFootBand.z * wHi * length(v.xy));
                 float lo = lay.x - FS_LUMP_CLAMP * _FsDome[ct * FS_DOME_ROWS + 2].x - 0.5 * bl;
                 // P17 fix round: the lifted cell step's top (twin DensityFieldSlice.SampleDome): the layer top without the dome ceiling, its
-                // band at the footprint after FS_EMPTY_CLEAR_MAX_M, carried to the cell's real material top (S0 P20 R3: the flat top without
-                // the vertical map, for the descent step below)
-                float blL = max(bv, _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy));
+                // band at the footprint after FS_EMPTY_CLEAR_MAX_M, carried to the cell's real material top
                 [branch]
                 if (vertOn)
                 {
+                    float blL = max(bv, _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy));
                     float2 rsL = TtMaterialBound(lo, lay.y + 0.5 * blL, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
                                                  ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
                     topMax = max(topMax, rsL.y);
                 }
-                else topMax = max(topMax, lay.y + 0.5 * blL);
                 // _FsMeasure.w = 1: the ceiling off (FS9 diagnosis cell recon_9_ceiloff; 0 in the product)
                 float hi = _FsMeasure.w > 0.5 ? lay.y + 0.5 * bl
                     : min(lay.y + 0.5 * bl, FieldDomeCeiling(ct, ct == 0 ? boundLo.x : boundLo.y, cb, wHi, stepV, length(v.xy)));
@@ -1104,20 +1102,6 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 float rc = min(min(p.z - topMax, edge), FS_EMPTY_CLEAR_MAX_M);
                 if (rc > _FsClear.y) clearM = max(clearM, rc);
             }
-        }
-        // S0 P20 R3 THE DESCENT STEP (S0 gate (b) L4-3 / FS17 (3), the per-column top bound; twin DensityFieldSlice.SampleDome): above the
-        // cell's highest material top (no dome ceiling, the band at the footprint after FS_EMPTY_CLEAR_MAX_M, carried through the vertical
-        // map) the ray is clear until it can reach that top or leaves the cell. The altitude along a straight ray is convex, so the tangent
-        // h(t) + h'(t) s (h' = g_fsVRate, the ray's true local vertical rate (t + b) / |p|, set by the march query) reaches the top no later
-        // than the ray: s = (p.z - topMax) / -h' descending, no bound ascending; then the cell's exit (FieldMapCellExit, with the chart's
-        // scale tolerance) and FS_EMPTY_CLEAR_MAX_M. Exact: no material is skipped (the ball steps above stop at 200 m or the nearest cell
-        // edge, so a grazing ray above the deck marched in 200 m steps). _FsMeasure.x = 1: off (the before/after picture; 0 in the product;
-        // twin DensityFieldSlice.DescentStepOn).
-        [branch]
-        if (anyBound && g_fsVRate < 1e29 && p.z > topMax && _FsMeasure.x < 0.5)
-        {
-            float down = g_fsVRate < 0.0 ? (p.z - topMax) / (-g_fsVRate) : 1e30;
-            clearM = max(clearM, min(min(down, FieldMapCellExit(p.xy, v.xy)), FS_EMPTY_CLEAR_MAX_M));
         }
     }
     return s;

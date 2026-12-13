@@ -42,12 +42,10 @@ float4 _FsLightReuse;                // x J reuse distance along the ray (m; 0 =
                                      // z 1 = the summed weight (twin FieldCost.LightCutW / LightCutAccum)
 float4 _FsCost;                      // FS18 (3) x the billow fade's lod cut (0 = FS17), y the ray-transmittance cut (0 = off), z the first
                                      // octave it cuts (0 = the turret and all), w 0 (twin FieldCost.BillowLodCut / BillowTCut / BillowTCutFirst)
-float4 _FsMeasure;                   // measurement switches (0 in the product): x = 1 the descent step off (S0 P20 R3 before/after pictures),
-                                     // y = 1 empties the field, z = 1 writes the step split, w = 1 the dome ceiling off (FS9 diagnosis)
+float4 _FsMeasure;                   // measurement switches (0 in the product): y = 1 empties the field, z = 1 writes the step split, w = 1 the
+                                     // dome ceiling off (FS9 diagnosis)
 
 static float g_fsClear;              // the clear distance of the last MarchQuery (MARCH_CLEAR_DISTANCE)
-static float g_fsVRate = 1e30;       // S0 P20 R3: the march sample's local vertical rate dh/dt = (t + b) / |p| (the descent step; 1e30 = unknown:
-                                     // the probe, the light fill and the taps take no descent step; twin DensityFieldSlice.RayVRate)
 static float g_fsLv;                 // the vertical union length of the last FieldSample (MARCH_OVERLAP_LV)
 static float4 g_fsStage;             // stages of the first type with cover (Probe export)
 static bool g_fsLightQuery = false;   // FS15 (1): the current field query is the light volume's fill (FieldLightCK: no far soft mean;
@@ -279,9 +277,7 @@ CoverageSample MarchQuery(float t, float3 d, float b, float delta, out bool any)
     float wF = MarchFootprint(t);
     float3 v = FieldLocalDir(d);
     float clearM;
-    g_fsVRate = (t + b) / (_MarchShellR.z + p.z);
     float4 s = FieldSample(p, wF, delta, v, true, clearM);
-    g_fsVRate = 1e30;
     g_fsClear = clearM;
     CoverageSample x;
     x.cVol = s.x;
@@ -319,10 +315,7 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     float keepLv = g_fsLv;
     float clearM;
     // (FS15 (1): the near tap reads at the view's footprint wF, with the far soft mean as the view sample)
-    // S0 P20 R3: the march point's local vertical rate for the descent step (never for a tap)
-    g_fsVRate = tap ? 1e30 : (t + b) / (_MarchShellR.z + p.z);
     float4 s = FieldSample(p, wF, tap ? 0.0 : delta, v, !tap, clearM);
-    g_fsVRate = 1e30;
     if (tap) g_fsLv = keepLv;
     else g_fsClear = clearM;
     CoverageSample x;
