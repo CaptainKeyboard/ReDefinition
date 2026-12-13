@@ -40,7 +40,8 @@ namespace ReDefinition.WeatherPlayer
     //   THE FALLBACK: before the first bracket the feed's status is the stub fallback with its reason (fi.status_before); after the views a
     //     cut (GeneratorI1Host.Reset) drops the bracket: fi.cut.falls_back (the stub comes back, its status starts "stub fallback") and a
     //     picture field-i1-V5_stub_nadir-after-cut.png.
-    // -mode scene -scene field-i1 -atmoBundle <file> -terrainDir <folder> [-tablesDir <folder>] [-fiUt u] [-fiAlpha a] [-fiColumns n].
+    // -mode scene -scene field-i1 -atmoBundle <file> -terrainDir <folder> [-tablesDir <folder>] [-fiUt u] [-fiAlpha a] [-fiColumns n]
+    // [-fiDescentOff 1] (S0 P20 R3: the descent step off, the before picture of that lever).
     // Table field-i1.txt. KSP is not involved; the in-game pictures are the k20 start's (K-S0).
     [WeatherScene("field-i1")]
     public sealed class FieldI1Scene : WeatherSceneBase
@@ -109,6 +110,10 @@ namespace ReDefinition.WeatherPlayer
                 SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
             PlaceFrame place = FieldHostFrame.PlaceOn(StubPlace.HomeRadiusM);
             renderer.Bind(field, place, noise, ceiling);
+            // S0 P20 R3 before/after pictures: -fiDescentOff 1 draws without the descent step (the fps lever's picture check)
+            bool descentOff = ArgD("-fiDescentOff", 0.0) > 0.5;
+            renderer.MeasureDescentOff(descentOff);
+            Sink.Info("fi.descent_off", descentOff ? 1 : 0);
             float lv = CoverUnion.DecorrelationLengthM(sheet);
             var core = new FieldHostFrame(place, FieldHostFrame.RegionOf(field, place, stub.HEffM), FieldHostFrame.ProductSettings(), lv);
             double sv = ScaleSheet.VerticalScale(ScaleSheet.ProductVariant);

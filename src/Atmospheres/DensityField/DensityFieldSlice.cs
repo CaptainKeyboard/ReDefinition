@@ -1655,6 +1655,12 @@ namespace ReDefinition.Atmospheres.DensityField
         // query: the light taps, the light fill, the probes). GPU g_fsRayT (CloudMarchLoop.cginc MARCH_RAY_T).
         internal float RayT = 1f;
 
+        // S0 P20 R3 THE DESCENT STEP's input: the march sample's local vertical rate dh/dt = d . p / |p| (FieldRayMarch sets it around its
+        // Query; +infinity for every other query: no descent step). GPU g_fsVRate (CloudDensityField.cginc MarchQuery / MarchQuerySite).
+        internal float RayVRate = float.PositiveInfinity;
+        // MEASUREMENT (tests; the product leaves it on): the descent step (SampleDome)
+        internal bool DescentStepOn = true;
+
         // The footprint channels of type t at the warped position (qx, qy) and footprint w (field frame, tiling, variance-normalised).
         internal void FootAt(FieldType t, float qx, float qy, float w, float[] out4)
         {
@@ -3076,12 +3082,15 @@ namespace ReDefinition.Atmospheres.DensityField
                     float lo = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl, hi = t.TopM + 0.5f * bl;
                     // P17 fix round: the lifted cell step's top: the layer top without the dome ceiling (which holds at wHi only), its band at
                     // the footprint after EmptyClearMaxM, carried to the cell's real material top
+                    float hiLong = t.TopM + 0.5f * LayerBandM(bv, w + ClearFootSlope * EmptyClearMaxM, hz);
                     if (vm != null)
                     {
-                        float hiLong = t.TopM + 0.5f * LayerBandM(bv, w + ClearFootSlope * EmptyClearMaxM, hz), mLo, mHi;
+                        float mLo, mHi;
                         vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hiLong, out mLo, out mHi);
                         topMax = Math.Max(topMax, mHi);
                     }
+                    // S0 P20 R3: the flat top without the vertical map (the descent step)
+                    else topMax = Math.Max(topMax, hiLong);
                     // FS9 (5b): the map cell's ceiling part from the baked table (as the GPU's _FsCeil); a forced cover (tests) computes it
                     bool baked = !(Fs7DomeForm || ForcedCover != null);
                     CeilingCell cell = baked ? CeilingCellBaked(ti, CoverByte(fMin), CoverByte(fMax)) : CeilingCellOf(t, fMin, fMax);
@@ -3145,6 +3154,15 @@ namespace ReDefinition.Atmospheres.DensityField
                 }
                 clearM = r >= 0f && r < float.PositiveInfinity ? Math.Min(r, ClearMaxM) : 0f;
                 clearM = Math.Max(clearM, Math.Max(liftCell, LiftStepM(px, py, pz, vz, hz, w)));
+                // S0 P20 R3 THE DESCENT STEP (S0 gate (b) L4-3 / FS17 (3), the per-column top bound; twin CloudFieldDome.cginc): above the cell's
+                // highest material top the ray is clear until its tangent reaches that top (the altitude along a straight ray is convex, so the
+                // ray itself reaches it no earlier) or it leaves the cell (EmptyCellExitM), at most EmptyClearMaxM (the top's band holds at the
+                // footprint after it). Descending: (pz - topMax) / -RayVRate; ascending: no bound from the top.
+                if (DescentStepOn && anyBound && RayVRate < 1e29f && pz > topMax)
+                {
+                    float down = RayVRate < 0f ? (pz - topMax) / -RayVRate : float.PositiveInfinity;
+                    clearM = Math.Max(clearM, Math.Min(Math.Min(down, EmptyCellExitM(px, py, vx, vy)), EmptyClearMaxM));
+                }
             }
             return x;
         }

@@ -263,6 +263,8 @@ namespace ReDefinition.Atmospheres.DensityField
             // FS18 (3) the ray's transmittance for the billow T cut during this query only (the light taps after it read at 1)
             CoverageSample s;
             f.RayT = rayT;
+            // S0 P20 R3: the descent step's local vertical rate dh/dt = d . p / |p| (GPU g_fsVRate = (t + b) / (R + h))
+            f.RayVRate = cosZ;
             try
             {
                 s = f.Sample((float)x, (float)y, h, w, dl, vx, vy, vz, 0f, out clear);
@@ -270,6 +272,7 @@ namespace ReDefinition.Atmospheres.DensityField
             finally
             {
                 f.RayT = 1f;
+                f.RayVRate = float.PositiveInfinity;
             }
             if (!rule.Ceiling && !(s.CVol > 0f)) clear = SlabClear(f, (float)x, (float)y, h, Math.Max(Math.Max(w, 0.25f * dl), 1e-6f), dl, vx, vy, vz);
             s.Omega0 = k.Light[3];
