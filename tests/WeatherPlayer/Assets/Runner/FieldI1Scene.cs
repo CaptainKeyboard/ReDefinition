@@ -42,7 +42,10 @@ namespace ReDefinition.WeatherPlayer
     //     picture field-i1-V5_stub_nadir-after-cut.png.
     //   WORK ROWS (S0 P20 R4): per view the march's GPU work counters of its last frame (FieldWorkRows: fi.view.<view>.work.samples_per_px,
     //     cloudy / clear / clear_skipped / taps / j_computed / iterations per px, marched_share, active_lanes), a "work:" line per view.
-    // -mode scene -scene field-i1 -atmoBundle <file> -terrainDir <folder> [-tablesDir <folder>] [-fiUt u] [-fiAlpha a] [-fiColumns n].
+    //   TIMED VIEWS (S0 P20 march regression; -fiTime N, default 0 = off): after each view's picture N more frames at its still pose with
+    //     the host renderer's GPU segment markers; per segment the median ms (fi.time.<view>.march_ms, light_fill, distance, accumulate,
+    //     composite, field, frame_total), a "time" line per view. Pictures of later views are then not comparable to a run without it.
+    // -mode scene -scene field-i1 -atmoBundle <file> -terrainDir <folder> [-tablesDir <folder>] [-fiUt u] [-fiAlpha a] [-fiColumns n] [-fiTime n].
     // Table field-i1.txt. KSP is not involved; the in-game pictures are the k20 start's (K-S0).
     [WeatherScene("field-i1")]
     public sealed class FieldI1Scene : WeatherSceneBase
@@ -70,6 +73,9 @@ namespace ReDefinition.WeatherPlayer
             string bundle = WeatherPass.Argument("-atmoBundle");
             Sink.Flag("fi.bundle_given", !string.IsNullOrEmpty(bundle) && File.Exists(bundle));
             if (string.IsNullOrEmpty(bundle) || !File.Exists(bundle)) yield break;
+            timeFrames = (int)Math.Max(0, ArgD("-fiTime", 0));
+            if (timeFrames > 0) Sink.Flag("fi.timers_available", WeatherGpuTimer.Start());
+            if (timeFrames > 0 && !WeatherGpuTimer.Available) timeFrames = 0;
             AtmosphereShaders.Reset(bundle);
             string error;
             FieldHostRenderer renderer = FieldHostRenderer.Create(out error);
@@ -228,6 +234,8 @@ namespace ReDefinition.WeatherPlayer
                 table.Add("pictures: " + string.Join(", ", S0Views.PoseIds) + " (field-i1-<view>.png, 1920x1080, generator I1, stand-in light)");
                 // S0 P20 R4: the work rows per view (the stub view's first, then the generator views in picture order)
                 table.AddRange(WorkLines);
+                // S0 P20 march regression: the timed views (-fiTime N)
+                table.AddRange(TimeLines);
 
                 // ---- a cut: the bracket goes, the stub comes back with its status
                 host.Reset();
@@ -285,6 +293,71 @@ namespace ReDefinition.WeatherPlayer
                 WorkLines.Add(id + " " + work.Line());
             }
             else WorkLines.Add(id + " work: not measured (the bundle has no MarchWork kernel)");
+            // S0 P20 MARCH REGRESSION: the GPU segments at the still pose, after the picture (-fiTime N; 0 = off, the run as before)
+            if (timeFrames > 0)
+            {
+                IEnumerator tv = TimeView(renderer, core, place, pose, id, renderUt);
+                while (tv.MoveNext()) yield return tv.Current;
+            }
+        }
+
+        // S0 P20 MARCH REGRESSION THE TIMED VIEW (-fiTime N): N more frames at the view's still pose after its picture, with the host renderer's
+        // segment markers (FieldHostRenderer.SegmentMark through the proxy's timestamp queries, WeatherGpuTimer; ids 101 + segment); the first
+        // TimeWarm frames are dropped; per segment the median over the frames that carried every marker: fi.time.<view>.<segment>_ms
+        // (light_fill, distance, march, accumulate, composite, field = their sum) and the frame's GPU total. The pictures stay those of the
+        // settle frames (taken before); later views' pictures may differ from a run without -fiTime (more frames), so the picture check runs
+        // without it.
+        private int timeFrames;
+        private const int TimeWarm = 16, TimeMarkerBase = 101;
+        private readonly List<string> TimeLines = new List<string>();
+
+        private IEnumerator TimeView(FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, MarchCamera pose, string id, double renderUt)
+        {
+            FieldHostRenderer.SegmentMark = (cb, k) => WeatherGpuTimer.Mark(cb, TimeMarkerBase + k);
+            var seg = new float[8];
+            var parts = new List<double>[7];
+            for (int i = 0; i < parts.Length; i++) parts[i] = new List<double>();
+            for (int i = 0; i < TimeWarm + timeFrames + 8 && parts[0].Count < timeFrames; i++)
+            {
+                HostFrame f = core.Step(World(pose, place, renderUt));
+                renderer.SetTime(renderUt);
+                renderer.Frame(Cam, f, true, true);
+                yield return Frames(1);
+                float tot;
+                int frame;
+                if (!WeatherGpuTimer.Read(seg, out tot, out frame) || i < TimeWarm) continue;
+                int s1 = FieldHostRenderer.SegLightFill, s2 = FieldHostRenderer.SegDistance, s3 = FieldHostRenderer.SegMarch;
+                int s4 = FieldHostRenderer.SegAccumulate, s5 = FieldHostRenderer.SegComposite;
+                if (seg[s1] < 0f || seg[s2] < 0f || seg[s3] < 0f || seg[s4] < 0f || seg[s5] < 0f) continue;
+                parts[0].Add(seg[s3]);
+                parts[1].Add(seg[s1]);
+                parts[2].Add(seg[s2]);
+                parts[3].Add(seg[s4]);
+                parts[4].Add(seg[s5]);
+                parts[5].Add(seg[s1] + seg[s2] + seg[s3] + seg[s4] + seg[s5]);
+                parts[6].Add(tot);
+            }
+            FieldHostRenderer.SegmentMark = null;
+            string[] names = { "march", "light_fill", "distance", "accumulate", "composite", "field", "frame_total" };
+            string line = id + " time (" + parts[0].Count + " frames, median ms):";
+            for (int i = 0; i < names.Length; i++)
+            {
+                double m = Median(parts[i]);
+                Sink.Info("fi.time." + id + "." + names[i] + "_ms", m);
+                line += " " + names[i] + " " + Fs(m, "0.00");
+            }
+            Sink.Info("fi.time." + id + ".frames", parts[0].Count);
+            TimeLines.Add(line);
+            Debug.Log("WEATHERPLAYER field-i1 " + line);
+        }
+
+        private static double Median(List<double> v)
+        {
+            if (v.Count == 0) return double.NaN;
+            var s = new List<double>(v);
+            s.Sort();
+            int n = s.Count;
+            return (n & 1) == 1 ? s[n / 2] : 0.5 * (s[n / 2 - 1] + s[n / 2]);
         }
 
         // the views' work lines for the table (field-i1.txt)
