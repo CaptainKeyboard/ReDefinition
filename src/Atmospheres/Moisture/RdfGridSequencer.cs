@@ -26,6 +26,11 @@ namespace ReDefinition.Atmospheres.Moisture
         internal int First, Count;
         // Trace: loop iterations per trajectory in this dispatch
         internal int Budget;
+        // Raster: the slice is INTERLEAVED, items First, First + Stride, First + 2 Stride, ... (Count of them). A raster's cost is not
+        // uniform over its texels (texels near many systems cost more; rdf-grid-gates 12-13: contiguous slices 0.59-0.67 ms where the
+        // steady mean is 0.16 ms, with 6 and with 12 slices alike), so every slice takes every Stride-th item and carries an equal share
+        // of the expensive regions. Every texel is computed independently, so the result does not depend on the slicing.
+        internal int Stride;
     }
 
     // THE RASTER RING (engine-free): slot = raster index mod Size; per slot the index it holds and the raster slices dispatched for it. A
@@ -149,6 +154,14 @@ namespace ReDefinition.Atmospheres.Moisture
         internal int Finished { get { return finished; } }
 
         // the item range of slice s of n over count items
+        // slice s of n over count items, interleaved: items s, s + n, s + 2n, ... (every item in exactly one slice)
+        internal static void InterleavedRange(int count, int n, int s, out int first, out int len, out int stride)
+        {
+            first = s;
+            stride = n;
+            len = s < count ? (count - s + n - 1) / n : 0;
+        }
+
         internal static void SliceRange(int count, int n, int s, out int first, out int len)
         {
             first = (int)((long)count * s / n);
@@ -210,7 +223,7 @@ namespace ReDefinition.Atmospheres.Moisture
                             done = 0;
                         }
                         w.Kind = RdfGridStepKind.Raster;
-                        SliceRange(3 * RdfGrid.RasterTexels, Ring.Slices, done, out w.First, out w.Count);
+                        InterleavedRange(3 * RdfGrid.RasterTexels, Ring.Slices, done, out w.First, out w.Count, out w.Stride);
                         return w;
                     }
                     stage = Stage.Init;

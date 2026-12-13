@@ -194,7 +194,7 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 case RdfGridStepKind.Raster:
                     BindCommon(kRaster);
-                    cb.SetComputeIntParams(cs, "_GridDispatch", s.RingSlot, s.First, s.Count, 0);
+                    cb.SetComputeIntParams(cs, "_GridDispatch", s.RingSlot, s.First, s.Count, s.Stride);
                     cb.SetComputeBufferParam(cs, kRaster, "_RdfSlots", slots);
                     cb.SetComputeBufferParam(cs, kRaster, "_GridRaster", raster);
                     cb.DispatchCompute(cs, kRaster, (s.Count + GroupSize - 1) / GroupSize, 1, 1);

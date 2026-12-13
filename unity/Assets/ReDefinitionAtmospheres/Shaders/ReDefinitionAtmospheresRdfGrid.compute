@@ -84,7 +84,8 @@ void RdfGridRaster(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
     if (i >= _GridDispatch.z) return;
-    int item = _GridDispatch.y + i;
+    // interleaved slice: item = first + i x stride (stride 0 or 1 = contiguous); see RdfGridStep.Stride
+    int item = _GridDispatch.y + i * max(_GridDispatch.w, 1);
     if (item >= 3 * GR_TEXELS) return;
     int m = item / GR_TEXELS, texel = item - m * GR_TEXELS;
     int face = texel / (GR_M * GR_M), rest = texel - face * GR_M * GR_M;

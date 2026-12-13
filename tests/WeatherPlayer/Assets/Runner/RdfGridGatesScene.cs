@@ -109,7 +109,7 @@ namespace ReDefinition.WeatherPlayer
                 var kindMs = new Dictionary<RdfGridStepKind, List<double>>();
                 foreach (RdfGridStepKind k in Enum.GetValues(typeof(RdfGridStepKind))) kindMs[k] = new List<double>();
                 double dispatchMax = 0.0;
-                int missed = 0;
+                int missed = 0, timedSeq = 0, uploadTimed = 0, uploadSlow = 0;
                 bool guardTripped = false;
                 double[] firstNodes = null;
                 var parityQ = new List<double>[14];
@@ -164,6 +164,16 @@ namespace ReDefinition.WeatherPlayer
                                 kindMs[kind].Add(sg);
                                 dispatchMax = Math.Max(dispatchMax, sg);
                                 got = true;
+                                // diagnosis of the any-frame bar: every slow cold dispatch with what it was and how many frames the read took
+                                timedSeq++;
+                                if (kind == RdfGridStepKind.Raster) { if (next.UploadPack) uploadTimed++; }
+                                if (sg > DispatchBarMs)
+                                {
+                                    if (kind == RdfGridStepKind.Raster && next.UploadPack) uploadSlow++;
+                                    table.Add("slow cold dispatch #" + timedSeq + ": " + kind + " " + Fs(sg, "0.000") + " ms, raster " + next.RasterIndex + " slot "
+                                              + next.RingSlot + " first " + next.First + " count " + next.Count + " upload " + next.UploadPack + ", read after "
+                                              + (f + 1) + " frames, frame dt " + Fs(Time.unscaledDeltaTime * 1000.0, "0.0") + " ms");
+                                }
                             }
                             if (!got) missed++;
                             if (dispatchMax > GuardMs)
@@ -199,6 +209,20 @@ namespace ReDefinition.WeatherPlayer
                         {
                             Sink.Info("rdfgrid.gpu.cold.trace_rounds", kindMs[RdfGridStepKind.Trace].Count);
                             Sink.Info("rdfgrid.gpu.cold.trace_ms_sum", kindMs[RdfGridStepKind.Trace].Sum());
+                            // which kind and which position in the cold keyframe carries the cold maximum (diagnosis of the any-frame bar)
+                            Sink.Info("rdfgrid.gpu.cold.dispatch_max_ms", dispatchMax);
+                            Sink.Info("rdfgrid.gpu.cold.upload_slices_timed", uploadTimed);
+                            Sink.Info("rdfgrid.gpu.cold.upload_slices_slow", uploadSlow);
+                            foreach (RdfGridStepKind k in new[] { RdfGridStepKind.Raster, RdfGridStepKind.Init, RdfGridStepKind.Trace, RdfGridStepKind.Upsample })
+                            {
+                                List<double> lk = kindMs[k];
+                                string kn = k.ToString().ToLowerInvariant();
+                                Sink.Info("rdfgrid.gpu.cold." + kn + ".count", lk.Count);
+                                Sink.Info("rdfgrid.gpu.cold." + kn + ".max_ms", lk.Count > 0 ? lk.Max() : double.NaN);
+                                Sink.Info("rdfgrid.gpu.cold." + kn + ".argmax", lk.Count > 0 ? lk.IndexOf(lk.Max()) : -1);
+                                Sink.Info("rdfgrid.gpu.cold." + kn + ".over_0_5", lk.Count(x => x > DispatchBarMs));
+                            }
+                            table.Add("cold keyframe trace rounds " + string.Join(" ", kindMs[RdfGridStepKind.Trace].Select(x => Fs(x, "0.000"))));
                             // ---- the steady keyframe at UT + 600 (one new raster), every dispatch timed
                             foreach (var l in kindMs.Values) l.Clear();
                             RdfSliceWork ws = Work(ut + RdfGrid.RasterSpacing, 1);
@@ -238,6 +262,7 @@ namespace ReDefinition.WeatherPlayer
                             Sink.Info("rdfgrid.gpu.keyframe_steady_dispatches", dispatches);
                             Sink.Info("rdfgrid.gpu.raster_ms", rasterMs);
                             Sink.Info("rdfgrid.gpu.trace_rounds", kindMs[RdfGridStepKind.Trace].Count);
+                            Sink.Info("rdfgrid.gpu.steady.dispatch_max_ms", kindMs.Values.Where(l => l.Count > 0).Select(l => l.Max()).DefaultIfEmpty(double.NaN).Max());
                             for (int c = 0; c < 4; c++) Sink.Info("rdfgrid.gpu.keyframe_class" + c + "_ms", total + ((1 << c) - 1) * rasterMs);
                             foreach (RdfGridStepKind k in new[] { RdfGridStepKind.Raster, RdfGridStepKind.Init, RdfGridStepKind.Trace, RdfGridStepKind.Upsample })
                             {
