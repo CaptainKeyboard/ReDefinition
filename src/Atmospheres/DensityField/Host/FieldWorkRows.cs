@@ -7,7 +7,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // kernel MarchWork (March with counters only: the same samples, ReDefinitionAtmospheresFieldMarchBody.cginc) and read back into two
     // RGBAFloat pictures:
     //   steps  (march queries N, of them with cloud, near-tap queries, loop iterations)
-    //   stats  (march queries whose density was skipped outside every material slab (lever (b)), J computed, J requested, 1 = the loop ran)
+    //   stats  (march queries whose density was skipped: 0 since the slabs-first lever (b) was reverted, a net GPU loss (MARCH-REGRESSION);
+    //          J computed, J requested, 1 = the loop ran)
     // The march's dispatch is COMPACT under the interleave (cell n, this frame's slot s: thread (i, j) marches pixel (n i + s % n, n j + s / n),
     // (W / n + 7) / 8 x (H / n + 7) / 8 groups of 8 x 8 threads). Rows per marched lattice pixel (a thread whose pixel lies in the target):
     //   samples (N), cloudy, clear (N - cloudy), skipped (of the clear), taps, j_computed, j_requested, iterations, the share of rays whose loop

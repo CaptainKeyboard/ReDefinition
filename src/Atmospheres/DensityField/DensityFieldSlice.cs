@@ -410,25 +410,6 @@ namespace ReDefinition.Atmospheres.DensityField
         private readonly float[] map4 = new float[4], warp4 = new float[4], sa = new float[4], sb = new float[4], fh = new float[4];
         // P17: the vertical map's read at the sample and its cell ranges
         private readonly float[] vert4 = new float[4], vLo4 = new float[4], vHi4 = new float[4], vDh2 = new float[2];
-        // S0 P20 R4 lever (b): SampleDome's per-type slabs of the current sample (evaluated before the density, reused by the clear block)
-        private readonly bool[] slabOn = new bool[2];
-        private readonly float[] slabLo = new float[2], slabHi = new float[2];
-        private readonly CeilingCell[] slabCell = new CeilingCell[2];
-        // S0 P20 R4 LEVER (b) (twin of CloudFieldDome.cginc FieldSampleDome): a sample outside every slab skips its density loop. MEASUREMENT
-        // switch (tests; the product leaves it on): false = the order before R4 (the density, then the slabs on a clear result).
-        internal bool SlabSkipOn = true;
-        // samples whose density loop was skipped (the CPU work count)
-        internal long SlabSkips, SlabFirstCloudy;
-        // the last SampleDome of the ray was clear (GPU g_fsPrevClear; FieldRayMarch sets it true at every ray's start)
-        internal bool SlabPrevClear = true;
-        // S0 P20 R4 LEVER (a) (twin of the GPU's cell bake): the per-cell covers and vertical ranges, read by SampleDome while they serve the
-        // current Map and Vertical (BakeCells after a new map; null = read per sample, the same values)
-        internal Terrain.FieldCellTable Cells;
-
-        internal void BakeCells()
-        {
-            Cells = new Terrain.FieldCellTable(Map, Vertical);
-        }
 
         private readonly int heapSize, tileSize;
 
@@ -2988,16 +2969,7 @@ namespace ReDefinition.Atmospheres.DensityField
             float wv = Math.Min(wF, VerticalFilterMaxM);
             var q = new QueryResult();
             float cuMin, cuMax, scMin, scMax, edgeM;
-            // S0 P20 R4 lever (a): the cell's covers from the cell table when it serves this map (the same values), else read here
-            Terrain.FieldCellTable table = Cells != null && Cells.Serves(Map, Vertical) ? Cells : null;
-            int cellK = -1;
-            if (table != null)
-            {
-                cellK = table.Cell(px, py);
-                table.Covers(cellK, out cuMin, out cuMax, out scMin, out scMax);
-                edgeM = Map.CellEdgeM(px, py);
-            }
-            else Map.CellBound(px, py, out cuMin, out cuMax, out scMin, out scMax, out edgeM);
+            Map.CellBound(px, py, out cuMin, out cuMax, out scMin, out scMax, out edgeM);
             // the empty-field measurement (the GPU's _FsMeasure.y = 1: every map cover 0)
             if (MeasureEmpty)
             {
@@ -3013,68 +2985,21 @@ namespace ReDefinition.Atmospheres.DensityField
                 float r0 = exit ? EmptyCellExitM(px, py, vx, vy) : edgeM / Math.Max(hz, 1e-3f);
                 clearM = r0 >= 0f && r0 < float.PositiveInfinity ? Math.Min(r0, exit ? EmptyClearMaxM : ClearMaxM) : 0f;
                 clearM = Math.Max(clearM, LiftStepM(px, py, pz, vz, hz, w));
-                SlabPrevClear = true;
                 return ProceduralQuery.Combine(new QueryResult(), 0f, 0f);
             }
             bool anyBound = false;
-            Terrain.FieldVerticalMap vm = Vertical;
-            // S0 P20 R4 LEVER (b) THE SLABS FIRST (twin of CloudFieldDome.cginc FieldSampleDome): per type in the cell the clear distance's
-            // slab [lo, hi] (the layer test's band at the clear distance's largest footprint, the dome ceiling of the cell's covers, carried
-            // through the vertical map's cell ranges), evaluated BEFORE the density; outside every slab the sample has no density (the clear
-            // ball's premise at its own centre), so the density loop is skipped (SlabSkipOn; the measurement modes keep it: a forced cover or
-            // position, the knob fs7form, whose GPU kernel keeps the old order). The clear block below reuses the slabs.
-            float wHi = w + ClearFootSlope * ClearMaxM;
-            if (vm != null)
-            {
-                if (table != null) table.Ranges(cellK, vLo4, vHi4, vDh2);
-                else vm.CellRange(px, py, vLo4, vHi4, vDh2);
-            }
-            float topMax = float.MinValue, slabClear = float.PositiveInfinity;
-            for (int ti = 0; ti < Types.Length; ti++)
-            {
-                FieldType t = Types[ti];
-                float fMin = ti == 0 ? cuMin : scMin, fMax = ti == 0 ? cuMax : scMax;
-                if (ForcedCover != null) fMin = fMax = ForcedCover[ti];
-                slabOn[ti] = fMax > 0f;
-                if (!slabOn[ti])
-                    continue;
-                anyBound = true;
-                float bv = Math.Max(t.BandM, VStepFactor * delta * Math.Abs(vz)), bl = LayerBandM(bv, wHi, hz);
-                float lo = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl, hi = t.TopM + 0.5f * bl;
-                // P17 fix round: the lifted cell step's top: the layer top without the dome ceiling (which holds at wHi only), its band at
-                // the footprint after EmptyClearMaxM, carried to the cell's real material top
-                if (vm != null) topMax = Math.Max(topMax, TypeMaterialTopM(ti, t, bv, lo, w, hz, vm));
-                // FS9 (5b): the map cell's ceiling part from the baked table (as the GPU's _FsCeil); a forced cover (tests) computes it
-                bool baked = !(Fs7DomeForm || ForcedCover != null);
-                CeilingCell cell = baked ? CeilingCellBaked(ti, CoverByte(fMin), CoverByte(fMax)) : CeilingCellOf(t, fMin, fMax);
-                float ceil = Fs7DomeForm ? CeilingM(t, fMin, fMax, wHi, delta * Math.Abs(vz), hz) : CeilingFrom(t, cell, wHi, delta * Math.Abs(vz), hz);
-                hi = Math.Min(hi, ceil);
-                slabCell[ti] = cell;
-                if (vm != null)
-                {
-                    float rLo, rHi;
-                    vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hi, out rLo, out rHi);
-                    lo = rLo;
-                    hi = rHi;
-                }
-                slabLo[ti] = lo;
-                slabHi[ti] = hi;
-                slabClear = Math.Min(slabClear, Math.Max(pz < lo ? lo - pz : (pz > hi ? pz - hi : 0f), 0f));
-            }
-            // the order as the GPU's: the skip only after a clear sample of the ray (SlabPrevClear; the values are the same in either order)
-            bool skip = SlabSkipOn && SlabPrevClear && ForcedCover == null && !UseForcedQ && !Fs7DomeForm && anyBound && slabClear > 0f;
-            if (skip) SlabSkips++;
             // P17 THE VERTICAL MAP (Terrain.FieldVerticalMap; twin of FieldSampleDome's _FsVert read): the type frame height z_t = the terrain
             // transform's inverse of pz minus the type's base offset, both read bilinearly at the sample; below the real ground no density
+            Terrain.FieldVerticalMap vm = Vertical;
             bool rock = false;
             float zEff = pz;
-            if (vm != null && !skip)
+            if (vm != null)
             {
                 vm.Sample(px, py, vert4);
                 rock = WeatherState.TerrainTransform.Rock(pz, vert4[Terrain.FieldVerticalMap.ChH], vert4[Terrain.FieldVerticalMap.ChD]);
                 zEff = WeatherState.TerrainTransform.Inverse(pz, vert4[Terrain.FieldVerticalMap.ChH], vert4[Terrain.FieldVerticalMap.ChD], vm.BlendDepthM);
             }
-            for (int ti = 0; ti < Types.Length && !skip; ti++)
+            for (int ti = 0; ti < Types.Length; ti++)
             {
                 FieldType t = Types[ti];
                 float cover = map4[ti];
@@ -3129,39 +3054,52 @@ namespace ReDefinition.Atmospheres.DensityField
                 q.Count++;
             }
             CoverageSample x = ProceduralQuery.Combine(q, 0f, 0f);
-            // the lever's overhead: a cloudy sample whose slabs were evaluated first (after a clear one)
-            if (SlabSkipOn && SlabPrevClear && anyBound && x.CVol > 0f) SlabFirstCloudy++;
-            SlabPrevClear = !(x.CVol > 0f);
             if (!(x.CVol > 0f))
             {
                 // per type in the cell: the vertical distance to its slab [lo, top], top = min(TopM + band / 2, the dome ceiling of the cell's
                 // covers at the largest footprint of the clear distance), band the layer test's (LayerBandM at that footprint); the ball is
                 // clear of the type outside the slab
                 float clear = float.PositiveInfinity;
-                float liftCell = 0f;
-                // the slabs evaluated before the density (lever (b)); P17: carried through the vertical map's cell ranges
+                float wHi = w + ClearFootSlope * ClearMaxM;
+                // P17: with the vertical map the type-frame slab [lo, hi] is carried to the real interval that holds it anywhere in the map
+                // cell (TerrainTransform.SlabBound over the cell's four texels; twin TtSlabBound with the _FsVert gathers)
+                if (vm != null) vm.CellRange(px, py, vLo4, vHi4, vDh2);
+                float topMax = float.MinValue, liftCell = 0f;
                 for (int ti = 0; ti < Types.Length; ti++)
                 {
                     FieldType t = Types[ti];
                     float fMin = ti == 0 ? cuMin : scMin, fMax = ti == 0 ? cuMax : scMax;
                     if (ForcedCover != null) fMin = fMax = ForcedCover[ti];
-                    if (!slabOn[ti])
+                    if (!(fMax > 0f))
                         continue;
-                    float lo = slabLo[ti], hi = slabHi[ti];
+                    float bv = Math.Max(t.BandM, VStepFactor * delta * Math.Abs(vz)), bl = LayerBandM(bv, wHi, hz);
+                    float lo = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl, hi = t.TopM + 0.5f * bl;
+                    // P17 fix round: the lifted cell step's top: the layer top without the dome ceiling (which holds at wHi only), its band at
+                    // the footprint after EmptyClearMaxM, carried to the cell's real material top
+                    if (vm != null) topMax = Math.Max(topMax, TypeMaterialTopM(ti, t, bv, lo, w, hz, vm));
+                    // FS9 (5b): the map cell's ceiling part from the baked table (as the GPU's _FsCeil); a forced cover (tests) computes it
+                    bool baked = !(Fs7DomeForm || ForcedCover != null);
+                    CeilingCell cell = baked ? CeilingCellBaked(ti, CoverByte(fMin), CoverByte(fMax)) : CeilingCellOf(t, fMin, fMax);
+                    float ceil = Fs7DomeForm ? CeilingM(t, fMin, fMax, wHi, delta * Math.Abs(vz), hz) : CeilingFrom(t, cell, wHi, delta * Math.Abs(vz), hz);
+                    hi = Math.Min(hi, ceil);
                     // FS10 (4) the local ceiling over a ball of radius rL (inside the map cell) from the sample's own read
                     float hiL = float.PositiveInfinity, rL = 0f;
                     if (LocalCeilingOn && !Fs7DomeForm && localOk[ti])
                     {
-                        float bv = Math.Max(t.BandM, VStepFactor * delta * Math.Abs(vz)), bl = LayerBandM(bv, wHi, hz);
-                        float loT = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl;
                         rL = Math.Min(edgeM, LocalCeilingRadiusM);
-                        hiL = LocalCeilingM(t, slabCell[ti], fMin, fMax, localM[ti], localA[ti], localLod[ti], rL, wHi, delta * Math.Abs(vz), hz);
-                        if (vm != null && !float.IsPositiveInfinity(hiL))
+                        hiL = LocalCeilingM(t, cell, fMin, fMax, localM[ti], localA[ti], localLod[ti], rL, wHi, delta * Math.Abs(vz), hz);
+                    }
+                    if (vm != null)
+                    {
+                        float rLo, rHi, dummy, rHiL;
+                        vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hi, out rLo, out rHi);
+                        if (!float.IsPositiveInfinity(hiL))
                         {
-                            float dummy, rHiL;
-                            vm.MaterialSlab(ti, vLo4, vHi4, vDh2, loT, hiL, out dummy, out rHiL);
+                            vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hiL, out dummy, out rHiL);
                             hiL = rHiL;
                         }
+                        lo = rLo;
+                        hi = rHi;
                     }
                     float ct = pz < lo ? lo - pz : (pz > hi ? pz - hi : (pz > hiL ? Math.Min(pz - hiL, rL) : 0f));
                     clear = Math.Min(clear, Math.Max(ct, 0f));

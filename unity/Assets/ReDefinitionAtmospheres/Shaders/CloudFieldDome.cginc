@@ -927,166 +927,42 @@ float FieldMapCellExit(float2 xy, float2 u)
                FieldAxisExit(f.y * _FsMapInfo.x, (1.0 - f.y) * _FsMapInfo.x, u.y, eps));
 }
 
-// S0 P20 R4 LEVER (a) THE CELL BAKE'S BODY (kernel CellBake): the gathers of the bilinear cell whose lower-left texel index is i0 (the
-// clamp sampler's 2 x 2 at uv = (i0 + 1) / n) and their minima and maxima, the expressions the march evaluated per clear sample before R4.
-void FieldCellGather(float2 i0, out float4 cover, out float4 vLo, out float4 vHi, out float2 vDh)
-{
-    float2 uv = (i0 + 1.0) / _FsMapInfo.yz;
-    float4 cu = _FsMap.GatherRed(fs_point_clamp_sampler, uv);
-    float4 sc = _FsMap.GatherGreen(fs_point_clamp_sampler, uv);
-    cover = float4(max(max(cu.x, cu.y), max(cu.z, cu.w)), max(max(sc.x, sc.y), max(sc.z, sc.w)),
-                   min(min(cu.x, cu.y), min(cu.z, cu.w)), min(min(sc.x, sc.y), min(sc.z, sc.w)));
-    float4 r0 = _FsVert.GatherRed(fs_point_clamp_sampler, uv), r1 = _FsVert.GatherGreen(fs_point_clamp_sampler, uv);
-    float4 r2 = _FsVert.GatherBlue(fs_point_clamp_sampler, uv), r3 = _FsVert.GatherAlpha(fs_point_clamp_sampler, uv);
-    vLo = float4(min(min(r0.x, r0.y), min(r0.z, r0.w)), min(min(r1.x, r1.y), min(r1.z, r1.w)),
-                 min(min(r2.x, r2.y), min(r2.z, r2.w)), min(min(r3.x, r3.y), min(r3.z, r3.w)));
-    vHi = float4(max(max(r0.x, r0.y), max(r0.z, r0.w)), max(max(r1.x, r1.y), max(r1.z, r1.w)),
-                 max(max(r2.x, r2.y), max(r2.z, r2.w)), max(max(r3.x, r3.y), max(r3.z, r3.w)));
-    float4 e0 = r0 - r2, e1 = r1 - r2;
-    vDh = float2(min(min(e0.x, e0.y), min(e0.z, e0.w)), min(min(e1.x, e1.y), min(e1.z, e1.w)));
-}
-
-// The bake's texel of the cell around the sample's texel coordinate floor i0 (clamped: beyond the map the clamp sampler's gathers repeat the
-// border cells, index 0 and n).
-int3 FieldCellIndex(float2 i0)
-{
-    return int3(clamp(i0 + 1.0, 0.0, _FsMapInfo.yz), 0);
-}
-
-// S0 P20 R4 LEVER (b) THE SLABS FIRST (twin DensityFieldSlice.SampleDome, SlabSkipOn): a march query (clearWanted) evaluates the clear
-// distance's slabs [lo, hi] of the types in the map cell BEFORE the density: the real interval that can hold the type's material anywhere in
-// the cell (the layer test's band at the largest footprint of the clear distance, the dome ceiling of the cell's covers, the vertical map's
-// cell ranges through TtMaterialBound), the bound the clear ball already rests on. A sample outside every slab has no density (the ball's
-// premise at its own centre, at its own footprint and step), so its density work (FieldMap, FieldVert, FieldAdvQ, FieldDomeShare) is skipped
-// and its clear distance comes from the same slabs; inside a slab the density runs as before and a clear result reuses the slabs. The slabs
-// come first only after a clear march query of the ray (g_fsPrevClear; inside cloud the order before R4). The sample positions, densities
-// and clear distances are the product's by construction in either order; taps, the fill and the probes without a clear distance keep the old
-// order.
 float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWanted, out float clearM)
 {
     clearM = 0.0;
-    float4 m = 0.0;
+    float4 m = FieldMap(p.xy);
     float keep = _FsMeasure.y > 0.5 ? 0.0 : 1.0;
+    m.xy *= keep;
     float w = max(max(wF, 0.25 * delta), 1e-6);
     float wv = min(wF, _FqVertical.x);
     FqResult qr;
     qr.count = 0;
     qr.p0 = (FqPart)0;
     qr.p1 = (FqPart)0;
-    bool staged = false;
-    float2 bound = 0.0, boundLo = 0.0;
+    bool anyBound = false, staged = false;
+    float2 bound = float2(m.x, m.y), boundLo = bound;
     float edge = 0.0;
     // the dome N's vertical overlap length (nested sections; twin DensityFieldSlice.OverlapLengthM); 0 = the march's global L_v
     g_fsLv = _FsBillowInfo.w > 0.0 ? _FsBillowInfo.w : _MarchOverlap.x;
-    [branch]
     if (clearWanted)
     {
         float2 g = (p.xy - _FsMapRect.xy) / _FsMapInfo.x - 0.5;
         float2 i0 = floor(g);
-        // lever (a): the cell's cover range from the bake (the gathers' values)
-        float4 cc = _FsCellMap.Load(FieldCellIndex(i0));
-        bound = cc.xy * keep;
-        boundLo = cc.zw * keep;
+        float2 uv = (i0 + 1.0) / _FsMapInfo.yz;
+        float4 cu = _FsMap.GatherRed(fs_point_clamp_sampler, uv);
+        float4 sc = _FsMap.GatherGreen(fs_point_clamp_sampler, uv);
+        bound = float2(max(max(cu.x, cu.y), max(cu.z, cu.w)), max(max(sc.x, sc.y), max(sc.z, sc.w))) * keep;
+        boundLo = float2(min(min(cu.x, cu.y), min(cu.z, cu.w)), min(min(sc.x, sc.y), min(sc.z, sc.w))) * keep;
         float2 fr = g - i0;
         edge = _FsMapInfo.x * min(min(fr.x, 1.0 - fr.x), min(fr.y, 1.0 - fr.y));
     }
-    else
-    {
-        m = FieldMap(p.xy);
-        m.xy *= keep;
-        bound = float2(m.x, m.y);
-        boundLo = bound;
-    }
-    // FS10 (3) EARLY-OUT: no genus in the cell (every gathered cover 0): no genus loop runs (no cloud; the clear distance below is the ray's
-    // exit from the cell (FS11 (d))); twin DensityFieldSlice.SampleDome's early return. A type with cover in the cell is "bound" (nTypes > 0).
+    // FS10 (3) EARLY-OUT: no genus in the cell (every gathered cover 0): both genus loops run no iteration (no cloud; the clear distance
+    // below is the ray's exit from the cell (FS11 (d)), anyBound false); twin DensityFieldSlice.SampleDome's early return
     int nTypes = max(bound.x, bound.y) > 0.0 ? FS_TYPES : 0;
-    bool vertOn = _FsVertInfo.x > 0.5;
-    // lever (b): the clear distance's slabs before the density (the expressions of the clear block before R4)
-    float clear = 1e30;
-    float topMax = -1e30;   // the highest real material top of the cell's types (the lifted cell step)
-    // THE ORDER (a scheduling choice: either order gives the same values): the slabs first only after a clear march query of this ray
-    // (g_fsPrevClear), where a skip is likely; inside cloud the density first and the slabs only on a clear result, as before R4, so a run
-    // of cloudy samples pays nothing for the lever. One call site each: phase 0 the slabs first, 1 the density, 2 the slabs after a clear
-    // result.
-    bool slabsFirst = clearWanted && nTypes > 0 && g_fsPrevClear;
-    bool skip = false;
-    float4 s = 0.0;
-    [loop]
-    for (int ph = slabsFirst ? 0 : 1; ph < 3; ph++)
-    {
-    [branch]
-    if (ph != 1)
-    {
-        // per type in the cell: the vertical distance to its slab [lo, top], top = min(TopM + band / 2, the dome ceiling of the cell's covers
-        // at the largest footprint a march sample inside the clear distance can have, w + dw/dt x the cap), band the layer test's at that
-        // footprint; outside the slab the ball is clear of the genus (twin DensityFieldSlice.SampleDome)
-        float stepV = delta * abs(v.z);
-        float wHi = w + MarchFootprint(1.0) * _FsClear.y;
-        // P17: the vertical map's ranges over the map cell (the four texels; twin FieldVerticalMap.CellRange; lever (a): from the bake): the
-        // type-frame slab is carried to the real interval that holds it anywhere in the cell (TtSlabBound; twin FieldVerticalMap.RealSlab)
-        float4 vLo = 0.0, vHi = 0.0;
-        float2 vDh = 0.0;   // per type the cell minimum of (delta_t - h_eff) (twin FieldVerticalMap.CellRange's dhMin)
-        [branch]
-        if (vertOn)
-        {
-            int3 ci = FieldCellIndex(floor((p.xy - _FsMapRect.xy) / _FsMapInfo.x - 0.5));
-            vLo = _FsCellVLo.Load(ci);
-            vHi = _FsCellVHi.Load(ci);
-            vDh = _FsCellVDh.Load(ci);
-        }
-        [loop]
-        for (int ct = 0; ct < nTypes; ct++)
-        {
-            float cb = ct == 0 ? bound.x : bound.y;
-            if (cb > 0.0)
-            {
-                float4 lay = _FsLayer[ct];
-                float bv = max(_FsDome[ct * FS_DOME_ROWS + 2].z, _FsFootBand.y * stepV);
-                float bl = max(bv, _FsFootBand.z * wHi * length(v.xy));
-                float lo = lay.x - FS_LUMP_CLAMP * _FsDome[ct * FS_DOME_ROWS + 2].x - 0.5 * bl;
-                // P17 fix round: the lifted cell step's top (twin DensityFieldSlice.SampleDome): the layer top without the dome ceiling, its
-                // band at the footprint after FS_EMPTY_CLEAR_MAX_M, carried to the cell's real material top
-                [branch]
-                if (vertOn)
-                {
-                    float blL = max(bv, _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy));
-                    float2 rsL = TtMaterialBound(lo, lay.y + 0.5 * blL, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
-                                                 ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
-                    topMax = max(topMax, rsL.y);
-                }
-                // _FsMeasure.w = 1: the ceiling off (FS9 diagnosis cell recon_9_ceiloff; 0 in the product)
-                float hi = _FsMeasure.w > 0.5 ? lay.y + 0.5 * bl
-                    : min(lay.y + 0.5 * bl, FieldDomeCeiling(ct, ct == 0 ? boundLo.x : boundLo.y, cb, wHi, stepV, length(v.xy)));
-                if (vertOn)
-                {
-                    float2 rs = TtMaterialBound(lo, hi, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
-                                                ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
-                    lo = rs.x;
-                    hi = rs.y;
-                }
-                clear = min(clear, max(p.z < lo ? lo - p.z : (p.z > hi ? p.z - hi : 0.0), 0.0));
-            }
-        }
-        if (ph == 2) break;
-        // outside every slab of the cell's types (clear > 0): no density, the density work is skipped
-        skip = clear > 0.0;
-#if defined(MARCH_WORK_COUNT)
-        if (skip) g_workSkipped += 1.0;
-#endif
-    }
-    else
-    {
-    [branch]
-    if (nTypes > 0 && !skip)
-    {
-    if (clearWanted)
-    {
-        m = FieldMap(p.xy);
-        m.xy *= keep;
-    }
     // S0 P17 THE VERTICAL MAP (twin DensityFieldSlice.SampleDome / FieldVerticalMap): the type frame height = TtInverse(p.z) - delta_t, read
     // bilinearly at the sample; below the real ground no density. Off (_FsVertInfo.x 0): p.z, the ground _FqVertical.y.
-    float4 vm = FieldVert(p.xy);
+    float4 vm = nTypes > 0 ? FieldVert(p.xy) : float4(0.0, 0.0, _FqVertical.y, 0.0);
+    bool vertOn = _FsVertInfo.x > 0.5;
     bool rock = vertOn && TtRock(p.z, vm.z, vm.w);
     float zEff = vertOn ? TtInverse(p.z, vm.z, vm.w, _FsVertInfo.y) : p.z;
     // a real loop over the genera: one inlined copy of FieldDomeShare per call site instead of FS_TYPES (about two thirds of the compiled
@@ -1098,6 +974,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         float cb = type == 0 ? bound.x : bound.y;
         if (cb > 0.0)
         {
+            anyBound = true;
             float4 lay = _FsLayer[type];
             float stepV = delta * abs(v.z);
             float bv = max(_FsDome[type * FS_DOME_ROWS + 2].z, _FsFootBand.y * stepV);
@@ -1142,19 +1019,67 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
             }
         }
     }
-    }
-    s = FieldQueryCombine(qr, 0.0, 0.0);
-    // the slabs are still needed only after a clear result of a march query that did not evaluate them first
-    if (slabsFirst || !(clearWanted && nTypes > 0 && !(s.x > 0.0))) break;
-    }
-    }
-    // the next march query of this ray takes the slabs first when this one was clear (taps and the fill leave the order alone)
-    if (clearWanted) g_fsPrevClear = !(s.x > 0.0);
-    // a type with cover in the cell (FS10 (3): nTypes > 0 exactly when one is)
-    bool anyBound = nTypes > 0;
+    float4 s = FieldQueryCombine(qr, 0.0, 0.0);
     if (clearWanted && !(s.x > 0.0))
     {
-        // the clear distance from the slabs evaluated above (lever (b))
+        // per type in the cell: the vertical distance to its slab [lo, top], top = min(TopM + band / 2, the dome ceiling of the cell's covers
+        // at the largest footprint a march sample inside the clear distance can have, w + dw/dt x the cap), band the layer test's at that
+        // footprint; outside the slab the ball is clear of the genus (twin DensityFieldSlice.SampleDome)
+        float clear = 1e30;
+        float stepV = delta * abs(v.z);
+        float wHi = w + MarchFootprint(1.0) * _FsClear.y;
+        // P17: the vertical map's ranges over the map cell (the four texels; twin FieldVerticalMap.CellRange): the type-frame slab is carried
+        // to the real interval that holds it anywhere in the cell (TtSlabBound; twin FieldVerticalMap.RealSlab)
+        float4 vLo = 0.0, vHi = 0.0;
+        float2 vDh = 0.0;   // per type the cell minimum of (delta_t - h_eff) (twin FieldVerticalMap.CellRange's dhMin)
+        float topMax = -1e30;   // the highest real material top of the cell's types (the lifted cell step)
+        [branch]
+        if (vertOn && nTypes > 0)
+        {
+            float2 gv = (p.xy - _FsMapRect.xy) / _FsMapInfo.x - 0.5;
+            float2 uvv = (floor(gv) + 1.0) / _FsMapInfo.yz;
+            float4 r0 = _FsVert.GatherRed(fs_point_clamp_sampler, uvv), r1 = _FsVert.GatherGreen(fs_point_clamp_sampler, uvv);
+            float4 r2 = _FsVert.GatherBlue(fs_point_clamp_sampler, uvv), r3 = _FsVert.GatherAlpha(fs_point_clamp_sampler, uvv);
+            vLo = float4(min(min(r0.x, r0.y), min(r0.z, r0.w)), min(min(r1.x, r1.y), min(r1.z, r1.w)),
+                         min(min(r2.x, r2.y), min(r2.z, r2.w)), min(min(r3.x, r3.y), min(r3.z, r3.w)));
+            vHi = float4(max(max(r0.x, r0.y), max(r0.z, r0.w)), max(max(r1.x, r1.y), max(r1.z, r1.w)),
+                         max(max(r2.x, r2.y), max(r2.z, r2.w)), max(max(r3.x, r3.y), max(r3.z, r3.w)));
+            float4 e0 = r0 - r2, e1 = r1 - r2;
+            vDh = float2(min(min(e0.x, e0.y), min(e0.z, e0.w)), min(min(e1.x, e1.y), min(e1.z, e1.w)));
+        }
+        [loop]
+        for (int ct = 0; ct < nTypes; ct++)
+        {
+            float cb = ct == 0 ? bound.x : bound.y;
+            if (cb > 0.0)
+            {
+                float4 lay = _FsLayer[ct];
+                float bv = max(_FsDome[ct * FS_DOME_ROWS + 2].z, _FsFootBand.y * stepV);
+                float bl = max(bv, _FsFootBand.z * wHi * length(v.xy));
+                float lo = lay.x - FS_LUMP_CLAMP * _FsDome[ct * FS_DOME_ROWS + 2].x - 0.5 * bl;
+                // P17 fix round: the lifted cell step's top (twin DensityFieldSlice.SampleDome): the layer top without the dome ceiling, its
+                // band at the footprint after FS_EMPTY_CLEAR_MAX_M, carried to the cell's real material top
+                [branch]
+                if (vertOn)
+                {
+                    float blL = max(bv, _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy));
+                    float2 rsL = TtMaterialBound(lo, lay.y + 0.5 * blL, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
+                                                 ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
+                    topMax = max(topMax, rsL.y);
+                }
+                // _FsMeasure.w = 1: the ceiling off (FS9 diagnosis cell recon_9_ceiloff; 0 in the product)
+                float hi = _FsMeasure.w > 0.5 ? lay.y + 0.5 * bl
+                    : min(lay.y + 0.5 * bl, FieldDomeCeiling(ct, ct == 0 ? boundLo.x : boundLo.y, cb, wHi, stepV, length(v.xy)));
+                if (vertOn)
+                {
+                    float2 rs = TtMaterialBound(lo, hi, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
+                                                ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
+                    lo = rs.x;
+                    hi = rs.y;
+                }
+                clear = min(clear, max(p.z < lo ? lo - p.z : (p.z > hi ? p.z - hi : 0.0), 0.0));
+            }
+        }
         float r = 0.0;
         if (anyBound) r = min(clear, edge);
         else r = FieldMapCellExit(p.xy, v.xy);   // FS11 (d): an empty cell, clear to the ray's exit from it

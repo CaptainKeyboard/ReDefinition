@@ -30,7 +30,6 @@
 //   MarchLightCount  March with the light's counters (FS_LIGHT_COUNT): _MarchSteps gets the counts (_FsMeasure.z <= 1.5) or the
 //               per-cascade reads (> 1.5) instead of the step bounds (CloudFieldLight.cginc); not timed.
 //   MarchWork   (S0 P20 R4) March with the work counters: _MarchSteps / _MarchStats get the work rows (FieldWorkRows); not timed.
-//   CellBake    (S0 P20 R4, lever (a)) the per-cell cover and vertical-map ranges (_FsCell*) from the map's gathers, once per weather build.
 // The form-knob kernels (MarchFs5, LightFillFs5, MarchFs7Form, LightFillFs7Form) are in a test asset of the weather player.
 
 #pragma kernel March
@@ -41,7 +40,6 @@
 #pragma kernel LightProbe
 #pragma kernel MarchLightCount FS_LIGHT_COUNT
 #pragma kernel MarchWork FS_LIGHT_COUNT MARCH_WORK_COUNT
-#pragma kernel CellBake
 
 #include "ReDefinitionAtmospheresFieldMarchBody.cginc"
 
@@ -52,27 +50,6 @@
 void MarchWork(uint3 id : SV_DispatchThreadID)
 {
     MarchBody(id);
-}
-
-// S0 P20 R4 LEVER (a) CellBake (CloudDensityField.cginc _FsCell*; twin FieldCellTable): thread (i, j) bakes the bilinear cell with lower-left
-// texel (i - 1, j - 1), i in [0, nx], j in [0, ny], from the gathers FieldCellGather makes (the march's per-sample gathers before R4).
-// Dispatched once per weather build (FieldHostRenderer.Bind / UpdateWeather).
-RWTexture2D<float4> _FsCellMapOut;
-RWTexture2D<float4> _FsCellVLoOut;
-RWTexture2D<float4> _FsCellVHiOut;
-RWTexture2D<float2> _FsCellVDhOut;
-
-[numthreads(8, 8, 1)]
-void CellBake(uint3 id : SV_DispatchThreadID)
-{
-    if ((float)id.x > _FsMapInfo.y || (float)id.y > _FsMapInfo.z) return;
-    float4 cover, vLo, vHi;
-    float2 vDh;
-    FieldCellGather((float2)id.xy - 1.0, cover, vLo, vHi, vDh);
-    _FsCellMapOut[id.xy] = cover;
-    _FsCellVLoOut[id.xy] = vLo;
-    _FsCellVHiOut[id.xy] = vHi;
-    _FsCellVDhOut[id.xy] = vDh;
 }
 
 // the relative depth difference within which a lattice sample counts for a pixel, and the history's d_c change that rejects it

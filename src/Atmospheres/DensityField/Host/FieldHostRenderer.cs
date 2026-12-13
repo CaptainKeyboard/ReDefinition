@@ -247,11 +247,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             kAccum = cs.FindKernel("Accumulate");
             kFill = cs.FindKernel("LightFill");
             kWork = cs.HasKernel(WorkKernel) ? cs.FindKernel(WorkKernel) : -1;
-            cells = FieldCellBake.For(cs);
         }
-
-        // S0 P20 R4 LEVER (a) the per-cell bake of the map and the vertical map (FieldCellBake), redone at every weather build
-        private readonly FieldCellBake cells;
 
         // the kernels that run the march body (March, and MarchWork when the bundle has it): the same resources
         private int[] MarchKernels
@@ -259,8 +255,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             get { return kWork >= 0 ? new[] { kMarch, kWork } : new[] { kMarch }; }
         }
 
-        // the kernels that read the cell bake (FieldSampleDome; Accumulate and LightFill bind it as well, unread there)
-        private int[] CellKernels
+        // the kernels that bind the weather map, the vertical map and the lift tiles (the march kernels, Accumulate, LightFill)
+        private int[] MapKernels
         {
             get { return kWork >= 0 ? new[] { kMarch, kWork, kAccum, kFill } : new[] { kMarch, kAccum, kFill }; }
         }
@@ -270,11 +266,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             ComputeShader c = AtmosphereShaders.GetCompute(ComputeName, out error);
             if (c == null) return null;
-            if (!c.HasKernel(FieldCellBake.KernelName))
-            {
-                error = "the bundle's " + ComputeName + " predates S0 P20 R4 (no " + FieldCellBake.KernelName + " kernel): rebuild the bundle";
-                return null;
-            }
             Shader s = AtmosphereShaders.Get(CompositeName, out error);
             if (s == null) return null;
             string formats = FormatProblem();
@@ -331,7 +322,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             owned.Add(mapTex);
             cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
             cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
-            foreach (int kern in CellKernels)
+            foreach (int kern in MapKernels)
                 cs.SetTexture(kern, "_FsMap", mapTex);
             // S0 P17 the vertical map (_FsVert, _FsVertInfo; a 1 x 1 stand-in with the map off when the field has none)
             vertTex = VerticalTexture(f, out vertInfo, true);
@@ -339,14 +330,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Vector4 liftInfo;
             liftTex = LiftTexture(f, out liftInfo, true);
             owned.Add(liftTex);
-            foreach (int kern in CellKernels)
+            foreach (int kern in MapKernels)
             {
                 cs.SetTexture(kern, "_FsVert", vertTex);
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
-            // S0 P20 R4 lever (a): the cells of this map and vertical map
-            cells.Bake(mapTex, vertTex, m.Nx, m.Ny, CellKernels);
             // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
             vertApplied = !(VerticalMapOn && f.Vertical != null);
             ApplyVerticalSwitch();
@@ -409,15 +398,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             else Replace(ref vertTex, VerticalTexture(field, out vertInfo, true));
             if (vm != null && vm.Lift != null && Refill(liftTex, vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, vm.Lift)) liftInfo = LiftInfo(vm);
             else Replace(ref liftTex, LiftTexture(field, out liftInfo, true));
-            foreach (int kern in CellKernels)
+            foreach (int kern in MapKernels)
             {
                 cs.SetTexture(kern, "_FsMap", mapTex);
                 cs.SetTexture(kern, "_FsVert", vertTex);
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
-            // S0 P20 R4 lever (a): the cells of the new map and vertical map (the march reads them from the next dispatch on)
-            cells.Bake(mapTex, vertTex, m.Nx, m.Ny, CellKernels);
             // the switch's state with the new map (a field that gained or lost its vertical map switches here)
             bool on = VerticalMapOn && field.Vertical != null;
             if (on && vertApplied)
@@ -1033,7 +1020,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             Detach();
             ReleaseTargets();
-            if (cells != null) cells.Dispose();
             foreach (UnityEngine.Object o in owned)
                 if (o != null) UnityEngine.Object.Destroy(o);
             owned.Clear();

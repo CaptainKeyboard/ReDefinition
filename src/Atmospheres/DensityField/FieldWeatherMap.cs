@@ -447,15 +447,6 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
             return r;
         }
 
-        // CellBound's edge distance alone (S0 P20 R4: the covers then come from the cell table, Terrain.FieldCellTable).
-        internal float CellEdgeM(float x, float y)
-        {
-            float gx = (x - OriginXM) / TexelM - 0.5f, gy = (y - OriginYM) / TexelM - 0.5f;
-            int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy);
-            float fx = gx - i0, fy = gy - j0;
-            return TexelM * Math.Min(Math.Min(fx, 1f - fx), Math.Min(fy, 1f - fy));
-        }
-
         // The same with the smallest cover of each type over the four texels (a lower bound of the bilinear cover in the cell).
         internal void CellBound(float x, float y, out float cuMin, out float cuMax, out float scMin, out float scMax, out float edgeM)
         {
