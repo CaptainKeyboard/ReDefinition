@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.I1Input;
 using ReDefinition.Atmospheres.Moisture;
 using ReDefinition.Atmospheres.Regime;
 using ReDefinition.Atmospheres.Sites;
@@ -96,7 +97,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // S0 P20b THE GENERATOR'S I1 ON THE GAME PATH (D-P20-1; GeneratorI1Host: keyframe plan + gridded RDF with the snapshot worker + the
         // regime pass): started once the host draws, stepped every Tick from I12 (TimeService), released when the host is switched off.
         // Off (the default, S0HostSwitch) nothing of it exists. Its compute shaders come from the bundle; without them it logs why and stays
-        // off. The field itself is still built from P03's stub (P20B-REPORT: the field's two-type weather input reads no I1 yet).
+        // off. The field is BUILT from P03's stub (types, tables, ceiling: keyed and cached as before); its weather input (map and vertical
+        // map) then comes from the generator's I1 through FieldI1Feed (S0 P20, below).
         private GeneratorI1Host generator;
         private bool generatorTried;
         // [S0 stand-in] the generator's seed until I12 carries Seed (P10-v4 WP3); the player's scenes use the same
@@ -160,6 +162,85 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             generator = null;
         }
 
+        // S0 P20 THE FIELD READS THE GENERATOR'S I1 (D-P20-3 item (1); FieldI1Feed, FieldI1Reader): once bound, the field's weather map (Cu
+        // and Sc cover, the q_type inputs) and its vertical map (the Cu and Sc bases) come from the generator's I1 bracket with the O3 blend;
+        // without a bracket ready on the CPU (cold start, cut, pace miss, read back pending, the generator off or failed) the STUB comes back,
+        // and the row FieldInput says which and why (never silent). Switched off with the host: the stub is put back on the CPU before the
+        // renderer goes. FieldReadsGenerator false keeps the stub (the test DLL's comparison switch; default on).
+        internal static volatile bool FieldReadsGenerator = true;
+        private FieldI1Feed feed;
+        internal static string FieldInput { get; private set; } = "off";
+        internal static int FieldI1Builds { get; private set; }
+        internal static int FieldI1Fallbacks { get; private set; }
+        internal static int FieldI1Readbacks { get; private set; }
+        internal static double FieldI1Alpha { get; private set; } = double.NaN;
+        internal static double FieldI1BuildSeconds { get; private set; } = double.NaN;
+        internal static int FieldI1BaseBelowShell { get; private set; }
+        internal static double FieldI1MeanCu { get; private set; } = double.NaN;
+        internal static double FieldI1MeanSc { get; private set; } = double.NaN;
+        // the last build's 10-degree band rows (FieldI1Reader.BandLines)
+        internal static string[] FieldI1Bands { get; private set; } = new string[0];
+
+        private void RunFeed()
+        {
+            if (feed == null || renderer == null) return;
+            try
+            {
+                double weatherUt = TimeService.Running ? TimeService.Current.WeatherUt : double.NaN;
+                GeneratorI1Host g = TimeService.Running ? generator : null;
+                feed.Frame(g, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
+                if (feed.TakeApply()) renderer.UpdateWeather();
+            }
+            catch (Exception e)
+            {
+                AtmospheresLog.Say("S0 field host: the field's I1 input stopped: " + e.GetType().Name + ": " + e.Message);
+                StopFeed(true);
+                FieldInput = "stub fallback: the I1 input stopped (" + e.GetType().Name + ": " + e.Message + ")";
+                return;
+            }
+            PublishFeed();
+        }
+
+        private void PublishFeed()
+        {
+            if (feed == null) return;
+            WeatherSource = feed.Source;
+            SayInput(feed.Status);
+            FieldI1Builds = feed.Core.Builds;
+            FieldI1Fallbacks = feed.Core.Fallbacks;
+            FieldI1Readbacks = feed.Readbacks;
+            FieldI1Alpha = feed.Core.ShownAlpha;
+            FieldI1Reader.Result b = feed.LastBuild;
+            if (b == null) return;
+            FieldI1BuildSeconds = b.Seconds;
+            FieldI1BaseBelowShell = b.BaseBelowShellTexels;
+            FieldI1MeanCu = b.MeanCu;
+            FieldI1MeanSc = b.MeanSc;
+            FieldI1Bands = FieldI1Reader.BandLines(b.Bands);
+        }
+
+        // restore: put the stub back into the CPU field (and the renderer, while it is bound)
+        private void StopFeed(bool restore)
+        {
+            if (feed == null) return;
+            feed.Dispose();
+            if (restore && field != null)
+            {
+                bool wasGenerator = feed.Core.Shown == I1Input.FieldI1Shown.Generator;
+                feed.RestoreStub();
+                if (wasGenerator && renderer != null) renderer.UpdateWeather();
+            }
+            feed = null;
+            if (stub != null) WeatherSource = stub.Source;
+        }
+
+        private static void SayInput(string status)
+        {
+            if (status == FieldInput) return;
+            FieldInput = status;
+            AtmospheresLog.Say("S0 field host: field input " + status);
+        }
+
         private static void SayGenerator(string status)
         {
             if (status == GeneratorStatus) return;
@@ -191,7 +272,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             Step();
             Running = enabled && phase == Phase.Running;
-            if (Running) RunGenerator();
+            if (Running)
+            {
+                RunGenerator();
+                RunFeed();
+            }
             BufferAttached = renderer != null && renderer.Attached;
         }
 
@@ -200,6 +285,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (!enabled)
             {
                 Unhook();
+                // P20: off puts the stub back into the CPU field (the next bind starts from it) and ends the I1 input
+                if (feed != null) SayInput("off");
+                StopFeed(true);
                 // P20b: off releases the generator (GPU buffers, the snapshot worker); switched on again it starts anew
                 if (generator != null) SayGenerator("off");
                 StopGenerator();
@@ -376,6 +464,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             RegionTopM = Math.Max(field.Types[0].TopM, field.Types[1].TopM);
             HasVerticalMap = field.Vertical != null;
             frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), CoverUnion.DecorrelationLengthM(stub.Sheet));
+            // P20: the field's I1 input over the bound field (it starts on the stub, as built and bound, and says so)
+            StopFeed(false);
+            if (FieldReadsGenerator)
+            {
+                feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet));
+                SayInput(feed.Status);
+            }
+            else SayInput("stub (FieldReadsGenerator off)");
             phase = Phase.Running;
             Say("on, bound; drawing in flight over " + home.bodyName);
         }
@@ -384,6 +480,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             phase = Phase.Failed;
             Unhook();
+            StopFeed(true);
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
@@ -509,6 +606,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         public void Shutdown()
         {
             Unhook();
+            StopFeed(false);
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;

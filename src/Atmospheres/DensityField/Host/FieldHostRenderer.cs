@@ -299,24 +299,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             BindDome(f, kernels, ceiling);
             cs.SetVector("_FqVertical", new Vector4(f.VerticalFilterMaxM, f.GroundM, 0f, 0f));
             FieldWeatherMap m = f.Map;
-            var map = new Texture2D(m.Nx, m.Ny, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-            map.SetPixelData(m.Rgba, 0);
-            map.Apply(false, true);
-            owned.Add(map);
+            mapTex = MapTexture(m);
+            owned.Add(mapTex);
             cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
             cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
             foreach (int kern in new[] { kMarch, kAccum, kFill })
-                cs.SetTexture(kern, "_FsMap", map);
+                cs.SetTexture(kern, "_FsMap", mapTex);
             // S0 P17 the vertical map (_FsVert, _FsVertInfo; a 1 x 1 stand-in with the map off when the field has none)
-            Texture2D vert = VerticalTexture(f, out vertInfo);
-            owned.Add(vert);
+            vertTex = VerticalTexture(f, out vertInfo);
+            owned.Add(vertTex);
             Vector4 liftInfo;
-            Texture2D lift = LiftTexture(f, out liftInfo);
-            owned.Add(lift);
+            liftTex = LiftTexture(f, out liftInfo);
+            owned.Add(liftTex);
             foreach (int kern in new[] { kMarch, kAccum, kFill })
             {
-                cs.SetTexture(kern, "_FsVert", vert);
-                cs.SetTexture(kern, "_FsLift", lift);
+                cs.SetTexture(kern, "_FsVert", vertTex);
+                cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
             // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
@@ -358,6 +356,64 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static volatile bool VerticalMapOn = true;
         private Vector4 vertInfo;
         private bool vertApplied;
+        // the weather input's textures (Bind; replaced by UpdateWeather)
+        private Texture2D mapTex, vertTex, liftTex;
+
+        // S0 P20 THE WEATHER INPUT CHANGED (FieldI1Reader on the generator's I1, or the stub back as the fallback; S0FieldHost's FieldI1Feed):
+        // the bound field's map (field.Map bytes) and vertical map (field.Vertical, with its lift tiles) were rewritten on the CPU; their
+        // textures are made anew and bound, the light volume's z range (FieldLightVolume.ShellRange: type 1's slab widens by the map's spread
+        // of delta_1 - delta_0) and its frame follow, and a re-lay is asked for (the drawn volume stays drawn until the new lay is complete;
+        // until then the drawn volume's round-robin refresh already reads the new map). The march shell (FieldHostFrame.RegionOf) is the flat
+        // layer's and does not change; the lift tiles extend it where the new bases lift the layer. Main thread only.
+        internal int WeatherUpdates { get; private set; }
+
+        internal void UpdateWeather()
+        {
+            if (field == null) return;
+            Replace(ref mapTex, MapTexture(field.Map));
+            Vector4 liftInfo;
+            Replace(ref vertTex, VerticalTexture(field, out vertInfo));
+            Replace(ref liftTex, LiftTexture(field, out liftInfo));
+            foreach (int kern in new[] { kMarch, kAccum, kFill })
+            {
+                cs.SetTexture(kern, "_FsMap", mapTex);
+                cs.SetTexture(kern, "_FsVert", vertTex);
+                cs.SetTexture(kern, "_FsLift", liftTex);
+            }
+            cs.SetVector("_FsLiftInfo", liftInfo);
+            // the switch's state with the new map (a field that gained or lost its vertical map switches here)
+            bool on = VerticalMapOn && field.Vertical != null;
+            if (on && vertApplied)
+            {
+                cs.SetVector("_FsVertInfo", vertInfo);
+                Rec("_FsVertInfo", vertInfo);
+                lay.Vertical = field.Vertical;
+            }
+            else ApplyVerticalSwitch();
+            FieldLightVolume.ShellRange(field, out zBase, out zTop);
+            cs.SetVector("_FsLvZ", new Vector4(zBase, zTop, FieldLightVolume.FadeVoxels, FieldLightVolume.StoreK));
+            lay.RequestRelay();
+            WeatherUpdates++;
+        }
+
+        private void Replace(ref Texture2D slot, Texture2D fresh)
+        {
+            if (slot != null)
+            {
+                owned.Remove(slot);
+                UnityEngine.Object.Destroy(slot);
+            }
+            slot = fresh;
+            owned.Add(fresh);
+        }
+
+        internal static Texture2D MapTexture(FieldWeatherMap m)
+        {
+            var map = new Texture2D(m.Nx, m.Ny, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            map.SetPixelData(m.Rgba, 0);
+            map.Apply(false, true);
+            return map;
+        }
 
         internal bool VerticalDrawn { get { return vertApplied; } }
 

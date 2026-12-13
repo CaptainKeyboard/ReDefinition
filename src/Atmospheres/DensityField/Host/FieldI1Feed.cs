@@ -1,0 +1,284 @@
+using System;
+using System.Threading;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.DensityField.I1Input;
+using ReDefinition.Atmospheres.DensityField.Stub;
+using ReDefinition.Atmospheres.DensityField.Terrain;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Regime;
+using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Atmospheres.WeatherState;
+using Unity.Collections;
+using UnityEngine.Rendering;
+
+namespace ReDefinition.Atmospheres.DensityField.Host
+{
+    // S0 P20 THE FIELD READS THE GENERATOR'S I1 (D-P20-3 item (1); S0-PLAN P20 Done "the stub I1 of P03 is replaced in the host by the
+    // generator's I1"; P20B-CHECK A4.5 / C5). The engine side of FieldI1FeedCore, on the main thread of the game host (S0FieldHost) and the
+    // player's field-i1 scene:
+    //   READ BACK: every keyframe the generator (GeneratorI1Host) holds Ready and the CPU does not have is read back from its GPU buffer by
+    //     AsyncGPUReadback in ReadbackChunks pieces, ONE PIECE ISSUED PER FRAME (the copy into the managed buffer happens in each piece's
+    //     callback, ~2 MB, so no frame copies the whole 47 MB). Before each piece the keyframe must still be Ready at the same UT in the
+    //     same buffer (a buffer the plan freed and rebuilds is never read; the read is dropped). A readback request copies at its place in
+    //     the GPU's order, so later regime slices into a reused buffer cannot reach it.
+    //   DECODE AND BUILD on one worker thread at a time (below-normal priority, at most half the cores in the reader's loop): the decode
+    //     (FieldI1Keyframe.FromBytes), then FieldI1Reader.Build into a scratch map.
+    //   APPLY (TakeApply, main thread): the scratch bytes into the field's map, the reader's vertical map into the field; the caller then
+    //     calls FieldHostRenderer.UpdateWeather. The fallback puts the stub's bytes and the terrain map back.
+    // Off: Dispose waits for the worker (<= 2 s); RestoreStub puts the stub back on the CPU (the host binds that field again when switched on).
+    internal sealed class FieldI1Feed : IDisposable
+    {
+        // [CLAUDE] pieces of one keyframe readback (47.2 MB / 24 = 1.97 MB per piece, a quarter face)
+        internal const int ReadbackChunks = 24;
+
+        private readonly DensityFieldSlice field;
+        private readonly FieldVerticalMap terrain;
+        private readonly byte[] stubRgba;
+        private readonly FieldWeatherMap scratch;
+        private readonly double lat0Deg, lon0Deg, radiusM;
+        private readonly float lvM;
+        private readonly int threads;
+        internal readonly FieldI1FeedCore Core = new FieldI1FeedCore();
+
+        // the readback in flight
+        private readonly byte[] raw = new byte[I1Layout.KeyframeBytes()];
+        private int readBuffer = -1, readIssued, readArrived, readGeneration;
+        private double readUt = double.NaN;
+        private volatile bool readError;
+
+        // the worker's job
+        private Thread worker;
+        private volatile bool jobDone = true;
+        private FieldI1Step jobKind;
+        private FieldI1Keyframe decoded;
+        private FieldI1Reader.Result built;
+        private string jobError;
+        private bool decodePending;
+
+        // rows
+        internal int Readbacks { get; private set; }
+        internal int ReadbacksDropped { get; private set; }
+        internal FieldI1Reader.Result LastBuild { get; private set; }
+        internal string LastError { get; private set; }
+
+        internal FieldI1Feed(DensityFieldSlice field, double lat0Deg, double lon0Deg, double radiusM, float lvM)
+        {
+            if (field == null) throw new ArgumentNullException("field");
+            this.field = field;
+            terrain = field.Vertical;
+            stubRgba = (byte[])field.Map.Rgba.Clone();
+            scratch = field.Map.Copy();
+            this.lat0Deg = lat0Deg;
+            this.lon0Deg = lon0Deg;
+            this.radiusM = radiusM;
+            this.lvM = lvM;
+            threads = Math.Max(1, Environment.ProcessorCount / 2);
+        }
+
+        internal WeatherStateSource Source { get { return Core.Shown == FieldI1Shown.Generator ? WeatherStateSource.Generator : WeatherStateSource.PaintedStub; } }
+
+        internal string Status { get { return Core.Status; } }
+
+        // ONE FRAME (main thread). gen: the generator (null: not running, notRunning says why); weatherUt: I12's WeatherUt.
+        internal void Frame(GeneratorI1Host gen, double weatherUt, double realNow, string notRunning)
+        {
+            // a finished decode joins the CPU keyframes
+            if (jobDone && decodePending)
+            {
+                decodePending = false;
+                if (decoded != null) Core.Add(decoded);
+                decoded = null;
+            }
+            FieldI1Keyframe ka, kb;
+            if (gen == null)
+            {
+                DropRead();
+                Core.Keep(u => false);
+                Step(Core.Decide(false, 0, 0, weatherUt, realNow, !Idle, notRunning ?? "the generator is not running", out ka, out kb), null, null, weatherUt);
+                return;
+            }
+            RdfKeyframePlan plan = gen.Plan;
+            Core.Keep(u => ReadyBuffer(plan, u) >= 0);
+            ReadBack(gen, plan);
+            int a, b;
+            double alpha;
+            bool bracket = gen.TryBracket(weatherUt, out a, out b, out alpha);
+            string why = gen.KeyframesReady == 0 ? "no I1 keyframe ready yet (cold start)" : "no bracket at WeatherUt (a cut or a pace miss)";
+            FieldI1Step s = Core.Decide(bracket, bracket ? plan.KeyUt(a) : 0, bracket ? plan.KeyUt(b) : 0, weatherUt, realNow, !Idle, why, out ka, out kb);
+            Step(s, ka, kb, weatherUt);
+        }
+
+        // no job running and nothing waiting to be applied
+        private bool Idle { get { return jobDone && !applyPending && !decodePending; } }
+
+        private void Step(FieldI1Step s, FieldI1Keyframe a, FieldI1Keyframe b, double weatherUt)
+        {
+            if (s == FieldI1Step.None) return;
+            if (s == FieldI1Step.RestoreStub)
+            {
+                jobKind = FieldI1Step.RestoreStub;
+                jobDone = true;
+                built = null;
+                applyPending = true;
+                return;
+            }
+            Start(FieldI1Step.BuildGenerator, () =>
+            {
+                built = FieldI1Reader.Build(scratch, terrain, field.Types, field.GroundM, lat0Deg, lon0Deg, radiusM, a, b, weatherUt, lvM, threads);
+            });
+        }
+
+        private bool applyPending;
+
+        // MAIN THREAD: applies a finished build (or the stub) to the field; true when the renderer must call UpdateWeather.
+        internal bool TakeApply()
+        {
+            if (!jobDone) return false;
+            if (jobError != null)
+            {
+                LastError = jobError;
+                Core.SetStatus("stub fallback: the field input failed (" + jobError + ")");
+                jobError = null;
+                applyPending = false;
+                if (Core.Shown == FieldI1Shown.Generator) return ApplyStub();
+                return false;
+            }
+            if (!applyPending) return false;
+            applyPending = false;
+            if (jobKind == FieldI1Step.RestoreStub) return ApplyStub();
+            if (jobKind != FieldI1Step.BuildGenerator || built == null) return false;
+            Buffer.BlockCopy(scratch.Rgba, 0, field.Map.Rgba, 0, scratch.Rgba.Length);
+            field.Vertical = built.Vertical;
+            LastBuild = built;
+            Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha);
+            built = null;
+            return true;
+        }
+
+        private bool ApplyStub()
+        {
+            RestoreStub();
+            return true;
+        }
+
+        // The stub's map and the terrain map back into the field (CPU; the caller updates the renderer if it is bound).
+        internal void RestoreStub()
+        {
+            FieldI1Reader.RestoreStub(field.Map, stubRgba);
+            field.Vertical = terrain;
+            Core.AppliedStub();
+        }
+
+        // ---------------------------------------------------------------- readback
+
+        private static int ReadyBuffer(RdfKeyframePlan plan, double ut)
+        {
+            for (int k = 0; k < RdfKeyframePlan.Held; k++)
+                if (plan.State(k) == RdfKeyState.Ready && plan.KeyUt(k) == ut) return k;
+            return -1;
+        }
+
+        private void DropRead()
+        {
+            if (readBuffer >= 0) ReadbacksDropped++;
+            readBuffer = -1;
+            readGeneration++;
+            readUt = double.NaN;
+        }
+
+        private void ReadBack(GeneratorI1Host gen, RdfKeyframePlan plan)
+        {
+            if (readBuffer >= 0)
+            {
+                // the keyframe must still be Ready in its buffer before every piece; else the read is dropped
+                if (plan.State(readBuffer) != RdfKeyState.Ready || plan.KeyUt(readBuffer) != readUt || readError)
+                {
+                    DropRead();
+                    readError = false;
+                    return;
+                }
+                if (readIssued < ReadbackChunks)
+                {
+                    IssueChunk(gen.I1(readBuffer), readIssued);
+                    readIssued++;
+                    return;
+                }
+                if (readArrived < ReadbackChunks || !Idle) return;
+                // complete: decode on the worker
+                double ut = readUt;
+                readBuffer = -1;
+                Readbacks++;
+                decodePending = true;
+                Start(FieldI1Step.None, () => { decoded = FieldI1Keyframe.FromBytes(raw, ut); });
+                return;
+            }
+            if (!Idle) return;
+            // the next Ready keyframe the CPU lacks (the earliest first: the bracket before the one ahead)
+            int pick = -1;
+            for (int k = 0; k < RdfKeyframePlan.Held; k++)
+            {
+                if (plan.State(k) != RdfKeyState.Ready || Core.Has(plan.KeyUt(k))) continue;
+                if (pick < 0 || plan.KeyUt(k) < plan.KeyUt(pick)) pick = k;
+            }
+            if (pick < 0) return;
+            readBuffer = pick;
+            readUt = plan.KeyUt(pick);
+            readIssued = 0;
+            readArrived = 0;
+            readError = false;
+            readGeneration++;
+        }
+
+        private void IssueChunk(UnityEngine.ComputeBuffer buffer, int chunk)
+        {
+            int size = raw.Length / ReadbackChunks, offset = chunk * size;
+            if (chunk == ReadbackChunks - 1) size = raw.Length - offset;
+            int generation = readGeneration;
+            AsyncGPUReadback.Request(buffer, size, offset, req =>
+            {
+                if (generation != readGeneration) return;
+                if (req.hasError)
+                {
+                    readError = true;
+                    return;
+                }
+                NativeArray<byte> data = req.GetData<byte>();
+                NativeArray<byte>.Copy(data, 0, raw, offset, size);
+                readArrived++;
+            });
+        }
+
+        // ---------------------------------------------------------------- the worker
+
+        private void Start(FieldI1Step kind, Action job)
+        {
+            jobKind = kind;
+            jobDone = false;
+            jobError = null;
+            if (kind == FieldI1Step.BuildGenerator) applyPending = true;
+            worker = new Thread(() =>
+            {
+                try
+                {
+                    job();
+                }
+                catch (Exception e)
+                {
+                    jobError = e.GetType().Name + ": " + e.Message;
+                }
+                finally
+                {
+                    jobDone = true;
+                }
+            }) { IsBackground = true, Name = "ReDefinition S0 field I1 input", Priority = ThreadPriority.BelowNormal };
+            worker.Start();
+        }
+
+        public void Dispose()
+        {
+            readGeneration++;
+            if (worker != null && worker.IsAlive) worker.Join(2000);
+            worker = null;
+        }
+    }
+}

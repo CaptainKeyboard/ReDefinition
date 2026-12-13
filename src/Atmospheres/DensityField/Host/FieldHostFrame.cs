@@ -303,6 +303,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // stand in its frame and LayCentre compares the camera with the real volume top above it
         internal Terrain.FieldVerticalMap Vertical;
 
+        // S0 P20 (FieldI1Reader through FieldHostRenderer.UpdateWeather): the weather input changed (the map's covers, the vertical map's
+        // frame or the volume's z range): the next frame without a running re-lay starts one (the drawn volume stays drawn until it is
+        // complete, as for any re-lay).
+        private bool relayAsked;
+
+        internal void RequestRelay()
+        {
+            relayAsked = true;
+        }
+
         // Plans this frame's fill and draw for the camera, the field's z range and the sun (place frame).
         internal void Next(MarchCamera cam, PlaceFrame place, float zb, float zt, float sunE, float sunN, float sunU)
         {
@@ -314,11 +324,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 float window = FieldLightVolume.GridN * FieldLightVolume.VoxelOf(0);
                 // against the drawn lay's CENTRE (P07-CHECK note 1: the lay's CameraX / Y hold the camera's chart point, km behind the centre
                 // for views from above the layer)
-                bool need = drawLay == null
+                bool need = drawLay == null || relayAsked
                             || Math.Abs(cx - drawCx) + Math.Abs(cy - drawCy) >= MoveShare * window
                             || (double)drawSunE * sunE + (double)drawSunN * sunN + (double)drawSunU * sunU < RelaySunCos;
                 if (need)
                 {
+                    relayAsked = false;
                     double camX, camY, camZ;
                     place.Chart(cam.Position, out camX, out camY, out camZ);
                     fillLay = new FieldLightVolume(cx, cy, zb, zt, sunE, sunN, sunU) { CameraX = (float)camX, CameraY = (float)camY, Vertical = Vertical };
@@ -391,6 +402,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             fillLay = null;
             drawIdx = -1;
             DrawVolume = -1;
+            relayAsked = false;
         }
 
         // S0 P09 (I11-S): the schedule's whole state between two frames (the lays' centres, suns, camera points and volumes, the re-lay's
