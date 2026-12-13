@@ -45,6 +45,9 @@ namespace ReDefinition.Atmospheres.DensityField
             internal float CheckStepM = 2f;
             // FS17 (3) MEASUREMENT: > 0 checks every clear skip's span at this spacing (CheckSkip)
             internal float CheckSkipStepM;
+            // MEASUREMENT (S0 P20 R3 descent fix, P20TopBoundTests): every kept march sample of the step phase as { ts, dl, c_vol } in march
+            // order; null = no log
+            internal System.Collections.Generic.List<float[]> Log;
         }
 
         internal sealed class Counts
@@ -357,6 +360,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 if (afterClear) c.StepsAfterClear++;
                 float lv = f.LastUnionLvM > 0f ? f.LastUnionLvM : k.Overlap[0];
                 Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts, x, dl) : 0f);
+                if (rule.Log != null) rule.Log.Add(new[] { ts, dl, x.CVol });
                 if (ts + clearHere > t + dl) c.SkipSteps++;
                 t = Math.Max(t + dl, ts + clearHere);
                 float wn = Footprint(k, t);
