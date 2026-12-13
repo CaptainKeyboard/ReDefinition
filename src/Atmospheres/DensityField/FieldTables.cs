@@ -18,14 +18,19 @@ namespace ReDefinition.Atmospheres.DensityField
     // calibration (DensityFieldSlice.CalibrateThresholds) and the ceiling bake and writes them. (The FS5 knob's CoverTable is no product
     // table and is not cached.)
     //
-    // KEY = FNV-1a 64 over: the definition hash; TablesVersion; the product build flag; every static and const primitive field (and
-    // primitive array; private non-constant fields left out) of the classes of the namespaces DensityField, DensityField.Stub, CloudRender
-    // (StepAllocator: the march twin's step rule) and MarchLibrary (CoverageMarch: the step integrator), and of Sites.CoverUnion; every
-    // non-private primitive instance field of each FieldType, of the footprint field, the billow volume and the weather map, with their
-    // primitive arrays (the baked mips and the map bytes); the march rule of the calibration. Left out: the tables themselves
-    // (ThresholdCover), the measurement override ThresholdCoverOverride, wall times (BakeMs), counters (long fields), per-sample values
-    // (names starting with "Last"), private scratch buffers. BLIND SPOT: a changed METHOD (in any class the calibration or the ceiling bake
-    // reach, including classes outside those namespaces) with no changed constant is not seen: TablesVersion must be bumped then.
+    // KEY = FNV-1a 64 over the field's INPUTS only (S0 P20 R3, FIELD-I1-R3-REPORT 1): the definition hash; TablesVersion; the product build
+    // flag; every const primitive field, every static switch (a non-readonly static) and every static readonly primitive ARRAY (a written
+    // table) of the classes of the namespaces DensityField, DensityField.Stub, CloudRender (StepAllocator: the march twin's step rule) and
+    // MarchLibrary (CoverageMarch: the step integrator), and of Sites.CoverUnion, Sites.StubI1 and Sites.StubPlace; the stub's records
+    // (Cu, Sc: amount, base, top, tau_E) and its h_eff. NOT hashed: anything the runtime COMPUTES from those inputs (the FieldType
+    // parameters, the baked mips, the map bytes, the march rule, static readonly scalars such as FieldLightVolume.Log2Ratio): their float
+    // bits depend on the runtime (the warm-up runs on .NET Framework, the game on Unity's Mono, whose Debug and Release builds of 42c2b5e3
+    // keyed one definition hash 3b4f9492f765616a as 6626cc3846c798fb and 53669bfb2b7d9d1b), so a key over them never matched across the
+    // warm-up and the game; they are functions of the hashed inputs. Left out as well: the tables themselves (ThresholdCover), the
+    // measurement override ThresholdCoverOverride, wall times (BakeMs), counters (long fields), per-sample values (names starting with
+    // "Last"; the per-query statics FieldLight.TapXi and DensityFieldSlice.FillQuery), private scratch buffers. BLIND SPOT: a changed METHOD
+    // (in any class the stub's painting, the field's build, the calibration or the ceiling bake reach, including classes outside those
+    // namespaces) with no changed constant is not seen: TablesVersion must be bumped then.
     internal static class FieldTables
     {
         // Bump when CalibrateThreshold, MarchAlpha, CeilingTexels, the field's sampling or the march twin's step rule change in a way no
@@ -77,6 +82,8 @@ namespace ReDefinition.Atmospheres.DensityField
             {
                 Write(path, key, f, ceiling);
                 note = "miss (" + why + "; written)";
+                // the key's inputs beside the file (a later miss elsewhere, e.g. warm-up against game, is read by comparing two traces)
+                WriteKeyTrace(TracePathFor(path), f, stub, definitionHash);
             }
             catch (Exception e)
             {
@@ -87,6 +94,29 @@ namespace ReDefinition.Atmospheres.DensityField
         internal static string PathFor(string cacheDir, ulong key)
         {
             return Path.Combine(cacheDir, "field-tables-" + key.ToString("x16", CultureInfo.InvariantCulture) + ".bin");
+        }
+
+        // The key trace beside a tables file: field-tables-<key>.key.txt.
+        internal static string TracePathFor(string tablesPath)
+        {
+            return Path.ChangeExtension(tablesPath, ".key.txt");
+        }
+
+        // One line per hashed input with the hash of its value alone, the key on the first line (FIELD-I1-R3: the diagnosis of a key that
+        // differs between the warm-up and the game). Best effort: a failed write is no failure of the tables.
+        internal static void WriteKeyTrace(string tracePath, DensityFieldSlice f, StubI1 stub, ulong definitionHash)
+        {
+            try
+            {
+                var lines = new List<string>();
+                ulong key = Key(f, stub, definitionHash, lines.Add);
+                lines.Insert(0, "key " + key.ToString("x16", CultureInfo.InvariantCulture) + " definition " + definitionHash.ToString("x16", CultureInfo.InvariantCulture));
+                File.WriteAllLines(tracePath, lines.ToArray());
+            }
+            catch (Exception)
+            {
+                // a trace is a diagnosis only
+            }
         }
 
         // ---------------------------------------------------------------- the key
@@ -127,21 +157,30 @@ namespace ReDefinition.Atmospheres.DensityField
                     statics.Add(t);
             }
             statics.Add(typeof(CoverUnion));
+            // the stub's painting constants (its amounts, reference heights, patch side, seed) and its place's written coordinates
+            statics.Add(typeof(StubI1));
+            statics.Add(typeof(StubPlace));
             statics.Sort((a, b) => string.CompareOrdinal(a.FullName, b.FullName));
             foreach (Type t in statics)
             {
                 h.Tag(t.FullName);
                 h.Fields(t, null, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
             }
-            foreach (FieldType t in f.Types)
-                h.Object("type " + t.Name, t);
-            h.Object("foot", f.Foot);
-            h.Object("billow", f.Billow);
-            h.Object("map", f.Map);
-            float shell = Math.Max(f.Types[0].TopM, f.Types[1].TopM) - Math.Min(f.Types[0].BaseM, f.Types[1].BaseM);
-            h.Object("rule", DensityFieldSlice.MarchRule(stub, shell));
+            // the field's weather input: the stub's records (single IEEE operations on the sheet's doubles and the painting's constants,
+            // the same bits on every runtime) and its h_eff
+            h.Object("stub", stub);
+            h.Object("stub Cu", stub.Cu);
+            h.Object("stub Sc", stub.Sc);
             return h.Value;
         }
+
+        // Per-query state that the CPU twin's march and light volume set and restore (FieldRayMarch: TapXi per ray; FieldLightVolume:
+        // FillQuery per fill): not an input of the tables, and another thread's query could change it while a key is taken.
+        private static readonly string[] PerQueryStatics =
+        {
+            typeof(FieldLight).FullName + ".TapXi",
+            typeof(DensityFieldSlice).FullName + ".FillQuery",
+        };
 
         private sealed class Hasher
         {
@@ -188,6 +227,10 @@ namespace ReDefinition.Atmospheres.DensityField
                 foreach (FieldInfo fi in fields)
                 {
                     if (Skipped(fi)) continue;
+                    // a static readonly scalar is a formula of the constants (computed at type load: runtime-dependent bits); a static
+                    // readonly array is a written table
+                    if (fi.IsStatic && fi.IsInitOnly && !fi.FieldType.IsArray) continue;
+                    if (fi.IsStatic && Array.IndexOf(PerQueryStatics, t.FullName + "." + fi.Name) >= 0) continue;
                     object v = fi.IsLiteral ? fi.GetRawConstantValue() : fi.GetValue(o);
                     if (!Hashable(fi.FieldType)) continue;
                     Tag(fi.Name);

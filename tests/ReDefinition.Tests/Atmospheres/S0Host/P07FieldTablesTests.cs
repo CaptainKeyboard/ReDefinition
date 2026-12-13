@@ -71,11 +71,13 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             ulong k1 = FieldTables.Key(f, Stub, Definition), k2 = FieldTables.Key(f, Stub, Definition);
             Assert.AreEqual(k1, k2, "the same field twice");
             Assert.AreNotEqual(k1, FieldTables.Key(f, Stub, Definition ^ 1UL), "another definition hash");
+            // S0 P20 R3 (FIELD-I1-R3-REPORT 1): the key hashes the field's INPUTS, never what the runtime computes from them (the type
+            // parameters, the baked mips): their float bits differ between the warm-up's .NET Framework and the game's Mono
             float before = f.Types[0].TopMid;
             try
             {
                 f.Types[0].TopMid = before + 0.01f;
-                Assert.AreNotEqual(k1, FieldTables.Key(f, Stub, Definition), "a type parameter");
+                Assert.AreEqual(k1, FieldTables.Key(f, Stub, Definition), "a computed type parameter is no input");
             }
             finally
             {
@@ -85,11 +87,24 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             try
             {
                 f.Foot.Mips[0][12345] = (ushort)(bit ^ 1);
-                Assert.AreNotEqual(k1, FieldTables.Key(f, Stub, Definition), "one bit of the baked footprint field");
+                Assert.AreEqual(k1, FieldTables.Key(f, Stub, Definition), "a bit of the baked footprint field is no input");
             }
             finally
             {
                 f.Foot.Mips[0][12345] = bit;
+            }
+            // the stub's records are the field's weather input
+            StubI1 other = StubI1.Paint(Sheet, new SurfaceTemperatureProfile(HomeSurfaceK).ColumnAt(StubPlace.LatitudeDeg), 0f, StubI1.CuAmount * 0.5f);
+            Assert.AreNotEqual(k1, FieldTables.Key(f, other, Definition), "another stub record (the Cu amount)");
+            float xi = FieldLight.TapXi;
+            try
+            {
+                FieldLight.TapXi = 0.123f;
+                Assert.AreEqual(k1, FieldTables.Key(f, Stub, Definition), "a per-query static is no input");
+            }
+            finally
+            {
+                FieldLight.TapXi = xi;
             }
             float gate = DensityFieldSlice.SmallGateScale;
             try

@@ -1030,14 +1030,20 @@ def tables_into_game(store, ksp):
     return copied
 
 
+FIELD_INPUTS_FILE = "field-inputs.txt"  # S0 P20 R3: the game host's build inputs (FieldBuildInputs.RecordFile), the warm-up's inputs
+
+
 def tables_back_to_store(ksp, store):
-    """Copies a table file the game wrote (a miss in the game) into the store, before the snapshot removes it. Returns the names copied."""
+    """Copies a table file the game wrote (a miss in the game) and its key trace (field-tables-<key>.key.txt) into the store, before the
+    snapshot removes them; S0 P20 R3: and the game's build inputs record (field-inputs.txt, the newest replaces the stored one), from which
+    the next warm-up builds the game's key. Returns the names copied."""
     src = os.path.join(ksp, *FIELD_TABLES_REL.split("/"))
     copied = []
     if not os.path.isdir(src):
         return copied
     for name in sorted(os.listdir(src)):
-        if name.startswith("field-tables-") and name.endswith(".bin") and not os.path.exists(os.path.join(store, name)):
+        new_file = name.startswith("field-tables-") and (name.endswith(".bin") or name.endswith(".key.txt"))
+        if (new_file and not os.path.exists(os.path.join(store, name))) or name == FIELD_INPUTS_FILE:
             os.makedirs(store, exist_ok=True)
             shutil.copy2(os.path.join(src, name), os.path.join(store, name))
             copied.append(name)
@@ -2037,6 +2043,15 @@ def _selftest():
         back = tables_back_to_store(k15, store15)
         check("a table file the game wrote comes back into the store, the others stay", back == ["field-tables-00000000000000bb.bin"]
               and os.path.isfile(os.path.join(store15, "field-tables-00000000000000bb.bin")))
+        # S0 P20 R3: the game's build inputs record comes back every time (the newest replaces the stored one), a key trace once
+        write(os.path.join(store15, FIELD_INPUTS_FILE), "old\n")
+        write(os.path.join(game_tables, FIELD_INPUTS_FILE), "game inputs\n")
+        write(os.path.join(game_tables, "field-tables-00000000000000bb.key.txt"), "key bb\n")
+        back2 = tables_back_to_store(k15, store15)
+        with open(os.path.join(store15, FIELD_INPUTS_FILE), "r", encoding="utf-8") as f:
+            inputs_now = f.read()
+        check("the game's build inputs record replaces the store's, its key trace comes back once",
+              back2 == [FIELD_INPUTS_FILE, "field-tables-00000000000000bb.key.txt"] and inputs_now == "game inputs\n", "%s %r" % (back2, inputs_now))
         # S0 P11: the terrain store in and out (a rebuilt file replaces the stored one; an unchanged one is not copied)
         tstore15 = os.path.join(root, "tstore15")
         write(os.path.join(tstore15, "terrain-Home.bin"), b"raster v1", True)

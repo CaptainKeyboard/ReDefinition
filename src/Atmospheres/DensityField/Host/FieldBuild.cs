@@ -39,6 +39,111 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return WeatherDefinitionPart.Compute(Sheet(), Surface(), RasterHash);
         }
 
+        // P03's stub at StubPlace for the sheet (the column of the surface profile at the place's latitude).
+        internal StubI1 Stub(ScaleSheet sheet)
+        {
+            return StubI1.Paint(sheet, Surface().ColumnAt(StubPlace.LatitudeDeg));
+        }
+
+        // ---------------------------------------------------------------- the record (S0 P20 R3: the tables key of the warm-up = the game's)
+
+        // The game host writes the inputs of its field build into its tables folder; the runner keeps the file in its store; the tables
+        // warm-up builds from it, so the warm-up's definition hash and tables key are the game's (the game's surface temperatures come from
+        // its own thermal code, which no test can call: the census dump's 1 mK values differ from them in one sample at +-50 deg).
+        internal const string RecordFile = "field-inputs.txt";
+        internal const string RecordMagic = "S0 field build inputs v1";
+
+        // ASCII, invariant, doubles G17 (exact round trip); the definition hash for a check on reading.
+        internal void Save(string path)
+        {
+            var w = new System.Text.StringBuilder();
+            w.Append(RecordMagic).Append('\n');
+            w.Append("build.body\t").Append(D(RadiusM)).Append(' ').Append(D(SiderealDayS)).Append(' ').Append(D(SurfaceKpa)).Append(' ')
+                .Append(Solid ? 1 : 0).Append(' ').Append(Ocean ? 1 : 0).Append('\n');
+            w.Append("build.surface_k\t");
+            for (int i = 0; i < SurfaceK.Length; i++) w.Append(i > 0 ? " " : "").Append(D(SurfaceK[i]));
+            w.Append('\n');
+            w.Append("build.raster_hash\t").Append(RasterHash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
+            w.Append("build.definition_hash\t").Append(DefinitionHash().ToString("x16", System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path)));
+            string tmp = path + ".tmp";
+            System.IO.File.WriteAllText(tmp, w.ToString(), System.Text.Encoding.ASCII);
+            if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+            System.IO.File.Move(tmp, path);
+        }
+
+        // The record of Save, or null with the reason (no file, a wrong magic, a missing or malformed line, a definition hash that does
+        // not follow from the numbers).
+        internal static FieldBuildInputs TryLoad(string path, out string why)
+        {
+            try
+            {
+                if (path == null || !System.IO.File.Exists(path))
+                {
+                    why = "no " + RecordFile + " in " + (path == null ? "(none)" : System.IO.Path.GetDirectoryName(path));
+                    return null;
+                }
+                string[] lines = System.IO.File.ReadAllLines(path, System.Text.Encoding.ASCII);
+                if (lines.Length == 0 || lines[0] != RecordMagic)
+                {
+                    why = RecordFile + " has no '" + RecordMagic + "' header";
+                    return null;
+                }
+                var map = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    int tab = lines[i].IndexOf('\t');
+                    if (tab > 0) map[lines[i].Substring(0, tab)] = lines[i].Substring(tab + 1);
+                }
+                string body, surface, raster, definition;
+                if (!map.TryGetValue("build.body", out body) || !map.TryGetValue("build.surface_k", out surface) ||
+                    !map.TryGetValue("build.raster_hash", out raster) || !map.TryGetValue("build.definition_hash", out definition))
+                {
+                    why = RecordFile + " lacks a line";
+                    return null;
+                }
+                double[] b = Numbers(body);
+                if (b.Length != 5)
+                {
+                    why = RecordFile + ": build.body needs 5 numbers";
+                    return null;
+                }
+                var r = new FieldBuildInputs
+                {
+                    RadiusM = b[0], SiderealDayS = b[1], SurfaceKpa = b[2], Solid = b[3] != 0.0, Ocean = b[4] != 0.0,
+                    SurfaceK = Numbers(surface),
+                    RasterHash = ulong.Parse(raster.Trim(), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture),
+                };
+                ulong stated = ulong.Parse(definition.Trim(), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
+                ulong computed = r.DefinitionHash();
+                if (stated != computed)
+                {
+                    why = RecordFile + ": its numbers give the definition hash " + computed.ToString("x16") + ", the file states " + stated.ToString("x16");
+                    return null;
+                }
+                why = "";
+                return r;
+            }
+            catch (Exception e)
+            {
+                why = RecordFile + " unreadable (" + e.GetType().Name + ": " + e.Message + ")";
+                return null;
+            }
+        }
+
+        private static string D(double v)
+        {
+            return v.ToString("G17", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        private static double[] Numbers(string s)
+        {
+            string[] w = s.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var v = new double[w.Length];
+            for (int i = 0; i < w.Length; i++) v[i] = double.Parse(w[i], System.Globalization.CultureInfo.InvariantCulture);
+            return v;
+        }
+
         // S0 P17 THE FIELD'S VERTICAL MAP from the home body's raster (P11; null: no raster or no h_eff -> no map, the flat field): the
         // terrain transform with the stub's base offsets h_eff - ground and the stub's blend depth (FieldVerticalMap.FromTerrain,
         // StubBlendDepthM), on the field's weather-map grid about StubPlace on a sphere of the body's radius.
@@ -81,9 +186,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             ScaleSheet sheet = Sheet();
-            SurfaceTemperatureProfile surface = Surface();
-            StubI1 stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
-            ulong hash = WeatherDefinitionPart.Compute(sheet, surface, RasterHash);
+            StubI1 stub = Stub(sheet);
+            ulong hash = DefinitionHash();
             string note;
             float[] ceiling;
             DensityFieldSlice field = FieldTables.BuildProduct(stub, hash, tablesDir, out ceiling, out note);

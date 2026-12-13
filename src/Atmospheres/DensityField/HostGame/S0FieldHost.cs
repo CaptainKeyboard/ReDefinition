@@ -467,11 +467,29 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 try
                 {
-                    ScaleSheet sheet = ScaleSheet.ForHomeBody(radius, day, solid, ocean, kpa, ScaleSheet.ProductVariant);
-                    stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
+                    // S0 P20 R3: the build's inputs in one record, the same steps as the tables warm-up (FieldBuildInputs: sheet, stub,
+                    // definition hash), written into the tables folder so that the runner's warm-up builds the game's key
+                    var inputs = new FieldBuildInputs
+                    {
+                        RadiusM = radius, SiderealDayS = day, Solid = solid, Ocean = ocean, SurfaceKpa = kpa,
+                        SurfaceK = FieldBuildInputs.Values(surface), RasterHash = rasterHash,
+                    };
+                    ScaleSheet sheet = inputs.Sheet();
+                    stub = inputs.Stub(sheet);
                     WeatherSource = stub.Source;
-                    ulong hash = WeatherDefinitionPart.Compute(sheet, surface, rasterHash);
+                    ulong hash = inputs.DefinitionHash();
                     DefinitionHash = hash;
+                    if (dir != null)
+                    {
+                        try
+                        {
+                            inputs.Save(System.IO.Path.Combine(dir, FieldBuildInputs.RecordFile));
+                        }
+                        catch (Exception e)
+                        {
+                            AtmospheresLog.Say("S0 field host: the build inputs record could not be written (" + e.GetType().Name + ": " + e.Message + ")");
+                        }
+                    }
                     var watch = System.Diagnostics.Stopwatch.StartNew();
                     string note;
                     // N5: the bakes' parallel loops at below-normal priority, one core left to the game
@@ -492,11 +510,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
                         SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
                     BuildSeconds = watch.Elapsed.TotalSeconds;
-                    Built = new FieldBuild(new FieldBuildInputs
-                    {
-                        RadiusM = radius, SiderealDayS = day, Solid = solid, Ocean = ocean, SurfaceKpa = kpa,
-                        SurfaceK = FieldBuildInputs.Values(surface), RasterHash = rasterHash,
-                    }, field, noise, cells, stub, hash, note, BuildSeconds);
+                    Built = new FieldBuild(inputs, field, noise, cells, stub, hash, note, BuildSeconds);
                     AtmospheresLog.Say("S0 field host: field built in " + watch.Elapsed.TotalSeconds.ToString("0.0") + " s (tables: " + note
                                        + "; definition hash " + hash.ToString("x16") + "; weather input " + StubI1.Label + ", " + StubPlace.ViewDataLine + ")");
                 }
