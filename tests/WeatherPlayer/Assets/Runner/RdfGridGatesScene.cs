@@ -33,14 +33,52 @@ namespace ReDefinition.WeatherPlayer
     // 4. PURITY: after the other UTs the first UT once more (its rasters rebuilt in another ring state): purity.nodes_differ (0).
     // 5. THE P20a AMOUNT TOTALS per genus and per 10-deg band (|lat|) of the GPU keyframe at the parity texels, and of the analytic
     //    double RDF (the test reference, -rgAnalytic 1) at the same texels: p20a.<grid|analytic>.<genus>, .total_cover, .band<b>.
+    // 6. GATE G2 ON THE GAME PATH (P20b; D-RDF-4 condition 1, D-P20-2 (3)): -rgWorker 1 (default) builds every snapshot pack on the
+    //    RdfSnapshotWorker over its own Skeleton (the worker is that skeleton's only user; the scene's parity reads its own instance) and
+    //    prefetches each keyframe's packs before its rasters start, as the game host does: no main-thread pack build and no CPU gap before
+    //    a raster's first slice. -rgWorker 0: the old main-thread build (runs 1-7 of D-RDF-4). -rgGpuLoadBlits n: a game-like GPU load (n
+    //    full-screen blits) issued AFTER the End marker on every frame of the timed phases, so the GPU never idles between dispatches
+    //    (the game renders every frame); its own time is row gpu.load_ms (between End and marker 121), it never enters a dispatch segment.
+    //    Rows: rdfgrid.worker, worker.prefetch_s.<ut>, worker.built; gpu.lost.<kind> (timed dispatches whose frame was never read, per
+    //    kind); gpu.cold.slow<i>.* for each slow cold dispatch (kind, ms, position, raster, upload); gpu.cold.first20.max_ms and
+    //    gpu.cold.rest.max_ms (the first 20 timed cold dispatches against the rest, MERGE-DECISION-CHECK 6.2); gpu.frame_total.max_ms.
     // -mode scene -scene rdf-grid-gates [-terrainDir <folder>] [-rgUts a,b,c] [-rgTexels n] [-rgAnalytic 0|1] [-rgSkipTiming 0|1]
-    //   [-rgTimedRasters n] [-rgStepsPerFrame n] [-rgRasterSlices n] [-rgIterationBudget n] [-rgMaxIterations n]. Table rdf-grid-gates.txt.
+    //   [-rgTimedRasters n] [-rgStepsPerFrame n] [-rgRasterSlices n] [-rgIterationBudget n] [-rgMaxIterations n] [-rgWorker 0|1]
+    //   [-rgGpuLoadBlits n]. Table rdf-grid-gates.txt.
     [WeatherScene("rdf-grid-gates")]
     public sealed class RdfGridGatesScene : WeatherSceneBase
     {
         private const double KerbinRadius = 600000.0, KerbinSiderealDay = 21549.425, KerbinYear = 9203544.6;
         private const ulong Seed = 0x5EEDUL;
-        private const int MarkStart = 119, MarkEnd = 120;
+        private const int MarkStart = 119, MarkEnd = 120, MarkLoad = 121;
+        private CommandBuffer loadCb;
+        private RenderTexture loadA, loadB;
+        private int loadBlits;
+
+        // the game-like GPU load after the End marker (nothing when -rgGpuLoadBlits is 0)
+        private void Load()
+        {
+            if (loadBlits <= 0) return;
+            if (loadCb == null)
+            {
+                loadCb = new CommandBuffer { name = "rdf-grid-gates load" };
+                loadA = new RenderTexture(1920, 1080, 0, RenderTextureFormat.ARGBHalf);
+                loadB = new RenderTexture(1920, 1080, 0, RenderTextureFormat.ARGBHalf);
+            }
+            loadCb.Clear();
+            for (int b = 0; b < loadBlits; b++) loadCb.Blit(b % 2 == 0 ? loadA : loadB, b % 2 == 0 ? loadB : loadA);
+            WeatherGpuTimer.Mark(loadCb, MarkLoad);
+            Graphics.ExecuteCommandBuffer(loadCb);
+        }
+
+        private void ReleaseLoad()
+        {
+            if (loadCb != null) loadCb.Release();
+            if (loadA != null) loadA.Release();
+            if (loadB != null) loadB.Release();
+            loadCb = null;
+            loadA = loadB = null;
+        }
         private const double DispatchBarMs = 0.5, GuardMs = 500.0;
         private static readonly string[] Names = { "Ci", "Cc", "Cs", "Ac", "As", "Ns", "Sc", "St", "Cu", "Cb" };
 
@@ -94,8 +132,15 @@ namespace ReDefinition.WeatherPlayer
             var segments = new float[64];
             bool timer = !skipTiming && WeatherGpuTimer.Start();
             Sink.Info("rdfgrid.gpu_timer_available", timer ? 1 : 0);
+            bool useWorker = Arg("-rgWorker", 1) != 0;
+            loadBlits = Math.Max(0, Arg("-rgGpuLoadBlits", 0));
+            Sink.Info("rdfgrid.worker", useWorker ? 1 : 0);
+            Sink.Info("rdfgrid.gpu.load_blits", loadBlits);
+            // the game path: the worker owns its own Skeleton of the same body (Skeleton.At of that instance only on the worker thread)
+            RdfSnapshotWorker worker = useWorker ? new RdfSnapshotWorker(new Skeleton(body)) : null;
 
-            using (var host = new RdfGridGpu(cs, body, sk, null, Arg("-rgRasterSlices", RdfGridSequencer.DefaultRasterSlices),
+            using (worker)
+            using (var host = new RdfGridGpu(cs, body, sk, worker, Arg("-rgRasterSlices", RdfGridSequencer.DefaultRasterSlices),
                        Arg("-rgIterationBudget", RdfGridSequencer.DefaultIterationBudget), Arg("-rgMaxIterations", RdfGridSequencer.DefaultMaxIterations)))
             {
                 RdfGridSequencer seq = host.Sequencer;
@@ -108,8 +153,12 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info("rdfgrid.vram_mb", host.VramMb);
                 var kindMs = new Dictionary<RdfGridStepKind, List<double>>();
                 foreach (RdfGridStepKind k in Enum.GetValues(typeof(RdfGridStepKind))) kindMs[k] = new List<double>();
-                double dispatchMax = 0.0;
-                int missed = 0, timedSeq = 0, uploadTimed = 0, uploadSlow = 0;
+                double dispatchMax = 0.0, frameTotalMax = 0.0;
+                int missed = 0, timedSeq = 0, uploadTimed = 0, uploadSlow = 0, slowRows = 0;
+                var lostByKind = new Dictionary<RdfGridStepKind, int>();
+                foreach (RdfGridStepKind k in Enum.GetValues(typeof(RdfGridStepKind))) lostByKind[k] = 0;
+                var coldSeq = new List<double>();
+                var loadMs = new List<double>();
                 bool guardTripped = false;
                 double[] firstNodes = null;
                 var parityQ = new List<double>[14];
@@ -135,6 +184,14 @@ namespace ReDefinition.WeatherPlayer
                     var watch = System.Diagnostics.Stopwatch.StartNew();
                     bool timing = ki == 0 && timer;
                     int rastersTimed = 0;
+                    if (worker != null)
+                    {
+                        // the game host's cold start: every pack of the window asked for on the worker before the rasters start
+                        var pf = System.Diagnostics.Stopwatch.StartNew();
+                        host.Prefetch(ut, seq.RastersPerKeyframe);
+                        worker.WaitIdle();
+                        Sink.Info("rdfgrid.worker.prefetch_s." + key, pf.Elapsed.TotalSeconds);
+                    }
                     seq.Begin(w.KeyUt, w.Buffer);
                     // ---- the keyframe (timed dispatches where asked; otherwise several steps per frame)
                     while (true)
@@ -151,6 +208,7 @@ namespace ReDefinition.WeatherPlayer
                             done = host.Step(w);
                             RdfGridStepKind kind = host.LastStep.Kind;
                             host.BeforeDispatch = host.AfterDispatch = null;
+                            Load();
                             bool got = kind == RdfGridStepKind.None;
                             if (got) yield return null;
                             for (int f = 0; f < 12 && !got; f++)
@@ -158,14 +216,26 @@ namespace ReDefinition.WeatherPlayer
                                 yield return null;
                                 float tot;
                                 int num;
-                                if (!WeatherGpuTimer.Read(segments, out tot, out num)) continue;
+                                if (!WeatherGpuTimer.Read(segments, out tot, out num))
+                                {
+                                    Load();
+                                    continue;
+                                }
                                 float sg = segments[MarkEnd - WeatherGpuTimer.SlabStart];
-                                if (sg < 0f) continue;
+                                if (sg < 0f)
+                                {
+                                    Load();
+                                    continue;
+                                }
                                 kindMs[kind].Add(sg);
                                 dispatchMax = Math.Max(dispatchMax, sg);
+                                frameTotalMax = Math.Max(frameTotalMax, tot);
+                                float lg = segments[MarkLoad - WeatherGpuTimer.SlabStart];
+                                if (lg >= 0f) loadMs.Add(lg);
                                 got = true;
                                 // diagnosis of the any-frame bar: every slow cold dispatch with what it was and how many frames the read took
                                 timedSeq++;
+                                coldSeq.Add(sg);
                                 if (kind == RdfGridStepKind.Raster) { if (next.UploadPack) uploadTimed++; }
                                 if (sg > DispatchBarMs)
                                 {
@@ -173,9 +243,23 @@ namespace ReDefinition.WeatherPlayer
                                     table.Add("slow cold dispatch #" + timedSeq + ": " + kind + " " + Fs(sg, "0.000") + " ms, raster " + next.RasterIndex + " slot "
                                               + next.RingSlot + " first " + next.First + " count " + next.Count + " upload " + next.UploadPack + ", read after "
                                               + (f + 1) + " frames, frame dt " + Fs(Time.unscaledDeltaTime * 1000.0, "0.0") + " ms");
+                                    if (slowRows < 32)
+                                    {
+                                        string sr = "rdfgrid.gpu.cold.slow" + slowRows + ".";
+                                        Sink.Info(sr + "kind", (int)kind);
+                                        Sink.Info(sr + "ms", sg);
+                                        Sink.Info(sr + "position", timedSeq);
+                                        Sink.Info(sr + "raster", next.RasterIndex);
+                                        Sink.Info(sr + "upload", next.UploadPack ? 1 : 0);
+                                        slowRows++;
+                                    }
                                 }
                             }
-                            if (!got) missed++;
+                            if (!got)
+                            {
+                                missed++;
+                                lostByKind[kind]++;
+                            }
                             if (dispatchMax > GuardMs)
                             {
                                 guardTripped = true;
@@ -223,9 +307,21 @@ namespace ReDefinition.WeatherPlayer
                                 Sink.Info("rdfgrid.gpu.cold." + kn + ".over_0_5", lk.Count(x => x > DispatchBarMs));
                             }
                             table.Add("cold keyframe trace rounds " + string.Join(" ", kindMs[RdfGridStepKind.Trace].Select(x => Fs(x, "0.000"))));
-                            // ---- the steady keyframe at UT + 600 (one new raster), every dispatch timed
+                            // MERGE-DECISION-CHECK 6.2: the first 20 timed cold dispatches against the rest
+                            Sink.Info("rdfgrid.gpu.cold.first20.max_ms", coldSeq.Count > 0 ? coldSeq.Take(20).Max() : double.NaN);
+                            Sink.Info("rdfgrid.gpu.cold.first20.over_0_5", coldSeq.Take(20).Count(x => x > DispatchBarMs));
+                            Sink.Info("rdfgrid.gpu.cold.rest.max_ms", coldSeq.Count > 20 ? coldSeq.Skip(20).Max() : double.NaN);
+                            Sink.Info("rdfgrid.gpu.cold.rest.over_0_5", coldSeq.Skip(20).Count(x => x > DispatchBarMs));
+                            Sink.Info("rdfgrid.gpu.cold.slow_count", coldSeq.Count(x => x > DispatchBarMs));
+                            // ---- the steady keyframe at UT + 600 (one new raster), every dispatch timed; its pack prefetched on the worker
+                            // while the cold keyframe ran (the game host asks for the next keyframe's raster ahead)
                             foreach (var l in kindMs.Values) l.Clear();
                             RdfSliceWork ws = Work(ut + RdfGrid.RasterSpacing, 1);
+                            if (worker != null)
+                            {
+                                host.Prefetch(ws.KeyUt, 1);
+                                worker.WaitIdle();
+                            }
                             double total = 0.0;
                             int dispatches = 0;
                             while (true)
@@ -235,6 +331,7 @@ namespace ReDefinition.WeatherPlayer
                                 bool done = host.Step(ws);
                                 RdfGridStepKind kind = host.LastStep.Kind;
                                 host.BeforeDispatch = host.AfterDispatch = null;
+                                Load();
                                 if (kind != RdfGridStepKind.None)
                                 {
                                     dispatches++;
@@ -244,15 +341,30 @@ namespace ReDefinition.WeatherPlayer
                                         yield return null;
                                         float tot;
                                         int num;
-                                        if (!WeatherGpuTimer.Read(segments, out tot, out num)) continue;
+                                        if (!WeatherGpuTimer.Read(segments, out tot, out num))
+                                        {
+                                            Load();
+                                            continue;
+                                        }
                                         float sg = segments[MarkEnd - WeatherGpuTimer.SlabStart];
-                                        if (sg < 0f) continue;
+                                        if (sg < 0f)
+                                        {
+                                            Load();
+                                            continue;
+                                        }
                                         kindMs[kind].Add(sg);
                                         total += sg;
                                         dispatchMax = Math.Max(dispatchMax, sg);
+                                        frameTotalMax = Math.Max(frameTotalMax, tot);
+                                        float lg = segments[MarkLoad - WeatherGpuTimer.SlabStart];
+                                        if (lg >= 0f) loadMs.Add(lg);
                                         got = true;
                                     }
-                                    if (!got) missed++;
+                                    if (!got)
+                                    {
+                                        missed++;
+                                        lostByKind[kind]++;
+                                    }
                                 }
                                 else yield return null;
                                 if (done || dispatchMax > GuardMs) break;
@@ -277,6 +389,11 @@ namespace ReDefinition.WeatherPlayer
                         if (timer) Sink.AtMost("rdfgrid.gpu.dispatch_max_ms", dispatchMax, DispatchBarMs);
                         else Sink.Info("rdfgrid.gpu.dispatch_max_ms", double.NaN);
                         Sink.Info("rdfgrid.gpu.missed_reads", missed);
+                        foreach (RdfGridStepKind k in new[] { RdfGridStepKind.Raster, RdfGridStepKind.Init, RdfGridStepKind.Trace, RdfGridStepKind.Upsample })
+                            Sink.Info("rdfgrid.gpu.lost." + k.ToString().ToLowerInvariant(), lostByKind[k]);
+                        Sink.Info("rdfgrid.gpu.frame_total.max_ms", frameTotalMax);
+                        Sink.Info("rdfgrid.gpu.load_ms.median", Median(loadMs));
+                        if (worker != null) Sink.Info("rdfgrid.worker.built", worker.Built);
 
                         // ---- the split on the GPU: the same key, unsplit and with tiny budgets, into buffers 1 and 2
                         int budget0 = seq.IterationBudget, max0 = seq.MaxIterations;
@@ -504,6 +621,7 @@ namespace ReDefinition.WeatherPlayer
                     table.Add("p20a " + set.Key + " (" + set.Value.Count + " texels): " + string.Join("  ", parts) + "; total cover per 10-deg band " + string.Join(" ", bands));
                 }
             }
+            ReleaseLoad();
             Directory.CreateDirectory(Output);
             File.AppendAllText(Path.Combine(Output, "rdf-grid-gates.txt"), string.Join(Environment.NewLine, table.ToArray()) + Environment.NewLine);
             Sink.Flag("rdfgrid.completed", true);
