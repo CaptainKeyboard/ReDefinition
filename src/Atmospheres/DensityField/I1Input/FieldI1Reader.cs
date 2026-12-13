@@ -217,8 +217,14 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             string note = "generator I1 (bases of Cu and the deck Sc + St + Ns, O3 blend a " + alpha.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + ")"
                           + (terrain != null ? " on " + terrain.Note : " on flat ground");
             FieldVerticalMap vm = buffers != null ? buffers.Into : null;
-            if (vm != null && vm.SameGrid(map)) vm.Rewrite(vals, hb, note);
-            else vm = new FieldVerticalMap(nx, ny, map.TexelM, map.OriginXM, map.OriginYM, vals, hb, note);
+            // S0 P20 R3: the light volume's frame weighted by this build's covers (the map's R, G written above); a reused map is pointed at
+            // them before its rewrite, which recomputes the frame's spreads
+            if (vm != null && vm.SameGrid(map))
+            {
+                vm.RebindCovers(map);
+                vm.Rewrite(vals, hb, note);
+            }
+            else vm = new FieldVerticalMap(nx, ny, map.TexelM, map.OriginXM, map.OriginYM, vals, hb, note).FrameWith(map);
             vm.PrepareLift(types);
             var r = new Result
             {

@@ -177,6 +177,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (jobKind == FieldI1Step.RestoreStub) return ApplyStub();
             if (jobKind != FieldI1Step.BuildGenerator || built == null) return false;
             Buffer.BlockCopy(scratch.Rgba, 0, field.Map.Rgba, 0, scratch.Rgba.Length);
+            // S0 P20 R3: the frame's covers are now the field's map (the same bytes; the GPU's _FsMap), not the scratch the next build rewrites
+            built.Vertical.RebindCovers(field.Map);
             field.Vertical = built.Vertical;
             LastBuild = built;
             Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha);

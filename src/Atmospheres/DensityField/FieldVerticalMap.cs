@@ -22,8 +22,10 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
     // (the type's constant layer [BaseM, TopM] then lies at the interpolated base in the effective column, carried onto the real terrain);
     // below the real ground (TerrainTransform.Rock) the density is 0 ("inside rock F3 sets density 0"). The vertical filter's ground in the
     // type frame is h_eff - delta_t.
-    // THE LIGHT VOLUME'S FRAME is type 0's: z_v = Inverse(z) - delta_0 (FrameZ / RealZ); the slab of type 1 is widened by the map's spread of
-    // delta_1 - delta_0 (SpreadLoM / SpreadHiM; 0 for the stub, whose two types share one offset).
+    // THE LIGHT VOLUME'S FRAME (S0 P20 R3) follows the layer that holds the cloud: z_v = Inverse(z) - the cover-weighted offset of the types
+    // (FrameOffset, FrameZ / RealZ; type 0's delta_0 before R3 and without Covers); each type's slab is widened by its range of
+    // delta_t - frame offset where it holds cloud (FrameLoM / FrameHiM; 0 for the stub, whose two types share one offset). SpreadLoM /
+    // SpreadHiM stay the map's spread of delta_1 - delta_0.
     // Choices of P17 (the plan leaves them open; P17-REPORT): one H_b per map (the stub's BL depth; per texel from I1 with P20); the stub's base
     // offsets delta_t = h_eff - ground (low clouds above the local effective ground, P3-v4 2.4 / D10); h_real = max(height, 0) on an ocean
     // body's sea texels.
@@ -97,6 +99,119 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             }
             SpreadLoM = Math.Min(lo, 0f);
             SpreadHiM = Math.Max(hi, 0f);
+            ComputeFrameSpreads();
+        }
+
+        // ---------------------------------------------------------------- the light volume's frame (S0 P20 R3)
+        //
+        // THE FRAME FOLLOWS THE LAYER THAT HOLDS THE CLOUD (FIELD-I1-R3-REPORT 2): the frame offset at (x, y) is the cover-weighted mean of the
+        // types' offsets, (c_0 delta_0 + c_1 delta_1) / (c_0 + c_1) with c_t the weather map's bilinear covers (R, G), and delta_0 where both are
+        // 0. Before, the frame was type 0's alone: where only the deck held cloud (the Ns core of D-P20-4, whose deck base rises from the Sc
+        // 600 to the Ns 900 ref m) the deck slid through the light volume's slices by delta_1 - delta_0 and the slices' interpolation error,
+        // periodic in that slide, drew one ring per slice height (k20 orbit_slant). Cu-only and stub columns keep the old frame (c_1 = 0, or
+        // delta_1 = delta_0). GPU twin CloudDensityField.cginc FieldFrameOffset. Without Covers (FrameWith not called): type 0's frame.
+
+        // the weather map whose covers weight the frame (the map on this map's grid that the GPU binds as _FsMap)
+        internal FieldWeatherMap Covers { get; private set; }
+
+        // per type the range of (delta_t - frame offset) over the map where the type can hold cloud: the light volume's widening (ShellRange)
+        private readonly float[] frameLo = new float[Types], frameHi = new float[Types];
+
+        internal float FrameLoM(int type)
+        {
+            return frameLo[type];
+        }
+
+        internal float FrameHiM(int type)
+        {
+            return frameHi[type];
+        }
+
+        // Weights the frame by the covers of `covers` (the same grid); its R, G must be written before (FieldI1Reader.Build writes them first).
+        internal FieldVerticalMap FrameWith(FieldWeatherMap covers)
+        {
+            if (covers != null && !SameGrid(covers)) throw new ArgumentException("the covers' map lies on another grid", "covers");
+            Covers = covers;
+            ComputeFrameSpreads();
+            return this;
+        }
+
+        // Points the frame at another map holding the SAME covers (FieldI1Feed's apply copies the scratch map's bytes into the field's map,
+        // which the GPU binds; the scratch is rewritten by the next build): no recompute of the spreads.
+        internal void RebindCovers(FieldWeatherMap sameCovers)
+        {
+            if (sameCovers == null || !SameGrid(sameCovers)) throw new ArgumentException("the covers' map lies on another grid", "sameCovers");
+            Covers = sameCovers;
+        }
+
+        // The frame offset at (x, y) from the sample s (Sample's channels) and the covers there (c4: a 4-float scratch, filled here).
+        internal float FrameOffset(float x, float y, float[] s, float[] c4)
+        {
+            if (Covers == null) return s[0];
+            Covers.Sample(x, y, c4);
+            float sum = c4[0] + c4[1];
+            return sum > 0f ? (c4[0] * s[0] + c4[1] * s[1]) / sum : s[0];
+        }
+
+        // Without covers: type 0 at offset 0, type 1 at delta_1 - delta_0. With covers, per bilinear cell (its four texels; the border cells
+        // clamp): a type whose cover is 0 on all four holds no cloud there; else (delta_t - frame) = u_t (delta_t - delta_o) with u_t the
+        // other type's weight, a convex mix of the corners' weights (the corners with cover; 0 for type 0, 1 for type 1 where none has), and
+        // (delta_t - delta_o) bilinear, within its corners' range: the product lies within the four products of those ranges' ends.
+        private void ComputeFrameSpreads()
+        {
+            if (Covers == null)
+            {
+                frameLo[0] = 0f;
+                frameHi[0] = 0f;
+                frameLo[1] = SpreadLoM;
+                frameHi[1] = SpreadHiM;
+                return;
+            }
+            byte[] rgba = Covers.Rgba;
+            var lo = new float[Types];
+            var hi = new float[Types];
+            int ci = Math.Max(1, Nx - 1), cj = Math.Max(1, Ny - 1);
+            for (int j = 0; j < cj; j++)
+            for (int i = 0; i < ci; i++)
+            {
+                for (int t = 0; t < Types; t++)
+                {
+                    bool any = false;
+                    float uLo = float.MaxValue, uHi = float.MinValue, dLo = float.MaxValue, dHi = float.MinValue;
+                    bool weighted = false;
+                    for (int q = 0; q < 4; q++)
+                    {
+                        int ii = Math.Min(Nx - 1, i + (q & 1)), jj = Math.Min(Ny - 1, j + (q >> 1));
+                        int k = jj * Nx + ii;
+                        float c0 = rgba[4 * k] / 255f, c1 = rgba[4 * k + 1] / 255f;
+                        if ((t == 0 ? c0 : c1) > 0f) any = true;
+                        float d = v[k * Channels + t] - v[k * Channels + 1 - t];
+                        dLo = Math.Min(dLo, d);
+                        dHi = Math.Max(dHi, d);
+                        float sum = c0 + c1;
+                        if (sum > 0f)
+                        {
+                            float u = (t == 0 ? c1 : c0) / sum;
+                            uLo = Math.Min(uLo, u);
+                            uHi = Math.Max(uHi, u);
+                            weighted = true;
+                        }
+                    }
+                    if (!any) continue;
+                    if (!weighted)
+                    {
+                        uLo = uHi = t == 0 ? 0f : 1f;
+                    }
+                    float p0 = uLo * dLo, p1 = uLo * dHi, p2 = uHi * dLo, p3 = uHi * dHi;
+                    lo[t] = Math.Min(lo[t], Math.Min(Math.Min(p0, p1), Math.Min(p2, p3)));
+                    hi[t] = Math.Max(hi[t], Math.Max(Math.Max(p0, p1), Math.Max(p2, p3)));
+                }
+            }
+            for (int t = 0; t < Types; t++)
+            {
+                frameLo[t] = lo[t];
+                frameHi[t] = hi[t];
+            }
         }
 
         internal static float[] NewValues(FieldWeatherMap grid)
@@ -109,7 +224,7 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
         {
             float[] vals = NewValues(grid);
             for (int i = 0; i < grid.Nx * grid.Ny; i++) vals[i * Channels + ChH] = groundM;
-            return new FieldVerticalMap(grid.Nx, grid.Ny, grid.TexelM, grid.OriginXM, grid.OriginYM, vals, blendDepthM, "identity");
+            return new FieldVerticalMap(grid.Nx, grid.Ny, grid.TexelM, grid.OriginXM, grid.OriginYM, vals, blendDepthM, "identity").FrameWith(grid);
         }
 
         // THE TWO-BASE MAP (P17's test input): type `type`'s base offset dA on the texels whose centre lies west of edgeX and dB east of it;
@@ -127,7 +242,7 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
                 vals[k + ChH] = groundM;
             }
             return new FieldVerticalMap(grid.Nx, grid.Ny, grid.TexelM, grid.OriginXM, grid.OriginYM, vals, blendDepthM,
-                "two-base test map (type " + type + ": " + dA + " / " + dB + " m at x " + edgeXM + " m)");
+                "two-base test map (type " + type + ": " + dA + " / " + dB + " m at x " + edgeXM + " m)").FrameWith(grid);
         }
 
         // THE STUB'S MAP ON P11'S RASTER (the game host's worker; P17): at every map texel centre (chart x east, y north about the place,
@@ -167,7 +282,7 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
                 }
             });
             return new FieldVerticalMap(grid.Nx, grid.Ny, grid.TexelM, grid.OriginXM, grid.OriginYM, vals, blendDepthM,
-                "terrain (P11 raster, bilinear on the L0 cube; stub base offsets h_eff - " + groundM + " m)");
+                "terrain (P11 raster, bilinear on the L0 cube; stub base offsets h_eff - " + groundM + " m)").FrameWith(grid);
         }
 
         // The stub's blend depth: P2-v4 4.T H_b = BL depth + 1 km Earth-eq / s_v, the BL depth the stub's rule (StubI1: "the genus layer top"):
@@ -290,22 +405,25 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             return TerrainTransform.Inverse(z, s[ChH], s[ChD], BlendDepthM) - s[t];
         }
 
-        // The light volume's frame (type 0's) at (x, y): z_v = Inverse(z) - delta_0, and back. (P17-CHECK F9: a per-thread buffer, no
-        // allocation per call.)
+        // The light volume's frame at (x, y): z_v = Inverse(z) - the frame offset (FrameOffset: the cover-weighted type offset; type 0's
+        // without Covers), and back. (P17-CHECK F9: per-thread buffers, no allocation per call.)
         [ThreadStatic] private static float[] frameBuf;
+        [ThreadStatic] private static float[] coverBuf;
 
         internal float FrameZ(float x, float y, float zReal)
         {
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
+            float[] c = coverBuf ?? (coverBuf = new float[4]);
             Sample(x, y, s);
-            return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - s[0];
+            return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - FrameOffset(x, y, s, c);
         }
 
         internal float RealZ(float x, float y, float zFrame)
         {
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
+            float[] c = coverBuf ?? (coverBuf = new float[4]);
             Sample(x, y, s);
-            return TerrainTransform.Forward(zFrame + s[0], s[ChH], s[ChD], BlendDepthM);
+            return TerrainTransform.Forward(zFrame + FrameOffset(x, y, s, c), s[ChH], s[ChD], BlendDepthM);
         }
 
         // ---------------------------------------------------------------- the lift tiles (P17-CHECK C1)

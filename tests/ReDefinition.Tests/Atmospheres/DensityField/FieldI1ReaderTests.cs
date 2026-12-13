@@ -436,5 +436,70 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.AreEqual(FieldI1FeedCore.MaxKept, core.KeptCount);
             Assert.IsFalse(core.Has(0.0));
         }
+
+        // S0 P20 R3 THE RINGS (k20 orbit_slant, FIELD-I1-R3-REPORT 2): around an Ns core the deck base rises smoothly from the Sc to the Ns
+        // base; the light volume's slices stood in type 0's frame (Cu's delta_0), so the deck slid through them by delta_1 - delta_0 and the
+        // slices' interpolation error, periodic in that slide, drew one ring per slice height. A CPU twin profile along a radius through the
+        // core: (1) the real deck base is smooth (no step above P17's two-base limit: the ramp over a 100 m strip + 2 height steps of 5 m);
+        // (2) the deck's height IN THE LIGHT VOLUME'S FRAME (FieldVerticalMap.FrameZ, the slices' coordinate) moves by less than one P17
+        // height step over the whole profile, i.e. less than one slice: no ring can form. Expectation baseline that must fail: type 0's frame
+        // moves the deck by the full Sc-to-Ns rise (86 m, about seven slices of the k20 volume).
+        [TestMethod]
+        public void TheLightFrameFollowsTheDeckSoAnNsCoreDrawsNoRings()
+        {
+            FieldType[] types = Types();
+            FieldWeatherMap map = Map();
+            const float scBase = 171f, nsBase = 257f;
+            const double inner = 1.0, outer = 5.0;   // deg: Ns 1 inside, 0 outside, smoothstep between (the dissipating core's ramp)
+            const float stripM = 100f, dzM = 5f;     // P17TwoBaseTests' strip and height step
+            double cosLat0 = Math.Cos(StubPlace.LatitudeDeg * Math.PI / 180.0);
+            Func<double, double, I1Record> at = (la, lo) =>
+            {
+                double d = Math.Sqrt((la - StubPlace.LatitudeDeg) * (la - StubPlace.LatitudeDeg) +
+                                     (lo - StubPlace.LongitudeDeg) * cosLat0 * (lo - StubPlace.LongitudeDeg) * cosLat0);
+                double u = Math.Max(0.0, Math.Min(1.0, (outer - d) / (outer - inner)));
+                float ns = (float)(u * u * (3.0 - 2.0 * u));
+                return Low(0f, 0.9f * (1f - ns), 0f, ns, 0f, scBase, 114f, nsBase);
+            };
+            FieldI1Reader.Result r = FieldI1Reader.Build(map, FieldVerticalMap.Identity(map, 0f, 900f), types, 0f, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, R,
+                Keyframe(600.0, at), Keyframe(1200.0, at), 900.0, Lv);
+            FieldVerticalMap vm = r.Vertical;
+            Assert.AreSame(map, vm.Covers, "the frame is weighted by the build's covers");
+            var s4 = new float[4];
+            float realLo = float.MaxValue, realHi = float.MinValue, frameLo = float.MaxValue, frameHi = float.MinValue, oldLo = float.MaxValue, oldHi = float.MinValue;
+            double worstStep = 0.0, prev = double.NaN;
+            int n = 0;
+            // the radius east from the core's centre to beyond the ramp (70 km), 100 m strips
+            for (float x = 0f; x <= 70000f; x += stripM, n++)
+            {
+                vm.Sample(x, 0f, s4);
+                float real = TerrainTransform.Forward(types[1].BaseM + s4[1], s4[FieldVerticalMap.ChH], s4[FieldVerticalMap.ChD], vm.BlendDepthM);
+                float frame = vm.FrameZ(x, 0f, real);
+                float old = TerrainTransform.Inverse(real, s4[FieldVerticalMap.ChH], s4[FieldVerticalMap.ChD], vm.BlendDepthM) - s4[0];
+                realLo = Math.Min(realLo, real);
+                realHi = Math.Max(realHi, real);
+                frameLo = Math.Min(frameLo, frame);
+                frameHi = Math.Max(frameHi, frame);
+                oldLo = Math.Min(oldLo, old);
+                oldHi = Math.Max(oldHi, old);
+                if (!double.IsNaN(prev)) worstStep = Math.Max(worstStep, Math.Abs(real - prev));
+                prev = real;
+            }
+            // P17's two-base limit: the ramp over one strip + 2 height steps (the ramp: the Sc-to-Ns rise over the ramp's width)
+            double rampWidthM = (outer - inner) * Math.PI / 180.0 * R;
+            double allowedStep = (nsBase - scBase) / rampWidthM * stripM + 2.0 * dzM;
+            Console.WriteLine("Ns core ramp (Sc " + scBase + " -> Ns " + nsBase + " m over " + F(rampWidthM / 1000.0) + " km), " + n + " strips of " + stripM + " m:");
+            Console.WriteLine("  real deck base " + F(realLo) + " .. " + F(realHi) + " m; strip-to-strip step max " + F(worstStep) + " m (P17 limit " + F(allowedStep) + " m)");
+            Console.WriteLine("  the deck base in the light volume's frame: cover-weighted " + F(frameLo) + " .. " + F(frameHi) + " m (moves " + F(frameHi - frameLo) +
+                              " m); type 0's frame (before R3) " + F(oldLo) + " .. " + F(oldHi) + " m (moves " + F(oldHi - oldLo) + " m)");
+            Console.WriteLine("  frame spreads: Cu " + F(vm.FrameLoM(0)) + " .. " + F(vm.FrameHiM(0)) + " m, deck " + F(vm.FrameLoM(1)) + " .. " + F(vm.FrameHiM(1)) +
+                              " m (delta_1 - delta_0 " + F(vm.SpreadLoM) + " .. " + F(vm.SpreadHiM) + " m)");
+            Assert.IsTrue(realHi - realLo > 80f, "the profile crosses the whole Sc-to-Ns rise: " + (realHi - realLo));
+            Assert.IsTrue(worstStep <= allowedStep, "the real deck base has no step above P17's limit: " + worstStep);
+            Assert.IsTrue(frameHi - frameLo <= dzM, "the deck stays within one P17 height step in the light volume's frame: " + (frameHi - frameLo));
+            Assert.IsTrue(oldHi - oldLo > 80f, "type 0's frame (the baseline) slides the deck by the whole rise: " + (oldHi - oldLo));
+            // the light volume's range: with no Cu cover the deck's slab does not move in the frame, so its widening is (almost) 0
+            Assert.IsTrue(vm.FrameHiM(1) - vm.FrameLoM(1) <= dzM, "the deck's frame spread: " + vm.FrameLoM(1) + " .. " + vm.FrameHiM(1));
+        }
     }
 }
