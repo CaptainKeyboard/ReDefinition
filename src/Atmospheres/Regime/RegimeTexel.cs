@@ -5,14 +5,16 @@ namespace ReDefinition.Atmospheres.Regime
 {
     // ONE TEXEL'S DIAGNOSIS FROM THE GENERATOR'S PARTS (engine-free): the skeleton sampled at the keyframe's snapshot, the RDF arrival RH per
     // level (CPU twin or a GPU readback), the body's raster and the climatological steering as u_p (D-P19-1). Used by the P20 tests and the
-    // player's amount-parity scene; the GPU keyframe pass (P20b) does the same per texel.
+    // player's amount-parity scene; the GPU keyframe pass (P20b, ReDefinitionAtmospheresRegime.compute) does the same per texel. forces: the
+    // active I11 forced regimes blend the RH and w inputs (I11Force.Apply; the kernel's _RegForce twin).
     internal static class RegimeTexel
     {
         internal static void Diagnose(Skeleton.Skeleton sk, SkeletonSnapshot snap, double latRad, double lonRad, double rhLow, double rhMid, double rhHigh,
-            SkeletonSample scratch, I1Record o, double lvBodyM, double[] inCloudRate = null)
+            SkeletonSample scratch, I1Record o, double lvBodyM, double[] inCloudRate = null, I11Force[] forces = null)
         {
             SkeletonBody b = sk.Body;
             sk.Sample(snap, latRad, lonRad, scratch);
+            I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch);
             double ue, un;
             sk.Catalogue.Steering.AtLatitude(latRad, out ue, out un);
             var x = new RegimeInput

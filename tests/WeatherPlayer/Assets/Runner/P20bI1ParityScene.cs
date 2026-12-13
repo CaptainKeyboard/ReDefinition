@@ -30,6 +30,8 @@ namespace ReDefinition.WeatherPlayer
     //    heights, precipitation, T surface, freezing level, EIS, CAPE, winds.
     // 3. GATE G4 (D-P20-2 (3)): the HLSL column rule I1ColumnCover (kernel RegimeColumnCover) on the double reference's amounts and heights
     //    against OverlapRule.ColumnCoverRef: i1.g4.share_above_0_01 (<= 0.001), .mean (<= 0.001), .max.
+    // 4. I11-FORCE ON THE GPU (P9 T6): T6's Ns + Sc regime (radius 200 km, 250 km east of KSC, cover 0.8) on the next new keyframe:
+    //    i1.force.reachable, i1.force.keyframe_ready, i1.force.mean_cover over the core texels, i1.force.cover_miss_abs (<= 0.05).
     // -mode scene -scene p20b-i1-parity [-terrainDir <folder>] [-i1Ut u] [-i1Texels n]. Table p20b-i1-parity.txt.
     [WeatherScene("p20b-i1-parity")]
     public sealed class P20bI1ParityScene : WeatherSceneBase
@@ -292,6 +294,51 @@ namespace ReDefinition.WeatherPlayer
                         }
                         CountForm("i1.g4", g4, true, table);
                     }
+
+                    // ---- I11-Force on the GPU (P9 T6): T6's Ns + Sc regime, radius 200 km, 250 km east of KSC, cover 0.8, active from the next
+                    // keyframe ahead; the forced keyframe's I1 over the force's core (weight 1): mean total cover within 5 % absolute
+                    // (keyUt + 1 200 s is already built unforced by the steady phase; the next new keyframe is keyUt + 1 800 s)
+                    double keyF = keyUt + 3.0 * RateClasses.LatticeSeconds;
+                    var force = new I11Force
+                    {
+                        Kind = I11RegimeKind.NsSc, LatRad = -0.0972 * Math.PI / 180.0, LonRad = (-74.5577 + 250000.0 / KerbinRadius * 180.0 / Math.PI) * Math.PI / 180.0,
+                        RadiusM = 200000.0, Ut0 = keyF, Cover = 0.8,
+                    };
+                    force.Solve(sk, sk.At(keyF), lv);
+                    Sink.Flag("i1.force.reachable", force.Reachable);
+                    host.Forces = new[] { force };
+                    var tf = new TimeRecord { WeatherUt = keyF - 2.0 * RateClasses.LatticeSeconds + 1.0, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
+                    int readyF = host.KeyframesReady;
+                    var fw = System.Diagnostics.Stopwatch.StartNew();
+                    int fa = -1, fb = -1;
+                    double falpha;
+                    while (fw.Elapsed.TotalMinutes < 10.0 && !(host.KeyframesReady > readyF && host.TryBracket(tf.WeatherUt, out fa, out fb, out falpha)))
+                    {
+                        host.Frame(tf);
+                        yield return null;
+                    }
+                    int fbuf = -1;
+                    for (int k = 0; k < RdfKeyframePlan.Held; k++) if (host.Plan.KeyUt(k) == keyF && host.Plan.State(k) == RdfKeyState.Ready) fbuf = k;
+                    Sink.Flag("i1.force.keyframe_ready", fbuf >= 0);
+                    if (fbuf >= 0)
+                    {
+                        host.I1(fbuf).GetData(words);
+                        Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
+                        var coreCover = new List<double>();
+                        for (int tx = 0; tx < L0Cube.Count; tx++)
+                        {
+                            double la = ll[2 * tx], lo = ll[2 * tx + 1];
+                            double c = Math.Sin(la) * Math.Sin(force.LatRad) + Math.Cos(la) * Math.Cos(force.LatRad) * Math.Cos(lo - force.LonRad);
+                            if (Math.Acos(Math.Max(-1.0, Math.Min(1.0, c))) * KerbinRadius <= I11Force.EdgeShare * force.RadiusM)
+                                coreCover.Add(I1Layout.Unpack(bytes, tx * I1Layout.StrideBytes)["total_cover"]);
+                        }
+                        double mc = coreCover.Count > 0 ? coreCover.Average() : double.NaN;
+                        Sink.Info("i1.force.core_texels", coreCover.Count);
+                        Sink.Info("i1.force.mean_cover", mc);
+                        Sink.AtMost("i1.force.cover_miss_abs", Math.Abs(mc - force.Cover), 0.05);
+                        table.Add("I11-Force Ns+Sc: requested 0.8, solved x " + Fs(force.X, "0.0000") + "; GPU core mean cover " + Fs(mc, "0.0000") + " over " + coreCover.Count + " texels");
+                    }
+                    host.Forces = null;
                 }
             }
             Directory.CreateDirectory(Output);

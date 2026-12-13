@@ -94,6 +94,25 @@ namespace ReDefinition.Atmospheres.Regime
 
         internal Action<CommandBuffer> BeforeDispatch, AfterDispatch;
         internal int Dispatches { get; private set; }
+        // the I11 forced regimes (test overrides; null in a player's game): those active at the keyframe UT enter every slice (_RegForce)
+        internal I11Force[] Forces;
+        private static readonly int IdForce = Shader.PropertyToID("_RegForce");
+        private readonly Vector4[] forceV = new Vector4[4 * I11Force.MaxForces];
+
+        private void FillForces(double keyUt)
+        {
+            for (int i = 0; i < forceV.Length; i++) forceV[i] = Vector4.zero;
+            if (Forces == null) return;
+            for (int k = 0; k < Forces.Length && k < I11Force.MaxForces; k++)
+            {
+                I11Force f = Forces[k];
+                if (f == null || !f.Active(keyUt)) continue;
+                double cl = Math.Cos(f.LatRad);
+                forceV[4 * k] = new Vector4((float)(cl * Math.Cos(f.LonRad)), (float)(cl * Math.Sin(f.LonRad)), (float)Math.Sin(f.LatRad), (float)f.RadiusM);
+                forceV[4 * k + 1] = new Vector4((float)f.RhLow, (float)f.RhMid, (float)f.RhHigh, (float)I11Force.EdgeShare);
+                forceV[4 * k + 2] = new Vector4((float)f.WLowE, (float)f.WMidE, (float)f.WHighE, 1f);
+            }
+        }
 
         internal RegimeI1Gpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int slices = DefaultSlices)
         {
@@ -146,6 +165,8 @@ namespace ReDefinition.Atmospheres.Regime
             if (BeforeDispatch != null) BeforeDispatch(cb);
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
             cb.SetComputeVectorParam(cs, IdParams, parameters);
+            FillForces(Sequence.KeyUt);
+            cb.SetComputeVectorArrayParam(cs, IdForce, forceV);
             dispatchParams[0] = first;
             dispatchParams[1] = count;
             dispatchParams[2] = 0;

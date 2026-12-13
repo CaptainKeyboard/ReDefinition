@@ -55,6 +55,13 @@ namespace ReDefinition.Atmospheres.Regime
 
         internal double VramMb { get { return Rdf.VramMb + Regime.VramMb; } }
 
+        // the I11 forced regimes (test overrides, solved by I11Force.Solve; null: the natural weather)
+        internal I11Force[] Forces
+        {
+            get { return Regime.Forces; }
+            set { Regime.Forces = value; }
+        }
+
         // a cut (I12 Cut): nothing crosses it
         internal void Reset()
         {

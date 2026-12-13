@@ -531,6 +531,36 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon)
     return so;
 }
 
+// ---------------------------------------------------------------- the I11 forced regimes (twin I11Force.Apply)
+// per force k (at most 2): [4k] centre unit vector (P16 frame) + radius (body m); [4k + 1] RH low, mid, high + edge share; [4k + 2] w low,
+// mid, high (reference m/s) + active (1); [4k + 3] unused. The host fills only the forces active at the keyframe UT.
+float4 _RegForce[8];
+
+// RegimeDiagnosis.Smooth (0 below a, 1 above b)
+float RegSmoothF(float a, float b, float x)
+{
+    float t = (x - a) / (b - a);
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return t * t * (3.0 - 2.0 * t);
+}
+
+void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout SkelRegimeOut s)
+{
+    [unroll] for (int k = 0; k < 2; k++)
+    {
+        float4 a = _RegForce[4 * k], b = _RegForce[4 * k + 1], c = _RegForce[4 * k + 2];
+        if (!(c.w > 0.5)) continue;
+        float d = RdfAtan2(length(cross(pv, a.xyz)), dot(pv, a.xyz)) * bodyR;
+        float g = 1.0 - RegSmoothF(b.w * a.w, a.w, d);
+        if (!(g > 0.0)) continue;
+        rh += (b.xyz - rh) * g;
+        s.w[0] += (c.x * wf - s.w[0]) * g;
+        s.w[1] += (c.y * wf - s.w[1]) * g;
+        s.w[2] += (c.z * wf - s.w[2]) * g;
+    }
+}
+
 // ---------------------------------------------------------------- the column (RegimeDiagnosis section 1)
 float RegSmooth(float a, float b, float x)
 {
