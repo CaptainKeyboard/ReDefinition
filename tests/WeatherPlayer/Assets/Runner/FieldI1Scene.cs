@@ -1,0 +1,358 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using ReDefinition.Atmospheres;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField;
+using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.DensityField.I1Input;
+using ReDefinition.Atmospheres.DensityField.Terrain;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Regime;
+using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.TimeBase;
+using ReDefinition.Atmospheres.WeatherState;
+using Unity.Collections;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReDefinition.WeatherPlayer
+{
+    // S0 P20 THE FIELD READS THE GENERATOR'S I1, IN THE PLAYER (D-P20-3 item (1)): the game host's path without KSP. The product field as
+    // the host builds it (FieldTables, the vertical map from P11's raster, -terrainDir), bound to the game host's renderer
+    // (FieldHostRenderer, the bundle through the game's loader, -atmoBundle) and driven by its frame core (FieldHostFrame) in a world frame
+    // turned as the game's (P07HostScene's World); the generator (GeneratorI1Host, natural weather, seed 0x5EED) runs at the scene's
+    // WeatherUt and its I1 reaches the field through THE GAME'S FEED (FieldI1Feed: chunked AsyncGPUReadback, decode and FieldI1Reader on a
+    // worker with the O3 blend, apply, FieldHostRenderer.UpdateWeather). Then:
+    //   PICTURES at 1920 x 1080 (own target; the player window may be smaller) at every S0 view (S0Views.PoseIds: V5_stub_nadir,
+    //     orbit_slant, limb far; flight_20km, flight_3km, low_above, ground_up, near_side near), each after the lay and FrameSettle frames
+    //     at a fixed RenderUt: field-i1-<view>.png; one stub picture at V5 before the feed (field-i1-V5_stub_nadir-stub.png, labelled stub).
+    //   ROWS per 10-degree band of the field's chart (FieldI1Reader rows of the applied build): fi.band.<lo>.i1_total (I1's total cover, all
+    //     ten genera), .i1_s0 (the S0 cover by the shared column rule I1ColumnCover on Cu + Sc), .map_cu / .map_sc, and .field_cpu: the
+    //     FIELD'S REALISED projected cover on its CPU twin (-fiColumns columns per band at random chart points, weighted by cos(lat); a
+    //     column counts when c_vol > 0.5 at any height through both types' real slabs, 10 m steps), with .field_minus_s0 (P3-v4 2.4's bar
+    //     is 2 % abs against I1, judged in T5 / P22: an information row here).
+    //   THE FALLBACK: before the first bracket the feed's status is the stub fallback with its reason (fi.status_before); after the views a
+    //     cut (GeneratorI1Host.Reset) drops the bracket: fi.cut.falls_back (the stub comes back, its status starts "stub fallback") and a
+    //     picture field-i1-V5_stub_nadir-after-cut.png.
+    // -mode scene -scene field-i1 -atmoBundle <file> -terrainDir <folder> [-tablesDir <folder>] [-fiUt u] [-fiAlpha a] [-fiColumns n].
+    // Table field-i1.txt. KSP is not involved; the in-game pictures are the k20 start's (K-S0).
+    [WeatherScene("field-i1")]
+    public sealed class FieldI1Scene : WeatherSceneBase
+    {
+        private const int W = 1920, H = 1080;
+        // [CLAUDE] frames at a still pose after the lay: the 3 x 3 interleave and the history's convergence (FieldHostFrame.NewWeight)
+        private const int FrameSettle = 96;
+        private const double KerbinYear = 9203544.6;
+
+        private static string Fs(double v, string f = "0.000")
+        {
+            return double.IsNaN(v) ? "-" : v.ToString(f, CultureInfo.InvariantCulture);
+        }
+
+        private static double ArgD(string name, double dflt)
+        {
+            double v;
+            string s = WeatherPass.Argument(name);
+            return s != null && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : dflt;
+        }
+
+        public override IEnumerator Run()
+        {
+            var table = new List<string>();
+            string bundle = WeatherPass.Argument("-atmoBundle");
+            Sink.Flag("fi.bundle_given", !string.IsNullOrEmpty(bundle) && File.Exists(bundle));
+            if (string.IsNullOrEmpty(bundle) || !File.Exists(bundle)) yield break;
+            AtmosphereShaders.Reset(bundle);
+            string error;
+            FieldHostRenderer renderer = FieldHostRenderer.Create(out error);
+            Sink.Flag("fi.renderer_created", renderer != null);
+            if (renderer == null)
+            {
+                Debug.Log("WEATHERPLAYER field-i1: " + error);
+                yield break;
+            }
+            ComputeShader rdfCs = Resources.Load<ComputeShader>(RdfGridGpu.ComputeName);
+            ComputeShader regCs = Resources.Load<ComputeShader>(RegimeI1Gpu.ComputeName);
+            Sink.Flag("fi.generator_compute_loaded", rdfCs != null && regCs != null);
+            if (rdfCs == null || regCs == null) yield break;
+
+            var target = new RenderTexture(W, H, 24, RenderTextureFormat.DefaultHDR) { name = "field-i1 target" };
+            target.Create();
+            Cam.targetTexture = target;
+            Cam.clearFlags = CameraClearFlags.SolidColor;
+            Cam.backgroundColor = new Color(0.2f, 0.3f, 0.45f, 1f);
+            Cam.cullingMask = 0;
+
+            // the product field as the game host builds it (the home profile of P01 stands in for the game's thermal table)
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            ScaleSheet sheet = ScaleSheet.ForHomeBody(S0FieldQueryCostScene.HomeRadiusM, S0FieldQueryCostScene.HomeSiderealDayS, true, true,
+                S0FieldQueryCostScene.HomeSurfacePressureKpa, ScaleSheet.ProductVariant);
+            var surface = new SurfaceTemperatureProfile(S0FieldQueryCostScene.HomeSurfaceK);
+            StubI1 stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
+            string tables = WeatherPass.Argument("-tablesDir") ?? Path.Combine(Output, "field-tables");
+            string note;
+            float[] ceiling;
+            DensityFieldSlice field = FieldTables.BuildProduct(stub, WeatherDefinitionPart.Compute(sheet, surface, 0UL), tables, out ceiling, out note);
+            TerrainRaster raster = P20SceneCommon.Raster(sheet);
+            Sink.Info("fi.raster_loaded", raster != null ? 1 : 0);
+            field.Vertical = FieldBuildInputs.Vertical(field, stub, sheet, raster, S0FieldQueryCostScene.HomeRadiusM);
+            Sink.Info("fi.vertical_map", field.Vertical != null ? 1 : 0);
+            Sink.Info("fi.field_build_s", watch.Elapsed.TotalSeconds);
+            Debug.Log("WEATHERPLAYER field-i1: tables " + note + "; vertical map " + (field.Vertical != null ? field.Vertical.Note : "none (no -terrainDir raster)"));
+            SpatioTemporalBlueNoise noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
+                SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
+            PlaceFrame place = FieldHostFrame.PlaceOn(StubPlace.HomeRadiusM);
+            renderer.Bind(field, place, noise, ceiling);
+            float lv = CoverUnion.DecorrelationLengthM(sheet);
+            var core = new FieldHostFrame(place, FieldHostFrame.RegionOf(field, place, stub.HEffM), FieldHostFrame.ProductSettings(), lv);
+            double sv = ScaleSheet.VerticalScale(ScaleSheet.ProductVariant);
+            const double renderUt = 100.0;
+
+            // ---- the stub picture at V5 (labelled stub), the reference before the feed
+            yield return View(renderer, core, place, S0Views.V5StubNadir, sv, renderUt, "field-i1-" + S0Views.V5StubNadir + "-stub.png");
+
+            // ---- the generator and the game's feed
+            double u0 = ArgD("-fiUt", 12445200.0), alphaArg = Math.Max(0.0, Math.Min(0.999, ArgD("-fiAlpha", 0.5)));
+            double weatherUt = Math.Floor(u0 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds + alphaArg * RateClasses.LatticeSeconds;
+            Sink.Info("fi.weather_ut", weatherUt);
+            var body = new SkeletonBody(sheet, S0FieldQueryCostScene.HomeRadiusM, 0.0, KerbinYear, S0FieldHostSeed, raster);
+            using (var host = new GeneratorI1Host(rdfCs, regCs, body, lv))
+            {
+                var feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, StubPlace.HomeRadiusM, lv);
+                var t = new TimeRecord { WeatherUt = weatherUt, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
+                feed.Frame(host, weatherUt, Time.realtimeSinceStartup, null);
+                string before = feed.Status;
+                Debug.Log("WEATHERPLAYER field-i1: feed before the first keyframe: " + before);
+                table.Add("feed before the first keyframe: " + before);
+                Sink.Flag("fi.status_before_is_fallback", before.StartsWith("stub fallback", StringComparison.Ordinal));
+                var gw = System.Diagnostics.Stopwatch.StartNew();
+                int frames = 0, updates = 0;
+                double firstBracketS = double.NaN;
+                while (gw.Elapsed.TotalMinutes < 30.0 && feed.Source != WeatherStateSource.Generator)
+                {
+                    host.Frame(t);
+                    int a, b;
+                    double al;
+                    if (double.IsNaN(firstBracketS) && host.TryBracket(weatherUt, out a, out b, out al)) firstBracketS = gw.Elapsed.TotalSeconds;
+                    feed.Frame(host, weatherUt, Time.realtimeSinceStartup, null);
+                    if (feed.TakeApply())
+                    {
+                        renderer.UpdateWeather();
+                        updates++;
+                    }
+                    frames++;
+                    yield return null;
+                }
+                bool reached = feed.Source == WeatherStateSource.Generator;
+                Sink.Flag("fi.generator_reached_field", reached);
+                Sink.Info("fi.frames_to_field", frames);
+                Sink.Info("fi.s_to_first_bracket", firstBracketS);
+                Sink.Info("fi.s_to_field", gw.Elapsed.TotalSeconds);
+                Sink.Info("fi.readbacks", feed.Readbacks);
+                Sink.Info("fi.readbacks_dropped", feed.ReadbacksDropped);
+                Sink.Info("fi.weather_updates", updates);
+                Sink.Info("fi.keyframes_ready", host.KeyframesReady);
+                Sink.Info("fi.pack_overflows", host.PackOverflows);
+                table.Add("feed after " + frames + " frames (" + Fs(gw.Elapsed.TotalSeconds, "0.0") + " s; first bracket at " + Fs(firstBracketS, "0.0") + " s): " + feed.Status);
+                if (feed.LastError != null) table.Add("feed error: " + feed.LastError);
+                if (!reached)
+                {
+                    Directory.CreateDirectory(Output);
+                    File.AppendAllText(Path.Combine(Output, "field-i1.txt"), string.Join(Environment.NewLine, table.ToArray()) + Environment.NewLine);
+                    feed.Dispose();
+                    renderer.Dispose();
+                    AtmosphereShaders.Reset();
+                    yield break;
+                }
+                FieldI1Reader.Result r = feed.LastBuild;
+                Sink.Info("fi.alpha", r.Alpha);
+                Sink.Info("fi.key_ut_a", r.KeyUtA);
+                Sink.Info("fi.build_s", r.Seconds);
+                Sink.Info("fi.map_mean_cu", r.MeanCu);
+                Sink.Info("fi.map_mean_sc", r.MeanSc);
+                Sink.Info("fi.base_below_shell_texels", r.BaseBelowShellTexels);
+                Sink.Info("fi.vertical_max_lift_m", field.Vertical != null ? field.Vertical.MaxLiftM : 0f);
+                table.Add("build: bracket " + Fs(r.KeyUtA, "0") + " .. " + Fs(r.KeyUtB, "0") + ", a " + Fs(r.Alpha) + ", " + Fs(r.Seconds, "0.00") + " s; map means Cu "
+                          + Fs(r.MeanCu) + " Sc " + Fs(r.MeanSc) + "; texels with a base below the flat shell " + r.BaseBelowShellTexels);
+
+                // ---- the band rows and the field's realised cover on its CPU twin
+                renderer.SetTime(renderUt);
+                int columns = (int)Math.Max(50, ArgD("-fiColumns", 600));
+                var rng = new System.Random(2020);
+                foreach (FieldI1Band band in r.Bands)
+                {
+                    if (band.Samples == 0) continue;
+                    string k = "fi.band." + band.LatLoDeg.ToString(CultureInfo.InvariantCulture);
+                    double cpu = RealisedCover(field, band.LatLoDeg, columns, rng);
+                    Sink.Info(k + ".i1_total", band.I1Total);
+                    Sink.Info(k + ".i1_s0", band.I1S0);
+                    Sink.Info(k + ".map_cu", band.MapCu);
+                    Sink.Info(k + ".map_sc", band.MapSc);
+                    Sink.Info(k + ".field_cpu", cpu);
+                    Sink.Info(k + ".field_minus_s0", cpu - band.I1S0);
+                    table.Add("lat " + band.LatLoDeg + ".." + (band.LatLoDeg + FieldI1Reader.BandDeg) + ": I1 total " + Fs(band.I1Total) + ", I1 S0 (Cu+Sc, I1ColumnCover) " + Fs(band.I1S0)
+                              + ", map Cu " + Fs(band.MapCu) + " Sc " + Fs(band.MapSc) + ", field realised (CPU twin, " + columns + " columns) " + Fs(cpu)
+                              + " (field - S0 " + Fs(cpu - band.I1S0) + "; P3-v4 2.4 bar 0.02 abs, judged in T5 / P22)");
+                }
+
+                // ---- the pictures at every S0 view on the generator's I1
+                foreach (string id in S0Views.PoseIds)
+                    yield return View(renderer, core, place, id, sv, renderUt, "field-i1-" + id + ".png");
+                table.Add("pictures: " + string.Join(", ", S0Views.PoseIds) + " (field-i1-<view>.png, 1920x1080, generator I1, stand-in light)");
+
+                // ---- a cut: the bracket goes, the stub comes back with its status
+                host.Reset();
+                bool back = false;
+                for (int i = 0; i < 20 && !back; i++)
+                {
+                    feed.Frame(host, weatherUt, Time.realtimeSinceStartup, null);
+                    if (feed.TakeApply())
+                    {
+                        renderer.UpdateWeather();
+                        back = feed.Source == WeatherStateSource.PaintedStub;
+                    }
+                    yield return null;
+                }
+                Sink.Flag("fi.cut.falls_back", back && feed.Status.StartsWith("stub fallback", StringComparison.Ordinal));
+                table.Add("after a cut: " + feed.Status);
+                yield return View(renderer, core, place, S0Views.V5StubNadir, sv, renderUt, "field-i1-" + S0Views.V5StubNadir + "-after-cut.png");
+                feed.Dispose();
+            }
+            Directory.CreateDirectory(Output);
+            File.AppendAllText(Path.Combine(Output, "field-i1.txt"), string.Join(Environment.NewLine, table.ToArray()) + Environment.NewLine);
+            renderer.Dispose();
+            AtmosphereShaders.Reset();
+            Sink.Flag("fi.completed", true);
+        }
+
+        // the game host's generator seed (S0FieldHost.GeneratorSeed is game-only; the same value)
+        private const ulong S0FieldHostSeed = 0x5EEDUL;
+
+        // One view: the pose, the lay and FrameSettle frames still, the picture.
+        private IEnumerator View(FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, string id, double sv, double renderUt, string png)
+        {
+            MarchCamera pose = S0Views.Camera(id, core.Region.TopM, sv);
+            core.Reset();
+            int drawn = 0;
+            for (int i = 0; i < FieldHostRenderer.LayFrames + FrameSettle; i++)
+            {
+                HostFrame f = core.Step(World(pose, place, renderUt));
+                renderer.SetTime(renderUt);
+                if (FieldHostPlan.TouchesScreen(renderer.Frame(Cam, f, true, true))) drawn++;
+                yield return Frames(1);
+            }
+            Sink.Info("fi.view." + id + ".frames_drawn", drawn);
+            float[] px = Read(Cam.targetTexture);
+            WritePng(px, png);
+            Sink.Info("fi.view." + id + ".pixel_share_not_background", NotBackground(px));
+        }
+
+        // The field's realised projected cover in a band on the CPU twin: columns at random chart points of the band (x over the chart, y
+        // over the band's latitudes inside the chart), weighted by cos(lat); a column counts when c_vol > 0.5 at any height through both
+        // types' real slabs (the vertical map's offsets and terrain transform), 10 m steps [CLAUDE].
+        private static double RealisedCover(DensityFieldSlice f, int latLo, int columns, System.Random rng)
+        {
+            FieldVerticalMap vm = f.Vertical;
+            double r = StubPlace.HomeRadiusM, lat0 = StubPlace.LatitudeDeg;
+            double half = 0.5 * f.Map.Nx * f.Map.TexelM;
+            double yLo = Math.Max(-half, (latLo - lat0) * Math.PI / 180.0 * r), yHi = Math.Min(half, (latLo + FieldI1Reader.BandDeg - lat0) * Math.PI / 180.0 * r);
+            if (!(yHi > yLo)) return double.NaN;
+            var s4 = new float[4];
+            double hit = 0.0, wsum = 0.0;
+            float clear;
+            for (int c = 0; c < columns; c++)
+            {
+                float x = (float)((rng.NextDouble() * 2.0 - 1.0) * half), y = (float)(yLo + rng.NextDouble() * (yHi - yLo));
+                double w = Math.Cos((lat0 + y / r * 180.0 / Math.PI) * Math.PI / 180.0);
+                float zLo = float.MaxValue, zHi = float.MinValue;
+                if (vm != null) vm.Sample(x, y, s4);
+                foreach (FieldType t in f.Types)
+                {
+                    float lo = t.BaseM - 20f, hi = t.TopM + 20f;
+                    if (vm != null)
+                    {
+                        lo = TerrainTransform.Forward(lo + s4[t.Index], s4[FieldVerticalMap.ChH], s4[FieldVerticalMap.ChD], vm.BlendDepthM);
+                        hi = TerrainTransform.Forward(hi + s4[t.Index], s4[FieldVerticalMap.ChH], s4[FieldVerticalMap.ChD], vm.BlendDepthM);
+                    }
+                    zLo = Math.Min(zLo, lo);
+                    zHi = Math.Max(zHi, hi);
+                }
+                bool covered = false;
+                for (float z = zLo; z <= zHi && !covered; z += 10f)
+                    covered = f.Sample(x, y, z, 2f, 0f, 0f, 0f, 1f, 0f, out clear).CVol > 0.5f;
+                wsum += w;
+                if (covered) hit += w;
+            }
+            return wsum > 0.0 ? hit / wsum : double.NaN;
+        }
+
+        // The game's world for a body-frame pose (P07HostScene.World: the body off the origin, turned and mirrored as KSP gives it).
+        private HostPose World(MarchCamera cam, PlaceFrame place, double ut)
+        {
+            var b = new Double3(-123456.75, 34567.125, 712345.5);
+            Double3 axis = new Double3(0.3, -0.8, 0.52).Normalized;
+            Func<Double3, Double3> rot = v => S0MarchPoses.Rotate(new Double3(v.X, v.Y, -v.Z), axis, 1.234);
+            float e, n, u;
+            FieldSlicePoses.SunLocal(out e, out n, out u);
+            Double3 sun = (place.East * e + place.North * n + place.Up * u) * 1.5e11;
+            double rad = place.RadiusM;
+            return new HostPose
+            {
+                CameraWorld = b + rot(cam.Position),
+                ForwardWorld = rot(cam.Forward),
+                UpWorld = rot(cam.Up),
+                RightWorld = Double3.Cross(rot(cam.Up), rot(cam.Forward)),
+                SunWorld = b + rot(sun),
+                Body = BodyFrame.FromSurfacePoints(b, b + rot(new Double3(rad, 0, 0)), b + rot(new Double3(0, rad, 0)), b + rot(new Double3(0, 0, rad))),
+                FovYDeg = Cam.fieldOfView,
+                Width = Cam.pixelWidth,
+                Height = Cam.pixelHeight,
+                DisplayHeight = Cam.pixelHeight,
+                RenderUt = ut,
+            };
+        }
+
+        private static float[] Read(RenderTexture rt)
+        {
+            AsyncGPUReadbackRequest req = AsyncGPUReadback.Request(rt, 0, TextureFormat.RGBAFloat);
+            req.WaitForCompletion();
+            if (req.hasError) throw new InvalidOperationException("readback failed: " + rt.name);
+            NativeArray<float> data = req.GetData<float>();
+            return data.ToArray();
+        }
+
+        private double NotBackground(float[] px)
+        {
+            Color bg = Cam.backgroundColor;
+            int n = 0, total = px.Length / 4;
+            for (int i = 0; i < total; i++)
+                if (Math.Abs(px[4 * i] - bg.r) > 1f / 255f || Math.Abs(px[4 * i + 1] - bg.g) > 1f / 255f || Math.Abs(px[4 * i + 2] - bg.b) > 1f / 255f) n++;
+            return n / (double)total;
+        }
+
+        private void WritePng(float[] rgba, string file)
+        {
+            var tex = new Texture2D(W, H, TextureFormat.RGBA32, false, true);
+            var px = new Color32[W * H];
+            for (int i = 0; i < W * H; i++)
+                px[i] = new Color32(B(rgba[i * 4]), B(rgba[i * 4 + 1]), B(rgba[i * 4 + 2]), 255);
+            tex.SetPixels32(px);
+            tex.Apply();
+            Directory.CreateDirectory(Output);
+            string path = Path.Combine(Output, file);
+            File.WriteAllBytes(path, tex.EncodeToPNG());
+            UnityEngine.Object.Destroy(tex);
+            Debug.Log("WEATHERPLAYER field-i1 picture (player, parity not proven; stand-in light): " + path);
+        }
+
+        private static byte B(float v)
+        {
+            return (byte)Mathf.Clamp(Mathf.RoundToInt(v * 255f), 0, 255);
+        }
+    }
+}

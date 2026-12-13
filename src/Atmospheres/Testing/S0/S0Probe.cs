@@ -151,7 +151,9 @@ namespace ReDefinition.Atmospheres
                 ? WeatherStateSource.PaintedStub : S0FieldHost.WeatherSource);
             cellRows.Clear();
             cellPictures.Clear();
-            string label = view != null ? (view.OverStub ? StubPlace.ViewDataLine : admit.Label) : "no field (" + cell.Kind + ")";
+            // S0 P20: a view over StubPlace whose field reads the generator's I1 carries the generator's label, not the stub line
+            bool stubWeather = view != null && view.OverStub && S0FieldHost.WeatherSource != WeatherStateSource.Generator;
+            string label = view != null ? (stubWeather ? StubPlace.ViewDataLine : admit.Label) : "no field (" + cell.Kind + ")";
             Row(p + "label", label);
             if (view != null) Row(p + "view", view.DataLine);
             if (!admit.Runs)
@@ -211,6 +213,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.HostBuild: return HostBuild(view, p);
                 case S0CellKind.OnOff: return OnOff(view, p);
                 case S0CellKind.VerticalOnOff: return VerticalOnOff(view, p);
+                case S0CellKind.FieldI1Wait: return FieldI1Wait(view, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -619,7 +622,46 @@ namespace ReDefinition.Atmospheres
             BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
             Summary(p + "frame", frame);
             Emit(p + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+            // S0 P20: what the field shows in this picture (the generator's I1 or the stub fallback, with its reason)
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
+            Emit(p + "field_i1_alpha", S0FieldHost.FieldI1Alpha);
             foreach (ProbeWait w in Picture(p, "on")) yield return w;
+        }
+
+        // S0 P20: the host drawing at the view, the wait until the field reads the generator's I1 (bounded by S0Cells.FieldI1WaitSeconds),
+        // then the input's rows: the status line (generator or stub fallback with its reason), the generator's counters, the reader's last
+        // build (seconds, map means, texels below the flat shell), the 10-degree band rows (I1 total cover, the S0 cover by I1ColumnCover,
+        // the map's Cu and Sc) and a picture at the view.
+        private IEnumerable<ProbeWait> FieldI1Wait(S0View view, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            double t0 = Elapsed;
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.WeatherSource == WeatherStateSource.Generator, S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
+            Emit(p + "reached", scenes.Waited);
+            Emit(p + "wait_s", Elapsed - t0);
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
+            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
+            Emit(p + "readbacks", S0FieldHost.FieldI1Readbacks);
+            Emit(p + "builds", S0FieldHost.FieldI1Builds);
+            Emit(p + "fallbacks", S0FieldHost.FieldI1Fallbacks);
+            Emit(p + "alpha", S0FieldHost.FieldI1Alpha);
+            Emit(p + "build_s", S0FieldHost.FieldI1BuildSeconds);
+            Emit(p + "map_mean_cu", S0FieldHost.FieldI1MeanCu);
+            Emit(p + "map_mean_sc", S0FieldHost.FieldI1MeanSc);
+            Emit(p + "base_below_shell_texels", S0FieldHost.FieldI1BaseBelowShell);
+            string[] bands = S0FieldHost.FieldI1Bands ?? new string[0];
+            for (int i = 0; i < bands.Length; i++) Row(p + "band" + i.ToString(CultureInfo.InvariantCulture), bands[i]);
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            foreach (ProbeWait w in Picture(p, scenes.Waited ? "generator" : "stub_fallback")) yield return w;
         }
 
         // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
@@ -645,12 +687,18 @@ namespace ReDefinition.Atmospheres
             Emit(p + "generator_snapshots", S0FieldHost.GeneratorSnapshots);
             Emit(p + "generator_pack_overflows", S0FieldHost.GeneratorPackOverflows);
             Emit(p + "generator_dispatch_frames", S0FieldHost.GeneratorDispatches);
+            // S0 P20: the field's I1 input over the probe's host time
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            Emit(p + "field_i1_builds", S0FieldHost.FieldI1Builds);
+            Emit(p + "field_i1_fallbacks", S0FieldHost.FieldI1Fallbacks);
             S0HostSwitch.Set(false);
             yield return ProbeWait.Frames(5);
             Emit(p + "buffer_attached", S0FieldHost.BufferAttached);
             Emit(p + "passes", S0FieldHost.LastPasses != null ? S0FieldHost.LastPasses.Length : -1);
             Row(p + "host_status", S0FieldHost.Status ?? "");
             Row(p + "generator_status_after_off", S0FieldHost.GeneratorStatus ?? "");
+            // expected "off": the input ended with the host and the stub is back in the CPU field
+            Row(p + "field_input_after_off", S0FieldHost.FieldInput ?? "");
         }
 
         // The 2 ms dummy calibrated by the proxy's timestamps (G0Probe.CalibrateDummy's method).

@@ -38,6 +38,13 @@
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
     },
     {
+      "id": "k20",
+      "description": "P20 THE FIELD READS THE GENERATOR'S I1 (DECISIONS D-P20-3 item 1; owner 12-13: in-game result first): at native 1920x1080 without upscaler, the Space Center and the flight with the held pod, the S0 field host built at V5 (tables from the warm cache), then field.i1_wait: the generator's I1 (GeneratorI1Host, natural weather, no I11-Force) reaches the field through FieldI1Feed (chunked readback, FieldI1Reader with the O3 blend, the field's map and vertical map), rows S0.cell.field.i1_wait.* (reached, wait_s, field_input, readbacks, builds, fallbacks, alpha, map means, base_below_shell_texels, band0..bandN: I1 total cover vs the S0 cover by I1ColumnCover per 10-degree band) and a picture; then one segment window and a picture at every S0 view (V5 nadir, orbit_slant, limb far; flight_20km, flight_3km, low_above, ground_up, near_side near) with the field input per picture; the host off at the end (field_input_after_off = off). Records only (Purpose Record). About 9-10 min of scenario after the main menu",
+      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
+                     "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
+    },
+    {
       "id": "k5",
       "description": "K5 WARP (S0-PLAN 5), P15's PART so far: the Space Center and the flight with the held pod, then I12's line fit (RenderUt on a least-squares line in Time.time, largest residual <= 2 % of the mean per-frame increment in every 1 s real-time window) at physics 1x and 4x in the flight and at rails 1x, 1 000x and 100 000x in the tracking station (last), the classes per rate (R0, R0, R0, R2, W), zero cuts over each ramp, the W -> R0 prefetch lead on the way down and exactly one TimeJump cut when the UT is put back. P16 and P21 add their K5 cells (A6/A9 subsets, warp levers) and the start's dummy spread before the tracking-station cell; the k1 rows without a start key are then to be tagged k1 by whoever bundles K5. About 1.8 min of scenario for P15's cells",
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
