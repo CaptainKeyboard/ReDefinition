@@ -1047,6 +1047,10 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
             float4 e0 = r0 - r2, e1 = r1 - r2;
             vDh = float2(min(min(e0.x, e0.y), min(e0.z, e0.w)), min(min(e1.x, e1.y), min(e1.z, e1.w)));
         }
+        // S0 P20 (exact): the lifted cell step below reads topMax only above the flat shell top with a lift on; elsewhere the types' material
+        // tops are not needed, and once one type's slab holds the sample (clear 0) the other types cannot change the result (the minimum
+        // of values >= 0 stays 0)
+        bool liftCell = vertOn && _FsLiftInfo.w > 0.0 && p.z > _MarchShellR.x - _MarchShellR.z;
         [loop]
         for (int ct = 0; ct < nTypes; ct++)
         {
@@ -1060,7 +1064,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 // P17 fix round: the lifted cell step's top (twin DensityFieldSlice.SampleDome): the layer top without the dome ceiling, its
                 // band at the footprint after FS_EMPTY_CLEAR_MAX_M, carried to the cell's real material top
                 [branch]
-                if (vertOn)
+                if (liftCell)
                 {
                     float blL = max(bv, _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy));
                     float2 rsL = TtMaterialBound(lo, lay.y + 0.5 * blL, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
@@ -1079,6 +1083,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 }
                 clear = min(clear, max(p.z < lo ? lo - p.z : (p.z > hi ? p.z - hi : 0.0), 0.0));
             }
+            if (!(clear > 0.0) && !liftCell) break;
         }
         float r = 0.0;
         if (anyBound) r = min(clear, edge);
