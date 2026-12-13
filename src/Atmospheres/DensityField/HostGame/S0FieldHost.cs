@@ -180,16 +180,86 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double FieldI1MeanSc { get; private set; } = double.NaN;
         // the last build's 10-degree band rows (FieldI1Reader.BandLines)
         internal static string[] FieldI1Bands { get; private set; } = new string[0];
+        internal static int FieldI1DecodeErrors { get; private set; }
+        internal static int FieldI1BuildErrors { get; private set; }
+
+        // S0 P20 M1 (FIELD-I1-CHECK: "no hitch tied to the builds") THE FRAMES THAT APPLIED A BUILD of the generator's I1 (TakeApply +
+        // renderer.UpdateWeather): their Stopwatch time (seconds, G0Sampler's clock; the probe matches them with its windows' frames, the
+        // last ApplyRing kept) and their frame time, read one frame later (Time.unscaledDeltaTime of the next frame is the applied frame's
+        // length), with the frame after it (the upload's render-thread side and a GC pause may land there). Since the feed started.
+        // [CLAUDE] ring size: more than the builds of one pose window (one per >= 2 s real)
+        internal const int ApplyRing = 64;
+        private static readonly double[] applyTimes = new double[ApplyRing];
+        internal static int FieldI1Applies { get; private set; }
+        internal static int FieldI1ApplyFramesMeasured { get; private set; }
+        internal static double FieldI1ApplyFrameMsMax { get; private set; } = double.NaN;
+        internal static double FieldI1ApplyFrameMsMean { get { return FieldI1ApplyFramesMeasured > 0 ? applyMsSum / FieldI1ApplyFramesMeasured : double.NaN; } }
+        internal static double FieldI1AfterApplyFrameMsMax { get; private set; } = double.NaN;
+        // applied frames (or the frame after) longer than 1 000 / 48 ms ([SRC owner rule] the 48 fps floor, memory fps-48-always-ours)
+        internal static int FieldI1ApplyFramesOver48 { get; private set; }
+        private static double applyMsSum;
+        // frames since the last apply (1: the applied frame's length is read now, 2: the frame after it)
+        private int sinceApply;
+
+        // The apply times within [from, to] (Stopwatch seconds), into the list (oldest first; at most the last ApplyRing).
+        internal static void ApplyTimesBetween(double from, double to, System.Collections.Generic.List<double> into)
+        {
+            int n = Math.Min(FieldI1Applies, ApplyRing);
+            for (int k = FieldI1Applies - n; k < FieldI1Applies; k++)
+            {
+                double t = applyTimes[k % ApplyRing];
+                if (t >= from && t <= to) into.Add(t);
+            }
+        }
+
+        private static void ResetApplyRows()
+        {
+            FieldI1Applies = 0;
+            FieldI1ApplyFramesMeasured = 0;
+            FieldI1ApplyFrameMsMax = double.NaN;
+            FieldI1AfterApplyFrameMsMax = double.NaN;
+            FieldI1ApplyFramesOver48 = 0;
+            applyMsSum = 0.0;
+        }
+
+        private void MeasureApplyFrames()
+        {
+            if (sinceApply == 0) return;
+            double ms = Time.unscaledDeltaTime * 1000.0;
+            bool over = ms > 1000.0 / 48.0;
+            if (sinceApply == 1)
+            {
+                FieldI1ApplyFramesMeasured++;
+                applyMsSum += ms;
+                FieldI1ApplyFrameMsMax = double.IsNaN(FieldI1ApplyFrameMsMax) ? ms : Math.Max(FieldI1ApplyFrameMsMax, ms);
+                if (over) FieldI1ApplyFramesOver48++;
+                sinceApply = 2;
+                return;
+            }
+            FieldI1AfterApplyFrameMsMax = double.IsNaN(FieldI1AfterApplyFrameMsMax) ? ms : Math.Max(FieldI1AfterApplyFrameMsMax, ms);
+            if (over) FieldI1ApplyFramesOver48++;
+            sinceApply = 0;
+        }
 
         private void RunFeed()
         {
             if (feed == null || renderer == null) return;
             try
             {
+                MeasureApplyFrames();
                 double weatherUt = TimeService.Running ? TimeService.Current.WeatherUt : double.NaN;
                 GeneratorI1Host g = TimeService.Running ? generator : null;
                 feed.Frame(g, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
-                if (feed.TakeApply()) renderer.UpdateWeather();
+                if (feed.TakeApply())
+                {
+                    renderer.UpdateWeather();
+                    if (feed.Source == WeatherStateSource.Generator)
+                    {
+                        applyTimes[FieldI1Applies % ApplyRing] = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+                        FieldI1Applies++;
+                        sinceApply = 1;
+                    }
+                }
             }
             catch (Exception e)
             {
@@ -201,6 +271,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             PublishFeed();
         }
 
+        private FieldI1Reader.Result publishedBuild;
+
         private void PublishFeed()
         {
             if (feed == null) return;
@@ -210,8 +282,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldI1Fallbacks = feed.Core.Fallbacks;
             FieldI1Readbacks = feed.Readbacks;
             FieldI1Alpha = feed.Core.ShownAlpha;
+            FieldI1DecodeErrors = feed.Core.DecodeErrors;
+            FieldI1BuildErrors = feed.Core.BuildErrors;
             FieldI1Reader.Result b = feed.LastBuild;
-            if (b == null) return;
+            // M1: the build's rows once per build (BandLines makes strings: not every frame)
+            if (b == null || ReferenceEquals(b, publishedBuild)) return;
+            publishedBuild = b;
             FieldI1BuildSeconds = b.Seconds;
             FieldI1BaseBelowShell = b.BaseBelowShellTexels;
             FieldI1MeanCu = b.MeanCu;
@@ -468,6 +544,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopFeed(false);
             if (FieldReadsGenerator)
             {
+                ResetApplyRows();
+                sinceApply = 0;
+                publishedBuild = null;
                 feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet));
                 SayInput(feed.Status);
             }

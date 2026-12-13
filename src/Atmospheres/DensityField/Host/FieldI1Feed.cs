@@ -26,6 +26,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     //   APPLY (TakeApply, main thread): the scratch bytes into the field's map, the reader's vertical map into the field; the caller then
     //     calls FieldHostRenderer.UpdateWeather. The fallback puts the stub's bytes and the terrain map back.
     // Off: Dispose waits for the worker (<= 2 s); RestoreStub puts the stub back on the CPU (the host binds that field again when switched on).
+    // M1 (FIELD-I1-CHECK deviation 10, no garbage per build): two vertical maps of the map's grid are kept and the build rewrites the one the
+    // field does not hold (FieldI1Reader.Buffers; the field, the renderer's textures and the lay schedule read only the held one), the value
+    // scratch is kept, and a decode overwrites the keyframe the core dropped last. LastBuild.Vertical is therefore valid only until the next
+    // build but one (nothing reads it; the rows take the scalars and bands).
     internal sealed class FieldI1Feed : IDisposable
     {
         // [CLAUDE] pieces of one keyframe readback (47.2 MB / 24 = 1.97 MB per piece, a quarter face)
@@ -51,9 +55,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private volatile bool jobDone = true;
         private FieldI1Step jobKind;
         private FieldI1Keyframe decoded;
+        private double decodeUt = double.NaN;
         private FieldI1Reader.Result built;
         private string jobError;
         private bool decodePending;
+        // M1: the two reused vertical maps (null until built) and the build's buffers
+        private readonly FieldVerticalMap[] pool = new FieldVerticalMap[2];
+        private readonly FieldI1Reader.Buffers buffers = new FieldI1Reader.Buffers();
 
         // rows
         internal int Readbacks { get; private set; }
@@ -86,7 +94,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (jobDone && decodePending)
             {
                 decodePending = false;
-                if (decoded != null) Core.Add(decoded);
+                if (jobError != null)
+                {
+                    // M3: a failed decode leaves the drawn bracket as it is (TakeApply's stub fallback is for failed builds only)
+                    LastError = jobError;
+                    Core.DecodeFailed(decodeUt, jobError);
+                    jobError = null;
+                }
+                else if (decoded != null) Core.Add(decoded);
                 decoded = null;
             }
             FieldI1Keyframe ka, kb;
@@ -103,7 +118,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             int a, b;
             double alpha;
             bool bracket = gen.TryBracket(weatherUt, out a, out b, out alpha);
-            string why = gen.KeyframesReady == 0 ? "no I1 keyframe ready yet (cold start)" : "no bracket at WeatherUt (a cut or a pace miss)";
+            string why = bracket ? "" : FieldI1FeedCore.NoBracketReason(gen.KeyframesReady, gen.KeyPackOverflows);
             FieldI1Step s = Core.Decide(bracket, bracket ? plan.KeyUt(a) : 0, bracket ? plan.KeyUt(b) : 0, weatherUt, realNow, !Idle, why, out ka, out kb);
             Step(s, ka, kb, weatherUt);
         }
@@ -122,9 +137,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 applyPending = true;
                 return;
             }
+            // the reused vertical map the field does not hold (field.Vertical changes only on the main thread, in TakeApply / RestoreStub, never
+            // while a build runs)
+            int slot = pool[0] != null && ReferenceEquals(pool[0], field.Vertical) ? 1 : 0;
+            buffers.Into = pool[slot];
             Start(FieldI1Step.BuildGenerator, () =>
             {
-                built = FieldI1Reader.Build(scratch, terrain, field.Types, field.GroundM, lat0Deg, lon0Deg, radiusM, a, b, weatherUt, lvM, threads);
+                built = FieldI1Reader.Build(scratch, terrain, field.Types, field.GroundM, lat0Deg, lon0Deg, radiusM, a, b, weatherUt, lvM, threads, buffers);
+                pool[slot] = built.Vertical;
             });
         }
 
@@ -137,9 +157,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (jobError != null)
             {
                 LastError = jobError;
-                Core.SetStatus("stub fallback: the field input failed (" + jobError + ")");
+                string error = jobError;
                 jobError = null;
+                if (jobKind != FieldI1Step.BuildGenerator)
+                {
+                    // M3: a failed DECODE (a keyframe read back, often the one ahead) leaves the drawn bracket as it is; the keyframe is read
+                    // again while the generator holds it Ready
+                    Core.DecodeFailed(decodeUt, error);
+                    return false;
+                }
                 applyPending = false;
+                built = null;
+                Core.BuildFailed(error);
                 if (Core.Shown == FieldI1Shown.Generator) return ApplyStub();
                 return false;
             }
@@ -209,7 +238,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 readBuffer = -1;
                 Readbacks++;
                 decodePending = true;
-                Start(FieldI1Step.None, () => { decoded = FieldI1Keyframe.FromBytes(raw, ut); });
+                decodeUt = ut;
+                // M1: into the keyframe the core dropped last (no build runs now: Idle)
+                FieldI1Keyframe reuse = Core.TakeSpare();
+                Start(FieldI1Step.None, () => { decoded = FieldI1Keyframe.FromBytes(raw, ut, reuse); });
                 return;
             }
             if (!Idle) return;

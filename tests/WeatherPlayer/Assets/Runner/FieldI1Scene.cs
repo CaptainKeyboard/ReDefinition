@@ -32,7 +32,8 @@ namespace ReDefinition.WeatherPlayer
     //     orbit_slant, limb far; flight_20km, flight_3km, low_above, ground_up, near_side near), each after the lay and FrameSettle frames
     //     at a fixed RenderUt: field-i1-<view>.png; one stub picture at V5 before the feed (field-i1-V5_stub_nadir-stub.png, labelled stub).
     //   ROWS per 10-degree band of the field's chart (FieldI1Reader rows of the applied build): fi.band.<lo>.i1_total (I1's total cover, all
-    //     ten genera), .i1_s0 (the S0 cover by the shared column rule I1ColumnCover on Cu + Sc), .map_cu / .map_sc, and .field_cpu: the
+    //     ten genera), .i1_s0 (the S0 cover by the shared column rule I1ColumnCover on Cu + the deck Sc + St + Ns, D-P20-4), .map_cu /
+    //     .map_sc (the deck type's channel), and .field_cpu: the
     //     FIELD'S REALISED projected cover on its CPU twin (-fiColumns columns per band at random chart points, weighted by cos(lat); a
     //     column counts when c_vol > 0.5 at any height through both types' real slabs, 10 m steps), with .field_minus_s0 (P3-v4 2.4's bar
     //     is 2 % abs against I1, judged in T5 / P22: an information row here).
@@ -178,7 +179,7 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info("fi.base_below_shell_texels", r.BaseBelowShellTexels);
                 Sink.Info("fi.vertical_max_lift_m", field.Vertical != null ? field.Vertical.MaxLiftM : 0f);
                 table.Add("build: bracket " + Fs(r.KeyUtA, "0") + " .. " + Fs(r.KeyUtB, "0") + ", a " + Fs(r.Alpha) + ", " + Fs(r.Seconds, "0.00") + " s; map means Cu "
-                          + Fs(r.MeanCu) + " Sc " + Fs(r.MeanSc) + "; texels with a base below the flat shell " + r.BaseBelowShellTexels);
+                          + Fs(r.MeanCu) + " deck (Sc+St+Ns, D-P20-4) " + Fs(r.MeanSc) + "; texels with a base below the flat shell " + r.BaseBelowShellTexels);
 
                 // ---- the band rows and the field's realised cover on its CPU twin
                 renderer.SetTime(renderUt);
@@ -195,8 +196,8 @@ namespace ReDefinition.WeatherPlayer
                     Sink.Info(k + ".map_sc", band.MapSc);
                     Sink.Info(k + ".field_cpu", cpu);
                     Sink.Info(k + ".field_minus_s0", cpu - band.I1S0);
-                    table.Add("lat " + band.LatLoDeg + ".." + (band.LatLoDeg + FieldI1Reader.BandDeg) + ": I1 total " + Fs(band.I1Total) + ", I1 S0 (Cu+Sc, I1ColumnCover) " + Fs(band.I1S0)
-                              + ", map Cu " + Fs(band.MapCu) + " Sc " + Fs(band.MapSc) + ", field realised (CPU twin, " + columns + " columns) " + Fs(cpu)
+                    table.Add("lat " + band.LatLoDeg + ".." + (band.LatLoDeg + FieldI1Reader.BandDeg) + ": I1 total " + Fs(band.I1Total) + ", I1 S0 (Cu + deck Sc+St+Ns, I1ColumnCover) " + Fs(band.I1S0)
+                              + ", map Cu " + Fs(band.MapCu) + " deck " + Fs(band.MapSc) + ", field realised (CPU twin, " + columns + " columns) " + Fs(cpu)
                               + " (field - S0 " + Fs(cpu - band.I1S0) + "; P3-v4 2.4 bar 0.02 abs, judged in T5 / P22)");
                 }
 

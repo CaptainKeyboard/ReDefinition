@@ -6,6 +6,7 @@ using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.I1Input;
 using ReDefinition.Atmospheres.DensityField.Stub;
 using ReDefinition.Atmospheres.DensityField.Terrain;
+using ReDefinition.Atmospheres.FieldQuery;
 using ReDefinition.Atmospheres.Sites;
 using ReDefinition.Atmospheres.WeatherState;
 
@@ -19,7 +20,11 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
     //      plain linear blend (the expectation baseline that must fail) averages two displaced copies;
     //   3. no extrapolation beyond t_{k+1};
     //   4. the feed's decisions: the stub fallback without a bracket (with its status, never silent), the build, the stub back after a
-    //      cut, the build on a new bracket, the weight step and the real-time floor.
+    //      cut, the build on a new bracket, the weight step and the real-time floor;
+    //   5. D-P20-4: the deck type takes Sc + St + Ns with an amount-weighted base (an Ns core is overcast, not a hole); the rows agree with
+    //      the column rule on the true genera;
+    //   6. M1: a build into reused buffers equals a fresh build; a recycled keyframe decode equals a fresh one;
+    //   7. M3: the overflow reason, the bracket kept on a decode error, the floor after a failed build.
     [TestClass]
     public class FieldI1ReaderTests
     {
@@ -133,6 +138,195 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             // the stub back: the painted bytes exactly
             FieldI1Reader.RestoreStub(map, before);
             CollectionAssert.AreEqual(before, map.Rgba);
+        }
+
+        // a record with the low stratiform genera set one by one (D-P20-4 cases)
+        private static I1Record Low(float cu, float sc, float st, float ns, float cb, float scBase, float stBase, float nsBase)
+        {
+            I1Record r = Record(cu, sc, 171f, scBase, scBase + 25f, 0f, 0f, 1f);
+            r.Amount[OverlapRule.GSt] = st;
+            r.BaseM[OverlapRule.GSt] = stBase;
+            r.TopM[OverlapRule.GSt] = stBase + 50f;
+            r.Amount[OverlapRule.GNs] = ns;
+            r.BaseM[OverlapRule.GNs] = nsBase;
+            r.TopM[OverlapRule.GNs] = 1714f;
+            r.Amount[OverlapRule.GCb] = cb;
+            return r;
+        }
+
+        [TestMethod]
+        public void TheDeckTakesTheWholeLowStratiformLayerSoAnNsCoreIsOvercastNotAHole()
+        {
+            // D-P20-4 (ROUND-HOLE-DIAGNOSIS: a dissipating MCS gives Ns 1, Sc 0 in its core): a square of half-width 8 deg (84 km on the
+            // 600 km body; the test map's texels are 8 km) about the chart centre holds Ns 1, Sc 0, St 0, Cb 0.76 (the MCS core of the
+            // diagnosis); around it an Sc deck 0.9. The field's deck type must stay overcast across the core (map G = 1 there), with the
+            // core's base the Ns base.
+            FieldType[] types = Types();
+            FieldWeatherMap map = Map();
+            const float scBase = 171f, nsBase = 257f;
+            Func<double, double, bool> inCore = (la, lo) =>
+                Math.Abs(la - StubPlace.LatitudeDeg) < 8.0 && Math.Abs(lo - StubPlace.LongitudeDeg) < 8.0;
+            Func<double, double, I1Record> at = (la, lo) => inCore(la, lo)
+                ? Low(0f, 0f, 0f, 1f, 0.76f, scBase, 114f, nsBase)
+                : Low(0f, 0.9f, 0f, 0f, 0f, scBase, 114f, nsBase);
+            FieldI1Keyframe a = Keyframe(600.0, at), b = Keyframe(1200.0, at);
+            FieldI1Reader.Result r = FieldI1Reader.Build(map, FieldVerticalMap.Identity(map, 0f, 900f), types, 0f, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, R, a, b, 900.0, Lv);
+            double cosLat0 = Math.Cos(StubPlace.LatitudeDeg * Math.PI / 180.0);
+            int core = 0, coreFull = 0, holeOld = 0;
+            byte minG = 255;
+            var s4 = new float[4];
+            for (int j = 0; j < map.Ny; j++)
+            for (int i = 0; i < map.Nx; i++)
+            {
+                double x = map.OriginXM + (i + 0.5) * map.TexelM, y = map.OriginYM + (j + 0.5) * map.TexelM;
+                double lat = StubPlace.LatitudeDeg + y / R * 180.0 / Math.PI, lon = StubPlace.LongitudeDeg + x / (R * cosLat0) * 180.0 / Math.PI;
+                byte g = map.Rgba[(j * map.Nx + i) * 4 + 1];
+                minG = Math.Min(minG, g);
+                // well inside the core (1 deg, about three L0 texels, from its edge): the old Sc-only mapping drew 0 here
+                if (Math.Abs(lat - StubPlace.LatitudeDeg) < 7.0 && Math.Abs(lon - StubPlace.LongitudeDeg) < 7.0)
+                {
+                    core++;
+                    if (g == 255) coreFull++;
+                    if (at(lat, lon).Amount[OverlapRule.GSc] < 0.5f) holeOld++;
+                    r.Vertical.Sample((float)x, (float)y, s4);
+                    Assert.AreEqual(nsBase - types[1].BaseM, s4[1], 0.1f, "the core's deck base is the Ns base");
+                }
+            }
+            Console.WriteLine("Ns core (Ns 1, Sc 0, Cb 0.76) in an Sc deck 0.9: core texels " + core + ", full deck " + coreFull + "; map deck min " + minG
+                              + " (UNorm8); the old Sc-only mapping: " + holeOld + " core texels below 0.5");
+            Assert.IsTrue(core > 100, "the core covers texels: " + core);
+            // the expectation baseline: Sc alone is a hole in the core
+            Assert.AreEqual(core, holeOld, "Sc alone would draw the core clear");
+            Assert.AreEqual(core, coreFull, "the deck is full across the Ns core");
+            // nowhere a hole: the deck never falls below the surrounding Sc 0.9 (the bilinear ramp between 0.9 and 1)
+            Assert.IsTrue(minG >= I1Layout.UNorm8(0.9f) - 1, "no clear hole anywhere: " + minG);
+        }
+
+        [TestMethod]
+        public void TheDeckSumsScStAndNsWithAnAmountWeightedBaseAndTheRowsAgreeWithTheColumnRule()
+        {
+            // D-P20-4: deck = Sc + St + Ns (disjoint shares of the low fraction), base = amount-weighted; the rows' S0 cover (the deck in the
+            // deck type's slot) equals the shared column rule on the true genera Cu, Sc, St, Ns (OverlapRule.ColumnCover: Ns + low layer)
+            FieldType[] types = Types();
+            FieldWeatherMap map = Map();
+            const float cu = 0.2f, sc = 0.3f, st = 0.2f, ns = 0.4f, scBase = 171f, stBase = 114f, nsBase = 257f;
+            Func<double, double, I1Record> at = (la, lo) => Low(cu, sc, st, ns, 0f, scBase, stBase, nsBase);
+            FieldI1Reader.Result r = FieldI1Reader.Build(map, FieldVerticalMap.Identity(map, 0f, 900f), types, 0f, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, R,
+                Keyframe(600.0, at), Keyframe(1200.0, at), 900.0, Lv);
+            float qsc = I1Layout.FromUNorm8(I1Layout.UNorm8(sc)), qst = I1Layout.FromUNorm8(I1Layout.UNorm8(st)), qns = I1Layout.FromUNorm8(I1Layout.UNorm8(ns));
+            float deck = qsc + qst + qns;
+            Assert.AreEqual(I1Layout.UNorm8(deck), map.Rgba[1], "map G = Sc + St + Ns");
+            float hsc = HalfPrecision.FromBits(HalfPrecision.ToBits(scBase)), hst = HalfPrecision.FromBits(HalfPrecision.ToBits(stBase)),
+                hns = HalfPrecision.FromBits(HalfPrecision.ToBits(nsBase));
+            float weighted = (qsc * hsc + qst * hst + qns * hns) / deck;
+            var s4 = new float[4];
+            r.Vertical.Sample(0f, 0f, s4);
+            Console.WriteLine("deck " + F(deck) + ", weighted base " + F(weighted) + " m, delta " + F(s4[1]) + " m");
+            Assert.AreEqual(weighted - types[1].BaseM, s4[1], 0.1f, "the deck base is amount-weighted");
+            var amount = new float[I1Layout.Genera];
+            var baseM = new float[I1Layout.Genera];
+            var topM = new float[I1Layout.Genera];
+            amount[OverlapRule.GCu] = I1Layout.FromUNorm8(I1Layout.UNorm8(cu));
+            amount[OverlapRule.GSc] = qsc;
+            amount[OverlapRule.GSt] = qst;
+            amount[OverlapRule.GNs] = qns;
+            baseM[OverlapRule.GSc] = scBase;
+            topM[OverlapRule.GSc] = scBase + 25f;
+            baseM[OverlapRule.GSt] = stBase;
+            topM[OverlapRule.GSt] = stBase + 50f;
+            baseM[OverlapRule.GNs] = nsBase;
+            topM[OverlapRule.GNs] = 1714f;
+            double rule = OverlapRule.ColumnCover(amount, baseM, topM, Lv);
+            foreach (FieldI1Band band in r.Bands)
+            {
+                if (band.Samples == 0) continue;
+                Assert.AreEqual(rule, band.I1S0, 1e-4, "rows' S0 cover = the column rule on the true genera, band " + band.LatLoDeg);
+            }
+            Console.WriteLine("column rule on Cu, Sc, St, Ns: " + F(rule) + " (1 - 0.8 x 0.1 = 0.92)");
+            Assert.AreEqual(0.92, rule, 0.01);
+        }
+
+        [TestMethod]
+        public void ABuildIntoReusedBuffersEqualsAFreshBuild()
+        {
+            // M1 (FIELD-I1-CHECK deviation 10): the feed's reused vertical map and value scratch give the same map, bit for bit, as new arrays;
+            // the reused map is the one returned (no new vertical map per build)
+            FieldType[] types = Types();
+            FieldWeatherMap map = Map();
+            FieldVerticalMap terrain = FieldVerticalMap.Identity(map, 0f, 900f);
+            Func<double, double, I1Record> one = (la, lo) => Low(0.1f, (float)(0.5 + 0.4 * Math.Sin(lo / 3.0)), 0.1f, 0f, 0f, 171f + (float)la, 114f, 257f);
+            Func<double, double, I1Record> two = (la, lo) => Low(0.3f, (float)(0.5 + 0.4 * Math.Cos(la / 2.0)), 0f, 0.3f, 0f, 190f, 114f, 257f + (float)lo);
+            FieldI1Keyframe a = Keyframe(600.0, one), b = Keyframe(1200.0, two);
+            var buffers = new FieldI1Reader.Buffers();
+            FieldI1Reader.Result first = FieldI1Reader.Build(map, terrain, types, 0f, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, R, a, b, 700.0, Lv, 0, buffers);
+            buffers.Into = first.Vertical;
+            float[] values = buffers.Values;
+            FieldI1Reader.Result reused = FieldI1Reader.Build(map, terrain, types, 0f, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, R, a, b, 1100.0, Lv, 0, buffers);
+            byte[] reusedRgba = (byte[])map.Rgba.Clone();
+            FieldI1Reader.Result fresh = FieldI1Reader.Build(map, terrain, types, 0f, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, R, a, b, 1100.0, Lv);
+            Assert.AreSame(first.Vertical, reused.Vertical, "the reused map is returned");
+            Assert.AreSame(values, buffers.Values, "the value scratch is kept");
+            CollectionAssert.AreEqual(fresh.Vertical.Half, reused.Vertical.Half, "the reused map equals a fresh one");
+            CollectionAssert.AreEqual(fresh.Vertical.Lift, reused.Vertical.Lift, "the lift tiles too");
+            CollectionAssert.AreEqual(map.Rgba, reusedRgba);
+            Assert.AreEqual(fresh.Vertical.SpreadLoM, reused.Vertical.SpreadLoM);
+            Assert.AreEqual(fresh.Vertical.SpreadHiM, reused.Vertical.SpreadHiM);
+            Assert.AreEqual(fresh.Vertical.MaxLiftM, reused.Vertical.MaxLiftM);
+            Assert.AreEqual(fresh.Vertical.Note, reused.Vertical.Note);
+            // a keyframe decoded into a recycled one equals a fresh decode
+            var raw = new byte[I1Layout.KeyframeBytes()];
+            for (int i = 0; i < L0Cube.Count; i++)
+            {
+                double lat, lon;
+                L0Cube.LatLon(i, out lat, out lon);
+                I1Layout.Pack(two(lat, lon), raw, i * I1Layout.StrideBytes);
+            }
+            FieldI1Keyframe recycled = FieldI1Keyframe.FromBytes(raw, 1800.0, a);
+            FieldI1Keyframe decoded = FieldI1Keyframe.FromBytes(raw, 1800.0);
+            Assert.AreSame(a, recycled);
+            Assert.AreEqual(1800.0, recycled.Ut);
+            CollectionAssert.AreEqual(decoded.DeckAmount, recycled.DeckAmount);
+            CollectionAssert.AreEqual(decoded.DeckBase, recycled.DeckBase);
+            CollectionAssert.AreEqual(decoded.CuBase, recycled.CuBase);
+        }
+
+        [TestMethod]
+        public void TheFeedNamesAnOverflowAndKeepsItsBracketOnADecodeError()
+        {
+            // M3 (FIELD-I1-CHECK A2): (b) an overflowed key snapshot before the first Ready keyframe is named, not "cold start";
+            Assert.AreEqual("no I1 keyframe ready yet (cold start)", FieldI1FeedCore.NoBracketReason(0, 0));
+            StringAssert.StartsWith(FieldI1FeedCore.NoBracketReason(0, 3), "no I1 keyframe ready: 3 regime frame(s) refused for an overflowed key snapshot");
+            Assert.AreEqual("no bracket at WeatherUt (a cut or a pace miss)", FieldI1FeedCore.NoBracketReason(2, 0));
+            StringAssert.Contains(FieldI1FeedCore.NoBracketReason(2, 1), "; 1 regime frame(s) refused for an overflowed key snapshot");
+            // (a) a decode error leaves the drawn bracket: the core still shows the generator and says what failed
+            var core = new FieldI1FeedCore();
+            FieldI1Keyframe a, b;
+            FieldI1Keyframe k0 = Keyframe(0.0, (la, lo) => Record(0.1f, 0f, 171f, 171f, 286f, 0f, 0f, 0f));
+            FieldI1Keyframe k1 = Keyframe(600.0, (la, lo) => Record(0.1f, 0f, 171f, 171f, 286f, 0f, 0f, 0f));
+            core.Add(k0);
+            core.Add(k1);
+            Assert.AreEqual(FieldI1Step.BuildGenerator, core.Decide(true, 0.0, 600.0, 100.0, 0.0, false, "x", out a, out b));
+            core.AppliedGenerator(0.0, 600.0, 100.0 / 600.0);
+            core.DecodeFailed(1200.0, "IndexOutOfRangeException: x");
+            Assert.AreEqual(FieldI1Shown.Generator, core.Shown, "the drawn bracket stays");
+            Assert.AreEqual(1, core.DecodeErrors);
+            StringAssert.StartsWith(core.Status, "generator I1: bracket 0 .. 600");
+            StringAssert.Contains(core.Status, "the keyframe 1200 read back failed to decode");
+            Assert.AreEqual(FieldI1Step.None, core.Decide(true, 0.0, 600.0, 110.0, 1.0, false, "x", out a, out b), "nothing to rebuild");
+            // a failed BUILD: the stub status, and the next build only after the real-time floor (also for a fresh bracket)
+            core.BuildFailed("NullReferenceException: y");
+            core.AppliedStub();
+            StringAssert.StartsWith(core.Status, "stub fallback: the field input failed");
+            Assert.AreEqual(1, core.BuildErrors);
+            Assert.AreEqual(FieldI1Step.BuildGenerator, core.Decide(true, 0.0, 600.0, 120.0, 10.0, false, "x", out a, out b), "the floor counts from the last build (0 s)");
+            core.BuildFailed("NullReferenceException: y");
+            Assert.AreEqual(FieldI1Step.None, core.Decide(true, 0.0, 600.0, 120.0, 10.0 + 0.5 * FieldI1FeedCore.MinRebuildRealS, false, "x", out a, out b),
+                "within the floor after a failed build: no build");
+            Assert.AreEqual(FieldI1Step.BuildGenerator, core.Decide(true, 0.0, 600.0, 120.0, 10.0 + 1.01 * FieldI1FeedCore.MinRebuildRealS, false, "x", out a, out b));
+            // M1: a keyframe the core drops is the spare of the next decode, once
+            core.Keep(u => u != 0.0);
+            Assert.AreSame(k0, core.TakeSpare());
+            Assert.IsNull(core.TakeSpare());
         }
 
         [TestMethod]

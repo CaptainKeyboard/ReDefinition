@@ -299,17 +299,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             BindDome(f, kernels, ceiling);
             cs.SetVector("_FqVertical", new Vector4(f.VerticalFilterMaxM, f.GroundM, 0f, 0f));
             FieldWeatherMap m = f.Map;
-            mapTex = MapTexture(m);
+            // readable (S0 P20 M1): UpdateWeather refills these three textures in place
+            mapTex = MapTexture(m, true);
             owned.Add(mapTex);
             cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
             cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
             foreach (int kern in new[] { kMarch, kAccum, kFill })
                 cs.SetTexture(kern, "_FsMap", mapTex);
             // S0 P17 the vertical map (_FsVert, _FsVertInfo; a 1 x 1 stand-in with the map off when the field has none)
-            vertTex = VerticalTexture(f, out vertInfo);
+            vertTex = VerticalTexture(f, out vertInfo, true);
             owned.Add(vertTex);
             Vector4 liftInfo;
-            liftTex = LiftTexture(f, out liftInfo);
+            liftTex = LiftTexture(f, out liftInfo, true);
             owned.Add(liftTex);
             foreach (int kern in new[] { kMarch, kAccum, kFill })
             {
@@ -361,7 +362,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // S0 P20 THE WEATHER INPUT CHANGED (FieldI1Reader on the generator's I1, or the stub back as the fallback; S0FieldHost's FieldI1Feed):
         // the bound field's map (field.Map bytes) and vertical map (field.Vertical, with its lift tiles) were rewritten on the CPU; their
-        // textures are made anew and bound, the light volume's z range (FieldLightVolume.ShellRange: type 1's slab widens by the map's spread
+        // textures are refilled in place (M1, FIELD-I1-CHECK deviation 10: SetPixelData into the readable textures of the bind, one upload
+        // each, no new texture; made anew only where the size or format changed) and bound, the light volume's z range (FieldLightVolume.ShellRange: type 1's slab widens by the map's spread
         // of delta_1 - delta_0) and its frame follow, and a re-lay is asked for (the drawn volume stays drawn until the new lay is complete;
         // until then the drawn volume's round-robin refresh already reads the new map). The march shell (FieldHostFrame.RegionOf) is the flat
         // layer's and does not change; the lift tiles extend it where the new bases lift the layer. Main thread only.
@@ -370,10 +372,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void UpdateWeather()
         {
             if (field == null) return;
-            Replace(ref mapTex, MapTexture(field.Map));
+            FieldWeatherMap m = field.Map;
+            if (!Refill(mapTex, m.Nx, m.Ny, TextureFormat.RGBA32, m.Rgba)) Replace(ref mapTex, MapTexture(m, true));
             Vector4 liftInfo;
-            Replace(ref vertTex, VerticalTexture(field, out vertInfo));
-            Replace(ref liftTex, LiftTexture(field, out liftInfo));
+            Terrain.FieldVerticalMap vm = field.Vertical;
+            if (vm != null && Refill(vertTex, vm.Nx, vm.Ny, TextureFormat.RGBAHalf, vm.Half)) vertInfo = VerticalInfo(vm);
+            else Replace(ref vertTex, VerticalTexture(field, out vertInfo, true));
+            if (vm != null && vm.Lift != null && Refill(liftTex, vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, vm.Lift)) liftInfo = LiftInfo(vm);
+            else Replace(ref liftTex, LiftTexture(field, out liftInfo, true));
             foreach (int kern in new[] { kMarch, kAccum, kFill })
             {
                 cs.SetTexture(kern, "_FsMap", mapTex);
@@ -407,11 +413,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             owned.Add(fresh);
         }
 
-        internal static Texture2D MapTexture(FieldWeatherMap m)
+        // M1: a readable texture of the same size and format takes the new texels in place (its CPU copy, then one upload); false: the caller
+        // makes a new one.
+        private static bool Refill<T>(Texture2D tex, int width, int height, TextureFormat format, T[] data) where T : struct
+        {
+            if (tex == null || !tex.isReadable || tex.width != width || tex.height != height || tex.format != format) return false;
+            tex.SetPixelData(data, 0);
+            tex.Apply(false, false);
+            return true;
+        }
+
+        // readable: keep the CPU copy (the bound host's textures, refilled by UpdateWeather; 4 MB for the map at 1 024^2), else released.
+        internal static Texture2D MapTexture(FieldWeatherMap m, bool readable = false)
         {
             var map = new Texture2D(m.Nx, m.Ny, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
             map.SetPixelData(m.Rgba, 0);
-            map.Apply(false, true);
+            map.Apply(false, !readable);
             return map;
         }
 
@@ -432,7 +449,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // the lift tiles' texture (RFloat, point read; twin FieldVerticalMap.Lift); info x tile (m), y z tile counts, w the largest lift (0:
         // none, a 1 x 1 stand-in)
-        internal static Texture2D LiftTexture(DensityFieldSlice f, out Vector4 info)
+        internal static Texture2D LiftTexture(DensityFieldSlice f, out Vector4 info, bool readable = false)
         {
             Terrain.FieldVerticalMap vm = f.Vertical;
             if (vm == null || vm.Lift == null)
@@ -445,12 +462,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             var tex = new Texture2D(vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
             tex.SetPixelData(vm.Lift, 0);
-            tex.Apply(false, true);
-            info = new Vector4(vm.LiftTileM, vm.LiftNx, vm.LiftNy, vm.MaxLiftM);
+            tex.Apply(false, !readable);
+            info = LiftInfo(vm);
             return tex;
         }
 
-        internal static Texture2D VerticalTexture(DensityFieldSlice f, out Vector4 info)
+        private static Vector4 LiftInfo(Terrain.FieldVerticalMap vm)
+        {
+            return new Vector4(vm.LiftTileM, vm.LiftNx, vm.LiftNy, vm.MaxLiftM);
+        }
+
+        internal static Texture2D VerticalTexture(DensityFieldSlice f, out Vector4 info, bool readable = false)
         {
             Terrain.FieldVerticalMap vm = f.Vertical;
             if (vm == null)
@@ -463,9 +485,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             var tex = new Texture2D(vm.Nx, vm.Ny, TextureFormat.RGBAHalf, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
             tex.SetPixelData(vm.Half, 0);
-            tex.Apply(false, true);
-            info = new Vector4(1f, vm.BlendDepthM, 0f, 0f);
+            tex.Apply(false, !readable);
+            info = VerticalInfo(vm);
             return tex;
+        }
+
+        private static Vector4 VerticalInfo(Terrain.FieldVerticalMap vm)
+        {
+            return new Vector4(1f, vm.BlendDepthM, 0f, 0f);
         }
 
         private void BindDome(DensityFieldSlice f, int[] kernels, float[] ceil)

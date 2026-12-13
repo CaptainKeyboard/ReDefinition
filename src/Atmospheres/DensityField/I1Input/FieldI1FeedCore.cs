@@ -44,6 +44,11 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
 
         private readonly List<FieldI1Keyframe> kept = new List<FieldI1Keyframe>();
         private double lastBuildReal = double.NegativeInfinity;
+        // M1: the last keyframe dropped from kept, whose arrays the next decode overwrites (FieldI1Keyframe.FromBytes reuse). The feed
+        // decodes only while no build runs, so a dropped keyframe a finished build read is free by then.
+        private FieldI1Keyframe spare;
+        // M3: a build failed; the next build waits for MinRebuildRealS (FIELD-I1-CHECK A3: an error path rebuilt every frame)
+        private bool buildFailed;
 
         internal FieldI1Shown Shown { get; private set; }
         internal double ShownAlpha { get; private set; } = double.NaN;
@@ -52,8 +57,47 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
         internal string Status { get; private set; } = "stub fallback: the feed has not run";
         internal int Builds { get; private set; }
         internal int Fallbacks { get; private set; }
+        internal int DecodeErrors { get; private set; }
+        internal int BuildErrors { get; private set; }
 
         internal int KeptCount { get { return kept.Count; } }
+
+        // M3 (FIELD-I1-CHECK A2 (b)): THE REASON WITHOUT A BRACKET, from the generator's counters: before the first Ready keyframe a refused
+        // regime pass for an overflowed key snapshot is named (that keyframe is never made Ready), not "cold start"; with Ready keyframes the
+        // overflows are added to the cut / pace-miss reason.
+        internal static string NoBracketReason(int keyframesReady, int keyPackOverflows)
+        {
+            string overflow = keyPackOverflows > 0
+                ? keyPackOverflows.ToString(CultureInfo.InvariantCulture) + " regime frame(s) refused for an overflowed key snapshot (such a keyframe is never made Ready)"
+                : null;
+            if (keyframesReady == 0) return overflow != null ? "no I1 keyframe ready: " + overflow : "no I1 keyframe ready yet (cold start)";
+            return "no bracket at WeatherUt (a cut or a pace miss)" + (overflow != null ? "; " + overflow : "");
+        }
+
+        // M1: the spare keyframe for the next decode (null: none); the caller decodes into it only while no build runs.
+        internal FieldI1Keyframe TakeSpare()
+        {
+            FieldI1Keyframe s = spare;
+            spare = null;
+            return s;
+        }
+
+        // M3 (FIELD-I1-CHECK A2 (a)): a keyframe read back failed to decode. The drawn bracket stays (the failed keyframe was never added;
+        // the read-back picks it again while the generator holds it Ready); the status says so, never silent.
+        internal void DecodeFailed(double ut, string error)
+        {
+            DecodeErrors++;
+            string note = "; the keyframe " + Ut(ut) + " read back failed to decode (" + error + "), read again";
+            if (Status.IndexOf("failed to decode", StringComparison.Ordinal) < 0) Status += note;
+        }
+
+        // A build failed (the caller puts the stub back if the generator was shown); the next build waits MinRebuildRealS after the failed one.
+        internal void BuildFailed(string error)
+        {
+            BuildErrors++;
+            buildFailed = true;
+            Status = "stub fallback: the field input failed (" + error + ")";
+        }
 
         internal bool Has(double ut)
         {
@@ -72,14 +116,14 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
         {
             if (k == null) throw new ArgumentNullException("k");
             for (int i = kept.Count - 1; i >= 0; i--)
-                if (kept[i].Ut == k.Ut) kept.RemoveAt(i);
+                if (kept[i].Ut == k.Ut) Drop(i);
             kept.Add(k);
             while (kept.Count > MaxKept)
             {
                 int oldest = 0;
                 for (int i = 1; i < kept.Count; i++)
                     if (kept[i].Ut < kept[oldest].Ut) oldest = i;
-                kept.RemoveAt(oldest);
+                Drop(oldest);
             }
         }
 
@@ -87,7 +131,13 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
         internal void Keep(Func<double, bool> needed)
         {
             for (int i = kept.Count - 1; i >= 0; i--)
-                if (!needed(kept[i].Ut)) kept.RemoveAt(i);
+                if (!needed(kept[i].Ut)) Drop(i);
+        }
+
+        private void Drop(int i)
+        {
+            spare = kept[i];
+            kept.RemoveAt(i);
         }
 
         // This frame's step. bracket: the generator's bracket at weatherUt is Ready (utA < utB its keyframes); why: the reason shown when there
@@ -111,11 +161,14 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             }
             double alpha = Math.Max(0.0, Math.Min(1.0, (weatherUt - utA) / (utB - utA)));
             if (busy) return FieldI1Step.None;
+            // after a failed build the next waits for the real-time floor (also a fresh bracket)
+            if (buildFailed && realNow - lastBuildReal < MinRebuildRealS) return FieldI1Step.None;
             bool fresh = Shown != FieldI1Shown.Generator || utA != ShownKeyA || utB != ShownKeyB;
             bool moved = Math.Abs(alpha - ShownAlpha) >= BlendStep && realNow - lastBuildReal >= MinRebuildRealS;
             if (fresh || moved)
             {
                 lastBuildReal = realNow;
+                buildFailed = false;
                 return FieldI1Step.BuildGenerator;
             }
             return FieldI1Step.None;

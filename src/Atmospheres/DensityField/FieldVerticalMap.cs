@@ -38,14 +38,16 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
         internal readonly ushort[] Half;
         // the same values decoded (the twin's reads)
         private readonly float[] v;
-        internal readonly float BlendDepthM;
+        // BlendDepthM, SpreadLoM / SpreadHiM and Note change only through Rewrite (S0 P20 M1: the feed's reused maps)
+        internal float BlendDepthM { get; private set; }
         // min / max over the texels of delta_1 - delta_0 (the light volume's widening for type 1)
-        internal readonly float SpreadLoM, SpreadHiM;
+        internal float SpreadLoM { get; private set; }
+        internal float SpreadHiM { get; private set; }
         // the GPU filter's weight emulation (FieldWeatherMap's: 0 exact, DensityFieldSlice.SetFilterEmulation sets it)
         internal int WeightBits;
         internal bool WeightRound = true;
         // what the map was built from (log line)
-        internal readonly string Note;
+        internal string Note { get; private set; }
 
         internal FieldVerticalMap(int nx, int ny, float texelM, float x0, float y0, float[] values, float blendDepthM, string note)
         {
@@ -56,17 +58,38 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             TexelM = texelM;
             OriginXM = x0;
             OriginYM = y0;
-            BlendDepthM = blendDepthM;
-            Note = note ?? "";
             Half = new ushort[values.Length];
             v = new float[values.Length];
+            Fill(values, blendDepthM, note);
+        }
+
+        // Whether this map lies on the grid of the weather map (the same texels, origin and size): Rewrite may then reuse it.
+        internal bool SameGrid(FieldWeatherMap grid)
+        {
+            return grid != null && Nx == grid.Nx && Ny == grid.Ny && TexelM == grid.TexelM && OriginXM == grid.OriginXM && OriginYM == grid.OriginYM;
+        }
+
+        // S0 P20 M1 (FIELD-I1-CHECK deviation 10): the map's values, blend depth and note anew IN PLACE (the arrays are kept; the result equals
+        // a new map of the same values bit for bit). The lift tiles are stale until PrepareLift runs again. Only for a map nobody reads while it
+        // is rewritten (FieldI1Feed: never the map the field holds).
+        internal void Rewrite(float[] values, float blendDepthM, string note)
+        {
+            if (values == null || values.Length != v.Length)
+                throw new ArgumentException("a vertical map holds " + Channels + " values per texel", "values");
+            Fill(values, blendDepthM, note);
+        }
+
+        private void Fill(float[] values, float blendDepthM, string note)
+        {
+            BlendDepthM = blendDepthM;
+            Note = note ?? "";
             float lo = float.MaxValue, hi = float.MinValue;
             for (int i = 0; i < values.Length; i++)
             {
                 Half[i] = HalfPrecision.ToBits(values[i]);
                 v[i] = HalfPrecision.FromBits(Half[i]);
             }
-            for (int i = 0; i < nx * ny; i++)
+            for (int i = 0; i < Nx * Ny; i++)
             {
                 float s = v[i * Channels + 1] - v[i * Channels];
                 lo = Math.Min(lo, s);
