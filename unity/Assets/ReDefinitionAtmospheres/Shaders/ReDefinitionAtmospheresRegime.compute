@@ -1,0 +1,62 @@
+// THE GPU KEYFRAME PASS WRITING I1 (S0 P20b; D-P20-1; P2-v4 4.0 point 3 "REGIME DIAGNOSIS (GPU, pure)"). Host: RegimeI1Gpu.cs (one
+// dispatch per frame, slices of texels, after the gridded RDF keyframe of the same UT completed). Twin: RegimeTexel + RegimeDiagnosis
+// (double reference) over Skeleton.Sample at the keyframe's snapshot.
+//   RegimeI1   item = grid-L0 texel _RegDispatch.x + i (i < _RegDispatch.y): the skeleton sampled EXACTLY at the texel centre from the packed
+//              keyframe snapshot in _RdfSlots slot 0 (with its TCs; D-REAL-1: not from the 64^2 rasters), the RDF arrival RH of the keyframe
+//              (RdfGridGpu's output, x low / y mid / z high), P11's raster, the climatological steering as u_p; the diagnosis; the I1 record
+//              (I1Layout, 120 B stride) to _RegI1. Total cover by the shared column rule I1ColumnCover (D-P20-2 (2); gate G4).
+//   RegimeColumnCover  item i < _RegDispatch.y: I1ColumnCover of the 30 floats _RegColumnIn[30 i ..] (amount[10], base[10], top[10], body m)
+//              with the decorrelation length _RegParams.x -> _RegColumnOut[i]. The column rule's GPU parity row (gate G4, D-P20-2 (3)) feeds it
+//              the double reference's amounts and heights, so only the HLSL rule itself is compared.
+// ARCS: RdfAtan2 only (shader lint).
+#pragma kernel RegimeI1
+#pragma kernel RegimeColumnCover
+
+#include "RdfSkeleton.cginc"
+#include "RdfTraceCommon.cginc"
+#include "I1Record.cginc"
+#include "I1Shared.cginc"
+#include "I1Regime.cginc"
+
+// the grid-L0 texel centres (lat, lon rad; RdfKeyframeGpu.ArrivalTable, L0Cube index order)
+StructuredBuffer<float2> _RegLatLon;
+// the RDF keyframe's arrival RH per grid-L0 texel (RdfGridGpu.KeyframeRh)
+StructuredBuffer<float4> _RegRh;
+RWByteAddressBuffer _RegI1;
+// x first texel, y texel count
+int4 _RegDispatch;
+// x the overlap rule's decorrelation length (body m, CoverUnion.DecorrelationLengthM)
+float4 _RegParams;
+
+[numthreads(64, 1, 1)]
+void RegimeI1(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _RegDispatch.y) return;
+    uint t = (uint)_RegDispatch.x + id.x;
+    float2 ll = _RegLatLon[t];
+    float lat = ll.x, lon = ll.y;
+    float3 pv = float3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat));
+    SkelRegimeOut s = SkelRegime(0, pv, lat, lon);
+    float4 rh = _RegRh[t];
+    RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), saturate(rh.xyz), float3(0.0, 0.0, 0.0), s, RDF_B(2), RDF_B(5),
+        RDF_B(4), RdfSteering(lat), _RegParams.x);
+    RegStore(_RegI1, t, r);
+}
+
+StructuredBuffer<float> _RegColumnIn;
+RWStructuredBuffer<float> _RegColumnOut;
+
+[numthreads(64, 1, 1)]
+void RegimeColumnCover(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _RegDispatch.y) return;
+    uint b = 30u * id.x;
+    float a[I1_MAX_LAYERS], lo[I1_MAX_LAYERS], hi[I1_MAX_LAYERS];
+    [unroll] for (int g = 0; g < I1_MAX_LAYERS; g++)
+    {
+        a[g] = _RegColumnIn[b + g];
+        lo[g] = _RegColumnIn[b + 10u + g];
+        hi[g] = _RegColumnIn[b + 20u + g];
+    }
+    _RegColumnOut[id.x] = I1ColumnCover(a, lo, hi, _RegParams.x);
+}

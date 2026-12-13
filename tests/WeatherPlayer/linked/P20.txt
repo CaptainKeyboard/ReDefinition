@@ -4,3 +4,6 @@
 # tests/WeatherPlayer/Assets/Runner/P20RdfTimingScene.cs, P20AmountParityScene.cs. Sites (CoverUnion, Genus) come through S0P04.txt,
 # WeatherState (I1Layout, OverlapRule) through P17.txt.
 src/Atmospheres/Regime/*.cs
+# P20b: the regime diagnosis' HLSL twin and the GPU keyframe pass writing I1 (scene p20b-i1-parity; RegimeI1Gpu, GeneratorI1Host)
+unity/Assets/ReDefinitionAtmospheres/**/I1Regime.cginc
+unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresRegime.compute

@@ -1,0 +1,177 @@
+using System;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.WeatherState;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReDefinition.Atmospheres.Regime
+{
+    // THE REGIME PASS'S SLICES (engine-free): which keyframe (UT, buffer) the pass writes and how many of its Slices are dispatched. A
+    // different keyframe restarts it; the pass is complete when every slice is dispatched (GPU order: every later reader sees it).
+    internal sealed class RegimeSliceSequence
+    {
+        internal readonly int Slices, Texels;
+        private double keyUt = double.NaN;
+        private int buffer = -1, done;
+        private bool packUploaded;
+
+        internal RegimeSliceSequence(int texels, int slices)
+        {
+            if (slices < 1 || texels < slices) throw new ArgumentOutOfRangeException("slices");
+            Texels = texels;
+            Slices = slices;
+        }
+
+        internal double KeyUt { get { return keyUt; } }
+        internal int Buffer { get { return buffer; } }
+        internal bool PackUploaded { get { return packUploaded; } }
+        internal bool Complete { get { return buffer >= 0 && done >= Slices; } }
+
+        internal void Reset()
+        {
+            keyUt = double.NaN;
+            buffer = -1;
+            done = 0;
+            packUploaded = false;
+        }
+
+        // the keyframe to write (a different one restarts the pass)
+        internal void Begin(double ut, int buf)
+        {
+            if (ut == keyUt && buf == buffer) return;
+            keyUt = ut;
+            buffer = buf;
+            done = 0;
+            packUploaded = false;
+        }
+
+        internal void PackSent() { packUploaded = true; }
+
+        // the next slice's texel range (false: complete)
+        internal bool Next(out int first, out int count)
+        {
+            first = count = 0;
+            if (buffer < 0 || done >= Slices) return false;
+            first = (int)((long)Texels * done / Slices);
+            count = (int)((long)Texels * (done + 1) / Slices) - first;
+            return true;
+        }
+
+        internal void Dispatched() { if (done < Slices) done++; }
+    }
+
+    // THE GPU HOST OF THE REGIME PASS (S0 P20b; D-P20-1; ReDefinitionAtmospheresRegime.compute): the I1 keyframe buffers (RdfKeyframePlan.Held
+    // ByteAddressBuffers of L0Cube.Count records at I1Layout.StrideBytes), the keyframe snapshot's slot, the texel centres and P11's raster.
+    // Dispatch: ONE slice per call (one call per frame), recorded in a CommandBuffer that a caller may bracket (the player's timestamps).
+    // ALLOCATION-FREE per call: cached ids, a cached int[4], the slot converted into a reused Vector4[].
+    // VRAM: 3 x 47.2 MB I1 (the bracket plus the keyframe ahead, the RDF plan's Held = 3); P2-v4 8's VRAM row counts 2 keyframes (96 MB),
+    // the third is the one being built (named in P20B-REPORT).
+    internal sealed class RegimeI1Gpu : IDisposable
+    {
+        internal const string ComputeName = "ReDefinitionAtmospheresRegime";
+        internal const int GroupSize = 64;
+        // [CLAUDE] the pass's slices per keyframe; none changes a result (each texel is a pure function); set from the gate's timing
+        internal const int DefaultSlices = 64;
+
+        private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdSlots = Shader.PropertyToID("_RdfSlots");
+        private static readonly int IdWater = Shader.PropertyToID("_RdfWater"), IdHEff = Shader.PropertyToID("_RdfHEff");
+        private static readonly int IdLatLon = Shader.PropertyToID("_RegLatLon"), IdRh = Shader.PropertyToID("_RegRh");
+        private static readonly int IdI1 = Shader.PropertyToID("_RegI1"), IdDispatch = Shader.PropertyToID("_RegDispatch");
+        private static readonly int IdParams = Shader.PropertyToID("_RegParams");
+
+        private readonly ComputeShader cs;
+        private readonly int kernel;
+        private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
+        private readonly Vector4[] slotV = new Vector4[RdfPackLayout.SlotFloat4];
+        private readonly int[] dispatchParams = new int[4];
+        private readonly Vector4 parameters;
+        private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition regime I1" };
+        private ComputeBuffer slot, latLon, water, heff;
+        private readonly ComputeBuffer[] i1 = new ComputeBuffer[RdfKeyframePlan.Held];
+        internal readonly RegimeSliceSequence Sequence;
+
+        internal Action<CommandBuffer> BeforeDispatch, AfterDispatch;
+        internal int Dispatches { get; private set; }
+
+        internal RegimeI1Gpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int slices = DefaultSlices)
+        {
+            if (compute == null) throw new ArgumentNullException("compute");
+            cs = compute;
+            kernel = cs.FindKernel("RegimeI1");
+            Sequence = new RegimeSliceSequence(L0Cube.Count, slices);
+            parameters = new Vector4(lvBodyM, 0f, 0f, 0f);
+            slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
+            latLon = new ComputeBuffer(L0Cube.Count, 8);
+            latLon.SetData(RdfKeyframeGpu.ArrivalTable());
+            water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
+            water.SetData(b.Water ?? new float[1]);
+            heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
+            heff.SetData(b.HEff ?? new float[1]);
+            float[] bc = RdfPack.Body(b);
+            for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
+            for (int k = 0; k < RdfKeyframePlan.Held; k++)
+                i1[k] = new ComputeBuffer((int)(I1Layout.KeyframeBytes() / 4), 4, ComputeBufferType.Raw);
+        }
+
+        // the I1 keyframe of a buffer (ByteAddressBuffer, I1Record.cginc's layout)
+        internal ComputeBuffer I1(int buffer) { return i1[buffer]; }
+
+        internal double VramMb
+        {
+            get
+            {
+                long n = (long)slot.count * slot.stride + (long)latLon.count * latLon.stride + (long)water.count * 4 + (long)heff.count * 4;
+                for (int k = 0; k < i1.Length; k++) n += (long)i1[k].count * 4;
+                return n / 1048576.0;
+            }
+        }
+
+        // the keyframe snapshot's full slot (RdfGridHostCore.KeyPackFloats)
+        internal void UploadPack(float[] slotFloats)
+        {
+            for (int i = 0; i < slotV.Length; i++)
+                slotV[i] = new Vector4(slotFloats[4 * i], slotFloats[4 * i + 1], slotFloats[4 * i + 2], slotFloats[4 * i + 3]);
+            slot.SetData(slotV);
+            Sequence.PackSent();
+        }
+
+        // ONE SLICE of the keyframe Sequence names, reading the RDF keyframe RH rh (RdfGridGpu.KeyframeRh of the same buffer). False: complete.
+        internal bool Step(ComputeBuffer rh)
+        {
+            int first, count;
+            if (!Sequence.PackUploaded || !Sequence.Next(out first, out count)) return false;
+            cb.Clear();
+            if (BeforeDispatch != null) BeforeDispatch(cb);
+            cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
+            cb.SetComputeVectorParam(cs, IdParams, parameters);
+            dispatchParams[0] = first;
+            dispatchParams[1] = count;
+            dispatchParams[2] = 0;
+            dispatchParams[3] = 0;
+            cb.SetComputeIntParams(cs, IdDispatch, dispatchParams);
+            cb.SetComputeBufferParam(cs, kernel, IdSlots, slot);
+            cb.SetComputeBufferParam(cs, kernel, IdWater, water);
+            cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
+            cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
+            cb.SetComputeBufferParam(cs, kernel, IdRh, rh);
+            cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Sequence.Buffer]);
+            cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
+            if (AfterDispatch != null) AfterDispatch(cb);
+            Graphics.ExecuteCommandBuffer(cb);
+            Sequence.Dispatched();
+            Dispatches++;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            foreach (ComputeBuffer x in new[] { slot, latLon, water, heff }) if (x != null) x.Release();
+            for (int k = 0; k < i1.Length; k++)
+                if (i1[k] != null) i1[k].Release();
+            slot = latLon = water = heff = null;
+            cb.Release();
+        }
+    }
+}

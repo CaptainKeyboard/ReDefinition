@@ -89,6 +89,13 @@
 #define SR_CycloneLevelTilt1 0.0
 #define SR_CycloneLevelTilt2 0.15
 #define SR_CycloneLevelTilt3 0.3
+// P20b (I1Regime.cginc): the level-0 wind and the highs' level-1 factor (the I1 heights of Skeleton.Sample)
+#define SR_LevelSurfaceFactor0 1.0
+#define SR_LevelJetFactor0 0.0
+#define SR_HighLevelAmp1 1.0
+#define SR_TcLevelFactor0 0.85
+#define SR_FrictionTurnDeg 25.0
+#define SR_FrictionSpeed 0.65
 #define SR_HighLevelAmp2 0.9
 #define SR_HighLevelAmp3 0.6
 #define SR_TcLevelFactor1 1.0

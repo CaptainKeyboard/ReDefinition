@@ -1,0 +1,124 @@
+using System;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.TimeBase;
+using UnityEngine;
+
+namespace ReDefinition.Atmospheres.Regime
+{
+    // THE GENERATOR'S I1 ON THE GAME PATH (S0 P20b; D-P20-1 "the game host on the generator's I1"; D-RDF-4 condition 1): the keyframe plan
+    // (RdfKeyframePlan, one slice = one keyframe), the gridded RDF (RdfGridGpu) WITH the snapshot worker, and the regime pass (RegimeI1Gpu)
+    // that writes the I1 keyframe from the RDF RH of the same UT. Per Frame: AT MOST ONE DISPATCH (an RDF step, or a regime slice once the
+    // RDF keyframe is complete and the key snapshot is there); the plan's keyframe turns Ready only after its last regime slice, so a reader
+    // (TryBracket) never sees a partial I1.
+    // SOLE-OWNER RULE (P20A-CHECK C5a): the worker owns its OWN Skeleton of the body (Skeleton.At of that instance only on the worker thread);
+    // this host never calls Skeleton.At on the main thread (RdfGridGpu gets the skeleton only for the no-worker path, which it does not use).
+    // Prefetch: the worker builds the packs of the keyframe being built and of the keyframe after it (one new raster) ahead of the raster
+    // stage. CPU per frame: the plan, the sequence and the pack takes; allocation-free in steady state (P20bHostTests).
+    internal sealed class GeneratorI1Host : IDisposable
+    {
+        // [CLAUDE] packs asked for ahead of the raster stage (the worker builds ~6 ms each; a cold keyframe needs 113)
+        internal const int PrefetchAhead = 16;
+
+        private readonly Skeleton.Skeleton workerSkeleton;
+        private readonly RdfSnapshotWorker worker;
+        internal readonly RdfGridGpu Rdf;
+        internal readonly RegimeI1Gpu Regime;
+        internal readonly RdfKeyframePlan Plan = new RdfKeyframePlan(ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
+
+        // rows: keyframes made Ready, frames that waited for the key snapshot, regime passes refused for an overflowed key snapshot
+        internal int KeyframesReady { get; private set; }
+        internal int KeyPackWaits { get; private set; }
+        internal int KeyPackOverflows { get; private set; }
+        internal int SnapshotsBuilt { get { return worker.Built; } }
+        internal int PackOverflows { get { return Rdf.PackOverflows; } }
+        // the last frame's dispatch: 0 none, 1 RDF, 2 regime
+        internal int LastDispatch { get; private set; }
+
+        internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM)
+        {
+            if (body == null) throw new ArgumentNullException("body");
+            workerSkeleton = new Skeleton.Skeleton(body);
+            worker = new RdfSnapshotWorker(workerSkeleton);
+            try
+            {
+                Rdf = new RdfGridGpu(rdfCompute, body, null, worker);
+                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM);
+            }
+            catch
+            {
+                if (Rdf != null) Rdf.Dispose();
+                worker.Dispose();
+                throw;
+            }
+        }
+
+        internal double VramMb { get { return Rdf.VramMb + Regime.VramMb; } }
+
+        // a cut (I12 Cut): nothing crosses it
+        internal void Reset()
+        {
+            Plan.Reset();
+            Rdf.Reset();
+            Regime.Sequence.Reset();
+        }
+
+        // ONE FRAME from I12's record
+        internal void Frame(TimeRecord t)
+        {
+            LastDispatch = 0;
+            if (t.Cut != CutReason.None)
+            {
+                Rdf.Reset();
+                Regime.Sequence.Reset();
+            }
+            RdfSliceWork w = Plan.Update(t);
+            if (!w.Any) return;
+            Rdf.Prefetch(w.KeyUt, PrefetchAhead);
+            int n = Plan.Level < 0 ? 0 : Plan.Level;
+            Rdf.Prefetch(w.KeyUt + RateClasses.KeyframeStep(n), 1);
+            bool rdfDone = Rdf.Step(w);
+            if (Rdf.LastStep.Kind != RdfGridStepKind.None)
+            {
+                LastDispatch = 1;
+                return;
+            }
+            if (!rdfDone) return;
+            // the regime pass of this keyframe
+            Regime.Sequence.Begin(w.KeyUt, w.Buffer);
+            if (!Regime.Sequence.PackUploaded)
+            {
+                if (!Rdf.Core.KeyPackReady(w.KeyUt))
+                {
+                    KeyPackWaits++;
+                    return;
+                }
+                if (!Rdf.Core.KeyPackFits)
+                {
+                    // never a truncated snapshot: the keyframe is not made Ready (the plan holds the last ready bracket, P20A-CHECK C5c)
+                    KeyPackOverflows++;
+                    return;
+                }
+                Regime.UploadPack(Rdf.Core.KeyPackFloats);
+            }
+            if (Regime.Step(Rdf.KeyframeRh(w.Buffer))) LastDispatch = 2;
+            if (Regime.Sequence.Complete)
+            {
+                Plan.Completed(w);
+                KeyframesReady++;
+            }
+        }
+
+        // the reader's bracket (both I1 keyframes complete) at weatherUt; I1(buffer) gives the keyframe
+        internal bool TryBracket(double weatherUt, out int bufA, out int bufB, out double alpha) { return Plan.TryBracket(weatherUt, out bufA, out bufB, out alpha); }
+
+        internal ComputeBuffer I1(int buffer) { return Regime.I1(buffer); }
+
+        public void Dispose()
+        {
+            Regime.Dispose();
+            Rdf.Dispose();
+            worker.Dispose();
+        }
+    }
+}

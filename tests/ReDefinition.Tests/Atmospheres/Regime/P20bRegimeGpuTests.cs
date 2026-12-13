@@ -1,0 +1,157 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Regime;
+using ReDefinition.Atmospheres.WeatherState;
+using ReDefinition.Tests.Atmospheres.MoistureTests;
+using P17I1LayoutTests = ReDefinition.Tests.Atmospheres.WeatherState.P17I1LayoutTests;
+using Skel = ReDefinition.Atmospheres.Skeleton.Skeleton;
+
+namespace ReDefinition.Tests.Atmospheres.RegimeTests
+{
+    // S0 P20b THE REGIME DIAGNOSIS' HLSL TWIN (I1Regime.cginc, ReDefinitionAtmospheresRegime.compute): its constants, its arcs, its I1 layout
+    // use, the slice sequence of the pass and the keyframe snapshot the pass reads. The GPU parity in count form (D-RDF-3 (b)) and the
+    // column rule's GPU row (gate G4) are the player's p20b-i1-parity.
+    [TestClass]
+    public class P20bRegimeGpuTests
+    {
+        private static string Shader(string file)
+        {
+            return File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", file));
+        }
+
+        // every REG_<name> define equals RegimeReference.<name> (the genus indices REG_Ci .. REG_Cb equal RegimeDiagnosis.Ci .. Cb); every
+        // const of RegimeReference has its define
+        [TestMethod]
+        public void TheRegimeDefinesEqualTheCpuConstants()
+        {
+            string text = Shader("I1Regime.cginc");
+            var d = new Dictionary<string, double>();
+            foreach (Match m in Regex.Matches(text, @"#define\s+REG_(\w+)\s+(-?[0-9.]+(?:e-?[0-9]+)?)\s*$", RegexOptions.Multiline))
+                d[m.Groups[1].Value] = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+            int n = 0;
+            foreach (var kv in d)
+            {
+                if (kv.Key == "HALVES" || kv.Key == "BYTES") continue;
+                FieldInfo f = typeof(RegimeReference).GetField(kv.Key, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                if (f == null) f = typeof(RegimeDiagnosis).GetField(kv.Key, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                Assert.IsNotNull(f, "REG_" + kv.Key + " has no C# constant");
+                double cpu = Convert.ToDouble(f.GetValue(null), CultureInfo.InvariantCulture);
+                Assert.AreEqual(cpu, kv.Value, 1e-12 * Math.Max(1.0, Math.Abs(cpu)), "REG_" + kv.Key);
+                n++;
+            }
+            foreach (FieldInfo f in typeof(RegimeReference).GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public))
+                if (f.IsLiteral) Assert.IsTrue(d.ContainsKey(f.Name), "RegimeReference." + f.Name + " has no REG_ define");
+            Assert.AreEqual(I1Layout.HalfScalars.Length, (int)d["HALVES"]);
+            Assert.AreEqual(I1Layout.ByteScalars.Length, (int)d["BYTES"]);
+            Console.WriteLine(n + " REG_ defines equal their C# constants");
+        }
+
+        // the twin's tables (tau per genus, Gauss-Legendre nodes) equal the reference's
+        [TestMethod]
+        public void TheRegimeTablesEqualTheReference()
+        {
+            string text = Shader("I1Regime.cginc");
+            Match tau = Regex.Match(text, @"void RegTauLandOcean\(int g, out float land, out float ocean\)\s*\{(.*?)\n\}", RegexOptions.Singleline);
+            Assert.IsTrue(tau.Success);
+            var pairs = Regex.Matches(tau.Groups[1].Value, @"land = ([0-9.]+); ocean = ([0-9.]+);").Cast<Match>()
+                .Select(m => new[] { double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) }).ToArray();
+            // the HLSL branches: g <= 2, g <= 4, 5, 6, 7, 8, else (9)
+            int[] first = { 0, 3, 5, 6, 7, 8, 9 };
+            Assert.AreEqual(first.Length, pairs.Length);
+            for (int g = 0; g < 10; g++)
+            {
+                int k = Array.FindLastIndex(first, f => f <= g);
+                double l, o;
+                RegimeReference.TauLandOcean(g, out l, out o);
+                Assert.AreEqual(l, pairs[k][0], "tau land genus " + g);
+                Assert.AreEqual(o, pairs[k][1], "tau ocean genus " + g);
+            }
+            foreach (var arr in new[] { new KeyValuePair<string, double[]>("glx", RegimeReference.GlX), new KeyValuePair<string, double[]>("glw", RegimeReference.GlW) })
+            {
+                Match m = Regex.Match(text, @"static const float " + arr.Key + @"\[5\] = \{([^}]*)\}");
+                Assert.IsTrue(m.Success, arr.Key);
+                double[] v = m.Groups[1].Value.Split(',').Select(s => double.Parse(s.Trim(), CultureInfo.InvariantCulture)).ToArray();
+                CollectionAssert.AreEqual(arr.Value, v, arr.Key);
+            }
+        }
+
+        // the shader lint of the RDF shaders (P19) for the regime pass: no bare arc; the I1 offsets it writes are I1Record.cginc's
+        [TestMethod]
+        public void TheRegimeShadersCallNoBareArcAndWriteTheI1Layout()
+        {
+            foreach (string file in new[] { "I1Regime.cginc", "ReDefinitionAtmospheresRegime.compute" })
+            {
+                string code = Regex.Replace(Regex.Replace(Shader(file), @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");
+                Assert.AreEqual(0, Regex.Matches(code, @"\b(asin|acos|atan|atan2)\s*\(").Count, file + ": a bare arc intrinsic");
+            }
+            string inc = Shader("I1Regime.cginc");
+            foreach (string off in new[] { "I1_OFF_BASE", "I1_OFF_TOP", "I1_OFF_AMOUNT", "I1_OFF_TAU", "I1_OFF_H_EFF", "I1_OFF_TOTAL_COVER", "I1_STRIDE" })
+                StringAssert.Contains(inc, off);
+            // the half scalars start at h_eff and the byte scalars at total_cover, contiguous in I1Layout's order
+            Assert.AreEqual(I1Layout.Fields["h_eff"].Offset + 2 * (I1Layout.HalfScalars.Length - 1), I1Layout.Fields["deformation"].Offset);
+            Assert.AreEqual(I1Layout.Fields["total_cover"].Offset + I1Layout.ByteScalars.Length - 1, I1Layout.Fields["deformation_axis"].Offset);
+            Assert.AreEqual(8, Array.IndexOf(I1Layout.ByteScalars, "cell_regime"), "the SNorm8 byte is index 8 in the twin");
+            StringAssert.Contains(Shader("ReDefinitionAtmospheresRegime.compute"), "#pragma kernel RegimeI1");
+            StringAssert.Contains(Shader("ReDefinitionAtmospheresRegime.compute"), "#include \"I1Regime.cginc\"");
+            StringAssert.Contains(inc, "I1ColumnCover(o.amount, o.baseM, o.topM, lvBodyM)");
+        }
+
+        // the pass's slices cover every texel once, in order; a different keyframe restarts it; nothing before the pack
+        [TestMethod]
+        public void TheRegimeSlicesCoverEveryTexelOnce()
+        {
+            var s = new RegimeSliceSequence(1000, 7);
+            int f, c;
+            Assert.IsFalse(s.Next(out f, out c), "nothing before Begin");
+            s.Begin(600.0, 1);
+            int next = 0, slices = 0;
+            while (s.Next(out f, out c))
+            {
+                Assert.AreEqual(next, f);
+                next += c;
+                s.Dispatched();
+                slices++;
+            }
+            Assert.AreEqual(1000, next);
+            Assert.AreEqual(7, slices);
+            Assert.IsTrue(s.Complete);
+            s.Begin(600.0, 1);
+            Assert.IsTrue(s.Complete, "the same keyframe stays complete");
+            s.Begin(1200.0, 2);
+            Assert.IsFalse(s.Complete);
+            Assert.IsFalse(s.PackUploaded, "a new keyframe needs its snapshot");
+            Assert.IsTrue(s.Next(out f, out c) && f == 0);
+        }
+
+        // the regime pass reads the keyframe's OWN snapshot with its TCs (the raster's staging slot has the TC count stripped): the core keeps
+        // the full slot of the key UT when the keyframe's newest raster uploads it, and builds it when asked
+        [TestMethod]
+        public void TheKeyPackIsTheKeyframesFullSnapshot()
+        {
+            Skel s = P19RdfTests.Kerbin();
+            var core = new RdfGridHostCore(new RdfGridSequencer(RdfSchedule.GridL0(s.Body.St)), s, null);
+            double key = P19RdfTests.KeyUts(1, 41)[0];
+            var w = new RdfSliceWork { Any = true, Buffer = 0, KeyUt = key, Count = 1 };
+            RdfGridStep st = core.Next(w);
+            Assert.AreEqual(RdfGrid.KeyIndex(key), st.RasterIndex, "the newest raster first");
+            Assert.IsTrue(core.KeyPackReady(key), "copied at the newest raster's upload");
+            var p = new RdfPackedSnapshot();
+            RdfSnapshotWorker.Build(s, RdfKeyframePlan.LatticeOf(key), p);
+            CollectionAssert.AreEqual(p.Data, core.KeyPackFloats, "the full slot, TC count kept");
+            Assert.AreEqual(p.Data[3], core.KeyPackFloats[3]);
+            Assert.AreEqual(p.Fits, core.KeyPackFits);
+            // asked for another keyframe without a raster upload: built (no worker) and kept
+            double other = key + 7200.0;
+            Assert.IsTrue(core.KeyPackReady(other));
+            RdfSnapshotWorker.Build(s, RdfKeyframePlan.LatticeOf(other), p);
+            CollectionAssert.AreEqual(p.Data, core.KeyPackFloats);
+        }
+    }
+}

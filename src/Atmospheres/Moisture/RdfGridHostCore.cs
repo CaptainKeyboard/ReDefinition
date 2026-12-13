@@ -22,6 +22,13 @@ namespace ReDefinition.Atmospheres.Moisture
         internal readonly float[] TcFloats = new float[RdfGridRaster.TcFloat4 * 4];
         internal readonly float[] StagingFloats = new float[RdfPackLayout.SlotFloats];
 
+        // THE KEYFRAME'S OWN SNAPSHOT for the regime pass (P20b: the diagnosis samples the skeleton EXACTLY per texel at the keyframe UT,
+        // D-REAL-1): the full slot of the snapshot at the key UT (TC count kept), copied when the keyframe's newest raster uploads it or when
+        // asked (KeyPackReady); KeyPackLattice says whose it is.
+        internal readonly float[] KeyPackFloats = new float[RdfPackLayout.SlotFloats];
+        internal long KeyPackLattice { get; private set; } = long.MinValue;
+        private long wantKey = long.MinValue;
+
         internal int PackOverflows { get; private set; }
 
         internal RdfGridHostCore(RdfGridSequencer sequencer, Skeleton.Skeleton sk, RdfSnapshotWorker snapshotWorker)
@@ -69,6 +76,8 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             var none = new RdfGridStep();
             if (!w.Any) return none;
+            long keyLattice = RdfKeyframePlan.LatticeOf(w.KeyUt);
+            if (KeyPackLattice != keyLattice) wantKey = keyLattice;
             Sequencer.Begin(w.KeyUt, w.Buffer);
             if (Sequencer.Complete) return none;
             RdfGridStep s = Sequencer.Next(packReady);
@@ -76,9 +85,11 @@ namespace ReDefinition.Atmospheres.Moisture
             return s;
         }
 
-        private bool PackReady(long index)
+        private bool PackReady(long index) { return HavePack(LatticeOfRaster(index)); }
+
+        // the pack of lattice index li is in the table (taken from the worker, or built here without one); false: asked for, not there yet
+        private bool HavePack(long li)
         {
-            long li = LatticeOfRaster(index);
             if (worker != null)
             {
                 RdfPackedSnapshot p;
@@ -100,6 +111,28 @@ namespace ReDefinition.Atmospheres.Moisture
             return true;
         }
 
+        // The full snapshot slot of the keyframe at keyUt is in KeyPackFloats (true), or asked for (false; the worker builds it). Kept in the
+        // pack table until the keyframe's newest raster uploads it (no second build).
+        internal bool KeyPackReady(double keyUt)
+        {
+            long li = RdfKeyframePlan.LatticeOf(keyUt);
+            if (KeyPackLattice == li) return true;
+            wantKey = li;
+            if (!HavePack(li)) return false;
+            CopyKeyPack(packs[li]);
+            return true;
+        }
+
+        private void CopyKeyPack(RdfPackedSnapshot p)
+        {
+            Array.Copy(p.Data, KeyPackFloats, KeyPackFloats.Length);
+            KeyPackLattice = p.Lattice;
+            KeyPackFits = p.Fits;
+        }
+
+        // whether the key snapshot fitted the caps (a refused regime pass otherwise, never a truncated one)
+        internal bool KeyPackFits { get; private set; }
+
         private void Release(RdfPackedSnapshot p)
         {
             if (worker != null) worker.Recycle(p);
@@ -112,6 +145,7 @@ namespace ReDefinition.Atmospheres.Moisture
             RdfPackedSnapshot p = packs[li];
             packs.Remove(li);
             if (!p.Fits) PackOverflows++;
+            if (li == wantKey && KeyPackLattice != li) CopyKeyPack(p);
             float[] d = p.Data;
             // the TC block (RdfGridRaster.TcBlock's layout): header (count, 0, 0, 0) then the records
             Array.Clear(TcFloats, 0, 4);
