@@ -512,19 +512,19 @@ namespace ReDefinition.WeatherPlayer
                             if (step == FieldI1Feed.ApplyStep.Updated) oneFrame++;
                             // CLEAN-1 the z range and the frame offsets against the previous apply's
                             float zb = renderer.LightZBase, zt = renderer.LightZTop;
-                            float[] fr = FrameOffsets(field);
+                            float[] offsets = FrameOffsets(field);
                             double dz = Math.Max(Math.Abs(zb - pzb), Math.Abs(zt - pzt)), df = 0.0;
-                            for (int k = 0; k < fr.Length && k < pFrame.Length; k++) df = Math.Max(df, Math.Abs(fr[k] - pFrame[k]));
+                            for (int k = 0; k < offsets.Length && k < pFrame.Length; k++) df = Math.Max(df, Math.Abs(offsets[k] - pFrame[k]));
                             measured++;
                             if (dz > 0.0) zChanged++;
                             if (df > 0.0) frameChanged++;
                             zMax = Math.Max(zMax, dz);
                             frameMax = Math.Max(frameMax, df);
                             RelayLines.Add(mode + " apply " + applies + ": z " + Fs(zb, "0.000") + " .. " + Fs(zt, "0.000") + " m (change " + Fs(dz, "0.000")
-                                           + " m), frame offsets [" + string.Join(", ", Array.ConvertAll(fr, x => Fs(x, "0.000"))) + "] m (change " + Fs(df, "0.000") + " m)");
+                                           + " m), frame offsets [" + string.Join(", ", Array.ConvertAll(offsets, x => Fs(x, "0.000"))) + "] m (change " + Fs(df, "0.000") + " m)");
                             pzb = zb;
                             pzt = zt;
-                            pFrame = fr;
+                            pFrame = offsets;
                             cpuApply.Add(feed.LastApplyMs);
                             cpuTake.Add(feed.LastTakeApplyMs);
                             if (step == FieldI1Feed.ApplyStep.Updated)
