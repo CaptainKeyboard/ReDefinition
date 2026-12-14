@@ -46,22 +46,6 @@ namespace ReDefinition.Atmospheres.Regime
         // mid level's RH]. The low cloud of the closure is stratiform (Sc / St) in the coupled share and cumulus in the decoupled share
         // (P20B-CHECK A3.3 / C4: the stability splits Cu from Sc; Klein and Hartmann 1993 / Wood and Bretherton 2006 cited there).
         internal const double AlphaQCoupled = 0.155, AlphaQDecoupled = 0.295;
-        // ---- THE EDMF TWO-MODE CLOSURE OF THE LOW LEVEL (P21C-A2 step 3; D-P21C-3 (3); P21C-LOWCLOSURE-DESIGN 3 with the CHECK's fixes):
-        // one double PDF per box, A_c = A_up f_up + A_K f_K [SRC: Neggers 2009, JAS 66, Part II eq. 4, p. 1491]: the environment
-        // (diffusive) mode is the W&F closure above, weighted by A_K = 1 - A_up, A_up = EdmfUpdraftArea 0.10 the total updraft area [SRC:
-        // Neggers, Koehler and Beljaars 2009, JAS 66, Part I, Table A2]; the moist-updraft mode's area a_u2 = (delta / h) / (2 p + 1), p =
-        // EdmfP 2.2 [SRC: Part I eq. 15, p. 1472, "a constant of proportionality obtained from LES"], delta = min(delta_tr, delta_cl) (eq.
-        // 16), delta_cl = EdmfGammaCl (z_top - z_lcl) (eq. 18, gamma 0.15 "calibrated to LES results"), delta_tr = w* / N from (g /
-        // Theta_0)(d theta_v / dz)|_h delta_tr^2 = w*^2 (eq. 3, p. 1469, the gradient "over the lowest half of the cloud layer"); w* = (h B_s)
-        // ^(1/3), B_s = (g / theta_v) 0.61 theta LHF / (rho L_v) [SRC: Neggers et al. 2004, MWR 132, eq. 15, p. 2528; the moisture term
-        // textbook]; the sensible heat flux is 0 [CLAUDE: no sea-air temperature difference is carried; a lower bound, w* ~ B_s^(1/3)];
-        // h = the LCL height above the ground and z_top = z_i [CLAUDE: substitutes for the test parcel's mixed-layer top and cloud top;
-        // the mean air's LCL is biased HIGH against the test parcel's]; the updraft mode's saturated share f_up = EdmfFUp 1 [SRC-limit:
-        // Part II p. 1493, for small a_u2 "the updraft PDF corresponds to a Dirac delta function and the normalized saturation deficit
-        // in (6) reduces to a Heaviside step function"]; projection to cover factor 1 (P21C-LOWCLOSURE-CHECK 1.3). a_u2 is capped at A_up
-        // [CLAUDE: the moist updrafts are part of the updraft area]. The updraft mode is cumulus; mid / high carry a_u = 0 (no deep-mode
-        // weight is sourced) and A_up = 0 there, i.e. the same formula with the parameter at zero.
-        internal const double EdmfUpdraftArea = 0.10, EdmfP = 2.2, EdmfGammaCl = 0.15, EdmfFUp = 1.0;
         // the LCL's search span above the ground (reference m) [CLAUDE: numerical; a surface RH of ~0.6 puts the LCL ~1.5 km up]
         internal const double LclSpanE = 5000.0;
 

@@ -211,6 +211,13 @@ static const float RDF_SurfaceLand[9] = { 83.622, 57.888, 48.671, 57.754, 73.350
 static const float RDF_ZiOcean[9] = { 1620.0, 1730.0, 1730.0, 1580.0, 1360.0, 1250.0, 1080.0, 700.0, 700.0 };
 static const float RDF_ZiLand[9] = { 1770.0, 2400.0, 2200.0, 1740.0, 1500.0, 1320.0, 680.0, 380.0, 380.0 };
 
+// the calibrated cover threshold B per height class (low, mid, high) and band, [class x 9 + band] (ClimateTable.CoverBDerived, D-P21C-4;
+// [SRC: CALIPSO-GOCCP via the derivation script P21CCalibrateExplore])
+static const float RDF_CoverB[27] = {
+    0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
+    0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
+    0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95 };
+
 // THE ONE BODY-ACCESS KEY of the tables (ClimateTable.ReferenceLatitudeRadF, P21C-A2 F8): the reference-equivalent latitude
 float RdfReferenceLat(float lat) { return abs(lat); }
 
@@ -271,6 +278,16 @@ float RdfStartRhTable(float lat, float p, float water)
 float RdfClimateRh(float lat, float zE, float water, float wE)
 {
     return clamp(RdfStartRhTable(lat, RdfPressure(lat, zE), water) + RDF_RhClimW * RdfTanh(wE / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
+}
+
+// the calibrated cover threshold of height class cls at a latitude (ClimateTable.CoverBF)
+float RdfCoverB(float lat, int cls)
+{
+    int4 i4;
+    float4 w4;
+    RdfBandWeights(lat, i4, w4);
+    int o = cls * 9;
+    return w4.x * RDF_CoverB[o + i4.x] + w4.y * RDF_CoverB[o + i4.y] + w4.z * RDF_CoverB[o + i4.z] + w4.w * RDF_CoverB[o + i4.w];
 }
 
 // the boundary layer's depth z_i (reference m above the ground) (ClimateTable.ZiF)

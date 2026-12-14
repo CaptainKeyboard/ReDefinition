@@ -81,6 +81,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                          new KeyValuePair<string, double[]>("RDF_StartLand", ClimateTable.StartLandPct), new KeyValuePair<string, double[]>("RDF_SurfaceOcean", ClimateTable.SurfaceOceanPct),
                          new KeyValuePair<string, double[]>("RDF_SurfaceLand", ClimateTable.SurfaceLandPct),
                          new KeyValuePair<string, double[]>("RDF_ZiOcean", ClimateTable.ZiOceanM), new KeyValuePair<string, double[]>("RDF_ZiLand", ClimateTable.ZiLandM),
+                         new KeyValuePair<string, double[]>("RDF_CoverB", ClimateTable.CoverBDerived),
                      })
             {
                 Match m = Regex.Match(common, @"static const float " + arr.Key + @"\[(\d+)\] = \{([^}]*)\}");

@@ -18,10 +18,6 @@
 #define REG_AlphaQCoupled 0.155
 #define REG_AlphaQDecoupled 0.295
 #define REG_LclSpanE 5000.0
-#define REG_EdmfUpdraftArea 0.1
-#define REG_EdmfP 2.2
-#define REG_EdmfGammaCl 0.15
-#define REG_EdmfFUp 1.0
 #define REG_WSheetE 0.02
 #define REG_WNsE 0.03
 #define REG_CcShare 0.1
@@ -780,7 +776,8 @@ void RegPrecipType(float lat, float z0E, float tAnomK, float warmFront, out floa
 
 // ---------------------------------------------------------------- the closure and the mixed layer (P21C; RegimeDiagnosis' twins)
 // Wood and Field 2000 Eq. 3 on the box ratio r = q_t / q_s,ref
-float RegFraction(float r) { return 0.5 * (1.0 + tanh(REG_ClosureA * (r - REG_ClosureB))); }
+// the threshold b the calibrated one of the height class and band (RdfCoverB, ClimateTable.CoverB; D-P21C-4)
+float RegFraction(float r, float b) { return 0.5 * (1.0 + tanh(REG_ClosureA * (r - b))); }
 
 // the one mixed-phase saturation reference of the RDF and the closure (RdfEsMix, P21C-A2 F2)
 float RegEsRef(float tK) { return RdfEsMix(tK); }
@@ -808,7 +805,7 @@ float RegLcl(float lat, float z0E, float t0K, float q)
 // THE BOUNDARY-LAYER COLUMN (RegimeDiagnosis.BlColumn / Bl, P21C-A2 F1)
 struct RegBlColumn
 {
-    float lat, hE, t0K, tAnomK, warmFront, ziE, zLclE, qBl, qFt, alphaQ, decoupled, lhfW;
+    float lat, hE, t0K, tAnomK, warmFront, ziE, zLclE, qBl, qFt, alphaQ, decoupled;
 };
 
 float RegBlQ(RegBlColumn c, float zE)
@@ -826,26 +823,6 @@ float RegBlRatio(RegBlColumn c, float zE) { return RegBlQ(c, zE) / RegQsRef(RegB
 
 float RegBlSurfaceRh(RegBlColumn c) { return saturate(c.qBl / RegQsRef(c.t0K, RegPressure(c.lat, c.hE))); }
 
-float RegBlThetaV(RegBlColumn c, float zE) { return RegBlT(c, zE) * pow(1000.0 / RegPressure(c.lat, zE), REG_Kappa) * (1.0 + 0.61 * RegBlQ(c, zE)); }
-
-// the EDMF moist-updraft area a_u2 (RegimeDiagnosis.BlColumn.UpdraftArea, P21C-A2 step 3)
-float RegBlUpdraftArea(RegBlColumn c)
-{
-    float h = c.zLclE - c.hE;
-    float depth = c.ziE - c.zLclE;
-    if (!(h > 1.0) || !(depth > 0.0)) return 0.0;
-    float dCl = REG_EdmfGammaCl * depth;
-    float p0 = RegPressure(c.lat, c.hE), rho = p0 * 100.0 / (REG_Rd * c.t0K);
-    float th0 = c.t0K * pow(1000.0 / p0, REG_Kappa);
-    float bs = REG_G / th0 * 0.61 * th0 * max(0.0, c.lhfW) / (rho * REG_Lv);
-    float wStar = pow(h * bs, 1.0 / 3.0);
-    float z1 = c.zLclE, z2 = c.zLclE + 0.5 * depth;
-    float tv1 = RegBlThetaV(c, z1), tv2 = RegBlThetaV(c, z2);
-    float n2 = REG_G / (0.5 * (tv1 + tv2)) * (tv2 - tv1) / (z2 - z1);
-    float d = n2 > 0.0 ? min(wStar / sqrt(n2), dCl) : dCl;
-    return min(REG_EdmfUpdraftArea, d / h / (2.0 * REG_EdmfP + 1.0));
-}
-
 RegBlColumn RegBl(float lat, float hE, float water, float t0K, float tAnomK, float warmFront, float rhLow, float rhMid, float windE, float2 dForce)
 {
     RegBlColumn c;
@@ -862,7 +839,6 @@ RegBlColumn RegBl(float lat, float hE, float water, float t0K, float tAnomK, flo
     c.zLclE = RegLcl(lat, hE, t0K, c.qBl);
     float p0 = RegPressure(lat, hE);
     float lhf = p0 * 100.0 / (REG_Rd * t0K) * REG_Lv * REG_BulkCe * windE * max(0.0, REG_SeaQsFactor * RegQsRef(t0K, p0) - c.qBl);
-    c.lhfW = lhf;
     c.decoupled = RegSmooth(REG_LhfCoupledW, REG_LhfDecoupledW, lhf) * (1.0 - dForce.y) + dForce.x;
     c.alphaQ = REG_AlphaQCoupled + (REG_AlphaQDecoupled - REG_AlphaQCoupled) * c.decoupled;
     return c;
@@ -928,13 +904,11 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
 
     // ---- 2. level fractions (P21C): low on the boundary-layer column (P21C-A2)
     // at h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1; RegimeDiagnosis)
-    // the low level's double PDF (P21C-A2 step 3, EDMF; RegimeDiagnosis)
-    float auL = RegBlUpdraftArea(bl) * REG_EdmfFUp;
-    float fLEnv = (1.0 - REG_EdmfUpdraftArea) * RegFraction(RegBlRatio(bl, min(hE + RdfLevelRef(0), bl.ziE - 1.0)));
-    float fL = fLEnv + auL;
+    // the calibrated threshold per height class and band (RdfCoverB; D-P21C-4)
+    float fL = RegFraction(RegBlRatio(bl, min(hE + RdfLevelRef(0), bl.ziE - 1.0)), RdfCoverB(lat, 0));
     // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
-    float fM = RegFraction(saturate(rh.y));
-    float fH = RegFraction(saturate(rh.z));
+    float fM = RegFraction(saturate(rh.y), RdfCoverB(lat, 1));
+    float fH = RegFraction(saturate(rh.z), RdfCoverB(lat, 2));
 
     // ---- 3. genera
     float deep = RegSmooth(0.0, REG_CapeDeepJ, cape) * moistMid;
@@ -942,11 +916,11 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float cbOrg = REG_CbOrgMax * RegSmooth(0.0, REG_WOrgE, wOrg);
     float cbFree = REG_CbFreeMax * deep * (1.0 - stable);
     float cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
-    float ns = min(fM, fLEnv) * RegSmooth(0.0, REG_WNsE, wM);
+    float ns = min(fM, fL) * RegSmooth(0.0, REG_WNsE, wM);
     float asA = (fM - ns) * RegSmooth(0.0, REG_WSheetE, wM);
     float ac = max(0.0, fM - ns - asA);
-    float fLs = max(0.0, fLEnv - ns);
-    float cu = (fLs * decoupled + auL) * (1.0 - cb);
+    float fLs = max(0.0, fL - ns);
+    float cu = fLs * decoupled * (1.0 - cb);
     float fStrat = fLs * (1.0 - decoupled);
     float stShare = REG_StShareMax * RegSmooth(REG_StLoK, REG_StHiK, eis);
     float st = fStrat * stShare, sc = fStrat - st;

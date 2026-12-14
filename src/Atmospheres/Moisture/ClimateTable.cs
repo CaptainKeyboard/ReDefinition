@@ -74,6 +74,32 @@ namespace ReDefinition.Atmospheres.Moisture
         internal static readonly double[] ZiOceanM = { 1620.0, 1730.0, 1730.0, 1580.0, 1360.0, 1250.0, 1080.0, 700.0, 700.0 };
         internal static readonly double[] ZiLandM = { 1770.0, 2400.0, 2200.0, 1740.0, 1500.0, 1320.0, 680.0, 380.0, 380.0 };
 
+        // THE CALIBRATED COVER THRESHOLD B of the one closure C = 0.5 (1 + tanh(A (r - B))) per height class (0 low, 1 mid, 2 high) and band,
+        // [class x Bands + band] (D-P21C-4: the closure is calibrated against CALIPSO-GOCCP; this AMENDS the rule "never a tuned critical RH"
+        // for P21C by owner decision). [SRC: CALIPSO-GOCCP v3.1.2 MAM+SON band means (P14-TARGETS T1-2) via the derivation script
+        // P21CCalibrateExplore]: the script inverts the closure per band and class so that the long-term mean cover in the GOCCP lidar view
+        // (P21CCoverExplore.LidarView) matches GOCCP, on its own sample (16 key UTs, seed 4242; the validation probe uses seed 2121). A (the
+        // slope, RegimeReference.ClosureA) stays the measured scale value; only the threshold is fitted. C1 across bands like every table
+        // here; the same value in every rate class. Initial values before the derivation: W&F's 0.95 everywhere.
+        internal static readonly double[] CoverBDerived =
+        {
+            0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
+            0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
+            0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
+        };
+
+        // this table's cover thresholds (the derived ones, or a candidate's during the derivation)
+        private readonly double[] coverB;
+
+        internal ClimateTable() : this(CoverBDerived) { }
+
+        // a table with candidate cover thresholds (the derivation script only)
+        internal ClimateTable(double[] coverThresholds)
+        {
+            if (coverThresholds == null || coverThresholds.Length != 3 * Bands) throw new ArgumentException("3 x " + Bands + " thresholds", "coverThresholds");
+            coverB = coverThresholds;
+        }
+
         // the reference tables (Earth); D-MOD-1 keys them per body
         internal static readonly ClimateTable Reference = new ClimateTable();
 
@@ -173,6 +199,23 @@ namespace ReDefinition.Atmospheres.Moisture
         internal double ZiE(double latRad, double water)
         {
             return Bands4(ZiOceanM, ZiLandM, 0, BandWeights(latRad), water);
+        }
+
+        // the calibrated cover threshold B of height class cls (0 low, 1 mid, 2 high) at a latitude
+        internal double CoverB(double latRad, int cls)
+        {
+            BandW b = BandWeights(latRad);
+            int o = cls * Bands;
+            return b.W0 * coverB[o + b.I0] + b.W1 * coverB[o + b.I1] + b.W2 * coverB[o + b.I2] + b.W3 * coverB[o + b.I3];
+        }
+
+        // the float twin of the derived table (HLSL RdfCoverB)
+        internal static float CoverBF(float latRad, int cls)
+        {
+            BandWF b = BandWeightsF(latRad);
+            int o = cls * Bands;
+            return b.W0 * (float)CoverBDerived[o + b.I0] + b.W1 * (float)CoverBDerived[o + b.I1] + b.W2 * (float)CoverBDerived[o + b.I2]
+                   + b.W3 * (float)CoverBDerived[o + b.I3];
         }
 
         // ---- float twins (the HLSL's operations: float tables, the same weights in float)

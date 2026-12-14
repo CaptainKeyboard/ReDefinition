@@ -1,0 +1,164 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Regime;
+using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.WeatherState;
+using ReDefinition.Tests.Atmospheres.MoistureTests;
+
+namespace ReDefinition.Tests.Atmospheres.RegimeTests
+{
+    // S0 P21C, D-P21C-4: THE DERIVATION SCRIPT of the calibrated cover threshold table ClimateTable.CoverBDerived (category Explore; the
+    // production code is read, the table is printed and then pasted into ClimateTable and RdfTraceCommon.cginc, whose equality test
+    // compares them). The closure C = 0.5 (1 + tanh(A (r - B))) keeps its slope A; its threshold B per height class (low / mid / high) and
+    // band is found so that the LONG-TERM MEAN cover in the GOCCP LIDAR VIEW (P21CCoverExplore.LidarView, the view the validation probe
+    // judges) matches CALIPSO-GOCCP's band value (P14-TARGETS T1-2) in every band 0-90 deg.
+    // THE SAMPLE: its own (seed 4242, 16 key UTs, 60 area-uniform points per band and hemisphere), not the validation probe's (seed 2121).
+    // The RDF field does not depend on B, so its texel RH is computed once; each evaluation reruns only the diagnosis and the lidar view.
+    // THE INVERSION: damped Newton on the band means, the slope per class from a finite difference (all bands of the class moved by dB),
+    // the cross-class coupling (attenuation of the lidar by higher layers) by iterating; steps <= 0.1, B in [0.30, 1.30]; ends at a largest
+    // error <= 0.005 or after MaxIter. Output: the console and P21C_CAL_OUT (the table as C# and HLSL lines, the per-band residuals).
+    [TestClass]
+    public class P21CCalibrateExplore
+    {
+        private const int Keys = 16, PerBand = 60, Bands = 9, MaxIter = 14, Seed = 4242;
+        private const double DB = 0.02, StepMax = 0.1, BMin = 0.30, BMax = 1.30, Damp = 0.8;
+
+        private sealed class Tx
+        {
+            internal int Band, Key;
+            internal double La, Lo;
+            internal readonly double[] Rh = new double[3];
+        }
+
+        private static string F(double v, string fmt = "0.000") { return v.ToString(fmt, CultureInfo.InvariantCulture); }
+
+        [TestMethod, TestCategory("Explore")]
+        public void TheCoverThresholdsFromGoccp()
+        {
+            Skeleton s = P19RdfTests.Kerbin();
+            SkeletonBody b = s.Body;
+            double lv = CoverUnion.DecorrelationLengthM(b.Sheet);
+            double sv = b.Sv;
+            double[] keyUts = P19RdfTests.KeyUts(Keys, Seed);
+            var tx = new List<Tx>();
+            var snaps = new SkeletonSnapshot[Keys];
+            for (int k = 0; k < Keys; k++)
+            {
+                var rng = new Random(Seed + k);
+                var pts = new List<Tx>();
+                for (int bnd = 0; bnd < Bands; bnd++)
+                    for (int hemi = 0; hemi < 2; hemi++)
+                        for (int i = 0; i < PerBand; i++)
+                        {
+                            double s0 = Math.Sin(bnd * 10.0 * Math.PI / 180.0), s1 = Math.Sin((bnd + 1) * 10.0 * Math.PI / 180.0);
+                            double latDeg = Math.Asin(s0 + rng.NextDouble() * (s1 - s0)) * 180.0 / Math.PI * (hemi == 0 ? 1.0 : -1.0);
+                            double lonDeg = rng.NextDouble() * 360.0 - 180.0;
+                            int texel = L0Cube.TexelAt(latDeg, lonDeg);
+                            double la, lo;
+                            P19RdfTests.Arrival(texel, out la, out lo);
+                            pts.Add(new Tx { Band = bnd, Key = k, La = la, Lo = lo });
+                        }
+                var cache = new RdfGridRasterCache(s);
+                var cpu = new RdfGridCpu(s, keyUts[k], cache.Get);
+                snaps[k] = s.At(keyUts[k]);
+                Parallel.For(0, pts.Count, i =>
+                {
+                    Tx t = pts[i];
+                    int texel = L0Cube.TexelAt(t.La * 180.0 / Math.PI, t.Lo * 180.0 / Math.PI);
+                    for (int m = 0; m < 3; m++) t.Rh[m] = Math.Max(0.0, Math.Min(1.0, cpu.TexelDouble(texel, m)));
+                });
+                tx.AddRange(pts);
+                cache.Clear();
+                Console.WriteLine("key " + k + " traced");
+            }
+
+            // one evaluation: per band the lidar-view means (low, mid, high) and the total cover
+            Func<double[], double[,]> eval = bv =>
+            {
+                var ct = new ClimateTable(bv);
+                var sum = new double[Bands, 4];
+                var cnt = new int[Bands];
+                var lid = new double[tx.Count, 4];
+                Parallel.For(0, tx.Count, () => new SkeletonSample(), (i, ls, sc) =>
+                {
+                    Tx t = tx[i];
+                    var rec = new I1Record();
+                    RegimeTexel.Diagnose(s, snaps[t.Key], t.La, t.Lo, t.Rh[0], t.Rh[1], t.Rh[2], sc, rec, lv, null, null, ct);
+                    double[] l = new double[3], na = new double[3], fa = new double[3];
+                    P21CCoverExplore.LidarView(rec, sv, 3.0, l, na, fa);
+                    lid[i, 0] = l[0];
+                    lid[i, 1] = l[1];
+                    lid[i, 2] = l[2];
+                    lid[i, 3] = rec["total_cover"];
+                    return sc;
+                }, sc => { });
+                for (int i = 0; i < tx.Count; i++)
+                {
+                    for (int c = 0; c < 4; c++) sum[tx[i].Band, c] += lid[i, c];
+                    cnt[tx[i].Band]++;
+                }
+                for (int bnd = 0; bnd < Bands; bnd++)
+                    for (int c = 0; c < 4; c++) sum[bnd, c] /= Math.Max(1, cnt[bnd]);
+                return sum;
+            };
+
+            var o = new StringBuilder();
+            Action<string> W = line =>
+            {
+                Console.WriteLine(line);
+                o.AppendLine(line);
+            };
+            double[] B = Enumerable.Repeat(RegimeReference.ClosureB, 3 * Bands).ToArray();
+            double[,] M = eval(B);
+            for (int it = 0; it < MaxIter; it++)
+            {
+                double worst = 0.0;
+                for (int bnd = 0; bnd < Bands; bnd++)
+                    for (int c = 0; c < 3; c++) worst = Math.Max(worst, Math.Abs(M[bnd, c] - P21CCoverExplore.Goccp[bnd, c + 1]));
+                W("iteration " + it + ": largest |lidar mean - GOCCP| " + F(worst) + "; B low " + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[k])))
+                  + " | mid " + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[Bands + k]))) + " | high "
+                  + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[2 * Bands + k]))));
+                if (worst <= 0.005) break;
+                var slope = new double[Bands, 3];
+                for (int c = 0; c < 3; c++)
+                {
+                    var bp = (double[])B.Clone();
+                    for (int bnd = 0; bnd < Bands; bnd++) bp[c * Bands + bnd] += DB;
+                    double[,] mp = eval(bp);
+                    for (int bnd = 0; bnd < Bands; bnd++) slope[bnd, c] = Math.Min(-0.2, (mp[bnd, c] - M[bnd, c]) / DB);
+                }
+                for (int bnd = 0; bnd < Bands; bnd++)
+                    for (int c = 0; c < 3; c++)
+                    {
+                        double err = M[bnd, c] - P21CCoverExplore.Goccp[bnd, c + 1];
+                        double step = Math.Max(-StepMax, Math.Min(StepMax, -Damp * err / slope[bnd, c]));
+                        B[c * Bands + bnd] = Math.Max(BMin, Math.Min(BMax, B[c * Bands + bnd] + step));
+                    }
+                M = eval(B);
+            }
+            W("");
+            W("RESULT (lidar view; the derivation sample, seed " + Seed + ", " + Keys + " key UTs): band | low model / GOCCP | mid | high | total model / GOCCP");
+            for (int bnd = 0; bnd < Bands; bnd++)
+                W("  " + ((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6) + " | " + F(M[bnd, 0]) + " / " + F(P21CCoverExplore.Goccp[bnd, 1]) + " | " + F(M[bnd, 1]) + " / "
+                  + F(P21CCoverExplore.Goccp[bnd, 2]) + " | " + F(M[bnd, 2]) + " / " + F(P21CCoverExplore.Goccp[bnd, 3]) + " | " + F(M[bnd, 3]) + " / "
+                  + F(P21CCoverExplore.Goccp[bnd, 0]));
+            W("");
+            W("// C# ClimateTable.CoverBDerived");
+            for (int c = 0; c < 3; c++) W("            " + string.Join(", ", Enumerable.Range(0, Bands).Select(k => F(B[c * Bands + k], "0.0000"))) + ",");
+            W("// HLSL RdfTraceCommon.cginc RDF_CoverB");
+            for (int c = 0; c < 3; c++)
+                W("    " + string.Join(", ", Enumerable.Range(0, Bands).Select(k => F(B[c * Bands + k], "0.0000"))) + (c < 2 ? "," : " };"));
+            string path = Environment.GetEnvironmentVariable("P21C_CAL_OUT");
+            if (!string.IsNullOrEmpty(path)) File.WriteAllText(path, o.ToString());
+        }
+    }
+}

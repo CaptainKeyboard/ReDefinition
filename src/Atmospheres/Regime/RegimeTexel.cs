@@ -10,7 +10,8 @@ namespace ReDefinition.Atmospheres.Regime
     internal static class RegimeTexel
     {
         internal static void Diagnose(Skeleton.Skeleton sk, SkeletonSnapshot snap, double latRad, double lonRad, double rhLow, double rhMid, double rhHigh,
-            SkeletonSample scratch, I1Record o, double lvBodyM, double[] inCloudRate = null, I11Force[] forces = null)
+            SkeletonSample scratch, I1Record o, double lvBodyM, double[] inCloudRate = null, I11Force[] forces = null,
+            ReDefinition.Atmospheres.Moisture.ClimateTable climate = null)
         {
             SkeletonBody b = sk.Body;
             sk.Sample(snap, latRad, lonRad, scratch);
@@ -23,7 +24,7 @@ namespace ReDefinition.Atmospheres.Regime
                 LatRad = latRad, LonRad = lonRad, Water = b.WaterAt(latRad, lonRad), HEffBodyM = b.HEffAt(latRad, lonRad),
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
                 SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = b.RequiredWeather,
-                ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, Climate = b.Climate,
+                ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, Climate = climate ?? b.Climate,
             };
             RegimeDiagnosis.Diagnose(ref x, o, inCloudRate);
         }
