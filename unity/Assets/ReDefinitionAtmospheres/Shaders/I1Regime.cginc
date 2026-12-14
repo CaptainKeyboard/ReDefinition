@@ -21,7 +21,6 @@
 #define REG_SeaQsFactor 0.98
 #define REG_AlphaQCoupled 0.155
 #define REG_AlphaQDecoupled 0.295
-#define REG_MoistStepE 25.0
 #define REG_LclSpanE 5000.0
 #define REG_WSheetE 0.02
 #define REG_WNsE 0.03
@@ -770,12 +769,6 @@ float RegQsRef(float tK, float pHpa)
     return RDF_Epsilon * es / max(pHpa - (1.0 - RDF_Epsilon) * es, 1e-3);
 }
 
-float RegMoistLapse(float tK, float pHpa)
-{
-    float q = RegQs(tK, pHpa);
-    return REG_G / REG_Cp * (1.0 + REG_Lv * q / (REG_Rd * tK)) / (1.0 + REG_Lv * REG_Lv * q / (REG_Cp * REG_Rv * tK * tK));
-}
-
 float RegLcl(float lat, float z0E, float t0K, float q)
 {
     if (RegQsRef(t0K, RegPressure(lat, z0E)) <= q) return z0E;
@@ -788,21 +781,6 @@ float RegLcl(float lat, float z0E, float t0K, float q)
         else hi = m;
     }
     return z0E + 0.5 * (lo + hi);
-}
-
-float RegMixedLayerT(float lat, float z0E, float t0K, float zLcl, float zE)
-{
-    float zd = min(zE, zLcl);
-    float t = t0K - REG_G / REG_Cp * max(0.0, zd - z0E);
-    if (zE <= zLcl) return t;
-    int n = (int)ceil((zE - zLcl) / REG_MoistStepE);
-    float h = (zE - zLcl) / n, z = zLcl;
-    [loop] for (int i = 0; i < n; i++)
-    {
-        t -= RegMoistLapse(t, RegPressure(lat, z + 0.5 * h)) * h;
-        z += h;
-    }
-    return t;
 }
 
 // THE BOUNDARY-LAYER COLUMN (RegimeDiagnosis.BlColumn / Bl, P21C-A2 F1)
@@ -819,10 +797,8 @@ float RegBlQ(RegBlColumn c, float zE)
     return c.qBl + c.alphaQ * (c.qFt - c.qBl) * (zE - zc) / (c.ziE - zc);
 }
 
-float RegBlT(RegBlColumn c, float zE)
-{
-    return zE < c.ziE ? RegMixedLayerT(c.lat, c.hE, c.t0K, c.zLclE, zE) : RegColumnT(c.lat, zE, c.tAnomK, c.warmFront);
-}
+// the box-mean T is the column's at every height (RegimeDiagnosis.BlColumn.T, P21C-A2 fix 3)
+float RegBlT(RegBlColumn c, float zE) { return RegColumnT(c.lat, zE, c.tAnomK, c.warmFront); }
 
 float RegBlRatio(RegBlColumn c, float zE) { return RegBlQ(c, zE) / RegQsRef(RegBlT(c, zE), RegPressure(c.lat, zE)); }
 

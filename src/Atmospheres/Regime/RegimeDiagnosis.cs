@@ -254,15 +254,7 @@ namespace ReDefinition.Atmospheres.Regime
             return RdfReference.Epsilon * es / Math.Max(pHpa - (1.0 - RdfReference.Epsilon) * es, 1e-3);
         }
 
-        // ---------------------------------------------------------------- the mixed layer (P21C)
-
-        // the moist-adiabatic TEMPERATURE lapse rate (K/m): g / cp (1 + L q_s / (R_a T)) / (1 + L^2 q_s / (cp R_v T^2)), the complement
-        // of Wood and Bretherton 2006 Eq. 5's potential-temperature gradient (textbook)
-        internal static double MoistLapse(double tK, double pHpa)
-        {
-            double q = Qs(tK, pHpa);
-            return R.G / R.Cp * (1.0 + R.Lv * q / (R.Rd * tK)) / (1.0 + R.Lv * R.Lv * q / (R.Cp * R.Rv * tK * tK));
-        }
+        // ---------------------------------------------------------------- the boundary layer (P21C)
 
         // THE LCL (reference m above sea level) of surface air at (z0E, t0K) with q: the height where q_s along the dry adiabat
         // (g / cp) from the surface equals q (bisection, 32 steps, over [z0E, z0E + LclSpanE])
@@ -280,27 +272,11 @@ namespace ReDefinition.Atmospheres.Regime
             return z0E + 0.5 * (lo + hi);
         }
 
-        // THE MIXED-LAYER TEMPERATURE (K) at zE: the dry adiabat from (z0E, t0K) up to the LCL, the moist adiabat above (MoistStepE steps)
-        internal static double MixedLayerT(double latRad, double z0E, double t0K, double zLcl, double zE)
-        {
-            double zd = Math.Min(zE, zLcl);
-            double t = t0K - R.G / R.Cp * Math.Max(0.0, zd - z0E);
-            if (zE <= zLcl) return t;
-            int n = (int)Math.Ceiling((zE - zLcl) / R.MoistStepE);
-            double h = (zE - zLcl) / n, z = zLcl;
-            for (int i = 0; i < n; i++)
-            {
-                t -= MoistLapse(t, PressureHpa(latRad, z + 0.5 * h)) * h;
-                z += h;
-            }
-            return t;
-        }
-
         // THE BOUNDARY-LAYER COLUMN (P21C-A2 F1; P21C-APPROACH2-CHECK F1): z_i from the radio-occultation climatology (ClimateTable.ZiE);
         // q well mixed (q_BL) from the ground up to the LCL (Wood 2012, MWR 140, p. 2383 "near-constant conserved variables ... below
         // cloud"); from the LCL to z_i q falls linearly to q_BL + alpha_q (q_FT - q_BL) at z_i [the value at z_i: Wood and Bretherton 2004,
         // J. Climate 17, Eq. 5, alpha_q blended by the decoupled share D as RegimeReference; the LINEAR shape between: CLAUDE]; q_FT above
-        // z_i. T: the mixed-layer profile (dry adiabat to the LCL, moist above) below z_i, the column above.
+        // z_i. T: the column's (the box mean; fix 3 below).
         // WHERE q_BL AND q_FT COME FROM: the RDF level-0 parcel arrives inside the layer (RdfReference.ArrivalHeightE, half of z_i) and IS
         // the BL air mass: q_BL = its q; q_FT = the mid level's RH at z_i (the free troposphere above the inversion read from the mid level's
         // RH, CLAUDE as before). (P21C-A2 fix 1: the former blend toward the surface q where z_i fell below a fixed 1 km arrival made a zonal
@@ -318,10 +294,12 @@ namespace ReDefinition.Atmospheres.Regime
                 return QBl + AlphaQ * (QFt - QBl) * (zE - zc) / (ZiE - zc);
             }
 
-            internal double T(double zE)
-            {
-                return zE < ZiE ? MixedLayerT(LatRad, HE, T0K, ZLclE, zE) : ColumnT(LatRad, zE, TAnomK, WarmFront);
-            }
+            // THE BOX-MEAN T (P21C-A2 fix 3): the column's temperature at every height. The mixed-layer parcel profile (dry adiabat to the
+            // LCL, moist adiabat above: Wood 2012 p. 2383) describes a SATURATED cloud-topped layer; using it for the box mean made r jump
+            // to ~1 as soon as the LCL fell below the evaluation height, i.e. a threshold in the cover's response to the RH (the forced Ns+Sc
+            // regime's edge step rose from 0.073 to 0.130, P20bForceTests; the same construction gave r(LCL) ~ 1 everywhere in F4).
+            // W&F's closure is on the box-mean q_t / q_s(T_box); the box-mean T is the column's.
+            internal double T(double zE) { return ColumnT(LatRad, zE, TAnomK, WarmFront); }
 
             // r = q_t / q_s,ref at zE
             internal double Ratio(double zE) { return Q(zE) / QsRef(T(zE), PressureHpa(LatRad, zE)); }

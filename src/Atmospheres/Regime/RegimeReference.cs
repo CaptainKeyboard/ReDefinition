@@ -34,8 +34,9 @@ namespace ReDefinition.Atmospheres.Regime
         internal const double TIceK = Moisture.RdfReference.TIceK, T0K = Moisture.RdfReference.T0K, IceB = Moisture.RdfReference.IceB, IceC = Moisture.RdfReference.IceC;
 
         // ---- THE BOUNDARY LAYER (P21C; G3-CHECK 4): the low level's RDF arrival is the well-mixed layer's q (RdfReference's source); the
-        // diagnosis lifts it along the MIXED-LAYER profile (dry adiabat to the LCL, moist adiabat above: Wood 2012, MWR 140, p. 2383 "a
-        // near-dry adiabatic lapse rate below cloud, a moist adiabatic layer above cloud base") to the low level's height.
+        // diagnosis builds the q profile of RegimeDiagnosis.BlColumn and divides it by q_s at the column's T (P21C-A2 fix 3: the mixed-layer
+        // parcel T of attempt 2, dry adiabat to the LCL and moist above after Wood 2012 p. 2383, describes a saturated layer and made the
+        // box ratio a threshold of the LCL height).
         // THE COUPLING CRITERION: a cloud-topped boundary layer decouples "once the surface latent heat fluxes exceed a threshold that is
         // typically 50-100 W m-2" [SRC: Bretherton and Wyant 1997, J. Atmos. Sci. 54, p. 164; p. 158 "a typical subtropical CTBL will
         // decouple when surface latent heat fluxes rise to 100 W m-2 or more"]: decoupled share D = smoothstep(LhfCoupledW, LhfDecoupledW,
@@ -49,8 +50,6 @@ namespace ReDefinition.Atmospheres.Regime
         // mid level's RH]. The low cloud of the closure is stratiform (Sc / St) in the coupled share and cumulus in the decoupled share
         // (P20B-CHECK A3.3 / C4: the stability splits Cu from Sc; Klein and Hartmann 1993 / Wood and Bretherton 2006 cited there).
         internal const double AlphaQCoupled = 0.155, AlphaQDecoupled = 0.295;
-        // the moist-adiabat integration step above the LCL (reference m) [CLAUDE: numerical]
-        internal const double MoistStepE = 25.0;
         // the LCL's search span above the ground (reference m) [CLAUDE: numerical; a surface RH of ~0.6 puts the LCL ~1.5 km up]
         internal const double LclSpanE = 5000.0;
 
