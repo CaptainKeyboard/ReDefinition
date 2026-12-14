@@ -286,6 +286,9 @@ namespace ReDefinition.WeatherPlayer
         // the game host's generator seed (S0FieldHost.GeneratorSeed is game-only; the same value)
         private const ulong S0FieldHostSeed = 0x5EEDUL;
 
+        // [CLAUDE] the settle frame whose screen targets are recorded (CLEAN-1; a few frames for the readbacks' callbacks)
+        private const int WorkReleaseFrame = 6;
+
         // One view: the pose, the lay and FrameSettle frames still, the picture.
         private IEnumerator View(FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, string id, double sv, double renderUt, string png)
         {
@@ -301,6 +304,13 @@ namespace ReDefinition.WeatherPlayer
                 if (i == frames - 1) FieldHostRenderer.WorkRequests++;
                 bool touched = FieldHostPlan.TouchesScreen(renderer.Frame(Cam, f, true, true));
                 if (touched) drawn++;
+                // CLEAN-1: the screen targets' VRAM in a settle frame without a work request (the previous view's work targets released
+                // once their readbacks were in); recorded only, the frame is drawn as before
+                if (i == WorkReleaseFrame)
+                {
+                    Sink.Info("fi.view." + id + ".targets_mb", renderer.TargetBytes / 1e6);
+                    Sink.Info("fi.view." + id + ".work_targets_held", renderer.WorkTargetsHeld ? 1 : 0);
+                }
                 // S0 P20 L4-2 the settle frames the lane gate marched with MarchQueue
                 if (touched && renderer.LastMarchQueued)
                 {
