@@ -131,6 +131,26 @@ namespace ReDefinition.Atmospheres.Moisture
             return ok;
         }
 
+        // THE WARP TIER'S HEAD SPIRALS (P21; CycloneTemplate header "the stamped log-spiral arms and the dry spiral are kept ONLY for the warp
+        // tier"): per packed template, in PackSnapshot's order and cap, one float4 (K, Phi0, PhiMax, 0) at dst[4 i]. A separate buffer, so the
+        // slot layout of the full classes (RdfPackLayout) is unchanged. dst holds TemplateCap x 4 floats.
+        internal const int TierHeadFloats = RdfPackLayout.TemplateCap * 4;
+
+        internal static void PackTierHeads(SkeletonSnapshot s, float[] dst)
+        {
+            Array.Clear(dst, 0, TierHeadFloats);
+            int nT = 0;
+            foreach (CycloneTemplate t in s.Templates)
+            {
+                if (!t.Valid) continue;
+                if (nT >= RdfPackLayout.TemplateCap) break;
+                dst[4 * nT + 0] = (float)t.K;
+                dst[4 * nT + 1] = (float)t.Phi0;
+                dst[4 * nT + 2] = (float)t.PhiMax;
+                nT++;
+            }
+        }
+
         private static void PackTemplate(in CycloneTemplate t, float[] d, int p)
         {
             // the triple point as a unit vector (P16 frame)

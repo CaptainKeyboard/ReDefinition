@@ -98,6 +98,10 @@ namespace ReDefinition.Atmospheres.Advection
         // t_p (s) and the raw weight w_p
         internal double Start;
         internal double Weight;
+        // the phase was taken in the warp tier W (P21; P10-v4 2.5 "F12 builds it from F2's skeleton steering wind (I1 time-interpolated winds
+        // in R0-R3, the skeleton in W)"): a map group's phase in W integrates the skeleton steering wind, so it is another map than the
+        // same phase in R0-R3 (Advect.Map keys on it)
+        internal bool Warp;
 
         // UT - t_p (s): the age of the phase (the tilt formula's "age", P10-v4 2.5)
         internal double Age(double ut)
@@ -105,7 +109,7 @@ namespace ReDefinition.Atmospheres.Advection
             return ut - Start;
         }
 
-        internal static AdvectPhase At(AdvectGroup g, int p, double ut, int stretch)
+        internal static AdvectPhase At(AdvectGroup g, int p, double ut, int stretch, bool warp = false)
         {
             if (p != 0 && p != 1) throw new ArgumentOutOfRangeException("p");
             double te = AdvectGroups.PhaseSeconds(g) * Math.Pow(2.0, stretch);
@@ -133,6 +137,7 @@ namespace ReDefinition.Atmospheres.Advection
                 Length = te,
                 Start = tp,
                 Weight = w,
+                Warp = warp,
             };
         }
     }

@@ -8,9 +8,14 @@
 //   RegimeColumnCover  item i < _RegDispatch.y: I1ColumnCover of the 30 floats _RegColumnIn[30 i ..] (amount[10], base[10], top[10], body m)
 //              with the decorrelation length _RegParams.x -> _RegColumnOut[i]. The column rule's GPU parity row (gate G4, D-P20-2 (3)) feeds it
 //              the double reference's amounts and heights, so only the HLSL rule itself is compared.
+//   WarpTierI1  (P21) item = warp-tier texel _RegDispatch.x + i (i < _RegDispatch.y) of the tier grid (_WarpLatLon, n^2 per face): the
+//              skeleton at the tier's UT from slot 0 WITH the warp tier's head spirals (_RegTierHeads), the skeleton's moisture template as RH
+//              (SkeletonMoisture: no trajectories), the I11 forces, the SAME diagnosis and column rule as RegimeI1 -> the tier's I1 record
+//              (I1Layout) to _WarpI1. Twin: WarpTierTexel.
 // ARCS: RdfAtan2 only (shader lint).
 #pragma kernel RegimeI1
 #pragma kernel RegimeColumnCover
+#pragma kernel WarpTierI1
 
 #include "RdfSkeleton.cginc"
 #include "RdfTraceCommon.cginc"
@@ -36,13 +41,47 @@ void RegimeI1(uint3 id : SV_DispatchThreadID)
     float2 ll = _RegLatLon[t];
     float lat = ll.x, lon = ll.y;
     float3 pv = float3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat));
-    SkelRegimeOut s = SkelRegime(0, pv, lat, lon);
+    SkelRegimeOut s = SkelRegime(0, pv, lat, lon, false);
     float3 rh = saturate(_RegRh[t].xyz);
     // the I11 forced regimes active at the keyframe UT (I11Force.Apply)
     RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s);
     RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, float3(0.0, 0.0, 0.0), s, RDF_B(2), RDF_B(5),
         RDF_B(4), RdfSteering(lat), _RegParams.x);
     RegStore(_RegI1, t, r);
+}
+
+// ---- THE WARP TIER (P21)
+// the tier grid's texel centres (lat, lon rad; WarpTierGrid.LatLonTable)
+StructuredBuffer<float2> _WarpLatLon;
+RWByteAddressBuffer _WarpI1;
+
+// the skeleton's moisture template (SkeletonMoisture.Low / Mid / High): the RDF start value at the level's height, mid and high times
+// (1 - the template's drying aloft); hE reference m, w reference m/s
+float3 WarpTemplateRh(float hE, float water, float wL, float wM, float wH, float dryMid, float dryHigh)
+{
+    float low = RdfClimateRh(hE + RdfLevelRef(0), water, wL);
+    float mid = RdfClimateRh(max(RdfLevelRef(1), hE + RDF_LevelGroundClearE), water, wM) * (1.0 - saturate(dryMid));
+    float high = RdfClimateRh(max(RdfLevelRef(2), hE + RDF_LevelGroundClearE), water, wH) * (1.0 - saturate(dryHigh));
+    return float3(low, mid, high);
+}
+
+[numthreads(64, 1, 1)]
+void WarpTierI1(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _RegDispatch.y) return;
+    uint t = (uint)_RegDispatch.x + id.x;
+    float2 ll = _WarpLatLon[t];
+    float lat = ll.x, lon = ll.y;
+    float3 pv = float3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat));
+    SkelRegimeOut s = SkelRegime(0, pv, lat, lon, true);
+    float water = RdfWaterAt(lat, lon), heff = RdfHEffAt(lat, lon);
+    float sv = RDF_B(2);
+    float wf = RDF_B(5) > 0.0 ? RDF_B(5) : 1.0;
+    float hE = max(0.0, heff * sv);
+    float3 rh = WarpTemplateRh(hE, water, s.w[0] / wf, s.w[1] / wf, s.w[2] / wf, s.dryMid, s.dryHigh);
+    RegApplyForces(pv, RDF_B(0), wf, rh, s);
+    RegRecord r = RegDiagnose(lat, water, heff, rh, float3(0.0, 0.0, 0.0), s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x);
+    RegStore(_WarpI1, t, r);
 }
 
 StructuredBuffer<float> _RegColumnIn;

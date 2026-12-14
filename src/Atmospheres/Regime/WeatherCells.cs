@@ -108,9 +108,9 @@ namespace ReDefinition.Atmospheres.Regime
             double water = Math.Max(0.0, Math.Min(1.0, body.WaterAt(latRad, lonRad)));
             double hE = Math.Max(0.0, body.HEffAt(latRad, lonRad) * body.Sv);
             double wf = body.WFactor > 0.0 ? body.WFactor : 1.0;
-            double rhLow = RdfReference.ClimateRh(hE + RdfReference.LevelRefM(0), water, scratch.W[0] / wf);
-            double rhMid = RdfReference.ClimateRh(Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, scratch.W[1] / wf)
-                           * (1.0 - Math.Max(0.0, Math.Min(1.0, scratch.DryMid)));
+            // the skeleton's moisture template (one law with the warp tier's RH, P21)
+            double rhLow = SkeletonMoisture.Low(hE, water, scratch.W[0] / wf);
+            double rhMid = SkeletonMoisture.Mid(hE, water, scratch.W[1] / wf, scratch.DryMid);
             double tAnom = scratch.TAnomK, warm = Math.Max(0.0, Math.Min(1.0, scratch.WarmFront));
             double t0 = RegimeDiagnosis.ColumnT(latRad, hE, tAnom, warm);
             double eis = RegimeDiagnosis.Eis(latRad, hE, t0, rhLow, tAnom, warm);

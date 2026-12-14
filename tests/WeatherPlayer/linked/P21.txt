@@ -1,0 +1,4 @@
+# S0 package P21 (warp tier and P2 T2): the warp tier (src/Atmospheres/Regime/WarpTier*.cs, through P20.txt's Regime/*.cs; its kernel
+# WarpTierI1 in ReDefinitionAtmospheresRegime.compute, through P20.txt) and Advect()'s map-mode node build under W (AdvectMapGpu.cs through
+# P19.txt's Advection/*.cs) with its compute. Run by the player's p21-t2 (tests/WeatherPlayer/Assets/Runner/P21T2Scene.cs).
+unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresAdvectMap.compute

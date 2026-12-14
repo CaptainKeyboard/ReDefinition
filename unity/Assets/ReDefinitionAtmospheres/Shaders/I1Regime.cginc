@@ -115,14 +115,23 @@
 // warm-front nearness, the winds at the four I1 heights. Slot `slot` at its own UT (no shift). One pass over the systems: SkelEval's
 // terms (RdfSkeleton.cginc) for all three levels at once plus CycloneTemplates.Evaluate's T anomaly and warm-front rim, and the level-0
 // wind (the level-1 balanced wind turned by surface friction, Skeleton.Sample).
+// P21: dryMid / dryHigh, the moisture template's drying aloft (TemplateOutput.DryMid / DryHigh: max over the systems of the warm sector's
+// 0.5 ws and the cold sector's 0.3 cs); read by the warp tier's RH only.
 struct SkelRegimeOut
 {
     float w[3];
     float wMcsMid, wTcMid, tAnom, warmFront;
     float2 wind[4];
+    float dryMid, dryHigh;
 };
 
-SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon)
+// THE WARP TIER'S HEAD SPIRALS (P21; RdfPack.PackTierHeads): per packed template (K, Phi0, PhiMax, 0). Read only when warpTier is true
+// (a literal at every call site, so the full classes' kernel never reads it).
+StructuredBuffer<float4> _RegTierHeads;
+
+// warpTier: the warp tier's stamped log-spiral head arm and dry spiral (Skeleton.Sample warpTier, CycloneTemplates.Evaluate) instead of the
+// full classes' broad head
+SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTier)
 {
     SkelRegimeOut so;
     float R = RDF_B(0), Sh = RDF_B(1), Sv = RDF_B(2), St = RDF_B(3), SF = RDF_B(4), WF = RDF_B(5), minW = RDF_B(6), minWL2 = RDF_B(7);
@@ -177,7 +186,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon)
 
     // ---- cyclone templates (all three levels; T anomaly and warm-front rim)
     float asc[3] = { 0.0, 0.0, 0.0 }, envS[3] = { 0.0, 0.0, 0.0 };
-    float desc = 0.0, tAnom = 0.0, warmFront = 0.0;
+    float desc = 0.0, tAnom = 0.0, warmFront = 0.0, dryMid = 0.0, dryHigh = 0.0;
     float2 g1 = 0, g2 = 0, g3 = 0;
     float lap1 = 0.0;
     [loop] for (int i = 0; i < nT; i++)
@@ -263,11 +272,30 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon)
         float headOn = headOnly ? 1.0 : (GM + GO + GD);
         if (headOn > 0.0 && hr < rh + 3.0 * (0.25 * rh + minW))
         {
-            float g = hr / (0.6 * rh);
-            float head = exp(-g * g) * headOn;
-            if (head > 1e-4)
+            if (warpTier)
             {
-                [unroll] for (int m = 0; m < 3; m++) RdfSlab(asc[m], amp * head, 0.05, 1.0, zl3[m]);
+                // WARP TIER ONLY: the stamped log-spiral arm and the dry spiral (CycloneTemplates.Evaluate warpTier)
+                float4 th = _RegTierHeads[i];
+                float psi = RdfAtan2(hy, hx);
+                float arm = RdfLogSpiral(hr, psi, rh, th.x, th.y, th.z, minW) * headOn;
+                if (arm > 0.0)
+                {
+                    [unroll] for (int m = 0; m < 3; m++) RdfSlab(asc[m], amp * arm, 0.05, 1.0, zl3[m]);
+                }
+                if (th.z > RDF_PI)
+                {
+                    float dryArm = RdfLogSpiral(hr, psi, rh * exp(-th.x * RDF_PI), th.x, th.y, th.z - RDF_PI, 4.0 * minW) * headOn * 0.9;
+                    desc = max(desc, dryArm);
+                }
+            }
+            else
+            {
+                float g = hr / (0.6 * rh);
+                float head = exp(-g * g) * headOn;
+                if (head > 1e-4)
+                {
+                    [unroll] for (int m = 0; m < 3; m++) RdfSlab(asc[m], amp * head, 0.05, 1.0, zl3[m]);
+                }
             }
         }
         // Shapiro-Keyser bent-back front and seclusion
@@ -320,6 +348,14 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon)
         if (ws > 0.0)
         {
             [unroll] for (int m = 0; m < 3; m++) RdfSlab(asc[m], 0.3 * omg * ws, 0.0, 0.12, zl3[m]);
+            dryMid = max(dryMid, 0.5 * ws);
+            dryHigh = max(dryHigh, 0.5 * ws);
+        }
+        // cold sector's drying aloft (CycloneTemplates.Evaluate: 0.3 cs)
+        {
+            float csv = headOnly ? 0.0 : RdfSmooth(-2.0 * wc, -6.0 * wc, n) * exp(-(rho * rho) / (4.0 * L * L)) * (GM + GO + GD);
+            dryMid = max(dryMid, 0.3 * csv);
+            dryHigh = max(dryHigh, 0.3 * csv);
         }
         // temperature anomaly (CycloneTemplates.Evaluate)
         if (!headOnly)
@@ -528,6 +564,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon)
     so.wTcMid = wTc[1] * WF;
     so.tAnom = tAnom;
     so.warmFront = warmFront;
+    so.dryMid = dryMid;
+    so.dryHigh = dryHigh;
     return so;
 }
 
