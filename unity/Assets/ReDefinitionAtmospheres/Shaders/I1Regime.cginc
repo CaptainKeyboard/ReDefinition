@@ -9,7 +9,7 @@
 #define REDEFINITION_I1_REGIME_INCLUDED
 
 // ---- RegimeReference
-#define REG_ClosureA 17.0
+#define REG_ClosureA 12.14
 #define REG_ClosureB 0.95
 #define REG_TIceK 250.16
 #define REG_T0K 273.16

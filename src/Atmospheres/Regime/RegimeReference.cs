@@ -13,9 +13,19 @@ namespace ReDefinition.Atmospheres.Regime
         // between the grid-box total-water ratio r = q_t / q_s and the cloud fraction, C = 0.5 (1 + tanh(A (r - B))), A = 17.0, B = 0.95
         // [SRC: Wood and Field 2000, J. Atmos. Sci. 57, 1888-1898, Eq. 3; aircraft runs of 40-80 km ("approximately 80% of the runs being
         // 50-70 km"), boundary-layer and cold cloud, "the same broad relationship is found for both warm and cold cloud", q_s weighted by
-        // liquid and ice]. The same in every level and every rate class (MOISTURE-RESEARCH-CHECK C11). The texel is 39 km Earth-eq and the
-        // RDF nodes 118 km: inside the measured range of box sizes.
-        internal const double ClosureA = 17.0, ClosureB = 0.95;
+        // liquid and ice]. The same in every level and every rate class (MOISTURE-RESEARCH-CHECK C11).
+        // THE SCALE (P21C-A2 F3; P21C-APPROACH2-CHECK 2): W&F's A belongs to their 40-80 km boxes (L_WF 60 km, "approximately 80% of the
+        // runs being 50-70 km"); the closure here acts on what the RDF field does NOT resolve, i.e. below its effective scale L_eff. MEASURED
+        // on the field (P21CCoverExplore F3, 16 key UTs, structure function of the node values): the field's variance at 118-473 km lies AT
+        // the k^-2 extrapolation of the W&F point (D(d) ~ 0.0022 d / 60 km; low level 0.0045 / 0.0060 / 0.0091 / 0.0128 at 118 / 167 / 237
+        // / 335 km against 0.0043 / 0.0061 / 0.0087 / 0.0123; mid and high above it) and does not fall below it at any resolved scale, so
+        // L_eff = the RDF node spacing, 90 deg / 85 x 6 371 km = 117.7 km Earth-eq (density 1/9, D-RDF-3; one global density for every rate
+        // class). A_L = A_WF (L_WF / L_eff)^(1/2) [SRC exponent: sigma^2 ~ L for a k^-2 total-water spectrum, Quaas, Gruetzun, Schemann and
+        // Weber, ECMWF workshop 2012, pp. 95-96, "mean exponents between -1.9 and -2.1"] = 17.0 x (60 / 117.7)^(1/2) = 12.14. Named: W&F's
+        // fitted width contains measurement error of the same size (q_t / q_s error 0.03-0.08, W&F p. 1892), so the scaled width carries no
+        // more precision than that; the field's own large-scale exponent (D ~ d^0.6 at 335-1 345 km) is shallower than k^-2, like AIRS
+        // (Kahn and Teixeira 2009, abstract).
+        internal const double ClosureA = 12.14, ClosureB = 0.95;
         // q_s's phase: liquid above T0K, ice below TIceK, alpha = ((T - TIceK) / (T0K - TIceK))^2 the liquid share between, e_s = alpha e_w +
         // (1 - alpha) e_i [SRC: ECMWF IFS documentation Cy49r1 Part IV, eqs. 7.99 and 7.101, p. 136-137, Tice 250.16 K, T0 273.16 K];
         // e_i = 6.112 exp(22.46 t / (272.62 + t)) hPa, t in deg C [SRC: WMO-No. 8 (2018 prelim. ed.) Vol. I ch. 4 Annex 4.B eq. 4.B.3,
