@@ -11,8 +11,8 @@
 //                    IN-TIME SPLIT, P2-v4 8); a finished trajectory writes its RH to _GridNodes[t] and counts itself in _GridDone[0].
 //                    Every iteration is a pure function of the stored state: the result is bit-identical for any split pattern.
 //                    The key's raster index mod the ring is _GridDispatch.x; raster k (UT key - 600 k) is ring slot (x - k) mod _GridRing.
-//   RdfGridUpsample  item = grid-L0 texel: the manual bilinear of the four nodes on its face (1/9 density) per level -> _RdfOut, and the
-//                    pattern velocity u_p (the climatological steering) -> _RdfOutUp.
+//   RdfGridUpsample  item = grid-L0 texel: the manual bilinear of the four nodes on its face (1/9 density) per level -> _RdfOut. (CLEAN-1:
+//                    the pattern velocity u_p is no output; nothing read it, the regime pass computes RdfSteering itself.)
 // ARCS: RdfAtan2 only (shader lint).
 #pragma kernel RdfGridRaster
 #pragma kernel RdfGridInit
@@ -50,7 +50,6 @@ int _GridRing;
 int _GridSteps;
 StructuredBuffer<float4> _RdfSteps;
 StructuredBuffer<float2> _RdfArrival;
-StructuredBuffer<float2> _GridL0Arrival;
 RWStructuredBuffer<uint2> _GridRaster;
 StructuredBuffer<uint2> _GridRasterRead;
 StructuredBuffer<float4> _GridTc;
@@ -59,7 +58,6 @@ RWStructuredBuffer<float> _GridNodes;
 StructuredBuffer<float> _GridNodesRead;
 RWStructuredBuffer<uint> _GridDone;
 RWStructuredBuffer<float4> _RdfOut;
-RWStructuredBuffer<float2> _RdfOutUp;
 
 // the cube faces in the P16 frame (z north): L0Cube's frames with (x, y, z) -> (x, z, y) (RdfGrid.FA / FE1 / FE2)
 static const float3 GR_A[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 0, 1), float3(0, 0, -1), float3(0, 1, 0), float3(0, -1, 0) };
@@ -558,5 +556,4 @@ void RdfGridUpsample(uint3 id : SV_DispatchThreadID)
         if (m == 0) rh.x = v; else if (m == 1) rh.y = v; else rh.z = v;
     }
     _RdfOut[t] = rh;
-    _RdfOutUp[t] = RdfSteering(_GridL0Arrival[t].x);
 }

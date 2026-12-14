@@ -389,9 +389,7 @@ namespace ReDefinition.Atmospheres
                 Hide();
                 return;
             }
-            if (!EnsureBuilt()) return;
-            if (!ReferenceEquals(b, body)) DropStack("body changed");
-            body = b;
+            // CLEAN-1: the weather field first, so that a pass without one allocates nothing (EnsureBuilt makes the layer renderer)
             IWeatherField field = WeatherHub.Field;
             if (field is NullField)
             {
@@ -399,6 +397,9 @@ namespace ReDefinition.Atmospheres
                 Hide();
                 return;
             }
+            if (!EnsureBuilt()) return;
+            if (!ReferenceEquals(b, body)) DropStack("body changed");
+            body = b;
             double ut = Planetarium.GetUniversalTime();
             float now = Time.realtimeSinceStartup;
             bool cut = !double.IsNaN(lastUt) && OwnCloudPlan.WeatherCut(ut, lastUt, dt, TimeWarp.CurrentRate);

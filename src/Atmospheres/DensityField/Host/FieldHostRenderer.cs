@@ -55,6 +55,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private readonly LightLaySchedule lay = new LightLaySchedule();
         private readonly Vector4[] drawOrigins = new Vector4[FieldLightVolume.Cascades], fillOrigins = new Vector4[FieldLightVolume.Cascades];
         private float zBase, zTop;
+
+        // the light volume's z range of the bound weather (FieldLightVolume.ShellRange; set at the bind and every weather change; CLEAN-1:
+        // the player's apply measurement reads it)
+        internal float LightZBase { get { return zBase; } }
+        internal float LightZTop { get { return zTop; } }
         private Texture2D noGeometry;
         private int width, height;
         private DensityFieldSlice field;
@@ -541,6 +546,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     if (t != null) b += (long)t.width * t.height * BytesPerTexel(t.format);
                 return b;
             }
+        }
+
+        // CLEAN-1 the screen targets' bytes on the GPU now (the march, accumulation, distance and flag targets and, while held, the work
+        // kernel's; not the light volumes)
+        internal long TargetBytes
+        {
+            get
+            {
+                long b = 0;
+                foreach (RenderTexture t in targets)
+                    if (t != null) b += (long)t.width * t.height * BytesPerTexel(t.format);
+                return b;
+            }
+        }
+
+        private static int BytesPerTexel(RenderTextureFormat f)
+        {
+            return f == RenderTextureFormat.ARGBFloat ? 16 : f == RenderTextureFormat.ARGBHalf ? 8 : f == RenderTextureFormat.RFloat ? 4 : 0;
         }
 
         private static int BytesPerTexel(TextureFormat f)
@@ -1045,7 +1068,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // S2: the history counts only if the previous render frame drew it into these targets
             bool history = f.HistoryValid && historyWritten && lastDrawnFrame == Time.frameCount - 1;
             SetCloudShift(history ? f.DtUt : 0.0);
-            SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 0f, 0f));
+            // z: the lattice layout of the march targets (CLEAN-1; made for FieldHostFrame.Cell); w: the product's outputs only while the
+            // diagnostic outputs are off (CLEAN-1, R28)
+            if (f.Cell != FieldHostFrame.Cell) throw new InvalidOperationException("the march targets' lattice is made for cell " + FieldHostFrame.Cell + ", not " + f.Cell);
+            SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 1f, diagnosticTargets ? 0f : 1f));
             SetCs("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
             SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, 0f));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
@@ -1102,12 +1128,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             historyWritten = true;
             lastDrawnFrame = Time.frameCount;
             if (tap != null) tap(CompositeStage.After, cmd, this);
-            // S0 P20 R4 the work rows on request: after the composite and outside every segment marker
+            // S0 P20 R4 the work rows on request: after the composite and outside every segment marker; CLEAN-1: their targets exist only
+            // from a request until its readbacks are in
             if (kWork >= 0 && workServed != WorkRequests)
             {
                 workServed = WorkRequests;
                 RecordWork(f);
             }
+            else if (workColour != null && workPending == 0) ReleaseWorkTargets();
             return plan;
         }
 
@@ -1117,31 +1145,69 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the kernel MarchWork (the march with counters: the same samples as this frame's March, its own targets) over the same lattice and two
         // readbacks; their callback reduces them (FieldWorkRows.Reduce) into LastWork and counts WorkResults. Not timed (no segment marker).
         // The player reads the pictures at once instead (ReadWorkNow).
+        // CLEAN-1 (R28, DUPLICATION-AUDIT 4.1): the work kernel's three full-size targets (82.9 MB at 1920 x 1080) are made at a request and
+        // released by the first drawing frame without a request after both readbacks are in (the player reads them at once before that
+        // frame); a frame without a request holds none of them.
         internal static volatile int WorkRequests;
         internal static volatile int WorkResults;
         internal static FieldWorkRows LastWork;
         private int workServed;
         private int workCell = 1, workSlot;
         private float[] workStepsData, workStatsData;
+        // readbacks of the work targets not yet in, and the targets' generation (a readback of released targets is ignored)
+        private int workPending, workGeneration;
 
         // Whether the bundle carries the work kernel.
         internal bool CanCountWork { get { return kWork >= 0; } }
 
+        // Whether the work kernel's targets are allocated now (CLEAN-1: only from a request until its readbacks are in).
+        internal bool WorkTargetsHeld { get { return workColour != null; } }
+
+        private void EnsureWorkTargets()
+        {
+            if (workColour != null) return;
+            // S0 P20 R4 the work kernel: the same distance, its own colour and work pictures (FieldWorkRows)
+            workColour = Rt(RenderTextureFormat.ARGBHalf, true, "S0 work colour");
+            workStats = Rt(RenderTextureFormat.ARGBFloat, true, "S0 work stats");
+            workSteps = Rt(RenderTextureFormat.ARGBFloat, true, "S0 work steps");
+            cs.SetTexture(kWork, "_MarchDistance", merged);
+            cs.SetTexture(kWork, "_MarchColour", workColour);
+            cs.SetTexture(kWork, "_MarchStats", workStats);
+            cs.SetTexture(kWork, "_MarchSteps", workSteps);
+        }
+
+        private void ReleaseWorkTargets()
+        {
+            foreach (RenderTexture r in new[] { workColour, workStats, workSteps })
+            {
+                if (r == null) continue;
+                targets.Remove(r);
+                UnityEngine.Object.Destroy(r);
+            }
+            workColour = workStats = workSteps = null;
+            workPending = 0;
+            workGeneration++;
+        }
+
         private void RecordWork(HostFrame f)
         {
+            EnsureWorkTargets();
             workCell = f.Cell;
             workSlot = f.Slot;
             workStepsData = null;
             workStatsData = null;
             cmd.SetComputeTextureParam(cs, kWork, "_FsLv", volumes[lay.DrawVolume]);
             cmd.DispatchCompute(cs, kWork, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
-            int w = width, h = height, cell = f.Cell, slot = f.Slot;
-            cmd.RequestAsyncReadback(workSteps, r => WorkArrived(r, true, w, h, cell, slot));
-            cmd.RequestAsyncReadback(workStats, r => WorkArrived(r, false, w, h, cell, slot));
+            int w = width, h = height, cell = f.Cell, slot = f.Slot, gen = workGeneration;
+            workPending += 2;
+            cmd.RequestAsyncReadback(workSteps, r => WorkArrived(r, true, w, h, cell, slot, gen));
+            cmd.RequestAsyncReadback(workStats, r => WorkArrived(r, false, w, h, cell, slot, gen));
         }
 
-        private void WorkArrived(AsyncGPUReadbackRequest r, bool isSteps, int w, int h, int cell, int slot)
+        private void WorkArrived(AsyncGPUReadbackRequest r, bool isSteps, int w, int h, int cell, int slot, int gen)
         {
+            if (gen != workGeneration) return;
+            if (workPending > 0) workPending--;
             if (r.hasError) return;
             float[] data = r.GetData<float>().ToArray();
             if (isSteps) workStepsData = data;
@@ -1243,22 +1309,46 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return new Vector4(a[0], a[1], a[2], a[3]);
         }
 
+        // CLEAN-1 (R28 "diagnostics behind a debug switch"; DUPLICATION-AUDIT 1.8): the march's diagnostic outputs, read by no pass of the
+        // frame and by no getter: _MarchSteps (the step bounds), _FsRejectOut (the distance rejection's flags) and _MarchStats yzw (field
+        // queries, cap hit, entries). Off (the default) the kernels skip the writes (_FsInterleave.w 1), the step bounds and the flags get
+        // 1 x 1 stand-ins (the kernels still bind them) and the stats target is R32F (x = d_c, the only channel Accumulate reads). A change
+        // makes the targets anew at the next drawn frame (the history starts again).
+        internal static volatile bool DiagnosticOutputs;
+        // the switch the current targets were made with
+        private bool diagnosticTargets;
+
+        // CLEAN-1 (DUPLICATION-AUDIT 4.7) THE LATTICE LAYOUT: each frame marches one pixel of every FieldHostFrame.Cell x Cell block (its slot),
+        // and Accumulate reads the march's targets only at that frame's lattice pixels, so the march colour, stats, step bounds and iterations
+        // hold the lattice alone: LatticeSize(W) x LatticeSize(H) texels (1/9 of the screen), texel (px - slot) / Cell (_FsInterleave.z 1,
+        // FsStore in the march body). The accumulation, distance and flag targets stay full size.
+        internal static int LatticeSize(int screen)
+        {
+            return (screen + FieldHostFrame.Cell - 1) / FieldHostFrame.Cell;
+        }
+
         // The march's targets at the camera's internal size (FieldScene.CreateTargets, the product's part), recreated on a size change.
         private void EnsureTargets(int w, int h)
         {
-            if (w == width && h == height && merged != null) return;
+            bool diagnostics = DiagnosticOutputs;
+            if (w == width && h == height && merged != null && diagnostics == diagnosticTargets) return;
             ReleaseTargets();
             width = w;
             height = h;
+            diagnosticTargets = diagnostics;
+            int lw = LatticeSize(w), lh = LatticeSize(h);
             merged = Rt(RenderTextureFormat.RFloat, false, "S0 merged distance R32F");
-            cloud = Rt(RenderTextureFormat.ARGBHalf, true, "S0 march colour");
-            stats = Rt(RenderTextureFormat.ARGBFloat, true, "S0 march stats");
-            steps = Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds");
+            cloud = Rt(RenderTextureFormat.ARGBHalf, true, "S0 march colour (lattice)", lw, lh);
+            stats = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march stats (lattice)", lw, lh)
+                : Rt(RenderTextureFormat.RFloat, true, "S0 march d_c R32F (lattice)", lw, lh);
+            steps = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds (lattice)", lw, lh)
+                : Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds stand-in (diagnostics off)", 1, 1);
             accumA = Rt(RenderTextureFormat.ARGBHalf, true, "S0 accumulation A");
             accumB = Rt(RenderTextureFormat.ARGBHalf, true, "S0 accumulation B");
             distA = Rt(RenderTextureFormat.RFloat, true, "S0 accumulated distance A");
             distB = Rt(RenderTextureFormat.RFloat, true, "S0 accumulated distance B");
-            reject = Rt(RenderTextureFormat.RFloat, true, "S0 reject flags");
+            reject = diagnostics ? Rt(RenderTextureFormat.RFloat, true, "S0 reject flags")
+                : Rt(RenderTextureFormat.RFloat, true, "S0 reject flags stand-in (diagnostics off)", 1, 1);
             if (noGeometry == null)
             {
                 // the scaled-space depth stand-in: one texel of reversed-Z 0 = no geometry (Load outside a texture reads 0 as well)
@@ -1269,8 +1359,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             comp.SetTexture("_DepthScaled", noGeometry);
             comp.SetTexture("_MergedDistance", merged);
-            comp.SetTexture("_CloudColour", cloud);
-            comp.SetTexture("_CloudStats", stats);
+            // the composite reads the accumulated targets (Frame binds this frame's before its draws; the march's lattice targets never)
+            comp.SetTexture("_CloudColour", accumA);
+            comp.SetTexture("_CloudStats", distA);
             cs.SetTexture(kMarch, "_MarchDistance", merged);
             cs.SetTexture(kMarch, "_MarchColour", cloud);
             cs.SetTexture(kMarch, "_MarchStats", stats);
@@ -1282,20 +1373,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetTexture(kQueue, "_MarchColour", cloud);
                 cs.SetTexture(kQueue, "_MarchStats", stats);
                 cs.SetTexture(kQueue, "_MarchSteps", steps);
-                iters = Rt(RenderTextureFormat.RFloat, true, "S0 march iterations");
+                iters = Rt(RenderTextureFormat.RFloat, true, "S0 march iterations (lattice)", lw, lh);
                 foreach (int k in new[] { kMarch, kQueue, kLaneCount }) cs.SetTexture(k, "_MarchIters", iters);
             }
-            // S0 P20 R4 the work kernel: the same distance, its own colour and work pictures (FieldWorkRows)
-            if (kWork >= 0)
-            {
-                workColour = Rt(RenderTextureFormat.ARGBHalf, true, "S0 work colour");
-                workStats = Rt(RenderTextureFormat.ARGBFloat, true, "S0 work stats");
-                workSteps = Rt(RenderTextureFormat.ARGBFloat, true, "S0 work steps");
-                cs.SetTexture(kWork, "_MarchDistance", merged);
-                cs.SetTexture(kWork, "_MarchColour", workColour);
-                cs.SetTexture(kWork, "_MarchStats", workStats);
-                cs.SetTexture(kWork, "_MarchSteps", workSteps);
-            }
+            // (the work kernel's targets: EnsureWorkTargets at a request, CLEAN-1)
             pingPong = false;
             // S2: new targets hold no history (their content after Create is undefined)
             historyWritten = false;
@@ -1303,7 +1384,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private RenderTexture Rt(RenderTextureFormat f, bool random, string name)
         {
-            var r = new RenderTexture(width, height, 0, f, RenderTextureReadWrite.Linear) { name = name, enableRandomWrite = random, filterMode = FilterMode.Point };
+            return Rt(f, random, name, width, height);
+        }
+
+        private RenderTexture Rt(RenderTextureFormat f, bool random, string name, int w, int h)
+        {
+            var r = new RenderTexture(w, h, 0, f, RenderTextureReadWrite.Linear) { name = name, enableRandomWrite = random, filterMode = FilterMode.Point };
             r.Create();
             targets.Add(r);
             return r;
@@ -1315,6 +1401,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (r != null) UnityEngine.Object.Destroy(r);
             targets.Clear();
             merged = null;
+            workColour = workStats = workSteps = null;
+            workPending = 0;
+            workGeneration++;
             AccumulatedColour = null;
             AccumulatedDistance = null;
         }
