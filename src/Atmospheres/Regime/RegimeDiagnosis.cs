@@ -283,7 +283,32 @@ namespace ReDefinition.Atmospheres.Regime
         // edge near 60 N.)
         internal struct BlColumn
         {
-            internal double LatRad, HE, T0K, TAnomK, WarmFront, ZiE, Z0E, ZLclE, QBl, QFt, AlphaQ, Decoupled;
+            internal double LatRad, HE, T0K, TAnomK, WarmFront, ZiE, Z0E, ZLclE, QBl, QFt, AlphaQ, Decoupled, LhfW;
+
+            // THE MOIST-UPDRAFT AREA a_u2 of the EDMF two-mode closure (RegimeReference "THE EDMF TWO-MODE CLOSURE")
+            internal double UpdraftArea()
+            {
+                double h = ZLclE - HE;
+                double depth = ZiE - ZLclE;
+                if (!(h > 1.0) || !(depth > 0.0)) return 0.0;
+                double dCl = R.EdmfGammaCl * depth;
+                // w* from the surface buoyancy flux (moisture term; SHF 0)
+                double p0 = PressureHpa(LatRad, HE), rho = p0 * 100.0 / (R.Rd * T0K);
+                double th0 = T0K * Math.Pow(1000.0 / p0, R.Kappa);
+                double bs = R.G / th0 * 0.61 * th0 * Math.Max(0.0, LhfW) / (rho * R.Lv);
+                double wStar = Math.Pow(h * bs, 1.0 / 3.0);
+                // N over the lowest half of the cloud layer, theta_v from the column T and the column's q
+                double z1 = ZLclE, z2 = ZLclE + 0.5 * depth;
+                double tv1 = ThetaV(z1), tv2 = ThetaV(z2);
+                double n2 = R.G / (0.5 * (tv1 + tv2)) * (tv2 - tv1) / (z2 - z1);
+                double d = n2 > 0.0 ? Math.Min(wStar / Math.Sqrt(n2), dCl) : dCl;
+                return Math.Min(R.EdmfUpdraftArea, d / h / (2.0 * R.EdmfP + 1.0));
+            }
+
+            private double ThetaV(double zE)
+            {
+                return T(zE) * Math.Pow(1000.0 / PressureHpa(LatRad, zE), R.Kappa) * (1.0 + 0.61 * Q(zE));
+            }
 
             // q_t (kg/kg) at zE (reference m above sea level)
             internal double Q(double zE)
@@ -322,6 +347,7 @@ namespace ReDefinition.Atmospheres.Regime
             c.ZLclE = Lcl(latRad, hE, t0K, c.QBl);
             double p0 = PressureHpa(latRad, hE);
             double lhf = p0 * 100.0 / (R.Rd * t0K) * R.Lv * R.BulkCe * windE * Math.Max(0.0, R.SeaQsFactor * QsRef(t0K, p0) - c.QBl);
+            c.LhfW = lhf;
             c.Decoupled = Smooth(R.LhfCoupledW, R.LhfDecoupledW, lhf) * (1.0 - forcedDWeight) + forcedD;
             c.AlphaQ = R.AlphaQCoupled + (R.AlphaQDecoupled - R.AlphaQCoupled) * c.Decoupled;
             return c;
@@ -371,7 +397,11 @@ namespace ReDefinition.Atmospheres.Regime
             // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low on the boundary-layer column
             // evaluated at the low level's height h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1: continuous in z_i;
             // a fixed 1 km jumped from BL air to free-tropospheric air where z_i crossed it) [CLAUDE]
-            double fL = Fraction(bl.Ratio(Math.Min(hE + RdfReference.LevelRefM(0), bl.ZiE - 1.0)));
+            // the low level's double PDF (P21C-A2 step 3, EDMF): the environment mode (W&F) weighted by 1 - A_up, plus the moist-updraft
+            // mode a_u2 f_up; fL is their sum (Neggers 2009 Part II eq. 4), fLEnv the environment part, auL the updraft (cumulus) part
+            double auL = bl.UpdraftArea() * R.EdmfFUp;
+            double fLEnv = (1.0 - R.EdmfUpdraftArea) * Fraction(bl.Ratio(Math.Min(hE + RdfReference.LevelRefM(0), bl.ZiE - 1.0)));
+            double fL = fLEnv + auL;
             // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
             double fM = Fraction(Clamp01(x.RhMid));
             double fH = Fraction(Clamp01(x.RhHigh));
@@ -383,12 +413,13 @@ namespace ReDefinition.Atmospheres.Regime
             double cbFree = R.CbFreeMax * deep * (1.0 - stable);
             double cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
 
-            double ns = Math.Min(fM, fL) * Smooth(0.0, R.WNsE, wM);
+            double ns = Math.Min(fM, fLEnv) * Smooth(0.0, R.WNsE, wM);
             double asA = (fM - ns) * Smooth(0.0, R.WSheetE, wM);
             double ac = Math.Max(0.0, fM - ns - asA);
-            double fLs = Math.Max(0.0, fL - ns);
-            // the low cloud's form by the coupling: cumulus in the decoupled share, stratiform (St / Sc by EIS) in the coupled share
-            double cu = fLs * decoupled * (1.0 - cb);
+            double fLs = Math.Max(0.0, fLEnv - ns);
+            // the low cloud's form: the environment mode by the coupling (cumulus in the decoupled share, stratiform St / Sc by EIS in the
+            // coupled share); the moist-updraft mode is cumulus (P21C-A2 step 3)
+            double cu = (fLs * decoupled + auL) * (1.0 - cb);
             double fStrat = fLs * (1.0 - decoupled);
             double stShare = R.StShareMax * Smooth(R.StLoK, R.StHiK, eis);
             double st = fStrat * stShare, sc = fStrat - st;

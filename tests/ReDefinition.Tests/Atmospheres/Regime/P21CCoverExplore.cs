@@ -129,6 +129,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             internal double ZiAg, LclAg, Decoupled, RLcl, RZi;
             // the BL column's surface-air RH (an output of the BL budget, D-P21C-3 (2)) and NCEP's ocean sigma-0.995 value there
             internal double SfcRh, SfcRhNcepOcean;
+            // the EDMF moist-updraft area a_u2 (step 3)
+            internal double Au;
             internal I1Record Rec;
             internal double Total;
             internal readonly double[] Lidar = new double[3], NoAtt = new double[3], FullAtt = new double[3];
@@ -376,6 +378,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     r.RLcl = bl.Ratio(Math.Min(bl.ZLclE, bl.ZiE - 1.0));
                     r.RZi = bl.Ratio(bl.ZiE - 1.0);
                     r.SfcRh = bl.SurfaceRh;
+                    r.Au = bl.UpdraftArea();
                     {
                         int sb0, sb1;
                         double st;
@@ -531,7 +534,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             {
                 Row[] br = rows.Where(r => r.Band == bnd).ToArray();
                 W("  " + ((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6) + " z_i " + F(br.Average(r => r.ZiAg), "0") + " m, LCL " + F(br.Average(r => r.LclAg), "0") + " m, D "
-                  + F(br.Average(r => r.Decoupled), "0.00") + ", r(LCL) " + F(br.Average(r => r.RLcl), "0.000") + " [>=0.95: " + F(br.Count(r => r.RLcl >= 0.95) / (double)br.Length, "0.00")
+                  + F(br.Average(r => r.Decoupled), "0.00") + ", a_u2 " + F(br.Average(r => r.Au), "0.0000") + ", r(LCL) " + F(br.Average(r => r.RLcl), "0.000") + " [>=0.95: " + F(br.Count(r => r.RLcl >= 0.95) / (double)br.Length, "0.00")
                   + "], r(z_i) " + F(br.Average(r => r.RZi), "0.000") + " [>=0.95: " + F(br.Count(r => r.RZi >= 0.95) / (double)br.Length, "0.00") + "]"
                   + "; gate 925/850 model " + F(br.Where(r => !double.IsNaN(r.GateModel[0])).DefaultIfEmpty().Average(r => r == null ? double.NaN : r.GateModel[0]), "0.00") + "/"
                   + F(br.Where(r => !double.IsNaN(r.GateModel[1])).DefaultIfEmpty().Average(r => r == null ? double.NaN : r.GateModel[1]), "0.00") + " NCEP "
