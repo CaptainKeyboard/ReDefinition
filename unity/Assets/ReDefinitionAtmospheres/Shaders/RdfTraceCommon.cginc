@@ -261,18 +261,23 @@ float RdfStartBands(int o, int4 i4, float4 w4, float w)
     return w4.x * RdfStartTable(o + i4.x, w) + w4.y * RdfStartTable(o + i4.y, w) + w4.z * RdfStartTable(o + i4.z, w) + w4.w * RdfStartTable(o + i4.w, w);
 }
 
-// the start table's RH (0..1) at a pressure (ClimateTable.StartRhF)
-float RdfStartRhTable(float lat, float p, float water)
+// the start table's RH (0..1) at a pressure (ClimateTable.StartRhF), on given band weights
+float RdfStartRhTableW(int4 i4, float4 w4, float p, float water)
 {
-    int4 i4;
-    float4 w4;
     int l0, l1;
     float tl;
-    RdfBandWeights(lat, i4, w4);
     RdfLevelWeights(p, l0, l1, tl);
     float w = saturate(water);
     float a = RdfStartBands(l0 * 9, i4, w4, w), c = RdfStartBands(l1 * 9, i4, w4, w);
     return 0.01 * (a + (c - a) * tl);
+}
+
+float RdfStartRhTable(float lat, float p, float water)
+{
+    int4 i4;
+    float4 w4;
+    RdfBandWeights(lat, i4, w4);
+    return RdfStartRhTableW(i4, w4, p, water);
 }
 
 float RdfClimateRh(float lat, float zE, float water, float wE)
@@ -290,16 +295,21 @@ float RdfCoverB(float lat, int cls)
     return w4.x * RDF_CoverB[o + i4.x] + w4.y * RDF_CoverB[o + i4.y] + w4.z * RDF_CoverB[o + i4.z] + w4.w * RDF_CoverB[o + i4.w];
 }
 
-// the boundary layer's depth z_i (reference m above the ground) (ClimateTable.ZiF)
+// the boundary layer's depth z_i (reference m above the ground) (ClimateTable.ZiF), on given band weights
+float RdfZiEW(int4 i4, float4 w4, float water)
+{
+    float w = saturate(water);
+    float4 v = float4(RDF_ZiLand[i4.x] + (RDF_ZiOcean[i4.x] - RDF_ZiLand[i4.x]) * w, RDF_ZiLand[i4.y] + (RDF_ZiOcean[i4.y] - RDF_ZiLand[i4.y]) * w,
+        RDF_ZiLand[i4.z] + (RDF_ZiOcean[i4.z] - RDF_ZiLand[i4.z]) * w, RDF_ZiLand[i4.w] + (RDF_ZiOcean[i4.w] - RDF_ZiLand[i4.w]) * w);
+    return w4.x * v.x + w4.y * v.y + w4.z * v.z + w4.w * v.w;
+}
+
 float RdfZiE(float lat, float water)
 {
     int4 i4;
     float4 w4;
     RdfBandWeights(lat, i4, w4);
-    float w = saturate(water);
-    float4 v = float4(RDF_ZiLand[i4.x] + (RDF_ZiOcean[i4.x] - RDF_ZiLand[i4.x]) * w, RDF_ZiLand[i4.y] + (RDF_ZiOcean[i4.y] - RDF_ZiLand[i4.y]) * w,
-        RDF_ZiLand[i4.z] + (RDF_ZiOcean[i4.z] - RDF_ZiLand[i4.z]) * w, RDF_ZiLand[i4.w] + (RDF_ZiOcean[i4.w] - RDF_ZiLand[i4.w]) * w);
-    return w4.x * v.x + w4.y * v.y + w4.z * v.z + w4.w * v.w;
+    return RdfZiEW(i4, w4, water);
 }
 
 // the boundary layer's source target q: the surface air's q (RdfTraceFloat.SurfaceQ)
@@ -318,18 +328,42 @@ float RdfSurfaceQ(float lat, float hE, float water)
 
 // THE BL BUDGET'S RATE AND TARGET (RdfReference.BlSource / RdfTraceFloat.BlSource, P21C-A2 step 2): z_i dq/dt = C_E U (0.98 q_s(SST)
 // - q) + E (q_FT - q) over water, the table target with EvapTauE over land; uE the parcel's wind (reference m/s)
-void RdfBlSource(float lat, float hE, float water, float zi, float uE, out float k, out float qStar)
+// The same arithmetic as RdfBlSource on given band weights, with the shared work done once (P21C merge check item 2): one column read
+// at z_top gives both p and q_s there, the band weights are the caller's (shared with z_i), and the branch a texel does not use is
+// skipped (pure ocean: no land target; pure land: no SST and free-troposphere terms). The skipped terms are multiplied by zero in the
+// blend, so the results equal the full form.
+void RdfBlSourceW(float lat, int4 i4, float4 w4, float hE, float water, float zi, float uE, out float k, out float qStar)
 {
     float w = saturate(water);
-    float zTop = max(hE, 0.0) + zi;
-    float qFt = RdfStartRhTable(lat, RdfPressure(lat, zTop), w) * RdfQs(lat, zTop);
-    float ce = RDF_BulkCe * uE;
-    float kO = (ce + RDF_EntrainmentE) / zi;
-    float fO = (ce * RDF_SeaQsFactor * RdfQs(lat, 0.0) + RDF_EntrainmentE * qFt) / zi;
     float kL = 1.0 / RDF_EvapTauE;
-    float fL = kL * RdfSurfaceQ(lat, hE, 0.0);
+    float kO = 0.0, fO = 0.0, fL = 0.0;
+    [branch] if (w > 0.0)
+    {
+        float zTop = max(hE, 0.0) + zi;
+        float2 col = RdfColumn(lat, zTop);
+        float pTop = exp(col.y);
+        float esTop = RdfEsMix(col.x);
+        float qsTop = COMP_Epsilon * esTop / (pTop - (1.0 - COMP_Epsilon) * esTop);
+        float qFt = RdfStartRhTableW(i4, w4, pTop, w) * qsTop;
+        float ce = RDF_BulkCe * uE;
+        kO = (ce + RDF_EntrainmentE) / zi;
+        fO = (ce * RDF_SeaQsFactor * RdfQs(lat, 0.0) + RDF_EntrainmentE * qFt) / zi;
+    }
+    [branch] if (w < 1.0)
+    {
+        float land = w4.x * RDF_SurfaceLand[i4.x] + w4.y * RDF_SurfaceLand[i4.y] + w4.z * RDF_SurfaceLand[i4.z] + w4.w * RDF_SurfaceLand[i4.w];
+        fL = kL * (0.01 * land * RdfQs(lat, hE));
+    }
     k = w * kO + (1.0 - w) * kL;
     qStar = (w * fO + (1.0 - w) * fL) / k;
+}
+
+void RdfBlSource(float lat, float hE, float water, float zi, float uE, out float k, out float qStar)
+{
+    int4 i4;
+    float4 w4;
+    RdfBandWeights(lat, i4, w4);
+    RdfBlSourceW(lat, i4, w4, hE, water, zi, uE, k, qStar);
 }
 
 // quantised substep inputs (RdfTrace.Quantise / Count)

@@ -203,10 +203,13 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         float zMid = 0.5 * (z + zN);
         float hM = RdfHEffAt(latM, lonM) * Sv;
         float waterM = RdfWaterAt(latM, lonM);
-        float zi = RdfZiE(latM, waterM);
+        int4 bandI;
+        float4 bandW;
+        RdfBandWeights(latM, bandI, bandW);
+        float zi = RdfZiEW(bandI, bandW, waterM);
         float beta = 1.0 - RdfSmooth(zi, zi + RDF_BlEdgeE, zMid - hM);
         float kBl, qStar;
-        RdfBlSource(latM, hM, waterM, zi, sqrt(wv.x * wv.x + wv.y * wv.y) / RDF_B(4), kBl, qStar);
+        RdfBlSourceW(latM, bandI, bandW, hM, waterM, zi, sqrt(wv.x * wv.x + wv.y * wv.y) / RDF_B(4), kBl, qStar);
         float a = exp(-beta * kBl * St * h);
         float b = (1.0 - a) * qStar;
         cB = cA * b + cB;
