@@ -63,7 +63,7 @@ namespace ReDefinition.Atmospheres.Regime
             {
                 LatRad = latRad, LonRad = lonRad, Water = water, HEffBodyM = heff,
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
-                SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM,
+                SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = b.RequiredWeather,
             };
             RegimeDiagnosis.Diagnose(ref x, o);
         }

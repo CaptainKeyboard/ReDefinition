@@ -114,7 +114,7 @@ namespace ReDefinition.WeatherPlayer
             ScaleSheet sheet = ScaleSheet.ForHomeBody(KerbinRadius, KerbinSiderealDay, true, true, 101.325, ScaleSheet.ProductVariant);
             TerrainRaster raster = P20SceneCommon.Raster(sheet);
             Sink.Info("t2.raster_loaded", raster != null ? 1 : 0);
-            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster);
+            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster, true, P20SceneCommon.HomeWeather(sheet));
             float lv = CoverUnion.DecorrelationLengthM(sheet);
             string us = WeatherPass.Argument("-t2Ut");
             double u0;

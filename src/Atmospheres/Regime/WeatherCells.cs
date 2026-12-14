@@ -114,10 +114,11 @@ namespace ReDefinition.Atmospheres.Regime
             this.bucketSnapshot = bucketSnapshot;
         }
 
-        // the slab heights as troposphere shares (Skeleton's own; Evaluate needs them, the anomaly and front nearness do not depend on them)
-        private static readonly double zL = SkeletonReference.WHeightRefM(0) / SkeletonReference.TroposphereE;
-        private static readonly double zM = SkeletonReference.WHeightRefM(1) / SkeletonReference.TroposphereE;
-        private static readonly double zH = SkeletonReference.WHeightRefM(2) / SkeletonReference.TroposphereE;
+        // the slab heights as troposphere shares (Skeleton's own, from the body's dynamics reference table; Evaluate needs them, the anomaly
+        // and front nearness do not depend on them)
+        private double zL { get { return body.Ref.WHeightRefM(0) / body.Ref.TroposphereE; } }
+        private double zM { get { return body.Ref.WHeightRefM(1) / body.Ref.TroposphereE; } }
+        private double zH { get { return body.Ref.WHeightRefM(2) / body.Ref.TroposphereE; } }
 
         // drive evaluations skipped by the exact pre-rejection, and evaluated (P21 rows)
         internal long DrivesSkipped { get; private set; }
@@ -176,9 +177,10 @@ namespace ReDefinition.Atmospheres.Regime
                         CycloneTemplates.Evaluate(t[i], sinLat, cosLat, latRad, lonRad, zL, zM, zH, false, ref to);
             double tAnom = to.TAnom, warm = Math.Max(0.0, Math.Min(1.0, to.WarmFront));
             double hE = Math.Max(0.0, body.HEffAt(latRad, lonRad) * body.Sv);
-            double t0 = RegimeDiagnosis.ColumnT(latRad, hE, tAnom, warm);
+            BodyWeather c = body.RequiredWeather;
+            double t0 = RegimeDiagnosis.ColumnT(c, latRad, hE, tAnom, warm);
             double index, cape;
-            RegimeDiagnosis.Convective(latRad, hE, t0, RdfReference.RhClimMax, tAnom, warm, out index, out cape);
+            RegimeDiagnosis.Convective(c, latRad, hE, t0, RdfReference.RhClimMax, tAnom, warm, out index, out cape);
             return index > 0.0;
         }
 

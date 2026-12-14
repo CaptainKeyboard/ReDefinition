@@ -26,6 +26,17 @@ namespace ReDefinition.Atmospheres.Regime
         private static readonly int IdLatLon = Shader.PropertyToID("_WarpLatLon"), IdI1 = Shader.PropertyToID("_WarpI1");
         private static readonly int IdHeads = Shader.PropertyToID("_RegTierHeads"), IdDispatch = Shader.PropertyToID("_RegDispatch");
         private static readonly int IdParams = Shader.PropertyToID("_RegParams"), IdForce = Shader.PropertyToID("_RegForce");
+        // the body's tables as RegimeI1Gpu binds them (D-MOD-1 G1-G3: dynamics reference table, generator column, composition)
+        private static readonly int IdDyn = Shader.PropertyToID("_RdfDyn"), IdComp = Shader.PropertyToID("_RdfComp");
+        private static readonly int IdColumn = Shader.PropertyToID("_RdfColumn"), IdColumnZ = Shader.PropertyToID("_RdfColumnZ"),
+            IdColumnTop = Shader.PropertyToID("_RdfColumnTop"), IdColumnAxes = Shader.PropertyToID("_RdfColumnAxes"),
+            IdColumnLat = Shader.PropertyToID("_RdfColumnLat"), IdColumnCells = Shader.PropertyToID("_RdfColumnCells"),
+            IdColumnGrid = Shader.PropertyToID("_RdfColumnGrid"), IdColumnEnds = Shader.PropertyToID("_RdfColumnEnds");
+        private readonly Vector4[] dynVec, compVec;
+        private ComputeBuffer column, columnAxes, columnCells;
+        private readonly int columnLat, columnZ;
+        private readonly float columnTop;
+        private readonly Vector4 columnGrid, columnEnds;
 
         private readonly ComputeShader cs;
         private readonly int kernel;
@@ -70,6 +81,16 @@ namespace ReDefinition.Atmospheres.Regime
             heff.SetData(b.HEff ?? new float[1]);
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
+            dynVec = RdfGridGpu.DynVectors(b);
+            compVec = RdfGridGpu.CompVectors(b);
+            column = RdfGridGpu.ColumnBuffer(b);
+            columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
+            columnCells = RdfGridGpu.ColumnCellsBuffer(b);
+            columnLat = b.Column.LatRows;
+            columnZ = b.Column.ZRows;
+            columnTop = (float)b.Column.TopE;
+            columnGrid = RdfGridGpu.ColumnGrid(b);
+            columnEnds = RdfGridGpu.ColumnEnds(b);
             for (int k = 0; k < buffers; k++) i1[k] = new ComputeBuffer((int)((long)Texels * I1Layout.StrideBytes / 4), 4, ComputeBufferType.Raw);
         }
 
@@ -120,6 +141,16 @@ namespace ReDefinition.Atmospheres.Regime
             cb.Clear();
             if (BeforeDispatch != null) BeforeDispatch(cb);
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
+            cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
+            cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
+            cb.SetComputeBufferParam(cs, kernel, IdColumn, column);
+            cb.SetComputeBufferParam(cs, kernel, IdColumnAxes, columnAxes);
+            cb.SetComputeBufferParam(cs, kernel, IdColumnCells, columnCells);
+            cb.SetComputeIntParam(cs, IdColumnLat, columnLat);
+            cb.SetComputeVectorParam(cs, IdColumnGrid, columnGrid);
+            cb.SetComputeVectorParam(cs, IdColumnEnds, columnEnds);
+            cb.SetComputeIntParam(cs, IdColumnZ, columnZ);
+            cb.SetComputeFloatParam(cs, IdColumnTop, columnTop);
             cb.SetComputeVectorParam(cs, IdParams, parameters);
             FillForces(Ut);
             cb.SetComputeVectorArrayParam(cs, IdForce, forceV);
@@ -141,10 +172,10 @@ namespace ReDefinition.Atmospheres.Regime
 
         public void Dispose()
         {
-            foreach (ComputeBuffer x in new[] { slot, heads, latLon, water, heff }) if (x != null) x.Release();
+            foreach (ComputeBuffer x in new[] { slot, heads, latLon, water, heff, column, columnAxes, columnCells }) if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
                 if (i1[k] != null) i1[k].Release();
-            slot = heads = latLon = water = heff = null;
+            slot = heads = latLon = water = heff = column = columnAxes = columnCells = null;
             cb.Release();
         }
     }
