@@ -23,10 +23,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return v;
         }
 
-        // The product variant's sheet (ScaleSheet.ProductVariant, as the worker).
+        // The body's sheet with its s_v from I6 (BodyWeather.SheetOf, as the worker; D-MOD-1 G4).
         internal ScaleSheet Sheet()
         {
-            return ScaleSheet.ForHomeBody(RadiusM, SiderealDayS, Solid, Ocean, SurfaceKpa, ScaleSheet.ProductVariant);
+            return BodyWeather.SheetOf(new GeneratorFacts
+            {
+                RadiusM = RadiusM, SiderealDayS = SiderealDayS, HasSolidSurface = Solid, HasOcean = Ocean, SurfacePressureKpa = SurfaceKpa,
+            });
         }
 
         internal SurfaceTemperatureProfile Surface()

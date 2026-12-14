@@ -136,8 +136,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         SayGenerator(weather.StatusRow);
                         return;
                     }
-                    var body = new SkeletonBody(stub.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(stub.Sheet));
+                    // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
+                    var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
+                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet));
                     SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
                 }
                 catch (Exception e)
@@ -314,7 +315,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 try
                 {
-                    ScaleSheet sheet = ScaleSheet.ForHomeBody(radius, day, solid, ocean, kpa, ScaleSheet.ProductVariant);
+                    // G4: the home body's sheet with its s_v from I6 (BodyWeather.SheetOf)
+                    ScaleSheet sheet = BodyWeather.SheetOf(new GeneratorFacts
+                    {
+                        RadiusM = radius, SiderealDayS = day, HasSolidSurface = solid, HasOcean = ocean, SurfacePressureKpa = kpa, Surface = surface,
+                    });
                     stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
                     WeatherSource = stub.Source;
                     ulong hash = WeatherDefinitionPart.Compute(sheet, surface, rasterHash);

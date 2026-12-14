@@ -131,5 +131,23 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             Console.WriteLine("static Earth-table reads in the chain: " + (table.Count == 0 ? "none" : string.Join("; ", table)));
             Assert.AreEqual(0, table.Count, "the chain reads DynamicsReferenceTable.Earth directly");
         }
+
+        // G4: no global s_v on the generator path: the chain and its game hosts (S0FieldHost, FieldBuildInputs, TerrainRasterModule) never
+        // call the product-variant readers of ScaleSheet; only the I6 resolver (BodyWeather.SvOf / SheetOf) does
+        [TestMethod]
+        public void TheGeneratorPathReadsNoStaticVerticalScale()
+        {
+            var hosts = new HashSet<string> { "S0FieldHost", "FieldBuildInputs", "TerrainRasterModule" };
+            Func<Type, bool> scanned = t => (t.Namespace == "ReDefinition.Atmospheres.Skeleton" || t.Namespace == "ReDefinition.Atmospheres.Moisture"
+                                             || t.Namespace == "ReDefinition.Atmospheres.Regime" || hosts.Contains(t.Name)
+                                             || (t.DeclaringType != null && hosts.Contains(t.DeclaringType.Name)))
+                                            && t != typeof(BodyWeather);
+            List<string> hits = Callers(mi => mi.DeclaringType == typeof(ScaleSheet)
+                                              && (mi.Name == "VerticalScale" || mi.Name == "WidthRuleOf" || mi.Name == "ForHomeBody"), scanned);
+            Console.WriteLine("product-variant reads on the generator path: " + (hits.Count == 0 ? "none" : string.Join("; ", hits)));
+            Assert.AreEqual(0, hits.Count, string.Join("; ", hits));
+            // the resolver itself does read it (the default of every body until its own G-SV run)
+            Assert.IsTrue(Callers(mi => mi.DeclaringType == typeof(ScaleSheet) && mi.Name == "VerticalScale", t => t == typeof(BodyWeather)).Count > 0);
+        }
     }
 }

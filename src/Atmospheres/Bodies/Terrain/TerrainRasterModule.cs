@@ -206,10 +206,13 @@ namespace ReDefinition.Atmospheres
         private static BodyRaster New(CelestialBody body, bool home)
         {
             var r = new BodyRaster { Body = body, Name = body.bodyName, Home = home, Ocean = body.ocean, Stage = Stage.Fingerprint };
-            // the home body's sheet from its facts on the main thread (the worker gets the finished sheet; the product variant, as S0FieldHost)
-            if (home)
-                r.Sheet = ScaleSheet.ForHomeBody(body.Radius, body.rotationPeriod, body.hasSolidSurface, body.ocean, body.atmospherePressureSeaLevel,
-                    ScaleSheet.ProductVariant);
+            // every body's sheet from its facts on the main thread, its s_v from I6 (BodyWeather.SheetOf; D-MOD-1 G4: not only the home body's,
+            // so every raster gets its h_eff); the worker gets the finished sheet
+            r.Sheet = BodyWeather.SheetOf(new GeneratorFacts
+            {
+                RadiusM = body.Radius, SiderealDayS = body.rotationPeriod, HasSolidSurface = body.hasSolidSurface, HasOcean = body.ocean,
+                SurfacePressureKpa = body.atmospherePressureSeaLevel,
+            });
             r.Fingerprint = new double[TerrainFingerprint.Count];
             double[] f = r.Fingerprint;
             r.Slicer = new RasterSlicer(TerrainFingerprint.Count, k =>

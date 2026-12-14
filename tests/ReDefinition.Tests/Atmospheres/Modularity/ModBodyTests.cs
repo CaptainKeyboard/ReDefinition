@@ -28,10 +28,12 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         internal static SkeletonBody BodyOf(string name)
         {
             StockBody s = StockBodies.Get(name);
-            ScaleSheet sheet = ScaleSheet.ForHomeBody(s.RadiusM, s.SiderealDayS, s.Solid, s.Ocean, s.SurfaceKpa, ScaleSheet.ProductVariant);
+            // the resolver from the facts alone (P1-v3 2.8): references, column, composition, the body's own sheet
+            BodyWeather w = BodyWeather.Resolve(ModCompositionTests.FactsOf(name));
+            ScaleSheet sheet = w.Sheet;
             TerrainRaster r = s.Raster();
             if (r != null) r.Derive(sheet);
-            return new SkeletonBody(sheet, s.RadiusM, 0.0, s.YearS, Seed, r, true, StockBodies.Weather(name));
+            return new SkeletonBody(sheet, s.RadiusM, 0.0, s.YearS, Seed, r, true, w);
         }
 
         private static double LatticeUt(double ut) { return Math.Floor(ut / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds; }
@@ -120,6 +122,116 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             Assert.IsTrue(sumDev / ocean < 2.0, "t_surface follows Laythe's game air");
         }
 
+        // T-MOD-SCALE (audit 5.2): a synthetic Earth-dynamics body with 2 x Kerbin's radius and 0.5 x its rotation (twice the sidereal day),
+        // the same seed, raster and air. In reference-equivalent units it IS Kerbin: s_h and s_t halve, U = U_E s_t / s_h is the same, w = w_E
+        // s_t / s_v halves, body times double. Compared at matching reference times (Kerbin UT u, the synthetic body 2 u): the skeleton's
+        // winds and reference w at random places, and the RDF RH of the generator chain per texel.
+        [TestMethod]
+        public void ATwiceAsLargeHalfAsFastBodyIsKerbinInReferenceUnits()
+        {
+            Skeleton ks = P19RdfTests.Kerbin();
+            SkeletonBody k = ks.Body;
+            GeneratorFacts f = ModCompositionTests.FactsOf("Kerbin");
+            f.RadiusM *= 2.0;
+            f.SiderealDayS *= 2.0;
+            BodyWeather w = BodyWeather.Resolve(f);
+            TerrainRaster r = StockBodies.Get("Kerbin").Raster();
+            r.Derive(w.Sheet);
+            var big = new SkeletonBody(w.Sheet, f.RadiusM, 0.0, 2.0 * StockBodies.Get("Kerbin").YearS, Seed, r, true, w);
+            var bs = new Skeleton(big);
+            Console.WriteLine("Kerbin s_h " + F(k.Sh, "0.0000") + " s_t " + F(k.St, "0.0000") + "; synthetic s_h " + F(big.Sh, "0.0000") + " s_t "
+                              + F(big.St, "0.0000") + "; speed factors " + F(k.SpeedFactor, "0.000000") + " / " + F(big.SpeedFactor, "0.000000"));
+            Assert.AreEqual(k.Sh / 2.0, big.Sh, 0.0);
+            Assert.AreEqual(k.St / 2.0, big.St, 0.0);
+            Assert.AreEqual(k.SpeedFactor, big.SpeedFactor, 1e-15 * k.SpeedFactor);
+            // the skeleton at matching reference times
+            var rng = new Random(23);
+            var a = new SkeletonSample();
+            var b = new SkeletonSample();
+            double maxWind = 0.0, maxW = 0.0, sumWind = 0.0;
+            int n = 0;
+            foreach (double ut in P19RdfTests.KeyUts(4, 31))
+            {
+                SkeletonSnapshot sa = ks.At(ut), sb = bs.At(2.0 * ut);
+                Assert.AreEqual(sa.Systems.Count, sb.Systems.Count, "the same systems at " + ut);
+                for (int i = 0; i < 300; i++)
+                {
+                    double la = Math.Asin(2.0 * rng.NextDouble() - 1.0), lo = Math.PI * (2.0 * rng.NextDouble() - 1.0);
+                    ks.Sample(sa, la, lo, a);
+                    bs.Sample(sb, la, lo, b);
+                    for (int m = 0; m < 4; m++)
+                    {
+                        double d = Math.Sqrt((a.WindE[m] - b.WindE[m]) * (a.WindE[m] - b.WindE[m]) + (a.WindN[m] - b.WindN[m]) * (a.WindN[m] - b.WindN[m]));
+                        maxWind = Math.Max(maxWind, d);
+                        sumWind += d;
+                        n++;
+                    }
+                    for (int m = 0; m < 3; m++) maxW = Math.Max(maxW, Math.Abs(a.W[m] / k.WFactor - b.W[m] / big.WFactor));
+                }
+            }
+            Console.WriteLine("skeleton at matching reference times: wind max " + F(maxWind, "0.0000") + " m/s (mean " + F(sumWind / n, "0.000000")
+                              + "), reference w max " + F(maxW, "0.000000") + " m/s");
+            // the RDF RH per texel at one matching key UT
+            double keyUt = P19RdfTests.KeyUts(1, 2020)[0];
+            RdfSchedule schK = RdfSchedule.GridL0(k.St), schB = RdfSchedule.GridL0(big.St);
+            var fk = new SkeletonRdfField(ks, schK, keyUt, false);
+            var fb = new SkeletonRdfField(bs, schB, 2.0 * keyUt, false);
+            fk.Prepare();
+            fb.Prepare();
+            const int texels = 200;
+            var diffs = new double[texels * 3];
+            var trng = new Random(41);
+            var tex = new int[texels];
+            for (int i = 0; i < texels; i++) tex[i] = trng.Next(L0Cube.Count);
+            Parallel.For(0, texels, i =>
+            {
+                double lat, lon;
+                P19RdfTests.Arrival(tex[i], out lat, out lon);
+                for (int m = 0; m < 3; m++)
+                    diffs[i * 3 + m] = Math.Abs(RdfTrace.Trace(fk, schK, k.Sv, k.St, k.RadiusM, lat, lon, m).Rh
+                                                - RdfTrace.Trace(fb, schB, big.Sv, big.St, big.RadiusM, lat, lon, m).Rh);
+            });
+            Array.Sort(diffs);
+            double mean = diffs.Average(), p95 = diffs[(int)(0.95 * (diffs.Length - 1))], max = diffs[diffs.Length - 1];
+            Console.WriteLine("RDF RH, Kerbin vs the synthetic body over " + texels + " texels x 3 levels: mean |dRH| " + F(mean, "0.0000") + ", p95 "
+                              + F(p95, "0.0000") + ", max " + F(max, "0.0000") + "; schedules: Kerbin " + schK.Steps + " steps / " + F(schK.Window, "0")
+                              + " s, synthetic " + schB.Steps + " steps / " + F(schB.Window, "0") + " s");
+            // [CLAUDE bars] the skeleton: the same field in reference units up to the track integration's body-second steps (P16's 300 s) and
+            // rounding; the RDF: P19's parity bar 0.01 RH as the error bar, on the mean, and 0.05 on the 95th percentile (the schedules'
+            // lattice is in body seconds, K16: the steps round differently in reference time)
+            Assert.IsTrue(sumWind / n < 0.05, "skeleton wind in reference units");
+            Assert.IsTrue(mean <= 0.01, "RDF RH mean within P19's error bar");
+            Assert.IsTrue(p95 <= 0.05, "RDF RH p95");
+        }
+
+        // G4: s_v is a per-body I6 field. Every body defaults to the frozen home value (W-v 3.5) until its own G-SV run; Kerbin's sheet is
+        // the former product sheet bit for bit; an override moves only that body
+        [TestMethod]
+        public void TheVerticalScaleIsPerBodyAndKerbinsIsUnchanged()
+        {
+            GeneratorFacts kf = ModCompositionTests.FactsOf("Kerbin");
+            StockBody k = StockBodies.Get("Kerbin");
+            ScaleSheet old = ScaleSheet.ForHomeBody(k.RadiusM, k.SiderealDayS, k.Solid, k.Ocean, k.SurfaceKpa, ScaleSheet.ProductVariant);
+            ScaleSheet now = BodyWeather.Resolve(kf).Sheet;
+            Assert.AreEqual(BitConverter.DoubleToInt64Bits(old.Sv), BitConverter.DoubleToInt64Bits(now.Sv), "Kerbin s_v");
+            Assert.AreEqual(BitConverter.DoubleToInt64Bits(old.Sh), BitConverter.DoubleToInt64Bits(now.Sh), "Kerbin s_h");
+            Assert.AreEqual(BitConverter.DoubleToInt64Bits(old.St), BitConverter.DoubleToInt64Bits(now.St), "Kerbin s_t");
+            Assert.AreEqual(old.Width, now.Width);
+            Assert.AreEqual(3.5, now.Sv);
+            // WP2-REST's own values for Laythe (2.69, W-v) as an override: only Laythe's sheet moves
+            GeneratorFacts lf = ModCompositionTests.FactsOf("Laythe");
+            Assert.AreEqual(3.5, BodyWeather.Resolve(lf).Sheet.Sv, "the default until Laythe's own G-SV run");
+            lf.SvOverride = 2.69;
+            Assert.AreEqual(2.69, BodyWeather.Resolve(lf).Sheet.Sv, "the body's own s_v");
+            Assert.AreEqual(3.5, BodyWeather.Resolve(ModCompositionTests.FactsOf("Kerbin")).Sheet.Sv, "Kerbin unchanged by another body's s_v");
+            foreach (string name in StockBodies.WithAtmosphere)
+            {
+                ScaleSheet s = BodyWeather.Resolve(ModCompositionTests.FactsOf(name)).Sheet;
+                Console.WriteLine(name + ": s_h " + F(s.Sh, "0.000") + ", s_v " + F(s.Sv, "0.00") + ", s_t " + F(s.St, "0.000") + ", " + s.Reference
+                                  + (s.Clamped.Length > 0 ? " (clamped " + s.Clamped + ")" : ""));
+            }
+        }
+
         // T-MOD-COST (audit 5.6, K16/K17): what the generator would hold per stock body with an atmosphere, from its s_t alone: the RDF
         // window and steps (body s), the snapshots one keyframe reads (distinct lattice UTs) against the slot ring (RdfPackLayout.SlotCount),
         // the rasters per keyframe and the raster ring (RdfGrid.RingSize), the ring's VRAM, the body-independent buffers (trajectory states,
@@ -132,11 +244,11 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             long fixedBytes = (long)RdfGrid.Trajectories * RdfGridGpu.StateFloat4 * 16 + (long)RdfGrid.Trajectories * 4
                               + (long)RdfKeyframePlan.Held * L0Cube.Count * (16 + 8) + (long)RdfKeyframePlan.Held * I1Layout.KeyframeBytes();
             Console.WriteLine("| body | dynamics ref | s_t | window body s | steps | snapshots | slot ring need / " + RdfPackLayout.SlotCount
-                              + " | rasters per keyframe | ring | ring VRAM MB | + fixed MB | cold-start packs |");
+                              + " | rasters per keyframe | ring | ring VRAM MB | + fixed MB | cold-start packs | generator |");
             foreach (string name in StockBodies.WithAtmosphere)
             {
-                StockBody s = StockBodies.Get(name);
-                ScaleSheet sheet = ScaleSheet.ForHomeBody(s.RadiusM, s.SiderealDayS, s.Solid, s.Ocean, s.SurfaceKpa, ScaleSheet.ProductVariant);
+                BodyWeather bw = BodyWeather.Resolve(ModCompositionTests.FactsOf(name));
+                ScaleSheet sheet = bw.Sheet;
                 RdfSchedule sch = RdfSchedule.GridL0(sheet.St);
                 int dk3 = (int)(RateClasses.KeyframeStep(3) / RdfReference.LatticeSeconds);
                 int need = sch.OriginOffset + 2 * dk3;
@@ -144,7 +256,7 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                 double ringMb = ring * rasterBytes / 1048576.0;
                 Console.WriteLine("| " + name + " | " + sheet.Reference + " | " + F(sheet.St, "0.000") + " | " + F(sch.Window, "0") + " | " + sch.Steps + " | "
                                   + sch.Offsets().Length + " | " + need + (need < RdfPackLayout.SlotCount ? " fits" : " OVER") + " | " + perKey + " | " + ring + " | "
-                                  + F(ringMb, "0.0") + " | " + F(fixedBytes / 1048576.0, "0.0") + " | " + perKey + " |");
+                                  + F(ringMb, "0.0") + " | " + F(fixedBytes / 1048576.0, "0.0") + " | " + perKey + " | " + bw.StatusRow + " |");
                 Assert.IsFalse(double.IsNaN(ringMb) || ring <= 0);
                 if (name == "Kerbin") Assert.IsTrue(need < RdfPackLayout.SlotCount, "Kerbin's keyframe fits the slot ring");
             }

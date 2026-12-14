@@ -10,6 +10,9 @@ namespace ReDefinition.Atmospheres.BodyParameters
         internal bool HasSolidSurface, HasOcean;
         // the game's daily-mean sea-level temperature per latitude (SurfaceTemperatureFill)
         internal SurfaceTemperatureProfile Surface;
+        // the body's own s_v and width rule where its G-SV run (P1-v3 2.2) or an override node (P1 WP5) set them; NaN / null: the default
+        internal double SvOverride = double.NaN;
+        internal WidthRule? WidthOverride;
     }
 
     // I6 BODY PARAMETERS, THE GENERATOR'S PART (D-MOD-1; P1-v3 2.8 "I6(body) = Resolve(Facts(body), ReferenceTables, OverrideNode(body)?)
@@ -17,6 +20,7 @@ namespace ReDefinition.Atmospheres.BodyParameters
     // and the regime diagnosis.
     //   G2: the temperature column (GeneratorColumn, A3 anchored at the game's daily-mean surface temperature per latitude).
     //   G3: the composition analogue and its table (condensable, air); the refusal of what the S0 generator cannot compute yet.
+    //   G4: the body's own s_v and scale sheet (SvOf / SheetOf).
     internal sealed class BodyWeather
     {
         internal readonly DynamicsReference Dynamics;
@@ -27,15 +31,39 @@ namespace ReDefinition.Atmospheres.BodyParameters
         internal readonly GeneratorColumn Column;
         // null: the generator runs; else why it refuses the body (the host's status row, "refused: <reason>")
         internal readonly string Refusal;
+        // the body's scale sheet with its own s_v (G4); null for a record made from a surface profile or a column alone
+        internal readonly ScaleSheet Sheet;
 
-        private BodyWeather(DynamicsReference dynamics, CompositionAnalogue analogue, SurfaceModel surface, GeneratorColumn column, string refusal)
+        private BodyWeather(DynamicsReference dynamics, CompositionAnalogue analogue, SurfaceModel surface, GeneratorColumn column, string refusal,
+            ScaleSheet sheet = null)
         {
+            Sheet = sheet;
             Dynamics = dynamics;
             Analogue = analogue;
             Composition = CompositionTable.For(analogue);
             Surface = surface;
             Column = column;
             Refusal = refusal;
+        }
+
+        // G4: THE BODY'S s_v (I6 "scale"; P1-v3 2.2 G-SV per body). Until a body has its own G-SV result (an override), every body takes the
+        // frozen home value of D9-FREEZE-1 / FS13 (2) (W-v, s_v 3.5; ScaleSheet.ProductVariant) [SRC-plan: audit G4 "default = the frozen
+        // home value until run"]. This resolver is the only reader of the product variant on the generator path.
+        internal static double SvOf(GeneratorFacts f)
+        {
+            return double.IsNaN(f.SvOverride) ? ScaleSheet.VerticalScale(ScaleSheet.ProductVariant) : f.SvOverride;
+        }
+
+        internal static WidthRule WidthOf(GeneratorFacts f)
+        {
+            return f.WidthOverride ?? ScaleSheet.WidthRuleOf(ScaleSheet.ProductVariant);
+        }
+
+        // the body's scale sheet from its facts and its own s_v (G4)
+        internal static ScaleSheet SheetOf(GeneratorFacts f)
+        {
+            if (f == null) throw new ArgumentNullException("f");
+            return ScaleSheet.ForBody(f.RadiusM, f.SiderealDayS, f.HasSolidSurface, f.HasOcean, f.SurfacePressureKpa, SvOf(f), WidthOf(f));
         }
 
         // the condensable the generator's moisture and regime read (G3)
@@ -57,7 +85,7 @@ namespace ReDefinition.Atmospheres.BodyParameters
             if (!DynamicsReferenceTable.Exists(dyn)) refusal = "the " + dyn + " dynamics reference has no generator table yet (P2 WP13)";
             else refusal = CompositionTable.For(comp).Refusal;
             GeneratorColumn column = refusal == null ? GeneratorColumn.From(f.Surface, DynamicsReferenceTable.For(dyn).TroposphereE) : null;
-            return new BodyWeather(dyn, comp, surface, column, refusal);
+            return new BodyWeather(dyn, comp, surface, column, refusal, SheetOf(f));
         }
 
         // an Earth-dynamics, Earth-composition record from a surface profile alone (the S0 home body's players and tests; topE: the parcel
