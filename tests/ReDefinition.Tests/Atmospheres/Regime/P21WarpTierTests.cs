@@ -112,6 +112,89 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             Assert.IsTrue(fa.TotalMs > 0.0);
         }
 
+        // D-P21-1 item 2: the tier's closure is the lattice snapshots' interpolated in time; at a lattice UT it is that snapshot's own, bit for
+        // bit; between, each coefficient lies between the two bracketing ones
+        [TestMethod]
+        public void TheTierClosureIsInterpolatedBetweenLatticeSnapshots()
+        {
+            Skel s0 = P19RdfTests.Kerbin();
+            double key = P19RdfTests.KeyUts(1, 63)[0];
+            var b = new WarpTierBuilder(new Skel(s0.Body));
+            double cm;
+            SkeletonSnapshot atKey = b.Snapshot(key, out cm);
+            SkeletonSnapshot exact = new Skel(s0.Body).At(key);
+            CollectionAssert.AreEqual(exact.WComp, atKey.WComp, "at a lattice UT: the balanced snapshot's own closure");
+            SkeletonSnapshot mid = b.Snapshot(key + 250.0, out cm);
+            SkeletonSnapshot next = new Skel(s0.Body).At(key + WarpTierBuilder.LatticeS);
+            for (int i = 0; i < mid.WComp.Length; i++)
+            {
+                double lo = Math.Min(exact.WComp[i], next.WComp[i]), hi = Math.Max(exact.WComp[i], next.WComp[i]);
+                Assert.IsTrue(mid.WComp[i] >= lo - 1e-15 && mid.WComp[i] <= hi + 1e-15, "coefficient " + i);
+            }
+            Assert.AreEqual(2, b.LatticeBuilt, "two lattice snapshots, no balance at the frame's UT");
+        }
+
+        // D-P21-1 item 3: the pre-rejection is exact: wherever it says "no drive", Drive is 0; the cell list is unchanged by it (the same
+        // list as a list built with every candidate evaluated is checked by P20bCellListTests' purity rows); it skips a share of candidates
+        [TestMethod]
+        public void ThePreRejectionOnlySkipsCandidatesWithoutDrive()
+        {
+            Skel sk = P19RdfTests.Kerbin();
+            var cl = new WeatherCellList(sk);
+            var rng = new Random(11);
+            int skipped = 0, n = 3000;
+            foreach (double ut in P19RdfTests.KeyUts(3, 64))
+            {
+                SkeletonSnapshot snap = sk.At(ut);
+                for (int s = 0; s < n / 3; s++)
+                {
+                    double lat = Math.Asin(2.0 * rng.NextDouble() - 1.0), lon = Math.PI * (2.0 * rng.NextDouble() - 1.0);
+                    if (cl.MayDrive(snap, lat, lon)) continue;
+                    skipped++;
+                    Assert.AreEqual(0.0, cl.Drive(snap, lat, lon), "a skipped candidate has no drive");
+                }
+            }
+            Console.WriteLine("skipped " + skipped + " of " + n);
+            Assert.IsTrue(skipped > 0, "the bound rejects somewhere");
+        }
+
+        // D-P21-1 item 4: the pack pool (several threads, each its own skeleton) gives the same packs as one thread
+        [TestMethod]
+        public void ThePackPoolGivesTheSamePacksAsOneThread()
+        {
+            Skel s0 = P19RdfTests.Kerbin();
+            long l0 = RdfKeyframePlan.LatticeOf(P19RdfTests.KeyUts(1, 65)[0]);
+            var sks = Enumerable.Range(0, RdfSnapshotWorker.PoolThreads).Select(_ => new Skel(s0.Body)).ToArray();
+            using (var w = new RdfSnapshotWorker(sks))
+            {
+                Assert.AreEqual(RdfSnapshotWorker.PoolThreads, w.Threads);
+                for (long i = 0; i < 8; i++) w.Request(l0 + i);
+                w.WaitIdle();
+                var got = new System.Collections.Generic.Dictionary<long, float[]>();
+                RdfPackedSnapshot p;
+                while (w.TryTake(out p)) got[p.Lattice] = (float[])p.Data.Clone();
+                Assert.AreEqual(8, got.Count);
+                var refSk = new Skel(s0.Body);
+                var r = new RdfPackedSnapshot();
+                for (long i = 0; i < 8; i++)
+                {
+                    RdfSnapshotWorker.Build(refSk, l0 + i, r);
+                    CollectionAssert.AreEqual(r.Data, got[l0 + i], "lattice " + (l0 + i));
+                }
+            }
+        }
+
+        // D-P21-1 item 5: the map build's slices cover every node once
+        [TestMethod]
+        public void TheMapSlicesFollowTheHalfPhase()
+        {
+            AdvectPhase p0 = AdvectPhase.At(AdvectGroup.Cu, 0, 1.0e7, 4, true);
+            Assert.AreEqual(13, AdvectMapGpu.SlicesFor(p0, 100000.0 / 48.0), "57 600 s / 2 over 2 083 s per frame");
+            AdvectPhase p1 = AdvectPhase.At(AdvectGroup.Cu, 0, 1.0e7, 0, true);
+            Assert.AreEqual(AdvectMapGpu.MaxSlices, AdvectMapGpu.SlicesFor(p1, 1000.0 / 48.0));
+            Assert.AreEqual(1, AdvectMapGpu.SlicesFor(p1, 1.0e6 / 48.0));
+        }
+
         // the double twin: the tier's RH is the template on the warp tier's skeleton sample (Skeleton.Sample warpTier); the diagnosis is the
         // full classes' RegimeDiagnosis (the same call; its amounts stay in [0, 1])
         [TestMethod]

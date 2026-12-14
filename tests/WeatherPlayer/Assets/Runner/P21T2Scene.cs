@@ -166,7 +166,11 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info("t2.cpu.r0.snapshot_median_ms", Median(snapMs));
                 Sink.Info("t2.cpu.r0.cells_median_ms", Median(cellMs));
                 Sink.Info("t2.cpu.r0.median_ms", Median(r0));
-                Sink.AtMost("t2.cpu.r0.max_ms", Max(r0), CpuKeyframeBarMs);
+                // D-P21-1 (1): P10-v4 2.2 "C = 30 ms CPU per keyframe (not binding)": information against the 30 ms row
+                Sink.Info("t2.cpu.r0.max_ms", Max(r0));
+                Sink.Info("t2.cpu.r0.max_over_30_ms_row", Max(r0) / CpuKeyframeBarMs);
+                Sink.Info("t2.cpu.drives_skipped", cl.DrivesSkipped);
+                Sink.Info("t2.cpu.drives_evaluated", cl.DrivesEvaluated);
                 table.Add("1. CPU per R0 keyframe (1 raster snapshot + cell list): median " + Fs(Median(r0), "0.00") + " ms, max " + Fs(Max(r0), "0.00")
                           + " ms (snapshot median " + Fs(Median(snapMs), "0.00") + ", cell list median " + Fs(Median(cellMs), "0.00") + "); cold list "
                           + Fs(cold, "0.0") + " ms (cells " + Fs(coldCells, "0.0") + ")");
@@ -189,7 +193,7 @@ namespace ReDefinition.WeatherPlayer
                     yield return null;
                 }
                 Sink.Info("t2.cpu.r3.median_ms", Median(r3));
-                Sink.AtMost("t2.cpu.r3.max_ms", Max(r3), CpuKeyframeBarMs);
+                Sink.Info("t2.cpu.r3.max_ms", Max(r3));
                 table.Add("1. CPU per R3 keyframe (8 raster snapshots + cell list): median " + Fs(Median(r3), "0.0") + " ms, max " + Fs(Max(r3), "0.0") + " ms");
             }
 
@@ -354,8 +358,10 @@ namespace ReDefinition.WeatherPlayer
                         var cel = new List<double>();
                         double firstCpu = double.NaN;
                         int cellsMax = 0, overflowMax = 0, buckets = 0;
+                        double busy0 = double.NaN;
                         for (int f = 0; f < WarmFrames + wFrames; f++)
                         {
+                            if (f == WarmFrames) busy0 = worker.BusyMs;
                             worker.Request(ut);
                             worker.WaitIdle();
                             WarpTierFrame fr;
@@ -394,7 +400,10 @@ namespace ReDefinition.WeatherPlayer
                             else yield return null;
                             ut += dt;
                         }
+                        // the worker's whole load per frame (frames + the lattice prefetch; D-P21-1 item 2): the W share of P2 T2
+                        double load = (worker.BusyMs - busy0) / wFrames;
                         string p = "t2.w." + rate.ToString("0", CultureInfo.InvariantCulture);
+                        Sink.AtMost(p + ".cpu.load_per_frame_ms", load, WCpuBarMs);
                         Sink.Info(p + ".cpu.first_ms", firstCpu);
                         Sink.Info(p + ".cpu.median_ms", Median(cpu));
                         Sink.Info(p + ".cpu.catalogue_median_ms", Median(cat));
@@ -404,8 +413,9 @@ namespace ReDefinition.WeatherPlayer
                         Sink.Info(p + ".cells_max", cellsMax);
                         Sink.Info(p + ".cell_overflow_max", overflowMax);
                         Sink.Info(p + ".buckets_per_frame", cpu.Count > 0 ? buckets / (double)cpu.Count : double.NaN);
-                        Sink.AtMost(p + ".cpu.max_ms", Max(cpu), WCpuBarMs);
-                        table.Add("4. W at " + rate.ToString("0", CultureInfo.InvariantCulture) + "x: CPU per frame median " + Fs(Median(cpu), "0.00") + " ms, max " + Fs(Max(cpu), "0.00")
+                        Sink.Info(p + ".cpu.max_ms", Max(cpu));
+                        table.Add("4. W at " + rate.ToString("0", CultureInfo.InvariantCulture) + "x: worker load per frame " + Fs(load, "0.00") + " ms (frames + lattice prefetch); frame path median "
+                                  + Fs(Median(cpu), "0.00") + " ms, max " + Fs(Max(cpu), "0.00")
                                   + " (catalogue " + Fs(Median(cat), "0.00") + ", balance " + Fs(Median(bal), "0.00") + ", pack " + Fs(Median(pk), "0.00") + ", cells "
                                   + Fs(Median(cel), "0.00") + "; buckets per frame " + Fs(cpu.Count > 0 ? buckets / (double)cpu.Count : double.NaN, "0.00") + "); first frame "
                                   + Fs(firstCpu, "0.0") + " ms; cells max " + cellsMax + ", overflow max " + overflowMax);
@@ -421,8 +431,37 @@ namespace ReDefinition.WeatherPlayer
                                   + Fs(Max(gpuMs[g]), "0.000") + " ms over " + gpuMs[g].Count + " frames");
                     }
 
-                    // ================================================================ 5. parity of the tier kernel (grid 256) against its twin
+                    // ================================================================ 4b. the 256 tier SLICED over k frames (D-P21-1 item 6)
+                    // k from the bar: the whole-grid median over 0.1 ms; slice s of k dispatched in frame s (one frame's state uploaded per k
+                    // frames); every texel is then refreshed every k frames: its state lags by up to k frames of game time (k x rate / 48)
                     int g256 = Array.IndexOf(grids, WarpTierGrid.DefaultN);
+                    if (g256 >= 0 && lastFrame != null && gpuMs[g256].Count > 0 && timer)
+                    {
+                        WarpTierGpu gp = gpus[g256];
+                        int ks = (int)Math.Ceiling(Median(gpuMs[g256]) / WGpuBarMs);
+                        var sliceMs = new List<double>();
+                        var sseg = new double[1];
+                        var send = new[] { MarkEnd + 2 * (g256 + 1) };
+                        gp.Upload(lastFrame);
+                        for (int f = 0; f < 3 * ks; f++)
+                        {
+                            int s = f % ks;
+                            int first = (int)((long)gp.Texels * s / ks), count = (int)((long)gp.Texels * (s + 1) / ks) - first;
+                            gp.Dispatch(first, count);
+                            IEnumerator rs = ReadSegments(send, sseg);
+                            while (rs.MoveNext()) yield return rs.Current;
+                            if (f >= ks && !double.IsNaN(sseg[0])) sliceMs.Add(sseg[0]);
+                        }
+                        Sink.Info("t2.w.sliced.k", ks);
+                        Sink.Info("t2.w.sliced.median_ms", Median(sliceMs));
+                        Sink.AtMost("t2.w.sliced.max_ms", Max(sliceMs), WGpuBarMs);
+                        string lag = string.Join(", ", rates.Select(r => r.ToString("0", CultureInfo.InvariantCulture) + "x " + Fs(ks * r / Fps, "0") + " s"));
+                        foreach (double r in rates) Sink.Info("t2.w.sliced.lag_s_at_" + r.ToString("0", CultureInfo.InvariantCulture), ks * r / Fps);
+                        table.Add("4b. W 256^2 sliced over k = " + ks + " frames: slice median " + Fs(Median(sliceMs), "0.000") + " ms, max " + Fs(Max(sliceMs), "0.000")
+                                  + " ms over " + sliceMs.Count + " slices; state lag up to k frames of game time: " + lag);
+                    }
+
+                    // ================================================================ 5. parity of the tier kernel (grid 256) against its twin
                     if (g256 >= 0 && lastFrame != null)
                     {
                         WarpTierGpu gp = gpus[g256];
@@ -437,7 +476,9 @@ namespace ReDefinition.WeatherPlayer
                         var rng = new System.Random(21);
                         var texels = new int[nParity];
                         for (int i = 0; i < nParity; i++) texels[i] = rng.Next(gp.Texels);
-                        SkeletonSnapshot snap = sk.At(lastFrame.Ut);
+                        // the tier's own catalogue at the frame's UT (closure interpolated between the lattice snapshots), built on this thread
+                        double catMs;
+                        SkeletonSnapshot snap = new WarpTierBuilder(sk).Snapshot(lastFrame.Ut, out catMs);
                         var refQ = new I1Record[nParity];
                         Parallel.For(0, nParity, () => new SkeletonSample(), (i, st, sc) =>
                         {
@@ -492,18 +533,36 @@ namespace ReDefinition.WeatherPlayer
                 {
                     int m = AdvectGroups.Stretch(AdvectGroups.CuPhaseSeconds, RateClass.W, rate);
                     AdvectPhase ph = AdvectPhase.At(AdvectGroup.Cu, 0, ut0 + 1.0, m, true);
+                    // D-P21-1 item 5: the build sliced over the frames of the half phase (AdvectMapGpu.SlicesFor), one slice per frame
+                    int nSl = AdvectMapGpu.SlicesFor(ph, rate / Fps);
                     var ms = new List<double>();
-                    for (int k = 0; k < 6; k++)
+                    var slMs = new List<double>();
+                    for (int k = 0; k < 4; k++)
                     {
-                        mg.Build(ph);
-                        if (timer)
+                        double sum = 0.0;
+                        bool all = true;
+                        for (int sl = 0; sl < nSl; sl++)
                         {
-                            IEnumerator rs = ReadSegments(ends, seg);
-                            while (rs.MoveNext()) yield return rs.Current;
-                            if (k > 0 && !double.IsNaN(seg[0])) ms.Add(seg[0]);
+                            mg.BuildSlice(ph, sl, nSl);
+                            if (timer)
+                            {
+                                IEnumerator rs = ReadSegments(ends, seg);
+                                while (rs.MoveNext()) yield return rs.Current;
+                                if (double.IsNaN(seg[0])) all = false;
+                                else if (k > 0)
+                                {
+                                    slMs.Add(seg[0]);
+                                    sum += seg[0];
+                                }
+                            }
+                            else yield return null;
                         }
-                        else yield return null;
+                        if (k > 0 && all) ms.Add(sum);
                     }
+                    Sink.Info("t2.map.s" + m + ".slices", nSl);
+                    Sink.Info("t2.map.s" + m + ".slice_median_ms", Median(slMs));
+                    Sink.AtMost("t2.map.s" + m + ".slice_max_ms", Max(slMs), AnyFrameBarMs);
+                    table.Add("6. map build sliced over " + nSl + " frames: slice median " + Fs(Median(slMs), "0.000") + " ms, max " + Fs(Max(slMs), "0.000") + " ms");
                     // node parity against AdvectMap (CPU double, the same wind and substeps)
                     var nodes = new Vector4[mg.Nodes * AdvectMap.Snapshots];
                     mg.NodeBuffer.GetData(nodes);
