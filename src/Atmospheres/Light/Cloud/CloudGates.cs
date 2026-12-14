@@ -33,6 +33,30 @@ namespace ReDefinition.Atmospheres
             return On(v, AtmospheresSettings.Keys.Enabled) && OwnCloudOptions.Active(v, source);
         }
 
+        // R31 "never both drawn" (CLEAN-1): whether the S0 field host (S0FieldHost, switched by the test DLL; not a product cloud source yet)
+        // may draw over a body. Every product cloud renderer stands behind a cloud source other than None: the own layer pass (ownClouds),
+        // the storm slab (volumePass, weatherEffects) and the own shell behind Ours, EVE's layers behind Eve and Both. So the field draws only
+        // while the mod is on, the source is None globally and for the body (bodySource: the body's own cloudSource, null where it has none),
+        // and the layer pass does not draw (layerPassDrawing: OwnCloudModule.Drawing, the runtime check behind the switches). Under None,
+        // ownClouds and weatherEffects open no cloud renderer (LayerSwitches.Active and the slab's gate need Ours).
+        internal static bool S0FieldMayDraw(Func<string, double> v, CloudSourceKind? bodySource, bool layerPassDrawing)
+        {
+            return On(v, AtmospheresSettings.Keys.Enabled) && !layerPassDrawing
+                   && (CloudSourceKind)(int)v(AtmospheresSettings.Keys.CloudSource) == CloudSourceKind.None
+                   && (bodySource ?? CloudSourceKind.None) == CloudSourceKind.None;
+        }
+
+        // Why S0FieldMayDraw is closed ("" when open), for the host's log line and the probe's rows.
+        internal static string S0FieldGateWhy(Func<string, double> v, CloudSourceKind? bodySource, bool layerPassDrawing)
+        {
+            if (!On(v, AtmospheresSettings.Keys.Enabled)) return "the mod is off";
+            if (layerPassDrawing) return "the own layer pass draws";
+            CloudSourceKind global = (CloudSourceKind)(int)v(AtmospheresSettings.Keys.CloudSource);
+            if (global != CloudSourceKind.None) return "cloudSource " + global + " selects another cloud renderer";
+            if ((bodySource ?? CloudSourceKind.None) != CloudSourceKind.None) return "the body's cloudSource " + bodySource + " selects another cloud renderer";
+            return "";
+        }
+
         // The source in force for the settings.
         internal static CloudSourceKind EffectiveSource(Func<string, double> v, bool eveBlocked)
         {
