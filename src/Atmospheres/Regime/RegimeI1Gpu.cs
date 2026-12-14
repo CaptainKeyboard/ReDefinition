@@ -89,8 +89,10 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly Vector4[] dynVec;
         // the body's generator column (D-MOD-1 G2)
         private static readonly int IdColumn = Shader.PropertyToID("_RdfColumn"), IdColumnZ = Shader.PropertyToID("_RdfColumnZ"),
-            IdColumnTop = Shader.PropertyToID("_RdfColumnTop");
-        private ComputeBuffer column;
+            IdColumnTop = Shader.PropertyToID("_RdfColumnTop"), IdColumnAxes = Shader.PropertyToID("_RdfColumnAxes"),
+            IdColumnLat = Shader.PropertyToID("_RdfColumnLat");
+        private ComputeBuffer column, columnAxes;
+        private readonly int columnLat;
         // the body's composition table (D-MOD-1 G3, _RdfComp)
         private static readonly int IdComp = Shader.PropertyToID("_RdfComp");
         private readonly Vector4[] compVec;
@@ -144,6 +146,8 @@ namespace ReDefinition.Atmospheres.Regime
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
             column = RdfGridGpu.ColumnBuffer(b);
+            columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
+            columnLat = b.Column.LatRows;
             compVec = RdfGridGpu.CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
@@ -159,7 +163,7 @@ namespace ReDefinition.Atmospheres.Regime
             get
             {
                 long n = (long)slot.count * slot.stride + (long)latLon.count * latLon.stride + (long)water.count * 4 + (long)heff.count * 4
-                         + (long)column.count * column.stride;
+                         + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride;
                 for (int k = 0; k < i1.Length; k++) n += (long)i1[k].count * 4;
                 return n / 1048576.0;
             }
@@ -196,6 +200,8 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
             cb.SetComputeBufferParam(cs, kernel, IdColumn, column);
+            cb.SetComputeBufferParam(cs, kernel, IdColumnAxes, columnAxes);
+            cb.SetComputeIntParam(cs, IdColumnLat, columnLat);
             cb.SetComputeIntParam(cs, IdColumnZ, columnZ);
             cb.SetComputeFloatParam(cs, IdColumnTop, columnTop);
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
@@ -211,10 +217,10 @@ namespace ReDefinition.Atmospheres.Regime
 
         public void Dispose()
         {
-            foreach (ComputeBuffer x in new[] { slot, latLon, water, heff, column }) if (x != null) x.Release();
+            foreach (ComputeBuffer x in new[] { slot, latLon, water, heff, column, columnAxes }) if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
                 if (i1[k] != null) i1[k].Release();
-            slot = latLon = water = heff = column = null;
+            slot = latLon = water = heff = column = columnAxes = null;
             cb.Release();
         }
     }

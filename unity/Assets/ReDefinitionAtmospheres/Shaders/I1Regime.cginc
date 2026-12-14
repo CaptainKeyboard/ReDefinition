@@ -617,7 +617,11 @@ float RegHeightOfPressure(float lat, float pHpa)
     for (int k = 0; k < _RdfColumnZ - 1; k++)
     {
         float b = RegColumnLnPRow(i, f, k + 1);
-        if (target >= b || k == _RdfColumnZ - 2) return (k + (target - a) / (b - a)) * COL_DzE;
+        if (target >= b || k == _RdfColumnZ - 2)
+        {
+            float z0 = _RdfColumnAxes[_RdfColumnLat + k], z1 = _RdfColumnAxes[_RdfColumnLat + k + 1];
+            return z0 + (target - a) / (b - a) * (z1 - z0);
+        }
         a = b;
     }
     return _RdfColumnTop;

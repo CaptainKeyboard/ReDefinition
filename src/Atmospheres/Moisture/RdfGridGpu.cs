@@ -46,9 +46,19 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly Vector4[] dynVec;
         // the body's generator column (D-MOD-1 G2, _RdfColumn float2 T / ln p, _RdfColumnZ, _RdfColumnTop)
         private static readonly int IdColumn = Shader.PropertyToID("_RdfColumn"), IdColumnZ = Shader.PropertyToID("_RdfColumnZ"),
-            IdColumnTop = Shader.PropertyToID("_RdfColumnTop");
-        private ComputeBuffer column;
-        private readonly int columnZ;
+            IdColumnTop = Shader.PropertyToID("_RdfColumnTop"), IdColumnAxes = Shader.PropertyToID("_RdfColumnAxes"),
+            IdColumnLat = Shader.PropertyToID("_RdfColumnLat");
+        private ComputeBuffer column, columnAxes;
+        private readonly int columnZ, columnLat;
+
+        // _RdfColumnAxes of a body: the column's latitude then height rows (GeneratorColumn.GpuAxes, D-MOD-2 3)
+        internal static ComputeBuffer ColumnAxesBuffer(SkeletonBody b)
+        {
+            float[] a = b.Column.GpuAxes();
+            var buf = new ComputeBuffer(a.Length, 4);
+            buf.SetData(a);
+            return buf;
+        }
         private readonly float columnTop;
 
         // the body's composition table (D-MOD-1 G3, _RdfComp; RdfTraceCommon.cginc COMP_*)
@@ -144,6 +154,8 @@ namespace ReDefinition.Atmospheres.Moisture
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = DynVectors(b);
             column = ColumnBuffer(b);
+            columnAxes = ColumnAxesBuffer(b);
+            columnLat = b.Column.LatRows;
             compVec = CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
@@ -160,7 +172,7 @@ namespace ReDefinition.Atmospheres.Moisture
             get
             {
                 long b = 0;
-                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival, column })
+                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival, column, columnAxes })
                     if (x != null) b += (long)x.count * x.stride;
                 for (int k = 0; k < RdfKeyframePlan.Held; k++) b += (long)outRh[k].count * outRh[k].stride + (long)outUp[k].count * outUp[k].stride;
                 return b / 1048576.0;
@@ -205,6 +217,8 @@ namespace ReDefinition.Atmospheres.Moisture
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
             cb.SetComputeBufferParam(cs, kernel, IdColumn, column);
+            cb.SetComputeBufferParam(cs, kernel, IdColumnAxes, columnAxes);
+            cb.SetComputeIntParam(cs, IdColumnLat, columnLat);
             cb.SetComputeIntParam(cs, IdColumnZ, columnZ);
             cb.SetComputeFloatParam(cs, IdColumnTop, columnTop);
         }
@@ -294,8 +308,8 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival, column }) if (b != null) b.Release();
-            column = null;
+            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival, column, columnAxes }) if (b != null) b.Release();
+            column = columnAxes = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 if (outRh[k] != null) outRh[k].Release();

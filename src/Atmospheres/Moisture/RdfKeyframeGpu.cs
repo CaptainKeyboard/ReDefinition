@@ -30,7 +30,8 @@ namespace ReDefinition.Atmospheres.Moisture
         // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
         private readonly Vector4[] dynVec;
         // the body's generator column (D-MOD-1 G2)
-        private ComputeBuffer column;
+        private ComputeBuffer column, columnAxes;
+        private readonly int columnLat;
         // the body's composition table (D-MOD-1 G3, _RdfComp)
         private readonly Vector4[] compVec;
         private readonly int columnZ;
@@ -70,6 +71,8 @@ namespace ReDefinition.Atmospheres.Moisture
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
             column = RdfGridGpu.ColumnBuffer(b);
+            columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
+            columnLat = b.Column.LatRows;
             compVec = RdfGridGpu.CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
@@ -168,6 +171,8 @@ namespace ReDefinition.Atmospheres.Moisture
             cs.SetBuffer(kernel, "_RdfWater", water);
             cs.SetBuffer(kernel, "_RdfHEff", heff);
             cs.SetBuffer(kernel, "_RdfColumn", column);
+            cs.SetBuffer(kernel, "_RdfColumnAxes", columnAxes);
+            cs.SetInt("_RdfColumnLat", columnLat);
             cs.SetInt("_RdfColumnZ", columnZ);
             cs.SetFloat("_RdfColumnTop", columnTop);
             cs.SetBuffer(kernel, "_RdfList", list);
@@ -205,8 +210,8 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, steps, water, heff, list, debug, listOut, listUp, arrival, column }) if (b != null) b.Release();
-            column = null;
+            foreach (ComputeBuffer b in new[] { slots, steps, water, heff, list, debug, listOut, listUp, arrival, column, columnAxes }) if (b != null) b.Release();
+            column = columnAxes = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 if (outRh[k] != null) outRh[k].Release();

@@ -1,38 +1,52 @@
 using System;
+using System.Collections.Generic;
 
 namespace ReDefinition.Atmospheres.BodyParameters
 {
     // THE GENERATOR'S TEMPERATURE COLUMN OF A BODY (D-MOD-1 G2; P1-v3 2.3 "I6 carries ... the reference column for cloud physics. Earth-
     // composition bodies: the reference column converted by s_v, anchored at the game's surface temperature"; I6 "column"). The A3 column
     // (ReferenceColumn, anchored per latitude at the game's daily-mean sea-level temperature, SurfaceTemperatureProfile) tabulated on a
-    // latitude x reference-height grid, so the CPU double reference, its float twins and the GPU (_RdfColumn, RdfTraceCommon.cginc) read
-    // the SAME numbers with the same bilinear rule. Replaces the Earth zonal stand-in of RdfReference (T_s = 300 - 45 sin^2(lat), 6.5 K/km,
-    // 1013.25 hPa barometric), which ignored the body's air. Heights are reference-equivalent metres above sea level (body = / s_v).
-    // Grid [CLAUDE]: latitude every 1 deg (-90..90, 181 rows: the profile's 10-degree nodes and the AFGL blend between them; 2 deg rows
-    // left up to 0.60 K / 0.29 % against the A3 column at the exact latitude, ModColumnTests), height every 500 m from 0 to the dynamics
-    // reference's troposphere top (11 km: the parcel ceiling of the RDF and the regime, as before). The AFGL members are piecewise linear on
-    // 1 km nodes (AfglColumns), so the height axis is exact but for the A3 taper's knee; ln p is linear in height per AFGL segment, so ln p
-    // is exact on the nodes. Pure and immutable.
+    // latitude x reference-height grid, so the CPU double reference, its float twins and the GPU (_RdfColumn, _RdfColumnAxes,
+    // RdfTraceCommon.cginc) read the SAME numbers with the same bilinear rule. Replaces the Earth zonal stand-in of RdfReference (T_s = 300 -
+    // 45 sin^2(lat), 6.5 K/km, 1013.25 hPa barometric), which ignored the body's air. Heights are reference-equivalent metres above sea level
+    // (body = / s_v).
+    // THE ROWS FOLLOW A3's OWN BREAKPOINTS (D-MOD-2 3), so the table IS the A3 column, not an approximation of it:
+    //   heights: every 500 m from 0 to the dynamics reference's troposphere top (11 km: the parcel ceiling of the RDF and the regime) -
+    //     the AFGL members are piecewise linear on 1 km nodes (AfglColumns) - plus the A3 taper's knees (the coldest and the warmest
+    //     member's tropopause, where the extrapolation offset reaches 0);
+    //   latitudes: every 1 deg [CLAUDE: a uniform base], plus the surface profile's nodes (Ts linear between them) and the latitudes where
+    //     Ts crosses an AFGL member's surface temperature (the A3 blend changes its member pair there).
+    // Between two such rows T and ln p are bilinear in (latitude, height): the blend weight and the extrapolation offset are linear in Ts,
+    // Ts is linear in latitude, the members are linear in height. Pure and immutable.
     internal sealed class GeneratorColumn
     {
-        internal const int LatRows = 181;
-        internal const double LatStepDeg = 1.0;
+        // the uniform base of the rows [CLAUDE]
+        internal const double BaseLatStepDeg = 1.0;
         internal const double DzE = 500.0;
 
-        // the height rows (0 .. TopE) and the top (reference m)
-        internal readonly int ZRows;
+        // the rows: latitudes (rad, ascending, -pi/2 .. pi/2) and heights (reference m, ascending, 0 .. TopE)
+        private readonly double[] latRows, zRows;
+        private readonly float[] latRowsF, zRowsF;
         internal readonly double TopE;
         // [lat row x ZRows + z row]: T (K) and ln p (p in hPa)
         private readonly double[] t, lnp;
         // the float copies the twins and the GPU read
         private readonly float[] tf, lnpf;
 
-        private GeneratorColumn(int zRows, double topE, double[] tK, double[] lnPHpa)
+        internal int LatRows { get { return latRows.Length; } }
+        internal int ZRows { get { return zRows.Length; } }
+
+        private GeneratorColumn(double[] latRowsRad, double[] zRowsE, double[] tK, double[] lnPHpa)
         {
-            ZRows = zRows;
-            TopE = topE;
+            latRows = latRowsRad;
+            zRows = zRowsE;
+            TopE = zRowsE[zRowsE.Length - 1];
             t = tK;
             lnp = lnPHpa;
+            latRowsF = new float[latRows.Length];
+            for (int i = 0; i < latRows.Length; i++) latRowsF[i] = (float)latRows[i];
+            zRowsF = new float[zRows.Length];
+            for (int j = 0; j < zRows.Length; j++) zRowsF[j] = (float)zRows[j];
             tf = new float[t.Length];
             lnpf = new float[t.Length];
             for (int i = 0; i < t.Length; i++)
@@ -42,70 +56,116 @@ namespace ReDefinition.Atmospheres.BodyParameters
             }
         }
 
+        private static double[] Sorted(List<double> v)
+        {
+            v.Sort();
+            var o = new List<double>();
+            foreach (double x in v)
+                if (o.Count == 0 || x - o[o.Count - 1] > 1e-6) o.Add(x);
+            return o.ToArray();
+        }
+
+        private static List<double> UniformZ(double topE)
+        {
+            if (!(topE >= DzE)) throw new ArgumentOutOfRangeException("topE");
+            int zr = (int)Math.Round(topE / DzE) + 1;
+            if (Math.Abs((zr - 1) * DzE - topE) > 1e-6) throw new ArgumentException("the top must lie on the 500 m grid", "topE");
+            var z = new List<double>();
+            for (int j = 0; j < zr; j++) z.Add(j * DzE);
+            return z;
+        }
+
+        private static List<double> UniformLatDeg()
+        {
+            var l = new List<double>();
+            int n = (int)Math.Round(180.0 / BaseLatStepDeg);
+            for (int i = 0; i <= n; i++) l.Add(-90.0 + BaseLatStepDeg * i);
+            return l;
+        }
+
         // The column of a body from its game surface temperature profile (A3 per latitude); topE: the parcel ceiling (reference m).
         internal static GeneratorColumn From(SurfaceTemperatureProfile surface, double topE)
         {
             if (surface == null) throw new ArgumentNullException("surface");
-            if (!(topE >= DzE)) throw new ArgumentOutOfRangeException("topE");
-            int zr = (int)Math.Round(topE / DzE) + 1;
-            if (Math.Abs((zr - 1) * DzE - topE) > 1e-6) throw new ArgumentException("the top must lie on the 500 m grid", "topE");
-            var tK = new double[LatRows * zr];
-            var lp = new double[LatRows * zr];
-            for (int i = 0; i < LatRows; i++)
+            // heights: the 500 m base and the taper knees inside (0, topE)
+            List<double> z = UniformZ(topE);
+            var family = AfglColumns.FamilyByWarmth;
+            foreach (AfglMember m in new[] { family[0], family[family.Count - 1] })
+                if (m.TropopauseM > 0.0 && m.TropopauseM < topE) z.Add(m.TropopauseM);
+            // latitudes (deg): the 1 deg base, the profile's nodes, the crossings of the members' surface temperatures
+            List<double> lat = UniformLatDeg();
+            double step = surface.LatitudeStepDeg;
+            for (int i = 0; i < surface.Count; i++) lat.Add(-90.0 + step * i);
+            for (int i = 0; i + 1 < surface.Count; i++)
             {
-                ReferenceColumn c = surface.ColumnAt(-90.0 + LatStepDeg * i);
-                for (int j = 0; j < zr; j++)
+                double a = surface.ValueAt(i), b = surface.ValueAt(i + 1);
+                foreach (AfglMember m in family)
                 {
-                    double z = j * DzE;
-                    tK[i * zr + j] = c.TemperatureK(z);
-                    lp[i * zr + j] = Math.Log(c.PressureHpa(z));
+                    double ts = m.SurfaceTemperatureK;
+                    if ((ts - a) * (ts - b) < 0.0) lat.Add(-90.0 + step * (i + (ts - a) / (b - a)));
                 }
             }
-            return new GeneratorColumn(zr, topE, tK, lp);
+            double[] latDeg = Sorted(lat), zs = Sorted(z);
+            var latRad = new double[latDeg.Length];
+            var tK = new double[latDeg.Length * zs.Length];
+            var lp = new double[latDeg.Length * zs.Length];
+            for (int i = 0; i < latDeg.Length; i++)
+            {
+                latRad[i] = latDeg[i] * Math.PI / 180.0;
+                ReferenceColumn c = surface.ColumnAt(latDeg[i]);
+                for (int j = 0; j < zs.Length; j++)
+                {
+                    tK[i * zs.Length + j] = c.TemperatureK(zs[j]);
+                    lp[i * zs.Length + j] = Math.Log(c.PressureHpa(zs[j]));
+                }
+            }
+            return new GeneratorColumn(latRad, zs, tK, lp);
         }
 
-        // A column sampled from any temperature (K) and pressure (hPa) function of (latitude rad, reference height m) on the same grid (a body
-        // override, or a test's fixed column).
+        // A column sampled from any temperature (K) and pressure (hPa) function of (latitude rad, reference height m) on the uniform base rows
+        // (a body override, or a test's fixed column).
         internal static GeneratorColumn FromFunctions(Func<double, double, double> temperatureK, Func<double, double, double> pressureHpa, double topE)
         {
             if (temperatureK == null) throw new ArgumentNullException("temperatureK");
             if (pressureHpa == null) throw new ArgumentNullException("pressureHpa");
-            int zr = (int)Math.Round(topE / DzE) + 1;
-            if (!(topE >= DzE) || Math.Abs((zr - 1) * DzE - topE) > 1e-6) throw new ArgumentOutOfRangeException("topE");
-            var tK = new double[LatRows * zr];
-            var lp = new double[LatRows * zr];
-            for (int i = 0; i < LatRows; i++)
+            double[] zs = UniformZ(topE).ToArray();
+            List<double> latDeg = UniformLatDeg();
+            var latRad = new double[latDeg.Count];
+            var tK = new double[latDeg.Count * zs.Length];
+            var lp = new double[latDeg.Count * zs.Length];
+            for (int i = 0; i < latDeg.Count; i++)
             {
-                double lat = (-90.0 + LatStepDeg * i) * Math.PI / 180.0;
-                for (int j = 0; j < zr; j++)
+                latRad[i] = latDeg[i] * Math.PI / 180.0;
+                for (int j = 0; j < zs.Length; j++)
                 {
-                    tK[i * zr + j] = temperatureK(lat, j * DzE);
-                    lp[i * zr + j] = Math.Log(pressureHpa(lat, j * DzE));
+                    tK[i * zs.Length + j] = temperatureK(latRad[i], zs[j]);
+                    lp[i * zs.Length + j] = Math.Log(pressureHpa(latRad[i], zs[j]));
                 }
             }
-            return new GeneratorColumn(zr, topE, tK, lp);
+            return new GeneratorColumn(latRad, zs, tK, lp);
         }
 
         // ---------------------------------------------------------------- double reference
 
-        private void Locate(double latRad, double zE, out int i, out double f, out int j, out double g)
+        // the cell [i, i + 1] of ascending rows holding x (clamped to the rows) and the fraction in it (binary search)
+        private static void Cell(double[] rows, double x, out int i, out double f)
         {
-            double x = (latRad * (180.0 / Math.PI) + 90.0) / LatStepDeg;
-            if (x < 0.0) x = 0.0;
-            if (x > LatRows - 1) x = LatRows - 1;
-            i = (int)Math.Floor(x);
-            if (i > LatRows - 2) i = LatRows - 2;
-            f = x - i;
-            double zz = zE < 0.0 ? 0.0 : (zE > TopE ? TopE : zE);
-            double y = zz / DzE;
-            j = (int)Math.Floor(y);
-            if (j > ZRows - 2) j = ZRows - 2;
-            g = y - j;
+            int n = rows.Length;
+            double c = x < rows[0] ? rows[0] : (x > rows[n - 1] ? rows[n - 1] : x);
+            int lo = 0, hi = n - 1;
+            while (hi - lo > 1)
+            {
+                int mid = (lo + hi) >> 1;
+                if (rows[mid] <= c) lo = mid;
+                else hi = mid;
+            }
+            i = lo;
+            f = (c - rows[lo]) / (rows[lo + 1] - rows[lo]);
         }
 
         private double Bilinear(double[] a, int i, double f, int j, double g)
         {
-            int k0 = i * ZRows + j, k1 = k0 + ZRows;
+            int nz = zRows.Length, k0 = i * nz + j, k1 = k0 + nz;
             double lo = a[k0] + (a[k0 + 1] - a[k0]) * g;
             double hi = a[k1] + (a[k1 + 1] - a[k1]) * g;
             return lo + (hi - lo) * f;
@@ -116,7 +176,8 @@ namespace ReDefinition.Atmospheres.BodyParameters
         {
             int i, j;
             double f, g;
-            Locate(latRad, zE, out i, out f, out j, out g);
+            Cell(latRows, latRad, out i, out f);
+            Cell(zRows, zE, out j, out g);
             return Bilinear(t, i, f, j, g);
         }
 
@@ -125,7 +186,8 @@ namespace ReDefinition.Atmospheres.BodyParameters
         {
             int i, j;
             double f, g;
-            Locate(latRad, zE, out i, out f, out j, out g);
+            Cell(latRows, latRad, out i, out f);
+            Cell(zRows, zE, out j, out g);
             return Math.Exp(Bilinear(lnp, i, f, j, g));
         }
 
@@ -136,16 +198,17 @@ namespace ReDefinition.Atmospheres.BodyParameters
         // the first or last row's slope continued beyond the grid
         internal double HeightOfPressure(double latRad, double pHpa)
         {
-            int i, j;
-            double f, g;
-            Locate(latRad, 0.0, out i, out f, out j, out g);
+            int i;
+            double f;
+            Cell(latRows, latRad, out i, out f);
+            int nz = zRows.Length;
             double target = Math.Log(pHpa);
             double a = Row(lnp, i, f, 0);
-            for (int k = 0; k < ZRows - 1; k++)
+            for (int k = 0; k < nz - 1; k++)
             {
                 double b = Row(lnp, i, f, k + 1);
-                if (target >= b || k == ZRows - 2)
-                    return (k + (target - a) / (b - a)) * DzE;
+                if (target >= b || k == nz - 2)
+                    return zRows[k] + (target - a) / (b - a) * (zRows[k + 1] - zRows[k]);
                 a = b;
             }
             return TopE;
@@ -153,29 +216,31 @@ namespace ReDefinition.Atmospheres.BodyParameters
 
         private double Row(double[] arr, int i, double f, int k)
         {
-            double lo = arr[i * ZRows + k], hi = arr[(i + 1) * ZRows + k];
+            int nz = zRows.Length;
+            double lo = arr[i * nz + k], hi = arr[(i + 1) * nz + k];
             return lo + (hi - lo) * f;
         }
 
-        // ---------------------------------------------------------------- the float twin (RdfTraceCommon.cginc RdfColumnT / RdfColumnLnP)
+        // ---------------------------------------------------------------- the float twin (RdfTraceCommon.cginc RdfColumnCell / RdfColumn)
 
-        private void LocateF(float lat, float zE, out int i, out float f, out int j, out float g)
+        private static void CellF(float[] rows, float x, out int i, out float f)
         {
-            float x = (lat * 57.2957795f + 90f) * (1f / (float)LatStepDeg);
-            x = x < 0f ? 0f : (x > LatRows - 1 ? LatRows - 1 : x);
-            i = (int)Math.Floor(x);
-            if (i > LatRows - 2) i = LatRows - 2;
-            f = x - i;
-            float zz = zE < 0f ? 0f : (zE > (float)TopE ? (float)TopE : zE);
-            float y = zz * (1f / (float)DzE);
-            j = (int)Math.Floor(y);
-            if (j > ZRows - 2) j = ZRows - 2;
-            g = y - j;
+            int n = rows.Length;
+            float c = x < rows[0] ? rows[0] : (x > rows[n - 1] ? rows[n - 1] : x);
+            int lo = 0, hi = n - 1;
+            while (hi - lo > 1)
+            {
+                int mid = (lo + hi) >> 1;
+                if (rows[mid] <= c) lo = mid;
+                else hi = mid;
+            }
+            i = lo;
+            f = (c - rows[lo]) / (rows[lo + 1] - rows[lo]);
         }
 
         private float BilinearF(float[] a, int i, float f, int j, float g)
         {
-            int k0 = i * ZRows + j, k1 = k0 + ZRows;
+            int nz = zRows.Length, k0 = i * nz + j, k1 = k0 + nz;
             float lo = a[k0] + (a[k0 + 1] - a[k0]) * g;
             float hi = a[k1] + (a[k1 + 1] - a[k1]) * g;
             return lo + (hi - lo) * f;
@@ -185,7 +250,8 @@ namespace ReDefinition.Atmospheres.BodyParameters
         {
             int i, j;
             float f, g;
-            LocateF(lat, zE, out i, out f, out j, out g);
+            CellF(latRowsF, lat, out i, out f);
+            CellF(zRowsF, zE, out j, out g);
             return BilinearF(tf, i, f, j, g);
         }
 
@@ -193,7 +259,8 @@ namespace ReDefinition.Atmospheres.BodyParameters
         {
             int i, j;
             float f, g;
-            LocateF(lat, zE, out i, out f, out j, out g);
+            CellF(latRowsF, lat, out i, out f);
+            CellF(zRowsF, zE, out j, out g);
             return BilinearF(lnpf, i, f, j, g);
         }
 
@@ -211,10 +278,21 @@ namespace ReDefinition.Atmospheres.BodyParameters
             return d;
         }
 
+        // _RdfColumnAxes: the latitude rows (rad) then the height rows (reference m), as float
+        internal float[] GpuAxes()
+        {
+            var d = new float[latRowsF.Length + zRowsF.Length];
+            Array.Copy(latRowsF, d, latRowsF.Length);
+            Array.Copy(zRowsF, 0, d, latRowsF.Length, zRowsF.Length);
+            return d;
+        }
+
         internal int Nodes { get { return t.Length; } }
 
-        // a node's values (tests)
-        internal double NodeT(int latRow, int zRow) { return t[latRow * ZRows + zRow]; }
-        internal double NodeLnP(int latRow, int zRow) { return lnp[latRow * ZRows + zRow]; }
+        // the rows and a node's values (tests)
+        internal double LatRowRad(int i) { return latRows[i]; }
+        internal double ZRowE(int j) { return zRows[j]; }
+        internal double NodeT(int latRow, int zRow) { return t[latRow * zRows.Length + zRow]; }
+        internal double NodeLnP(int latRow, int zRow) { return lnp[latRow * zRows.Length + zRow]; }
     }
 }

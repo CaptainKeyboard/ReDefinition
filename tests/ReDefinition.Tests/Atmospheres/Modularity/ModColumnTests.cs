@@ -25,15 +25,16 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         {
             SurfaceTemperatureProfile p = StockBodies.Get("Kerbin").Surface;
             GeneratorColumn c = Kerbin();
-            for (int i = 0; i < GeneratorColumn.LatRows; i++)
+            for (int i = 0; i < c.LatRows; i++)
             {
-                ReferenceColumn r = p.ColumnAt(-90.0 + GeneratorColumn.LatStepDeg * i);
+                ReferenceColumn r = p.ColumnAt(c.LatRowRad(i) * 180.0 / Math.PI);
                 for (int j = 0; j < c.ZRows; j++)
                 {
-                    Assert.AreEqual(r.TemperatureK(j * GeneratorColumn.DzE), c.NodeT(i, j), 0.0, "node T");
-                    Assert.AreEqual(Math.Log(r.PressureHpa(j * GeneratorColumn.DzE)), c.NodeLnP(i, j), 0.0, "node ln p");
+                    Assert.AreEqual(r.TemperatureK(c.ZRowE(j)), c.NodeT(i, j), 1e-9, "node T");
+                    Assert.AreEqual(Math.Log(r.PressureHpa(c.ZRowE(j))), c.NodeLnP(i, j), 1e-12, "node ln p");
                 }
             }
+            Console.WriteLine("Kerbin column rows: " + c.LatRows + " latitudes, " + c.ZRows + " heights (A3 breakpoints included)");
             // between the nodes: against the A3 column at the exact latitude (the bilinear rule's error)
             var rng = new Random(5);
             double maxT = 0.0, maxP = 0.0;
@@ -74,13 +75,14 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         public void TheColumnDefinesEqualTheCpuConstants()
         {
             string text = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "RdfTraceCommon.cginc"));
-            var d = new Dictionary<string, double>();
-            foreach (Match m in Regex.Matches(text, @"#define\s+COL_(\w+)\s+(-?[0-9.]+)\s*$", RegexOptions.Multiline))
-                d[m.Groups[1].Value] = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
-            Assert.AreEqual(GeneratorColumn.LatRows, d["LatRows"]);
-            Assert.AreEqual(GeneratorColumn.LatStepDeg, d["LatStepDeg"]);
-            Assert.AreEqual(GeneratorColumn.DzE, d["DzE"]);
+            // D-MOD-2 3: the rows are data (_RdfColumnAxes), no compile-time grid constant
+            Assert.AreEqual(0, Regex.Matches(text, @"#define\s+COL_\w+\s+[0-9]", RegexOptions.Multiline).Count, "no numeric COL_ define");
             StringAssert.Contains(text, "StructuredBuffer<float2> _RdfColumn;");
+            StringAssert.Contains(text, "StructuredBuffer<float> _RdfColumnAxes;");
+            float[] axes = Kerbin().GpuAxes();
+            Assert.AreEqual(Kerbin().LatRows + Kerbin().ZRows, axes.Length);
+            for (int k = 1; k < Kerbin().LatRows; k++) Assert.IsTrue(axes[k] > axes[k - 1], "ascending latitude rows in float");
+            for (int k = Kerbin().LatRows + 1; k < axes.Length; k++) Assert.IsTrue(axes[k] > axes[k - 1], "ascending height rows in float");
             // no stand-in column is left in the generator's shaders
             foreach (string f in new[] { "RdfTraceCommon.cginc", "I1Regime.cginc", "ReDefinitionAtmospheresRdf.compute", "ReDefinitionAtmospheresRdfGrid.compute" })
             {

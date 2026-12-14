@@ -46,26 +46,37 @@ float4 _RdfComp[3];
 // the window W (body s) of the schedule
 float _RdfWindow;
 
-// ---- the body's generator column (D-MOD-1 G2; GeneratorColumn.GpuPack): float2 (T K, ln p hPa) per node, [lat row x _RdfColumnZ + z row];
-// latitude rows every COL_LatStepDeg from -90 (COL_LatRows rows), height rows every COL_DzE reference m from 0 to _RdfColumnTop. The twin is
-// GeneratorColumn.TemperatureKF / LnPressureF (same operations in float); P19's column test compares the defines.
-#define COL_LatRows 181
-#define COL_LatStepDeg 1.0
-#define COL_DzE 500.0
+// ---- the body's generator column (D-MOD-1 G2; GeneratorColumn.GpuPack): float2 (T K, ln p hPa) per node, [lat row x _RdfColumnZ + z row].
+// The rows follow A3's own breakpoints (D-MOD-2 3; GeneratorColumn.GpuAxes): _RdfColumnAxes holds the _RdfColumnLat latitude rows (rad,
+// ascending) and then the _RdfColumnZ height rows (reference m, ascending, the last = _RdfColumnTop). The twin is GeneratorColumn.
+// TemperatureKF / LnPressureF (the same binary search and bilinear operations in float).
 StructuredBuffer<float2> _RdfColumn;
+StructuredBuffer<float> _RdfColumnAxes;
+int _RdfColumnLat;
 int _RdfColumnZ;
 float _RdfColumnTop;
 
+// the cell [i, i + 1] of the ascending rows _RdfColumnAxes[off .. off + n) holding x (clamped) and the fraction in it (binary search)
+void RdfColumnCell(int off, int n, float x, out int i, out float f)
+{
+    float r0 = _RdfColumnAxes[off], rn = _RdfColumnAxes[off + n - 1];
+    float c = x < r0 ? r0 : (x > rn ? rn : x);
+    int lo = 0, hi = n - 1;
+    [loop] while (hi - lo > 1)
+    {
+        int mid = (lo + hi) >> 1;
+        if (_RdfColumnAxes[off + mid] <= c) lo = mid;
+        else hi = mid;
+    }
+    i = lo;
+    float a = _RdfColumnAxes[off + lo];
+    f = (c - a) / (_RdfColumnAxes[off + lo + 1] - a);
+}
+
 void RdfColumnLocate(float lat, float zE, out int i, out float f, out int j, out float g)
 {
-    float x = (lat * 57.2957795 + 90.0) * (1.0 / COL_LatStepDeg);
-    x = x < 0.0 ? 0.0 : (x > COL_LatRows - 1 ? COL_LatRows - 1 : x);
-    i = min((int)floor(x), COL_LatRows - 2);
-    f = x - i;
-    float zz = zE < 0.0 ? 0.0 : (zE > _RdfColumnTop ? _RdfColumnTop : zE);
-    float y = zz * (1.0 / COL_DzE);
-    j = min((int)floor(y), _RdfColumnZ - 2);
-    g = y - j;
+    RdfColumnCell(0, _RdfColumnLat, lat, i, f);
+    RdfColumnCell(_RdfColumnLat, _RdfColumnZ, zE, j, g);
 }
 
 // (T K, ln p) at (lat, zE): bilinear, height first
