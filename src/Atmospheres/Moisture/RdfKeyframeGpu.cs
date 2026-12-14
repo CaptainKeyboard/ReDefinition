@@ -32,6 +32,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // the body's generator column (D-MOD-1 G2)
         private ComputeBuffer column, columnAxes;
         private readonly int columnLat;
+        private readonly Vector4 columnGrid;
         // the body's composition table (D-MOD-1 G3, _RdfComp)
         private readonly Vector4[] compVec;
         private readonly int columnZ;
@@ -73,6 +74,7 @@ namespace ReDefinition.Atmospheres.Moisture
             column = RdfGridGpu.ColumnBuffer(b);
             columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
             columnLat = b.Column.LatRows;
+            columnGrid = RdfGridGpu.ColumnGrid(b);
             compVec = RdfGridGpu.CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
@@ -173,6 +175,7 @@ namespace ReDefinition.Atmospheres.Moisture
             cs.SetBuffer(kernel, "_RdfColumn", column);
             cs.SetBuffer(kernel, "_RdfColumnAxes", columnAxes);
             cs.SetInt("_RdfColumnLat", columnLat);
+            cs.SetVector("_RdfColumnGrid", columnGrid);
             cs.SetInt("_RdfColumnZ", columnZ);
             cs.SetFloat("_RdfColumnTop", columnTop);
             cs.SetBuffer(kernel, "_RdfList", list);

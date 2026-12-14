@@ -93,6 +93,8 @@ namespace ReDefinition.Atmospheres.Regime
             IdColumnLat = Shader.PropertyToID("_RdfColumnLat");
         private ComputeBuffer column, columnAxes;
         private readonly int columnLat;
+        private static readonly int IdColumnGrid = Shader.PropertyToID("_RdfColumnGrid");
+        private readonly Vector4 columnGrid;
         // the body's composition table (D-MOD-1 G3, _RdfComp)
         private static readonly int IdComp = Shader.PropertyToID("_RdfComp");
         private readonly Vector4[] compVec;
@@ -148,6 +150,7 @@ namespace ReDefinition.Atmospheres.Regime
             column = RdfGridGpu.ColumnBuffer(b);
             columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
             columnLat = b.Column.LatRows;
+            columnGrid = RdfGridGpu.ColumnGrid(b);
             compVec = RdfGridGpu.CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
@@ -202,6 +205,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdColumn, column);
             cb.SetComputeBufferParam(cs, kernel, IdColumnAxes, columnAxes);
             cb.SetComputeIntParam(cs, IdColumnLat, columnLat);
+            cb.SetComputeVectorParam(cs, IdColumnGrid, columnGrid);
             cb.SetComputeIntParam(cs, IdColumnZ, columnZ);
             cb.SetComputeFloatParam(cs, IdColumnTop, columnTop);
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);

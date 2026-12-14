@@ -79,10 +79,12 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             Assert.AreEqual(0, Regex.Matches(text, @"#define\s+COL_\w+\s+[0-9]", RegexOptions.Multiline).Count, "no numeric COL_ define");
             StringAssert.Contains(text, "StructuredBuffer<float2> _RdfColumn;");
             StringAssert.Contains(text, "StructuredBuffer<float> _RdfColumnAxes;");
-            float[] axes = Kerbin().GpuAxes();
-            Assert.AreEqual(Kerbin().LatRows + Kerbin().ZRows, axes.Length);
+            float[] axes = Kerbin().GpuAxes(), grid = Kerbin().GpuGrid();
+            Assert.AreEqual(Kerbin().LatRows + Kerbin().ZRows + (int)grid[2] + (int)grid[3], axes.Length);
+            StringAssert.Contains(text, "float4 _RdfColumnGrid;");
             for (int k = 1; k < Kerbin().LatRows; k++) Assert.IsTrue(axes[k] > axes[k - 1], "ascending latitude rows in float");
-            for (int k = Kerbin().LatRows + 1; k < axes.Length; k++) Assert.IsTrue(axes[k] > axes[k - 1], "ascending height rows in float");
+            for (int k = Kerbin().LatRows + 1; k < Kerbin().LatRows + Kerbin().ZRows; k++) Assert.IsTrue(axes[k] > axes[k - 1], "ascending height rows in float");
+            // the O(1) cell (D-MOD-2 fix 1) returns the binary search's cell: the golden snapshot's RDF / regime digests are unchanged by it
             // no stand-in column is left in the generator's shaders
             foreach (string f in new[] { "RdfTraceCommon.cginc", "I1Regime.cginc", "ReDefinitionAtmospheresRdf.compute", "ReDefinitionAtmospheresRdfGrid.compute" })
             {

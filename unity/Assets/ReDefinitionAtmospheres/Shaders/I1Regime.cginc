@@ -609,9 +609,9 @@ float RegColumnLnPRow(int i, float f, int k)
 
 float RegHeightOfPressure(float lat, float pHpa)
 {
-    int i, j;
-    float f, g;
-    RdfColumnLocate(lat, 0.0, i, f, j, g);
+    int i;
+    float f;
+    RdfColumnLatCell(lat, i, f);
     float target = log(pHpa);
     float a = RegColumnLnPRow(i, f, 0);
     for (int k = 0; k < _RdfColumnZ - 1; k++)

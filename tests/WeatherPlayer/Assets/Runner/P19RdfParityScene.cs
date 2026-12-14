@@ -215,11 +215,28 @@ namespace ReDefinition.WeatherPlayer
                     var full = new Vector4[L0Cube.Count];
                     gpu.KeyframeRh(bA).GetData(full);
                     double diff = 0.0;
+                    int differ = 0;
+                    var lines = new List<string> { "# p19 keyframe vs list: i texel lat_deg lon_deg | keyframe rh0 rh1 rh2 | list rh0 rh1 rh2" };
+                    float[] arr = RdfKeyframeGpu.ArrivalTable();
                     for (int i = 0; i < n; i++)
                     {
                         Vector4 a = full[texels[i]], b = rh[i];
-                        diff = Math.Max(diff, Math.Max(Math.Abs(a.x - b.x), Math.Max(Math.Abs(a.y - b.y), Math.Abs(a.z - b.z))));
+                        double d = Math.Max(Math.Abs(a.x - b.x), Math.Max(Math.Abs(a.y - b.y), Math.Abs(a.z - b.z)));
+                        diff = Math.Max(diff, d);
+                        if (d > 1e-6)
+                        {
+                            differ++;
+                            lines.Add(i + " " + texels[i] + " " + (arr[2 * texels[i]] * 180.0 / Math.PI).ToString("0.0000", CultureInfo.InvariantCulture) + " "
+                                      + (arr[2 * texels[i] + 1] * 180.0 / Math.PI).ToString("0.0000", CultureInfo.InvariantCulture) + " | "
+                                      + a.x.ToString("R", CultureInfo.InvariantCulture) + " " + a.y.ToString("R", CultureInfo.InvariantCulture) + " "
+                                      + a.z.ToString("R", CultureInfo.InvariantCulture) + " | " + b.x.ToString("R", CultureInfo.InvariantCulture) + " "
+                                      + b.y.ToString("R", CultureInfo.InvariantCulture) + " " + b.z.ToString("R", CultureInfo.InvariantCulture));
+                        }
                     }
+                    Sink.Info("p19.keyframe.texels_differing", differ);
+                    // the differing texels for the diagnosis (D-MOD-2 fix 2)
+                    string outDir = WeatherPass.Argument("-out");
+                    if (outDir != null) File.WriteAllLines(Path.Combine(outDir, "p19-keyframe-vs-list.txt"), lines.ToArray());
                     Sink.AtMost("p19.keyframe.matches_list", diff, 1e-6);
                     var mean = new double[3];
                     bool ok = true;

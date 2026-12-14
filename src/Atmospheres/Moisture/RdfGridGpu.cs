@@ -51,6 +51,16 @@ namespace ReDefinition.Atmospheres.Moisture
         private ComputeBuffer column, columnAxes;
         private readonly int columnZ, columnLat;
 
+        // _RdfColumnGrid of a body (GeneratorColumn.GpuGrid: the O(1) cell index, D-MOD-2 fix 1)
+        private static readonly int IdColumnGrid = Shader.PropertyToID("_RdfColumnGrid");
+        private readonly Vector4 columnGrid;
+
+        internal static Vector4 ColumnGrid(SkeletonBody b)
+        {
+            float[] g = b.Column.GpuGrid();
+            return new Vector4(g[0], g[1], g[2], g[3]);
+        }
+
         // _RdfColumnAxes of a body: the column's latitude then height rows (GeneratorColumn.GpuAxes, D-MOD-2 3)
         internal static ComputeBuffer ColumnAxesBuffer(SkeletonBody b)
         {
@@ -155,6 +165,7 @@ namespace ReDefinition.Atmospheres.Moisture
             dynVec = DynVectors(b);
             column = ColumnBuffer(b);
             columnAxes = ColumnAxesBuffer(b);
+            columnGrid = ColumnGrid(b);
             columnLat = b.Column.LatRows;
             compVec = CompVectors(b);
             columnZ = b.Column.ZRows;
@@ -219,6 +230,7 @@ namespace ReDefinition.Atmospheres.Moisture
             cb.SetComputeBufferParam(cs, kernel, IdColumn, column);
             cb.SetComputeBufferParam(cs, kernel, IdColumnAxes, columnAxes);
             cb.SetComputeIntParam(cs, IdColumnLat, columnLat);
+            cb.SetComputeVectorParam(cs, IdColumnGrid, columnGrid);
             cb.SetComputeIntParam(cs, IdColumnZ, columnZ);
             cb.SetComputeFloatParam(cs, IdColumnTop, columnTop);
         }
