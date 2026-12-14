@@ -179,6 +179,8 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info("fi.readbacks_dropped", feed.ReadbacksDropped);
                 Sink.Info("fi.weather_updates", updates);
                 Sink.Info("fi.keyframes_ready", host.KeyframesReady);
+                // CLEAN-1: the generator's buffers (MB, 2^20 B; GeneratorI1Host.VramMb, the shared body tables counted once)
+                Sink.Info("fi.generator_vram_mb", host.VramMb);
                 Sink.Info("fi.pack_overflows", host.PackOverflows);
                 table.Add("feed after " + frames + " frames (" + Fs(gw.Elapsed.TotalSeconds, "0.0") + " s; first bracket at " + Fs(firstBracketS, "0.0") + " s): " + feed.Status);
                 if (feed.LastError != null) table.Add("feed error: " + feed.LastError);

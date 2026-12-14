@@ -132,7 +132,12 @@ namespace ReDefinition.Atmospheres.Regime
             }
         }
 
-        internal RegimeI1Gpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int slices = DefaultSlices)
+        // CLEAN-1 (DUPLICATION-AUDIT 4.6): whether the body's tables (water, h_eff, the generator column) are this pass's own; false: the RDF
+        // host's (tables), which uploads them once and releases them
+        private readonly bool ownsTables;
+
+        // tables: the RDF host of the same body, whose read-only tables the pass reads (GeneratorI1Host); null uploads its own
+        internal RegimeI1Gpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int slices = DefaultSlices, RdfGridGpu tables = null)
         {
             if (compute == null) throw new ArgumentNullException("compute");
             cs = compute;
@@ -142,16 +147,28 @@ namespace ReDefinition.Atmospheres.Regime
             slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
             latLon = new ComputeBuffer(L0Cube.Count, 8);
             latLon.SetData(RdfKeyframeGpu.ArrivalTable());
-            water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
-            water.SetData(b.Water ?? new float[1]);
-            heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
-            heff.SetData(b.HEff ?? new float[1]);
+            ownsTables = tables == null;
+            if (ownsTables)
+            {
+                water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
+                water.SetData(b.Water ?? new float[1]);
+                heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
+                heff.SetData(b.HEff ?? new float[1]);
+                column = RdfGridGpu.ColumnBuffer(b);
+                columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
+                columnCells = RdfGridGpu.ColumnCellsBuffer(b);
+            }
+            else
+            {
+                water = tables.WaterBuffer;
+                heff = tables.HEffBuffer;
+                column = tables.ColumnNodes;
+                columnAxes = tables.ColumnAxes;
+                columnCells = tables.ColumnCells;
+            }
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
-            column = RdfGridGpu.ColumnBuffer(b);
-            columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
-            columnCells = RdfGridGpu.ColumnCellsBuffer(b);
             columnLat = b.Column.LatRows;
             columnGrid = RdfGridGpu.ColumnGrid(b);
             columnEnds = RdfGridGpu.ColumnEnds(b);
@@ -169,8 +186,11 @@ namespace ReDefinition.Atmospheres.Regime
         {
             get
             {
-                long n = (long)slot.count * slot.stride + (long)latLon.count * latLon.stride + (long)water.count * 4 + (long)heff.count * 4
-                         + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride;
+                // the shared tables count with the RDF host (once)
+                long n = (long)slot.count * slot.stride + (long)latLon.count * latLon.stride;
+                if (ownsTables)
+                    n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
+                         + (long)columnCells.count * columnCells.stride;
                 for (int k = 0; k < i1.Length; k++) n += (long)i1[k].count * 4;
                 return n / 1048576.0;
             }
@@ -227,7 +247,8 @@ namespace ReDefinition.Atmospheres.Regime
 
         public void Dispose()
         {
-            foreach (ComputeBuffer x in new[] { slot, latLon, water, heff, column, columnAxes, columnCells }) if (x != null) x.Release();
+            foreach (ComputeBuffer x in ownsTables ? new[] { slot, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, latLon })
+                if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
                 if (i1[k] != null) i1[k].Release();
             slot = latLon = water = heff = column = columnAxes = columnCells = null;
