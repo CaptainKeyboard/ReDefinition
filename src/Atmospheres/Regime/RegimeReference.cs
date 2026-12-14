@@ -19,8 +19,9 @@ namespace ReDefinition.Atmospheres.Regime
         // q_s's phase: liquid above T0K, ice below TIceK, alpha = ((T - TIceK) / (T0K - TIceK))^2 the liquid share between, e_s = alpha e_w +
         // (1 - alpha) e_i [SRC: ECMWF IFS documentation Cy49r1 Part IV, eqs. 7.99 and 7.101, p. 136-137, Tice 250.16 K, T0 273.16 K];
         // e_i = 6.112 exp(22.46 t / (272.62 + t)) hPa, t in deg C [SRC: WMO-No. 8 (2018 prelim. ed.) Vol. I ch. 4 Annex 4.B eq. 4.B.3,
-        // "Ice (-65 C to 0 C)"]; e_w Bolton 1980 (RdfReference, the RDF's own)
-        internal const double TIceK = 250.16, T0K = 273.16, IceB = 22.46, IceC = 272.62;
+        // "Ice (-65 C to 0 C)"]; e_w Bolton 1980. P21C-A2 F2: these ARE RdfReference's (the one saturation reference of the RDF and the
+        // closure); the REG_ twins stay for the regime kernel's define test.
+        internal const double TIceK = Moisture.RdfReference.TIceK, T0K = Moisture.RdfReference.T0K, IceB = Moisture.RdfReference.IceB, IceC = Moisture.RdfReference.IceC;
 
         // ---- THE BOUNDARY LAYER (P21C; G3-CHECK 4): the low level's RDF arrival is the well-mixed layer's q (RdfReference's source); the
         // diagnosis lifts it along the MIXED-LAYER profile (dry adiabat to the LCL, moist adiabat above: Wood 2012, MWR 140, p. 2383 "a

@@ -50,9 +50,17 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const double LapseRateKPerM = 0.0065, BarometricExponent = 5.2559, SurfacePressureHpa = 1013.25;
         // tropopause = the skeleton's troposphere (11 km) [SkeletonReference.TroposphereE]; the parcel is kept between h_eff and it
         internal const double TropopauseE = 11000.0;
-        // saturation vapour pressure over water, Bolton 1980 (MWR 108, 1046-1053) eq. 10: e_s = 6.112 exp(17.67 T_c / (T_c + 243.5)) hPa
-        // [SRC, textbook form; used below 0 C too (over water): named]; mixing ratio q_s = eps e_s / (p - (1 - eps) e_s), eps 0.622 [SRC]
+        // saturation vapour pressure over water, Bolton 1980 (MWR 108, 1046-1053) eq. 10: e_w = 6.112 exp(17.67 T_c / (T_c + 243.5)) hPa
+        // [SRC, textbook form]; mixing ratio q_s = eps e_s / (p - (1 - eps) e_s), eps 0.622 [SRC]
         internal const double BoltonA = 6.112, BoltonB = 17.67, BoltonC = 243.5, Epsilon = 0.622;
+        // THE ONE SATURATION REFERENCE (P21C-A2 F2; P21C-APPROACH2-CHECK 1.4): the RDF's condensation cap, its arrival RH, the start and
+        // surface tables and the closure all use the SAME mixed-phase e_s = alpha e_w + (1 - alpha) e_i, alpha = ((T - TIceK) / (T0K -
+        // TIceK))^2 the liquid share, liquid above T0K, ice below TIceK [SRC: ECMWF IFS documentation Cy49r1 Part IV, eqs. 7.99 and 7.101,
+        // p. 136-137, Tice 250.16 K, T0 273.16 K]; e_i = 6.112 exp(22.46 t / (272.62 + t)) hPa, t in deg C [SRC: WMO-No. 8 (2018 prelim.
+        // ed.) Vol. I ch. 4 Annex 4.B eq. 4.B.3, "Ice (-65 C to 0 C)"]. Before A2 the RDF saturated over WATER at every temperature and so
+        // held air at RH_i up to ~1.8 at 205 K; real cirrus relaxes to RH_i ~1.0-1.14 (Luo et al. 2012, J. Climate 25, p. 1343). No
+        // nucleation threshold above ice saturation is applied (none sourced here).
+        internal const double TIceK = 250.16, T0K = 273.16, IceB = 22.46, IceC = 272.62;
 
         // ---- sources (P2-v4 4.0 point 2 "evaporation by surface type and air-sea difference"). THE WELL-MIXED BOUNDARY LAYER (P21C;
         // G3-COVER-SPLIT V2, G3-CHECK 4): inside the boundary layer the parcel's q relaxes toward the SURFACE air's q, RH_sfc x q_s(surface)
@@ -92,11 +100,29 @@ namespace ReDefinition.Atmospheres.Moisture
             return SurfacePressureHpa * Math.Pow(TemperatureK(latRad, zE) / ts, BarometricExponent);
         }
 
-        // the environment's saturation mixing ratio (kg/kg) at (lat, zE)
+        // the liquid share alpha of the mixed-phase reference (IFS eq. 7.101)
+        internal static double LiquidShare(double tK)
+        {
+            if (tK <= TIceK) return 0.0;
+            if (tK >= T0K) return 1.0;
+            double u = (tK - TIceK) / (T0K - TIceK);
+            return u * u;
+        }
+
+        // the mixed-phase saturation vapour pressure (hPa) at T (K): alpha e_w + (1 - alpha) e_i (IFS eq. 7.99)
+        internal static double EsMix(double tK)
+        {
+            double tc = tK - 273.15;
+            double ew = BoltonA * Math.Exp(BoltonB * tc / (tc + BoltonC));
+            double ei = BoltonA * Math.Exp(IceB * tc / (tc + IceC));
+            double a = LiquidShare(tK);
+            return a * ew + (1.0 - a) * ei;
+        }
+
+        // the environment's saturation mixing ratio (kg/kg) at (lat, zE), on the one mixed-phase reference
         internal static double SaturationQ(double latRad, double zE)
         {
-            double tc = TemperatureK(latRad, zE) - 273.15;
-            double es = BoltonA * Math.Exp(BoltonB * tc / (tc + BoltonC));
+            double es = EsMix(TemperatureK(latRad, zE));
             double p = PressureHpa(latRad, zE);
             return Epsilon * es / (p - (1.0 - Epsilon) * es);
         }

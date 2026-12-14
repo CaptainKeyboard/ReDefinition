@@ -761,29 +761,8 @@ void RegPrecipType(float lat, float z0E, float tAnomK, float warmFront, out floa
 // Wood and Field 2000 Eq. 3 on the box ratio r = q_t / q_s,ref
 float RegFraction(float r) { return 0.5 * (1.0 + tanh(REG_ClosureA * (r - REG_ClosureB))); }
 
-float RegLiquidShare(float tK)
-{
-    if (tK <= REG_TIceK) return 0.0;
-    if (tK >= REG_T0K) return 1.0;
-    float u = (tK - REG_TIceK) / (REG_T0K - REG_TIceK);
-    return u * u;
-}
-
-float RegEsRef(float tK)
-{
-    float tc = tK - 273.15;
-    float ew = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
-    float ei = RDF_BoltonA * exp(REG_IceB * tc / (tc + REG_IceC));
-    float a = RegLiquidShare(tK);
-    return a * ew + (1.0 - a) * ei;
-}
-
-float RegSaturationRatio(float tK)
-{
-    float tc = tK - 273.15;
-    float ew = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
-    return ew / RegEsRef(tK);
-}
+// the one mixed-phase saturation reference of the RDF and the closure (RdfEsMix, P21C-A2 F2)
+float RegEsRef(float tK) { return RdfEsMix(tK); }
 
 float RegQsRef(float tK, float pHpa)
 {
@@ -836,7 +815,7 @@ float RegLowRatio(float lat, float hE, float t0K, float tAnomK, float warmFront,
     float lhf = p0 * 100.0 / (REG_Rd * t0K) * REG_Lv * REG_BulkCe * windE * max(0.0, REG_SeaQsFactor * RegQs(t0K, p0) - qBl);
     decoupled = RegSmooth(REG_LhfCoupledW, REG_LhfDecoupledW, lhf) * (1.0 - dForce.y) + dForce.x;
     float aq = REG_AlphaQCoupled + (REG_AlphaQDecoupled - REG_AlphaQCoupled) * decoupled;
-    float qFt = saturate(rhMid) * RegQs(RegColumnT(lat, zTop, tAnomK, warmFront), pTop);
+    float qFt = saturate(rhMid) * RegQsRef(RegColumnT(lat, zTop, tAnomK, warmFront), pTop);
     float qTop = qBl + aq * (qFt - qBl);
     return qTop / RegQsRef(tTop, pTop);
 }
@@ -899,8 +878,9 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float wind0E = sqrt(s.wind[0].x * s.wind[0].x + s.wind[0].y * s.wind[0].y) / sf;
     float decoupled;
     float fL = RegFraction(RegLowRatio(lat, hE, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce, decoupled));
-    float fM = RegFraction(saturate(rh.y) * RegSaturationRatio(RegTempK(lat, RdfArrivalZ(1, hE))));
-    float fH = RegFraction(saturate(rh.z) * RegSaturationRatio(RegTempK(lat, RdfArrivalZ(2, hE))));
+    // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
+    float fM = RegFraction(saturate(rh.y));
+    float fH = RegFraction(saturate(rh.z));
 
     // ---- 3. genera
     float deep = RegSmooth(0.0, REG_CapeDeepJ, cape) * moistMid;

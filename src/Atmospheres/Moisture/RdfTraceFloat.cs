@@ -43,10 +43,20 @@ namespace ReDefinition.Atmospheres.Moisture
             float s = Fm.Sin(lat);
             float ts = (float)RdfReference.TsEquatorK - (float)RdfReference.TsContrastK * s * s;
             float t = ts - (float)RdfReference.LapseRateKPerM * z;
-            float tc = t - 273.15f;
-            float es = (float)RdfReference.BoltonA * Fm.Exp((float)RdfReference.BoltonB * tc / (tc + (float)RdfReference.BoltonC));
+            float es = EsMix(t);
             float p = (float)RdfReference.SurfacePressureHpa * Fm.Pow(t / ts, (float)RdfReference.BarometricExponent);
             return (float)RdfReference.Epsilon * es / (p - (1f - (float)RdfReference.Epsilon) * es);
+        }
+
+        // the one mixed-phase saturation vapour pressure (hPa) in float (RdfReference.EsMix; HLSL RdfEsMix)
+        internal static float EsMix(float t)
+        {
+            float tc = t - 273.15f;
+            float ew = (float)RdfReference.BoltonA * Fm.Exp((float)RdfReference.BoltonB * tc / (tc + (float)RdfReference.BoltonC));
+            float ei = (float)RdfReference.BoltonA * Fm.Exp((float)RdfReference.IceB * tc / (tc + (float)RdfReference.IceC));
+            float u = Fm.Clamp((t - (float)RdfReference.TIceK) / ((float)RdfReference.T0K - (float)RdfReference.TIceK), 0f, 1f);
+            float a = u * u;
+            return a * ew + (1f - a) * ei;
         }
 
         // the reference column's pressure (hPa) at zE (HLSL RdfPressure)

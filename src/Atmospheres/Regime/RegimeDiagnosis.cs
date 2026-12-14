@@ -242,32 +242,8 @@ namespace ReDefinition.Atmospheres.Regime
             return 0.5 * (1.0 + Math.Tanh(R.ClosureA * (r - R.ClosureB)));
         }
 
-        // the liquid share of q_s's phase (IFS eq. 7.101)
-        internal static double LiquidShare(double tK)
-        {
-            if (tK <= R.TIceK) return 0.0;
-            if (tK >= R.T0K) return 1.0;
-            double u = (tK - R.TIceK) / (R.T0K - R.TIceK);
-            return u * u;
-        }
-
-        // the mixed-phase saturation vapour pressure (hPa): alpha e_w + (1 - alpha) e_i (IFS eq. 7.99; e_w Bolton, e_i WMO 4.B.3)
-        internal static double EsRef(double tK)
-        {
-            double tc = tK - 273.15;
-            double ew = RdfReference.BoltonA * Math.Exp(RdfReference.BoltonB * tc / (tc + RdfReference.BoltonC));
-            double ei = RdfReference.BoltonA * Math.Exp(R.IceB * tc / (tc + R.IceC));
-            double a = LiquidShare(tK);
-            return a * ew + (1.0 - a) * ei;
-        }
-
-        // e_w / e_s,ref: turns an RH over liquid (the RDF's) into the ratio against the mixed-phase saturation
-        internal static double SaturationRatio(double tK)
-        {
-            double tc = tK - 273.15;
-            double ew = RdfReference.BoltonA * Math.Exp(RdfReference.BoltonB * tc / (tc + RdfReference.BoltonC));
-            return ew / EsRef(tK);
-        }
+        // the mixed-phase saturation vapour pressure (hPa): THE ONE REFERENCE of the RDF and the closure (RdfReference.EsMix, P21C-A2 F2)
+        internal static double EsRef(double tK) { return RdfReference.EsMix(tK); }
 
         // q_s,ref (kg/kg) at T, p
         internal static double QsRef(double tK, double pHpa)
@@ -332,7 +308,7 @@ namespace ReDefinition.Atmospheres.Regime
             double lhf = p0 * 100.0 / (R.Rd * t0K) * R.Lv * R.BulkCe * windE * Math.Max(0.0, R.SeaQsFactor * Qs(t0K, p0) - qBl);
             decoupled = Smooth(R.LhfCoupledW, R.LhfDecoupledW, lhf) * (1.0 - forcedDWeight) + forcedD;
             double aq = R.AlphaQCoupled + (R.AlphaQDecoupled - R.AlphaQCoupled) * decoupled;
-            double qFt = Clamp01(rhMid) * Qs(ColumnT(latRad, zTop, tAnomK, warmFront), pTop);
+            double qFt = Clamp01(rhMid) * QsRef(ColumnT(latRad, zTop, tAnomK, warmFront), pTop);
             double qTop = qBl + aq * (qFt - qBl);
             return qTop / QsRef(tTop, pTop);
         }
@@ -376,8 +352,9 @@ namespace ReDefinition.Atmospheres.Regime
             double wind0E = Math.Sqrt(s.WindE[0] * s.WindE[0] + s.WindN[0] * s.WindN[0]) / sf;
             double decoupled;
             double fL = Fraction(LowRatio(lat, hE, t0, tAnom, warmFront, x.RhLow, x.RhMid, wind0E, x.ForcedDecoupled, x.ForcedDecoupledWeight, out decoupled));
-            double fM = Fraction(Clamp01(x.RhMid) * SaturationRatio(RdfReference.TemperatureK(lat, RdfReference.ArrivalHeightE(1, hE))));
-            double fH = Fraction(Clamp01(x.RhHigh) * SaturationRatio(RdfReference.TemperatureK(lat, RdfReference.ArrivalHeightE(2, hE))));
+            // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
+            double fM = Fraction(Clamp01(x.RhMid));
+            double fH = Fraction(Clamp01(x.RhHigh));
 
             // ---- 3. genera
             double deep = Smooth(0.0, R.CapeDeepJ, cape) * moistMid;

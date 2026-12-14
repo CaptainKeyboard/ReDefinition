@@ -23,34 +23,41 @@ namespace ReDefinition.Atmospheres.Moisture
         // the pressure levels (hPa) of the start-value table, surface first
         internal static readonly double[] LevelHpa = { 1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0 };
 
-        // start-value RH (%) [level, band] over ocean and land (MAM+SON, NCEP-1 rhum)
+        // ON THE ONE SATURATION REFERENCE (P21C-A2 F2): every RH here is q / q_s,mix (RdfReference.EsMix). NCEP-1's rhum is RH over WATER
+        // (measured for A2, rhclim2.py: in the warm levels and at the tropical 300 hPa rhum equals the RH over water of the same LTM q and T
+        // within 1-2 %, the mixed-phase RH of them differs by +17 %); each monthly grid value is carried to the mixed-phase reference by
+        // e_w(T) / e_mix(T) of NCEP's monthly LTM air temperature at the same level (air.mon.ltm.1991-2020, air.sig995.mon.ltm.1991-2020),
+        // then averaged as before. This keeps NCEP's mean of RH: the RH of the LTM q and T instead is biased high by up to +9 % at 300 hPa
+        // 40-60 deg (rhclim2.py). Warm levels (T >= 273.16 K) are unchanged.
+        // start-value RH (%) [level, band] over ocean and land (MAM+SON, NCEP-1 rhum x e_w / e_mix)
         internal static readonly double[] StartOceanPct =
         {
-            81.464, 81.125, 80.938, 81.641, 85.123, 87.181, 85.758, 77.926, 70.736,
-            76.371, 74.987, 74.276, 76.397, 82.033, 86.291, 79.747, 67.223, 59.658,
-            68.982, 59.848, 52.948, 54.645, 62.552, 72.793, 72.269, 65.846, 62.483,
-            50.147, 38.911, 33.407, 41.787, 54.674, 64.177, 64.053, 60.204, 56.025,
-            42.634, 33.012, 30.371, 39.968, 52.345, 59.893, 59.064, 54.658, 48.836,
-            38.704, 29.699, 30.394, 41.084, 51.740, 56.041, 53.587, 49.361, 42.142,
-            31.765, 28.492, 33.300, 42.058, 47.919, 46.931, 41.383, 34.515, 26.078,
-            44.975, 42.310, 46.030, 49.604, 46.664, 36.427, 26.393, 17.923, 11.104,
+            81.464, 81.125, 80.938, 81.641, 85.129, 87.369, 88.072, 85.560, 82.217,
+            76.371, 74.987, 74.276, 76.397, 82.071, 86.792, 82.343, 73.268, 68.444,
+            68.982, 59.848, 52.948, 54.648, 62.676, 74.070, 76.380, 73.569, 73.657,
+            50.147, 38.911, 33.407, 41.892, 56.180, 69.674, 73.575, 72.720, 70.279,
+            42.634, 33.012, 30.445, 41.241, 57.372, 70.526, 73.169, 70.415, 64.910,
+            39.432, 30.369, 32.153, 46.623, 63.034, 72.485, 72.181, 68.814, 60.139,
+            36.186, 32.916, 40.417, 54.132, 65.078, 67.048, 61.268, 52.639, 40.463,
+            60.641, 57.599, 64.822, 73.118, 71.424, 57.598, 42.762, 29.583, 18.429,
         };
 
         internal static readonly double[] StartLandPct =
         {
-            83.297, 57.838, 48.539, 57.327, 73.032, 85.034, 76.154, 64.256, 55.950,
-            74.741, 53.255, 45.435, 54.525, 69.984, 81.514, 71.336, 59.589, 51.294,
-            69.523, 51.452, 44.028, 50.612, 63.011, 72.467, 64.730, 56.751, 46.394,
-            63.417, 52.427, 41.562, 41.355, 51.043, 62.140, 54.788, 49.426, 39.932,
-            54.439, 43.140, 35.474, 37.563, 48.511, 58.561, 51.911, 43.870, 36.637,
-            47.151, 28.973, 26.214, 33.404, 45.686, 53.972, 48.520, 40.790, 33.841,
-            38.575, 23.958, 23.492, 32.016, 43.260, 47.258, 40.787, 31.480, 25.098,
-            46.552, 31.419, 30.125, 36.029, 40.200, 37.186, 25.173, 16.234, 9.956,
+            83.297, 57.838, 48.539, 57.327, 73.082, 85.589, 81.596, 72.481, 65.508,
+            74.741, 53.255, 45.435, 54.525, 70.082, 82.250, 78.111, 68.487, 61.289,
+            69.523, 51.452, 44.028, 50.613, 63.172, 73.467, 72.596, 67.174, 56.780,
+            63.417, 52.427, 41.562, 41.418, 52.296, 66.666, 65.536, 62.665, 51.638,
+            54.439, 43.140, 35.554, 38.525, 53.061, 68.269, 65.975, 57.458, 48.868,
+            48.149, 29.699, 27.717, 37.685, 55.776, 69.448, 66.736, 57.423, 48.400,
+            44.076, 27.667, 28.481, 41.369, 59.283, 67.583, 61.574, 48.367, 39.049,
+            62.786, 42.685, 42.352, 53.517, 62.522, 59.467, 41.521, 26.984, 16.645,
         };
 
-        // near-surface RH (%) per band, sigma 0.995 (~40 m; NCEP-1 has no 2 m RH: its 2 m q is the lowest layer's), MAM+SON
-        internal static readonly double[] SurfaceOceanPct = { 80.910, 80.294, 79.815, 80.847, 84.626, 87.074, 86.139, 79.961, 74.268 };
-        internal static readonly double[] SurfaceLandPct = { 83.622, 57.888, 48.661, 57.616, 73.181, 85.252, 76.328, 64.570, 56.018 };
+        // near-surface RH (%) per band, sigma 0.995 (~40 m; NCEP-1 has no 2 m RH: its 2 m q is the lowest layer's), MAM+SON, x e_w / e_mix
+        // of air.sig995
+        internal static readonly double[] SurfaceOceanPct = { 80.910, 80.294, 79.815, 80.847, 84.632, 87.285, 88.896, 88.867, 87.911 };
+        internal static readonly double[] SurfaceLandPct = { 83.622, 57.888, 48.671, 57.754, 73.350, 86.174, 86.023, 78.867, 70.915 };
 
         // the reference tables (Earth); D-MOD-1 keys them per body
         internal static readonly ClimateTable Reference = new ClimateTable();
