@@ -60,7 +60,13 @@ namespace ReDefinition.Atmospheres.Regime
         internal double Ut { get; private set; } = double.NaN;
         internal int Dispatches { get; private set; }
 
-        internal WarpTierGpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int buffers = 1)
+        // whether the body's tables (water, h_eff, the generator column) are this tier's own; false: the RDF host's (D-P21-6 (2), as CLEAN-1
+        // did for RegimeI1Gpu: one upload per body, released by the RDF host)
+        private readonly bool ownsTables;
+
+        // tables: the RDF host of the same body (GeneratorI1Host.Rdf), whose read-only tables the tier reads; null uploads its own
+        internal WarpTierGpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int buffers = 1,
+            RdfGridGpu tables = null)
         {
             if (buffers < 1) throw new ArgumentOutOfRangeException("buffers");
             i1 = new ComputeBuffer[buffers];
@@ -75,17 +81,29 @@ namespace ReDefinition.Atmospheres.Regime
             heads = new ComputeBuffer(RdfPackLayout.TemplateCap, 16);
             latLon = new ComputeBuffer(Texels, 8);
             latLon.SetData(WarpTierGrid.LatLonTable(gridN));
-            water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
-            water.SetData(b.Water ?? new float[1]);
-            heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
-            heff.SetData(b.HEff ?? new float[1]);
+            ownsTables = tables == null;
+            if (ownsTables)
+            {
+                water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
+                water.SetData(b.Water ?? new float[1]);
+                heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
+                heff.SetData(b.HEff ?? new float[1]);
+                column = RdfGridGpu.ColumnBuffer(b);
+                columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
+                columnCells = RdfGridGpu.ColumnCellsBuffer(b);
+            }
+            else
+            {
+                water = tables.WaterBuffer;
+                heff = tables.HEffBuffer;
+                column = tables.ColumnNodes;
+                columnAxes = tables.ColumnAxes;
+                columnCells = tables.ColumnCells;
+            }
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
             compVec = RdfGridGpu.CompVectors(b);
-            column = RdfGridGpu.ColumnBuffer(b);
-            columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
-            columnCells = RdfGridGpu.ColumnCellsBuffer(b);
             columnLat = b.Column.LatRows;
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
@@ -101,8 +119,11 @@ namespace ReDefinition.Atmospheres.Regime
         {
             get
             {
-                long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)water.count * 4 + (long)heff.count * 4
-                         + (long)i1[0].count * 4 * i1.Length;
+                // the shared tables count with the RDF host (once)
+                long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length;
+                if (ownsTables)
+                    n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
+                         + (long)columnCells.count * columnCells.stride;
                 return n / 1048576.0;
             }
         }
@@ -172,7 +193,8 @@ namespace ReDefinition.Atmospheres.Regime
 
         public void Dispose()
         {
-            foreach (ComputeBuffer x in new[] { slot, heads, latLon, water, heff, column, columnAxes, columnCells }) if (x != null) x.Release();
+            foreach (ComputeBuffer x in ownsTables ? new[] { slot, heads, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, heads, latLon })
+                if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
                 if (i1[k] != null) i1[k].Release();
             slot = heads = latLon = water = heff = column = columnAxes = columnCells = null;
@@ -214,7 +236,9 @@ namespace ReDefinition.Atmospheres.Regime
         internal int CellOverflowFrames { get; private set; }
         internal IList<WeatherEntity> Rotating { get { return rotating; } }
 
-        internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices)
+        // generator: the same body's GeneratorI1Host, whose RDF host's tables the tier reads (D-P21-6 (2)); null: the tier uploads its own
+        internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices,
+            GeneratorI1Host generator = null)
         {
             if (body == null) throw new ArgumentNullException("body");
             Slices = Math.Max(1, slices);
@@ -223,7 +247,7 @@ namespace ReDefinition.Atmospheres.Regime
             worker = new WarpTierWorker(workerSkeleton) { Prefetching = false };
             try
             {
-                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held);
+                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null);
             }
             catch
             {
