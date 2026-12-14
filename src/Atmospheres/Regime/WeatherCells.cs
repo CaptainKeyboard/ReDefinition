@@ -53,8 +53,27 @@ namespace ReDefinition.Atmospheres.Regime
     internal sealed class WeatherCellList
     {
         internal const double BucketS = RdfGrid.RasterSpacing;
-        // P2-v4 6: "buffer 1 024 x 64 B"
-        internal const int Capacity = 1024;
+        // THE SOURCED CELL COUNT (D-P21-2; D-P20-3 (2) "the cell count gets a sourced density"; P2-v4 6 "Cap from WP0's sourced count"):
+        // [SRC] Mezuman, Price & Galanti 2014, Environ. Res. Lett. 9, 124023 (doi:10.1088/1748-9326/9/12/124023), Abstract and section 3:
+        // the mean number of thunderstorm cells active on Earth at any time is "around 1050 per hour" (2012; WWLLN lightning clusters on
+        // 0.15 deg x 1 h), "varying from around 840 at 03UTC to 1150 storms at 19UTC"; a LOWER BOUND (WWLLN detection efficiency ~11 %,
+        // section 2: "will be significantly increased in the future"). The older estimate ~1 800 (Brooks 1925: 16 million storms a year
+        // lasting about an hour; NOAA JetStream "as many as 2,000 thunderstorms") is the upper reference. Earth's surface 5.10e14 m^2 [SRC
+        // textbook]. A body's count = the Earth count x its reference-equivalent area 4 pi (R s_h)^2 / Earth's (body-generic).
+        // The cell process's density (ObjectsPerDomain at full drive) is NOT fitted to these counts; they bound its result (P21 test).
+        internal const double GlobalCellsMinE = 840.0, GlobalCellsMeanE = 1050.0, GlobalCellsUpperE = 1800.0, EarthAreaE = 5.10e14;
+
+        // the Earth count scaled to this body's reference-equivalent area
+        internal double SourcedCount(double globalCellsE)
+        {
+            double r = body.RadiusM * body.Sh;
+            return globalCellsE * 4.0 * Math.PI * r * r / EarthAreaE;
+        }
+
+        // THE BUFFER (P2-v4 6 "buffer 1 024 x 64 B", sized there from an unsourced "~200 cells and systems"; D-P21-2: sized from the source):
+        // [CLAUDE] the next power of two above the upper sourced count (1 800 cells on an Earth-sized reference area) plus the catalogue's
+        // organised systems (~60): 2 048 x 64 B = 128 KB (uploads stay KB-sized). The overflow row stays (Overflow; never a silent cut).
+        internal const int Capacity = 2048;
         internal const double Quantum = 1024.0;
         // [P2-v4 line 85, "verify" in the plan] deep-convective weather cells live 30-60 min real time (reference; / s_tc)
         internal const double LifeMinE = 1800.0, LifeMaxE = 3600.0;

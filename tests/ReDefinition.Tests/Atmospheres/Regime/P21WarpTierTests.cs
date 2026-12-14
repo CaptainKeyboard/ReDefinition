@@ -158,6 +158,38 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             Assert.IsTrue(skipped > 0, "the bound rejects somewhere");
         }
 
+        // D-P21-2: THE ALIVE DEEP-CELL COUNT AGAINST THE SOURCE (Mezuman, Price & Galanti 2014: >= 840..1 150 cells alive on Earth, a lower
+        // bound; Brooks 1925 ~1 800 the upper reference), scaled to Kerbin's reference-equivalent area; and no overflow of the buffer at 12
+        // random UTs over 240 Kerbin days
+        [TestMethod]
+        public void TheAliveCellCountLiesInTheSourcedBandWithoutOverflow()
+        {
+            Skel s0 = P19RdfTests.Kerbin();
+            double lo = 0.0, hi = 0.0, sum = 0.0;
+            int n = 0, minDeep = int.MaxValue, maxDeep = 0, maxAll = 0;
+            foreach (double ut in P19RdfTests.KeyUts(12, 66))
+            {
+                var sk = new Skel(s0.Body);
+                var cl = new WeatherCellList(sk);
+                cl.At(ut, sk.At(ut));
+                int deep = 0;
+                for (int i = 0; i < cl.Count; i++) if (cl.Cells[i].Kind == WeatherCellKind.DeepCell) deep++;
+                lo = cl.SourcedCount(WeatherCellList.GlobalCellsMinE);
+                hi = cl.SourcedCount(WeatherCellList.GlobalCellsUpperE);
+                Assert.AreEqual(0, cl.Overflow, "no cell beyond the buffer at UT " + ut);
+                minDeep = Math.Min(minDeep, deep);
+                maxDeep = Math.Max(maxDeep, deep);
+                maxAll = Math.Max(maxAll, cl.Count);
+                sum += deep;
+                n++;
+            }
+            Console.WriteLine("deep cells alive: min " + minDeep + ", mean " + (sum / n).ToString("0") + ", max " + maxDeep + "; list max " + maxAll
+                              + "; sourced band " + lo.ToString("0") + " (lower bound, 03 UTC) .. " + hi.ToString("0") + " (Brooks)");
+            Assert.IsTrue(minDeep >= lo, "at or above the sourced lower bound");
+            Assert.IsTrue(maxDeep <= hi, "at or below the upper reference");
+            Assert.IsTrue(maxAll <= WeatherCellList.Capacity);
+        }
+
         // D-P21-1 item 4: the pack pool (several threads, each its own skeleton) gives the same packs as one thread
         [TestMethod]
         public void ThePackPoolGivesTheSamePacksAsOneThread()

@@ -158,7 +158,7 @@ namespace ReDefinition.Atmospheres.Regime
         internal double ShownUt { get; private set; } = double.NaN;
         internal double LastCpuMs { get; private set; } = double.NaN;
         internal int Frames { get; private set; }
-        // THE OVERFLOW ROW (D-P21-1 item 3; D-P20-3 (2) "an overflow row"): cells beyond the 1 024 buffer in the shown frame (deep cells cut,
+        // THE OVERFLOW ROW (D-P21-1 item 3; D-P20-3 (2) "an overflow row"): cells beyond the buffer (WeatherCellList.Capacity) in the shown frame (deep cells cut,
         // never a system; WeatherCellList.At's fixed order) and the frames that had any; never silent
         internal int CellOverflow { get; private set; }
         internal int CellOverflowFrames { get; private set; }
