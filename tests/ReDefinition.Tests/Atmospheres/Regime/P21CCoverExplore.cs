@@ -17,13 +17,17 @@ using ReDefinition.Tests.Atmospheres.MoistureTests;
 namespace ReDefinition.Tests.Atmospheres.RegimeTests
 {
     // S0 P21C COVER PACKAGE: THE PER-BAND COVER TABLE against CALIPSO-GOCCP (D-REAL-1 (1); P2-v4 T1 "low/mid/high cover per 10-degree band
-    // (CALIPSO-GOCCP classes) > 0.05 off"; P14-TARGETS T1-2 band values). Measurement only (category Explore, not gated); production code
-    // is read, never changed. Output: the console and, when P21C_OUT is set, that file.
+    // (CALIPSO-GOCCP classes) > 0.05 off"; P14-TARGETS T1-2 band values) AND THE MOISTURE GATE (D-P21C-1 (1); P21C-APPROACH2-CHECK F6).
+    // Measurement only (category Explore, not gated); production code is read, never changed. Output: the console and, when P21C_OUT is
+    // set, that file. P21C_KEYS overrides the number of key UTs (default 16).
     // THE PRODUCT MEASURED: the gridded RDF at trajectory density 1/9 (D-RDF-3), its DOUBLE reference (RdfTrace over RdfGridField over CPU
     //   rasters), upsampled to the grid-L0 texel by the production bilinear (RdfGrid.Upsample), then RegimeTexel.Diagnose at the texel
     //   centre. So the 1/9 density cover bias (D-RDF-3) is inside the numbers.
     // THE SAMPLE: per key UT, per 10-degree |lat| band and hemisphere, PerBand points uniform in AREA inside the band (sin(lat) uniform,
     //   lon uniform), each read at its grid-L0 texel (L0Cube.TexelAt). Band means are therefore area means (L0Cube texels are not equal-area).
+    // THE INTERVAL (F6): the texels of one key UT are correlated (one synoptic state), so the band mean's 95 % interval is a BOOTSTRAP OVER
+    //   THE KEY UTs (2 000 resamples of the keys with replacement, percentile interval). A cell PASSES on its point value (|d| <= 0.05, the
+    //   P2 T1 bar); it is printed "sure" when its whole interval lies inside the bar and "sure miss" when its whole interval lies outside.
     // THE MEASURE (G3-CHECK 2): CALIPSO-GOCCP counts a profile in EVERY class in which the lidar DETECTS a cloudy bin (Chepfer et al. 2010,
     //   preprint p. 6 section 2b (i)); the lidar is "fully attenuated" below a cumulative optical depth "on the order of 3" from the top
     //   (ibid. p. 15). So the column's independent parts (Cb, Cu, the high layer, Ns or else the low and mid layers at random: the column
@@ -31,16 +35,22 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     //   in-cloud optical depth (I1 tau_E, spread evenly over each part's depth) reaches AttenuationTau; a class is cloudy if a detected
     //   cloudy bin lies in it (class bounds 3.2 / 6.5 km reference: the GOCCP page, P14 T1-2). Both ends are printed beside it (no
     //   attenuation = layer presence; full attenuation below the topmost part).
+    // THE MOISTURE GATE (F6): per band and level the texel-mean RDF arrival as r = q / q_s,mix (the ONE saturation reference of the closure,
+    //   IFS mixed phase) against NCEP-1's band-mean RH on the same reference, read at the level's own pressure in the code's column and
+    //   blended per texel by its water share (the water-share-weighted reference). The NCEP table is the probe's own copy (NcepMix*, from
+    //   rhclim2.py: NCEP-1 rhum, whose phase is water, times e_w / e_mix of the monthly T; MAM+SON 1991-2020, symmetrised), independent of
+    //   the production tables. Bar +-0.05 [CLAUDE, D-P21C-1].
     [TestClass]
     public class P21CCoverExplore
     {
-        private const int Keys = 4, PerBand = 60, Bands = 9;
+        private const int PerBand = 60, Bands = 9, Boot = 2000;
         // CH10 p. 15: "the lidar signal is fully attenuated below 8 km ..., meaning that the mean cloud optical depth between 8 and 17 km is
         // typically on the order of 3" [SRC]
         private const double AttenuationTau = 3.0;
         private const double ClassLowTopE = 3200.0, ClassMidTopE = 6500.0, BinE = 50.0, ColumnTopE = 12000.0;
         private const int Ci = 0, Cc = 1, Cs = 2, Ac = 3, As = 4, Ns = 5, Sc = 6, St = 7, Cu = 8, Cb = 9;
         private static readonly string[] Genus = { "Ci", "Cc", "Cs", "Ac", "As", "Ns", "Sc", "St", "Cu", "Cb" };
+        private static readonly string[] ClassName = { "total", "low", "mid", "high" };
 
         // P14-TARGETS T1-2 band values (GOCCP v3.1.2 MAM+SON, symmetrised): total, low, mid, high
         private static readonly double[,] Goccp =
@@ -50,6 +60,31 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             { 0.580, 0.383, 0.238, 0.174 },
         };
 
+        // NCEP-1 RH (%) on the mixed-phase reference [level 1000..300 hPa, band 0-10..80-90], ocean / land (rhclim2.py "THE TABLE")
+        private static readonly double[] NcepHpa = { 1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0 };
+        private static readonly double[] NcepMixOcean =
+        {
+            81.464, 81.125, 80.938, 81.641, 85.129, 87.369, 88.072, 85.560, 82.217,
+            76.371, 74.987, 74.276, 76.397, 82.071, 86.792, 82.343, 73.268, 68.444,
+            68.982, 59.848, 52.948, 54.648, 62.676, 74.070, 76.380, 73.569, 73.657,
+            50.147, 38.911, 33.407, 41.892, 56.180, 69.674, 73.575, 72.720, 70.279,
+            42.634, 33.012, 30.445, 41.241, 57.372, 70.526, 73.169, 70.415, 64.910,
+            39.432, 30.369, 32.153, 46.623, 63.034, 72.485, 72.181, 68.814, 60.139,
+            36.186, 32.916, 40.417, 54.132, 65.078, 67.048, 61.268, 52.639, 40.463,
+            60.641, 57.599, 64.822, 73.118, 71.424, 57.598, 42.762, 29.583, 18.429,
+        };
+        private static readonly double[] NcepMixLand =
+        {
+            83.297, 57.838, 48.539, 57.327, 73.082, 85.589, 81.596, 72.481, 65.508,
+            74.741, 53.255, 45.435, 54.525, 70.082, 82.250, 78.111, 68.487, 61.289,
+            69.523, 51.452, 44.028, 50.613, 63.172, 73.467, 72.596, 67.174, 56.780,
+            63.417, 52.427, 41.562, 41.418, 52.296, 66.666, 65.536, 62.665, 51.638,
+            54.439, 43.140, 35.554, 38.525, 53.061, 68.269, 65.975, 57.458, 48.868,
+            48.149, 29.699, 27.717, 37.685, 55.776, 69.448, 66.736, 57.423, 48.400,
+            44.076, 27.667, 28.481, 41.369, 59.283, 67.583, 61.574, 48.367, 39.049,
+            62.786, 42.685, 42.352, 53.517, 62.522, 59.467, 41.521, 26.984, 16.645,
+        };
+
         private static string F(double v, string fmt = "0.000") { return v.ToString(fmt, CultureInfo.InvariantCulture); }
 
         private static double Clamp01(double x) { return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x); }
@@ -57,14 +92,52 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         private sealed class Row
         {
             internal int Band, Key;
-            internal double LatDeg, Water;
+            internal double LatDeg, Water, HE;
             internal readonly double[] Rh = new double[3];
+            // r = q / q_s,mix per level (the moisture gate's and the closure's quantity) and NCEP's value at the same pressure and water
+            internal readonly double[] R = new double[3], Ncep = new double[3];
             internal I1Record Rec;
             internal double Total;
             internal readonly double[] Lidar = new double[3], NoAtt = new double[3], FullAtt = new double[3];
+            // the cell values 0 total, 1-3 lidar low / mid / high
+            internal double Cell(int q) { return q == 0 ? Total : Lidar[q - 1]; }
         }
 
         private static int ClassOf(double zE) { return zE < ClassLowTopE ? 0 : (zE < ClassMidTopE ? 1 : 2); }
+
+        // NCEP's RH (0..1, mixed phase) at |lat| (band centres, linear), pressure (linear between levels, clamped) and water share
+        internal static double NcepRh(double latRad, double pHpa, double water)
+        {
+            int b0, b1, l0, l1;
+            double tb, tl;
+            ClimateTable.BandWeights(latRad, out b0, out b1, out tb);
+            LevelWeights(pHpa, out l0, out l1, out tl);
+            Func<int, double> v = i => NcepMixLand[i] + (NcepMixOcean[i] - NcepMixLand[i]) * Clamp01(water);
+            double a = v(l0 * Bands + b0) + (v(l0 * Bands + b1) - v(l0 * Bands + b0)) * tb;
+            double c = v(l1 * Bands + b0) + (v(l1 * Bands + b1) - v(l1 * Bands + b0)) * tb;
+            return 0.01 * (a + (c - a) * tl);
+        }
+
+        private static void LevelWeights(double p, out int l0, out int l1, out double t)
+        {
+            if (p >= NcepHpa[0]) { l0 = l1 = 0; t = 0.0; return; }
+            for (int l = 1; l < NcepHpa.Length; l++)
+                if (p >= NcepHpa[l])
+                {
+                    l0 = l - 1;
+                    l1 = l;
+                    t = (NcepHpa[l0] - p) / (NcepHpa[l0] - NcepHpa[l1]);
+                    return;
+                }
+            l0 = l1 = NcepHpa.Length - 1;
+            t = 0.0;
+        }
+
+        // the RDF's saturation q over the mixed-phase q_s at (lat, zE) in the code's column: turns the RDF's RH into r = q / q_s,mix
+        internal static double RdfToMix(double latRad, double zE)
+        {
+            return RdfReference.SaturationQ(latRad, zE) / RegimeDiagnosis.QsRef(RdfReference.TemperatureK(latRad, zE), RdfReference.PressureHpa(latRad, zE));
+        }
 
         // THE LIDAR VIEW of one record (see the class comment). Parts: 0 Cb, 1 Cu, 2 high layer, 3 Ns, 4 low layer, 5 mid layer; the low and
         // mid layers only outside Ns (their amounts / (1 - Ns), as the column rule), the rest independent.
@@ -103,14 +176,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 for (int q = 0; q < 6; q++)
                 {
                     bool on = (mask & (1 << q)) != 0;
-                    double pq = p[q];
-                    if (q == 4 || q == 5)
-                    {
-                        if (nsOn) continue;
-                        pr *= on ? pq : 1.0 - pq;
-                    }
-                    else if (q == 3) pr *= on ? pq : 1.0 - pq;
-                    else pr *= on ? pq : 1.0 - pq;
+                    if ((q == 4 || q == 5) && nsOn) continue;
+                    pr *= on ? p[q] : 1.0 - p[q];
                 }
                 if (!(pr > 0.0)) continue;
                 Array.Clear(ext, 0, nb);
@@ -149,14 +216,59 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             }
         }
 
+        // the band mean of f and its bootstrap interval over the key UTs (percentile, 95 %)
+        private static void BandStat(Row[] br, int keys, Func<Row, double> f, Random rng, out double mean, out double lo, out double hi)
+        {
+            var sum = new double[keys];
+            var cnt = new int[keys];
+            foreach (Row r in br)
+            {
+                sum[r.Key] += f(r);
+                cnt[r.Key]++;
+            }
+            mean = sum.Sum() / Math.Max(1, cnt.Sum());
+            var bs = new double[Boot];
+            for (int b = 0; b < Boot; b++)
+            {
+                double s = 0.0;
+                int n = 0;
+                for (int k = 0; k < keys; k++)
+                {
+                    int j = rng.Next(keys);
+                    s += sum[j];
+                    n += cnt[j];
+                }
+                bs[b] = s / Math.Max(1, n);
+            }
+            Array.Sort(bs);
+            lo = bs[(int)(0.025 * Boot)];
+            hi = bs[(int)(0.975 * Boot) - 1];
+        }
+
+        private static string Histogram(IEnumerable<double> values)
+        {
+            // bins of 0.1 from 0 to 1.2, the last open (>= 1.2): shares
+            var h = new int[13];
+            int n = 0;
+            foreach (double v in values)
+            {
+                int i = (int)Math.Floor(v * 10.0);
+                h[i < 0 ? 0 : (i > 12 ? 12 : i)]++;
+                n++;
+            }
+            return string.Join(" ", h.Select(c => F(c / (double)Math.Max(1, n), "0.00")));
+        }
+
         [TestMethod, TestCategory("Explore")]
         public void TheCoverPerBandAgainstGoccp()
         {
+            string ke = Environment.GetEnvironmentVariable("P21C_KEYS");
+            int keys = string.IsNullOrEmpty(ke) ? 16 : int.Parse(ke, CultureInfo.InvariantCulture);
             Skeleton s = P19RdfTests.Kerbin();
             SkeletonBody b = s.Body;
             double lv = CoverUnion.DecorrelationLengthM(b.Sheet);
             double sv = b.Sv;
-            double[] keyUts = P19RdfTests.KeyUts(Keys, 2121);
+            double[] keyUts = P19RdfTests.KeyUts(keys, 2121);
             var rows = new List<Row>();
             var o = new StringBuilder();
             Action<string> W = line =>
@@ -164,20 +276,20 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 Console.WriteLine(line);
                 o.AppendLine(line);
             };
-            for (int k = 0; k < Keys; k++)
+            for (int k = 0; k < keys; k++)
             {
                 double ut = keyUts[k];
                 var rng = new Random(2121 + k);
                 var pts = new List<Row>();
+                var lons = new List<double>();
                 for (int bnd = 0; bnd < Bands; bnd++)
                     for (int hemi = 0; hemi < 2; hemi++)
                         for (int i = 0; i < PerBand; i++)
                         {
                             double s0 = Math.Sin(bnd * 10.0 * Math.PI / 180.0), s1 = Math.Sin((bnd + 1) * 10.0 * Math.PI / 180.0);
                             double lat = Math.Asin(s0 + rng.NextDouble() * (s1 - s0)) * 180.0 / Math.PI * (hemi == 0 ? 1.0 : -1.0);
-                            double lon = rng.NextDouble() * 360.0 - 180.0;
                             pts.Add(new Row { Band = bnd, Key = k, LatDeg = lat, Rec = new I1Record() });
-                            pts[pts.Count - 1].Water = lon; // temporarily the longitude
+                            lons.Add(rng.NextDouble() * 360.0 - 180.0);
                         }
                 var cache = new RdfGridRasterCache(s);
                 var cpu = new RdfGridCpu(s, ut, cache.Get);
@@ -185,13 +297,20 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 Parallel.For(0, pts.Count, () => new SkeletonSample(), (i, ls, sc) =>
                 {
                     Row r = pts[i];
-                    int texel = L0Cube.TexelAt(r.LatDeg, r.Water);
+                    int texel = L0Cube.TexelAt(r.LatDeg, lons[i]);
                     double la, lo;
                     P19RdfTests.Arrival(texel, out la, out lo);
-                    for (int m = 0; m < 3; m++) r.Rh[m] = Clamp01(cpu.TexelDouble(texel, m));
+                    r.Water = b.WaterAt(la, lo);
+                    r.HE = Math.Max(0.0, b.HEffAt(la, lo) * sv);
+                    for (int m = 0; m < 3; m++)
+                    {
+                        r.Rh[m] = Clamp01(cpu.TexelDouble(texel, m));
+                        double z = RdfReference.ArrivalHeightE(m, r.HE);
+                        r.R[m] = r.Rh[m] * RdfToMix(la, z);
+                        r.Ncep[m] = NcepRh(la, RdfReference.PressureHpa(la, z), r.Water);
+                    }
                     RegimeTexel.Diagnose(s, snap, la, lo, r.Rh[0], r.Rh[1], r.Rh[2], sc, r.Rec, lv);
                     r.LatDeg = la * 180.0 / Math.PI;
-                    r.Water = b.WaterAt(la, lo);
                     r.Total = r.Rec["total_cover"];
                     LidarView(r.Rec, sv, AttenuationTau, r.Lidar, r.NoAtt, r.FullAtt);
                     return sc;
@@ -201,49 +320,100 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 cache.Clear();
             }
 
-            W("P21C cover per band: " + rows.Count + " texels (" + Keys + " key UTs, seed 2121, " + PerBand + " per band and hemisphere, area-uniform), gridded RDF 1/9 double "
-              + "reference, production diagnosis; s_v " + F(sv, "0.00") + ", L_v body " + F(lv, "0") + " m; lidar attenuation tau " + F(AttenuationTau, "0.0"));
-            W("band   | total  GOCCP  d     | low    GOCCP  d     | mid    GOCCP  d     | high   GOCCP  d     | low no-att/full | mid no-att/full | RH l/m/h        | Sc    St    Cu    Cb    Ns   | water");
-            int pass = 0, judged = 0;
+            W("P21C cover per band: " + rows.Count + " texels (" + keys + " key UTs, seed 2121, " + PerBand + " per band and hemisphere, area-uniform), gridded RDF 1/9 double "
+              + "reference, production diagnosis; s_v " + F(sv, "0.00") + ", L_v body " + F(lv, "0") + " m; lidar attenuation tau " + F(AttenuationTau, "0.0")
+              + "; 95 % intervals: bootstrap over the key UTs (" + Boot + ")");
+            W("band   | total [95%]         GOCCP  d       | low [95%]           GOCCP  d       | mid [95%]           GOCCP  d       | high [95%]          GOCCP  d       | low no-att/full | mid no-att/full | Sc    St    Cu    Cb    Ns   | water");
+            int pass = 0, judged = 0, sure = 0, sureMiss = 0;
             var fails = new List<string>();
             double gT = 0, gL = 0, gM = 0, gH = 0, wsum = 0;
+            var brng = new Random(77);
             for (int bnd = 0; bnd < Bands; bnd++)
             {
                 Row[] br = rows.Where(r => r.Band == bnd).ToArray();
-                double t = br.Average(r => r.Total), l = br.Average(r => r.Lidar[0]), m = br.Average(r => r.Lidar[1]), h = br.Average(r => r.Lidar[2]);
-                double[] v = { t, l, m, h };
-                var d = new double[4];
-                for (int q = 0; q < 4; q++) d[q] = v[q] - Goccp[bnd, q];
                 bool judge = bnd < 7;
-                string flags = "";
+                var line = new StringBuilder(((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6));
+                var v = new double[4];
                 for (int q = 0; q < 4; q++)
                 {
-                    bool ok = Math.Abs(d[q]) <= 0.05;
+                    double mean, lo, hi;
+                    int qq = q;
+                    BandStat(br, keys, r => r.Cell(qq), brng, out mean, out lo, out hi);
+                    v[q] = mean;
+                    double g = Goccp[bnd, q], d = mean - g;
+                    bool ok = Math.Abs(d) <= 0.05;
+                    bool inside = lo >= g - 0.05 && hi <= g + 0.05, outside = hi < g - 0.05 || lo > g + 0.05;
                     if (judge)
                     {
                         judged++;
                         if (ok) pass++;
-                        else fails.Add((bnd * 10) + "-" + (bnd * 10 + 10) + " " + new[] { "total", "low", "mid", "high" }[q] + " " + F(d[q], "+0.000;-0.000"));
+                        else fails.Add((bnd * 10) + "-" + (bnd * 10 + 10) + " " + ClassName[q] + " " + F(d, "+0.000;-0.000"));
+                        if (inside) sure++;
+                        if (outside) sureMiss++;
                     }
-                    flags += ok ? " " : "*";
+                    line.Append(" | " + F(mean) + " [" + F(lo) + "," + F(hi) + "] " + F(g) + " " + F(d, "+0.00;-0.00") + (ok ? (inside ? "  " : "~ ") : (outside ? "**" : "* ")));
                 }
-                Func<int, double> gm = g => br.Average(r => (double)r.Rec.Amount[g]);
-                W(((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6) + " | " + F(t) + "  " + F(Goccp[bnd, 0]) + " " + F(d[0], "+0.00;-0.00") + flags[0] + " | " + F(l) + "  " + F(Goccp[bnd, 1]) + " "
-                  + F(d[1], "+0.00;-0.00") + flags[1] + " | " + F(m) + "  " + F(Goccp[bnd, 2]) + " " + F(d[2], "+0.00;-0.00") + flags[2] + " | " + F(h) + "  " + F(Goccp[bnd, 3]) + " "
-                  + F(d[3], "+0.00;-0.00") + flags[3] + " | " + F(br.Average(r => r.NoAtt[0]), "0.00") + " / " + F(br.Average(r => r.FullAtt[0]), "0.00") + "     | "
-                  + F(br.Average(r => r.NoAtt[1]), "0.00") + " / " + F(br.Average(r => r.FullAtt[1]), "0.00") + "     | " + F(br.Average(r => r.Rh[0]), "0.00") + "/" + F(br.Average(r => r.Rh[1]), "0.00")
-                  + "/" + F(br.Average(r => r.Rh[2]), "0.00") + "  | " + F(gm(Sc)) + " " + F(gm(St)) + " " + F(gm(Cu)) + " " + F(gm(Cb)) + " " + F(gm(Ns)) + " | " + F(br.Average(r => r.Water), "0.00")
-                  + (judge ? "" : "  (not judged: P2 T1 70-90 'not resolved')"));
+                Func<int, double> gm = gg => br.Average(r => (double)r.Rec.Amount[gg]);
+                line.Append(" | " + F(br.Average(r => r.NoAtt[0]), "0.00") + " / " + F(br.Average(r => r.FullAtt[0]), "0.00") + "     | "
+                            + F(br.Average(r => r.NoAtt[1]), "0.00") + " / " + F(br.Average(r => r.FullAtt[1]), "0.00") + "     | " + F(gm(Sc)) + " " + F(gm(St)) + " "
+                            + F(gm(Cu)) + " " + F(gm(Cb)) + " " + F(gm(Ns)) + " | " + F(br.Average(r => r.Water), "0.00") + (judge ? "" : "  (not judged: P2 T1 70-90 'not resolved')"));
+                W(line.ToString());
                 double wb = Math.Sin((bnd + 1) * 10.0 * Math.PI / 180.0) - Math.Sin(bnd * 10.0 * Math.PI / 180.0);
-                gT += wb * t;
-                gL += wb * l;
-                gM += wb * m;
-                gH += wb * h;
+                gT += wb * v[0];
+                gL += wb * v[1];
+                gM += wb * v[2];
+                gH += wb * v[3];
                 wsum += wb;
             }
+            W("  (flags: ' ' pass with the interval inside the bar, '~' pass on the point value only, '*' miss on the point value, '**' miss with the interval outside the bar)");
             W("global (band means area-weighted): total " + F(gT / wsum) + " (T1-1 0.68), low " + F(gL / wsum) + " (0.372), mid " + F(gM / wsum) + " (0.182), high " + F(gH / wsum) + " (0.329)");
-            W("judged 0-70 deg: " + pass + " of " + judged + " within 0.05; misses: " + (fails.Count == 0 ? "none" : string.Join(", ", fails)));
+            W("judged 0-70 deg: " + pass + " of " + judged + " within 0.05 (" + sure + " with the whole interval inside, " + sureMiss + " misses with the whole interval outside); misses: "
+              + (fails.Count == 0 ? "none" : string.Join(", ", fails)));
+
+            // ---- THE MOISTURE GATE: RDF r = q / q_s,mix against NCEP (mixed phase), per band and level, water-weighted per texel
+            W("");
+            W("MOISTURE GATE (RDF r = q/q_s,mix at the level's arrival vs NCEP-1 RH_mix at the same pressure, water-weighted; bar +-0.05):");
+            W("band   | low RDF [95%]        NCEP   d       | mid RDF [95%]        NCEP   d       | high RDF [95%]       NCEP   d       | RH_rdf l/m/h (RDF's own RH)");
+            int gatePass = 0, gateN = 0;
+            for (int bnd = 0; bnd < Bands; bnd++)
+            {
+                Row[] br = rows.Where(r => r.Band == bnd).ToArray();
+                var line = new StringBuilder(((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6));
+                for (int m = 0; m < 3; m++)
+                {
+                    double mean, lo, hi;
+                    int mm = m;
+                    BandStat(br, keys, r => r.R[mm], brng, out mean, out lo, out hi);
+                    double nc = br.Average(r => r.Ncep[mm]), d = mean - nc;
+                    bool ok = Math.Abs(d) <= 0.05;
+                    if (bnd < 7)
+                    {
+                        gateN++;
+                        if (ok) gatePass++;
+                    }
+                    line.Append(" | " + F(mean) + " [" + F(lo) + "," + F(hi) + "] " + F(nc) + " " + F(d, "+0.00;-0.00") + (ok ? "  " : "* "));
+                }
+                line.Append(" | " + F(br.Average(r => r.Rh[0]), "0.00") + "/" + F(br.Average(r => r.Rh[1]), "0.00") + "/" + F(br.Average(r => r.Rh[2]), "0.00"));
+                W(line.ToString());
+            }
+            W("moisture gate 0-70 deg: " + gatePass + " of " + gateN + " band-levels within 0.05");
+
+            // ---- per-level histograms (0-70 deg): RH_rdf (the RDF's own RH) and r = q / q_s,mix, bins of 0.1 from 0 to 1.2 (last >= 1.2)
+            W("");
+            W("HISTOGRAMS per band and level, shares per bin [0,0.1) ... [1.1,1.2) [>=1.2]:");
+            for (int bnd = 0; bnd < 7; bnd++)
+            {
+                Row[] br = rows.Where(r => r.Band == bnd).ToArray();
+                for (int m = 0; m < 3; m++)
+                {
+                    int mm = m;
+                    W(((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6) + " " + new[] { "low ", "mid ", "high" }[m] + " RH_rdf " + Histogram(br.Select(r => r.Rh[mm]))
+                      + " | r_mix " + Histogram(br.Select(r => r.R[mm])));
+                }
+            }
+
             // the low regimes over water: Cu-dominated (Cu > Sc + St and low cloud > 0.05) and Sc/St-dominated texels per band
+            W("");
             W("low regime over water (water > 0.5): share of texels Cu-dominated / Sc+St-dominated (low cloud > 0.05)");
             for (int bnd = 0; bnd < Bands; bnd++)
             {
