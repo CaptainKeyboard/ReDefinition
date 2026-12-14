@@ -245,6 +245,159 @@ namespace ReDefinition.Atmospheres.Regime
         }
     }
 
+    // THE WARP TIER'S STATES ON A STRIDED LATTICE (P21, D-P21-4; owner requirement D-P21-3 "the clouds must move smoothly; a positional
+    // lag of a few hours at 100 000x is irrelevant"; DEVIATES from D-P18-2 "per lattice snapshot" in class W only, named): in W a tier
+    // STATE exists only at lattice UTs k x 600 s with k a multiple of 2^m (the stride). Each state is the full tier at that UT: the catalogue
+    // with its own exact mass balance (Skeleton.At), the cell list at that UT (the same list as R0's at that UT, R38), the GPU diagnosis.
+    // A state is a pure function of its UT, so the stride changes which states are built, never their content.
+    // THE STRIDE RULE: the smallest m (0..MaxStrideExp) with  stateCpuMs x rate / (Fps x 600 x 2^m) <= WShareMs  (the worker's load per
+    // frame within P2 T2's W share) and with at least SlicesMin frames per stride interval (the GPU slices of a state fit into it); if no m
+    // meets the share, the smallest m whose load stays <= KeepPaceMs (one worker core per frame: the states keep pace, the share missed).
+    // stateCpuMs is the worker's measured cost of the last state (the machine's own number; pace on slower machines, P10-v4 2.2 X9).
+    // THE RING (the W-state double buffer, D-P21-4): Held = 3 slots: the bracket (a, b) both complete, and one being built. A reader takes a
+    // bracket only of complete states (TryBracket): no partial or sliced state is ever read. The field's blend between them is the
+    // consumer's (not built in P21).
+    internal sealed class WarpTierPlan
+    {
+        internal const int Held = 3;
+        internal const int MaxStrideExp = 12;
+        // [P2-v4 T2] F2's share in class W per body per frame; [P10-v4 2.2] the 48 fps base; one worker core = 1 000 ms per real s / 48
+        internal const double WShareMs = 1.3, Fps = 48.0, KeepPaceMs = 1000.0 / 48.0;
+        internal const double LatticeS = WarpTierBuilder.LatticeS;
+
+        private readonly double[] ut = { double.NaN, double.NaN, double.NaN };
+        private readonly bool[] ready = new bool[Held];
+        private int building = -1;
+
+        internal int StrideExp { get; private set; }
+        internal double StrideS { get { return LatticeS * (1L << StrideExp); } }
+        internal int SlicesMin { get; private set; }
+
+        internal WarpTierPlan(int slicesMin)
+        {
+            SlicesMin = Math.Max(1, slicesMin);
+        }
+
+        // the load per frame (ms) of a stride exponent m at a rate, for a state costing stateCpuMs
+        internal static double LoadPerFrame(double stateCpuMs, double rate, int m)
+        {
+            return stateCpuMs * rate / (Fps * LatticeS * (1L << m));
+        }
+
+        internal static int StrideFor(double rate, double stateCpuMs, int slicesMin, out bool withinShare)
+        {
+            withinShare = false;
+            if (!(rate > 0.0) || double.IsNaN(stateCpuMs)) return 0;
+            int pace = -1;
+            for (int m = 0; m <= MaxStrideExp; m++)
+            {
+                double framesPerState = LatticeS * (1L << m) / (rate / Fps);
+                if (framesPerState < slicesMin) continue;
+                double load = LoadPerFrame(stateCpuMs, rate, m);
+                if (load <= WShareMs)
+                {
+                    withinShare = true;
+                    return m;
+                }
+                if (pace < 0 && load <= KeepPaceMs) pace = m;
+            }
+            return pace >= 0 ? pace : MaxStrideExp;
+        }
+
+        internal void SetStride(int m) { StrideExp = Math.Max(0, Math.Min(MaxStrideExp, m)); }
+
+        internal void Reset()
+        {
+            for (int i = 0; i < Held; i++)
+            {
+                ut[i] = double.NaN;
+                ready[i] = false;
+            }
+            building = -1;
+        }
+
+        internal double StateUt(int buffer) { return ut[buffer]; }
+        internal bool Ready(int buffer) { return ready[buffer]; }
+        internal int Building { get { return building; } }
+
+        private int Find(double u)
+        {
+            for (int i = 0; i < Held; i++) if (ut[i] == u) return i;
+            return -1;
+        }
+
+        // the next state to build for weatherUt: the bracket's lower point a, its upper point b, then b + stride ahead; null (false) while a
+        // state is being built or all three exist. buffer: the slot it goes into (never one of the bracket's).
+        internal bool Next(double weatherUt, out double stateUt, out int buffer)
+        {
+            stateUt = double.NaN;
+            buffer = -1;
+            if (building >= 0) return false;
+            double s = StrideS;
+            double a = Math.Floor(weatherUt / s) * s;
+            double[] want = { a, a + s, a + 2.0 * s };
+            for (int w = 0; w < want.Length; w++)
+            {
+                if (Find(want[w]) >= 0) continue;
+                // a slot holding none of the wanted points (the oldest UT first)
+                int slot = -1;
+                double oldest = double.PositiveInfinity;
+                for (int i = 0; i < Held; i++)
+                {
+                    bool wanted = false;
+                    for (int v = 0; v < want.Length; v++) if (ut[i] == want[v]) wanted = true;
+                    if (wanted) continue;
+                    double key = double.IsNaN(ut[i]) ? double.NegativeInfinity : ut[i];
+                    if (key < oldest)
+                    {
+                        oldest = key;
+                        slot = i;
+                    }
+                }
+                if (slot < 0) return false;
+                ut[slot] = want[w];
+                ready[slot] = false;
+                building = slot;
+                stateUt = want[w];
+                buffer = slot;
+                return true;
+            }
+            return false;
+        }
+
+        internal void Completed(int buffer)
+        {
+            if (buffer != building) throw new InvalidOperationException("not the state being built");
+            ready[buffer] = true;
+            building = -1;
+        }
+
+        // THE READER'S BRACKET: the two newest COMPLETE states u_a < u_b with u_a <= weatherUt (alpha = (UT - u_a) / (u_b - u_a), clamped to
+        // 1 beyond u_b: then the state lags by lagS = UT - u_b). False before two states are complete.
+        internal bool TryBracket(double weatherUt, out int bufA, out int bufB, out double alpha, out double lagS)
+        {
+            bufA = bufB = -1;
+            alpha = lagS = double.NaN;
+            for (int i = 0; i < Held; i++)
+            {
+                if (!ready[i] || ut[i] > weatherUt + StrideS) continue;
+                if (bufB < 0 || ut[i] > ut[bufB])
+                {
+                    bufA = bufB;
+                    bufB = i;
+                }
+                else if (bufA < 0 || ut[i] > ut[bufA]) bufA = i;
+            }
+            if (bufA < 0 || bufB < 0) return false;
+            // the pair that holds UT if both exist, else the newest pair
+            if (ut[bufB] > weatherUt && ut[bufA] > weatherUt) return false;
+            double span = ut[bufB] - ut[bufA];
+            alpha = span > 0.0 ? Math.Max(0.0, Math.Min(1.0, (weatherUt - ut[bufA]) / span)) : 1.0;
+            lagS = Math.Max(0.0, weatherUt - ut[bufB]);
+            return true;
+        }
+    }
+
     // THE WARP TIER'S WORKER (P10-v4 2.2 "CPU per body per frame in W" is worker time; the main thread uploads KB only, P2-v4 8 "CPU main
     // thread <= 0.1 ms"): one background thread owns its own Skeleton of the body (the sole-owner rule of P20A-CHECK C5a) and builds the
     // frame of the LATEST requested UT (a newer request replaces an older one not yet started); the main thread takes a finished frame,
@@ -331,6 +484,12 @@ namespace ReDefinition.Atmospheres.Regime
         private double busyMs, prefetchMs;
         // [CLAUDE] the prefetch reaches this many frame steps ahead of the last frame's UT
         internal const int PrefetchFrames = 2;
+        // the per-frame mode's lattice prefetch (round 2); the strided states of WarpTierPlan (D-P21-4) switch it off: they must not build the
+        // lattice points between two states
+        internal bool Prefetching = true;
+        // the CPU ms of the last built frame or state (the stride rule's input)
+        internal double LastBuildMs { get { lock (gate) return lastBuildMs; } }
+        private double lastBuildMs = double.NaN;
         private double lastUt = double.NaN;
         private long prefetchNext = long.MinValue, prefetchTo = long.MinValue;
 
@@ -350,7 +509,7 @@ namespace ReDefinition.Atmospheres.Regime
                         busy = true;
                         f = pool.Count > 0 ? pool.Pop() : new WarpTierFrame();
                     }
-                    else if (prefetchNext <= prefetchTo) pk = prefetchNext++;
+                    else if (Prefetching && prefetchNext <= prefetchTo) pk = prefetchNext++;
                 }
                 if (f == null && pk == long.MinValue)
                 {
@@ -381,6 +540,7 @@ namespace ReDefinition.Atmospheres.Regime
                         prefetchMs += ms;
                         continue;
                     }
+                    lastBuildMs = ms;
                     // the lattice points the next frames will need, in the direction time runs
                     double step = double.IsNaN(lastUt) ? 0.0 : ut - lastUt;
                     lastUt = ut;
