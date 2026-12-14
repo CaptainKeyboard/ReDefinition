@@ -8,14 +8,15 @@ namespace ReDefinition.Atmospheres.BodyParameters
     // latitude x reference-height grid, so the CPU double reference, its float twins and the GPU (_RdfColumn, RdfTraceCommon.cginc) read
     // the SAME numbers with the same bilinear rule. Replaces the Earth zonal stand-in of RdfReference (T_s = 300 - 45 sin^2(lat), 6.5 K/km,
     // 1013.25 hPa barometric), which ignored the body's air. Heights are reference-equivalent metres above sea level (body = / s_v).
-    // Grid [CLAUDE]: latitude every 2 deg (-90..90, 91 rows: the profile's 10-degree nodes and the AFGL blend between them), height every
-    // 500 m from 0 to the dynamics reference's troposphere top (11 km: the parcel ceiling of the RDF and the regime, as before). The AFGL
-    // members are piecewise linear on 1 km nodes (AfglColumns), so the height axis is exact but for the A3 taper's knee; ln p is linear
-    // in height per AFGL segment, so ln p is exact on the nodes. Pure and immutable.
+    // Grid [CLAUDE]: latitude every 1 deg (-90..90, 181 rows: the profile's 10-degree nodes and the AFGL blend between them; 2 deg rows
+    // left up to 0.60 K / 0.29 % against the A3 column at the exact latitude, ModColumnTests), height every 500 m from 0 to the dynamics
+    // reference's troposphere top (11 km: the parcel ceiling of the RDF and the regime, as before). The AFGL members are piecewise linear on
+    // 1 km nodes (AfglColumns), so the height axis is exact but for the A3 taper's knee; ln p is linear in height per AFGL segment, so ln p
+    // is exact on the nodes. Pure and immutable.
     internal sealed class GeneratorColumn
     {
-        internal const int LatRows = 91;
-        internal const double LatStepDeg = 2.0;
+        internal const int LatRows = 181;
+        internal const double LatStepDeg = 1.0;
         internal const double DzE = 500.0;
 
         // the height rows (0 .. TopE) and the top (reference m)

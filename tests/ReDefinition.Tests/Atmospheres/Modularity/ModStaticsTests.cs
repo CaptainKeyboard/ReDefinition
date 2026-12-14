@@ -122,8 +122,9 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         [TestMethod]
         public void TheGeneratorChainReadsNoStaticTable()
         {
-            Func<Type, bool> generator = t => t.Namespace == "ReDefinition.Atmospheres.Skeleton" || t.Namespace == "ReDefinition.Atmospheres.Moisture"
-                                              || t.Namespace == "ReDefinition.Atmospheres.Regime";
+            // (the table's own factory For is the resolver's choice of a table, not a read by the chain)
+            Func<Type, bool> generator = t => (t.Namespace == "ReDefinition.Atmospheres.Skeleton" || t.Namespace == "ReDefinition.Atmospheres.Moisture"
+                                               || t.Namespace == "ReDefinition.Atmospheres.Regime") && t != typeof(DynamicsReferenceTable);
             // the dynamics table only through an instance: no static member of DynamicsReferenceTable is read in the chain but For / Exists
             // (the resolver's choice) and the GPU layout (GpuNames, GpuFloat4)
             List<string> table = Callers(mi => mi.DeclaringType == typeof(DynamicsReferenceTable) && mi is FieldInfo && ((FieldInfo)mi).IsStatic

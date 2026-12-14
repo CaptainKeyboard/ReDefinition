@@ -129,8 +129,9 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         [TestMethod]
         public void ATwiceAsLargeHalfAsFastBodyIsKerbinInReferenceUnits()
         {
-            Skeleton ks = P19RdfTests.Kerbin();
-            SkeletonBody k = ks.Body;
+            // both bodies from the same census facts (Kerbin through the resolver; the synthetic one with radius x 2, sidereal day x 2)
+            SkeletonBody k = BodyOf("Kerbin");
+            var ks = new Skeleton(k);
             GeneratorFacts f = ModCompositionTests.FactsOf("Kerbin");
             f.RadiusM *= 2.0;
             f.SiderealDayS *= 2.0;

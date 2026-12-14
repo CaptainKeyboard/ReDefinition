@@ -49,8 +49,8 @@ float _RdfWindow;
 // ---- the body's generator column (D-MOD-1 G2; GeneratorColumn.GpuPack): float2 (T K, ln p hPa) per node, [lat row x _RdfColumnZ + z row];
 // latitude rows every COL_LatStepDeg from -90 (COL_LatRows rows), height rows every COL_DzE reference m from 0 to _RdfColumnTop. The twin is
 // GeneratorColumn.TemperatureKF / LnPressureF (same operations in float); P19's column test compares the defines.
-#define COL_LatRows 91
-#define COL_LatStepDeg 2.0
+#define COL_LatRows 181
+#define COL_LatStepDeg 1.0
 #define COL_DzE 500.0
 StructuredBuffer<float2> _RdfColumn;
 int _RdfColumnZ;
