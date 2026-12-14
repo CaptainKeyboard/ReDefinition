@@ -22,28 +22,55 @@ namespace ReDefinition.Atmospheres.Moisture
     // NOTHING else may call the same Skeleton (its track memo is not shared across threads): the worker is the skeleton's only user.
     // Purity: a pack is a function of (body, seed, lattice index), so the order of requests never changes a bit (tested against packs built
     // on the calling thread). Buffers are recycled (Recycle) so steady state allocates nothing.
+    // THE PACK POOL (P21, D-P21-1 item 4; P10-v4 2.2 "bursts above it only at cold start and class exit (<= 1.5 s wall on 4 workers)"): the
+    // worker may run several threads, EACH OWNING ITS OWN Skeleton of the body (the sole-owner rule per skeleton); any thread may build any
+    // lattice index (a pure function), so the pool changes no bit, only the wall time.
     internal sealed class RdfSnapshotWorker : IDisposable
     {
-        private readonly Skeleton.Skeleton skeleton;
+        // [P10-v4 2.2] the pack pool of the game host: 4 workers
+        internal const int PoolThreads = 4;
+
+        private readonly Skeleton.Skeleton[] skeletons;
         private readonly object gate = new object();
         private readonly Queue<long> requests = new Queue<long>();
         private readonly HashSet<long> pending = new HashSet<long>();
         private readonly Queue<RdfPackedSnapshot> done = new Queue<RdfPackedSnapshot>();
         private readonly Stack<RdfPackedSnapshot> pool = new Stack<RdfPackedSnapshot>();
-        private readonly AutoResetEvent wake = new AutoResetEvent(false);
-        private readonly Thread thread;
+        private readonly Thread[] threads;
         private volatile bool stop;
+        private int building;
         private Exception failure;
 
-        internal RdfSnapshotWorker(Skeleton.Skeleton sk)
+        internal RdfSnapshotWorker(Skeleton.Skeleton sk) : this(new[] { sk })
         {
-            if (sk == null) throw new ArgumentNullException("sk");
-            skeleton = sk;
-            thread = new Thread(Run) { IsBackground = true, Name = "ReDefinition RDF snapshots" };
-            // the worker is the skeleton's only user, enforced: Skeleton.At from any other thread throws until Dispose (P20A-CHECK C5a)
-            sk.ClaimOwner(thread);
-            thread.Start();
         }
+
+        // one thread per skeleton; every skeleton must be a different instance of the same body
+        internal RdfSnapshotWorker(Skeleton.Skeleton[] sks)
+        {
+            if (sks == null || sks.Length == 0) throw new ArgumentNullException("sks");
+            foreach (Skeleton.Skeleton s in sks) if (s == null) throw new ArgumentNullException("sks");
+            skeletons = sks;
+            threads = new Thread[sks.Length];
+            for (int i = 0; i < sks.Length; i++)
+            {
+                int k = i;
+                threads[i] = new Thread(() => Run(k)) { IsBackground = true, Name = "ReDefinition RDF snapshots " + i };
+                // the worker is the skeleton's only user, enforced: Skeleton.At from any other thread throws until Dispose (P20A-CHECK C5a)
+                try
+                {
+                    sks[i].ClaimOwner(threads[i]);
+                }
+                catch
+                {
+                    for (int j = 0; j < i; j++) sks[j].ReleaseOwner(threads[j]);
+                    throw;
+                }
+            }
+            foreach (Thread t in threads) t.Start();
+        }
+
+        internal int Threads { get { return threads.Length; } }
 
         // snapshots built since the start (the cost row's count)
         internal int Built { get; private set; }
@@ -55,8 +82,8 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 if (!pending.Add(latticeIndex)) return;
                 requests.Enqueue(latticeIndex);
+                Monitor.PulseAll(gate);
             }
-            wake.Set();
         }
 
         internal bool IsPending(long latticeIndex)
@@ -140,22 +167,23 @@ namespace ReDefinition.Atmospheres.Moisture
             }
         }
 
-        private void Run()
+        private void Run(int k)
         {
+            Skeleton.Skeleton skeleton = skeletons[k];
             while (!stop)
             {
                 long li;
                 RdfPackedSnapshot pack;
                 lock (gate)
                 {
-                    if (requests.Count == 0) li = long.MinValue;
-                    else li = requests.Dequeue();
-                    pack = li != long.MinValue ? (pool.Count > 0 ? pool.Pop() : null) : null;
-                }
-                if (li == long.MinValue)
-                {
-                    wake.WaitOne(50);
-                    continue;
+                    if (requests.Count == 0)
+                    {
+                        Monitor.Wait(gate, 50);
+                        continue;
+                    }
+                    li = requests.Dequeue();
+                    pack = pool.Count > 0 ? pool.Pop() : null;
+                    building++;
                 }
                 try
                 {
@@ -166,11 +194,16 @@ namespace ReDefinition.Atmospheres.Moisture
                         if (pending.Contains(li)) done.Enqueue(pack);
                         else pool.Push(pack);
                         Built++;
+                        building--;
                     }
                 }
                 catch (Exception e)
                 {
-                    lock (gate) failure = e;
+                    lock (gate)
+                    {
+                        failure = e;
+                        building--;
+                    }
                     return;
                 }
             }
@@ -179,10 +212,12 @@ namespace ReDefinition.Atmospheres.Moisture
         public void Dispose()
         {
             stop = true;
-            wake.Set();
-            if (thread.IsAlive) thread.Join(2000);
-            if (!thread.IsAlive) skeleton.ReleaseOwner(thread);
-            wake.Close();
+            lock (gate) Monitor.PulseAll(gate);
+            for (int i = 0; i < threads.Length; i++)
+            {
+                if (threads[i].IsAlive) threads[i].Join(2000);
+                if (!threads[i].IsAlive) skeletons[i].ReleaseOwner(threads[i]);
+            }
         }
     }
 }
