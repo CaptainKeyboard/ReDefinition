@@ -79,7 +79,33 @@ namespace ReDefinition.Atmospheres.Moisture
         // the layer entrains]. Linear in q: rate k = (C_E U + E) / z_i, target q* = (C_E U SeaQsFactor q_s(SST) + E q_FT) / (C_E U + E). The
         // surface-air RH is then an OUTPUT of the budget (judged by the probe's ocean surface-RH gate against SurfaceOceanPct). OVER LAND
         // the table target with EvapTauE stays (no SST; named). A water share blends the two sources linearly in rate and flux.
-        internal const double BulkCe = 1.1e-3, SeaQsFactor = 0.98, EntrainmentE = 5.0e-3;
+        // THE ENTRAINMENT VELOCITY IS FLUX-SCALED (D-P21C-5 (B); replaces the constant EntrainmentE 0.5 cm/s of the paragraph above): the
+        // zero-order-jump convective layer growing into a stratified column, E = (1 + 2A) B_0 / (N^2 z_i) [SRC: Tennekes 1973, J. Atmos.
+        // Sci. 30, 558-567: the flux-ratio closure -(w'b')_zi = A B_0 with A = 0.2 and the growth of a layer into stratification; the
+        // (1 + 2A) / (N^2 h) growth law is that model's quasi-steady solution (page not verified here)], with
+        //   B_0 = g (1/eps - 1) C_E U dq_ref, the surface buoyancy flux of the moisture flux (1/eps - 1 = 0.61 for water; no sensible flux:
+        //   SST = the column's sea-level T), dq_ref = SeaQsFactor q_s(SST) - the climatological sea-surface q (ClimateTable.SurfaceRh
+        //   ocean) [CLAUDE: the climatological deficit keeps the source linear in q, which the trace's affine composition needs],
+        //   N^2 = g / StratDzE ((T_2 / T_1) (p_1 / p_2)^kappa - 1), the body column's stratification over StratDzE above z_i [CLAUDE: one
+        //   kilometre], at least N2MinE [CLAUDE: N = 1e-3 1/s, a near-neutral column].
+        // E is proportional to U like the surface flux, so their ratio does not depend on the wind: a calm layer is not dried by a fixed E
+        // (P21C merge check item 1: the calm equatorial site's surface RH 0.58 at U = 0.8 m/s).
+        internal const double BulkCe = 1.1e-3, SeaQsFactor = 0.98, EntrainmentA = 0.2, StratDzE = 1000.0, N2MinE = 1e-6;
+
+        // the entrainment velocity E (reference m/s) of the flux-scaled closure (twins: RdfTraceFloat.Entrainment, HLSL RdfEntrainment):
+        // ce = C_E U, qs0 = q_s(SST), rhOcean = the climatological sea-surface RH (0..1), t1 / p1 the column at the BL top, t2 / p2 StratDzE
+        // higher (K, hPa)
+        internal static double Entrainment(BodyWeather bw, double ce, double qs0, double rhOcean, double ziE, double t1, double p1, double t2,
+            double p2)
+        {
+            CompositionTable a = bw.Composition;
+            double n2 = a.G / StratDzE * (t2 / t1 * Math.Pow(p1 / p2, a.Kappa) - 1.0);
+            if (n2 < N2MinE) n2 = N2MinE;
+            double dq = (SeaQsFactor - rhOcean) * qs0;
+            if (dq < 0.0) dq = 0.0;
+            double b0 = a.G * (1.0 / bw.Condensable.Epsilon - 1.0) * ce * dq;
+            return (1.0 + 2.0 * EntrainmentA) * b0 / (n2 * ziE);
+        }
 
         // ---- the start value q_clim(lat, surface type, z_E, skeleton w at the origin) [P2 109]: RH_clim = the climatological RH at the
         // reference pressure of z_E (ClimateTable.StartRh, NCEP-1 MAM+SON per band and level, ocean / land) [SRC] + RhClimW tanh(w_E /
@@ -133,14 +159,19 @@ namespace ReDefinition.Atmospheres.Moisture
             double w = water < 0.0 ? 0.0 : (water > 1.0 ? 1.0 : water);
             double h = hE < 0.0 ? 0.0 : hE;
             double zTop = h + ziE;
-            double qFt = c.StartRh(latRad, bw.Column.PressureHpa(latRad, zTop), w) * SaturationQ(bw, latRad, zTop);
+            double pTop = bw.Column.PressureHpa(latRad, zTop);
+            double qFt = c.StartRh(latRad, pTop, w) * SaturationQ(bw, latRad, zTop);
             double ce = BulkCe * uE;
-            double kO = (ce + EntrainmentE) / ziE;
-            double fO = (ce * SeaQsFactor * SaturationQ(bw, latRad, 0.0) + EntrainmentE * qFt) / ziE;
+            double qs0 = SaturationQ(bw, latRad, 0.0);
+            double e = Entrainment(bw, ce, qs0, c.SurfaceRh(latRad, 1.0), ziE, bw.Column.TemperatureK(latRad, zTop), pTop,
+                bw.Column.TemperatureK(latRad, zTop + StratDzE), bw.Column.PressureHpa(latRad, zTop + StratDzE));
+            double kO = (ce + e) / ziE;
+            double fO = (ce * SeaQsFactor * qs0 + e * qFt) / ziE;
             double kL = 1.0 / EvapTauE;
             double fL = kL * SurfaceQ(bw, c, latRad, hE, 0.0);
             k = w * kO + (1.0 - w) * kL;
-            qStar = (w * fO + (1.0 - w) * fL) / k;
+            // no wind over pure water: no surface flux and no entrainment, the layer keeps its q (k = 0, the target is never used)
+            qStar = k > 0.0 ? (w * fO + (1.0 - w) * fL) / k : 0.0;
         }
 
         // the start value's relative humidity at the origin: wE = the level's skeleton w there (reference m/s)

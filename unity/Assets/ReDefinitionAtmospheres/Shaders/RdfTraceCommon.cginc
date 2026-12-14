@@ -34,7 +34,9 @@ float4 _RdfComp[4];
 #define RDF_EvapTauE 86400.0
 #define RDF_BulkCe 0.0011
 #define RDF_SeaQsFactor 0.98
-#define RDF_EntrainmentE 0.005
+#define RDF_EntrainmentA 0.2
+#define RDF_StratDzE 1000.0
+#define RDF_N2MinE 1e-6
 #define RDF_RhClimW 0.15
 #define RDF_RhClimW0E 0.02
 #define RDF_RhClimMin 0.05
@@ -326,6 +328,16 @@ float RdfSurfaceQ(float lat, float hE, float water)
     return 0.01 * (w4.x * v.x + w4.y * v.y + w4.z * v.z + w4.w * v.w) * RdfQs(lat, hE);
 }
 
+// THE FLUX-SCALED ENTRAINMENT VELOCITY (RdfReference.Entrainment, D-P21C-5 (B)): E = (1 + 2A) B_0 / (N^2 z_i), B_0 = g (1/eps - 1) C_E U
+// dq_ref, N^2 from the column at the BL top (t1, p1) and StratDzE above it (t2, p2)
+float RdfEntrainment(float ce, float qs0, float rhOcean, float zi, float t1, float p1, float t2, float p2)
+{
+    float n2 = max(COMP_G / RDF_StratDzE * (t2 / t1 * pow(p1 / p2, COMP_Kappa) - 1.0), RDF_N2MinE);
+    float dq = max((RDF_SeaQsFactor - rhOcean) * qs0, 0.0);
+    float b0 = COMP_G * (1.0 / COMP_Epsilon - 1.0) * ce * dq;
+    return (1.0 + 2.0 * RDF_EntrainmentA) * b0 / (n2 * zi);
+}
+
 // THE BL BUDGET'S RATE AND TARGET (RdfReference.BlSource / RdfTraceFloat.BlSource, P21C-A2 step 2): z_i dq/dt = C_E U (0.98 q_s(SST)
 // - q) + E (q_FT - q) over water, the table target with EvapTauE over land; uE the parcel's wind (reference m/s)
 // The same arithmetic as RdfBlSource on given band weights, with the shared work done once (P21C merge check item 2): one column read
@@ -346,8 +358,12 @@ void RdfBlSourceW(float lat, int4 i4, float4 w4, float hE, float water, float zi
         float qsTop = COMP_Epsilon * esTop / (pTop - (1.0 - COMP_Epsilon) * esTop);
         float qFt = RdfStartRhTableW(i4, w4, pTop, w) * qsTop;
         float ce = RDF_BulkCe * uE;
-        kO = (ce + RDF_EntrainmentE) / zi;
-        fO = (ce * RDF_SeaQsFactor * RdfQs(lat, 0.0) + RDF_EntrainmentE * qFt) / zi;
+        float qs0 = RdfQs(lat, 0.0);
+        float ocean = 0.01 * (w4.x * RDF_SurfaceOcean[i4.x] + w4.y * RDF_SurfaceOcean[i4.y] + w4.z * RDF_SurfaceOcean[i4.z] + w4.w * RDF_SurfaceOcean[i4.w]);
+        float2 colUp = RdfColumn(lat, zTop + RDF_StratDzE);
+        float e = RdfEntrainment(ce, qs0, ocean, zi, col.x, pTop, colUp.x, exp(colUp.y));
+        kO = (ce + e) / zi;
+        fO = (ce * RDF_SeaQsFactor * qs0 + e * qFt) / zi;
     }
     [branch] if (w < 1.0)
     {
@@ -355,7 +371,7 @@ void RdfBlSourceW(float lat, int4 i4, float4 w4, float hE, float water, float zi
         fL = kL * (0.01 * land * RdfQs(lat, hE));
     }
     k = w * kO + (1.0 - w) * kL;
-    qStar = (w * fO + (1.0 - w) * fL) / k;
+    qStar = k > 0.0 ? (w * fO + (1.0 - w) * fL) / k : 0.0;
 }
 
 void RdfBlSource(float lat, float hE, float water, float zi, float uE, out float k, out float qStar)
