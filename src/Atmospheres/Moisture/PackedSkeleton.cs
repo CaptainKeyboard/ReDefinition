@@ -525,16 +525,14 @@ namespace ReDefinition.Atmospheres.Moisture
             float wOro = 0f;
             if ((flags & 2) != 0 && m < 2)
             {
+                // every place, factor 1 where h <= 0 (Skeleton.Sample, P21C merge check item 3)
                 float h0 = heff(lat, lon);
-                if (h0 > 0f)
-                {
-                    float dLon = texelM / (R * Fm.Max(cosLat, 1e-6f)), dLat = texelM / R;
-                    float dhdx = (heff(lat, lon + dLon) - heff(lat, lon - dLon)) / (2f * texelM);
-                    float dhdy = (heff(lat + dLat, lon) - heff(lat - dLat, lon)) / (2f * texelM);
-                    float uE = Fm.Sqrt(w1e * w1e + w1n * w1n) * Sh / St;
-                    float fr = uE / ((float)S.BruntE * h0 * Sv);
-                    wOro = Fm.Min(1f, fr) * (w1e * dhdx + w1n * dhdy);
-                }
+                float dLon = texelM / (R * Fm.Max(cosLat, 1e-6f)), dLat = texelM / R;
+                float dhdx = (heff(lat, lon + dLon) - heff(lat, lon - dLon)) / (2f * texelM);
+                float dhdy = (heff(lat + dLat, lon) - heff(lat - dLat, lon)) / (2f * texelM);
+                float uE = Fm.Sqrt(w1e * w1e + w1n * w1n) * Sh / St;
+                float fac = h0 > 0f ? Fm.Min(1f, uE / ((float)S.BruntE * h0 * Sv)) : 1f;
+                wOro = fac * (w1e * dhdx + w1n * dhdy);
             }
 
             float share = m == 0 ? 1f : (m == 1 ? 0.5f : 0f);

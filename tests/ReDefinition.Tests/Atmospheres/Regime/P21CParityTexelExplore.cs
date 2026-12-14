@@ -24,7 +24,17 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var slot = new float[RdfPackLayout.SlotFloats];
             Console.WriteLine("packed: " + RdfPack.PackSnapshot(b, snap, slot, 0));
             var sample = new SkeletonSample();
-            double[,] pts = { { -50.466, 107.906 }, { 56.549, -115.717 }, { -23.079, 14.238 }, { -13.809, 143.262 }, { -58.357, 30.572 }, { -39.571, -41.092 } };
+            double[,] pts = { { -50.466, 107.906 }, { 56.549, -115.717 }, { -23.079, 14.238 }, { -13.809, 143.262 }, { -58.357, 30.572 }, { -39.571, -41.092 },
+                { 34.123, -173.848 } };
+            for (int i = 0; i < pts.GetLength(0); i++)
+            {
+                double la = pts[i, 0] * Math.PI / 180.0, lo = pts[i, 1] * Math.PI / 180.0, dM = b.GridL0TexelM, a = b.RadiusM;
+                double dLon = dM / (a * Math.Cos(la)), dLat = dM / a;
+                s.Sample(snap, la, lo, sample);
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0,8:0.000} {1,9:0.000} h_eff {2:R} (float {3:R}) | E {4:0.000} W {5:0.000} N {6:0.000} S {7:0.000} | oro {8:0.00000} froude {9:0.000}",
+                    pts[i, 0], pts[i, 1], b.HEffAt(la, lo), (float)b.HEffAt((float)la, (float)lo), b.HEffAt(la, lo + dLon), b.HEffAt(la, lo - dLon), b.HEffAt(la + dLat, lo),
+                    b.HEffAt(la - dLat, lo), sample.WOrographic, sample.Froude));
+            }
             for (int i = 0; i < pts.GetLength(0); i++)
             {
                 double la = pts[i, 0] * Math.PI / 180.0, lo = pts[i, 1] * Math.PI / 180.0;
