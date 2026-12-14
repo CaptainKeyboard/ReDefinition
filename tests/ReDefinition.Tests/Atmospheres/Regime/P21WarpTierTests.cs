@@ -190,6 +190,64 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             Assert.IsTrue(maxAll <= WeatherCellList.Capacity);
         }
 
+        // D-P21-4: THE STRIDE RULE: the smallest power of two whose load per frame meets the W share and whose interval holds the GPU slices;
+        // else the smallest that keeps pace (one core per frame); the stride never shrinks as the rate grows
+        [TestMethod]
+        public void TheStrideIsTheSmallestThatMeetsTheShare()
+        {
+            bool within;
+            Assert.AreEqual(0, WarpTierPlan.StrideFor(1000.0, 20.0, 7, out within));
+            Assert.IsTrue(within, "20 ms per 600 s state at 1 000x: 0.69 ms per frame");
+            int m = WarpTierPlan.StrideFor(100000.0, 180.0, 7, out within);
+            Assert.IsTrue(WarpTierPlan.LoadPerFrame(180.0, 100000.0, m) <= WarpTierPlan.WShareMs);
+            Assert.IsTrue(m == 0 || WarpTierPlan.LoadPerFrame(180.0, 100000.0, m - 1) > WarpTierPlan.WShareMs, "the smallest such m");
+            int last = 0;
+            foreach (double r in new[] { 700.0, 1000.0, 10000.0, 100000.0, 1000000.0 })
+            {
+                int k = WarpTierPlan.StrideFor(r, 180.0, 7, out within);
+                Assert.IsTrue(k >= last, "monotone in the rate");
+                last = k;
+            }
+            // a cost that cannot meet the share at the largest stride: the keep-pace stride is returned and flagged
+            WarpTierPlan.StrideFor(1.0e9, 180.0, 1, out within);
+            Assert.IsFalse(within);
+        }
+
+        // D-P21-4: THE W-STATE RING: the bracket, then one ahead; a reader sees only complete states; the state being built is never read
+        [TestMethod]
+        public void TheReaderSeesOnlyCompleteStates()
+        {
+            var p = new WarpTierPlan(7);
+            p.SetStride(2);
+            double s = p.StrideS, ut = 10.0 * s + 100.0, su;
+            int buf, a, b;
+            double alpha, lag;
+            Assert.IsTrue(p.Next(ut, out su, out buf));
+            Assert.AreEqual(10.0 * s, su, "the bracket's lower state first");
+            Assert.IsFalse(p.Next(ut, out su, out buf), "one state at a time");
+            Assert.IsFalse(p.TryBracket(ut, out a, out b, out alpha, out lag), "nothing complete");
+            p.Completed(0);
+            Assert.IsTrue(p.Next(ut, out su, out buf));
+            Assert.AreEqual(11.0 * s, su);
+            Assert.IsFalse(p.TryBracket(ut, out a, out b, out alpha, out lag), "a bracket needs two complete states");
+            p.Completed(buf);
+            Assert.IsTrue(p.TryBracket(ut, out a, out b, out alpha, out lag));
+            Assert.AreEqual(10.0 * s, p.StateUt(a));
+            Assert.AreEqual(11.0 * s, p.StateUt(b));
+            Assert.AreEqual(100.0 / s, alpha, 1e-12);
+            Assert.AreEqual(0.0, lag);
+            Assert.IsTrue(p.Next(ut, out su, out buf));
+            Assert.AreEqual(12.0 * s, su, "one ahead");
+            Assert.AreNotEqual(a, buf);
+            Assert.AreNotEqual(b, buf);
+            // UT passes 12 s while the ahead state is still building: the reader keeps the complete pair and reports the lag
+            double later = 12.0 * s + 50.0;
+            Assert.IsTrue(p.TryBracket(later, out a, out b, out alpha, out lag));
+            Assert.AreEqual(11.0 * s, p.StateUt(b));
+            Assert.AreEqual(1.0, alpha);
+            Assert.AreEqual(later - 11.0 * s, lag, 1e-9);
+        }
+
         // D-P21-1 item 4: the pack pool (several threads, each its own skeleton) gives the same packs as one thread
         [TestMethod]
         public void ThePackPoolGivesTheSamePacksAsOneThread()

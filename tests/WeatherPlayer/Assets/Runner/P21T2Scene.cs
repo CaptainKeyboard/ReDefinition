@@ -403,7 +403,8 @@ namespace ReDefinition.WeatherPlayer
                         // the worker's whole load per frame (frames + the lattice prefetch; D-P21-1 item 2): the W share of P2 T2
                         double load = (worker.BusyMs - busy0) / wFrames;
                         string p = "t2.w." + rate.ToString("0", CultureInfo.InvariantCulture);
-                        Sink.AtMost(p + ".cpu.load_per_frame_ms", load, WCpuBarMs);
+                        // round 2's per-frame mode (a state every frame): information beside the strided states of 4c (D-P21-4)
+                        Sink.Info(p + ".perframe.cpu.load_per_frame_ms", load);
                         Sink.Info(p + ".cpu.first_ms", firstCpu);
                         Sink.Info(p + ".cpu.median_ms", Median(cpu));
                         Sink.Info(p + ".cpu.catalogue_median_ms", Median(cat));
@@ -517,6 +518,98 @@ namespace ReDefinition.WeatherPlayer
                 {
                     foreach (WarpTierGpu gp in gpus) gp.Dispose();
                 }
+            }
+            yield return null;
+
+            // ================================================================ 4c. THE STRIDED W STATES (D-P21-4) on the game path (WarpTierHost)
+            // per rate: the host at the player's frames capped to 48 fps (the game's pace; the worker gets the real time a game frame has),
+            // WeatherUt advancing rate / 48 per frame, -t2HostFrames frames. Rows: the worker's load per frame (<= 1.3 ms, the W share), the
+            // stride the rule chose (exponent, seconds), whether it met the share, states completed, the reader's lag (TryBracket: UT beyond
+            // the newest complete state) max and the frames without a bracket after the first, the GPU slices (timed in a separate short
+            // pass: one slice per frame with timestamps).
+            {
+                int hostFrames = Math.Max(96, ArgI("-t2HostFrames", 480));
+                int fpsBefore = Application.targetFrameRate;
+                Application.targetFrameRate = (int)Fps;
+                using (var host = new WarpTierHost(regCs, body, lv))
+                {
+                    Sink.Info("t2.wh.vram_mb", host.Gpu.VramMb);
+                    Sink.Info("t2.wh.slices", host.Slices);
+                    foreach (double rate in rates)
+                    {
+                        host.Reset();
+                        double ut = ut0 + 1.0;
+                        var t = new TimeRecord { WeatherUt = ut, RateClass = RateClass.W, PrefetchClass = RateClass.W, FilteredRate = rate, Speed = double.NaN };
+                        double busy0 = host.WorkerBusyMs;
+                        int states0 = host.Frames, noBracket = 0, firstBracket = -1;
+                        double lagMax = 0.0;
+                        var lags = new List<double>();
+                        for (int f = 0; f < hostFrames; f++)
+                        {
+                            t.WeatherUt = ut;
+                            host.Frame(t);
+                            int a, b;
+                            double alpha, lag;
+                            if (host.TryBracket(ut, out a, out b, out alpha, out lag))
+                            {
+                                if (firstBracket < 0) firstBracket = f;
+                                lagMax = Math.Max(lagMax, lag);
+                                lags.Add(lag);
+                            }
+                            else if (firstBracket >= 0) noBracket++;
+                            yield return null;
+                            ut += rate / Fps;
+                        }
+                        double load = (host.WorkerBusyMs - busy0) / hostFrames;
+                        string p = "t2.wh." + rate.ToString("0", CultureInfo.InvariantCulture);
+                        Sink.AtMost(p + ".cpu.load_per_frame_ms", load, WCpuBarMs);
+                        Sink.Info(p + ".stride_exp", host.Plan.StrideExp);
+                        Sink.Info(p + ".stride_s", host.Plan.StrideS);
+                        Sink.Info(p + ".within_share", host.WithinShare ? 1 : 0);
+                        Sink.Info(p + ".states", host.Frames - states0);
+                        Sink.Info(p + ".state_cpu_ms", host.LastCpuMs);
+                        Sink.Info(p + ".first_bracket_frame", firstBracket);
+                        Sink.Info(p + ".frames_without_bracket", noBracket);
+                        Sink.Info(p + ".lag_max_s", lagMax);
+                        Sink.Info(p + ".lag_median_s", Median(lags));
+                        Sink.Info(p + ".cell_overflow", host.CellOverflow);
+                        table.Add("4c. W strided states at " + rate.ToString("0", CultureInfo.InvariantCulture) + "x: worker load per frame " + Fs(load, "0.00") + " ms; stride 2^"
+                                  + host.Plan.StrideExp + " x 600 s = " + Fs(host.Plan.StrideS, "0") + " s (W share " + (host.WithinShare ? "met" : "NOT met, keep-pace stride") + "); "
+                                  + (host.Frames - states0) + " states (last CPU " + Fs(host.LastCpuMs, "0.0") + " ms); first bracket at frame " + firstBracket
+                                  + ", frames without bracket after it " + noBracket + "; lag median " + Fs(Median(lags), "0") + " s, max " + Fs(lagMax, "0")
+                                  + " s game time; cell overflow " + host.CellOverflow);
+                    }
+                    // the GPU slices, timed: one state's slices with timestamps
+                    if (timer)
+                    {
+                        host.Gpu.BeforeDispatch = cb => WeatherGpuTimer.Mark(cb, MarkStart);
+                        host.Gpu.AfterDispatch = cb => WeatherGpuTimer.Mark(cb, MarkEnd);
+                        var sl = new List<double>();
+                        var sseg = new double[1];
+                        var send = new[] { MarkEnd };
+                        var t = new TimeRecord { WeatherUt = ut0 + 1.0, RateClass = RateClass.W, PrefetchClass = RateClass.W, FilteredRate = 1000.0, Speed = double.NaN };
+                        host.Reset();
+                        int before = host.Gpu.Dispatches;
+                        for (int f = 0; f < 400 && sl.Count < 3 * host.Slices; f++)
+                        {
+                            host.Frame(t);
+                            if (host.Gpu.Dispatches > before)
+                            {
+                                before = host.Gpu.Dispatches;
+                                IEnumerator rs = ReadSegments(send, sseg);
+                                while (rs.MoveNext()) yield return rs.Current;
+                                if (!double.IsNaN(sseg[0])) sl.Add(sseg[0]);
+                            }
+                            else yield return null;
+                        }
+                        host.Gpu.BeforeDispatch = host.Gpu.AfterDispatch = null;
+                        Sink.Info("t2.wh.gpu.slice_median_ms", Median(sl));
+                        Sink.Info("t2.wh.gpu.slice_max_ms", Max(sl));
+                        table.Add("4c. W state GPU slices (" + host.Slices + " per state, 256^2): median " + Fs(Median(sl), "0.000") + " ms, max " + Fs(Max(sl), "0.000") + " ms over "
+                                  + sl.Count + " slices (the W GPU bar stays open until K5, D-P21-2)");
+                    }
+                }
+                Application.targetFrameRate = fpsBefore;
             }
             yield return null;
 
