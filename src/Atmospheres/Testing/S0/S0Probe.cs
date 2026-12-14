@@ -758,6 +758,14 @@ namespace ReDefinition.Atmospheres
             Emit(p + "field_i1_apply_frame_ms_mean", S0FieldHost.FieldI1ApplyFrameMsMean);
             Emit(p + "field_i1_after_apply_frame_ms_max", S0FieldHost.FieldI1AfterApplyFrameMsMax);
             Emit(p + "field_i1_apply_frames_over_48", S0FieldHost.FieldI1ApplyFramesOver48);
+            // APPLY HITCH: the staged apply (the staging frames before each applied frame)
+            Emit(p + "field_i1_stage_frames_measured", S0FieldHost.FieldI1StageFramesMeasured);
+            Emit(p + "field_i1_stage_frame_ms_max", S0FieldHost.FieldI1StageFrameMsMax);
+            Emit(p + "field_i1_stage_frame_ms_mean", S0FieldHost.FieldI1StageFrameMsMean);
+            Emit(p + "field_i1_stage_frames_over_48", S0FieldHost.FieldI1StageFramesOver48);
+            Emit(p + "field_i1_stage_cpu_ms_max", S0FieldHost.FieldI1StageCpuMsMax);
+            Emit(p + "field_i1_apply_cpu_ms_max", S0FieldHost.FieldI1ApplyCpuMsMax);
+            Emit(p + "field_i1_one_frame_applies", S0FieldHost.FieldI1OneFrameApplies);
             S0HostSwitch.Set(false);
             yield return ProbeWait.Frames(5);
             Emit(p + "buffer_attached", S0FieldHost.BufferAttached);

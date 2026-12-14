@@ -159,13 +159,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal const int TierAuto = 0, TierLow = 1, TierMedium = 2, TierHigh = 3, TierUltra = 4, TierMax = 5, ReferenceTier = TierHigh;
 
         // P4-v4 L4-6 / WP10 / C13: N_max, the only F4 tier knob, per quality tier. Medium 192 (owner decision D-FPS-2, 2026-12-14: closes the
-        // 48 fps gap of flight_20km and low_above on the A4500; accepted cost the far-band grey smear of distant holes in low_above). P4-v4
-        // names no value for the other tiers; they keep the product's 256 (FS3). Auto is read as Medium, as TierRows.For reads it.
+        // 48 fps gap of flight_20km and low_above on the A4500; accepted cost the far-band grey smear of distant holes in low_above). Low
+        // 192 as well (owner decision, PRUEFPROTOKOLL 892: a lower tier is never slower than Medium). P4-v4 names no value for the other
+        // tiers; High and above keep the product's 256 (FS3). Auto is read as Medium, as TierRows.For reads it.
         internal const float NMaxProduct = 256f, NMaxMedium = 192f;
 
         internal static float NMaxForTier(int tier)
         {
-            return tier == TierMedium || tier == TierAuto ? NMaxMedium : NMaxProduct;
+            return tier == TierMedium || tier == TierAuto || tier == TierLow ? NMaxMedium : NMaxProduct;
         }
 
         // FieldScene.Fs3Settings at the tier's N_max: the product march settings (one re-query, 1.5 m in-cloud floor, FS18's clear floor
@@ -502,6 +503,29 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             double a = -0.5 * p23, b = 0.5 * (-1.0 - p22);
             near = (float)(a / (1.0 + b));
             far = (float)(a / b);
+        }
+    }
+
+    // APPLY HITCH THE STAGED UPLOAD'S ROW SLICES (FieldHostRenderer.StageWeather; engine-free for the tests): a texture of ny rows goes
+    // into the back set in Steps slices of Rows rows each (StageRows, or ny when smaller); slice k starts at row k * Rows, the last one
+    // ends at the top row (it may start below the previous slice's end: those rows are copied again with the same values).
+    internal static class WeatherStageSlices
+    {
+        internal static int Rows(int ny, int stageRows)
+        {
+            return Math.Max(1, Math.Min(stageRows, ny));
+        }
+
+        internal static int Steps(int ny, int stageRows)
+        {
+            int rows = Rows(ny, stageRows);
+            return (ny + rows - 1) / rows;
+        }
+
+        internal static int FirstRow(int step, int ny, int stageRows)
+        {
+            int rows = Rows(ny, stageRows);
+            return Math.Min(step * rows, ny - rows);
         }
     }
 }

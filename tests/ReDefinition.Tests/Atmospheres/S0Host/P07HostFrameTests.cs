@@ -319,14 +319,43 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         }
 
         [TestMethod]
-        public void NMaxIsTheOnlyTierKnobAndMediumIs192()
+        public void TheStagedUploadsRowSlicesCoverEveryRowInsideTheTexture()
         {
-            // D-FPS-2 (owner 2026-12-14): L4-6 N_max 192 at Medium; Auto read as Medium (TierRows.For); the other tiers keep FS3's 256 (P4-v4
-            // names no value); C13: every other march setting is the same in every tier
+            // APPLY HITCH: the back set receives every row (no row left at its old value), no slice reaches outside the texture; at the
+            // 1 024^2 grid 16 slices per texture, so 16 + 16 + 1 (the lift) = 33 staging frames
+            foreach (int ny in new[] { 1, 7, 63, 64, 65, 127, 128, 1000, 1024, 1025 })
+            {
+                int rows = WeatherStageSlices.Rows(ny, FieldHostRenderer.StageRows);
+                int steps = WeatherStageSlices.Steps(ny, FieldHostRenderer.StageRows);
+                Assert.AreEqual((ny + rows - 1) / rows, steps, "ny " + ny);
+                var hit = new bool[ny];
+                for (int k = 0; k < steps; k++)
+                {
+                    int y = WeatherStageSlices.FirstRow(k, ny, FieldHostRenderer.StageRows);
+                    Assert.IsTrue(y >= 0 && y + rows <= ny, "ny " + ny + " step " + k);
+                    for (int r = y; r < y + rows; r++) hit[r] = true;
+                }
+                Assert.IsTrue(Array.TrueForAll(hit, h => h), "ny " + ny + ": every row staged");
+            }
+            Assert.AreEqual(16, WeatherStageSlices.Steps(1024, FieldHostRenderer.StageRows));
+            Assert.AreEqual(960, WeatherStageSlices.FirstRow(15, 1024, FieldHostRenderer.StageRows));
+        }
+
+        [TestMethod]
+        public void NMaxIsTheOnlyTierKnobAndLowAndMediumAre192()
+        {
+            // D-FPS-2 (owner 2026-12-14): L4-6 N_max 192 at Medium; Auto read as Medium (TierRows.For); Low 192 too (owner, PRUEFPROTOKOLL
+            // 892: a lower tier is never slower than Medium); High and above keep FS3's 256 (P4-v4 names no value); C13: every other march
+            // setting is the same in every tier
             Assert.AreEqual(192f, FieldHostFrame.NMaxForTier((int)QualityTier.Medium));
             Assert.AreEqual(192f, FieldHostFrame.NMaxForTier((int)QualityTier.Auto));
-            foreach (QualityTier t in new[] { QualityTier.Low, QualityTier.High, QualityTier.Ultra, QualityTier.Max })
+            Assert.AreEqual(192f, FieldHostFrame.NMaxForTier((int)QualityTier.Low));
+            foreach (QualityTier t in new[] { QualityTier.High, QualityTier.Ultra, QualityTier.Max })
                 Assert.AreEqual(256f, FieldHostFrame.NMaxForTier((int)t), t.ToString());
+            // no tier below another marches more samples than it (Low <= Medium <= High <= Ultra <= Max)
+            QualityTier[] order = { QualityTier.Low, QualityTier.Medium, QualityTier.High, QualityTier.Ultra, QualityTier.Max };
+            for (int i = 1; i < order.Length; i++)
+                Assert.IsTrue(FieldHostFrame.NMaxForTier((int)order[i - 1]) <= FieldHostFrame.NMaxForTier((int)order[i]), order[i - 1] + " vs " + order[i]);
             Assert.AreEqual((int)QualityTier.High, FieldHostFrame.ReferenceTier);
             Assert.AreEqual((int)QualityTier.Medium, FieldHostFrame.TierMedium);
             MarchSettings r = FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier);

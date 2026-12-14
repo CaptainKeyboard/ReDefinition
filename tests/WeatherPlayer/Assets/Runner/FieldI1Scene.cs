@@ -45,7 +45,10 @@ namespace ReDefinition.WeatherPlayer
     //   TIMED VIEWS (S0 P20 march regression; -fiTime N, default 0 = off): after each view's picture N more frames at its still pose with
     //     the host renderer's GPU segment markers; per segment the median ms (fi.time.<view>.march_ms, light_fill, distance, accumulate,
     //     composite, field, frame_total), a "time" line per view. Pictures of later views are then not comparable to a run without it.
-    // -mode scene -scene field-i1 -atmoBundle <file> -terrainDir <folder> [-tablesDir <folder>] [-fiUt u] [-fiAlpha a] [-fiColumns n] [-fiTime n].
+    //   APPLY FRAMES (APPLY HITCH; -fiApplies N, default 0 = off): after the timed views, N builds applied in one frame and N staged at
+    //     -fiApplyView (default low_above), frame and main-thread ms per kind of frame (ApplyTiming), rows fi.apply.<sync|staged>.*.
+    // -mode scene -scene field-i1 -atmoBundle <file> -terrainDir <folder> [-tablesDir <folder>] [-fiUt u] [-fiAlpha a] [-fiColumns n] [-fiTime n]
+    // [-fiApplies n] [-fiApplyView id].
     // Table field-i1.txt. KSP is not involved; the in-game pictures are the k20 start's (K-S0).
     [WeatherScene("field-i1")]
     public sealed class FieldI1Scene : WeatherSceneBase
@@ -149,7 +152,7 @@ namespace ReDefinition.WeatherPlayer
                 table.Add("feed before the first keyframe: " + before);
                 Sink.Flag("fi.status_before_is_fallback", before.StartsWith("stub fallback", StringComparison.Ordinal));
                 var gw = System.Diagnostics.Stopwatch.StartNew();
-                int frames = 0, updates = 0;
+                int frames = 0, updates = 0, oneFrame = 0;
                 double firstBracketS = double.NaN;
                 while (gw.Elapsed.TotalMinutes < 30.0 && feed.Source != WeatherStateSource.Generator)
                 {
@@ -158,14 +161,15 @@ namespace ReDefinition.WeatherPlayer
                     double al;
                     if (double.IsNaN(firstBracketS) && host.TryBracket(weatherUt, out a, out b, out al)) firstBracketS = gw.Elapsed.TotalSeconds;
                     feed.Frame(host, weatherUt, Time.realtimeSinceStartup, null);
-                    if (feed.TakeApply())
-                    {
-                        renderer.UpdateWeather();
-                        updates++;
-                    }
+                    // APPLY HITCH: the game's apply (staged into the back set, then applied and swapped in one frame)
+                    FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
+                    if (step == FieldI1Feed.ApplyStep.Swapped || step == FieldI1Feed.ApplyStep.Updated) updates++;
+                    if (step == FieldI1Feed.ApplyStep.Updated) oneFrame++;
                     frames++;
                     yield return null;
                 }
+                Sink.Info("fi.one_frame_applies", oneFrame);
+                Sink.Info("fi.back_set_mb", renderer.BackSetBytes / 1048576.0);
                 bool reached = feed.Source == WeatherStateSource.Generator;
                 Sink.Flag("fi.generator_reached_field", reached);
                 Sink.Info("fi.frames_to_field", frames);
@@ -246,17 +250,25 @@ namespace ReDefinition.WeatherPlayer
                 // S0 P20 march regression: the timed views (-fiTime N)
                 table.AddRange(TimeLines);
 
-                // ---- a cut: the bracket goes, the stub comes back with its status
+                // ---- APPLY HITCH: the apply frames, one-frame against staged (-fiApplies N)
+                int applyRuns = (int)Math.Max(0, ArgD("-fiApplies", 0));
+                if (applyRuns > 0)
+                {
+                    IEnumerator at = ApplyTiming(feed, host, renderer, core, place, sv, renderUt, weatherUt, applyRuns);
+                    while (at.MoveNext()) yield return at.Current;
+                    table.AddRange(ApplyLines);
+                }
+
+                // ---- a cut: the bracket goes, the stub comes back with its status (staged: StageSteps frames before it applies; a
+                // build still running finishes first)
                 host.Reset();
                 bool back = false;
-                for (int i = 0; i < 20 && !back; i++)
+                var cw = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; (i < 20 || cw.Elapsed.TotalSeconds < 30.0) && !back; i++)
                 {
                     feed.Frame(host, weatherUt, Time.realtimeSinceStartup, null);
-                    if (feed.TakeApply())
-                    {
-                        renderer.UpdateWeather();
-                        back = feed.Source == WeatherStateSource.PaintedStub;
-                    }
+                    FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
+                    if (step == FieldI1Feed.ApplyStep.Swapped || step == FieldI1Feed.ApplyStep.Updated) back = feed.Source == WeatherStateSource.PaintedStub;
                     yield return null;
                 }
                 Sink.Flag("fi.cut.falls_back", back && feed.Status.StartsWith("stub fallback", StringComparison.Ordinal));
@@ -394,6 +406,170 @@ namespace ReDefinition.WeatherPlayer
 
         // the views' work lines for the table (field-i1.txt)
         private readonly List<string> WorkLines = new List<string>();
+
+        // APPLY HITCH THE APPLY FRAMES (-fiApplies N, default 0 = off; after the pictures and the timed views, before the cut): at the view
+        // -fiApplyView (default low_above) N builds are applied in one frame (stage false: TakeApply + UpdateWeather, the path before the
+        // staging) and then N staged (the game's ApplyFrame). The O3 weight steps by 2 BlendStep between two values after each apply, so a
+        // build starts every MinRebuildRealS. Per frame its kind (base; stage; apply; after = the frame after the apply; relay = the next
+        // LayFrames frames, the light volume's re-lay), its length (Time.unscaledDeltaTime of the next frame), the apply's main-thread ms
+        // (FieldI1Feed / FieldHostRenderer timers) and, with the proxy, the GPU frame total and the light fill (the proxy hands back an
+        // older frame: a GPU frame counts to the apply while it arrives within [first stage frame, apply + LayFrames + GpuLag]).
+        // Rows fi.apply.<sync|staged>.*; a line per mode.
+        private readonly List<string> ApplyLines = new List<string>();
+        // [CLAUDE] frames the proxy's newest complete frame may lag behind the frame recorded
+        private const int GpuLag = 4;
+
+        private IEnumerator ApplyTiming(FieldI1Feed feed, GeneratorI1Host host, FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, double sv,
+            double renderUt, double weatherUt, int n)
+        {
+            string id = WeatherPass.Argument("-fiApplyView") ?? "low_above";
+            MarchCamera pose = S0Views.Camera(id, core.Region.TopM, sv);
+            bool gpu = WeatherGpuTimer.Available;
+            if (gpu) FieldHostRenderer.SegmentMark = (cb, k) => WeatherGpuTimer.Mark(cb, TimeMarkerBase + k);
+            var seg = new float[8];
+            double du = 2.0 * FieldI1FeedCore.BlendStep * RateClasses.LatticeSeconds;
+            int lay = FieldHostRenderer.LayFrames;
+            // odd: the weight away from the shown one (the first build starts at once); one step per apply
+            int toggle = 1;
+            foreach (bool staged in new[] { false, true })
+            {
+                string mode = staged ? "staged" : "sync";
+                core.Reset();
+                var baseMs = new List<double>();
+                var seqMs = new List<double>();
+                var stageMs = new List<double>();
+                var applyMs = new List<double>();
+                var afterMs = new List<double>();
+                var relayMs = new List<double>();
+                var cpuApply = new List<double>();
+                var cpuTake = new List<double>();
+                var cpuSet = new List<double>();
+                var cpuUpload = new List<double>();
+                var cpuStage = new List<double>();
+                var gpuSeq = new List<double>();
+                var gpuBase = new List<double>();
+                var fillSeq = new List<double>();
+                var fillBase = new List<double>();
+                int applies = 0, oneFrame = 0, staging = 0, prevKind = -1, since = int.MaxValue;
+                bool inSeq = false;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                // 32 warm frames at the pose first (the lay and the history), then until N applies and the relay after the last
+                for (int i = 0; watch.Elapsed.TotalMinutes < 10.0; i++)
+                {
+                    if (prevKind >= 0)
+                    {
+                        double ms = Time.unscaledDeltaTime * 1000.0;
+                        if (prevKind == 0) baseMs.Add(ms);
+                        else
+                        {
+                            seqMs.Add(ms);
+                            if (prevKind == 1) stageMs.Add(ms);
+                            else if (prevKind == 2) applyMs.Add(ms);
+                            else if (prevKind == 3) afterMs.Add(ms);
+                            else relayMs.Add(ms);
+                        }
+                    }
+                    if (applies >= n && since > lay + GpuLag) break;
+                    int kind = -1;
+                    if (i >= 32)
+                    {
+                        double wu = weatherUt + (toggle & 1) * du;
+                        feed.Frame(host, wu, Time.realtimeSinceStartup, null);
+                        FieldI1Feed.ApplyStep step = applies < n ? feed.ApplyFrame(renderer, staged) : FieldI1Feed.ApplyStep.None;
+                        if (step == FieldI1Feed.ApplyStep.Staged)
+                        {
+                            kind = 1;
+                            staging++;
+                            inSeq = true;
+                            cpuStage.Add(renderer.LastStageStepMs);
+                        }
+                        else if (step == FieldI1Feed.ApplyStep.Swapped || step == FieldI1Feed.ApplyStep.Updated)
+                        {
+                            kind = 2;
+                            applies++;
+                            toggle++;
+                            since = 0;
+                            inSeq = true;
+                            if (step == FieldI1Feed.ApplyStep.Updated) oneFrame++;
+                            cpuApply.Add(feed.LastApplyMs);
+                            cpuTake.Add(feed.LastTakeApplyMs);
+                            if (step == FieldI1Feed.ApplyStep.Updated)
+                            {
+                                cpuSet.Add(renderer.LastSetPixelMs);
+                                cpuUpload.Add(renderer.LastUploadMs);
+                            }
+                        }
+                        else if (since != int.MaxValue)
+                        {
+                            since++;
+                            kind = since == 1 ? 3 : since <= lay ? 4 : 0;
+                            if (since > lay + GpuLag) inSeq = false;
+                        }
+                        else kind = 0;
+                    }
+                    HostFrame f = core.Step(World(pose, place, renderUt));
+                    renderer.SetTime(renderUt);
+                    renderer.Frame(Cam, f, true, true);
+                    prevKind = kind;
+                    yield return Frames(1);
+                    float tot;
+                    int fr;
+                    if (gpu && WeatherGpuTimer.Read(seg, out tot, out fr) && i >= 32 + GpuLag)
+                    {
+                        float fill = seg[FieldHostRenderer.SegLightFill];
+                        (inSeq ? gpuSeq : gpuBase).Add(tot);
+                        if (fill >= 0f) (inSeq ? fillSeq : fillBase).Add(fill);
+                    }
+                }
+                string p = "fi.apply." + mode + ".";
+                int over = 0;
+                foreach (double v in seqMs)
+                    if (v > 1000.0 / 48.0) over++;
+                Sink.Info(p + "applies", applies);
+                Sink.Info(p + "one_frame_applies", oneFrame);
+                Sink.Info(p + "stage_frames_per_apply", applies > 0 ? (double)staging / applies : double.NaN);
+                Sink.Info(p + "base_frame_ms_median", Median(baseMs));
+                Sink.Info(p + "base_frame_ms_max", MaxOf(baseMs));
+                Sink.Info(p + "seq_frame_ms_max", MaxOf(seqMs));
+                Sink.Info(p + "stage_frame_ms_max", MaxOf(stageMs));
+                Sink.Info(p + "stage_frame_ms_median", Median(stageMs));
+                Sink.Info(p + "apply_frame_ms_max", MaxOf(applyMs));
+                Sink.Info(p + "after_frame_ms_max", MaxOf(afterMs));
+                Sink.Info(p + "relay_frame_ms_max", MaxOf(relayMs));
+                Sink.Info(p + "seq_frames_over_48", over);
+                Sink.Info(p + "cpu_apply_ms_max", MaxOf(cpuApply));
+                Sink.Info(p + "cpu_apply_ms_median", Median(cpuApply));
+                Sink.Info(p + "cpu_takeapply_ms_max", MaxOf(cpuTake));
+                Sink.Info(p + "cpu_setpixel_ms_max", MaxOf(cpuSet));
+                Sink.Info(p + "cpu_upload_ms_max", MaxOf(cpuUpload));
+                Sink.Info(p + "cpu_stage_step_ms_max", MaxOf(cpuStage));
+                Sink.Info(p + "cpu_stage_step_ms_median", Median(cpuStage));
+                Sink.Info(p + "gpu_total_ms_median_base", Median(gpuBase));
+                Sink.Info(p + "gpu_total_ms_max_base", MaxOf(gpuBase));
+                Sink.Info(p + "gpu_total_ms_max_seq", MaxOf(gpuSeq));
+                Sink.Info(p + "light_fill_ms_median_base", Median(fillBase));
+                Sink.Info(p + "light_fill_ms_max_seq", MaxOf(fillSeq));
+                string line = id + " apply " + mode + ": " + applies + " applies (" + oneFrame + " in one frame, " + Fs(applies > 0 ? (double)staging / applies : double.NaN, "0.0")
+                              + " staging frames each); frame ms: base median " + Fs(Median(baseMs), "0.00") + " max " + Fs(MaxOf(baseMs), "0.00")
+                              + ", stage max " + Fs(MaxOf(stageMs), "0.00") + ", apply max " + Fs(MaxOf(applyMs), "0.00") + ", after max " + Fs(MaxOf(afterMs), "0.00")
+                              + ", relay max " + Fs(MaxOf(relayMs), "0.00") + ", sequence max " + Fs(MaxOf(seqMs), "0.00") + " (" + over + " over 20.83)"
+                              + "; main thread ms: apply max " + Fs(MaxOf(cpuApply), "0.00") + " (TakeApply " + Fs(MaxOf(cpuTake), "0.00") + ", SetPixelData "
+                              + Fs(MaxOf(cpuSet), "0.00") + ", Apply " + Fs(MaxOf(cpuUpload), "0.00") + "), stage step max " + Fs(MaxOf(cpuStage), "0.00")
+                              + " median " + Fs(Median(cpuStage), "0.00") + "; GPU total ms: base median " + Fs(Median(gpuBase), "0.00") + " max " + Fs(MaxOf(gpuBase), "0.00")
+                              + ", apply window max " + Fs(MaxOf(gpuSeq), "0.00") + "; light fill ms: base median " + Fs(Median(fillBase), "0.00")
+                              + ", apply window max " + Fs(MaxOf(fillSeq), "0.00");
+                ApplyLines.Add(line);
+                Debug.Log("WEATHERPLAYER field-i1 " + line);
+            }
+            FieldHostRenderer.SegmentMark = null;
+        }
+
+        private static double MaxOf(List<double> v)
+        {
+            double m = double.NaN;
+            foreach (double x in v) m = double.IsNaN(m) ? x : Math.Max(m, x);
+            return m;
+        }
 
         // The field's realised projected cover in a band on the CPU twin: columns at random chart points of the band (x over the chart, y
         // over the band's latitudes inside the chart), weighted by cos(lat); a column counts when c_vol > 0.5 at any height through both

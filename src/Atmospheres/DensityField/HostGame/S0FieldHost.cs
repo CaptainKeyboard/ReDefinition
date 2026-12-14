@@ -184,7 +184,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int FieldI1BuildErrors { get; private set; }
 
         // S0 P20 M1 (FIELD-I1-CHECK: "no hitch tied to the builds") THE FRAMES THAT APPLIED A BUILD of the generator's I1 (TakeApply +
-        // renderer.UpdateWeather): their Stopwatch time (seconds, G0Sampler's clock; the probe matches them with its windows' frames, the
+        // renderer.SwapWeather after the staging, or UpdateWeather; FieldI1Feed.ApplyFrame): their Stopwatch time (seconds, G0Sampler's clock; the probe matches them with its windows' frames, the
         // last ApplyRing kept) and their frame time, read one frame later (Time.unscaledDeltaTime of the next frame is the applied frame's
         // length), with the frame after it (the upload's render-thread side and a GC pause may land there). Since the feed started.
         // [CLAUDE] ring size: more than the builds of one pose window (one per >= 2 s real)
@@ -198,7 +198,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // applied frames (or the frame after) longer than 1 000 / 48 ms ([SRC owner rule] the 48 fps floor, memory fps-48-always-ours)
         internal static int FieldI1ApplyFramesOver48 { get; private set; }
         private static double applyMsSum;
-        // frames since the last apply (1: the applied frame's length is read now, 2: the frame after it)
+        // APPLY HITCH: the staging frames (FieldI1Feed.ApplyFrame Staged; every staged change, also a stub restore): count, longest, mean,
+        // and those longer than 1 000 / 48 ms (a record: 33 staging frames per change meet the pose's ordinary frame-time tail); the
+        // longest stage step's main-thread ms, the applied frames' main-thread ms (TakeApply + swap or one-frame upload), and the changes
+        // applied in one frame (not staged)
+        internal static int FieldI1StageFramesMeasured { get; private set; }
+        internal static double FieldI1StageFrameMsMax { get; private set; } = double.NaN;
+        internal static double FieldI1StageFrameMsMean { get { return FieldI1StageFramesMeasured > 0 ? stageMsSum / FieldI1StageFramesMeasured : double.NaN; } }
+        internal static int FieldI1StageFramesOver48 { get; private set; }
+        private static double stageMsSum;
+        internal static double FieldI1StageCpuMsMax { get; private set; } = double.NaN;
+        internal static double FieldI1ApplyCpuMsMax { get; private set; } = double.NaN;
+        internal static int FieldI1OneFrameApplies { get; private set; }
+        // the kind of the previous frame whose length is read now (0 none, 1 applied, 2 the frame after an applied one, 3 staging)
         private int sinceApply;
 
         // The apply times within [from, to] (Stopwatch seconds), into the list (oldest first; at most the last ApplyRing).
@@ -220,6 +232,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldI1AfterApplyFrameMsMax = double.NaN;
             FieldI1ApplyFramesOver48 = 0;
             applyMsSum = 0.0;
+            FieldI1StageFramesMeasured = 0;
+            FieldI1StageFrameMsMax = double.NaN;
+            FieldI1StageFramesOver48 = 0;
+            stageMsSum = 0.0;
+            FieldI1StageCpuMsMax = double.NaN;
+            FieldI1ApplyCpuMsMax = double.NaN;
+            FieldI1OneFrameApplies = 0;
+        }
+
+        private static double Max(double have, double v)
+        {
+            return double.IsNaN(have) ? v : Math.Max(have, v);
         }
 
         private void MeasureApplyFrames()
@@ -227,6 +251,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (sinceApply == 0) return;
             double ms = Time.unscaledDeltaTime * 1000.0;
             bool over = ms > 1000.0 / 48.0;
+            if (sinceApply == 3)
+            {
+                FieldI1StageFramesMeasured++;
+                stageMsSum += ms;
+                FieldI1StageFrameMsMax = Max(FieldI1StageFrameMsMax, ms);
+                if (over) FieldI1StageFramesOver48++;
+                sinceApply = 0;
+                return;
+            }
             if (sinceApply == 1)
             {
                 FieldI1ApplyFramesMeasured++;
@@ -250,13 +283,21 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double weatherUt = TimeService.Running ? TimeService.Current.WeatherUt : double.NaN;
                 GeneratorI1Host g = TimeService.Running ? generator : null;
                 feed.Frame(g, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
-                if (feed.TakeApply())
+                // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
+                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
+                if (step == FieldI1Feed.ApplyStep.Staged)
                 {
-                    renderer.UpdateWeather();
+                    FieldI1StageCpuMsMax = Max(FieldI1StageCpuMsMax, renderer.LastStageStepMs);
+                    sinceApply = 3;
+                }
+                else if (step != FieldI1Feed.ApplyStep.None)
+                {
+                    if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
                     if (feed.Source == WeatherStateSource.Generator)
                     {
                         applyTimes[FieldI1Applies % ApplyRing] = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
                         FieldI1Applies++;
+                        FieldI1ApplyCpuMsMax = Max(FieldI1ApplyCpuMsMax, feed.LastApplyMs);
                         sinceApply = 1;
                     }
                 }

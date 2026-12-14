@@ -25,6 +25,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     //     (FieldI1Keyframe.FromBytes), then FieldI1Reader.Build into a scratch map.
     //   APPLY (TakeApply, main thread): the scratch bytes into the field's map, the reader's vertical map into the field; the caller then
     //     calls FieldHostRenderer.UpdateWeather. The fallback puts the stub's bytes and the terrain map back.
+    //     APPLY HITCH: ApplyFrame first stages the pending change into the renderer's back textures over StageSteps frames
+    //     (FieldHostRenderer.StageWeather), then TakeApply and the swap run in one frame.
     // Off: Dispose waits for the worker (<= 2 s); RestoreStub puts the stub back on the CPU (the host binds that field again when switched on).
     // M1 (FIELD-I1-CHECK deviation 10, no garbage per build): two vertical maps of the map's grid are kept and the build rewrites the one the
     // field does not hold (FieldI1Reader.Buffers; the field, the renderer's textures and the lay schedule read only the held one), the value
@@ -135,6 +137,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 jobDone = true;
                 built = null;
                 applyPending = true;
+                pendingSerial++;
                 return;
             }
             // the reused vertical map the field does not hold (field.Vertical changes only on the main thread, in TakeApply / RestoreStub, never
@@ -190,6 +193,64 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             RestoreStub();
             return true;
+        }
+
+        // APPLY HITCH: what the next TakeApply puts into the field, for the renderer's staged back set (FieldHostRenderer.StageWeather):
+        // a finished build's map bytes (the scratch) and vertical map, or the stub's bytes and the terrain map; serial changes with every
+        // new pending change. False: TakeApply applies nothing, or it handles a failed job (that path updates the renderer at once).
+        // Nothing rewrites these while the change is pending (no build or decode starts until it is applied: Idle).
+        private int pendingSerial;
+
+        internal bool PendingWeather(out byte[] rgba, out FieldVerticalMap vertical, out int serial)
+        {
+            rgba = null;
+            vertical = null;
+            serial = pendingSerial;
+            if (!jobDone || jobError != null || !applyPending) return false;
+            if (jobKind == FieldI1Step.RestoreStub)
+            {
+                rgba = stubRgba;
+                vertical = terrain;
+                return true;
+            }
+            if (jobKind != FieldI1Step.BuildGenerator || built == null) return false;
+            rgba = scratch.Rgba;
+            vertical = built.Vertical;
+            return true;
+        }
+
+        // What one ApplyFrame did.
+        internal enum ApplyStep { None, Staged, Swapped, Updated }
+
+        // APPLY HITCH (FIELD-I1 merge row field_i1_apply_frames_over_48): main-thread milliseconds of the last frame that applied a change
+        // (TakeApply, then SwapWeather or UpdateWeather) and of its TakeApply alone (the CPU field's 4 MB map copy).
+        internal double LastApplyMs { get; private set; }
+        internal double LastTakeApplyMs { get; private set; }
+
+        // ONE FRAME OF THE APPLY (main thread, after Frame), the game host's and the player's: a pending change is staged into the
+        // renderer's back set, one slice per frame (Staged); in the frame after the last slice the CPU field takes it (TakeApply) and the
+        // back set is drawn from that frame on (SwapWeather; Swapped). A change the renderer cannot stage and a failed job's stub apply
+        // at once (TakeApply, UpdateWeather; Updated). stage false: always at once (the player's sync comparison only).
+        // The added latency: StageSteps frames (33 at the 1 024^2 grid) before the frame that applies; the O3 blend holds meanwhile.
+        internal ApplyStep ApplyFrame(FieldHostRenderer renderer, bool stage = true)
+        {
+            byte[] rgba;
+            FieldVerticalMap vm;
+            int serial;
+            FieldHostRenderer.Stage st = FieldHostRenderer.Stage.Unstageable;
+            if (stage && PendingWeather(out rgba, out vm, out serial)) st = renderer.StageWeather(rgba, vm, serial);
+            else if (renderer.Staging) renderer.CancelStage();
+            if (st == FieldHostRenderer.Stage.Staging) return ApplyStep.Staged;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (!TakeApply()) return ApplyStep.None;
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (st == FieldHostRenderer.Stage.Ready) renderer.SwapWeather();
+            else renderer.UpdateWeather();
+            long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            LastTakeApplyMs = (t1 - t0) * f;
+            LastApplyMs = (t2 - t0) * f;
+            return st == FieldHostRenderer.Stage.Ready ? ApplyStep.Swapped : ApplyStep.Updated;
         }
 
         // The stub's map and the terrain map back into the field (CPU; the caller updates the renderer if it is bound).
@@ -289,7 +350,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             jobKind = kind;
             jobDone = false;
             jobError = null;
-            if (kind == FieldI1Step.BuildGenerator) applyPending = true;
+            if (kind == FieldI1Step.BuildGenerator)
+            {
+                applyPending = true;
+                pendingSerial++;
+            }
             worker = new Thread(() =>
             {
                 try

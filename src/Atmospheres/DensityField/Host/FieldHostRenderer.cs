@@ -392,7 +392,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             BindDome(f, kernels, ceiling);
             cs.SetVector("_FqVertical", new Vector4(f.VerticalFilterMaxM, f.GroundM, 0f, 0f));
             FieldWeatherMap m = f.Map;
-            // readable (S0 P20 M1): UpdateWeather refills these three textures in place
+            // readable (S0 P20 M1): UpdateWeather refills these three textures in place; a staged change (StageWeather) fills the back set
+            CancelStage();
+            DropBackSet();
             mapTex = MapTexture(m, true);
             owned.Add(mapTex);
             cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
@@ -405,6 +407,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Vector4 liftInfo;
             liftTex = LiftTexture(f, out liftInfo, true);
             owned.Add(liftTex);
+            // APPLY HITCH: the back set at the bind (its one upload lands here, not in the first staged change)
+            MakeBackSet();
+            liftBack = Like(liftBack, liftTex, liftTex.height);
             foreach (int kern in MapKernels)
             {
                 cs.SetTexture(kern, "_FsVert", vertTex);
@@ -460,11 +465,32 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // of delta_1 - delta_0) and its frame follow, and a re-lay is asked for (the drawn volume stays drawn until the new lay is complete;
         // until then the drawn volume's round-robin refresh already reads the new map). The march shell (FieldHostFrame.RegionOf) is the flat
         // layer's and does not change; the lift tiles extend it where the new bases lift the layer. Main thread only.
+        // APPLY HITCH: this path uploads all three textures in one frame (about 12 MB at the 1 024^2 grid); the feed's normal apply goes
+        // through the staged back set instead (StageWeather / SwapWeather). Still used where a change cannot be staged (a size or format
+        // change, a field without a vertical map, a failed build's stub, the host switched off) and by the player's sync comparison.
         internal int WeatherUpdates { get; private set; }
+
+        // APPLY HITCH (task 1) THE MAIN-THREAD COST OF A WEATHER CHANGE (Stopwatch, no allocation): of the last UpdateWeather the CPU
+        // copies (SetPixelData), the uploads' main-thread side (Apply) and the whole call; of the last SwapWeather the whole call; of the
+        // last stage step the whole step. Milliseconds.
+        internal double LastSetPixelMs { get; private set; }
+        internal double LastUploadMs { get; private set; }
+        internal double LastWeatherMs { get; private set; }
+        internal double LastSwapMs { get; private set; }
+        internal double LastStageStepMs { get; private set; }
+        private long setTicks, uploadTicks;
+
+        private static double Ms(long ticks)
+        {
+            return ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        }
 
         internal void UpdateWeather()
         {
             if (field == null) return;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            setTicks = uploadTicks = 0;
+            CancelStage();
             FieldWeatherMap m = field.Map;
             if (!Refill(mapTex, m.Nx, m.Ny, TextureFormat.RGBA32, m.Rgba)) Replace(ref mapTex, MapTexture(m, true));
             Vector4 liftInfo;
@@ -473,6 +499,210 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             else Replace(ref vertTex, VerticalTexture(field, out vertInfo, true));
             if (vm != null && vm.Lift != null && Refill(liftTex, vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, vm.Lift)) liftInfo = LiftInfo(vm);
             else Replace(ref liftTex, LiftTexture(field, out liftInfo, true));
+            BindWeather(liftInfo);
+            LastSetPixelMs = Ms(setTicks);
+            LastUploadMs = Ms(uploadTicks);
+            LastWeatherMs = Ms(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+        }
+
+        // APPLY HITCH THE STAGED WEATHER CHANGE (double buffer). The pending change (FieldI1Feed.PendingWeather: the build's map bytes and
+        // vertical map, or the stub's) is copied into a BACK SET of the three textures (same size and format as the drawn ones, made at the
+        // bind), ONE SLICE PER CALL: StageRows rows of the map or of the vertical map go through a small readable slice texture
+        // (SetPixelData from the row offset, Apply: one upload of the slice) and Graphics.CopyTexture into the back texture at those rows
+        // (a bit copy: the back set ends up with exactly the texels a whole upload gives); the last step refills the small lift texture.
+        // The drawn set is never written while staging, so the field never reads a half-updated map. Once every slice is in, the call
+        // returns Ready (no work that frame); the caller then puts the same bytes into the CPU field (FieldI1Feed.TakeApply) and calls
+        // SwapWeather in that frame: the back set becomes the drawn set and everything else follows as in UpdateWeather. Two slice textures
+        // per format take turns, so a slice texture is rewritten only two calls after its upload was issued. Main thread only.
+        internal enum Stage { Unstageable, Staging, Ready }
+
+        // [CLAUDE] rows per slice: 64 rows of the 1 024-texel grid are 256 KB of the map or 512 KB of the vertical map, 1/16 of each
+        // texture per frame; with the lift step 33 staging frames, then the swap frame
+        internal const int StageRows = 64;
+        private Texture2D mapBack, vertBack, liftBack;
+        private readonly Texture2D[] mapSlice = new Texture2D[2], vertSlice = new Texture2D[2];
+        private int sliceTurn;
+        private byte[] stageRgba;
+        private Terrain.FieldVerticalMap stageVm;
+        private int stageSerial, stageStep = -1, mapSteps, vertSteps;
+
+        internal bool Staging { get { return stageStep >= 0; } }
+
+        // the stage's calls until Ready (the slices and the lift step), valid while staging
+        internal int StageSteps { get { return mapSteps + vertSteps + 1; } }
+
+        // the back set's and the slice textures' bytes on the GPU (the double buffer's extra VRAM; 0 before the bind)
+        internal long BackSetBytes
+        {
+            get
+            {
+                long b = 0;
+                foreach (Texture2D t in new[] { mapBack, vertBack, liftBack, mapSlice[0], mapSlice[1], vertSlice[0], vertSlice[1] })
+                    if (t != null) b += (long)t.width * t.height * BytesPerTexel(t.format);
+                return b;
+            }
+        }
+
+        private static int BytesPerTexel(TextureFormat f)
+        {
+            return f == TextureFormat.RGBA32 || f == TextureFormat.RFloat ? 4 : f == TextureFormat.RGBAHalf ? 8 : 0;
+        }
+
+        // One call per frame while a change is pending. serial: the feed's number of the pending change (a new number restarts the stage).
+        internal Stage StageWeather(byte[] rgba, Terrain.FieldVerticalMap vm, int serial)
+        {
+            if (field == null) return Stage.Unstageable;
+            if (stageStep < 0 || serial != stageSerial || !ReferenceEquals(rgba, stageRgba) || !ReferenceEquals(vm, stageVm))
+            {
+                CancelStage();
+                if (!CanStage(rgba, vm)) return Stage.Unstageable;
+                stageRgba = rgba;
+                stageVm = vm;
+                stageSerial = serial;
+                stageStep = 0;
+                mapSteps = Steps(field.Map.Ny);
+                vertSteps = Steps(vm.Ny);
+            }
+            if (stageStep >= StageSteps) return Stage.Ready;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            int k = stageStep++;
+            FieldWeatherMap m = field.Map;
+            if (k < mapSteps) CopyRows(mapSlice, mapBack, rgba, m.Nx, m.Ny, k);
+            else if (k < mapSteps + vertSteps) CopyRows(vertSlice, vertBack, vm.Half, vm.Nx, vm.Ny, k - mapSteps);
+            else
+            {
+                liftBack.SetPixelData(vm.Lift, 0);
+                liftBack.Apply(false, false);
+            }
+            LastStageStepMs = Ms(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+            return Stage.Staging;
+        }
+
+        internal void CancelStage()
+        {
+            stageStep = -1;
+            stageRgba = null;
+            stageVm = null;
+        }
+
+        // The staged set becomes the drawn set (the frame StageWeather returned Ready, after the CPU field took the same change). A field
+        // that does not hold the staged vertical map takes the one-frame path instead (never a drawn set the field does not hold).
+        internal void SwapWeather()
+        {
+            if (field == null) return;
+            if (stageStep < StageSteps || stageVm == null || !ReferenceEquals(field.Vertical, stageVm))
+            {
+                UpdateWeather();
+                return;
+            }
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            Terrain.FieldVerticalMap vm = stageVm;
+            Texture2D t = mapTex;
+            mapTex = mapBack;
+            mapBack = t;
+            t = vertTex;
+            vertTex = vertBack;
+            vertBack = t;
+            t = liftTex;
+            liftTex = liftBack;
+            liftBack = t;
+            vertInfo = VerticalInfo(vm);
+            CancelStage();
+            BindWeather(LiftInfo(vm));
+            LastSwapMs = Ms(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+        }
+
+        private static int Steps(int ny)
+        {
+            return WeatherStageSlices.Steps(ny, StageRows);
+        }
+
+        // the change fits the drawn set (same sizes and formats), and the back set is there (made anew if a one-frame change replaced a
+        // drawn texture with another size)
+        private bool CanStage(byte[] rgba, Terrain.FieldVerticalMap vm)
+        {
+            if (SystemInfo.copyTextureSupport == CopyTextureSupport.None) return false;
+            FieldWeatherMap m = field.Map;
+            if (rgba == null || rgba.Length != m.Rgba.Length || vm == null || vm.Half == null || vm.Lift == null) return false;
+            if (vm.Nx != m.Nx || vm.Ny != m.Ny || vm.Half.Length != 4 * vm.Nx * vm.Ny || vm.Lift.Length != vm.LiftNx * vm.LiftNy) return false;
+            if (!Fits(mapTex, m.Nx, m.Ny, TextureFormat.RGBA32) || !Fits(vertTex, vm.Nx, vm.Ny, TextureFormat.RGBAHalf)) return false;
+            MakeBackSet();
+            // the lift tiles' back texture at the change's tile counts (small; the drawn one may be the 1 x 1 stand-in of a bind without lift)
+            if (!Fits(liftBack, vm.LiftNx, vm.LiftNy, TextureFormat.RFloat))
+            {
+                if (liftBack != null)
+                {
+                    owned.Remove(liftBack);
+                    UnityEngine.Object.Destroy(liftBack);
+                }
+                liftBack = new Texture2D(vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                liftBack.Apply(false, false);
+                owned.Add(liftBack);
+            }
+            return true;
+        }
+
+        private static bool Fits(Texture2D t, int w, int h, TextureFormat f)
+        {
+            return t != null && t.width == w && t.height == h && t.format == f;
+        }
+
+        // The map's and the vertical map's back textures and the slice textures at the drawn set's sizes (kept when they fit; the bind
+        // makes them, so the first stage uploads nothing extra; CanStage sizes the lift's back texture). Readable, as the drawn set
+        // (UpdateWeather refills whichever set is drawn).
+        private void MakeBackSet()
+        {
+            mapBack = Like(mapBack, mapTex, mapTex.height);
+            vertBack = Like(vertBack, vertTex, vertTex.height);
+            for (int i = 0; i < 2; i++)
+            {
+                mapSlice[i] = Like(mapSlice[i], mapTex, WeatherStageSlices.Rows(mapTex.height, StageRows));
+                vertSlice[i] = Like(vertSlice[i], vertTex, WeatherStageSlices.Rows(vertTex.height, StageRows));
+            }
+        }
+
+        private Texture2D Like(Texture2D have, Texture2D front, int height)
+        {
+            if (have != null && have.width == front.width && have.height == height && have.format == front.format) return have;
+            if (have != null)
+            {
+                owned.Remove(have);
+                UnityEngine.Object.Destroy(have);
+            }
+            var t = new Texture2D(front.width, height, front.format, false, true) { filterMode = front.filterMode, wrapMode = front.wrapMode };
+            t.Apply(false, false);
+            owned.Add(t);
+            return t;
+        }
+
+        private void DropBackSet()
+        {
+            foreach (Texture2D t in new[] { mapBack, vertBack, liftBack, mapSlice[0], mapSlice[1], vertSlice[0], vertSlice[1] })
+            {
+                if (t == null) continue;
+                owned.Remove(t);
+                UnityEngine.Object.Destroy(t);
+            }
+            mapBack = vertBack = liftBack = null;
+            mapSlice[0] = mapSlice[1] = vertSlice[0] = vertSlice[1] = null;
+        }
+
+        // one slice: rows [y, y + rows) of data (4 elements per texel, rows of nx texels) into dst; the last slice ends at the top row
+        // (its first rows were copied before and carry the same values)
+        private void CopyRows<T>(Texture2D[] slices, Texture2D dst, T[] data, int nx, int ny, int step) where T : struct
+        {
+            int rows = WeatherStageSlices.Rows(ny, StageRows);
+            int y = WeatherStageSlices.FirstRow(step, ny, StageRows);
+            Texture2D s = slices[sliceTurn & 1];
+            sliceTurn++;
+            s.SetPixelData(data, 0, y * nx * 4);
+            s.Apply(false, false);
+            Graphics.CopyTexture(s, 0, 0, 0, 0, nx, rows, dst, 0, 0, 0, y);
+        }
+
+        // the bind of the drawn set and what follows a weather change (UpdateWeather, SwapWeather)
+        private void BindWeather(Vector4 liftInfo)
+        {
             foreach (int kern in MapKernels)
             {
                 cs.SetTexture(kern, "_FsMap", mapTex);
@@ -508,11 +738,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // M1: a readable texture of the same size and format takes the new texels in place (its CPU copy, then one upload); false: the caller
         // makes a new one.
-        private static bool Refill<T>(Texture2D tex, int width, int height, TextureFormat format, T[] data) where T : struct
+        private bool Refill<T>(Texture2D tex, int width, int height, TextureFormat format, T[] data) where T : struct
         {
             if (tex == null || !tex.isReadable || tex.width != width || tex.height != height || tex.format != format) return false;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             tex.SetPixelData(data, 0);
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             tex.Apply(false, false);
+            setTicks += t1 - t0;
+            uploadTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t1;
             return true;
         }
 
