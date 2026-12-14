@@ -108,7 +108,7 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         if (phase == 4)
         {
             // the start value at the origin (the last step's end stage)
-            float q0 = RdfClimateRh(z, RdfWaterAt(lat, lon), wvw * Sv / St) * RdfQs(lat, z);
+            float q0 = RdfClimateRh(lat, z, RdfWaterAt(lat, lon), wvw * Sv / St) * RdfQs(lat, z);
             q = min(cC, cA * q0 + cB);
             break;
         }
@@ -199,13 +199,14 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         RdfLatLon(pn, latN, lonN);
         float hN = RdfHEffAt(latN, lonN) * Sv;
         float zN = z - wvw * Sv * h;
+        // P21C: the inversion holds the boundary layer (RdfTrace)
+        if (wvw < 0.0 && z - hN < RDF_BlDepthE) zN = z;
         zN = min(max(zN, max(hN, 0.0)), RDF_TropopauseE);
         float zMid = 0.5 * (z + zN);
         float hM = RdfHEffAt(latM, lonM) * Sv;
         float beta = 1.0 - RdfSmooth(RDF_BlDepthE, RDF_BlDepthE + RDF_BlEdgeE, zMid - hM);
         float a = exp(-beta * h / tau);
-        float rhEq = RDF_RhEqLand + (RDF_RhEqWater - RDF_RhEqLand) * saturate(RdfWaterAt(latM, lonM));
-        float b = (1.0 - a) * rhEq * RdfQs(latM, zMid);
+        float b = (1.0 - a) * RdfSurfaceQ(latM, hM, RdfWaterAt(latM, lonM));
         cB = cA * b + cB;
         cA = cA * a;
         p = pn;

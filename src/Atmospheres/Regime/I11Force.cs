@@ -13,7 +13,7 @@ namespace ReDefinition.Atmospheres.Regime
     // is the requested total cover: the regime's input line P(x) = Dry + x (Wet - Dry), x in [0, 1], is solved by bisection so the
     // diagnosis gives that cover at the force centre (total cover rises with x). A cover beyond the regime's reach (x = 1) is NOT forced
     // past the diagnosis: the force is Reachable false and reports the cover it reaches (a single-genus regime can be limited by the
-    // diagnosis' own rules, e.g. Cu's CuMax and its RH window below the Sc closure).
+    // diagnosis' own rules, e.g. Cu only where the boundary layer is decoupled).
     // Twins: RegimeTexel (C# double, optional force set) and the regime kernel (_RegForce, I1Regime.cginc RegApplyForces).
     // NOT in this force (named in P20B-REPORT): the RDF's trajectories and rasters stay unforced (the force acts at the diagnosis' inputs,
     // not inside the skeleton catalogue); system-type forces (a forced cyclone or TC in the catalogue) and the wind-scale factor of P10 A7.
@@ -30,6 +30,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal const int MaxForces = 2;
         // [CLAUDE] the weight 1 inside EdgeShare x radius, smoothstep to 0 at the radius (P9 T6: no cover jump > 10 % over one F3 cell)
         internal const double EdgeShare = 0.5;
+        // the closure's onset: the ratio where Wood and Field's closure gives 2 % cover, B - atanh(0.96) / A (derived from RegimeReference)
+        internal static readonly double ClosureOnset = RegimeReference.ClosureB - 0.5 * Math.Log((1.0 + 0.96) / (1.0 - 0.96)) / RegimeReference.ClosureA;
 
         internal I11RegimeKind Kind;
         internal double LatRad, LonRad, RadiusM, Ut0, Ut1 = double.NaN;
@@ -37,6 +39,10 @@ namespace ReDefinition.Atmospheres.Regime
         // the solved inputs (reference w in m/s; RH 0..1), the solved x and what the diagnosis gives at the centre
         internal double RhLow, RhMid, RhHigh, WLowE, WMidE, WHighE, X, ReachedCover;
         internal bool Reachable;
+
+        // THE FORCED BOUNDARY-LAYER STATE (P21C): the decoupled share D the regime sets (a diagnosis input like RH and w): Ns + Sc is a coupled
+        // stratiform regime (0), cumulus alone a decoupled one (1)
+        internal double ForcedDecoupled { get { return Kind == I11RegimeKind.CumulusAlone ? 1.0 : 0.0; } }
 
         internal bool Active(double ut) { return ut >= Ut0 && (double.IsNaN(Ut1) || ut <= Ut1); }
 
@@ -47,19 +53,21 @@ namespace ReDefinition.Atmospheres.Regime
             switch (Kind)
             {
                 case I11RegimeKind.NsSc:
-                    // RH low RhcLow -> 1, RH mid RhcMid -> RhcMid + 0.6 (1 - RhcMid): fM < fL, so Ns = fM and Sc + St = fL - fM; mid ascent 2 x WNsE
-                    // (the Ns and sheet shares saturated), no high cloud
-                    rhL = RegimeReference.RhcLow + x * (1.0 - RegimeReference.RhcLow);
-                    rhM = RegimeReference.RhcMid + x * 0.6 * (1.0 - RegimeReference.RhcMid);
+                    // RH low ClosureOnset -> 1, RH mid ClosureOnset -> ClosureOnset + 0.6 (1 - ClosureOnset): fM < fL, so Ns = fM and Sc + St =
+                    // fL - fM; mid ascent 2 x WNsE (the Ns and sheet shares saturated), no high cloud
+                    // P21C: the low RDF RH is lifted along the mixed layer before the closure, so the low line starts at BlMoistLo (dry)
+                    rhL = RegimeReference.BlMoistLo + x * (1.0 - RegimeReference.BlMoistLo);
+                    rhM = ClosureOnset + x * 0.6 * (1.0 - ClosureOnset);
                     rhH = 0.0;
                     wL = 0.0;
                     wM = 2.0 * RegimeReference.WNsE;
                     wH = 0.0;
                     return;
                 default:
-                    // RH low across the Cu rule's window up to the low closure's threshold (BlMoistLo -> RhcLow: above it the closure makes Sc,
-                    // and the regime would not be one genus), mid at MidMoistLo (no deep drive), high dry, no ascent
-                    rhL = RegimeReference.BlMoistLo + x * (RegimeReference.RhcLow - RegimeReference.BlMoistLo);
+                    // RH low from dry (BlMoistLo) to saturation; the regime's BOUNDARY LAYER IS FORCED DECOUPLED (ForcedDecoupled 1: the
+                    // cumulus share of the low cloud is the diagnosis' decoupled share, P21C), mid at MidMoistLo (no deep drive), high dry, no
+                    // ascent
+                    rhL = RegimeReference.BlMoistLo + x * (1.0 - RegimeReference.BlMoistLo);
                     rhM = RegimeReference.MidMoistLo;
                     rhH = 0.0;
                     wL = 0.0;
@@ -123,9 +131,17 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         // THE BLEND of the diagnosis' inputs by the active forces at (lat, lon, ut), in force order (C# twin of RegApplyForces): RH per level
-        // and the skeleton's w per level (body m/s = reference x WFactor)
+        // and the skeleton's w per level (body m/s = reference x WFactor); the forced decoupled share as (dValue, dWeight): the diagnosis'
+        // D becomes D (1 - dWeight) + dValue, the same sequential blend as the RH (one force: dValue = D_f g, dWeight = g)
         internal static void Apply(I11Force[] forces, SkeletonBody body, double latRad, double lonRad, double ut, ref double rhL, ref double rhM,
             ref double rhH, SkeletonSample s)
+        {
+            double dv = 0.0, dw = 0.0;
+            Apply(forces, body, latRad, lonRad, ut, ref rhL, ref rhM, ref rhH, s, ref dv, ref dw);
+        }
+
+        internal static void Apply(I11Force[] forces, SkeletonBody body, double latRad, double lonRad, double ut, ref double rhL, ref double rhM,
+            ref double rhH, SkeletonSample s, ref double dValue, ref double dWeight)
         {
             if (forces == null) return;
             double wf = body.WFactor > 0.0 ? body.WFactor : 1.0;
@@ -141,6 +157,8 @@ namespace ReDefinition.Atmospheres.Regime
                 s.W[0] += (f.WLowE * wf - s.W[0]) * g;
                 s.W[1] += (f.WMidE * wf - s.W[1]) * g;
                 s.W[2] += (f.WHighE * wf - s.W[2]) * g;
+                dValue = dValue * (1.0 - g) + f.ForcedDecoupled * g;
+                dWeight = 1.0 - (1.0 - dWeight) * (1.0 - g);
             }
         }
     }

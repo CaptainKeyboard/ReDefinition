@@ -49,6 +49,29 @@ namespace ReDefinition.Atmospheres.Moisture
             return (float)RdfReference.Epsilon * es / (p - (1f - (float)RdfReference.Epsilon) * es);
         }
 
+        // the reference column's pressure (hPa) at zE (HLSL RdfPressure)
+        internal static float Pressure(float lat, float zE)
+        {
+            float z = Fm.Clamp(zE, 0f, (float)RdfReference.TropopauseE);
+            float s = Fm.Sin(lat);
+            float ts = (float)RdfReference.TsEquatorK - (float)RdfReference.TsContrastK * s * s;
+            float t = ts - (float)RdfReference.LapseRateKPerM * z;
+            return (float)RdfReference.SurfacePressureHpa * Fm.Pow(t / ts, (float)RdfReference.BarometricExponent);
+        }
+
+        // THE START VALUE'S RH (RdfReference.ClimateRh in float; HLSL RdfClimateRh): wBody the level's skeleton w (body m/s)
+        internal static float StartRh(float lat, float zE, float water, float wBody, float sv, float st)
+        {
+            return Fm.Clamp(ClimateTable.StartRhF(lat, Pressure(lat, zE), water) + (float)RdfReference.RhClimW * Fm.Tanh(wBody * sv / st / (float)RdfReference.RhClimW0E),
+                (float)RdfReference.RhClimMin, (float)RdfReference.RhClimMax);
+        }
+
+        // THE BOUNDARY LAYER'S SOURCE TARGET q (RdfReference.SurfaceQ in float; HLSL RdfSurfaceQ)
+        internal static float SurfaceQ(float lat, float hE, float water)
+        {
+            return ClimateTable.SurfaceRhF(lat, water) * Qs(lat, hE);
+        }
+
         private struct V
         {
             internal float X, Y, Z;
@@ -164,11 +187,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 Stage(j, rel, pe, m, out we, out wn, out wv, out zv);
                 if (phase == 4)
                 {
-                    float wat = Water(lat, lon);
-                    float r0 = (float)RdfReference.RhClimLand + (float)(RdfReference.RhClimWater - RdfReference.RhClimLand) * Fm.Clamp(wat, 0f, 1f);
-                    float rr = Fm.Clamp(r0 - (float)RdfReference.RhClimDrop * z / (float)RdfReference.TropopauseE
-                                        + (float)RdfReference.RhClimW * Fm.Tanh(wv * Sv / St / (float)RdfReference.RhClimW0E),
-                        (float)RdfReference.RhClimMin, (float)RdfReference.RhClimMax);
+                    float rr = StartRh(lat, z, Water(lat, lon), wv, Sv, St);
                     q = Math.Min(cC, cA * rr * Qs(lat, z) + cB);
                     break;
                 }
@@ -257,13 +276,13 @@ namespace ReDefinition.Atmospheres.Moisture
                 LatLon(pn, out latN, out lonN);
                 float hN = HEff(latN, lonN) * Sv;
                 float zN = z - aw * Sv * h;
+                if (aw < 0f && z - hN < (float)RdfReference.BlDepthE) zN = z;
                 zN = Math.Min(Math.Max(zN, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
                 float zMid = 0.5f * (z + zN);
                 float hM = HEff(latM, lonM) * Sv;
                 float beta = 1f - Fm.SmoothStep((float)RdfReference.BlDepthE, (float)(RdfReference.BlDepthE + RdfReference.BlEdgeE), zMid - hM);
                 float a = Fm.Exp(-beta * h / tau);
-                float rhEq = (float)RdfReference.RhEqLand + (float)(RdfReference.RhEqWater - RdfReference.RhEqLand) * Fm.Clamp(Water(latM, lonM), 0f, 1f);
-                float bb = (1f - a) * rhEq * Qs(latM, zMid);
+                float bb = (1f - a) * SurfaceQ(latM, hM, Water(latM, lonM));
                 cB = cA * bb + cB;
                 cA = cA * a;
                 // diagnosis (P19 R3): the same row as RdfTrace's log

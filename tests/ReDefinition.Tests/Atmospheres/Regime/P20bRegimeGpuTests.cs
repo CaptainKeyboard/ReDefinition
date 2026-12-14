@@ -73,11 +73,19 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 Assert.AreEqual(l, pairs[k][0], "tau land genus " + g);
                 Assert.AreEqual(o, pairs[k][1], "tau ocean genus " + g);
             }
-            foreach (var arr in new[] { new KeyValuePair<string, double[]>("glx", RegimeReference.GlX), new KeyValuePair<string, double[]>("glw", RegimeReference.GlW) })
+            // P21C: the climatological humidity tables of the RDF include (RdfTraceCommon.cginc) equal ClimateTable entry by entry
+            string common = Shader("RdfTraceCommon.cginc");
+            foreach (var arr in new[]
+                     {
+                         new KeyValuePair<string, double[]>("RDF_StartLevelHpa", ClimateTable.LevelHpa), new KeyValuePair<string, double[]>("RDF_StartOcean", ClimateTable.StartOceanPct),
+                         new KeyValuePair<string, double[]>("RDF_StartLand", ClimateTable.StartLandPct), new KeyValuePair<string, double[]>("RDF_SurfaceOcean", ClimateTable.SurfaceOceanPct),
+                         new KeyValuePair<string, double[]>("RDF_SurfaceLand", ClimateTable.SurfaceLandPct),
+                     })
             {
-                Match m = Regex.Match(text, @"static const float " + arr.Key + @"\[5\] = \{([^}]*)\}");
+                Match m = Regex.Match(common, @"static const float " + arr.Key + @"\[(\d+)\] = \{([^}]*)\}");
                 Assert.IsTrue(m.Success, arr.Key);
-                double[] v = m.Groups[1].Value.Split(',').Select(s => double.Parse(s.Trim(), CultureInfo.InvariantCulture)).ToArray();
+                double[] v = m.Groups[2].Value.Split(',').Select(s => double.Parse(s.Trim(), CultureInfo.InvariantCulture)).ToArray();
+                Assert.AreEqual(arr.Value.Length, int.Parse(m.Groups[1].Value), arr.Key + " length");
                 CollectionAssert.AreEqual(arr.Value, v, arr.Key);
             }
         }

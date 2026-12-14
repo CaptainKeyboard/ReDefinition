@@ -54,14 +54,21 @@ namespace ReDefinition.Atmospheres.Moisture
         // [SRC, textbook form; used below 0 C too (over water): named]; mixing ratio q_s = eps e_s / (p - (1 - eps) e_s), eps 0.622 [SRC]
         internal const double BoltonA = 6.112, BoltonB = 17.67, BoltonC = 243.5, Epsilon = 0.622;
 
-        // ---- sources (P2-v4 4.0 point 2 "evaporation by surface type and air-sea difference") [CLAUDE]: inside the boundary layer (h_eff +
-        // 1 500 m, fading over 500 m) the parcel relaxes toward RH_eq x q_s with an e-folding time of one Earth-eq day; RH_eq 0.85 over
-        // water, 0.55 over land
-        internal const double BlDepthE = 1500.0, BlEdgeE = 500.0, EvapTauE = 86400.0, RhEqWater = 0.85, RhEqLand = 0.55;
+        // ---- sources (P2-v4 4.0 point 2 "evaporation by surface type and air-sea difference"). THE WELL-MIXED BOUNDARY LAYER (P21C;
+        // G3-COVER-SPLIT V2, G3-CHECK 4): inside the boundary layer the parcel's q relaxes toward the SURFACE air's q, RH_sfc x q_s(surface)
+        // (conserved q of a well-mixed layer: Wood 2012, MWR 140, p. 2383 "near-constant conserved variables, a near-dry adiabatic lapse rate
+        // below cloud"), RH_sfc from ClimateTable.SurfaceRh (NCEP-1 sigma 0.995 per band, ocean / land, deserts inside the land bands) [SRC].
+        // Depth BlDepthE [SRC range: Wood and Bretherton 2004, J. Climate 17, Table 1, inversion heights z_i 1 140-1 730 m over the
+        // subtropical and tropical oceans; Chan and Wood 2013, JGR 118, p. 12 427, ~1.4-2 km subtropics and trades, < 1 km at high latitudes]:
+        // 1 500 m inside the ocean range; the fade BlEdgeE [CLAUDE: a C1 edge]; the e-folding time EvapTauE [CLAUDE: one Earth-eq day; the bulk
+        // estimate z_i / (C_E U) = 1 500 m / (1.1e-3 x 7 m/s) ~ 2.3 days (C_E: Fairall et al. 1996, JGR 101, p. 3747) is of that order].
+        // The arrival's RH is still read at the level height in the environment column; the diagnosis turns it back into q (P21C).
+        internal const double BlDepthE = 1500.0, BlEdgeE = 500.0, EvapTauE = 86400.0;
 
-        // ---- the start value q_clim(lat, surface type, z_E, skeleton w at the origin) [P2 109] [CLAUDE]: RH_clim = r_0 - drop z_E / 11 km
-        // + RhClimW tanh(w_E / RhClimW0E), clamped; r_0 0.80 over water, 0.65 over land
-        internal const double RhClimWater = 0.80, RhClimLand = 0.65, RhClimDrop = 0.40, RhClimW = 0.15, RhClimW0E = 0.02;
+        // ---- the start value q_clim(lat, surface type, z_E, skeleton w at the origin) [P2 109]: RH_clim = the climatological RH at the
+        // reference pressure of z_E (ClimateTable.StartRh, NCEP-1 MAM+SON per band and level, ocean / land) [SRC] + RhClimW tanh(w_E /
+        // RhClimW0E) [CLAUDE: the origin's resolved ascent or descent, unchanged from P19], clamped [CLAUDE]
+        internal const double RhClimW = 0.15, RhClimW0E = 0.02;
         internal const double RhClimMin = 0.05, RhClimMax = 0.95;
 
         // ---- functions (double reference; the HLSL twin has the same operations in float)
@@ -100,17 +107,16 @@ namespace ReDefinition.Atmospheres.Moisture
             return 1.0 - SmoothStep(BlDepthE, BlDepthE + BlEdgeE, zE - hE);
         }
 
-        // RH_eq of the surface below (water share 0..1)
-        internal static double EquilibriumRh(double water)
+        // THE BOUNDARY LAYER'S SOURCE TARGET q (kg/kg): the surface air's q over a ground at hE (reference m), water share 0..1
+        internal static double SurfaceQ(ClimateTable c, double latRad, double hE, double water)
         {
-            return RhEqLand + (RhEqWater - RhEqLand) * Clamp01(water);
+            return c.SurfaceRh(latRad, water) * SaturationQ(latRad, hE < 0.0 ? 0.0 : hE);
         }
 
         // the start value's relative humidity at the origin: wE = the level's skeleton w there (reference m/s)
-        internal static double ClimateRh(double zE, double water, double wE)
+        internal static double ClimateRh(ClimateTable c, double latRad, double zE, double water, double wE)
         {
-            double r0 = RhClimLand + (RhClimWater - RhClimLand) * Clamp01(water);
-            double r = r0 - RhClimDrop * zE / TropopauseE + RhClimW * Math.Tanh(wE / RhClimW0E);
+            double r = c.StartRh(latRad, PressureHpa(latRad, zE), water) + RhClimW * Math.Tanh(wE / RhClimW0E);
             return r < RhClimMin ? RhClimMin : (r > RhClimMax ? RhClimMax : r);
         }
 

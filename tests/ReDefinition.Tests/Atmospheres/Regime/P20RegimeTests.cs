@@ -199,8 +199,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 rainAll += rate / n;
                 for (int c = 0; c < 3; c++) cls[c] += ClassCover(r, c, sv, lvBody) / n;
             }
-            Console.WriteLine("global means over " + n + " texels (3 key UTs), double RDF, RHc " + F(RegimeReference.RhcLow, "0.00") + " / "
-                              + F(RegimeReference.RhcMid, "0.00") + " / " + F(RegimeReference.RhcHigh, "0.00") + ":");
+            Console.WriteLine("global means over " + n + " texels (3 key UTs), double RDF, closure A " + F(RegimeReference.ClosureA, "0.0") + " / B "
+                              + F(RegimeReference.ClosureB, "0.00") + " (Wood and Field 2000):");
             Console.WriteLine("  " + string.Join(", ", Enumerable.Range(0, 10).Select(g => Names[g] + " " + F(mean[g], "0.000"))));
             Console.WriteLine("  total cover " + F(total, "0.000") + " (P14 T1-1: 0.68 +- 0.05)");
             Console.WriteLine("  GOCCP classes (genera reaching < 3.2 / 3.2-6.5 / > 6.5 km Earth, each class's column cover, NOT lidar-attenuated from above): low "

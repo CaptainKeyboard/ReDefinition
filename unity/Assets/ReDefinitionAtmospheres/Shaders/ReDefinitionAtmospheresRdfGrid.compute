@@ -406,8 +406,7 @@ void RdfGridTrace(uint3 id : SV_DispatchThreadID)
         GrStage(st.y * lattice + rel, pe, m, wv, wvw, zv);
         if (phase == 4)
         {
-            float r0 = RDF_RhClimLand + (RDF_RhClimWater - RDF_RhClimLand) * saturate(RdfWaterAt(s.lat, s.lon));
-            float rr = clamp(r0 - RDF_RhClimDrop * s.z / RDF_TropopauseE + RDF_RhClimW * RdfTanh(wvw * Sv / St / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
+            float rr = RdfClimateRh(s.lat, s.z, RdfWaterAt(s.lat, s.lon), wvw * Sv / St);
             float q = min(s.cC, s.cA * rr * RdfQs(s.lat, s.z) + s.cB);
             rh = q / s.qsArr;
             done = true;
@@ -496,13 +495,15 @@ void RdfGridTrace(uint3 id : SV_DispatchThreadID)
         RdfLatLon(s.pm, latM, lonM);
         RdfLatLon(pn, latN, lonN);
         float hN = RdfHEffAt(latN, lonN) * Sv;
-        float zN = min(max(s.z - aww * Sv * h, max(hN, 0.0)), RDF_TropopauseE);
+        // P21C: the inversion holds the boundary layer (RdfTrace)
+        float zN0 = s.z - aww * Sv * h;
+        if (aww < 0.0 && s.z - hN < RDF_BlDepthE) zN0 = s.z;
+        float zN = min(max(zN0, max(hN, 0.0)), RDF_TropopauseE);
         float zMid = 0.5 * (s.z + zN);
         float hM = RdfHEffAt(latM, lonM) * Sv;
         float beta = 1.0 - RdfSmooth(RDF_BlDepthE, RDF_BlDepthE + RDF_BlEdgeE, zMid - hM);
         float a = exp(-beta * h / tau);
-        float rhEq = RDF_RhEqLand + (RDF_RhEqWater - RDF_RhEqLand) * saturate(RdfWaterAt(latM, lonM));
-        float bb = (1.0 - a) * rhEq * RdfQs(latM, zMid);
+        float bb = (1.0 - a) * RdfSurfaceQ(latM, hM, RdfWaterAt(latM, lonM));
         s.cB = s.cA * bb + s.cB;
         s.cA = s.cA * a;
         s.p = pn;

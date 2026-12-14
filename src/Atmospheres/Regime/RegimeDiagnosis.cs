@@ -7,13 +7,12 @@ using R = ReDefinition.Atmospheres.Regime.RegimeReference;
 namespace ReDefinition.Atmospheres.Regime
 {
     // WHAT THE DIAGNOSIS OF ONE TEXEL READS (all at the keyframe UT): the place, the surface (P11 raster), the RDF arrival humidity per level
-    // (P19), the skeleton's fields (P18), the body's scale factors and the pattern velocity. RhSpread: the RH standard deviation inside the
-    // texel per level (the texel mean of the closure; 0 = the point closure); Deformation / DeformationAxis: the caller's (0 without).
+    // (P19), the skeleton's fields (P18), the body's scale factors and the pattern velocity. Deformation / DeformationAxis: the caller's (0
+    // without). (P21C: the texel's RH spread input is gone; the closure is the measured box-scale relation of Wood and Field 2000.)
     internal struct RegimeInput
     {
         internal double LatRad, LonRad, Water, HEffBodyM;
         internal double RhLow, RhMid, RhHigh;
-        internal double SpreadLow, SpreadMid, SpreadHigh;
         internal SkeletonSample Skeleton;
         // s_v, s_t; w = w_E WFactor and U = U_E SpeedFactor (SkeletonBody)
         internal double Sv, St, WFactor, SpeedFactor;
@@ -21,6 +20,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal double Deformation, DeformationAxis;
         // the overlap rule's decorrelation length (body m; CoverUnion.DecorrelationLengthM)
         internal double LvBodyM;
+        // the I11 forces' decoupled share (I11Force.Apply): D = D (1 - weight) + value (0, 0 without a force)
+        internal double ForcedDecoupled, ForcedDecoupledWeight;
     }
 
     // THE REGIME DIAGNOSIS (S0-PLAN P20 Out "10 genera amount / base / top / tau_E, precipitation with rain / snow fraction, fog"; P2-v4 4.0
@@ -33,11 +34,12 @@ namespace ReDefinition.Atmospheres.Regime
     //  1. the column: the reference temperature (RdfReference: T_s(lat) and 6.5 K/km) plus the skeleton's thermal anomaly near the surface and a
     //     warm-front nose aloft; pressure barometric. From it: T surface, the wet-bulb freezing level, EIS (Wood and Bretherton 2006 Eq. 4) with
     //     the free troposphere at 700 hPa under the weak temperature gradient, CAPE-equivalent (moist static energy, one layer).
-    //  2. level fractions f_low / f_mid / f_high = smoothstep(RHc, 1, RH) as the texel mean over the RH spread (CoverBudget, ported); over
-    //     water the low stratiform floor CF = 0.14 + 0.060 EIS of Wood and Bretherton (ocean stratus regions) times the BL wetness.
+    //  2. level fractions f_low / f_mid / f_high = Wood and Field 2000's box closure of q_t / q_s (mixed-phase q_s) (P21C); the low level's
+    //     ratio at the BL top from the RDF's well-mixed q lifted along the mixed-layer profile, diluted toward the free troposphere by the
+    //     decoupling degree of Wood and Bretherton 2004; the decoupled share D from the bulk latent heat flux (Bretherton and Wyant 1997).
     //  3. genera: high -> Cs (sheet share by w_high) / Cc / Ci (+ anvil cirrus from Cb); mid -> Ns (deep saturated ascent) / As (sheet) / Ac;
-    //     low -> Cb (free convection by CAPE and mid moisture; organised by the skeleton's MCS / squall / TC ascent) / Cu (shallow drive,
-    //     suppressed by stability) / St / Sc (the stable share).
+    //     low -> Cb (free convection by CAPE and mid moisture; organised by the skeleton's MCS / squall / TC ascent); the low closure's rest
+    //     -> Cu (decoupled share D) / St / Sc (coupled share, St by EIS).
     //  4. heights (EWH11 bases for the low genera), tau_E (HRW01 means), total cover by the shared overlap rule (OverlapRule).
     //  5. precipitation: stratiform condensation of the Ns ascent + Cb / Cu congestus in-cloud rates + Sc / St drizzle; type by Bourgouin's
     //     area method on the column; convective fraction.
@@ -232,20 +234,107 @@ namespace ReDefinition.Atmospheres.Regime
             snow = 1.0 - r;
         }
 
-        // ---------------------------------------------------------------- the closure
+        // ---------------------------------------------------------------- the closure (P21C)
 
-        internal static double Fraction(int level, double rh)
+        // THE CLOSURE: cloud fraction of a box with total-water ratio r = q_t / q_s,ref (Wood and Field 2000 Eq. 3)
+        internal static double Fraction(double r)
         {
-            return Smooth(R.Rhc(level), 1.0, rh);
+            return 0.5 * (1.0 + Math.Tanh(R.ClosureA * (r - R.ClosureB)));
         }
 
-        // the texel mean of the closure over a uniform RH spread of standard deviation sd (5-point Gauss-Legendre, CoverBudget's form)
-        internal static double FractionMean(int level, double rh, double sd)
+        // the liquid share of q_s's phase (IFS eq. 7.101)
+        internal static double LiquidShare(double tK)
         {
-            if (!(sd > 1e-6)) return Fraction(level, rh);
-            double h = 1.7320508075688772 * sd, sum = 0.0;
-            for (int i = 0; i < 5; i++) sum += R.GlW[i] * Fraction(level, Math.Min(1.0, Math.Max(0.0, rh + h * R.GlX[i])));
-            return 0.5 * sum;
+            if (tK <= R.TIceK) return 0.0;
+            if (tK >= R.T0K) return 1.0;
+            double u = (tK - R.TIceK) / (R.T0K - R.TIceK);
+            return u * u;
+        }
+
+        // the mixed-phase saturation vapour pressure (hPa): alpha e_w + (1 - alpha) e_i (IFS eq. 7.99; e_w Bolton, e_i WMO 4.B.3)
+        internal static double EsRef(double tK)
+        {
+            double tc = tK - 273.15;
+            double ew = RdfReference.BoltonA * Math.Exp(RdfReference.BoltonB * tc / (tc + RdfReference.BoltonC));
+            double ei = RdfReference.BoltonA * Math.Exp(R.IceB * tc / (tc + R.IceC));
+            double a = LiquidShare(tK);
+            return a * ew + (1.0 - a) * ei;
+        }
+
+        // e_w / e_s,ref: turns an RH over liquid (the RDF's) into the ratio against the mixed-phase saturation
+        internal static double SaturationRatio(double tK)
+        {
+            double tc = tK - 273.15;
+            double ew = RdfReference.BoltonA * Math.Exp(RdfReference.BoltonB * tc / (tc + RdfReference.BoltonC));
+            return ew / EsRef(tK);
+        }
+
+        // q_s,ref (kg/kg) at T, p
+        internal static double QsRef(double tK, double pHpa)
+        {
+            double es = EsRef(tK);
+            return RdfReference.Epsilon * es / Math.Max(pHpa - (1.0 - RdfReference.Epsilon) * es, 1e-3);
+        }
+
+        // ---------------------------------------------------------------- the mixed layer (P21C)
+
+        // the moist-adiabatic TEMPERATURE lapse rate (K/m): g / cp (1 + L q_s / (R_a T)) / (1 + L^2 q_s / (cp R_v T^2)), the complement
+        // of Wood and Bretherton 2006 Eq. 5's potential-temperature gradient (textbook)
+        internal static double MoistLapse(double tK, double pHpa)
+        {
+            double q = Qs(tK, pHpa);
+            return R.G / R.Cp * (1.0 + R.Lv * q / (R.Rd * tK)) / (1.0 + R.Lv * R.Lv * q / (R.Cp * R.Rv * tK * tK));
+        }
+
+        // THE LCL (reference m above sea level) of surface air at (z0E, t0K) with q: the height where q_s along the dry adiabat
+        // (g / cp) from the surface equals q (bisection, 32 steps, over [z0E, z0E + LclSpanE])
+        internal static double Lcl(double latRad, double z0E, double t0K, double q)
+        {
+            double lo = 0.0, hi = R.LclSpanE;
+            if (Qs(t0K, PressureHpa(latRad, z0E)) <= q) return z0E;
+            for (int i = 0; i < 32; i++)
+            {
+                double m = 0.5 * (lo + hi);
+                double qs = Qs(t0K - R.G / R.Cp * m, PressureHpa(latRad, z0E + m));
+                if (qs > q) lo = m;
+                else hi = m;
+            }
+            return z0E + 0.5 * (lo + hi);
+        }
+
+        // THE MIXED-LAYER TEMPERATURE (K) at zE: the dry adiabat from (z0E, t0K) up to the LCL, the moist adiabat above (MoistStepE steps)
+        internal static double MixedLayerT(double latRad, double z0E, double t0K, double zLcl, double zE)
+        {
+            double zd = Math.Min(zE, zLcl);
+            double t = t0K - R.G / R.Cp * Math.Max(0.0, zd - z0E);
+            if (zE <= zLcl) return t;
+            int n = (int)Math.Ceiling((zE - zLcl) / R.MoistStepE);
+            double h = (zE - zLcl) / n, z = zLcl;
+            for (int i = 0; i < n; i++)
+            {
+                t -= MoistLapse(t, PressureHpa(latRad, z + 0.5 * h)) * h;
+                z += h;
+            }
+            return t;
+        }
+
+        // THE LOW LEVEL'S BOX RATIO r = q_t / q_s,ref at the low level's height and the decoupled share D (see RegimeReference "THE BOUNDARY
+        // LAYER"): rhLow / rhMid the RDF arrivals (RH over liquid in the reference column), hE the ground, t0K the surface air, windE the
+        // surface wind (reference m/s)
+        internal static double LowRatio(double latRad, double hE, double t0K, double tAnomK, double warmFront, double rhLow, double rhMid, double windE,
+            double forcedD, double forcedDWeight, out double decoupled)
+        {
+            double zTop = RdfReference.ArrivalHeightE(0, hE);
+            double qBl = Clamp01(rhLow) * RdfReference.SaturationQ(latRad, zTop);
+            double zLcl = Lcl(latRad, hE, t0K, qBl);
+            double tTop = MixedLayerT(latRad, hE, t0K, zLcl, zTop);
+            double pTop = PressureHpa(latRad, zTop), p0 = PressureHpa(latRad, hE);
+            double lhf = p0 * 100.0 / (R.Rd * t0K) * R.Lv * R.BulkCe * windE * Math.Max(0.0, R.SeaQsFactor * Qs(t0K, p0) - qBl);
+            decoupled = Smooth(R.LhfCoupledW, R.LhfDecoupledW, lhf) * (1.0 - forcedDWeight) + forcedD;
+            double aq = R.AlphaQCoupled + (R.AlphaQDecoupled - R.AlphaQCoupled) * decoupled;
+            double qFt = Clamp01(rhMid) * Qs(ColumnT(latRad, zTop, tAnomK, warmFront), pTop);
+            double qTop = qBl + aq * (qFt - qBl);
+            return qTop / QsRef(tTop, pTop);
         }
 
         // ---------------------------------------------------------------- the diagnosis
@@ -282,12 +371,13 @@ namespace ReDefinition.Atmospheres.Regime
             double wetLow = Smooth(R.BlMoistLo, R.BlMoistHi, x.RhLow);
             double moistMid = Smooth(R.MidMoistLo, R.MidMoistHi, x.RhMid);
 
-            // ---- 2. level fractions
-            double fL = FractionMean(0, x.RhLow, x.SpreadLow);
-            double fM = FractionMean(1, x.RhMid, x.SpreadMid);
-            double fH = FractionMean(2, x.RhHigh, x.SpreadHigh);
-            double wb = Clamp01(R.WbA + R.WbB * eis) * wetLow * water;
-            if (wb > fL) fL = wb;
+            // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low through the mixed layer and the coupling
+            double sf = x.SpeedFactor > 0.0 ? x.SpeedFactor : 1.0;
+            double wind0E = Math.Sqrt(s.WindE[0] * s.WindE[0] + s.WindN[0] * s.WindN[0]) / sf;
+            double decoupled;
+            double fL = Fraction(LowRatio(lat, hE, t0, tAnom, warmFront, x.RhLow, x.RhMid, wind0E, x.ForcedDecoupled, x.ForcedDecoupledWeight, out decoupled));
+            double fM = Fraction(Clamp01(x.RhMid) * SaturationRatio(RdfReference.TemperatureK(lat, RdfReference.ArrivalHeightE(1, hE))));
+            double fH = Fraction(Clamp01(x.RhHigh) * SaturationRatio(RdfReference.TemperatureK(lat, RdfReference.ArrivalHeightE(2, hE))));
 
             // ---- 3. genera
             double deep = Smooth(0.0, R.CapeDeepJ, cape) * moistMid;
@@ -295,15 +385,16 @@ namespace ReDefinition.Atmospheres.Regime
             double cbOrg = R.CbOrgMax * Smooth(0.0, R.WOrgE, wOrg);
             double cbFree = R.CbFreeMax * deep * (1.0 - stable);
             double cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
-            double shallow = Smooth(-R.ShallowSpanK, 0.0, bIndex) * (1.0 - stable) * wetLow;
-            double cu = R.CuMax * shallow * (1.0 - cb);
 
             double ns = Math.Min(fM, fL) * Smooth(0.0, R.WNsE, wM);
             double asA = (fM - ns) * Smooth(0.0, R.WSheetE, wM);
             double ac = Math.Max(0.0, fM - ns - asA);
             double fLs = Math.Max(0.0, fL - ns);
+            // the low cloud's form by the coupling: cumulus in the decoupled share, stratiform (St / Sc by EIS) in the coupled share
+            double cu = fLs * decoupled * (1.0 - cb);
+            double fStrat = fLs * (1.0 - decoupled);
             double stShare = R.StShareMax * Smooth(R.StLoK, R.StHiK, eis);
-            double st = fLs * stShare, sc = fLs - st;
+            double st = fStrat * stShare, sc = fStrat - st;
             double cs = fH * Smooth(0.0, R.WSheetE, wH);
             double cc = R.CcShare * (fH - cs);
             double anvil = Math.Min(Math.Max(0.0, 1.0 - fH), R.AnvilPerCb * cb);

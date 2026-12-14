@@ -54,6 +54,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return wind.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return wind.HEffAt(latRad, lonRad); }
+            public ClimateTable Climate { get { return wind.Climate; } }
         }
 
         // a field with a constant offset on w and on the east wind (the problem's conditioning)
@@ -72,6 +73,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return f.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return f.HEffAt(latRad, lonRad); }
+            public ClimateTable Climate { get { return f.Climate; } }
         }
 
         // the parity prediction split: float wind + double w, double wind + float w; and the double field against itself with the arrival moved
@@ -217,6 +219,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return d.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return d.HEffAt(latRad, lonRad); }
+            public ClimateTable Climate { get { return d.Climate; } }
         }
 
         private static string F(double v, string fmt = "0.000000") { return v.ToString(fmt, CultureInfo.InvariantCulture); }

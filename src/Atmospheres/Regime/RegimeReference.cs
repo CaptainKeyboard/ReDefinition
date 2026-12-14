@@ -9,12 +9,39 @@ namespace ReDefinition.Atmospheres.Regime
     // Every value is a const (no mutable static). The HLSL twin of the diagnosis is P20b's; it will carry the same names as #define REG_<name>.
     internal static class RegimeReference
     {
-        // ---- the RH -> amount closure per level (low 1 km above h_eff, mid 5 km, high 9 km: RdfReference's levels) [PORT: CoverBudget.Fraction,
-        // smoothstep(RHc, 1, RH); the ported RHc 0.72 / 0.60 / 0.50 were "coarse calibration" on the old humidity law. CLAUDE: ONE step on
-        // the RDF humidity of P19 after the R2 fixes (P20A-CHECK F4; ported values: total 0.363, GOCCP classes low / mid / high 0.206 /
-        // 0.204 / 0.212 against 0.372 / 0.182 / 0.329): low and high lowered toward their class targets, mid kept; refitted in WP12]
-        internal const double RhcLow = 0.60, RhcMid = 0.60, RhcHigh = 0.40;
-        internal static double Rhc(int level) { return level == 0 ? RhcLow : (level == 1 ? RhcMid : RhcHigh); }
+        // ---- THE CLOSURE (P21C; replaces the tuned critical RH smoothstep(RHc, 1, RH) and the unsourced texel spread): ONE measured relation
+        // between the grid-box total-water ratio r = q_t / q_s and the cloud fraction, C = 0.5 (1 + tanh(A (r - B))), A = 17.0, B = 0.95
+        // [SRC: Wood and Field 2000, J. Atmos. Sci. 57, 1888-1898, Eq. 3; aircraft runs of 40-80 km ("approximately 80% of the runs being
+        // 50-70 km"), boundary-layer and cold cloud, "the same broad relationship is found for both warm and cold cloud", q_s weighted by
+        // liquid and ice]. The same in every level and every rate class (MOISTURE-RESEARCH-CHECK C11). The texel is 39 km Earth-eq and the
+        // RDF nodes 118 km: inside the measured range of box sizes.
+        internal const double ClosureA = 17.0, ClosureB = 0.95;
+        // q_s's phase: liquid above T0K, ice below TIceK, alpha = ((T - TIceK) / (T0K - TIceK))^2 the liquid share between, e_s = alpha e_w +
+        // (1 - alpha) e_i [SRC: ECMWF IFS documentation Cy49r1 Part IV, eqs. 7.99 and 7.101, p. 136-137, Tice 250.16 K, T0 273.16 K];
+        // e_i = 6.112 exp(22.46 t / (272.62 + t)) hPa, t in deg C [SRC: WMO-No. 8 (2018 prelim. ed.) Vol. I ch. 4 Annex 4.B eq. 4.B.3,
+        // "Ice (-65 C to 0 C)"]; e_w Bolton 1980 (RdfReference, the RDF's own)
+        internal const double TIceK = 250.16, T0K = 273.16, IceB = 22.46, IceC = 272.62;
+
+        // ---- THE BOUNDARY LAYER (P21C; G3-CHECK 4): the low level's RDF arrival is the well-mixed layer's q (RdfReference's source); the
+        // diagnosis lifts it along the MIXED-LAYER profile (dry adiabat to the LCL, moist adiabat above: Wood 2012, MWR 140, p. 2383 "a
+        // near-dry adiabatic lapse rate below cloud, a moist adiabatic layer above cloud base") to the low level's height.
+        // THE COUPLING CRITERION: a cloud-topped boundary layer decouples "once the surface latent heat fluxes exceed a threshold that is
+        // typically 50-100 W m-2" [SRC: Bretherton and Wyant 1997, J. Atmos. Sci. 54, p. 164; p. 158 "a typical subtropical CTBL will
+        // decouple when surface latent heat fluxes rise to 100 W m-2 or more"]: decoupled share D = smoothstep(LhfCoupledW, LhfDecoupledW,
+        // LHF); the bulk flux LHF = rho L_v C_E U (SeaQsFactor q_s(T_0) - q) [SRC: Fairall et al. 1996, JGR 101, Eq. 2b and Eq. 3 (q_s =
+        // 0.98 q_sat(T_s)); C_E "1.11 x 10-3" (abstract p. 3747), "1.1 x 10-3 +- 15%" (p. 3750)]; U the skeleton's surface wind, T_0 the air
+        // at the surface for T_s [CLAUDE: no sea-air difference is carried].
+        internal const double LhfCoupledW = 50.0, LhfDecoupledW = 100.0, BulkCe = 1.1e-3, SeaQsFactor = 0.98;
+        // THE DECOUPLED LAYER'S DRYING: q at the BL top = q_BL + alpha_q (q_FT - q_BL) [SRC: Wood and Bretherton 2004, J. Climate 17, Eq. 5;
+        // Table 2 medians alpha_q: stratocumulus regions 0.18 / 0.13, trade-cumulus regions 0.32 / 0.27 -> 0.155 coupled, 0.295 decoupled,
+        // blended by D]; q_FT = RH_mid x q_s at the low level's height [CLAUDE: the free troposphere just above the inversion read from the
+        // mid level's RH]. The low cloud of the closure is stratiform (Sc / St) in the coupled share and cumulus in the decoupled share
+        // (P20B-CHECK A3.3 / C4: the stability splits Cu from Sc; Klein and Hartmann 1993 / Wood and Bretherton 2006 cited there).
+        internal const double AlphaQCoupled = 0.155, AlphaQDecoupled = 0.295;
+        // the moist-adiabat integration step above the LCL (reference m) [CLAUDE: numerical]
+        internal const double MoistStepE = 25.0;
+        // the LCL's search span above the ground (reference m) [CLAUDE: numerical; a surface RH of ~0.6 puts the LCL ~1.5 km up]
+        internal const double LclSpanE = 5000.0;
 
         // ---- organised ascent: the share of a level's cloud that is a sheet (Cs / As) and the deep layer ascent that makes Ns [CLAUDE]:
         // reference m/s at which the share reaches 1 (the skeleton's frontal slabs reach WFrontE 0.03 m/s ref)
@@ -23,10 +50,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal const double CcShare = 0.1;
 
         // ---- stability (EIS, Wood & Bretherton 2006, J. Climate 19, Eq. 4 p. 6428: EIS = LTS - Gamma_m^850 (z700 - LCL), Gamma_m^850 at the
-        // mean of T0 and T700) [SRC]; LOW CLOUD AND EIS: "CF = a + b x EIS, where a = 0.14 +- 0.06 and b = 0.060 +- 0.010 K-1" (p. 6431, ocean
-        // stratus regions) [SRC]; ITS PER-TEXEL USE as the floor of the low stratiform amount over all water x the BL wetness is a Claude
-        // application of a fit to regional / seasonal means [CLAUDE]
-        internal const double WbA = 0.14, WbB = 0.060;
+        // mean of T0 and T700) [SRC]. (P21C removed the per-texel floor CF = 0.14 + 0.060 EIS: a fit to regional seasonal means of stratiform
+        // cloud "Cumulus clouds are not included" (p. 6430), applied per texel over all water it overrode the coupling split.)
         // the stability weight S = smoothstep(StableLoK, StableHiK, EIS) for Sc / St and the suppression of convection [CLAUDE]
         internal const double StableLoK = 2.0, StableHiK = 8.0;
         // the St share of the low stratiform cloud: StShareMax x smoothstep(StLoK, StHiK, EIS) [CLAUDE; EWH11 ocean St 13 / Sc 22]
@@ -43,10 +68,12 @@ namespace ReDefinition.Atmospheres.Regime
         internal const double CapeDepthE = 5000.0;
         // deep convection: drive smoothstep(0, CapeDeepJ, CAPE) x smoothstep(MidMoistLo, MidMoistHi, RH_mid) [CLAUDE]
         internal const double CapeDeepJ = 1500.0, MidMoistLo = 0.3, MidMoistHi = 0.8;
-        // shallow cumulus: smoothstep(-ShallowSpanK, 0, buoyancy index K) x (1 - S) x smoothstep(BlMoistLo, BlMoistHi, RH_low) [CLAUDE]
+        // the cumulus top's span by the buoyancy index K (CuDepthSpanE x smoothstep(-ShallowSpanK, ShallowSpanK, index)) and the low level's
+        // wetness smoothstep(BlMoistLo, BlMoistHi, RH_low) of the drizzle rate [CLAUDE]. (P21C: the cumulus AMOUNT is the decoupled share of
+        // the closure's low cloud; the former drive CuMax x smoothstep(-ShallowSpanK, 0, index) x (1 - S) x wetness is gone.)
         internal const double ShallowSpanK = 12.0, BlMoistLo = 0.5, BlMoistHi = 0.9;
-        // amounts at full drive [CLAUDE; EWH11 Cu 5 / 13, Cb 4 / 6 % land / ocean]
-        internal const double CuMax = 0.30, CbFreeMax = 0.20, CbOrgMax = 0.70;
+        // Cb amounts at full drive [CLAUDE; EWH11 Cb 4 / 6 % land / ocean]
+        internal const double CbFreeMax = 0.20, CbOrgMax = 0.70;
         // organised deep convection from the skeleton's MCS / squall / TC ascent at the mid level: full at WOrgE m/s ref [CLAUDE]
         internal const double WOrgE = 0.05;
         // anvil cirrus per unit of Cb amount (Ci added, capped by the clear high sky) [CLAUDE; P20b's cell list sets the anvil band proper]
@@ -111,10 +138,6 @@ namespace ReDefinition.Atmospheres.Regime
         // fog depth (reference m, height rule / s_v) and visibility: WMO fog = visibility below 1 km (WMO vocabulary) [SRC for the 1 km];
         // 100 m at a full fog index, 50 km without fog [CLAUDE]
         internal const double FogDepthE = 200.0, FogVisOnsetM = 1000.0, FogVisDenseM = 100.0, ClearVisM = 50000.0;
-
-        // ---- the closure's texel mean: 5-point Gauss-Legendre over RH +- sqrt(3) x spread [PORT: CoverBudget.LevelFractionMean]
-        internal static readonly double[] GlX = { -0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640 };
-        internal static readonly double[] GlW = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
 
         // ---- physical constants (textbook)
         internal const double G = 9.81, Cp = 1004.0, Rd = 287.0, Rv = 461.5, Lv = 2.5e6, Kappa = 0.2857;

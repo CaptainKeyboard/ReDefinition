@@ -111,6 +111,7 @@ namespace ReDefinition.Atmospheres.Regime
                 forceV[4 * k] = new Vector4((float)(cl * Math.Cos(f.LonRad)), (float)(cl * Math.Sin(f.LonRad)), (float)Math.Sin(f.LatRad), (float)f.RadiusM);
                 forceV[4 * k + 1] = new Vector4((float)f.RhLow, (float)f.RhMid, (float)f.RhHigh, (float)I11Force.EdgeShare);
                 forceV[4 * k + 2] = new Vector4((float)f.WLowE, (float)f.WMidE, (float)f.WHighE, 1f);
+                forceV[4 * k + 3] = new Vector4((float)f.ForcedDecoupled, 0f, 0f, 0f);
             }
         }
 

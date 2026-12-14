@@ -9,14 +9,23 @@
 #define REDEFINITION_I1_REGIME_INCLUDED
 
 // ---- RegimeReference
-#define REG_RhcLow 0.60
-#define REG_RhcMid 0.60
-#define REG_RhcHigh 0.40
+#define REG_ClosureA 17.0
+#define REG_ClosureB 0.95
+#define REG_TIceK 250.16
+#define REG_T0K 273.16
+#define REG_IceB 22.46
+#define REG_IceC 272.62
+#define REG_LhfCoupledW 50.0
+#define REG_LhfDecoupledW 100.0
+#define REG_BulkCe 1.1e-3
+#define REG_SeaQsFactor 0.98
+#define REG_AlphaQCoupled 0.155
+#define REG_AlphaQDecoupled 0.295
+#define REG_MoistStepE 25.0
+#define REG_LclSpanE 5000.0
 #define REG_WSheetE 0.02
 #define REG_WNsE 0.03
 #define REG_CcShare 0.1
-#define REG_WbA 0.14
-#define REG_WbB 0.060
 #define REG_StableLoK 2.0
 #define REG_StableHiK 8.0
 #define REG_StShareMax 0.4
@@ -32,7 +41,6 @@
 #define REG_ShallowSpanK 12.0
 #define REG_BlMoistLo 0.5
 #define REG_BlMoistHi 0.9
-#define REG_CuMax 0.30
 #define REG_CbFreeMax 0.20
 #define REG_CbOrgMax 0.70
 #define REG_WOrgE 0.05
@@ -545,11 +553,12 @@ float RegSmoothF(float a, float b, float x)
     return t * t * (3.0 - 2.0 * t);
 }
 
-void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout SkelRegimeOut s)
+// dForce: the forced decoupled share (x value, y weight; I11Force.Apply's dValue / dWeight; _RegForce[4 k + 3].x = ForcedDecoupled, P21C)
+void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout SkelRegimeOut s, inout float2 dForce)
 {
     [unroll] for (int k = 0; k < 2; k++)
     {
-        float4 a = _RegForce[4 * k], b = _RegForce[4 * k + 1], c = _RegForce[4 * k + 2];
+        float4 a = _RegForce[4 * k], b = _RegForce[4 * k + 1], c = _RegForce[4 * k + 2], e = _RegForce[4 * k + 3];
         if (!(c.w > 0.5)) continue;
         float d = RdfAtan2(length(cross(pv, a.xyz)), dot(pv, a.xyz)) * bodyR;
         float g = 1.0 - RegSmoothF(b.w * a.w, a.w, d);
@@ -558,6 +567,8 @@ void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout Ske
         s.w[0] += (c.x * wf - s.w[0]) * g;
         s.w[1] += (c.y * wf - s.w[1]) * g;
         s.w[2] += (c.z * wf - s.w[2]) * g;
+        dForce.x = dForce.x * (1.0 - g) + e.x * g;
+        dForce.y = 1.0 - (1.0 - dForce.y) * (1.0 - g);
     }
 }
 
@@ -746,19 +757,88 @@ void RegPrecipType(float lat, float z0E, float tAnomK, float warmFront, out floa
     snow = 1.0 - r;
 }
 
-// ---------------------------------------------------------------- the closure (texel mean over a uniform RH spread, 5-point Gauss-Legendre)
-float RegRhc(int level) { return level == 0 ? REG_RhcLow : (level == 1 ? REG_RhcMid : REG_RhcHigh); }
+// ---------------------------------------------------------------- the closure and the mixed layer (P21C; RegimeDiagnosis' twins)
+// Wood and Field 2000 Eq. 3 on the box ratio r = q_t / q_s,ref
+float RegFraction(float r) { return 0.5 * (1.0 + tanh(REG_ClosureA * (r - REG_ClosureB))); }
 
-float RegFraction(int level, float rh) { return RegSmooth(RegRhc(level), 1.0, rh); }
-
-float RegFractionMean(int level, float rh, float sd)
+float RegLiquidShare(float tK)
 {
-    if (!(sd > 1e-6)) return RegFraction(level, rh);
-    static const float glx[5] = { -0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640 };
-    static const float glw[5] = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
-    float h = 1.7320508075688772 * sd, sum = 0.0;
-    [unroll] for (int i = 0; i < 5; i++) sum += glw[i] * RegFraction(level, min(1.0, max(0.0, rh + h * glx[i])));
-    return 0.5 * sum;
+    if (tK <= REG_TIceK) return 0.0;
+    if (tK >= REG_T0K) return 1.0;
+    float u = (tK - REG_TIceK) / (REG_T0K - REG_TIceK);
+    return u * u;
+}
+
+float RegEsRef(float tK)
+{
+    float tc = tK - 273.15;
+    float ew = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
+    float ei = RDF_BoltonA * exp(REG_IceB * tc / (tc + REG_IceC));
+    float a = RegLiquidShare(tK);
+    return a * ew + (1.0 - a) * ei;
+}
+
+float RegSaturationRatio(float tK)
+{
+    float tc = tK - 273.15;
+    float ew = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
+    return ew / RegEsRef(tK);
+}
+
+float RegQsRef(float tK, float pHpa)
+{
+    float es = RegEsRef(tK);
+    return RDF_Epsilon * es / max(pHpa - (1.0 - RDF_Epsilon) * es, 1e-3);
+}
+
+float RegMoistLapse(float tK, float pHpa)
+{
+    float q = RegQs(tK, pHpa);
+    return REG_G / REG_Cp * (1.0 + REG_Lv * q / (REG_Rd * tK)) / (1.0 + REG_Lv * REG_Lv * q / (REG_Cp * REG_Rv * tK * tK));
+}
+
+float RegLcl(float lat, float z0E, float t0K, float q)
+{
+    if (RegQs(t0K, RegPressure(lat, z0E)) <= q) return z0E;
+    float lo = 0.0, hi = REG_LclSpanE;
+    [loop] for (int i = 0; i < 32; i++)
+    {
+        float m = 0.5 * (lo + hi);
+        float qs = RegQs(t0K - REG_G / REG_Cp * m, RegPressure(lat, z0E + m));
+        if (qs > q) lo = m;
+        else hi = m;
+    }
+    return z0E + 0.5 * (lo + hi);
+}
+
+float RegMixedLayerT(float lat, float z0E, float t0K, float zLcl, float zE)
+{
+    float zd = min(zE, zLcl);
+    float t = t0K - REG_G / REG_Cp * max(0.0, zd - z0E);
+    if (zE <= zLcl) return t;
+    int n = (int)ceil((zE - zLcl) / REG_MoistStepE);
+    float h = (zE - zLcl) / n, z = zLcl;
+    [loop] for (int i = 0; i < n; i++)
+    {
+        t -= RegMoistLapse(t, RegPressure(lat, z + 0.5 * h)) * h;
+        z += h;
+    }
+    return t;
+}
+
+float RegLowRatio(float lat, float hE, float t0K, float tAnomK, float warmFront, float rhLow, float rhMid, float windE, float2 dForce, out float decoupled)
+{
+    float zTop = RdfArrivalZ(0, hE);
+    float qBl = saturate(rhLow) * RdfQs(lat, zTop);
+    float zLcl = RegLcl(lat, hE, t0K, qBl);
+    float tTop = RegMixedLayerT(lat, hE, t0K, zLcl, zTop);
+    float pTop = RegPressure(lat, zTop), p0 = RegPressure(lat, hE);
+    float lhf = p0 * 100.0 / (REG_Rd * t0K) * REG_Lv * REG_BulkCe * windE * max(0.0, REG_SeaQsFactor * RegQs(t0K, p0) - qBl);
+    decoupled = RegSmooth(REG_LhfCoupledW, REG_LhfDecoupledW, lhf) * (1.0 - dForce.y) + dForce.x;
+    float aq = REG_AlphaQCoupled + (REG_AlphaQDecoupled - REG_AlphaQCoupled) * decoupled;
+    float qFt = saturate(rhMid) * RegQs(RegColumnT(lat, zTop, tAnomK, warmFront), pTop);
+    float qTop = qBl + aq * (qFt - qBl);
+    return qTop / RegQsRef(tTop, pTop);
 }
 
 // ---------------------------------------------------------------- the diagnosis (RegimeDiagnosis.Diagnose)
@@ -793,9 +873,9 @@ void RegTauLandOcean(int g, out float land, out float ocean)
     else { land = 11.0; ocean = 6.0; }
 }
 
-// inputs: the place, the surface (water share, h_eff body m), the RDF RH per level and its spread, the skeleton sample, the body's s_v /
+// inputs: the place, the surface (water share, h_eff body m), the RDF RH per level, the skeleton sample, the body's s_v /
 // w factor / speed factor, the pattern velocity, the overlap rule's decorrelation length (body m)
-RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float3 spread, SkelRegimeOut s, float sv, float wFactor, float speedFactor,
+RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float2 dForce, SkelRegimeOut s, float sv, float wFactor, float speedFactor,
     float2 up, float lvBodyM)
 {
     RegRecord o;
@@ -814,12 +894,13 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float wetLow = RegSmooth(REG_BlMoistLo, REG_BlMoistHi, rh.x);
     float moistMid = RegSmooth(REG_MidMoistLo, REG_MidMoistHi, rh.y);
 
-    // ---- 2. level fractions
-    float fL = RegFractionMean(0, rh.x, spread.x);
-    float fM = RegFractionMean(1, rh.y, spread.y);
-    float fH = RegFractionMean(2, rh.z, spread.z);
-    float wb = saturate(REG_WbA + REG_WbB * eis) * wetLow * water;
-    if (wb > fL) fL = wb;
+    // ---- 2. level fractions (P21C)
+    float sf = speedFactor > 0.0 ? speedFactor : 1.0;
+    float wind0E = sqrt(s.wind[0].x * s.wind[0].x + s.wind[0].y * s.wind[0].y) / sf;
+    float decoupled;
+    float fL = RegFraction(RegLowRatio(lat, hE, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce, decoupled));
+    float fM = RegFraction(saturate(rh.y) * RegSaturationRatio(RegTempK(lat, RdfArrivalZ(1, hE))));
+    float fH = RegFraction(saturate(rh.z) * RegSaturationRatio(RegTempK(lat, RdfArrivalZ(2, hE))));
 
     // ---- 3. genera
     float deep = RegSmooth(0.0, REG_CapeDeepJ, cape) * moistMid;
@@ -827,14 +908,14 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float cbOrg = REG_CbOrgMax * RegSmooth(0.0, REG_WOrgE, wOrg);
     float cbFree = REG_CbFreeMax * deep * (1.0 - stable);
     float cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
-    float shallow = RegSmooth(-REG_ShallowSpanK, 0.0, bIndex) * (1.0 - stable) * wetLow;
-    float cu = REG_CuMax * shallow * (1.0 - cb);
     float ns = min(fM, fL) * RegSmooth(0.0, REG_WNsE, wM);
     float asA = (fM - ns) * RegSmooth(0.0, REG_WSheetE, wM);
     float ac = max(0.0, fM - ns - asA);
     float fLs = max(0.0, fL - ns);
+    float cu = fLs * decoupled * (1.0 - cb);
+    float fStrat = fLs * (1.0 - decoupled);
     float stShare = REG_StShareMax * RegSmooth(REG_StLoK, REG_StHiK, eis);
-    float st = fLs * stShare, sc = fLs - st;
+    float st = fStrat * stShare, sc = fStrat - st;
     float cs = fH * RegSmooth(0.0, REG_WSheetE, wH);
     float cc = REG_CcShare * (fH - cs);
     float anvil = min(max(0.0, 1.0 - fH), REG_AnvilPerCb * cb);

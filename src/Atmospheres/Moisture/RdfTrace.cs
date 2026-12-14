@@ -16,6 +16,8 @@ namespace ReDefinition.Atmospheres.Moisture
             out double zetaAbs);
         double WaterAt(double latRad, double lonRad);
         double HEffAt(double latRad, double lonRad);
+        // the body's climatological humidity tables (SkeletonBody.Climate; P21C)
+        ClimateTable Climate { get; }
     }
 
     // ONE ARRIVAL'S RESULT
@@ -39,8 +41,8 @@ namespace ReDefinition.Atmospheres.Moisture
     // the step's k2 when n = 1.
     // VERTICAL [CLAUDE, P19 choice C3]: the parcel's height z_E (reference m above sea level) is carried backward with the level's skeleton
     // w at the midpoint stage, z(t - h) = z(t) - w s_v h, kept between h_eff and the tropopause; the arrival height is the level's.
-    // MOISTURE (P2 4.0 point 2): start value q_clim at the origin; forward in time each interval relaxes q toward RH_eq q_s inside the
-    // boundary layer (source) and caps q at the environment's q_s at the newer node (condensation sink: lift beyond the saturation deficit,
+    // MOISTURE (P2 4.0 point 2): start value q_clim at the origin (RdfReference.ClimateRh, P21C); forward in time each interval relaxes q
+    // toward the surface air's q, RH_sfc q_s(surface), inside the boundary layer (source; the well-mixed layer, P21C) and caps q at the environment's q_s at the newer node (condensation sink: lift beyond the saturation deficit,
     // orographic lift through w and the h_eff floor); arrival humidity = the last-saturation value. The forward recursion q_n = min(qs_n,
     // a q_o + b) is composed BACKWARD in one pass as G(q) = min(C, A q + B) (G o min(c, .) gives C' = min(C, A c + B); G o (a q + b) gives
     // A' = A a, B' = A b + B), so the kernel needs no per-node storage.
@@ -184,6 +186,11 @@ namespace ReDefinition.Atmospheres.Moisture
                     LatLon(pn, out latN, out lonN);
                     double hN = f.HEffAt(latN, lonN) * sv;
                     double zN = z - w2 * sv * h;
+                    // THE INVERSION HOLDS THE BOUNDARY LAYER (P21C): large-scale subsidence does not carry free-tropospheric air into the
+                    // mixed layer; the inversion is held against it by entrainment (Wood 2012, MWR 140, p. 2407, z_i^eq = w_e / D), whose
+                    // drying the diagnosis applies (Wood and Bretherton 2004's alpha_q). So a parcel inside the boundary layer (below
+                    // BlDepthE over the ground) is not moved down by subsidence; ascent lifts it out as before.
+                    if (w2 < 0.0 && z - hN < RdfReference.BlDepthE) zN = z;
                     zN = Math.Max(zN, Math.Max(hN, 0.0));
                     if (zN > RdfReference.TropopauseE) zN = RdfReference.TropopauseE;
                     // the source over the interval, at the midpoint's surface and the mean height
@@ -191,7 +198,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     double hM = f.HEffAt(latM, lonM) * sv;
                     double beta = RdfReference.BoundaryLayerWeight(zMid, hM);
                     double a = Math.Exp(-beta * h / tau);
-                    double b = (1.0 - a) * RdfReference.EquilibriumRh(f.WaterAt(latM, lonM)) * RdfReference.SaturationQ(latM, zMid);
+                    double b = (1.0 - a) * RdfReference.SurfaceQ(f.Climate, latM, hM, f.WaterAt(latM, lonM));
                     cB = cA * b + cB;
                     cA = cA * a;
                     // diagnosis (P19 R3): per substep the step, its start age, the new node, the height before / after, the w used, q_s at
@@ -208,7 +215,7 @@ namespace ReDefinition.Atmospheres.Moisture
             double eo, no, wo, zo;
             f.Eval(sc, sch.Steps - 1, sch.Window, lat, lon, m, out eo, out no, out wo, out zo);
             r.Evaluations++;
-            double q0 = RdfReference.ClimateRh(z, f.WaterAt(lat, lon), wo * sv / st) * RdfReference.SaturationQ(lat, z);
+            double q0 = RdfReference.ClimateRh(f.Climate, lat, z, f.WaterAt(lat, lon), wo * sv / st) * RdfReference.SaturationQ(lat, z);
             double q = Math.Min(cC, cA * q0 + cB);
             r.Q = q;
             r.QsArrival = qsArr;
@@ -432,5 +439,7 @@ namespace ReDefinition.Atmospheres.Moisture
         public double WaterAt(double latRad, double lonRad) { return sk.Body.WaterAt(latRad, lonRad); }
 
         public double HEffAt(double latRad, double lonRad) { return sk.Body.HEffAt(latRad, lonRad); }
+
+        public ClimateTable Climate { get { return sk.Body.Climate; } }
     }
 }

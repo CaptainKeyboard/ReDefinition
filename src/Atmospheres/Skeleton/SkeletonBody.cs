@@ -195,6 +195,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         // true: every texel without raster counts as water (a body with an ocean and no raster yet; tests)
         internal readonly bool OceanWithoutRaster;
 
+        // THE CLIMATOLOGICAL HUMIDITY TABLES (P21C: the RDF start value and the boundary layer's surface RH), keyed by the reference
+        // quantities; the reference tables until D-MOD-1 keys them per body
+        internal ReDefinition.Atmospheres.Moisture.ClimateTable Climate { get { return ReDefinition.Atmospheres.Moisture.ClimateTable.Reference; } }
+
         // derived (body units)
         internal readonly double Sh, Sv, St;
         // the minimum feature width (PRE-P18 C6): three texels of the grid level that carries the skeleton, grid L0 256^2 per face; its

@@ -267,11 +267,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 Stage(steps[2 * j + 1] * lattice + rel, pe, m, out we, out wn, out wv, out zv);
                 if (phase == 4)
                 {
-                    float wat = Water(s.Lat, s.Lon);
-                    float r0 = (float)RdfReference.RhClimLand + (float)(RdfReference.RhClimWater - RdfReference.RhClimLand) * Fm.Clamp(wat, 0f, 1f);
-                    float rr = Fm.Clamp(r0 - (float)RdfReference.RhClimDrop * s.Z / (float)RdfReference.TropopauseE
-                                        + (float)RdfReference.RhClimW * Fm.Tanh(wv * Sv / St / (float)RdfReference.RhClimW0E),
-                        (float)RdfReference.RhClimMin, (float)RdfReference.RhClimMax);
+                    float rr = RdfTraceFloat.StartRh(s.Lat, s.Z, Water(s.Lat, s.Lon), wv, Sv, St);
                     float q = Math.Min(s.CC, s.CA * rr * RdfTraceFloat.Qs(s.Lat, s.Z) + s.CB);
                     s.Rh = q / s.QsArr;
                     s.Phase = PhaseDone;
@@ -360,13 +356,13 @@ namespace ReDefinition.Atmospheres.Moisture
                 LatLon(pn, out latN, out lonN);
                 float hN = HEff(latN, lonN) * Sv;
                 float zN = s.Z - aw * Sv * h;
+                if (aw < 0f && s.Z - hN < (float)RdfReference.BlDepthE) zN = s.Z;
                 zN = Math.Min(Math.Max(zN, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
                 float zMid = 0.5f * (s.Z + zN);
                 float hM = HEff(latM, lonM) * Sv;
                 float beta = 1f - Fm.SmoothStep((float)RdfReference.BlDepthE, (float)(RdfReference.BlDepthE + RdfReference.BlEdgeE), zMid - hM);
                 float a = Fm.Exp(-beta * h / tau);
-                float rhEq = (float)RdfReference.RhEqLand + (float)(RdfReference.RhEqWater - RdfReference.RhEqLand) * Fm.Clamp(Water(latM, lonM), 0f, 1f);
-                float bb = (1f - a) * rhEq * RdfTraceFloat.Qs(latM, zMid);
+                float bb = (1f - a) * RdfTraceFloat.SurfaceQ(latM, hM, Water(latM, lonM));
                 s.CB = s.CA * bb + s.CB;
                 s.CA = s.CA * a;
                 s.P = pn;
