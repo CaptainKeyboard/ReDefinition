@@ -396,10 +396,7 @@ namespace ReDefinition.Atmospheres.Regime
             double moistMid = Smooth(R.MidMoistLo, R.MidMoistHi, x.RhMid);
 
             // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low on the boundary-layer column
-            // P21C-A2 F4 (P21C-APPROACH2-CHECK F4; Nuijens et al. 2014, QJ 140, abstract: about two thirds of the trade cover near the LCL):
-            // the low class is the layer's union under MAXIMUM overlap inside the boundary layer, evaluated at cloud base (the LCL, below
-            // z_i) and just below z_i; the box closure is monotonic in r, so the union is the closure of the larger r
-            double fL = Fraction(Math.Max(bl.Ratio(Math.Min(bl.ZLclE, bl.ZiE - 1.0)), bl.Ratio(bl.ZiE - 1.0)));
+            double fL = Fraction(bl.Ratio(RdfReference.ArrivalHeightE(0, hE)));
             // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
             double fM = Fraction(Clamp01(x.RhMid));
             double fH = Fraction(Clamp01(x.RhHigh));

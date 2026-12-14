@@ -912,8 +912,7 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float moistMid = RegSmooth(REG_MidMoistLo, REG_MidMoistHi, rh.y);
 
     // ---- 2. level fractions (P21C): low on the boundary-layer column (P21C-A2)
-    // P21C-A2 F4: maximum overlap inside the BL, at cloud base (LCL) and just below z_i
-    float fL = RegFraction(max(RegBlRatio(bl, min(bl.zLclE, bl.ziE - 1.0)), RegBlRatio(bl, bl.ziE - 1.0)));
+    float fL = RegFraction(RegBlRatio(bl, RdfArrivalZ(0, hE)));
     // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
     float fM = RegFraction(saturate(rh.y));
     float fH = RegFraction(saturate(rh.z));
