@@ -17,16 +17,19 @@ namespace ReDefinition.Atmospheres.Skeleton
     internal sealed class ClimatologicalSteering : ISteeringWind
     {
         private readonly double radius, omegaP, trade, poleDrift, tropicDrift, bound;
+        // the body's dynamics reference table (D-MOD-1 G1)
+        private readonly DynamicsReferenceTable T;
 
         internal ClimatologicalSteering(SkeletonBody b)
         {
+            T = b.Ref;
             radius = b.RadiusM;
-            double jet = SkeletonReference.JetLatDeg * SkeletonReference.Deg;
+            double jet = T.JetLatDeg * SkeletonUnits.Deg;
             // the pattern angular speed: StormSteerE (reference) at the jet latitude
-            omegaP = b.BodySpeed(SkeletonReference.StormSteerE) / (radius * Math.Cos(jet));
-            trade = b.BodySpeed(SkeletonReference.TradeSteerE);
-            poleDrift = b.BodySpeed(SkeletonReference.PoleDriftE);
-            tropicDrift = b.BodySpeed(SkeletonReference.TropicDriftE);
+            omegaP = b.BodySpeed(T.StormSteerE) / (radius * Math.Cos(jet));
+            trade = b.BodySpeed(T.TradeSteerE);
+            poleDrift = b.BodySpeed(T.PoleDriftE);
+            tropicDrift = b.BodySpeed(T.TropicDriftE);
             bound = ComputeBound();
         }
 
@@ -46,12 +49,12 @@ namespace ReDefinition.Atmospheres.Skeleton
         // east and north (m/s) at latitude lat (rad)
         internal void AtLatitude(double lat, out double east, out double north)
         {
-            double la = lat < 0.0 ? -lat : lat, d = la / SkeletonReference.Deg;
-            double wm = SmoothStep(SkeletonReference.RigidBandLoDeg, SkeletonReference.RigidBandHiDeg, d);
+            double la = lat < 0.0 ? -lat : lat, d = la / SkeletonUnits.Deg;
+            double wm = SmoothStep(T.RigidBandLoDeg, T.RigidBandHiDeg, d);
             double wt = 1.0 - wm;
             double c = Math.Cos(lat);
             east = omegaP * radius * c * wm - trade * wt;
-            double pole = 1.0 - SmoothStep(SkeletonReference.PolarFadeLoDeg, SkeletonReference.PolarFadeHiDeg, d);
+            double pole = 1.0 - SmoothStep(T.PolarFadeLoDeg, T.PolarFadeHiDeg, d);
             double v = poleDrift * wm * pole + tropicDrift * wt * SmoothStep(0.0, 5.0, d);
             north = lat < 0.0 ? -v : v;
         }
@@ -68,10 +71,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         // |u| tan(lat) / R and |v| tan(lat) / R (the zonal field has no longitude derivative), the largest sum x 1.5 (Claude's margin).
         private double ComputeBound()
         {
-            double best = 0.0, h = 0.05 * SkeletonReference.Deg;
+            double best = 0.0, h = 0.05 * SkeletonUnits.Deg;
             for (double d = 0.0; d <= 89.9; d += 0.05)
             {
-                double lat = d * SkeletonReference.Deg;
+                double lat = d * SkeletonUnits.Deg;
                 double e0, n0, e1, n1;
                 AtLatitude(lat, out e0, out n0);
                 AtLatitude(lat + h, out e1, out n1);

@@ -26,40 +26,50 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double K, Phi0, OuterE;
         // body metres: RMW and the cull radius
         internal double RmwM, ReachM, MinW;
+        // from the body's dynamics reference table at Build (D-MOD-1 G1): air density (kg/m^3), the reference rotation (rad/s) and Coriolis
+        // cap (deg) for |f| at the CURRENT centre (a shifted copy moves LatC), and the pressure taper share of the reach
+        internal double AirDensityE, OmegaE, CoriolisCapDeg, PressureTaper;
     }
 
     internal static class TropicalCyclones
     {
         internal static TropicalCycloneState Build(SkeletonBody b, int hs, double lat, double lon, ulong hash, double w)
         {
+            DynamicsReferenceTable T = b.Ref;
             var s = new TropicalCycloneState();
             s.Hs = hs;
             s.LatC = lat;
             s.LonC = lon;
             s.SinLatC = DMath.Sin(lat);
             s.CosLatC = DMath.Cos(lat);
-            s.RmwE = SkeletonReference.TcRmwMinE + (SkeletonReference.TcRmwMaxE - SkeletonReference.TcRmwMinE) * Hash.Draw(hash, 10);
-            s.DeficitE = SkeletonReference.TcDeficitMinE + (SkeletonReference.TcDeficitMaxE - SkeletonReference.TcDeficitMinE) * Hash.Draw(hash, 11);
+            s.RmwE = b.Ref.TcRmwMinE + (b.Ref.TcRmwMaxE - b.Ref.TcRmwMinE) * Hash.Draw(hash, 10);
+            s.DeficitE = b.Ref.TcDeficitMinE + (b.Ref.TcDeficitMaxE - b.Ref.TcDeficitMinE) * Hash.Draw(hash, 11);
             // Willoughby & Rahn 2004 (p. 3040): B = 1.31 +- 0.36; drawn uniformly over the mean +- one standard deviation
-            s.B = SkeletonReference.TcHollandBMean + SkeletonReference.TcHollandBSd * (2.0 * Hash.Draw(hash, 12) - 1.0);
+            s.B = b.Ref.TcHollandBMean + b.Ref.TcHollandBSd * (2.0 * Hash.Draw(hash, 12) - 1.0);
             s.W = w;
-            s.Bands = SkeletonReference.TcBandsMin + (int)DMath.Floor((SkeletonReference.TcBandsMax - SkeletonReference.TcBandsMin + 1) * Hash.Draw(hash, 13));
-            if (s.Bands > SkeletonReference.TcBandsMax) s.Bands = SkeletonReference.TcBandsMax;
-            s.K = DMath.Sin(SkeletonReference.TcCrossingAngleDeg * SkeletonReference.Deg) / DMath.Cos(SkeletonReference.TcCrossingAngleDeg * SkeletonReference.Deg);
+            s.Bands = b.Ref.TcBandsMin + (int)DMath.Floor((b.Ref.TcBandsMax - b.Ref.TcBandsMin + 1) * Hash.Draw(hash, 13));
+            if (s.Bands > b.Ref.TcBandsMax) s.Bands = b.Ref.TcBandsMax;
+            s.K = DMath.Sin(b.Ref.TcCrossingAngleDeg * SkeletonUnits.Deg) / DMath.Cos(b.Ref.TcCrossingAngleDeg * SkeletonUnits.Deg);
             s.Phi0 = DMath.TwoPi * Hash.Draw(hash, 14);
-            s.OuterE = s.RmwE * (SkeletonReference.TcBandOuterMin + (SkeletonReference.TcBandOuterMax - SkeletonReference.TcBandOuterMin) * Hash.Draw(hash, 15));
+            s.OuterE = s.RmwE * (b.Ref.TcBandOuterMin + (b.Ref.TcBandOuterMax - b.Ref.TcBandOuterMin) * Hash.Draw(hash, 15));
             s.RmwM = b.BodyLength(s.RmwE);
             s.ReachM = 1.5 * b.BodyLength(s.OuterE);
             // the band width rule of grid L2 (P18 fix C3: P2 resolves TC bands on grid L1/L2), not grid L0's
             s.MinW = b.MinWidthL2M;
+            s.AirDensityE = T.AirDensityE;
+            s.OmegaE = T.OmegaE;
+            s.CoriolisCapDeg = T.CoriolisCapDeg;
+            s.PressureTaper = T.TcPressureTaper;
             return s;
         }
 
-        // the Coriolis parameter (1/s, reference) at a latitude, with the 12-degree cap's magnitude as a floor
-        internal static double CoriolisE(double latRad)
+        // the Coriolis parameter (1/s, reference) at a latitude, with the cap's magnitude (the table's CoriolisCapDeg) as a floor
+        internal static double CoriolisE(DynamicsReferenceTable T, double latRad) { return CoriolisE(T.OmegaE, T.CoriolisCapDeg, latRad); }
+
+        internal static double CoriolisE(double omegaE, double capDeg, double latRad)
         {
-            double f = 2.0 * SkeletonReference.OmegaE * DMath.Sin(latRad);
-            double cap = 2.0 * SkeletonReference.OmegaE * DMath.Sin(SkeletonReference.CoriolisCapDeg * SkeletonReference.Deg);
+            double f = 2.0 * omegaE * DMath.Sin(latRad);
+            double cap = 2.0 * omegaE * DMath.Sin(capDeg * SkeletonUnits.Deg);
             double a = f < 0.0 ? -f : f;
             return a < cap ? (latRad < 0.0 ? -cap : cap) : f;
         }
@@ -68,10 +78,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal static double HollandE(in TropicalCycloneState s, double rE)
         {
             if (!(rE > 1.0)) return 0.0;
-            double f = DMath.Abs(CoriolisE(s.LatC));
+            double f = DMath.Abs(CoriolisE(s.OmegaE, s.CoriolisCapDeg, s.LatC));
             double q = DMath.Pow(s.RmwE / rE, s.B);
             double dp = s.DeficitE * s.W;
-            double a = s.B * dp / SkeletonReference.AirDensityE * q * DMath.Exp(-q);
+            double a = s.B * dp / s.AirDensityE * q * DMath.Exp(-q);
             double h = 0.5 * rE * f;
             double v = DMath.Sqrt(a + h * h) - h;
             return v > 0.0 ? v : 0.0;
@@ -104,27 +114,27 @@ namespace ReDefinition.Atmospheres.Skeleton
             if (!Polar(s, b.RadiusM, sinLat, cosLat, lonRad, out r, out bearing, out gamma)) return;
             double rn = r / s.RmwM;
             // w: eyewall, eye, bands
-            double ew = (rn - 1.0) / SkeletonReference.TcEyewallWidth;
-            double eyewall = SkeletonReference.WTcEyewallE * DMath.Exp(-ew * ew);
-            double eye = SkeletonReference.WTcEyeE * (1.0 - DMath.SmoothStep(SkeletonReference.TcEyeIn, SkeletonReference.TcEyeOut, rn));
-            double bandW = SkeletonReference.WTcBandE * BandForcing(b, s, r, bearing);
+            double ew = (rn - 1.0) / b.Ref.TcEyewallWidth;
+            double eyewall = b.Ref.WTcEyewallE * DMath.Exp(-ew * ew);
+            double eye = b.Ref.WTcEyeE * (1.0 - DMath.SmoothStep(b.Ref.TcEyeIn, b.Ref.TcEyeOut, rn));
+            double bandW = b.Ref.WTcBandE * BandForcing(b, s, r, bearing);
             // P19 FIX (step-doubling finding, P19-REPORT): the cull at the reach cut the Holland wind off (about 4 m/s body at 9-15 RMW), a
             // step in the field every back trajectory crossing the reach lost RK2's order on; wind, w and vorticity now fade with the
             // pressure's taper (Reach x (1 - TcPressureTaper) .. Reach)
             double win = s.W * ReachTaper(s, r);
             wE[0] += win * (eyewall + eye + bandW);
             wE[1] += win * (eyewall + eye + bandW);
-            wE[2] += win * (eyewall + eye + SkeletonReference.TcBandJetShare * bandW);
+            wE[2] += win * (eyewall + eye + b.Ref.TcBandJetShare * bandW);
             // wind (faded at the reach)
             double vE = HollandE(s, r * b.Sh);
             double vBody = b.BodySpeed(vE) * ReachTaper(s, r);
             double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
             // outward radial unit (east, north) = (sin gamma, cos gamma); cyclonic tangential: NH counter-clockwise = the radial turned left
             double te = -cg * s.Hs, tn = sg * s.Hs;
-            double inflow = SkeletonReference.TcInflowDeg * SkeletonReference.Deg;
+            double inflow = b.Ref.TcInflowDeg * SkeletonUnits.Deg;
             for (int k = 0; k < 4; k++)
             {
-                double f = SkeletonReference.TcLevelFactor(k);
+                double f = b.Ref.TcLevelFactor(k);
                 double ang = k <= 1 ? inflow : 0.0;
                 double ct = DMath.Cos(ang), st = DMath.Sin(ang);
                 // tangential with an inward radial share sin(ang)
@@ -143,11 +153,11 @@ namespace ReDefinition.Atmospheres.Skeleton
             double band = 0.0, outer = b.BodyLength(s.OuterE);
             for (int k = 0; k < s.Bands; k++)
             {
-                double amp = k == 0 ? 1.0 : SkeletonReference.TcSecondaryBandAmp;
-                double v = CycloneTemplates.LogSpiral(r, psi, outer, s.K, s.Phi0 + DMath.TwoPi * k / s.Bands, SkeletonReference.TcBandTurns * DMath.Pi, s.MinW) * amp;
+                double amp = k == 0 ? 1.0 : b.Ref.TcSecondaryBandAmp;
+                double v = CycloneTemplates.LogSpiral(r, psi, outer, s.K, s.Phi0 + DMath.TwoPi * k / s.Bands, b.Ref.TcBandTurns * DMath.Pi, s.MinW) * amp;
                 if (v > band) band = v;
             }
-            return band * DMath.SmoothStep(SkeletonReference.TcBandStartLo, SkeletonReference.TcBandStartHi, r / s.RmwM);
+            return band * DMath.SmoothStep(b.Ref.TcBandStartLo, b.Ref.TcBandStartHi, r / s.RmwM);
         }
 
         // The TC's pressure anomaly (Pa, reference) at body radius r: Holland's p(r) = p_c + dp exp(-(R/r)^B) relative to the environment,
@@ -163,7 +173,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         // 1 inside (1 - TcPressureTaper) of the reach, 0 at the reach (body radius r); the pressure's taper, also on wind, w and vorticity (P19)
         internal static double ReachTaper(in TropicalCycloneState s, double r)
         {
-            return 1.0 - DMath.SmoothStep((1.0 - SkeletonReference.TcPressureTaper) * s.ReachM, s.ReachM, r);
+            return 1.0 - DMath.SmoothStep((1.0 - s.PressureTaper) * s.ReachM, s.ReachM, r);
         }
 
         // The relative vorticity (reference 1/s) of the Holland vortex at body radius r: dv/dr + v / r, by a central difference (Ekman pumping)

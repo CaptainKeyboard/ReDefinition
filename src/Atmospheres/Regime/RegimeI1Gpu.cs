@@ -84,6 +84,9 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly ComputeShader cs;
         private readonly int kernel;
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
+        // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
+        private static readonly int IdDyn = Shader.PropertyToID("_RdfDyn");
+        private readonly Vector4[] dynVec;
         private readonly Vector4[] slotV = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly int[] dispatchParams = new int[4];
         private readonly Vector4 parameters;
@@ -130,6 +133,7 @@ namespace ReDefinition.Atmospheres.Regime
             heff.SetData(b.HEff ?? new float[1]);
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
+            dynVec = RdfGridGpu.DynVectors(b);
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
                 i1[k] = new ComputeBuffer((int)(I1Layout.KeyframeBytes() / 4), 4, ComputeBufferType.Raw);
         }
@@ -164,6 +168,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.Clear();
             if (BeforeDispatch != null) BeforeDispatch(cb);
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
+            cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
             cb.SetComputeVectorParam(cs, IdParams, parameters);
             FillForces(Sequence.KeyUt);
             cb.SetComputeVectorArrayParam(cs, IdForce, forceV);

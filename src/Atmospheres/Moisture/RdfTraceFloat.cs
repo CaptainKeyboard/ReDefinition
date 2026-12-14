@@ -124,7 +124,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 int off = (int)steps[4 * j + 1 + s];
                 int slot = ((keyMod - off) % RdfPackLayout.SlotCount + RdfPackLayout.SlotCount) % RdfPackLayout.SlotCount;
                 float e1, n1, w1, z1;
-                PackedSkeleton.Eval(slots, slot * RdfPackLayout.SlotFloats, b, p.X, p.Y, p.Z, lat, lon, m, slotRel - rel, Water, HEff, out e1, out n1,
+                PackedSkeleton.Eval(slots, slot * RdfPackLayout.SlotFloats, b, body.Ref, p.X, p.Y, p.Z, lat, lon, m, slotRel - rel, Water, HEff, out e1, out n1,
                     out w1, out z1);
                 if (q == 0) { we = e1; wn = n1; w = w1; zeta = z1; }
                 else

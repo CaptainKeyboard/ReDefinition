@@ -1,6 +1,5 @@
 using System;
 using ReDefinition.Atmospheres.Skeleton;
-using S = ReDefinition.Atmospheres.Skeleton.SkeletonReference;
 
 namespace ReDefinition.Atmospheres.Moisture
 {
@@ -19,6 +18,8 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly RdfGridRaster[] byK;
         private readonly float[] b;
         private readonly SkeletonBody body;
+        // the body's dynamics reference table (D-MOD-1 G1; the GPU's _RdfDyn holds (float) of the same values)
+        private readonly DynamicsReferenceTable S;
         private readonly float[] steps; // per step: dt, start offset
         private readonly int n;
         private readonly float window;
@@ -26,6 +27,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal RdfGridTraceFloat(SkeletonBody skeletonBody, float[] bodyConstants, RdfSchedule sch, double keyUt, Func<long, RdfGridRaster> rasters)
         {
             body = skeletonBody;
+            S = skeletonBody.Ref;
             b = bodyConstants;
             n = sch.Steps;
             steps = new float[2 * n];
@@ -119,7 +121,7 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 int q = 4 + ic * RdfPackLayout.TcStride * 4;
                 float ccx = T[q], ccy = T[q + 1], ccz = T[q + 2];
-                if (shift != 0f) PackedSkeleton.MoveVec(b, ref ccx, ref ccy, ref ccz, shift);
+                if (shift != 0f) PackedSkeleton.MoveVec(b, S, ref ccx, ref ccy, ref ccz, shift);
                 float hsC = T[q + 4], rmwE = T[q + 5], dpE = T[q + 6], bH = T[q + 7], win = T[q + 8];
                 int bands = (int)T[q + 9];
                 float kS = T[q + 10], phi0 = T[q + 11], outer = T[q + 12], rmwM = T[q + 13], reach = T[q + 14], fAbs = T[q + 15];
@@ -144,7 +146,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 band *= Fm.SmoothStep((float)S.TcBandStartLo, (float)S.TcBandStartHi, rr / rmwM);
                 wTc += win * (eyewall + eye + (m == 2 ? (float)S.TcBandJetShare : 1f) * (float)S.WTcBandE * band);
                 float rE = rr * Sh;
-                float vBody = PackedSkeleton.Holland(rE, rmwE, bH, dpE, fAbs) * SF * taper;
+                float vBody = PackedSkeleton.Holland(rE, rmwE, bH, dpE, fAbs, (float)S.AirDensityE) * SF * taper;
                 float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
                 float tE = -cg * hsC, tN = sg * hsC;
                 float inflow = (float)S.TcInflowDeg * Fm.Deg, ci = Fm.Cos(inflow), si = Fm.Sin(inflow);
@@ -156,8 +158,9 @@ namespace ReDefinition.Atmospheres.Moisture
                 t3n += (float)S.TcLevelFactor(3) * vBody * tN;
                 float rv = rE > 100f ? rE : 100f;
                 float hv = 0.01f * rv;
-                float v0 = PackedSkeleton.Holland(rv, rmwE, bH, dpE, fAbs);
-                float dv = (PackedSkeleton.Holland(rv + hv, rmwE, bH, dpE, fAbs) - PackedSkeleton.Holland(rv - hv, rmwE, bH, dpE, fAbs)) / (2f * hv);
+                float rhoT = (float)S.AirDensityE;
+                float v0 = PackedSkeleton.Holland(rv, rmwE, bH, dpE, fAbs, rhoT);
+                float dv = (PackedSkeleton.Holland(rv + hv, rmwE, bH, dpE, fAbs, rhoT) - PackedSkeleton.Holland(rv - hv, rmwE, bH, dpE, fAbs, rhoT)) / (2f * hv);
                 zetaTc += (dv + v0 / rv) * hsC * win;
             }
             if (m == 0)

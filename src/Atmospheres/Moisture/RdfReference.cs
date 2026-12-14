@@ -33,7 +33,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const double StepDoublingBarTexels = 0.25;
 
         // ---- the three moisture levels (P2-v4 4.0 point 2 "per texel and level (low, mid, high)"; I1 "RH low, mid, high") [CLAUDE: the
-        // levels are I1's three w heights, SkeletonReference.WHeightRefM 1 000 / 5 000 / 9 000 m]: the low level arrives at the BL top above
+        // levels are I1's three w heights, DynamicsReferenceTable.WHeightRefM 1 000 / 5 000 / 9 000 m]: the low level arrives at the BL top above
         // h_eff (terrain-following, as low clouds); mid and high at their height above sea level, at least LevelGroundClearE above h_eff
         internal const int Levels = 3;
         internal static double LevelRefM(int m) { return m == 0 ? 1000.0 : (m == 1 ? 5000.0 : 9000.0); }
@@ -48,7 +48,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const double TsEquatorK = 300.0, TsContrastK = 45.0;
         // lapse rate 6.5 K/km and the barometric exponent g M / (R Gamma) = 5.2559 [SRC: US Standard Atmosphere 1976, troposphere layer]
         internal const double LapseRateKPerM = 0.0065, BarometricExponent = 5.2559, SurfacePressureHpa = 1013.25;
-        // tropopause = the skeleton's troposphere (11 km) [SkeletonReference.TroposphereE]; the parcel is kept between h_eff and it
+        // tropopause = the skeleton's troposphere (11 km) [DynamicsReferenceTable.TroposphereE]; the parcel is kept between h_eff and it
         internal const double TropopauseE = 11000.0;
         // saturation vapour pressure over water, Bolton 1980 (MWR 108, 1046-1053) eq. 10: e_s = 6.112 exp(17.67 T_c / (T_c + 243.5)) hPa
         // [SRC, textbook form; used below 0 C too (over water): named]; mixing ratio q_s = eps e_s / (p - (1 - eps) e_s), eps 0.622 [SRC]

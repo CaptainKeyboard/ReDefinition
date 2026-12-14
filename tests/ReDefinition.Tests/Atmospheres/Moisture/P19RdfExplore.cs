@@ -388,7 +388,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                         double e, nn, w;
                         SkeletonRdfField.LevelValues(o2, 1, out e, out nn, out w);
                         float fe, fn, fw, fz;
-                        PackedSkeleton.Eval(slots, slotIx * RdfPackLayout.SlotFloats, bc, (float)lat, (float)lon, 1, 0f, (la, lo) => (float)body.WaterAt(la, lo),
+                        PackedSkeleton.Eval(slots, slotIx * RdfPackLayout.SlotFloats, bc, body.Ref, (float)lat, (float)lon, 1, 0f, (la, lo) => (float)body.WaterAt(la, lo),
                             (la, lo) => (float)body.HEffAt(la, lo), out fe, out fn, out fw, out fz);
                         maxV = Math.Max(maxV, Math.Sqrt((fe - e) * (fe - e) + (fn - nn) * (fn - nn)));
                     }
@@ -437,7 +437,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                         double e, nn, w;
                         SkeletonRdfField.LevelValues(o, m, out e, out nn, out w);
                         float fe, fn, fw, fz;
-                        PackedSkeleton.Eval(slot, 0, bc, (float)lat, (float)lon, m, (float)d, (la, lo) => (float)body.WaterAt(la, lo), (la, lo) => (float)body.HEffAt(la, lo),
+                        PackedSkeleton.Eval(slot, 0, bc, body.Ref, (float)lat, (float)lon, m, (float)d, (la, lo) => (float)body.WaterAt(la, lo), (la, lo) => (float)body.HEffAt(la, lo),
                             out fe, out fn, out fw, out fz);
                         double dv = Math.Sqrt((fe - e) * (fe - e) + (fn - nn) * (fn - nn));
                         maxV = Math.Max(maxV, dv);

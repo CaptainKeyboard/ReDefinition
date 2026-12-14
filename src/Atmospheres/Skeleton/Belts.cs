@@ -15,11 +15,11 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal static void At(SkeletonBody b, double latRad, double lonRad, double ut, out double belt, out double sub)
         {
             double dLag = b.DeclinationLag(ut);
-            double itczLat = SkeletonReference.ItczSeasonFactor * dLag;
+            double itczLat = b.Ref.ItczSeasonFactor * dLag;
             double la = latRad < 0.0 ? -latRad : latRad;
             double moist = b.WaterAt(latRad, lonRad);
             double beltLat = latRad - itczLat;
-            double beltW2 = SkeletonReference.BeltWidth2, subOff = 0.0, subW2 = SkeletonReference.SubWidth2;
+            double beltW2 = b.Ref.BeltWidth2, subOff = 0.0, subW2 = b.Ref.SubWidth2;
             // the belt meanders (four travelling waves, up to 9 degrees) and shifts toward the summer hemisphere over land (monsoon); the
             // dry zone meanders too [OLD Generator.cs:1656-1672]
             double dl = beltLat < 0.0 ? -beltLat : beltLat;
@@ -29,7 +29,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                              + 0.032 * DMath.Sin(3.0 * lonRad + Phase(b, 2, ut)) + 0.022 * DMath.Sin(4.0 * lonRad + Phase(b, 3, ut));
                 beltLat -= mer + 0.9 * itczLat * (1.0 - moist);
                 double wm = DMath.Clamp(1.0 + 0.40 * DMath.Sin(3.0 * lonRad + Phase(b, 11, ut)) + 0.25 * DMath.Sin(5.0 * lonRad + Phase(b, 4, ut)), 0.55, 1.6);
-                beltW2 = SkeletonReference.BeltWidth2 * wm * wm;
+                beltW2 = b.Ref.BeltWidth2 * wm * wm;
             }
             else beltLat = 9.0;
             if (la < 1.3)
@@ -38,7 +38,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 subW2 = 0.0256 * (1.4 + 0.5 * DMath.Sin(4.0 * lonRad + Phase(b, 12, ut)));
             }
             belt = DMath.Exp(-(beltLat * beltLat) / beltW2);
-            double e1 = SkeletonReference.SubtropicalLatDeg * SkeletonReference.Deg + subOff;
+            double e1 = b.Ref.SubtropicalLatDeg * SkeletonUnits.Deg + subOff;
             sub = DMath.Exp(-((la - e1) * (la - e1)) / subW2);
             // the subtropical descent is the cells of the highs over the oceans, not a zonal belt [OLD Generator.cs:1680-1682]
             sub = DMath.Max(0.4 * sub, HighsAt(b, latRad, lonRad, dLag));
@@ -69,7 +69,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         {
             ulong hq = Hash.Of(b.Seed, 0, 0, 33);
             double u = Hash.Draw(hq, k), v = Hash.Draw(hq, 40 + k);
-            double speed = b.BodySpeed(SkeletonReference.BeltWaveSpeedMinE + SkeletonReference.BeltWaveSpeedSpanE * v);
+            double speed = b.BodySpeed(b.Ref.BeltWaveSpeedMinE + b.Ref.BeltWaveSpeedSpanE * v);
             if (k >= 8 && u > 0.5) speed = -speed;
             double a = WaveK(k) * speed * ut / b.RadiusM;
             a -= DMath.TwoPi * DMath.Floor(a / DMath.TwoPi);
@@ -79,14 +79,14 @@ namespace ReDefinition.Atmospheres.Skeleton
         // The latitude (rad, signed) of the subtropical highs of hemisphere hs (+1 / -1) [OLD Generator.cs:677]
         internal static double HighLatitude(SkeletonBody b, int hs, double dLag)
         {
-            return hs * (SkeletonReference.SubtropicalLatDeg * SkeletonReference.Deg + SkeletonReference.BeltSeasonFactor * hs * dLag);
+            return hs * (b.Ref.SubtropicalLatDeg * SkeletonUnits.Deg + b.Ref.BeltSeasonFactor * hs * dLag);
         }
 
         // The highs' descent ellipses [OLD Generator.cs:668-687]: semi-axes 0.35 of the 30-degree circumference over their number, and 0.45 of
         // that across; the maximum 0.3 of the semi-axis east of the centre. Both hemispheres at the signed latitude (no step at the equator).
         internal static double HighsAt(SkeletonBody b, double latRad, double lonRad, double dLag)
         {
-            int nh = SkeletonReference.SubtropicalHighsPerHemisphere;
+            int nh = b.Ref.SubtropicalHighsPerHemisphere;
             double a = b.RadiusM;
             double ax = HighSemiAxisM(b), ay = 0.45 * ax;
             double sum = 0.0;
@@ -106,13 +106,13 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         internal static double HighSemiAxisM(SkeletonBody b)
         {
-            return 0.35 * DMath.TwoPi * b.RadiusM * DMath.Cos(SkeletonReference.SubtropicalLatDeg * SkeletonReference.Deg) / SkeletonReference.SubtropicalHighsPerHemisphere;
+            return 0.35 * DMath.TwoPi * b.RadiusM * DMath.Cos(b.Ref.SubtropicalLatDeg * SkeletonUnits.Deg) / b.Ref.SubtropicalHighsPerHemisphere;
         }
 
         // The storm-track jet latitude (rad, positive) of hemisphere hs at ut [OLD Generator.cs:285]
         internal static double JetLatitude(SkeletonBody b, int hs, double ut)
         {
-            return SkeletonReference.JetLatDeg * SkeletonReference.Deg + SkeletonReference.BeltSeasonFactor * hs * b.DeclinationLag(ut);
+            return b.Ref.JetLatDeg * SkeletonUnits.Deg + b.Ref.BeltSeasonFactor * hs * b.DeclinationLag(ut);
         }
 
         // The hemisphere's winter weight 0..1 at ut [OLD Generator.cs:375]

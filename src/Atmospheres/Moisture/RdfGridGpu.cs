@@ -41,6 +41,18 @@ namespace ReDefinition.Atmospheres.Moisture
         internal readonly RdfGridSequencer Sequencer;
         internal readonly RdfGridHostCore Core;
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
+        // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
+        private static readonly int IdDyn = Shader.PropertyToID("_RdfDyn");
+        private readonly Vector4[] dynVec;
+
+        // _RdfDyn of a body: its dynamics reference table's GPU copy (DynamicsReferenceTable.GpuPack) as float4s
+        internal static Vector4[] DynVectors(SkeletonBody b)
+        {
+            float[] d = b.Ref.GpuPack();
+            var v = new Vector4[DynamicsReferenceTable.GpuFloat4];
+            for (int k = 0; k < v.Length; k++) v[k] = new Vector4(d[4 * k], d[4 * k + 1], d[4 * k + 2], d[4 * k + 3]);
+            return v;
+        }
         private readonly Vector4[] stagingV = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly Vector4[] tcV = new Vector4[RdfGridRaster.TcFloat4];
         private readonly int[] dispatchParams = new int[4];
@@ -98,6 +110,7 @@ namespace ReDefinition.Atmospheres.Moisture
             l0Arrival.SetData(RdfKeyframeGpu.ArrivalTable());
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
+            dynVec = DynVectors(b);
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 outRh[k] = new ComputeBuffer(L0Cube.Count, 16);
@@ -148,6 +161,7 @@ namespace ReDefinition.Atmospheres.Moisture
         private void BindCommon(int kernel)
         {
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
+            cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
             cb.SetComputeIntParam(cs, IdRing, Sequencer.Ring.Size);
             cb.SetComputeIntParam(cs, IdSteps, Schedule.Steps);
             cb.SetComputeFloatParam(cs, IdWindow, (float)Schedule.Window);

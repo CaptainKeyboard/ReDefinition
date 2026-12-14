@@ -40,6 +40,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal bool HeadOnly;
         internal double ClipLat;
         internal double WsMean, EnvelopeShare;
+        // the envelope pair's core and ring radii in L (the dynamics reference table's EnvelopeCoreL / EnvelopeRingL, D-MOD-1 G1)
+        internal double EnvelopeCoreL, EnvelopeRingL;
         // the envelope pair as w (SetEnvelope, D-P18-2): the core's amplitude (slab units) and the ring's weight that makes the pair's
         // integral over the sphere exactly 0
         internal double EnvAmp, EnvRing;
@@ -84,7 +86,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         // Builds a system from its triple point, scale, life phase u (0 birth .. 1 death), life window w (0..1) and twelve draws h(k) 0..1
         // [OLD ST 83-161]. lc2: the Shapiro-Keyser sequence. minW: the body's minimum feature width.
         internal static CycloneTemplate Build(int hs, double latT, double lonT, double L, double u, double w, ulong drawHash, int drawBase,
-            double ampCloud, double pAmp, double bk, double clipLat, bool headOnly, bool shapiroKeyser, double radiusM, double minW)
+            double ampCloud, double pAmp, double bk, double clipLat, bool headOnly, bool shapiroKeyser, double radiusM, double minW,
+            DynamicsReferenceTable table)
         {
             var s = new CycloneTemplate();
             s.Valid = w > 1e-4;
@@ -168,7 +171,9 @@ namespace ReDefinition.Atmospheres.Skeleton
                 }
             }
             s.WsMean = sw > 0.0 ? sws / sw : 0.25;
-            s.EnvelopeShare = SkeletonReference.EnvelopeShare;
+            s.EnvelopeShare = table.EnvelopeShare;
+            s.EnvelopeCoreL = table.EnvelopeCoreL;
+            s.EnvelopeRingL = table.EnvelopeRingL;
             s.RadiusM = radiusM;
             SetCull(ref s);
             return s;
@@ -463,7 +468,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         // THE ENVELOPE PAIR'S SHAPE at the arc distance rho (body m) from T: (core - EnvRing x ring) x the 3-4 L fade
         internal static double EnvelopeShape(in CycloneTemplate s, double rho)
         {
-            double a = SkeletonReference.EnvelopeCoreL * s.L, b = SkeletonReference.EnvelopeRingL * s.L;
+            double a = s.EnvelopeCoreL * s.L, b = s.EnvelopeRingL * s.L;
             double r2 = rho * rho;
             return (DMath.Exp(-r2 / (a * a)) - s.EnvRing * DMath.Exp(-r2 / (b * b))) * (1.0 - DMath.SmoothStep(3.0 * s.L, 4.0 * s.L, rho));
         }
@@ -481,7 +486,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             s.EnvRing = 0.0;
             if (!s.Valid) return;
             double L = s.L, R = s.RadiusM;
-            double a = SkeletonReference.EnvelopeCoreL * L, b = SkeletonReference.EnvelopeRingL * L;
+            double a = s.EnvelopeCoreL * L, b = s.EnvelopeRingL * L;
             double top = DMath.Min(4.0 * L, DMath.Pi * R), h = top / EnvelopeNodes;
             double ic = 0.0, ir = 0.0;
             for (int i = 0; i <= EnvelopeNodes; i++)
