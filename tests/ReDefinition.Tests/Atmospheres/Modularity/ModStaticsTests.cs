@@ -138,11 +138,14 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         [TestMethod]
         public void TheGeneratorPathReadsNoStaticVerticalScale()
         {
-            var hosts = new HashSet<string> { "S0FieldHost", "FieldBuildInputs", "TerrainRasterModule" };
-            Func<Type, bool> scanned = t => (t.Namespace == "ReDefinition.Atmospheres.Skeleton" || t.Namespace == "ReDefinition.Atmospheres.Moisture"
-                                             || t.Namespace == "ReDefinition.Atmospheres.Regime" || hosts.Contains(t.Name)
-                                             || (t.DeclaringType != null && hosts.Contains(t.DeclaringType.Name)))
-                                            && t != typeof(BodyWeather);
+            // D-MOD-2: the whole assembly (the generator chain, its hosts AND the field side: FieldLightVolume, FieldSlicePoses,
+            // FieldI1Reader, S0Probe) but the resolver and the sheet class itself
+            Func<Type, bool> scanned = t =>
+            {
+                Type top = t;
+                while (top.DeclaringType != null) top = top.DeclaringType;
+                return top != typeof(BodyWeather) && top != typeof(ScaleSheet);
+            };
             List<string> hits = Callers(mi => mi.DeclaringType == typeof(ScaleSheet)
                                               && (mi.Name == "VerticalScale" || mi.Name == "WidthRuleOf" || mi.Name == "ForHomeBody"), scanned);
             Console.WriteLine("product-variant reads on the generator path: " + (hits.Count == 0 ? "none" : string.Join("; ", hits)));

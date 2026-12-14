@@ -51,8 +51,13 @@ namespace ReDefinition.Atmospheres.BodyParameters
         // home value until run"]. This resolver is the only reader of the product variant on the generator path.
         internal static double SvOf(GeneratorFacts f)
         {
-            return double.IsNaN(f.SvOverride) ? ScaleSheet.VerticalScale(ScaleSheet.ProductVariant) : f.SvOverride;
+            return double.IsNaN(f.SvOverride) ? DefaultSv : f.SvOverride;
         }
+
+        // the s_v of a body without its own G-SV result (the frozen home value). The S0 field is the home body's only; its design lengths
+        // (FieldLightVolume voxel, FieldSlicePoses, FieldI1Reader's stub blend depth without terrain, S0Probe rows) read it here, so no
+        // code but this resolver reads the product variant; per-body field lengths come with the planet-wide field (F3, audit G9).
+        internal static double DefaultSv { get { return ScaleSheet.VerticalScale(ScaleSheet.ProductVariant); } }
 
         internal static WidthRule WidthOf(GeneratorFacts f)
         {

@@ -36,7 +36,7 @@ namespace ReDefinition.Atmospheres
             internal string Name;
             internal bool Home;
             internal bool Ocean;
-            // the home body's scale sheet (null for the others: no frozen s_v, ScaleSheet.ForHomeBody)
+            // the body's scale sheet (every body, its s_v from I6: BodyWeather.SheetOf, D-MOD-1 G4)
             internal ScaleSheet Sheet;
             internal volatile Stage Stage;
             internal string Note = "";
