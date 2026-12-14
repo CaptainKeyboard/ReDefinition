@@ -698,14 +698,18 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     float wOro = 0.0;
     if ((flags & 2) != 0 && m < 2)
     {
-        // every place, factor 1 where h <= 0 (Skeleton.Sample, P21C merge check item 3)
+        // zero over sea; over land ramped in over one texel's height change (Skeleton.Sample, P21C merge check item 3)
         float hh = RdfHEffAt(lat, lon);
-        float dLon = texelM / (R * max(cosLat, 1e-6)), dLat = texelM / R;
-        float dhdx = (RdfHEffAt(lat, lon + dLon) - RdfHEffAt(lat, lon - dLon)) / (2.0 * texelM);
-        float dhdy = (RdfHEffAt(lat + dLat, lon) - RdfHEffAt(lat - dLat, lon)) / (2.0 * texelM);
-        float uE = sqrt(w1.x * w1.x + w1.y * w1.y) * Sh / St;
-        float fac = hh > 0.0 ? min(1.0, uE / (SR_BruntE * hh * Sv)) : 1.0;
-        wOro = fac * (w1.x * dhdx + w1.y * dhdy);
+        if (hh > 0.0)
+        {
+            float dLon = texelM / (R * max(cosLat, 1e-6)), dLat = texelM / R;
+            float dhdx = (RdfHEffAt(lat, lon + dLon) - RdfHEffAt(lat, lon - dLon)) / (2.0 * texelM);
+            float dhdy = (RdfHEffAt(lat + dLat, lon) - RdfHEffAt(lat - dLat, lon)) / (2.0 * texelM);
+            float uE = sqrt(w1.x * w1.x + w1.y * w1.y) * Sh / St;
+            float fr = uE / (SR_BruntE * hh * Sv);
+            float ramp = min(1.0, hh / (sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));
+            wOro = ramp * min(1.0, fr) * (w1.x * dhdx + w1.y * dhdy);
+        }
     }
 
     float share = m == 0 ? 1.0 : (m == 1 ? 0.5 : 0.0);

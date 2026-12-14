@@ -312,21 +312,26 @@ namespace ReDefinition.Atmospheres.Skeleton
             }
 
             // ---- orographic lift at the BL top on P11's raster (NEW; P2 4.T)
-            // The slope term u . grad h at every place: the Froude factor min(1, U / (N h)) is 1 in the limit h -> 0, so the term is taken
-            // with factor 1 where h <= 0 (sea, below sea level) and is continuous across the coast (P21C merge check item 3: the former gate
-            // h > 0 switched the full term on at h = 0+, and GPU / CPU sampling of h_eff near 0 differed there by up to 0.054 m/s).
+            // No lift over sea (h <= 0). Over land the slope term ramps in linearly with h over one texel's height change,
+            // min(1, h / (|grad h| texel)), so it is continuous at the coast. (P21C merge check item 3: the former gate h > 0 switched the full
+            // term on at h = 0+, where min(1, U / (N h)) is already 1, and GPU / CPU sampling of h_eff near 0 differed there by up to 0.054 m/s.)
             if (Body.HEff != null)
             {
                 double h0 = Body.HEffAt(latRad, lonRad);
-                double dM = Body.GridL0TexelM, a = Body.RadiusM;
-                double dLon = dM / (a * DMath.Max(cosLat, 1e-6)), dLat = dM / a;
-                double dhdx = (Body.HEffAt(latRad, lonRad + dLon) - Body.HEffAt(latRad, lonRad - dLon)) / (2.0 * dM);
-                double dhdy = (Body.HEffAt(latRad + dLat, lonRad) - Body.HEffAt(latRad - dLat, lonRad)) / (2.0 * dM);
-                double u = o.WindE[1], v = o.WindN[1];
-                double uE = DMath.Sqrt(u * u + v * v) * Body.Sh / Body.St;
-                double fr = h0 > 0.0 ? uE / (T.BruntE * h0 * Body.Sv) : double.PositiveInfinity;
-                o.Froude = fr;
-                o.WOrographic = DMath.Min(1.0, fr) * (u * dhdx + v * dhdy);
+                if (h0 > 0.0)
+                {
+                    double dM = Body.GridL0TexelM, a = Body.RadiusM;
+                    double dLon = dM / (a * DMath.Max(cosLat, 1e-6)), dLat = dM / a;
+                    double dhdx = (Body.HEffAt(latRad, lonRad + dLon) - Body.HEffAt(latRad, lonRad - dLon)) / (2.0 * dM);
+                    double dhdy = (Body.HEffAt(latRad + dLat, lonRad) - Body.HEffAt(latRad - dLat, lonRad)) / (2.0 * dM);
+                    double u = o.WindE[1], v = o.WindN[1];
+                    double uE = DMath.Sqrt(u * u + v * v) * Body.Sh / Body.St;
+                    double fr = uE / (T.BruntE * h0 * Body.Sv);
+                    double ramp = DMath.Min(1.0, h0 / (DMath.Sqrt(dhdx * dhdx + dhdy * dhdy) * dM));
+                    o.Froude = fr;
+                    o.WOrographic = ramp * DMath.Min(1.0, fr) * (u * dhdx + v * dhdy);
+                }
+                else o.Froude = double.PositiveInfinity;
             }
 
             // ---- w per level (body m/s)
