@@ -127,6 +127,9 @@ struct SkelRegimeOut
     float wMcsMid, wTcMid, tAnom, warmFront;
     float2 wind[4];
     float dryMid, dryHigh;
+    // the mid level's w terms (body m/s; read only by the probe kernel RegimeSkelProbe): front (asc + env - dry), belts, highs, TC, MCS,
+    // Ekman, orographic, w before the mass balance, the balance's compensation, asc, env, desc
+    float probe[12];
 };
 
 // THE WARP TIER'S HEAD SPIRALS (P21; RdfPack.PackTierHeads): per packed template (K, Phi0, PhiMax, 0). Read only when warpTier is true
@@ -563,7 +566,22 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         float4 cab = _RdfSlots[o + RDF_BalanceFloat / 4 + m];
         float comp = cab.x * (1.0 - s0) + cab.y * (s0 - s1) + cab.z * (s1 - s2) + cab.w * s2;
         so.w[m] = w - comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+        if (m == 1)
+        {
+            so.probe[0] = wFront * WF;
+            so.probe[1] = wBelt * WF;
+            so.probe[2] = wHigh[m] * WF;
+            so.probe[3] = wTc[m] * WF;
+            so.probe[4] = mcs[m] * WF;
+            so.probe[7] = w;
+            so.probe[8] = comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+            so.probe[9] = asc[m];
+            so.probe[10] = envS[m];
+            so.probe[11] = desc;
+        }
     }
+    so.probe[5] = wEk;
+    so.probe[6] = wOro;
     so.wMcsMid = mcs[1] * WF;
     so.wTcMid = wTc[1] * WF;
     so.tAnom = tAnom;

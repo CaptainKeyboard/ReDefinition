@@ -16,6 +16,7 @@
 #pragma kernel RegimeI1
 #pragma kernel RegimeColumnCover
 #pragma kernel WarpTierI1
+#pragma kernel RegimeSkelProbe
 
 #include "RdfSkeleton.cginc"
 #include "RdfTraceCommon.cginc"
@@ -84,6 +85,27 @@ void WarpTierI1(uint3 id : SV_DispatchThreadID)
     RegApplyForces(pv, RDF_B(0), wf, rh, s, dForce);
     RegRecord r = RegDiagnose(lat, water, heff, rh, dForce, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x);
     RegStore(_WarpI1, t, r);
+}
+
+// THE SKELETON PROBE (P21C merge check item 3; test only): SkelRegime at _RegProbeIn[i] (lat, lon rad), i < _RegDispatch.y, for slot 0:
+// w[0..2], then the mid level's 12 probe terms (SkelRegimeOut.probe) -> _RegProbeOut[16 i ..]
+StructuredBuffer<float2> _RegProbeIn;
+RWStructuredBuffer<float> _RegProbeOut;
+
+[numthreads(64, 1, 1)]
+void RegimeSkelProbe(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _RegDispatch.y) return;
+    float2 ll = _RegProbeIn[id.x];
+    float lat = ll.x, lon = ll.y;
+    float3 pv = float3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat));
+    SkelRegimeOut s = SkelRegime(0, pv, lat, lon, false);
+    uint b = 16u * id.x;
+    _RegProbeOut[b] = s.w[0];
+    _RegProbeOut[b + 1u] = s.w[1];
+    _RegProbeOut[b + 2u] = s.w[2];
+    [unroll] for (int k = 0; k < 12; k++) _RegProbeOut[b + 3u + k] = s.probe[k];
+    _RegProbeOut[b + 15u] = 0.0;
 }
 
 StructuredBuffer<float> _RegColumnIn;

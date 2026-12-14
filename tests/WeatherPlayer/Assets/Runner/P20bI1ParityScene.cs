@@ -356,6 +356,36 @@ namespace ReDefinition.WeatherPlayer
                         table.Add("I11-Force Ns+Sc: requested 0.8, solved x " + Fs(force.X, "0.0000") + "; GPU core mean cover " + Fs(mc, "0.0000") + " over " + coreCover.Count + " texels");
                     }
                     host.Forces = null;
+
+                    // ---- SKELETON PROBE (P21C merge check item 3): SkelRegime's mid-level w terms on the GPU against Skeleton.Sample's at the
+                    // parity texels whose w_mid differs by more than 0.003 or whose genera are off by more than 0.01 (information rows)
+                    var probeIdx = new List<int>();
+                    for (int i = 0; i < n; i++)
+                    {
+                        bool off = info["w_mid"][i] > 0.003;
+                        for (int k = 0; k < 10; k++) off |= q[k][i] > 0.01;
+                        if (off) probeIdx.Add(i);
+                    }
+                    if (probeIdx.Count > 64) probeIdx = probeIdx.GetRange(0, 64);
+                    if (probeIdx.Count > 0)
+                    {
+                        var slotF = new float[RdfPackLayout.SlotFloats];
+                        bool packed = RdfPack.PackSnapshot(body, snap, slotF, 0);
+                        var places = probeIdx.Select(i => new Vector2(ll[2 * texels[i]], ll[2 * texels[i] + 1])).ToArray();
+                        float[] pg = host.Regime.ProbeSkeleton(slotF, places);
+                        var smp = new SkeletonSample();
+                        table.Add("skeleton probe (packed " + packed + "): gpu w0 w1 w2 | front belts highs tc mcs ek oro wraw comp asc env desc ; ref W0 W1 W2 | frontal belts highs tc mcs env ekman oro");
+                        for (int j = 0; j < probeIdx.Count; j++)
+                        {
+                            int i = probeIdx[j];
+                            sk.Sample(snap, places[j].x, places[j].y, smp);
+                            table.Add("probe texel " + texels[i] + " lat " + Fs(places[j].x * 180.0 / Math.PI, "0.000") + " lon " + Fs(places[j].y * 180.0 / Math.PI, "0.000")
+                                      + " dw_mid " + Fs(info["w_mid"][i], "0.00000"));
+                            table.Add("   gpu " + string.Join(" ", Enumerable.Range(0, 15).Select(k => Fs(pg[16 * j + k], "0.00000"))));
+                            table.Add("   ref " + string.Join(" ", new[] { smp.W[0], smp.W[1], smp.W[2], smp.WFrontal[1], smp.WBelts[1], smp.WHighs[1], smp.WTc[1], smp.WMcs[1],
+                                smp.WEnvelope[1], smp.WEkman, smp.WOrographic }.Select(v => Fs(v, "0.00000"))));
+                        }
+                    }
                 }
             }
             Directory.CreateDirectory(Output);
