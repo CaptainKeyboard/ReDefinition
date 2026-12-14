@@ -301,14 +301,13 @@ namespace ReDefinition.Atmospheres.Regime
         // cloud"); from the LCL to z_i q falls linearly to q_BL + alpha_q (q_FT - q_BL) at z_i [the value at z_i: Wood and Bretherton 2004,
         // J. Climate 17, Eq. 5, alpha_q blended by the decoupled share D as RegimeReference; the LINEAR shape between: CLAUDE]; q_FT above
         // z_i. T: the mixed-layer profile (dry adiabat to the LCL, moist above) below z_i, the column above.
-        // WHERE q_BL AND q_FT COME FROM (the RDF level-0 parcel arrives at h + 1 km): its weight beta = the RDF source's own weight there
-        // (RdfReference.BoundaryLayerWeight with z_i). Inside the layer (beta 1) the level-0 parcel IS the BL air mass: q_BL = its q, q_FT
-        // = the mid level's RH at z_i (the free troposphere above the inversion read from the mid level's RH, CLAUDE as before). Above the
-        // layer (beta 0, z_i below 1 km) the level-0 parcel is free-tropospheric air just above z_i: q_FT = its q, and q_BL = the RDF
-        // source's own target, the surface air's q (RdfReference.SurfaceQ). Between, linear in beta.
+        // WHERE q_BL AND q_FT COME FROM: the RDF level-0 parcel arrives inside the layer (RdfReference.ArrivalHeightE, half of z_i) and IS
+        // the BL air mass: q_BL = its q; q_FT = the mid level's RH at z_i (the free troposphere above the inversion read from the mid level's
+        // RH, CLAUDE as before). (P21C-A2 fix 1: the former blend toward the surface q where z_i fell below a fixed 1 km arrival made a zonal
+        // edge near 60 N.)
         internal struct BlColumn
         {
-            internal double LatRad, HE, T0K, TAnomK, WarmFront, ZiE, ZLclE, QBl, QFt, AlphaQ, Decoupled;
+            internal double LatRad, HE, T0K, TAnomK, WarmFront, ZiE, Z0E, ZLclE, QBl, QFt, AlphaQ, Decoupled;
 
             // q_t (kg/kg) at zE (reference m above sea level)
             internal double Q(double zE)
@@ -339,13 +338,9 @@ namespace ReDefinition.Atmospheres.Regime
             var c = new BlColumn { LatRad = latRad, HE = hE, T0K = t0K, TAnomK = tAnomK, WarmFront = warmFront };
             double ziDepth = climate.ZiE(latRad, water);
             c.ZiE = hE + ziDepth;
-            double z0 = RdfReference.ArrivalHeightE(0, hE);
-            double q0 = Clamp01(rhLow) * RdfReference.SaturationQ(latRad, z0);
-            double beta = RdfReference.BoundaryLayerWeight(z0, hE, ziDepth);
-            double qMidFt = Clamp01(rhMid) * QsRef(ColumnT(latRad, c.ZiE, tAnomK, warmFront), PressureHpa(latRad, c.ZiE));
-            double qSfc = RdfReference.SurfaceQ(climate, latRad, hE, water);
-            c.QBl = beta * q0 + (1.0 - beta) * qSfc;
-            c.QFt = beta * qMidFt + (1.0 - beta) * q0;
+            c.Z0E = RdfReference.ArrivalHeightE(0, hE, ziDepth);
+            c.QBl = Clamp01(rhLow) * RdfReference.SaturationQ(latRad, c.Z0E);
+            c.QFt = Clamp01(rhMid) * QsRef(ColumnT(latRad, c.ZiE, tAnomK, warmFront), PressureHpa(latRad, c.ZiE));
             c.ZLclE = Lcl(latRad, hE, t0K, c.QBl);
             double p0 = PressureHpa(latRad, hE);
             double lhf = p0 * 100.0 / (R.Rd * t0K) * R.Lv * R.BulkCe * windE * Math.Max(0.0, R.SeaQsFactor * QsRef(t0K, p0) - c.QBl);
@@ -396,7 +391,9 @@ namespace ReDefinition.Atmospheres.Regime
             double moistMid = Smooth(R.MidMoistLo, R.MidMoistHi, x.RhMid);
 
             // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low on the boundary-layer column
-            double fL = Fraction(bl.Ratio(RdfReference.ArrivalHeightE(0, hE)));
+            // evaluated at the low level's height h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1: continuous in z_i;
+            // a fixed 1 km jumped from BL air to free-tropospheric air where z_i crossed it) [CLAUDE]
+            double fL = Fraction(bl.Ratio(Math.Min(hE + RdfReference.LevelRefM(0), bl.ZiE - 1.0)));
             // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
             double fM = Fraction(Clamp01(x.RhMid));
             double fH = Fraction(Clamp01(x.RhHigh));

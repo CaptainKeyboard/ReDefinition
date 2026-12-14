@@ -17,6 +17,7 @@
 #define RDF_BoltonC 243.5
 #define RDF_Epsilon 0.622
 #define RDF_BlEdgeE 500.0
+#define RDF_BlArrivalShare 0.5
 #define RDF_RhClimW 0.15
 #define RDF_RhClimW0E 0.02
 #define RDF_RhClimMin 0.05
@@ -61,10 +62,11 @@ float RdfQs(float lat, float zE)
 
 float RdfLevelRef(int m) { return m == 0 ? 1000.0 : (m == 1 ? 5000.0 : 9000.0); }
 
-float RdfArrivalZ(int m, float hE)
+// the low level arrives at RDF_BlArrivalShare x z_i above the ground (RdfReference.ArrivalHeightE, P21C-A2 fix 1)
+float RdfArrivalZ(int m, float hE, float ziE)
 {
     float h = max(hE, 0.0);
-    float z = m == 0 ? h + RdfLevelRef(0) : max(RdfLevelRef(m), h + RDF_LevelGroundClearE);
+    float z = m == 0 ? h + RDF_BlArrivalShare * ziE : max(RdfLevelRef(m), h + RDF_LevelGroundClearE);
     return min(z, RDF_TropopauseE);
 }
 

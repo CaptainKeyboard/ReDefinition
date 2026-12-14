@@ -347,7 +347,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                             nodesUsed[bn] = 0;
                             return cpu.NodeDouble(bn, mm);
                         }));
-                        double z = RdfReference.ArrivalHeightE(m, r.HE);
+                        double z = RdfReference.ArrivalHeightE(m, r.HE, b.Climate.ZiE(la, r.Water));
                         r.R[m] = r.Rh[m] * RdfToMix(la, z);
                         r.Ncep[m] = NcepRh(la, RdfReference.PressureHpa(la, z), r.Water);
                     }

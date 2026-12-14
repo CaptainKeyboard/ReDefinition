@@ -178,7 +178,7 @@ namespace ReDefinition.Atmospheres.Moisture
             var p = new V(Fm.Cos(latA) * Fm.Cos(lonA), Fm.Cos(latA) * Fm.Sin(lonA), Fm.Sin(latA));
             float lat = latA, lon = lonA;
             float h0 = Math.Max(HEff(lat, lon) * Sv, 0f);
-            float z = m == 0 ? h0 + 1000f : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
+            float z = m == 0 ? h0 + (float)RdfReference.BlArrivalShare * ClimateTable.ZiF(lat, Water(lat, lon)) : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
             z = Math.Min(z, (float)RdfReference.TropopauseE);
             float qsArr = Qs(lat, z);
             float cC = 1f, cA = 1f, cB = 0f;

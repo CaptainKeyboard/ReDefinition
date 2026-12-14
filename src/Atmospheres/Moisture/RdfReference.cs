@@ -149,11 +149,17 @@ namespace ReDefinition.Atmospheres.Moisture
             return r < RhClimMin ? RhClimMin : (r > RhClimMax ? RhClimMax : r);
         }
 
-        // the arrival height (reference m above sea level) of level m over a ground at hE
-        internal static double ArrivalHeightE(int m, double hE)
+        // THE LOW LEVEL ARRIVES INSIDE THE BOUNDARY LAYER (P21C-A2 fix 1): the level-0 parcel is the BL air mass (BlEdgeE comment), so it
+        // arrives at BlArrivalShare x z_i above the ground [CLAUDE: the middle of the layer], not at a fixed h + 1 km. With the fixed height
+        // the parcel left the layer where z_i fell below 1 km (60-70 deg land, z_i 680 m) and the low cover switched from BL air to free-
+        // tropospheric air within a few degrees: a straight zonal edge near 60 N (P21C-A2 maps). Now the arrival moves continuously with z_i.
+        internal const double BlArrivalShare = 0.5;
+
+        // the arrival height (reference m above sea level) of level m over a ground at hE; ziE the BL depth there (ClimateTable.ZiE)
+        internal static double ArrivalHeightE(int m, double hE, double ziE)
         {
             double h = hE < 0.0 ? 0.0 : hE;
-            double z = m == 0 ? h + LevelRefM(0) : Math.Max(LevelRefM(m), h + LevelGroundClearE);
+            double z = m == 0 ? h + BlArrivalShare * ziE : Math.Max(LevelRefM(m), h + LevelGroundClearE);
             return z > TropopauseE ? TropopauseE : z;
         }
 

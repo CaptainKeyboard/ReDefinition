@@ -230,7 +230,7 @@ namespace ReDefinition.Atmospheres.Moisture
             s.Lat = latA;
             s.Lon = lonA;
             float h0 = Math.Max(HEff(latA, lonA) * Sv, 0f);
-            float z = m == 0 ? h0 + 1000f : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
+            float z = m == 0 ? h0 + (float)RdfReference.BlArrivalShare * ClimateTable.ZiF(latA, Water(latA, lonA)) : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
             s.Z = Math.Min(z, (float)RdfReference.TropopauseE);
             s.QsArr = RdfTraceFloat.Qs(latA, s.Z);
             s.CC = 1f;

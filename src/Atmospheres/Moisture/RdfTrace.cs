@@ -97,7 +97,7 @@ namespace ReDefinition.Atmospheres.Moisture
             object sc = f.NewScratch();
             Vec3d p = FromLatLonRad(latArr, lonArr);
             double lat = latArr, lon = lonArr;
-            double z = RdfReference.ArrivalHeightE(m, f.HEffAt(lat, lon) * sv);
+            double z = RdfReference.ArrivalHeightE(m, f.HEffAt(lat, lon) * sv, f.Climate.ZiE(lat, f.WaterAt(lat, lon)));
             double qsArr = RdfReference.SaturationQ(lat, z);
             double cC = 1.0, cA = 1.0, cB = 0.0;
             double tau = RdfReference.EvapTauE / st;

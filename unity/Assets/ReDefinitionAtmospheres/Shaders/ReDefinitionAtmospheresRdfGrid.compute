@@ -342,7 +342,7 @@ void RdfGridInit(uint3 id : SV_DispatchThreadID)
     s.lat = latA;
     s.lon = lonA;
     float h0 = max(RdfHEffAt(latA, lonA) * Sv, 0.0);
-    s.z = min(m == 0 ? h0 + 1000.0 : max(m == 1 ? 5000.0 : 9000.0, h0 + RDF_LevelGroundClearE), RDF_TropopauseE);
+    s.z = RdfArrivalZ(m, h0, RdfZiE(latA, RdfWaterAt(latA, lonA)));
     s.qsArr = RdfQs(latA, s.z);
     s.cC = 1.0;
     s.cA = 1.0;

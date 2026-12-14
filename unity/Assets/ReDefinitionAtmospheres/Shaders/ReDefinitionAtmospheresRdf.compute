@@ -80,7 +80,7 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
     float R = RDF_B(0), Sv = RDF_B(2), St = RDF_B(3), tau = RDF_B(27);
     float3 p = float3(cos(latA) * cos(lonA), cos(latA) * sin(lonA), sin(latA));
     float lat = latA, lon = lonA;
-    float z = RdfArrivalZ(m, RdfHEffAt(lat, lon) * Sv);
+    float z = RdfArrivalZ(m, RdfHEffAt(lat, lon) * Sv, RdfZiE(lat, RdfWaterAt(lat, lon)));
     float qsArr = RdfQs(lat, z);
     float cC = 1.0, cA = 1.0, cB = 0.0;
     int n = _RdfDispatch.y;

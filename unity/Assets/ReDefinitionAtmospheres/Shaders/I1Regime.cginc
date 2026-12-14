@@ -838,13 +838,9 @@ RegBlColumn RegBl(float lat, float hE, float water, float t0K, float tAnomK, flo
     c.warmFront = warmFront;
     float ziDepth = RdfZiE(lat, water);
     c.ziE = hE + ziDepth;
-    float z0 = RdfArrivalZ(0, hE);
-    float q0 = saturate(rhLow) * RdfQs(lat, z0);
-    float beta = 1.0 - RdfSmooth(ziDepth, ziDepth + RDF_BlEdgeE, z0 - hE);
-    float qMidFt = saturate(rhMid) * RegQsRef(RegColumnT(lat, c.ziE, tAnomK, warmFront), RegPressure(lat, c.ziE));
-    float qSfc = RdfSurfaceQ(lat, hE, water);
-    c.qBl = beta * q0 + (1.0 - beta) * qSfc;
-    c.qFt = beta * qMidFt + (1.0 - beta) * q0;
+    float z0 = RdfArrivalZ(0, hE, ziDepth);
+    c.qBl = saturate(rhLow) * RdfQs(lat, z0);
+    c.qFt = saturate(rhMid) * RegQsRef(RegColumnT(lat, c.ziE, tAnomK, warmFront), RegPressure(lat, c.ziE));
     c.zLclE = RegLcl(lat, hE, t0K, c.qBl);
     float p0 = RegPressure(lat, hE);
     float lhf = p0 * 100.0 / (REG_Rd * t0K) * REG_Lv * REG_BulkCe * windE * max(0.0, REG_SeaQsFactor * RegQsRef(t0K, p0) - c.qBl);
@@ -912,7 +908,8 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float moistMid = RegSmooth(REG_MidMoistLo, REG_MidMoistHi, rh.y);
 
     // ---- 2. level fractions (P21C): low on the boundary-layer column (P21C-A2)
-    float fL = RegFraction(RegBlRatio(bl, RdfArrivalZ(0, hE)));
+    // at h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1; RegimeDiagnosis)
+    float fL = RegFraction(RegBlRatio(bl, min(hE + RdfLevelRef(0), bl.ziE - 1.0)));
     // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
     float fM = RegFraction(saturate(rh.y));
     float fH = RegFraction(saturate(rh.z));
