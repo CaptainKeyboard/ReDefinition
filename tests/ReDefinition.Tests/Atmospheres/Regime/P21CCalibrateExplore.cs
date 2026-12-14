@@ -117,13 +117,20 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 Console.WriteLine(line);
                 o.AppendLine(line);
             };
+            // THE TARGETS per threshold class: the LOW threshold is fitted to GOCCP's TOTAL cover (the column's cover, free of the lidar's
+            // attenuation), the mid and high thresholds to the lidar-view mid and high cover. Reason (measured, first derivation run): with every
+            // mid / high layer at HRW01's MEAN tau (4-9, above the lidar's 3) any upper cloud hides the low cloud completely, so matching the
+            // LIDAR low forced a near-overcast low deck and a total of 0.99 at 40-70 deg (GOCCP 0.80); real thin cirrus is transparent. The
+            // lidar low is then reported, not fitted.
+            Func<double[,], int, int, double> model = (mm, bnd, c) => c == 0 ? mm[bnd, 3] : mm[bnd, c];
+            Func<int, int, double> target = (bnd, c) => c == 0 ? P21CCoverExplore.Goccp[bnd, 0] : P21CCoverExplore.Goccp[bnd, c + 1];
             double[] B = Enumerable.Repeat(RegimeReference.ClosureB, 3 * Bands).ToArray();
             double[,] M = eval(B);
             for (int it = 0; it < MaxIter; it++)
             {
                 double worst = 0.0;
                 for (int bnd = 0; bnd < Bands; bnd++)
-                    for (int c = 0; c < 3; c++) worst = Math.Max(worst, Math.Abs(M[bnd, c] - P21CCoverExplore.Goccp[bnd, c + 1]));
+                    for (int c = 0; c < 3; c++) worst = Math.Max(worst, Math.Abs(model(M, bnd, c) - target(bnd, c)));
                 W("iteration " + it + ": largest |lidar mean - GOCCP| " + F(worst) + "; B low " + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[k])))
                   + " | mid " + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[Bands + k]))) + " | high "
                   + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[2 * Bands + k]))));
@@ -134,12 +141,12 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     var bp = (double[])B.Clone();
                     for (int bnd = 0; bnd < Bands; bnd++) bp[c * Bands + bnd] += DB;
                     double[,] mp = eval(bp);
-                    for (int bnd = 0; bnd < Bands; bnd++) slope[bnd, c] = Math.Min(-0.2, (mp[bnd, c] - M[bnd, c]) / DB);
+                    for (int bnd = 0; bnd < Bands; bnd++) slope[bnd, c] = Math.Min(-0.2, (model(mp, bnd, c) - model(M, bnd, c)) / DB);
                 }
                 for (int bnd = 0; bnd < Bands; bnd++)
                     for (int c = 0; c < 3; c++)
                     {
-                        double err = M[bnd, c] - P21CCoverExplore.Goccp[bnd, c + 1];
+                        double err = model(M, bnd, c) - target(bnd, c);
                         double step = Math.Max(-StepMax, Math.Min(StepMax, -Damp * err / slope[bnd, c]));
                         B[c * Bands + bnd] = Math.Max(BMin, Math.Min(BMax, B[c * Bands + bnd] + step));
                     }

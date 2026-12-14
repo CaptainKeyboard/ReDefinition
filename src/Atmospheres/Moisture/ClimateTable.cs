@@ -80,12 +80,15 @@ namespace ReDefinition.Atmospheres.Moisture
         // P21CCalibrateExplore]: the script inverts the closure per band and class so that the long-term mean cover in the GOCCP lidar view
         // (P21CCoverExplore.LidarView) matches GOCCP, on its own sample (16 key UTs, seed 4242; the validation probe uses seed 2121). A (the
         // slope, RegimeReference.ClosureA) stays the measured scale value; only the threshold is fitted. C1 across bands like every table
-        // here; the same value in every rate class. Initial values before the derivation: W&F's 0.95 everywhere.
+        // here; the same value in every rate class. The derivation's start: W&F's 0.95 everywhere. THE TARGETS: the low threshold is fitted to
+        // GOCCP's TOTAL cover (attenuation-free), mid and high to the lidar-view mid and high cover; the lidar low is reported, not fitted
+        // (with HRW01's mean tau on every upper layer the emulated lidar sees no low cloud under any upper cloud; fitting it forced a total of
+        // 0.99 at 40-70 deg). Derivation run 2026-12-14 (p21c/cal_derivation.txt): largest residual 0.025 (mid 20-30 deg, the floor 0.30).
         internal static readonly double[] CoverBDerived =
         {
-            0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
-            0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
-            0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
+            0.9046, 0.8659, 0.7689, 0.7374, 0.8479, 0.7756, 0.7454, 0.7520, 0.6415,
+            0.8849, 0.4960, 0.3000, 0.3152, 0.5511, 0.6127, 0.7002, 0.6517, 0.5290,
+            0.9432, 0.4838, 0.3477, 0.5053, 0.7002, 0.8356, 0.9552, 0.7356, 0.3000,
         };
 
         // this table's cover thresholds (the derived ones, or a candidate's during the derivation)

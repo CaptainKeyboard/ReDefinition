@@ -214,9 +214,9 @@ static const float RDF_ZiLand[9] = { 1770.0, 2400.0, 2200.0, 1740.0, 1500.0, 132
 // the calibrated cover threshold B per height class (low, mid, high) and band, [class x 9 + band] (ClimateTable.CoverBDerived, D-P21C-4;
 // [SRC: CALIPSO-GOCCP via the derivation script P21CCalibrateExplore])
 static const float RDF_CoverB[27] = {
-    0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
-    0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
-    0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95 };
+    0.9046, 0.8659, 0.7689, 0.7374, 0.8479, 0.7756, 0.7454, 0.7520, 0.6415,
+    0.8849, 0.4960, 0.3000, 0.3152, 0.5511, 0.6127, 0.7002, 0.6517, 0.5290,
+    0.9432, 0.4838, 0.3477, 0.5053, 0.7002, 0.8356, 0.9552, 0.7356, 0.3000 };
 
 // THE ONE BODY-ACCESS KEY of the tables (ClimateTable.ReferenceLatitudeRadF, P21C-A2 F8): the reference-equivalent latitude
 float RdfReferenceLat(float lat) { return abs(lat); }
