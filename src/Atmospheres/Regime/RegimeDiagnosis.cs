@@ -409,9 +409,17 @@ namespace ReDefinition.Atmospheres.Regime
             double asA = (fM - ns) * Smooth(0.0, R.WSheetE, wM);
             double ac = Math.Max(0.0, fM - ns - asA);
             double fLs = Math.Max(0.0, fL - ns);
-            // the low cloud's form by the coupling: cumulus in the decoupled share, stratiform (St / Sc by EIS) in the coupled share
-            double cu = fLs * decoupled * (1.0 - cb);
-            double fStrat = fLs * (1.0 - decoupled);
+            // THE LOW CLOUD'S FORM: cumuliform where the layer is decoupled (the flux criterion, Bretherton and Wyant 1997) OR has no
+            // inversion to hold a sheet (stability S = smoothstep(StableLoK, StableHiK, EIS): stratiform cloud needs the inversion, Klein and
+            // Hartmann 1993 / Wood and Bretherton 2006 as cited in P20B-CHECK A3.3 / C4); stratiform (St / Sc by EIS) in the rest:
+            // D_form = 1 - (1 - D) S. (P21C merge check item 1: with the flux criterion alone the calm equatorial layer, LHF 38 W/m2 at the
+            // field site, EIS 0.6 K, CAPE 1 200 J/kg, was called coupled and its low cloud drawn as 114 m flat Sc discs.)
+            // An I11 force on the coupling sets the form as it sets D (weight w, value v pre-multiplied): D_form = (1 - (1 - D_n) S)(1 - w) + v,
+            // with D = D_n (1 - w) + v written as (1 - w)(1 - S) + S (D - v) + v.
+            double fw = x.ForcedDecoupledWeight, fv = x.ForcedDecoupled;
+            double formCu = (1.0 - fw) * (1.0 - stable) + stable * (decoupled - fv) + fv;
+            double cu = fLs * formCu * (1.0 - cb);
+            double fStrat = fLs * (1.0 - formCu);
             double stShare = R.StShareMax * Smooth(R.StLoK, R.StHiK, eis);
             double st = fStrat * stShare, sc = fStrat - st;
             double cs = fH * Smooth(0.0, R.WSheetE, wH);

@@ -920,8 +920,11 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float asA = (fM - ns) * RegSmooth(0.0, REG_WSheetE, wM);
     float ac = max(0.0, fM - ns - asA);
     float fLs = max(0.0, fL - ns);
-    float cu = fLs * decoupled * (1.0 - cb);
-    float fStrat = fLs * (1.0 - decoupled);
+    // the low cloud's form: cumuliform where decoupled OR no inversion, D_form = 1 - (1 - D) S (P21C merge check; RegimeDiagnosis)
+    // the I11 force on the coupling sets the form too: (1 - w)(1 - S) + S (D - v) + v (RegimeDiagnosis)
+    float formCu = (1.0 - dForce.y) * (1.0 - stable) + stable * (decoupled - dForce.x) + dForce.x;
+    float cu = fLs * formCu * (1.0 - cb);
+    float fStrat = fLs * (1.0 - formCu);
     float stShare = REG_StShareMax * RegSmooth(REG_StLoK, REG_StHiK, eis);
     float st = fStrat * stShare, sc = fStrat - st;
     float cs = fH * RegSmooth(0.0, REG_WSheetE, wH);
