@@ -54,8 +54,27 @@ namespace ReDefinition.Atmospheres.Regime
     internal sealed class WeatherCellList
     {
         internal const double BucketS = RdfGrid.RasterSpacing;
-        // P2-v4 6: "buffer 1 024 x 64 B"
-        internal const int Capacity = 1024;
+        // THE SOURCED CELL COUNT (D-P21-2; D-P20-3 (2) "the cell count gets a sourced density"; P2-v4 6 "Cap from WP0's sourced count"):
+        // [SRC] Mezuman, Price & Galanti 2014, Environ. Res. Lett. 9, 124023 (doi:10.1088/1748-9326/9/12/124023), Abstract and section 3:
+        // the mean number of thunderstorm cells active on Earth at any time is "around 1050 per hour" (2012; WWLLN lightning clusters on
+        // 0.15 deg x 1 h), "varying from around 840 at 03UTC to 1150 storms at 19UTC"; a LOWER BOUND (WWLLN detection efficiency ~11 %,
+        // section 2: "will be significantly increased in the future"). The older estimate ~1 800 (Brooks 1925: 16 million storms a year
+        // lasting about an hour; NOAA JetStream "as many as 2,000 thunderstorms") is the upper reference. Earth's surface 5.10e14 m^2 [SRC
+        // textbook]. A body's count = the Earth count x its reference-equivalent area 4 pi (R s_h)^2 / Earth's (body-generic).
+        // The cell process's density (ObjectsPerDomain at full drive) is NOT fitted to these counts; they bound its result (P21 test).
+        internal const double GlobalCellsMinE = 840.0, GlobalCellsMeanE = 1050.0, GlobalCellsUpperE = 1800.0, EarthAreaE = 5.10e14;
+
+        // the Earth count scaled to this body's reference-equivalent area
+        internal double SourcedCount(double globalCellsE)
+        {
+            double r = body.RadiusM * body.Sh;
+            return globalCellsE * 4.0 * Math.PI * r * r / EarthAreaE;
+        }
+
+        // THE BUFFER (P2-v4 6 "buffer 1 024 x 64 B", sized there from an unsourced "~200 cells and systems"; D-P21-2: sized from the source):
+        // [CLAUDE] the next power of two above the upper sourced count (1 800 cells on an Earth-sized reference area) plus the catalogue's
+        // organised systems (~60): 2 048 x 64 B = 128 KB (uploads stay KB-sized). The overflow row stays (Overflow; never a silent cut).
+        internal const int Capacity = 2048;
         internal const double Quantum = 1024.0;
         // [P2-v4 line 85, "verify" in the plan] deep-convective weather cells live 30-60 min real time (reference; / s_tc)
         internal const double LifeMinE = 1800.0, LifeMaxE = 3600.0;
@@ -83,13 +102,27 @@ namespace ReDefinition.Atmospheres.Regime
         internal int Overflow { get; private set; }
         internal int BucketsBuilt { get; private set; }
 
+        // the bucket's snapshot by lattice index (P21: the warp tier shares its balanced lattice snapshots; null: Skeleton.At, the same bits)
+        private readonly Func<long, SkeletonSnapshot> bucketSnapshot;
+
         // skeleton: owned by the calling thread (Skeleton.At of the bucket snapshots; on the game path the snapshot worker's thread)
-        internal WeatherCellList(Skeleton.Skeleton skeleton)
+        internal WeatherCellList(Skeleton.Skeleton skeleton, Func<long, SkeletonSnapshot> bucketSnapshot = null)
         {
             sk = skeleton ?? throw new ArgumentNullException("skeleton");
             body = sk.Body;
             tracks = new AdvectTracks(sk.Catalogue.Steering, body.RadiusM);
+            this.bucketSnapshot = bucketSnapshot;
         }
+
+        // the slab heights as troposphere shares (Skeleton's own, from the body's dynamics reference table; Evaluate needs them, the anomaly
+        // and front nearness do not depend on them)
+        private double zL { get { return body.Ref.WHeightRefM(0) / body.Ref.TroposphereE; } }
+        private double zM { get { return body.Ref.WHeightRefM(1) / body.Ref.TroposphereE; } }
+        private double zH { get { return body.Ref.WHeightRefM(2) / body.Ref.TroposphereE; } }
+
+        // drive evaluations skipped by the exact pre-rejection, and evaluated (P21 rows)
+        internal long DrivesSkipped { get; private set; }
+        internal long DrivesEvaluated { get; private set; }
 
         internal double ParentRatePerM2S
         {
@@ -110,9 +143,9 @@ namespace ReDefinition.Atmospheres.Regime
             double hE = Math.Max(0.0, body.HEffAt(latRad, lonRad) * body.Sv);
             double wf = body.WFactor > 0.0 ? body.WFactor : 1.0;
             BodyWeather c = body.RequiredWeather;
-            double rhLow = RdfReference.ClimateRh(c, body.Climate, latRad, hE + RdfReference.LevelRefM(0), water, scratch.W[0] / wf);
-            double rhMid = RdfReference.ClimateRh(c, body.Climate, latRad, Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, scratch.W[1] / wf)
-                           * (1.0 - Math.Max(0.0, Math.Min(1.0, scratch.DryMid)));
+            // the skeleton's moisture template (one law with the warp tier's RH, P21)
+            double rhLow = SkeletonMoisture.Low(c, body.Climate, latRad, hE, water, scratch.W[0] / wf);
+            double rhMid = SkeletonMoisture.Mid(c, body.Climate, latRad, hE, water, scratch.W[1] / wf, scratch.DryMid);
             double tAnom = scratch.TAnomK, warm = Math.Max(0.0, Math.Min(1.0, scratch.WarmFront));
             double t0 = RegimeDiagnosis.ColumnT(c, latRad, hE, tAnom, warm);
             double eis = RegimeDiagnosis.Eis(c, latRad, hE, t0, rhLow, tAnom, warm);
@@ -120,6 +153,35 @@ namespace ReDefinition.Atmospheres.Regime
             RegimeDiagnosis.Convective(c, latRad, hE, t0, rhLow, tAnom, warm, out bIndex, out cape);
             return RegimeDiagnosis.Smooth(0.0, RegimeReference.CapeDeepJ, cape) * RegimeDiagnosis.Smooth(RegimeReference.MidMoistLo, RegimeReference.MidMoistHi, rhMid)
                    * (1.0 - RegimeDiagnosis.Smooth(RegimeReference.StableLoK, RegimeReference.StableHiK, eis));
+        }
+
+        // THE EXACT PRE-REJECTION (P21, D-P21-1 item 3; P2-v4 4.0 point 4 "hierarchical rejection: buckets whose regional lambda_max is 0
+        // (subsidence, no instability) are skipped"): a candidate can have D > 0 only if its CAPE can be > 0. An UPPER BOUND of the
+        // diagnosis' buoyancy index from the cyclone templates alone (no full skeleton sample: no highs, TCs, MCS, balanced winds, Ekman,
+        // orography, mass balance): the thermal anomaly and the warm-front nearness exactly as Drive takes them (CycloneTemplates.Evaluate,
+        // their only source), the low RH at its clamp RhClimMax (Drive's rhLow is ClimateRh, clamped; the surface parcel's moist static
+        // energy grows with RH). The true index is <= this bound; bound <= 0 means CAPE 0, D 0, q 0: the candidate is rejected exactly as
+        // Drive would reject it (the list is unchanged bit for bit). No constant of its own. Returns false: D is 0.
+        internal bool MayDrive(SkeletonSnapshot snap, double latRad, double lonRad)
+        {
+            // Skeleton.Sample's own sin / cos, so the in-reach test is the same bits
+            double sinLat = DMath.Sin(latRad), cosLat = DMath.Cos(latRad);
+            // the thermal anomaly and the warm-front nearness EXACTLY as Skeleton.Sample takes them (CycloneTemplates.Evaluate over the
+            // snapshot's templates; both are independent of the slab heights and of the envelope cut), only the RH bounded
+            var to = new TemplateOutput();
+            to.Clear(0.0);
+            CycloneTemplate[] t = snap.Templates;
+            if (t != null)
+                for (int i = 0; i < t.Length; i++)
+                    if (CycloneTemplates.InReach(t[i], sinLat, cosLat, lonRad))
+                        CycloneTemplates.Evaluate(t[i], sinLat, cosLat, latRad, lonRad, zL, zM, zH, false, ref to);
+            double tAnom = to.TAnom, warm = Math.Max(0.0, Math.Min(1.0, to.WarmFront));
+            double hE = Math.Max(0.0, body.HEffAt(latRad, lonRad) * body.Sv);
+            BodyWeather c = body.RequiredWeather;
+            double t0 = RegimeDiagnosis.ColumnT(c, latRad, hE, tAnom, warm);
+            double index, cape;
+            RegimeDiagnosis.Convective(c, latRad, hE, t0, RdfReference.RhClimMax, tAnom, warm, out index, out cape);
+            return index > 0.0;
         }
 
         // a Poisson count of mean `mean`, counter-based and exact for any mean: the arrivals of a unit-rate process with exponential gaps
@@ -143,7 +205,7 @@ namespace ReDefinition.Atmospheres.Regime
         {
             WeatherCell[] got;
             if (buckets.TryGetValue(b, out got)) return got;
-            SkeletonSnapshot snap = sk.At(b * BucketS);
+            SkeletonSnapshot snap = bucketSnapshot != null ? bucketSnapshot(b) : sk.At(b * BucketS);
             tmp.Clear();
             double area = 4.0 * Math.PI * body.RadiusM * body.RadiusM;
             ulong hb = Hash.Of(body.Seed ^ SaltParent, b, 0, 1);
@@ -155,7 +217,13 @@ namespace ReDefinition.Atmospheres.Regime
                 double z = 2.0 * Hash.Draw(hp, 0) - 1.0, lon = Math.PI * (2.0 * Hash.Draw(hp, 1) - 1.0);
                 double lat = Math.Asin(z);
                 double tp = b * BucketS + BucketS * Hash.Draw(hp, 2);
-                double d = Drive(snap, lat, lon);
+                double d = 0.0;
+                if (MayDrive(snap, lat, lon))
+                {
+                    d = Drive(snap, lat, lon);
+                    DrivesEvaluated++;
+                }
+                else DrivesSkipped++;
                 double q = Math.Floor(d * Quantum) / Quantum;
                 if (!(Hash.Draw(hp, 3) < q)) continue;
                 long parentId = (long)(Hash.Mix(hp) >> 1);

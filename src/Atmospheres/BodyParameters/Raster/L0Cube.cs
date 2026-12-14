@@ -77,6 +77,27 @@ namespace ReDefinition.Atmospheres.BodyParameters
             lonDeg = Math.Atan2(z, x) * 180.0 / Math.PI;
         }
 
+        // THE SAME CUBE AT ANOTHER FACE RESOLUTION n (P21: the warp tier's grid; P2-v4 L-F2-7 "warp-tier grid 256^2 -> 64^2 per face"):
+        // texel centres of n^2 per face in the same faces, frame and face-row order; n = N gives LatLon's values (the same operations).
+        internal static void LatLonOnGrid(int n, int index, out double latDeg, out double lonDeg)
+        {
+            if (n < 1) throw new ArgumentOutOfRangeException("n");
+            int face = index / (n * n);
+            int rest = index - face * n * n;
+            int row = rest / n, col = rest - row * n;
+            double a = Math.Tan(Math.PI / 4.0 * ((col + 0.5) / n * 2.0 - 1.0));
+            double b = Math.Tan(Math.PI / 4.0 * ((row + 0.5) / n * 2.0 - 1.0));
+            double x = Axis[face, 0] + a * E1[face, 0] + b * E2[face, 0];
+            double y = Axis[face, 1] + a * E1[face, 1] + b * E2[face, 1];
+            double z = Axis[face, 2] + a * E1[face, 2] + b * E2[face, 2];
+            double len = Math.Sqrt(x * x + y * y + z * z);
+            x /= len;
+            y /= len;
+            z /= len;
+            latDeg = Math.Asin(Math.Max(-1.0, Math.Min(1.0, y))) * 180.0 / Math.PI;
+            lonDeg = Math.Atan2(z, x) * 180.0 / Math.PI;
+        }
+
         // The texel that holds a latitude and longitude (deg): the face of the largest direction component, the equal-angle coordinates
         // floored to the texel (clamped to the face).
         internal static int TexelAt(double latDeg, double lonDeg)

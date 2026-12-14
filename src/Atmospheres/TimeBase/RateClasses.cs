@@ -2,19 +2,31 @@ using System;
 
 namespace ReDefinition.Atmospheres.TimeBase
 {
-    // THE CLASS TABLE (P10-v4 2.2, computed ONCE from P2's T2 bound per C4; S0-PLAN P15). Class Rn uses every 2^n-th lattice keyframe
-    // (dk_n = 600 x 2^n s); a body keeps pace while one keyframe's GPU time (KeyframeGpuMs) fits into F2's GPU budget per real second
-    // (GpuMsPerRealSecond = 0.1 ms per frame x 48 fps): keep-pace rate = dk_n x 4.8 / 4.7; with the 1.25 margin 490 / 981 / 1 961 /
-    // 3 922x. No R4: its residual position error (2 027 m) fails O3's 0.5 grid-L0 texel (P10-v4 2.2 table). The class rule: the smallest
-    // Rn whose margin rate >= the rate, above R3 the warp tier W. KeyframeGpuMs is P2-v3's ESTIMATE; when T2 measures it (P21), the
-    // table is re-run once with the measured value and fixed in the build (P10-v4 X10).
+    // THE CLASS TABLE (P10-v4 2.2, computed ONCE from P2's T2 per C4; S0-PLAN P15, P21). Class Rn uses every 2^n-th lattice keyframe
+    // (dk_n = 600 x 2^n s); a class-n keyframe builds 2^n new skeleton rasters, so its GPU time is C_n = KeyframeGpuMs + (2^n - 1) x
+    // RasterGpuMs (P10-v4 2.2); a body keeps pace while C_n fits into F2's GPU budget per real second (GpuMsPerRealSecond = 0.1 ms per frame
+    // x 48 fps): keep-pace rate = dk_n x 4.8 / C_n = 101 / 196 / 370 / 661x; with the 1.25 margin 81 / 157 / 296 / 529x (stock 1-50x R0,
+    // 100x R1, 1 000x and above W; R_full ~529x). No R4: its residual position error (2 027 m) fails O3's 0.5 grid-L0 texel (P10-v4 2.2
+    // table). The class rule: the smallest Rn whose margin rate >= the rate, above R3 the warp tier W.
+    // KeyframeGpuMs and RasterGpuMs [MEASURED] P21 T2 (player scene p21-t2, run p21-t2b 2026-12-14, RTX A4500, proxy GPU timestamps, exclusive
+    // GPU lock): the median of 6 steady production keyframes (GeneratorI1Host: raster + init + trace + upsample + regime pass; lost
+    // timestamps counted with their kind's mean) and the median per-raster time. Fixed in the build (P10-v4 X10); replaces P2-v3's 4.7 ms
+    // estimate.
     internal static class RateClasses
     {
         internal const double LatticeSeconds = 600.0;
         internal const int FullLevels = 4;
-        internal const double KeyframeGpuMs = 4.7;
+        internal const double KeyframeGpuMs = 28.407;
+        internal const double RasterGpuMs = 0.923;
         internal const double GpuMsPerRealSecond = 4.8;
         internal const double Margin = 1.25;
+
+        // C_n: one class-n keyframe's GPU time (ms)
+        internal static double ClassKeyframeGpuMs(int n)
+        {
+            if (n < 0 || n >= FullLevels) throw new ArgumentOutOfRangeException("n", "R0..R3 only");
+            return KeyframeGpuMs + ((1 << n) - 1) * RasterGpuMs;
+        }
 
         // dk_n, the game seconds between the keyframes class Rn uses
         internal static double KeyframeStep(int n)
@@ -25,7 +37,7 @@ namespace ReDefinition.Atmospheres.TimeBase
 
         internal static double KeepPaceRate(int n)
         {
-            return KeyframeStep(n) * GpuMsPerRealSecond / KeyframeGpuMs;
+            return KeyframeStep(n) * GpuMsPerRealSecond / ClassKeyframeGpuMs(n);
         }
 
         internal static double MarginRate(int n)

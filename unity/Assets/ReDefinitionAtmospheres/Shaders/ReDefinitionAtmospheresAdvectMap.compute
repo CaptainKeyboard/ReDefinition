@@ -1,0 +1,64 @@
+// ADVECT()'S MAP MODE ON THE GPU UNDER THE WARP TIER (S0 P21; P10-v4 2.5 "Map mode (G-CU, G-BAND): per body, group and phase, forward
+// trajectories of the coarse lattice (6 x 64^2) from t_p, stored at J = 8 snapshot times inside the phase"; AdvectMap's header "the GPU build
+// of all nodes is the warp tier's (P21)"; DECISIONS D-P16-1 (5): the map cost row is recomputed in P21). Host: AdvectMapGpu.cs. Twin:
+// AdvectMap (CPU double) with the skeleton steering wind (ClimatologicalSteering) of class W (Advect.WindOf(phase)).
+//   AdvectMapNodes  item = node k = (f (cells + 1) + i) (cells + 1) + j (AdvectMap.NodeKey order; nodes on the cell corners, P16 frame
+//                   z north): the node's start on its face, then RK2 midpoint steps on the sphere (Trajectory.Step: k1, the half step, k2
+//                   carried back by parallel transport) with _MapDispatch.y equal substeps per segment of _MapParams.x s; snapshot s (0..7)
+//                   to _MapNodes[8 k + s] (unit vector, w 0). The steering is time-free (a function of latitude), so no UT enters.
+// Storage (named deviation, P21-REPORT): float4 unit vectors (16 B) per node and snapshot instead of the plan's Half2 (4 B); the format is
+// F12's, the cost row is the trajectories'. ARCS: RdfAtan2 only (shader lint).
+#pragma kernel AdvectMapNodes
+
+#include "RdfSkeleton.cginc"
+#include "RdfTraceCommon.cginc"
+
+RWStructuredBuffer<float4> _MapNodes;
+// x cells per face edge, y substeps per segment, z snapshots (8), w the slice's first node (P21 D-P21-1 item 5: the build is sliced)
+int4 _MapDispatch;
+// x the segment length (s, T_eff / 7), y the slice's node count
+float4 _MapParams;
+
+// AdvectMap's faces (P16 frame): normal, u, v
+static const float3 MAP_N[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
+static const float3 MAP_U[6] = { float3(0, 1, 0), float3(0, -1, 0), float3(-1, 0, 0), float3(1, 0, 0), float3(0, 1, 0), float3(0, 1, 0) };
+static const float3 MAP_V[6] = { float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(-1, 0, 0), float3(1, 0, 0) };
+
+float3 MapWind(float3 p)
+{
+    float lat = RdfAtan2(p.z, sqrt(p.x * p.x + p.y * p.y));
+    float2 en = RdfSteering(lat);
+    return RdfTangent(p, en.x, en.y);
+}
+
+float3 MapStep(float3 p, float h, float R)
+{
+    float3 k1 = MapWind(p);
+    float3 pm = RdfMove(p, k1, 0.5 * h, R);
+    float3 k2 = MapWind(pm);
+    return RdfMove(p, RdfCarry(pm, p, k2), h, R);
+}
+
+[numthreads(64, 1, 1)]
+void AdvectMapNodes(uint3 id : SV_DispatchThreadID)
+{
+    int cells = _MapDispatch.x, side = cells + 1;
+    if ((int)id.x >= (int)_MapParams.y) return;
+    int k = _MapDispatch.w + (int)id.x;
+    if (k >= 6 * side * side) return;
+    int f = k / (side * side);
+    int rest = k - f * side * side;
+    int i = rest / side, j = rest - i * side;
+    float a = -0.25 * RDF_PI + i * (0.5 * RDF_PI) / cells;
+    float b = -0.25 * RDF_PI + j * (0.5 * RDF_PI) / cells;
+    float3 p = normalize(MAP_N[f] + MAP_U[f] * tan(a) + MAP_V[f] * tan(b));
+    float R = RDF_B(0);
+    int n = _MapDispatch.y, snaps = _MapDispatch.z;
+    float h = _MapParams.x / n;
+    _MapNodes[k * snaps] = float4(p, 0.0);
+    [loop] for (int s = 1; s < snaps; s++)
+    {
+        [loop] for (int q = 0; q < n; q++) p = MapStep(p, h, R);
+        _MapNodes[k * snaps + s] = float4(p, 0.0);
+    }
+}

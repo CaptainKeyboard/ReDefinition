@@ -26,7 +26,7 @@ namespace ReDefinition.Atmospheres.Advection
         // maps kept per instance (two phases of G-CU, and the two of the next phase pair while a class changes)
         internal const int MapMemo = 4;
 
-        private readonly ISteeringWind cuWind, f8Wind;
+        private readonly ISteeringWind cuWind, f8Wind, objWind;
         private readonly int mapCells;
         private readonly LinkedList<AdvectMap> maps = new LinkedList<AdvectMap>();
         private readonly object gate = new object();
@@ -50,6 +50,7 @@ namespace ReDefinition.Atmospheres.Advection
             RadiusM = radiusM;
             this.cuWind = cuWind;
             this.f8Wind = f8Wind;
+            this.objWind = objWind;
             this.mapCells = mapCells;
             Tracks = new AdvectTracks(objWind, radiusM);
         }
@@ -64,13 +65,23 @@ namespace ReDefinition.Atmospheres.Advection
             }
         }
 
+        // THE WIND OF A PHASE (P21; P10-v4 2.5 OWNERSHIP OF THE MAP: "F12 builds it from F2's skeleton steering wind (I1 time-interpolated
+        // winds in R0-R3, the skeleton in W)"): a MAP group's phase taken in the warp tier W integrates the skeleton steering wind (the wind
+        // G-OBJ's tracks follow, so the fine pattern and the listed systems move alike); in R0-R3, and for G-F8 in any class, the group's own.
+        internal ISteeringWind WindOf(AdvectPhase p)
+        {
+            if (p.Warp && AdvectGroups.Mode(p.Group) == AdvectMode.Map) return objWind;
+            return WindOf(p.Group);
+        }
+
         // The two phases of a field group at ut. cls and rate: I12's RateClass and FilteredRate (the W stretch, P10-v4 2.2).
         internal void Phases(AdvectGroup g, double ut, RateClass cls, double rate, out AdvectPhase p0, out AdvectPhase p1)
         {
             CheckUt(ut);
             int m = AdvectGroups.Stretch(AdvectGroups.PhaseSeconds(g), cls, rate);
-            p0 = AdvectPhase.At(g, 0, ut, m);
-            p1 = AdvectPhase.At(g, 1, ut, m);
+            bool warp = cls == RateClass.W;
+            p0 = AdvectPhase.At(g, 0, ut, m, warp);
+            p1 = AdvectPhase.At(g, 1, ut, m, warp);
         }
 
         // The same from P15's I12 record (P10-v4 5 "a copy travels with every worker/GPU request"): WeatherUt, RateClass and the rate the
@@ -102,7 +113,7 @@ namespace ReDefinition.Atmospheres.Advection
         {
             CheckUt(ut);
             CheckInPhase(p, ut);
-            ISteeringWind w = WindOf(p.Group);
+            ISteeringWind w = WindOf(p);
             Vec3d c = camera.Normalized();
             // backward from age UT - t_p to age 0; step lengths and step times formed from the ages (P16-CHECK F5)
             double age = ut - p.Start;
@@ -120,14 +131,14 @@ namespace ReDefinition.Atmospheres.Advection
                 for (LinkedListNode<AdvectMap> n = maps.First; n != null; n = n.Next)
                 {
                     AdvectPhase q = n.Value.Phase;
-                    if (q.Group == p.Group && q.Index == p.Index && q.Number == p.Number && q.Stretch == p.Stretch)
+                    if (q.Group == p.Group && q.Index == p.Index && q.Number == p.Number && q.Stretch == p.Stretch && q.Warp == p.Warp)
                     {
                         maps.Remove(n);
                         maps.AddFirst(n);
                         return n.Value;
                     }
                 }
-                var m = new AdvectMap(WindOf(p.Group), RadiusM, p, mapCells);
+                var m = new AdvectMap(WindOf(p), RadiusM, p, mapCells);
                 maps.AddFirst(m);
                 while (maps.Count > MapMemo) maps.RemoveLast();
                 return m;

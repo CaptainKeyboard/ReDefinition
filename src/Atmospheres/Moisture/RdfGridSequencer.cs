@@ -103,8 +103,10 @@ namespace ReDefinition.Atmospheres.Moisture
         // raster measured 0.12 ms GPU (P2-v4 8), the area-mean raster evaluates 9 sub-points (~1.1 ms, not timed) -> 6 slices ~0.18 ms; the
         // keyframe measured 28.1 ms for ~41 M trajectory iterations (~0.69 ns each) -> 500 000 iterations ~0.35 ms per dispatch; the cap on
         // iterations per trajectory bounds the latency-bound tail rounds (few active trajectories).
+        // P21 (D-P21-6 (1)): after MOD's column read (keyframe 28.1 -> 33.8 ms measured, p21-t2g) a 500 000-iteration dispatch reached
+        // 0.517 ms; the budget is scaled by 28.1 / 33.8 (416 000) and rounded down to 400 000 [CLAUDE] for margin under 0.5 ms
         internal const int DefaultRasterSlices = 6, DefaultInitSlices = 1, DefaultUpsampleSlices = 2;
-        internal const int DefaultIterationBudget = 500000, DefaultMaxIterations = 32;
+        internal const int DefaultIterationBudget = 400000, DefaultMaxIterations = 32;
 
         private enum Stage
         {

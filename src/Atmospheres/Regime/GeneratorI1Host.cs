@@ -40,7 +40,11 @@ namespace ReDefinition.Atmospheres.Regime
         {
             if (body == null) throw new ArgumentNullException("body");
             workerSkeleton = new Skeleton.Skeleton(body);
-            worker = new RdfSnapshotWorker(workerSkeleton);
+            // the pack pool (P10-v4 2.2: cold start on 4 workers; D-P21-1 item 4): one skeleton per worker thread
+            var sks = new Skeleton.Skeleton[RdfSnapshotWorker.PoolThreads];
+            sks[0] = workerSkeleton;
+            for (int i = 1; i < sks.Length; i++) sks[i] = new Skeleton.Skeleton(body);
+            worker = new RdfSnapshotWorker(sks);
             try
             {
                 Rdf = new RdfGridGpu(rdfCompute, body, null, worker);
