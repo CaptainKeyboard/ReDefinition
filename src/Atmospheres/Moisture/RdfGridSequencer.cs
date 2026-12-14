@@ -105,8 +105,12 @@ namespace ReDefinition.Atmospheres.Moisture
         // iterations per trajectory bounds the latency-bound tail rounds (few active trajectories).
         // P21 (D-P21-6 (1)): after MOD's column read (keyframe 28.1 -> 33.8 ms measured, p21-t2g) a 500 000-iteration dispatch reached
         // 0.517 ms; the budget is scaled by 28.1 / 33.8 (416 000) and rounded down to 400 000 [CLAUDE] for margin under 0.5 ms
+        // P21C (D-P21C-5 (C)): with the BL budget per substep the dearest dispatches are the TAIL rounds (2 of 153 cold trace dispatches
+        // above 0.5 ms, 0.582 ms, both late in the keyframe), where few trajectories remain and the per-trajectory cap MaxIterations binds:
+        // the time is serial latency, ~0.582 / 32 = 18 us per iteration, and does not shrink with IterationBudget (330 000: 0.547 ms). The
+        // cap follows that latency: 32 x 0.45 / 0.582 = 24.7, rounded down to 24 [CLAUDE] for 0.45 ms tail dispatches.
         internal const int DefaultRasterSlices = 6, DefaultInitSlices = 1, DefaultUpsampleSlices = 2;
-        internal const int DefaultIterationBudget = 400000, DefaultMaxIterations = 32;
+        internal const int DefaultIterationBudget = 400000, DefaultMaxIterations = 24;
 
         private enum Stage
         {
