@@ -305,6 +305,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             double sv = b.Sv;
             double[] keyUts = P19RdfTests.KeyUts(keys, 2121);
             var rows = new List<Row>();
+            var nodeSamples = new List<double[]>();
             var o = new StringBuilder();
             Action<string> W = line =>
             {
@@ -329,6 +330,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 var cache = new RdfGridRasterCache(s);
                 var cpu = new RdfGridCpu(s, ut, cache.Get);
                 SkeletonSnapshot snap = s.At(ut);
+                var nodesUsed = new System.Collections.Concurrent.ConcurrentDictionary<int, byte>();
                 Parallel.For(0, pts.Count, () => new SkeletonSample(), (i, ls, sc) =>
                 {
                     Row r = pts[i];
@@ -339,7 +341,12 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     r.HE = Math.Max(0.0, b.HEffAt(la, lo) * sv);
                     for (int m = 0; m < 3; m++)
                     {
-                        r.Rh[m] = Clamp01(cpu.TexelDouble(texel, m));
+                        int mm = m;
+                        r.Rh[m] = Clamp01(RdfGrid.Upsample(texel, bn =>
+                        {
+                            nodesUsed[bn] = 0;
+                            return cpu.NodeDouble(bn, mm);
+                        }));
                         double z = RdfReference.ArrivalHeightE(m, r.HE);
                         r.R[m] = r.Rh[m] * RdfToMix(la, z);
                         r.Ncep[m] = NcepRh(la, RdfReference.PressureHpa(la, z), r.Water);
@@ -376,6 +383,14 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     return sc;
                 }, sc => { });
                 rows.AddRange(pts);
+                // F3: the traced nodes' values (0-70 deg) for the variance-against-scale measurement
+                foreach (int bn in nodesUsed.Keys)
+                {
+                    double nla, nlo;
+                    RdfGrid.NodeLatLon(bn, out nla, out nlo);
+                    if (Math.Abs(nla) > 70.0 * Math.PI / 180.0) continue;
+                    nodeSamples.Add(new[] { k, nla, nlo, cpu.NodeDouble(bn, 0), cpu.NodeDouble(bn, 1), cpu.NodeDouble(bn, 2) });
+                }
                 Console.WriteLine("key " + k + " UT " + ut + ": rasters " + cache.Count + ", nodes traced " + cpu.NodesTracedDouble);
                 cache.Clear();
             }
@@ -523,6 +538,79 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 }
                 return Genus[g] + " " + F(acc / wsum);
             })));
+            // ---- F3: THE FIELD'S VARIANCE AGAINST SCALE. Structure function D(d) = 1/2 <(r_i - r_j)^2> of the RDF node values (r = q /
+            // q_s,mix, the closure's quantity) over node pairs of one key UT at great-circle distance d (Earth-eq km = angle x 6 371 km), both
+            // within 0-70 deg and |dlat| <= 5 deg (to keep the zonal-mean gradient out). A k^-2 spectrum (Quaas et al. 2012 ECMWF workshop
+            // pp. 95-96: exponents -1.9..-2.1) gives D growing linearly with d; a field that lacks the variance below a scale L_eff follows
+            // D = c (d - d0) at d >> L_eff with d0 of the order of L_eff [CLAUDE: the definition of the field's effective scale]. Fit on the
+            // bins d >= 280 km, count-weighted.
+            {
+                double[] edges = { 100, 140, 200, 280, 400, 560, 800, 1130, 1600 };
+                int nbins = edges.Length - 1;
+                var sum = new double[3, nbins];
+                var cnt = new long[nbins];
+                foreach (var grp in nodeSamples.GroupBy(v => (int)v[0]))
+                {
+                    double[][] a = grp.ToArray();
+                    int n = a.Length;
+                    var ux = new double[n];
+                    var uy = new double[n];
+                    var uz = new double[n];
+                    for (int i = 0; i < n; i++)
+                    {
+                        double cl = Math.Cos(a[i][1]);
+                        ux[i] = cl * Math.Cos(a[i][2]);
+                        uy[i] = cl * Math.Sin(a[i][2]);
+                        uz[i] = Math.Sin(a[i][1]);
+                    }
+                    double maxLat = 5.0 * Math.PI / 180.0;
+                    for (int i = 0; i < n; i++)
+                        for (int j = i + 1; j < n; j++)
+                        {
+                            if (Math.Abs(a[i][1] - a[j][1]) > maxLat) continue;
+                            double c = ux[i] * ux[j] + uy[i] * uy[j] + uz[i] * uz[j];
+                            double dkm = Math.Acos(Math.Max(-1.0, Math.Min(1.0, c))) * 6371.0;
+                            if (dkm < edges[0] || dkm >= edges[nbins]) continue;
+                            int bi = 0;
+                            while (dkm >= edges[bi + 1]) bi++;
+                            cnt[bi]++;
+                            for (int m = 0; m < 3; m++)
+                            {
+                                double dr = a[i][3 + m] - a[j][3 + m];
+                                sum[m, bi] += 0.5 * dr * dr;
+                            }
+                        }
+                }
+                W("");
+                W("F3 FIELD VARIANCE AGAINST SCALE (RDF nodes, 0-70 deg, |dlat| <= 5 deg): D(d) = 1/2 <dr^2> per distance bin (Earth-eq km), levels low / mid / high");
+                var fitL = new double[3];
+                for (int m = 0; m < 3; m++)
+                {
+                    var line = new StringBuilder("  " + new[] { "low ", "mid ", "high" }[m] + ":");
+                    double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+                    for (int bi = 0; bi < nbins; bi++)
+                    {
+                        double dc = Math.Sqrt(edges[bi] * edges[bi + 1]);
+                        double dv = cnt[bi] > 0 ? sum[m, bi] / cnt[bi] : double.NaN;
+                        line.Append(" " + F(dc, "0") + ":" + F(dv, "0.00000") + "(n" + cnt[bi] + ")");
+                        if (dc >= 280.0 && cnt[bi] > 0)
+                        {
+                            double wgt = cnt[bi];
+                            sw += wgt;
+                            sx += wgt * dc;
+                            sy += wgt * dv;
+                            sxx += wgt * dc * dc;
+                            sxy += wgt * dc * dv;
+                        }
+                    }
+                    double slope = (sw * sxy - sx * sy) / (sw * sxx - sx * sx), icept = (sy - slope * sx) / sw;
+                    fitL[m] = -icept / slope;
+                    line.Append(" | fit D = c (d - d0): c " + F(slope, "0.00e+0") + " per km, d0 = L_eff " + F(fitL[m], "0") + " km -> A_L = 17 sqrt(60 / L_eff) = "
+                                + F(fitL[m] > 0 ? 17.0 * Math.Sqrt(60.0 / fitL[m]) : double.NaN, "0.0"));
+                    W(line.ToString());
+                }
+            }
+
             string path = Environment.GetEnvironmentVariable("P21C_OUT");
             if (!string.IsNullOrEmpty(path)) File.WriteAllText(path, o.ToString());
         }
