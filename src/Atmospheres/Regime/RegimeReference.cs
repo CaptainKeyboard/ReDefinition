@@ -26,12 +26,8 @@ namespace ReDefinition.Atmospheres.Regime
         // more precision than that; the field's own large-scale exponent (D ~ d^0.6 at 335-1 345 km) is shallower than k^-2, like AIRS
         // (Kahn and Teixeira 2009, abstract).
         internal const double ClosureA = 12.14, ClosureB = 0.95;
-        // q_s's phase: liquid above T0K, ice below TIceK, alpha = ((T - TIceK) / (T0K - TIceK))^2 the liquid share between, e_s = alpha e_w +
-        // (1 - alpha) e_i [SRC: ECMWF IFS documentation Cy49r1 Part IV, eqs. 7.99 and 7.101, p. 136-137, Tice 250.16 K, T0 273.16 K];
-        // e_i = 6.112 exp(22.46 t / (272.62 + t)) hPa, t in deg C [SRC: WMO-No. 8 (2018 prelim. ed.) Vol. I ch. 4 Annex 4.B eq. 4.B.3,
-        // "Ice (-65 C to 0 C)"]; e_w Bolton 1980. P21C-A2 F2: these ARE RdfReference's (the one saturation reference of the RDF and the
-        // closure); the REG_ twins stay for the regime kernel's define test.
-        internal const double TIceK = Moisture.RdfReference.TIceK, T0K = Moisture.RdfReference.T0K, IceB = Moisture.RdfReference.IceB, IceC = Moisture.RdfReference.IceC;
+        // q_s's phase: the body's condensable's mixed-phase reference (Condensable.SaturationRefHpa; water: IFS Cy49r1 eqs. 7.99 / 7.101,
+        // WMO-No. 8 4.B.3), the one saturation reference of the RDF and the closure (P21C-A2 F2).
 
         // ---- THE BOUNDARY LAYER (P21C; G3-CHECK 4): the low level's RDF arrival is the well-mixed layer's q (RdfReference's source); the
         // diagnosis builds the q profile of RegimeDiagnosis.BlColumn and divides it by q_s at the column's T (P21C-A2 fix 3: the mixed-layer
@@ -165,7 +161,7 @@ namespace ReDefinition.Atmospheres.Regime
         // 100 m at a full fog index, 50 km without fog [CLAUDE]
         internal const double FogDepthE = 200.0, FogVisOnsetM = 1000.0, FogVisDenseM = 100.0, ClearVisM = 50000.0;
 
-        // ---- physical constants (textbook)
-        internal const double G = 9.81, Cp = 1004.0, Rd = 287.0, Rv = 461.5, Lv = 2.5e6, Kappa = 0.2857;
+        // ---- physical constants: D-MOD-1 G3 moved g, c_p, R_d, kappa (the air) and L_v, R_v (the condensable) into the body's composition
+        // table (BodyParameters/Composition.cs: CompositionTable, Condensable; Earth / water values unchanged)
     }
 }

@@ -30,6 +30,7 @@ struct MarchOut
     float entries;   // entry index at the end (m passed 0.3)
     float4 steps;    // debug (R30): re-queries, steps bound by (a), by (b), by (c); floor / segment end = the rest of the steps
     float4 steps2;   // debug split of the rest: steps set by the floor, by the segment end, steps lengthened by a clear skip, 0
+    float iters;     // S0 P20 L4-2 the one-site loop's iterations, the ending one included (the work rows' g_workIters; 0 without a segment)
 };
 
 struct MarchLoop
@@ -98,6 +99,9 @@ void MarchQuietUpdate(inout MarchLoop L, float md, float delta)
 // this loop: a kept cloudy sample whose J needs a tap (MARCH_LIGHT_PREPARE true) waits one iteration; that iteration's one query is the tap
 // (MARCH_QUERY_SITE with tap = true, not counted in N), then the sample is applied with MARCH_J as before. Without it MarchQuery is the
 // site and MARCH_J makes its own queries.
+// S0 P20 L4-2: the loop's body is CloudMarchLoopBody.cginc (MARCH_BODY_NEXT / MARCH_BODY_END), so the lane-compacted march (MarchQueue,
+// ReDefinitionAtmospheresFieldMarchBody.cginc) runs the same body per ray, with MarchPixel's start and result as functions (MarchRayStart,
+// MarchLoopStart, MarchRayOut below MarchPixel).
 #define MARCH_ONE_SITE_ITERATIONS (4 * (4096 + 2 * 16) + 2)
 #define MARCH_PHASE_STEP 0
 #define MARCH_PHASE_REQUERY 1
@@ -122,6 +126,7 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
     o.entries = 0.0;
     o.steps = float4(0.0, 0.0, 0.0, 0.0);
     o.steps2 = float4(0.0, 0.0, 0.0, 0.0);
+    o.iters = 0.0;
 
     float3 d = MarchRay(float2(pixel) + 0.5 + _MarchJitter.xy);
     float b = MarchB(d);
@@ -186,162 +191,124 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
     CoverageSample xPend = (CoverageSample)0;
     int phasePend = MARCH_PHASE_STEP;
 #endif
+#define MARCH_BODY_NEXT continue
+#define MARCH_BODY_END break
+    int it = 0;
     [loop]
-    for (int it = 0; it < MARCH_ONE_SITE_ITERATIONS; it++)
+    for (it = 0; it < MARCH_ONE_SITE_ITERATIONS; it++)
     {
-        if (phase == MARCH_PHASE_STEP && !(t < tB && L.n < nMax))
-        {
-            // the segment ends: its remainder in _MarchFloor2.y equal steps when N_max ended it, else the next segment
-            if (seg >= 0 && t < tB)
-            {
-                capped = true;
-                phase = MARCH_PHASE_CAP;
-                ks = clamp((int)_MarchFloor2.y, 1, 16);
-                dl = (tB - t) / ks;
-                kc = 0;
-            }
-            else
-            {
-                seg += 1;
-                if (seg == 0 && sB > sA)
-                {
-                    t = sA;
-                    tB = sB;
-                }
-                else
-                {
-                    if (seg == 0) seg = 1;
-                    if (seg == 1 && second && s2B > s2A)
-                    {
-                        t = s2A;
-                        tB = s2B;
-                    }
-                    else break;
-                }
-                pred = MARCH_FAR;
-                continue;
-            }
-        }
-        if (phase == MARCH_PHASE_STEP)
-        {
-            // Local up at t for the vertical bound (c).
-            float3 pc = (_MarchCamHi.xyz + t * d) + _MarchCamLo.xyz;
-            cosZ = dot(d, pc) * rsqrt(max(dot(pc, pc), 1.0));
-            float bB, bC;
-            MarchGeometricBounds(t, cosZ, bB, bC);
-            geo = min(bB, bC);
-            float dl0 = min(min(geo, pred), tB - t);
-            float fl = min(MarchFloor(t, L.m, cosZ), tB - t);
-            // after a clear sample (no prediction) the floor is the clear-air floor
-            if (pred >= 0.5 * MARCH_FAR) fl = min(max(fl, _MarchFloor2.x), tB - t);
-            dl = max(dl0, fl);
-            // Which bound set the step (debug counts): floor and segment end are left uncounted.
-            which = 0;
-            if (!(fl > dl0) && min(geo, pred) <= tB - t)
-                which = pred < geo ? 1 : (bB <= bC ? 2 : 3);
-            else if (fl > dl0)
-                which = 4;
-            k = 0;
-        }
-        bool tap = phase == MARCH_PHASE_LIGHT;
-        if (!tap) ts = t + xi * dl;
-#ifdef MARCH_RAY_T
-        // FS18 (3) the ray's transmittance before this query (the field's billow T cut)
-        MARCH_RAY_T(tap, CoverageMarchExpectedTransmittance(L.s));
-#endif
-        bool any;
-        // THE ONE FIELD QUERY of the iteration (the march sample, or the light's near tap in the light phase)
-        CoverageSample x = MARCH_QUERY_SITE(tap, ts, d, b, dl, any);
-#if defined(MARCH_LIGHT_TAP)
-        if (tap)
-        {
-            // the tap's result for J (FS12: a J's tap points are consecutive light-phase iterations; the loop stays in the light phase while
-            // MARCH_LIGHT_TAP_DONE reports more); then the waiting sample is applied below in the phase it came from
-            if (MARCH_LIGHT_TAP_DONE(x, ts)) continue;
-            x = xPend;
-            any = true;
-            phase = phasePend;
-        }
-        else
-#endif
-        {
-            L.n += 1.0;
-            if (phase == MARCH_PHASE_REQUERY) L.bound.x += 1.0;
-#ifdef MARCH_CLEAR_DISTANCE
-            // A clear first sample: the proven cloud-free distance around it (read before any re-query replaces the query's state).
-            if (phase == MARCH_PHASE_STEP) clear = any ? 0.0 : MARCH_CLEAR_DISTANCE(ts, d, b);
-#endif
-            if (phase != MARCH_PHASE_CAP && any && k < reqMax)
-            {
-                // (a) with this sample; a step that overshoots alpha_max is shortened and queried again in the next iteration
-                float lo2 = min(MarchFloor(t, L.m, cosZ), dl);
-                float bound = max(MarchOpacityBound(x, lo2, dl), lo2);
-                bool keep = bound >= 0.999 * dl || L.n >= nMax;
-                // FS5 (6): under the closed-form rule the step is kept unless its true opacity exceeds kappa alpha_max (a LARGE overshoot)
-                if (!keep && _MarchRequery.x > 0.5 && MarchStepOpacity(x, dl) <= _MarchRequery.y * _MarchStep.x) keep = true;
-                if (!keep)
-                {
-                    dl = bound;
-                    which = 1;
-                    k += 1;
-                    phase = MARCH_PHASE_REQUERY;
-                    continue;
-                }
-            }
-#if defined(MARCH_LIGHT_TAP)
-            // the kept cloudy sample's J: a new J with a near tap waits for the tap query in the next iteration
-#ifdef MARCH_LIGHT_WEIGHT
-            // FS18 (1) its weight in the pixel for the light's weight-based reuse
-            if (any) MARCH_LIGHT_WEIGHT(x, dl, CoverageMarchExpectedTransmittance(L.s));
-#endif
-            if (any && MARCH_LIGHT_PREPARE(ts, d, b))
-            {
-                xPend = x;
-                phasePend = phase;
-                phase = MARCH_PHASE_LIGHT;
-                continue;
-            }
-#endif
-        }
-        if (phase != MARCH_PHASE_CAP)
-        {
-            if (which == 1) L.bound.y += 1.0;
-            else if (which == 2) L.bound.z += 1.0;
-            else if (which == 3) L.bound.w += 1.0;
-            else if (which == 4) L.bound2.x += 1.0;
-            else L.bound2.y += 1.0;
-        }
-        float h = MarchAltitude(ts, b);
-        float mBefore = L.m;
-        MarchApply(L, x, any, ts, h, dl, d, b, cosZ);
-        if (phase == MARCH_PHASE_CAP)
-        {
-            t += dl;
-            kc += 1;
-            // the remainder is integrated: the segment ends
-            if (kc >= ks)
-            {
-                t = tB;
-                phase = MARCH_PHASE_STEP;
-            }
-        }
-        else
-        {
-            MarchQuietUpdate(L, L.m - mBefore, dl);
-#ifdef MARCH_CLEAR_DISTANCE
-            if (ts + clear > t + dl) L.bound2.z += 1.0;
-            t = max(t + dl, ts + clear);
-#else
-            t += dl;
-#endif
-            // Prediction for the next step: the bound of this sample (cloud persists), else the geometric bound alone.
-            pred = any ? max(MarchOpacityBound(x, min(MarchFloor(t, L.m, cosZ), geo), geo), MarchFloor(t, L.m, cosZ)) : MARCH_FAR;
-            phase = MARCH_PHASE_STEP;
-        }
-        // NaN-safe stop (FS4-PLAUSIBILITY): a NaN transmittance ends the march instead of running to N_max
-        if (!(CoverageMarchExpectedTransmittance(L.s) >= _MarchLimits.y)) break;
+#include "CloudMarchLoopBody.cginc"
     }
+#undef MARCH_BODY_NEXT
+#undef MARCH_BODY_END
+    // S0 P20 L4-2 the iterations run, the ending one included (the lane gate's count)
+    o.iters = it < MARCH_ONE_SITE_ITERATIONS ? (float)(it + 1) : (float)MARCH_ONE_SITE_ITERATIONS;
 
+    float T = CoverageMarchExpectedTransmittance(L.s);
+    o.colour = float4(L.s.L, 1.0 - T);
+    o.dc = L.wSum > 0.0 ? L.dSum / L.wSum : MARCH_FAR;
+    o.samples = L.n;
+    o.capHit = capped ? 1.0 : 0.0;
+    o.entries = L.entries;
+    o.steps = L.bound;
+    o.steps2 = L.bound2;
+    return o;
+}
+
+// ---------------------------------------------------------------- S0 P20 L4-2 the ray in parts for the lane-compacted march (MarchQueue)
+// MarchPixel's start, loop state and result as functions, so a thread can run several rays in turn (ReDefinitionAtmospheresFieldMarchBody.cginc
+// MarchQueueBody). THE SAME EXPRESSIONS AS MarchPixel above, which keeps its own text so the March kernel compiles as before: a change to one
+// is made to both.
+
+// The empty result (no segment).
+MarchOut MarchNone()
+{
+    MarchOut o;
+    o.colour = float4(0.0, 0.0, 0.0, 0.0);
+    o.dc = MARCH_FAR;
+    o.samples = 0.0;
+    o.capHit = 0.0;
+    o.entries = 0.0;
+    o.steps = float4(0.0, 0.0, 0.0, 0.0);
+    o.steps2 = float4(0.0, 0.0, 0.0, 0.0);
+    o.iters = 0.0;
+    return o;
+}
+
+// The ray's start: the direction, the two segments clipped by the occupied region's bounding sphere and the merged distance, the pixel's
+// STBN offset. False: the ray has no segment (the empty result).
+bool MarchRayStart(uint2 pixel, float mergedDistance, out float3 d, out float b, out float xi, out float sA, out float sB, out bool second,
+                   out float s2A, out float s2B)
+{
+    xi = 0.0;
+    sA = 0.0;
+    sB = 0.0;
+    second = false;
+    s2A = 0.0;
+    s2B = 0.0;
+    d = MarchRay(float2(pixel) + 0.5 + _MarchJitter.xy);
+    b = MarchB(d);
+    float a0, a1;
+#if defined(MARCH_SHELL_LIFT)
+    // an includer's lifted shell top (S0 P17: the field over lifted tiles, CloudDensityField.cginc FieldShellLift): the segment's start and
+    // end through the shell top (a0, a1 when nothing is lifted, bit for bit)
+    bool hitTop = MarchSphere(d, b, _MarchShellR.x, _MarchShellC.x, a0, a1);
+    float e0, e1;
+    if (!MARCH_SHELL_LIFT(d, b, hitTop, a0, a1, e0, e1)) return false;
+    a0 = e0;
+    a1 = e1;
+#else
+    if (!MarchSphere(d, b, _MarchShellR.x, _MarchShellC.x, a0, a1)) return false;
+#endif
+    float g0, g1;
+    bool below = MarchSphere(d, b, _MarchShellR.y, _MarchShellC.y, g0, g1);
+    float3 bc = _MarchBounds.xyz;
+    float bb = dot(bc, d);
+    float bd = _MarchBounds.w * _MarchBounds.w - (dot(bc, bc) - bb * bb);
+    if (bd < 0.0) return false;
+    float bs = sqrt(bd);
+    float lo = max(max(bb - bs, 0.0), 0.0);
+    float hi = min(bb + bs, mergedDistance);
+
+    xi = _MarchStbn.Load(int4(pixel.x % (uint)_MarchStbnSize.x, pixel.y % (uint)_MarchStbnSize.y, (uint)_MarchLimits.w, 0));
+#ifdef MARCH_TAP_XI
+    MARCH_TAP_XI(xi);
+#endif
+
+    sA = max(max(a0, 0.0), lo);
+    sB = min(below ? g0 : a1, hi);
+    if (below && g1 < 0.0) sB = min(a1, hi);     // the bottom sphere lies behind the camera
+    if (below && g0 < 0.0 && g1 >= 0.0) sB = sA; // the camera is below the shell bottom: segment 1 is empty
+    second = below && g1 >= 0.0;
+    s2A = max(max(g1, 0.0), lo);
+    s2B = min(a1, hi);
+    return true;
+}
+
+MarchLoop MarchLoopStart()
+{
+    MarchLoop L;
+    L.s = CoverageMarchStart();
+    L.m = 0.0;
+    L.quiet = 0.0;
+    L.lStar = MARCH_FAR;
+    L.entries = 0.0;
+    L.n = 0.0;
+    L.dSum = 0.0;
+    L.wSum = 0.0;
+    L.bound = float4(0.0, 0.0, 0.0, 0.0);
+    L.bound2 = float4(0.0, 0.0, 0.0, 0.0);
+    L.tLast = 0.0;
+    L.hLast = 0.0;
+    L.cloudBefore = false;
+    return L;
+}
+
+// The ray's result after its loop of iters iterations.
+MarchOut MarchRayOut(MarchLoop L, bool capped, float iters)
+{
+    MarchOut o;
+    o.iters = iters;
     float T = CoverageMarchExpectedTransmittance(L.s);
     o.colour = float4(L.s.L, 1.0 - T);
     o.dc = L.wSum > 0.0 ? L.dSum / L.wSum : MARCH_FAR;
@@ -465,6 +432,7 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
     o.entries = 0.0;
     o.steps = float4(0.0, 0.0, 0.0, 0.0);
     o.steps2 = float4(0.0, 0.0, 0.0, 0.0);
+    o.iters = 0.0;
 
     float3 d = MarchRay(float2(pixel) + 0.5);
     float b = MarchB(d);

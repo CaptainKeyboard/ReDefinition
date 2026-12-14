@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using AtmoSim.Core;
 using ReDefinition.Atmospheres.Advection;
+using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.Moisture;
 using ReDefinition.Atmospheres.Skeleton;
 
@@ -108,14 +109,15 @@ namespace ReDefinition.Atmospheres.Regime
             double water = Math.Max(0.0, Math.Min(1.0, body.WaterAt(latRad, lonRad)));
             double hE = Math.Max(0.0, body.HEffAt(latRad, lonRad) * body.Sv);
             double wf = body.WFactor > 0.0 ? body.WFactor : 1.0;
-            double rhLow = RdfReference.ClimateRh(body.Climate, latRad, hE + RdfReference.LevelRefM(0), water, scratch.W[0] / wf);
-            double rhMid = RdfReference.ClimateRh(body.Climate, latRad, Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, scratch.W[1] / wf)
+            BodyWeather c = body.RequiredWeather;
+            double rhLow = RdfReference.ClimateRh(c, body.Climate, latRad, hE + RdfReference.LevelRefM(0), water, scratch.W[0] / wf);
+            double rhMid = RdfReference.ClimateRh(c, body.Climate, latRad, Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, scratch.W[1] / wf)
                            * (1.0 - Math.Max(0.0, Math.Min(1.0, scratch.DryMid)));
             double tAnom = scratch.TAnomK, warm = Math.Max(0.0, Math.Min(1.0, scratch.WarmFront));
-            double t0 = RegimeDiagnosis.ColumnT(latRad, hE, tAnom, warm);
-            double eis = RegimeDiagnosis.Eis(latRad, hE, t0, rhLow, tAnom, warm);
+            double t0 = RegimeDiagnosis.ColumnT(c, latRad, hE, tAnom, warm);
+            double eis = RegimeDiagnosis.Eis(c, latRad, hE, t0, rhLow, tAnom, warm);
             double bIndex, cape;
-            RegimeDiagnosis.Convective(latRad, hE, t0, rhLow, tAnom, warm, out bIndex, out cape);
+            RegimeDiagnosis.Convective(c, latRad, hE, t0, rhLow, tAnom, warm, out bIndex, out cape);
             return RegimeDiagnosis.Smooth(0.0, RegimeReference.CapeDeepJ, cape) * RegimeDiagnosis.Smooth(RegimeReference.MidMoistLo, RegimeReference.MidMoistHi, rhMid)
                    * (1.0 - RegimeDiagnosis.Smooth(RegimeReference.StableLoK, RegimeReference.StableHiK, eis));
         }

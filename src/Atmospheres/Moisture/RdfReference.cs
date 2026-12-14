@@ -1,4 +1,5 @@
 using System;
+using ReDefinition.Atmospheres.BodyParameters;
 
 namespace ReDefinition.Atmospheres.Moisture
 {
@@ -33,7 +34,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const double StepDoublingBarTexels = 0.25;
 
         // ---- the three moisture levels (P2-v4 4.0 point 2 "per texel and level (low, mid, high)"; I1 "RH low, mid, high") [CLAUDE: the
-        // levels are I1's three w heights, SkeletonReference.WHeightRefM 1 000 / 5 000 / 9 000 m]: the low level arrives at the BL top above
+        // levels are I1's three w heights, DynamicsReferenceTable.WHeightRefM 1 000 / 5 000 / 9 000 m]: the low level arrives at the BL top above
         // h_eff (terrain-following, as low clouds); mid and high at their height above sea level, at least LevelGroundClearE above h_eff
         internal const int Levels = 3;
         internal static double LevelRefM(int m) { return m == 0 ? 1000.0 : (m == 1 ? 5000.0 : 9000.0); }
@@ -43,24 +44,18 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ---- thermodynamics of the environment (advection-condensation model: the parcel saturates at the ENVIRONMENT's saturation mixing
         // ratio at its place; Pierrehumbert, Brogniez & Roca 2007 and Galewsky, Sobel & Held 2005 as cited by P2 43-44, not read here)
-        // surface temperature T_s(lat) = TsEquator - TsContrast sin^2(lat) [CLAUDE: an Earth zonal-mean stand-in, 300 K at the equator, 255 K
-        // at the poles; the sin^2 shape as in Held & Suarez 1994's radiative-equilibrium profile (P2 39), not its numbers]
-        internal const double TsEquatorK = 300.0, TsContrastK = 45.0;
-        // lapse rate 6.5 K/km and the barometric exponent g M / (R Gamma) = 5.2559 [SRC: US Standard Atmosphere 1976, troposphere layer]
-        internal const double LapseRateKPerM = 0.0065, BarometricExponent = 5.2559, SurfacePressureHpa = 1013.25;
-        // tropopause = the skeleton's troposphere (11 km) [SkeletonReference.TroposphereE]; the parcel is kept between h_eff and it
+        // D-MOD-1 G2: the environment is the BODY's column (GeneratorColumn: the A3 reference column anchored at the game's daily-mean
+        // surface temperature, P1-v3 2.3), no longer the Earth zonal stand-in (300 - 45 sin^2(lat) K, 6.5 K/km, 1013.25 hPa).
+        // tropopause = the skeleton's troposphere (11 km) [DynamicsReferenceTable.TroposphereE, Earth reference; the column's top]; the parcel is
+        // kept between h_eff and it
         internal const double TropopauseE = 11000.0;
-        // saturation vapour pressure over water, Bolton 1980 (MWR 108, 1046-1053) eq. 10: e_w = 6.112 exp(17.67 T_c / (T_c + 243.5)) hPa
-        // [SRC, textbook form]; mixing ratio q_s = eps e_s / (p - (1 - eps) e_s), eps 0.622 [SRC]
-        internal const double BoltonA = 6.112, BoltonB = 17.67, BoltonC = 243.5, Epsilon = 0.622;
+        // D-MOD-1 G3: the saturation law is the body's CONDENSABLE's (Condensable: the Magnus fit about T0, epsilon; water = Bolton 1980 eq.
+        // 10, 6.112 / 17.67 / 243.5 hPa / - / K), mixing ratio q_s = eps e_s / (p - (1 - eps) e_s).
         // THE ONE SATURATION REFERENCE (P21C-A2 F2; P21C-APPROACH2-CHECK 1.4): the RDF's condensation cap, its arrival RH, the start and
-        // surface tables and the closure all use the SAME mixed-phase e_s = alpha e_w + (1 - alpha) e_i, alpha = ((T - TIceK) / (T0K -
-        // TIceK))^2 the liquid share, liquid above T0K, ice below TIceK [SRC: ECMWF IFS documentation Cy49r1 Part IV, eqs. 7.99 and 7.101,
-        // p. 136-137, Tice 250.16 K, T0 273.16 K]; e_i = 6.112 exp(22.46 t / (272.62 + t)) hPa, t in deg C [SRC: WMO-No. 8 (2018 prelim.
-        // ed.) Vol. I ch. 4 Annex 4.B eq. 4.B.3, "Ice (-65 C to 0 C)"]. Before A2 the RDF saturated over WATER at every temperature and so
-        // held air at RH_i up to ~1.8 at 205 K; real cirrus relaxes to RH_i ~1.0-1.14 (Luo et al. 2012, J. Climate 25, p. 1343). No
-        // nucleation threshold above ice saturation is applied (none sourced here).
-        internal const double TIceK = 250.16, T0K = 273.16, IceB = 22.46, IceC = 272.62;
+        // surface tables and the closure all use the condensable's MIXED-PHASE e_s (Condensable.SaturationRefHpa: for water the IFS Cy49r1
+        // Part IV eqs. 7.99 / 7.101 blend of Bolton over water and WMO-No. 8 4.B.3 over ice between 250.16 and 273.16 K) [SRC]. Before A2 the
+        // RDF saturated over WATER at every temperature and so held air at RH_i up to ~1.8 at 205 K; real cirrus relaxes to RH_i ~1.0-1.14
+        // (Luo et al. 2012, J. Climate 25, p. 1343). No nucleation threshold above ice saturation is applied (none sourced here).
 
         // ---- sources (P2-v4 4.0 point 2 "evaporation by surface type and air-sea difference"). THE WELL-MIXED BOUNDARY LAYER (P21C;
         // G3-COVER-SPLIT V2, G3-CHECK 4): inside the boundary layer the parcel's q relaxes toward the SURFACE air's q, RH_sfc x q_s(surface)
@@ -79,7 +74,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // q_sat(T_s)); C_E "1.1 x 10-3 +- 15%" (p. 3750)] and the entrainment of free-tropospheric air at the BL top [SRC: Nuijens et al.
         // 2015, JAMES 7, eq. 1-2, p. 1755, the mixed-layer budget dh/dt = E - M + w_h with E "<~ 1 cm s-1"; the VALUE EntrainmentE 0.5 cm/s
         // is the middle of that range, CLAUDE]. U = the level-0 parcel's wind (reference m/s) [CLAUDE: the BL air mass' wind for the
-        // surface wind]; SST = the column's surface temperature (RdfReference.SurfaceTemperatureK; the body's surface T after D-MOD-1);
+        // surface wind]; SST = the body column's sea-level temperature (GeneratorColumn, the game's daily mean; D-MOD-1 G2);
         // q_FT = the climatological RH just above z_i (ClimateTable.StartRh at the pressure of the BL top) x q_s there [CLAUDE: the FT air
         // the layer entrains]. Linear in q: rate k = (C_E U + E) / z_i, target q* = (C_E U SeaQsFactor q_s(SST) + E q_FT) / (C_E U + E). The
         // surface-air RH is then an OUTPUT of the budget (judged by the probe's ocean surface-RH gate against SurfaceOceanPct). OVER LAND
@@ -94,50 +89,26 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ---- functions (double reference; the HLSL twin has the same operations in float)
 
-        internal static double SurfaceTemperatureK(double latRad)
+        // the environment's saturation mixing ratio (kg/kg) at (lat, zE) in the body's column (clamped to [0, TopE]) for its condensable, on
+        // the one mixed-phase reference
+        internal static double SaturationQ(BodyWeather w, double latRad, double zE)
         {
-            double s = Math.Sin(latRad);
-            return TsEquatorK - TsContrastK * s * s;
+            GeneratorColumn c = w.Column;
+            Condensable k = w.Condensable;
+            double es = k.SaturationRefHpa(c.TemperatureK(latRad, zE));
+            double p = c.PressureHpa(latRad, zE);
+            return k.Epsilon * es / (p - (1.0 - k.Epsilon) * es);
         }
 
-        // environmental temperature (K) and pressure (hPa) at reference height zE (m above sea level), clamped to the troposphere
-        internal static double TemperatureK(double latRad, double zE)
+        // the float twin (RdfTraceCommon.cginc RdfQs): the column's T and ln p in float, the same operations
+        internal static float SaturationQF(BodyWeather w, float lat, float zE)
         {
-            double z = zE < 0.0 ? 0.0 : (zE > TropopauseE ? TropopauseE : zE);
-            return SurfaceTemperatureK(latRad) - LapseRateKPerM * z;
-        }
-
-        internal static double PressureHpa(double latRad, double zE)
-        {
-            double ts = SurfaceTemperatureK(latRad);
-            return SurfacePressureHpa * Math.Pow(TemperatureK(latRad, zE) / ts, BarometricExponent);
-        }
-
-        // the liquid share alpha of the mixed-phase reference (IFS eq. 7.101)
-        internal static double LiquidShare(double tK)
-        {
-            if (tK <= TIceK) return 0.0;
-            if (tK >= T0K) return 1.0;
-            double u = (tK - TIceK) / (T0K - TIceK);
-            return u * u;
-        }
-
-        // the mixed-phase saturation vapour pressure (hPa) at T (K): alpha e_w + (1 - alpha) e_i (IFS eq. 7.99)
-        internal static double EsMix(double tK)
-        {
-            double tc = tK - 273.15;
-            double ew = BoltonA * Math.Exp(BoltonB * tc / (tc + BoltonC));
-            double ei = BoltonA * Math.Exp(IceB * tc / (tc + IceC));
-            double a = LiquidShare(tK);
-            return a * ew + (1.0 - a) * ei;
-        }
-
-        // the environment's saturation mixing ratio (kg/kg) at (lat, zE), on the one mixed-phase reference
-        internal static double SaturationQ(double latRad, double zE)
-        {
-            double es = EsMix(TemperatureK(latRad, zE));
-            double p = PressureHpa(latRad, zE);
-            return Epsilon * es / (p - (1.0 - Epsilon) * es);
+            GeneratorColumn c = w.Column;
+            Condensable k = w.Condensable;
+            float t = c.TemperatureKF(lat, zE);
+            float es = k.SaturationRefHpaF(t);
+            float p = Fm.Exp(c.LnPressureF(lat, zE));
+            return (float)k.Epsilon * es / (p - (1f - (float)k.Epsilon) * es);
         }
 
         // the boundary-layer weight 0..1 of a parcel at zE above a ground at hE (reference metres)
@@ -147,34 +118,35 @@ namespace ReDefinition.Atmospheres.Moisture
             return 1.0 - SmoothStep(ziE, ziE + BlEdgeE, zE - hE);
         }
 
-        // THE BOUNDARY LAYER'S SOURCE TARGET q (kg/kg): the surface air's q over a ground at hE (reference m), water share 0..1
-        internal static double SurfaceQ(ClimateTable c, double latRad, double hE, double water)
+        // THE BOUNDARY LAYER'S TABLE TARGET q (kg/kg): the surface air's q over a ground at hE (reference m), water share 0..1
+        internal static double SurfaceQ(BodyWeather bw, ClimateTable c, double latRad, double hE, double water)
         {
-            return c.SurfaceRh(latRad, water) * SaturationQ(latRad, hE < 0.0 ? 0.0 : hE);
+            return c.SurfaceRh(latRad, water) * SaturationQ(bw, latRad, hE < 0.0 ? 0.0 : hE);
         }
 
         // THE BOUNDARY LAYER'S SOURCE (P21C-A2 step 2): the reference rate k (1/s) and the target q* (kg/kg) of the bulk budget at a place
         // over a ground at hE (reference m), water share 0..1, BL depth ziE (reference m above the ground), wind uE (reference m/s); the
         // parcel's q relaxes as q_new = q* + (q - q*) exp(-beta k dt_ref)
-        internal static void BlSource(ClimateTable c, double latRad, double hE, double water, double ziE, double uE, out double k, out double qStar)
+        internal static void BlSource(BodyWeather bw, ClimateTable c, double latRad, double hE, double water, double ziE, double uE, out double k,
+            out double qStar)
         {
             double w = water < 0.0 ? 0.0 : (water > 1.0 ? 1.0 : water);
             double h = hE < 0.0 ? 0.0 : hE;
             double zTop = h + ziE;
-            double qFt = c.StartRh(latRad, PressureHpa(latRad, zTop), w) * SaturationQ(latRad, zTop);
+            double qFt = c.StartRh(latRad, bw.Column.PressureHpa(latRad, zTop), w) * SaturationQ(bw, latRad, zTop);
             double ce = BulkCe * uE;
             double kO = (ce + EntrainmentE) / ziE;
-            double fO = (ce * SeaQsFactor * SaturationQ(latRad, 0.0) + EntrainmentE * qFt) / ziE;
+            double fO = (ce * SeaQsFactor * SaturationQ(bw, latRad, 0.0) + EntrainmentE * qFt) / ziE;
             double kL = 1.0 / EvapTauE;
-            double fL = kL * SurfaceQ(c, latRad, hE, 0.0);
+            double fL = kL * SurfaceQ(bw, c, latRad, hE, 0.0);
             k = w * kO + (1.0 - w) * kL;
             qStar = (w * fO + (1.0 - w) * fL) / k;
         }
 
         // the start value's relative humidity at the origin: wE = the level's skeleton w there (reference m/s)
-        internal static double ClimateRh(ClimateTable c, double latRad, double zE, double water, double wE)
+        internal static double ClimateRh(BodyWeather bw, ClimateTable c, double latRad, double zE, double water, double wE)
         {
-            double r = c.StartRh(latRad, PressureHpa(latRad, zE), water) + RhClimW * Math.Tanh(wE / RhClimW0E);
+            double r = c.StartRh(latRad, bw.Column.PressureHpa(latRad, zE), water) + RhClimW * Math.Tanh(wE / RhClimW0E);
             return r < RhClimMin ? RhClimMin : (r > RhClimMax ? RhClimMax : r);
         }
 

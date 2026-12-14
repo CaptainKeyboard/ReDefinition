@@ -42,6 +42,9 @@ namespace ReDefinition.Atmospheres
         // S0 P17 (P17-CHECK C2): the field's vertical map on / off live, A-B-A-B at a view (A the map drawn, B the flat field), with the
         // field's segments and a picture in each state (S0Probe.VerticalOnOff; FieldHostRenderer.VerticalMapOn)
         VerticalOnOff,
+        // S0 P20: the host drawing, waits until the field's weather input is the generator's I1 (S0FieldHost.FieldInput, WeatherSource
+        // Generator) or the wait ends; rows of the input, the generator and the reader's 10-degree bands (S0Probe.FieldI1Wait)
+        FieldI1Wait,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -130,6 +133,7 @@ namespace ReDefinition.Atmospheres
         internal static List<S0Cell> ForStart(string start)
         {
             if (start == "k17") return K17();
+            if (start == "k20") return K20();
             return start == "k5" ? K5() : K1();
         }
 
@@ -148,6 +152,31 @@ namespace ReDefinition.Atmospheres
             foreach (string id in S0Views.PoseIds)
                 list.Add(Cell(id + ".vertical_onoff", S0CellKind.VerticalOnOff, id, "P17", PlaceSeconds + OnOffSeconds(FirstWindowSeconds) + 2.0 * PictureSeconds + 4.0,
                     "place + A-B-A-B at 10 s windows + a picture per state + a re-lay per switch (own estimate)"));
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
+            return list;
+        }
+
+        // THE P20 CELL LIST (D-P20-3 item (1): "then a K start with pictures near and far"; owner 12-13 "in-game result first"): the scenes
+        // and the host as in K1, the wait for the generator's I1 to reach the field, then every S0 view (S0Views.PoseIds: V5 nadir,
+        // orbit_slant and limb far; flight_20km, flight_3km, low_above, ground_up, near_side near) with one segment window and a picture
+        // each, the host off at the end. Purpose Record: the views are the S0 poses over StubPlace; their weather is the generator's
+        // natural I1 (no I11-Force, no acceptance cell).
+        internal const double FieldI1WaitSeconds = 180.0;
+
+        internal static List<S0Cell> K20()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
+                    "the generator's cold bracket (3 keyframes at one dispatch per frame) + 2 readbacks of 24 frames + one build (own estimate, a bound)"),
+            };
+            foreach (string id in S0Views.PoseIds)
+                list.Add(Cell("pose." + id, S0CellKind.PoseSegments, id, "P20", PlaceSeconds + ViewSettleSeconds + SegmentSecondsAt(48.0) + PictureSeconds,
+                    "place + settle + 1 000 frames at >= 48 fps + a picture"));
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
         }

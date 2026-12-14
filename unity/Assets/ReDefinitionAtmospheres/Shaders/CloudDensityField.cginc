@@ -56,6 +56,12 @@ static float3 g_lightJ = 0.0;
 static float g_lightW = 0.0;         // FS18 (1) the kept sample's weight T_before x step opacity (MARCH_LIGHT_WEIGHT; twin FieldRayMarch.J)
 static float g_lightWAcc = 0.0;      // FS18 (1) the summed weight of the samples the last J served
 static float g_fsRayT = 1.0;         // FS18 (3) the ray's transmittance before the current march query (1: taps, fill, probes; MARCH_RAY_T)
+#if defined(MARCH_WORK_COUNT)
+// S0 P20 R4 THE WORK COUNTERS (kernel MarchWork only; the product March kernel has none): per pixel the march queries that held cloud and
+// the loop's iterations
+static float g_workCloudy = 0.0;
+static float g_workIters = 0.0;
+#endif
 // ---------------------------------------------------------------- chart and helpers
 
 float3 FieldChart(float t, float3 d, float b)
@@ -186,7 +192,17 @@ bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out flo
     return true;
 }
 
-// The light volume's frame (type 0's; twin FieldVerticalMap.FrameZ / RealZ): z_v = TtInverse(z) - delta_0, and back. Off: z.
+// S0 P20 R3 the light volume's frame offset: the cover-weighted offset of the types that hold cloud, (c_0 delta_0 + c_1 delta_1) /
+// (c_0 + c_1) with the map's bilinear covers, delta_0 where both are 0 (twin FieldVerticalMap.FrameOffset). Type 0's delta_0 alone made
+// the deck slide through the slices where only the deck holds cloud (rings around the k20 Ns core).
+float FieldFrameOffset(float2 xy, float4 vm)
+{
+    float2 c = FieldMap(xy).xy;
+    float sum = c.x + c.y;
+    return sum > 0.0 ? (c.x * vm.x + c.y * vm.y) / sum : vm.x;
+}
+
+// The light volume's frame (twin FieldVerticalMap.FrameZ / RealZ): z_v = TtInverse(z) - the frame offset, and back. Off: z.
 float FieldFrameZ(float2 xy, float z)
 {
     float r = z;
@@ -194,7 +210,7 @@ float FieldFrameZ(float2 xy, float z)
     if (_FsVertInfo.x > 0.5)
     {
         float4 vm = FieldVert(xy);
-        r = TtInverse(z, vm.z, vm.w, _FsVertInfo.y) - vm.x;
+        r = TtInverse(z, vm.z, vm.w, _FsVertInfo.y) - FieldFrameOffset(xy, vm);
     }
     return r;
 }
@@ -206,7 +222,7 @@ float FieldRealZ(float2 xy, float zv)
     if (_FsVertInfo.x > 0.5)
     {
         float4 vm = FieldVert(xy);
-        r = TtForward(zv + vm.x, vm.z, vm.w, _FsVertInfo.y);
+        r = TtForward(zv + FieldFrameOffset(xy, vm), vm.z, vm.w, _FsVertInfo.y);
     }
     return r;
 }
@@ -318,6 +334,30 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     return x;
 }
 
+// S0 P20 L4-2 THE RAY'S FIELD STATE AS A FRESH THREAD HOLDS IT: the lane-compacted march (MarchQueue) runs several rays on one thread, so
+// before each ray the per-thread statics that carry state from one query or sample of a ray to the next get their declared initial
+// values (uninitialised statics 0): the clear distance, the union length, the site point, the ray transmittance, the light reuse (where J
+// was computed, J, the weights), the light phase's mode, tap length, tap index and summed depth, and the tap jitter (MARCH_TAP_XI sets it
+// again for a ray with a segment). The statics written before every read within a query (the dome's base, chord, union share, stages)
+// need none.
+void FieldRayReset()
+{
+    g_fsClear = 0.0;
+    g_fsLv = 0.0;
+    g_fsSiteP = 0.0;
+    g_fsRayT = 1.0;
+    g_lightT = -1e30;
+    g_lightJ = 0.0;
+    g_lightW = 0.0;
+    g_lightWAcc = 0.0;
+    g_lightMode = 0;
+    g_lightLn = 0.0;
+    g_lightTapI = 0;
+    g_lightTauN = 0.0;
+    g_fsTapXi = 0.5;
+}
+
+#define MARCH_RAY_RESET FieldRayReset()
 #define MARCH_SHELL_LIFT(d, b, hit, a0, a1, e0, e1) FieldShellLift(d, b, hit, a0, a1, e0, e1)
 #define MARCH_CLEAR_DISTANCE(ts, d, b) (g_fsClear)
 #define MARCH_OVERLAP_LV (g_fsLv)

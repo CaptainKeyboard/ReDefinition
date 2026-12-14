@@ -560,12 +560,12 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 longest = Math.Max(longest, t.MemoLongestTrack);
             }
             long bytes = worstStates * 24L;
-            double tcLifeMax = SkeletonReference.TcLifeMaxE / sk.Body.St;
+            double tcLifeMax = sk.Body.Ref.TcLifeMaxE / sk.Body.St;
             Console.WriteLine("track memo: at most " + worstEntities + " tracks, " + worstStates + " states = " + (bytes / 1e6).ToString("0.00") + " MB (row " +
-                              (SkeletonReference.TrackMemoBytes / 1e6).ToString("0.0") + " MB); longest track " + longest + " states; TC life max " +
+                              (SkeletonLayout.TrackMemoBytes / 1e6).ToString("0.0") + " MB); longest track " + longest + " states; TC life max " +
                               (tcLifeMax / 3600.0).ToString("0.0") + " h = " + Math.Ceiling(tcLifeMax / 300.0) + " steps (row: 504 per track)");
-            Assert.IsTrue(worstEntities <= SkeletonReference.TrackMemoEntities);
-            Assert.IsTrue(bytes <= SkeletonReference.TrackMemoBytes, "memo bytes inside the row");
+            Assert.IsTrue(worstEntities <= SkeletonLayout.TrackMemoEntities);
+            Assert.IsTrue(bytes <= SkeletonLayout.TrackMemoBytes, "memo bytes inside the row");
         }
 
         [TestMethod]

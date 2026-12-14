@@ -42,16 +42,21 @@ namespace ReDefinition.Atmospheres
         // The names left out of the constants' comparison: the wall-clock dt of the motion-vector pass (pass 3 is not recorded in S0).
         internal static readonly string[] NotCompared = { "comp._PrevDelta" };
 
-        private S0CaptureReplay(S0Capture capture, string folder, FieldBuild build)
+        // the quality tier the replay's frame core runs at (numeric QualityTier; FieldHostFrame.NMaxForTier: the capture's constants carry the N_max)
+        private readonly int tier;
+
+        private S0CaptureReplay(S0Capture capture, string folder, FieldBuild build, int tier)
         {
             Capture = capture;
             Folder = folder;
             this.build = build;
+            this.tier = tier;
         }
 
         // The capture and its field: the given build (the game host's, kept on the CPU while the host is off) or one rebuilt from the
-        // capture's inputs with the tables from tablesDir. Null with the reason when the definition hash is not the capture's.
-        internal static S0CaptureReplay Load(string folder, FieldBuild given, string tablesDir, out string error)
+        // capture's inputs with the tables from tablesDir. Null with the reason when the definition hash is not the capture's. tier: the
+        // quality tier the capture was taken at (the game host's tier in force).
+        internal static S0CaptureReplay Load(string folder, FieldBuild given, string tablesDir, int tier, out string error)
         {
             S0Capture c = S0Capture.Load(folder);
             FieldBuild b = given ?? c.Inputs.Build(tablesDir);
@@ -66,7 +71,7 @@ namespace ReDefinition.Atmospheres
                 return null;
             }
             error = null;
-            return new S0CaptureReplay(c, folder, b);
+            return new S0CaptureReplay(c, folder, b, tier);
         }
 
         internal FieldBuild Build { get { return build; } }
@@ -86,7 +91,7 @@ namespace ReDefinition.Atmospheres
             if (renderer == null) return false;
             renderer.Bind(build.Field, build.Place(), build.Noise, build.Ceiling);
             renderer.RecordUploads = true;
-            core = build.Core();
+            core = build.Core(tier);
             core.Resume(Capture.FirstIndex, Capture.Previous);
             try
             {

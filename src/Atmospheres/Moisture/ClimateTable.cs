@@ -23,7 +23,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // the pressure levels (hPa) of the start-value table, surface first
         internal static readonly double[] LevelHpa = { 1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0 };
 
-        // ON THE ONE SATURATION REFERENCE (P21C-A2 F2): every RH here is q / q_s,mix (RdfReference.EsMix). NCEP-1's rhum is RH over WATER
+        // ON THE ONE SATURATION REFERENCE (P21C-A2 F2): every RH here is q / q_s,mix (Condensable.SaturationRefHpa). NCEP-1's rhum is RH over WATER
         // (measured for A2, rhclim2.py: in the warm levels and at the tropical 300 hPa rhum equals the RH over water of the same LTM q and T
         // within 1-2 %, the mixed-phase RH of them differs by +17 %); each monthly grid value is carried to the mixed-phase reference by
         // e_w(T) / e_mix(T) of NCEP's monthly LTM air temperature at the same level (air.mon.ltm.1991-2020, air.sig995.mon.ltm.1991-2020),

@@ -1,6 +1,5 @@
 using System;
 using ReDefinition.Atmospheres.Skeleton;
-using S = ReDefinition.Atmospheres.Skeleton.SkeletonReference;
 
 namespace ReDefinition.Atmospheres.Moisture
 {
@@ -10,6 +9,7 @@ namespace ReDefinition.Atmospheres.Moisture
     // spiral, belts, migratory highs, TC, MCS, Ekman, orography). Its purpose: test the packing and the transcription on the CPU against
     // the double skeleton BEFORE a GPU run (the GPU only confirms; S0-PLAN 3 "code review before every GPU run").
     // Frame distances use c = atan2(sin c, cos c) instead of acos (float acos loses 200 m near a centre); everything else follows Skeleton.
+    // S: the body's dynamics reference table (D-MOD-1 G1; the GPU reads the same values as float from _RdfDyn, (float)S.X here).
     internal static class PackedSkeleton
     {
         internal delegate float SurfaceFn(float latRad, float lonRad);
@@ -46,7 +46,7 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // the climatological steering (ClimatologicalSteering.AtLatitude) from the body constants
-        internal static void Steering(float[] B, float lat, out float east, out float north)
+        internal static void Steering(float[] B, DynamicsReferenceTable S, float lat, out float east, out float north)
         {
             float la = Fm.Abs(lat), d = la / Fm.Deg;
             float wm = Fm.SmoothStep((float)S.RigidBandLoDeg, (float)S.RigidBandHiDeg, d);
@@ -76,10 +76,10 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // a centre unit vector moved by the steering at its latitude over dt s (P16 frame)
-        internal static void MoveVec(float[] B, ref float cx, ref float cy, ref float cz, float dt)
+        internal static void MoveVec(float[] B, DynamicsReferenceTable S, ref float cx, ref float cy, ref float cz, float dt)
         {
             float lat = Fm.Atan2(cz, Fm.Sqrt(cx * cx + cy * cy)), se, sn;
-            Steering(B, lat, out se, out sn);
+            Steering(B, S, lat, out se, out sn);
             float rc = Fm.Sqrt(cx * cx + cy * cy);
             float ex = rc > 1e-7f ? -cy / rc : 0f, ey = rc > 1e-7f ? cx / rc : 1f;
             float nx = -cz * ey, ny = cz * ex, nz = cx * ey - cy * ex;
@@ -129,11 +129,12 @@ namespace ReDefinition.Atmospheres.Moisture
             g2 = ex;
         }
 
-        internal static float Holland(float rE, float rmwE, float b, float dp, float fAbs)
+        // rhoA: (float) of the table's AirDensityE (the GPU's SR_AirDensityE)
+        internal static float Holland(float rE, float rmwE, float b, float dp, float fAbs, float rhoA)
         {
             if (!(rE > 1f)) return 0f;
             float q = Fm.Pow(rmwE / rE, b);
-            float a = b * dp / (float)S.AirDensityE * q * Fm.Exp(-q);
+            float a = b * dp / rhoA * q * Fm.Exp(-q);
             float h = 0.5f * rE * fAbs;
             float v = Fm.Sqrt(a + h * h) - h;
             return v > 0f ? v : 0f;
@@ -141,16 +142,16 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // One level's wind (body m/s), w (body m/s) and |zeta| (body 1/s) at (lat, lon) from slot o (float offset) of S; shift: the stage's UT
         // minus the slot's UT (s): every tracked system (templates, migratory highs, TCs, MCS) moves by the steering over it (P19 choice C2).
-        internal static void Eval(float[] Sl, int o, float[] B, float lat, float lon, int m, float shift, SurfaceFn water, SurfaceFn heff,
-            out float east, out float north, out float w, out float zetaAbs)
+        internal static void Eval(float[] Sl, int o, float[] B, DynamicsReferenceTable S, float lat, float lon, int m, float shift, SurfaceFn water,
+            SurfaceFn heff, out float east, out float north, out float w, out float zetaAbs)
         {
-            Eval(Sl, o, B, Fm.Cos(lat) * Fm.Cos(lon), Fm.Cos(lat) * Fm.Sin(lon), Fm.Sin(lat), lat, lon, m, shift, water, heff, out east, out north, out w,
+            Eval(Sl, o, B, S, Fm.Cos(lat) * Fm.Cos(lon), Fm.Cos(lat) * Fm.Sin(lon), Fm.Sin(lat), lat, lon, m, shift, water, heff, out east, out north, out w,
                 out zetaAbs);
         }
 
         // px, py, pz: the place as a unit vector (P16 frame; the GPU passes the trajectory's own vector), lat / lon the same place
-        internal static void Eval(float[] Sl, int o, float[] B, float px, float py, float pz, float lat, float lon, int m, float shift, SurfaceFn water,
-            SurfaceFn heff, out float east, out float north, out float w, out float zetaAbs)
+        internal static void Eval(float[] Sl, int o, float[] B, DynamicsReferenceTable S, float px, float py, float pz, float lat, float lon, int m,
+            float shift, SurfaceFn water, SurfaceFn heff, out float east, out float north, out float w, out float zetaAbs)
         {
             float R = B[0], Sh = B[1], Sv = B[2], St = B[3], SF = B[4], WF = B[5], minW = B[6], minWL2 = B[7], texelM = B[8], highAx = B[9];
             float omegaE = B[10];
@@ -210,7 +211,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 int p = o + (RdfPackLayout.TemplateBase + i * RdfPackLayout.TemplateStride) * 4;
                 float tcx = Sl[p + 0], tcy = Sl[p + 1], tcz = Sl[p + 2], rot = Sl[p + 3], L = Sl[p + 4], hs = Sl[p + 5];
                 // the triple point moved by the steering (SkeletonRdfField.ShiftTracked)
-                if (shift != 0f) MoveVec(B, ref tcx, ref tcy, ref tcz, shift);
+                if (shift != 0f) MoveVec(B, S, ref tcx, ref tcy, ref tcz, shift);
                 int fl = (int)Sl[p + 6];
                 bool sk = (fl & 1) != 0, headOnly = (fl & 2) != 0;
                 // frame (azimuthal equidistant about T) from the unit vectors
@@ -364,7 +365,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 if (shift != 0f && Sl[p + 5] > 0.5f)
                 {
                     float se, sn;
-                    Steering(B, hLat, out se, out sn);
+                    Steering(B, S, hLat, out se, out sn);
                     MoveCentre(R, ref hLat, ref hLon, se, sn, shift);
                 }
                 float dx = Fm.WrapPi(lon - hLon) * R * cosLat, dy = (lat - hLat) * R;
@@ -392,7 +393,7 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 int p = o + (RdfPackLayout.TcBase + i * RdfPackLayout.TcStride) * 4;
                 float ccx = Sl[p + 0], ccy = Sl[p + 1], ccz = Sl[p + 2];
-                if (shift != 0f) MoveVec(B, ref ccx, ref ccy, ref ccz, shift);
+                if (shift != 0f) MoveVec(B, S, ref ccx, ref ccy, ref ccz, shift);
                 float hsC = Sl[p + 4], rmwE = Sl[p + 5], dp = Sl[p + 6], bH = Sl[p + 7], win = Sl[p + 8];
                 int bands = (int)Sl[p + 9];
                 float kS = Sl[p + 10], phi0 = Sl[p + 11], outer = Sl[p + 12], rmwM = Sl[p + 13], reach = Sl[p + 14], fAbs = Sl[p + 15];
@@ -421,7 +422,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 wTc += win * (eyewall + eye + (m == 2 ? (float)S.TcBandJetShare : 1f) * bandW);
                 // wind
                 float rE = r * Sh;
-                float vBody = Holland(rE, rmwE, bH, dp, fAbs) * SF * taper;
+                float vBody = Holland(rE, rmwE, bH, dp, fAbs, (float)S.AirDensityE) * SF * taper;
                 float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
                 float tE = -cg * hsC, tN = sg * hsC;
                 float inflow = (float)S.TcInflowDeg * Fm.Deg, ci = Fm.Cos(inflow), si = Fm.Sin(inflow);
@@ -434,8 +435,9 @@ namespace ReDefinition.Atmospheres.Moisture
                 // vorticity (central difference of the Holland profile)
                 float rv = rE > 100f ? rE : 100f;
                 float hv = 0.01f * rv;
-                float v0 = Holland(rv, rmwE, bH, dp, fAbs);
-                float dv = (Holland(rv + hv, rmwE, bH, dp, fAbs) - Holland(rv - hv, rmwE, bH, dp, fAbs)) / (2f * hv);
+                float rhoT = (float)S.AirDensityE;
+                float v0 = Holland(rv, rmwE, bH, dp, fAbs, rhoT);
+                float dv = (Holland(rv + hv, rmwE, bH, dp, fAbs, rhoT) - Holland(rv - hv, rmwE, bH, dp, fAbs, rhoT)) / (2f * hv);
                 zetaTc += (dv + v0 / rv) * hsC * win;
             }
 
@@ -448,7 +450,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 if (shift != 0f)
                 {
                     float se, sn;
-                    Steering(B, mLat, out se, out sn);
+                    Steering(B, S, mLat, out se, out sn);
                     MoveCentre(R, ref mLat, ref mLon, se, sn, shift);
                 }
                 float dx = Fm.WrapPi(lon - mLon) * R * cosLat, dy = (lat - mLat) * R;
@@ -627,7 +629,7 @@ namespace ReDefinition.Atmospheres.Moisture
             int off = s == 0 ? sch.StartOffset[step] : (s == 1 ? sch.MidOffset[step] : sch.EndOffset[step]);
             int slot = RdfPackLayout.SlotOf(keyLattice - off);
             double slotAge = SkeletonRdfField.SlotAge(sch, step, s);
-            PackedSkeleton.Eval(slots, slot * RdfPackLayout.SlotFloats, body, (float)latRad, (float)lonRad, level, (float)(slotAge - age),
+            PackedSkeleton.Eval(slots, slot * RdfPackLayout.SlotFloats, body, b.Ref, (float)latRad, (float)lonRad, level, (float)(slotAge - age),
                 (la, lo) => (float)b.WaterAt(la, lo), (la, lo) => (float)b.HEffAt(la, lo), out e, out n, out w, out z);
         }
 
@@ -638,5 +640,9 @@ namespace ReDefinition.Atmospheres.Moisture
         public ClimateTable Climate { get { return b.Climate; } }
 
         public double SpeedFactor { get { return b.SpeedFactor; } }
+
+        public BodyParameters.BodyWeather Weather { get { return b.RequiredWeather; } }
+
+        public double SaturationQ(double latRad, double zE) { return RdfReference.SaturationQ(b.RequiredWeather, latRad, zE); }
     }
 }

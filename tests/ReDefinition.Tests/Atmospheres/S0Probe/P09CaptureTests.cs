@@ -277,8 +277,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
                 Assert.AreEqual(BitConverter.DoubleToInt64Bits(a.Y), BitConverter.DoubleToInt64Bits(b.Y));
                 Assert.AreEqual(BitConverter.DoubleToInt64Bits(a.Z), BitConverter.DoubleToInt64Bits(b.Z));
             }
-            var host = new FieldHostFrame(place, Region(place), FieldHostFrame.ProductSettings(), Lv);
-            var again = new FieldHostFrame(place, Region(place), FieldHostFrame.ProductSettings(), Lv);
+            var host = new FieldHostFrame(place, Region(place), FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
+            var again = new FieldHostFrame(place, Region(place), FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             SameConstants(host.Step(p).Constants, again.Step(q).Constants, "the pose's constants");
         }
 
@@ -289,12 +289,12 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
         {
             PlaceFrame place = S0MarchPoses.Place;
             OccupiedRegion region = Region(place);
-            var game = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var game = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             var poses = new List<HostPose>();
             for (int i = 0; i < 40; i++) poses.Add(WorldPose(Moving(i, region.TopM), place.RadiusM, 100.0 + i / 48.0));
             HostFrame last = null;
             for (int i = 0; i < 30; i++) last = game.Step(poses[i]);
-            var replay = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var replay = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             replay.Resume(last.Index + 1, poses[29]);
             for (int i = 30; i < 40; i++)
             {
@@ -310,7 +310,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
                 SameConstants(g.Previous, r.Previous, "previous of frame " + i);
             }
             // without the pose before (the game's core had been reset): the first frame has no history, the index is the game's
-            var fresh = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var fresh = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             fresh.Resume(77, null);
             HostFrame first = fresh.Step(poses[0]);
             Assert.AreEqual(77, first.Index);
@@ -334,7 +334,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
 
             PlaceFrame place = S0MarchPoses.Place;
             OccupiedRegion region = Region(place);
-            var game = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var game = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             var poses = new List<HostPose>();
             for (int i = 0; i < 12; i++) poses.Add(WorldPose(Moving(i, region.TopM), place.RadiusM, 100.0 + i * 0.02));
             for (int i = 0; i < 5; i++) game.Step(poses[i]);
@@ -351,7 +351,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
             HostPose? previous = writer.CurrentPrevious;
             Assert.IsTrue(previous.HasValue);
             // the replay resumed from what the writer records gives the game's frame core values for the first frame and after
-            var replay = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var replay = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             replay.Resume(f6.Index, previous);
             HostFrame r6 = replay.Step(poses[6]);
             Assert.AreEqual(f6.Index, r6.Index);
@@ -360,7 +360,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
             Assert.AreEqual(BitConverter.DoubleToInt64Bits(f6.Delta.X), BitConverter.DoubleToInt64Bits(r6.Delta.X), "delta of the first frame");
             SameConstants(f6.Previous, r6.Previous, "previous constants of the first frame");
             // what the record held before the fix (no previous pose) reproduces K1's mismatch
-            var broken = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var broken = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             broken.Resume(f5.Index, null);
             HostFrame b5 = broken.Step(poses[5]);
             Assert.IsFalse(b5.HistoryValid);

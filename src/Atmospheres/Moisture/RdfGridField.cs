@@ -73,10 +73,11 @@ namespace ReDefinition.Atmospheres.Moisture
             }
             wind = Sphere.Tangent(p, e, n);
             zetaTc = TropicalCyclones.VorticityE(b, tc, r) * tc.W * TropicalCyclones.ReachTaper(tc, r);
-            double fE = TropicalCyclones.CoriolisE(lat);
-            double fCap = 2.0 * SkeletonReference.OmegaE * Math.Sin(SkeletonReference.CoriolisCapDeg * SkeletonReference.Deg);
+            DynamicsReferenceTable T = b.Ref;
+            double fE = TropicalCyclones.CoriolisE(T, lat);
+            double fCap = 2.0 * T.OmegaE * Math.Sin(T.CoriolisCapDeg * SkeletonUnits.Deg);
             double af = Math.Max(Math.Abs(fE), fCap);
-            double ek = Math.Sqrt(SkeletonReference.EkmanViscosityE / (2.0 * af));
+            double ek = Math.Sqrt(T.EkmanViscosityE / (2.0 * af));
             double hs = lat < 0.0 ? -1.0 : 1.0;
             double share = m == 0 ? 1.0 : (m == 1 ? 0.5 : 0.0);
             w = b.WFactor * (wE[m] + share * ek * zetaTc * hs);
@@ -138,5 +139,9 @@ namespace ReDefinition.Atmospheres.Moisture
         public ClimateTable Climate { get { return sk.Body.Climate; } }
 
         public double SpeedFactor { get { return sk.Body.SpeedFactor; } }
+
+        public BodyParameters.BodyWeather Weather { get { return sk.Body.RequiredWeather; } }
+
+        public double SaturationQ(double latRad, double zE) { return RdfReference.SaturationQ(sk.Body.RequiredWeather, latRad, zE); }
     }
 }

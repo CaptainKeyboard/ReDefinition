@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.I1Input;
 using ReDefinition.Atmospheres.Moisture;
 using ReDefinition.Atmospheres.Regime;
 using ReDefinition.Atmospheres.Sites;
@@ -96,7 +97,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // S0 P20b THE GENERATOR'S I1 ON THE GAME PATH (D-P20-1; GeneratorI1Host: keyframe plan + gridded RDF with the snapshot worker + the
         // regime pass): started once the host draws, stepped every Tick from I12 (TimeService), released when the host is switched off.
         // Off (the default, S0HostSwitch) nothing of it exists. Its compute shaders come from the bundle; without them it logs why and stays
-        // off. The field itself is still built from P03's stub (P20B-REPORT: the field's two-type weather input reads no I1 yet).
+        // off. The field is BUILT from P03's stub (types, tables, ceiling: keyed and cached as before); its weather input (map and vertical
+        // map) then comes from the generator's I1 through FieldI1Feed (S0 P20, below).
         private GeneratorI1Host generator;
         private bool generatorTried;
         // [S0 stand-in] the generator's seed until I12 carries Seed (P10-v4 WP3); the player's scenes use the same
@@ -125,8 +127,21 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double year = home.orbit != null ? home.orbit.period : 0.0;
                 try
                 {
-                    var body = new SkeletonBody(stub.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster);
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(stub.Sheet));
+                    // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
+                    BodyWeather weather = BodyWeather.Resolve(new GeneratorFacts
+                    {
+                        RadiusM = home.Radius, SiderealDayS = home.rotationPeriod, SurfacePressureKpa = home.atmospherePressureSeaLevel,
+                        HasSolidSurface = home.hasSolidSurface, HasOcean = home.ocean, Surface = surfaceProfile,
+                    });
+                    // G3 (composition / dynamics) and D-MOD-2 (the GPU slot ring): refused by name, the status row says why
+                    if (weather.Refusal != null || weather.GpuRefusal != null)
+                    {
+                        SayGenerator(weather.StatusRow);
+                        return;
+                    }
+                    // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
+                    var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
+                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet));
                     SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
                 }
                 catch (Exception e)
@@ -160,6 +175,211 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             generator = null;
         }
 
+        // S0 P20 THE FIELD READS THE GENERATOR'S I1 (D-P20-3 item (1); FieldI1Feed, FieldI1Reader): once bound, the field's weather map (Cu
+        // and Sc cover, the q_type inputs) and its vertical map (the Cu and Sc bases) come from the generator's I1 bracket with the O3 blend;
+        // without a bracket ready on the CPU (cold start, cut, pace miss, read back pending, the generator off or failed) the STUB comes back,
+        // and the row FieldInput says which and why (never silent). Switched off with the host: the stub is put back on the CPU before the
+        // renderer goes. FieldReadsGenerator false keeps the stub (the test DLL's comparison switch; default on).
+        internal static volatile bool FieldReadsGenerator = true;
+        private FieldI1Feed feed;
+        internal static string FieldInput { get; private set; } = "off";
+        internal static int FieldI1Builds { get; private set; }
+        internal static int FieldI1Fallbacks { get; private set; }
+        internal static int FieldI1Readbacks { get; private set; }
+        internal static double FieldI1Alpha { get; private set; } = double.NaN;
+        internal static double FieldI1BuildSeconds { get; private set; } = double.NaN;
+        internal static int FieldI1BaseBelowShell { get; private set; }
+        internal static double FieldI1MeanCu { get; private set; } = double.NaN;
+        internal static double FieldI1MeanSc { get; private set; } = double.NaN;
+        // the last build's 10-degree band rows (FieldI1Reader.BandLines)
+        internal static string[] FieldI1Bands { get; private set; } = new string[0];
+        internal static int FieldI1DecodeErrors { get; private set; }
+        internal static int FieldI1BuildErrors { get; private set; }
+
+        // S0 P20 M1 (FIELD-I1-CHECK: "no hitch tied to the builds") THE FRAMES THAT APPLIED A BUILD of the generator's I1 (TakeApply +
+        // renderer.SwapWeather after the staging, or UpdateWeather; FieldI1Feed.ApplyFrame): their Stopwatch time (seconds, G0Sampler's
+        // clock; the probe matches them with its windows' frames) and their frame time, read one frame later (Time.unscaledDeltaTime of the
+        // next frame is the applied frame's length), with the frame after it (the upload's render-thread side and a GC pause may land there).
+        // Since the feed started. D-FPS-3: one record per apply (ApplyLog: time, weather UT, applied and after ms, the pose whose windows
+        // hold it or "outside", the bar) and the staging frames' times (left out of the pose's ordinary p99).
+        internal static readonly S0ApplyLog ApplyLog = new S0ApplyLog();
+        internal static int FieldI1Applies { get { return ApplyLog.Applies; } }
+        internal static int FieldI1ApplyFramesMeasured { get; private set; }
+        internal static double FieldI1ApplyFrameMsMax { get; private set; } = double.NaN;
+        internal static double FieldI1ApplyFrameMsMean { get { return FieldI1ApplyFramesMeasured > 0 ? applyMsSum / FieldI1ApplyFramesMeasured : double.NaN; } }
+        internal static double FieldI1AfterApplyFrameMsMax { get; private set; } = double.NaN;
+        // applied frames (or the frame after) longer than 1 000 / 48 ms ([SRC owner rule] the 48 fps floor, memory fps-48-always-ours)
+        internal static int FieldI1ApplyFramesOver48 { get; private set; }
+        private static double applyMsSum;
+        // APPLY HITCH: the staging frames (FieldI1Feed.ApplyFrame Staged; every staged change, also a stub restore): count, longest, mean,
+        // and those longer than 1 000 / 48 ms (a record: 33 staging frames per change meet the pose's ordinary frame-time tail); the
+        // longest stage step's main-thread ms, the applied frames' main-thread ms (TakeApply + swap or one-frame upload), and the changes
+        // applied in one frame (not staged)
+        internal static int FieldI1StageFramesMeasured { get; private set; }
+        internal static double FieldI1StageFrameMsMax { get; private set; } = double.NaN;
+        internal static double FieldI1StageFrameMsMean { get { return FieldI1StageFramesMeasured > 0 ? stageMsSum / FieldI1StageFramesMeasured : double.NaN; } }
+        internal static int FieldI1StageFramesOver48 { get; private set; }
+        private static double stageMsSum;
+        internal static double FieldI1StageCpuMsMax { get; private set; } = double.NaN;
+        internal static double FieldI1ApplyCpuMsMax { get; private set; } = double.NaN;
+        internal static int FieldI1OneFrameApplies { get; private set; }
+        // the kinds of the previous frame whose length is read now (a frame can be both the frame after an applied one and a staging frame)
+        private bool prevApplied, prevAfter, prevStaged;
+
+        // The apply times within [from, to] (Stopwatch seconds), into the list (oldest first).
+        internal static void ApplyTimesBetween(double from, double to, System.Collections.Generic.List<double> into)
+        {
+            ApplyLog.TimesBetween(from, to, into);
+        }
+
+        // The staging times within [from, to] (Stopwatch seconds), into the list (oldest first).
+        internal static void StageTimesBetween(double from, double to, System.Collections.Generic.List<double> into)
+        {
+            ApplyLog.StageTimesBetween(from, to, into);
+        }
+
+        private static void ResetApplyRows()
+        {
+            ApplyLog.Reset();
+            FieldI1ApplyFramesMeasured = 0;
+            FieldI1ApplyFrameMsMax = double.NaN;
+            FieldI1AfterApplyFrameMsMax = double.NaN;
+            FieldI1ApplyFramesOver48 = 0;
+            applyMsSum = 0.0;
+            FieldI1StageFramesMeasured = 0;
+            FieldI1StageFrameMsMax = double.NaN;
+            FieldI1StageFramesOver48 = 0;
+            stageMsSum = 0.0;
+            FieldI1StageCpuMsMax = double.NaN;
+            FieldI1ApplyCpuMsMax = double.NaN;
+            FieldI1OneFrameApplies = 0;
+        }
+
+        private static double Max(double have, double v)
+        {
+            return double.IsNaN(have) ? v : Math.Max(have, v);
+        }
+
+        // G0Sampler's clock (Stopwatch seconds)
+        private static double StopwatchSeconds()
+        {
+            return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+        }
+
+        private void MeasureApplyFrames()
+        {
+            if (!prevApplied && !prevAfter && !prevStaged) return;
+            double ms = Time.unscaledDeltaTime * 1000.0;
+            bool over = ms > S0ApplyLog.FloorMs;
+            ApplyLog.FrameLength(ms);
+            if (prevStaged)
+            {
+                FieldI1StageFramesMeasured++;
+                stageMsSum += ms;
+                FieldI1StageFrameMsMax = Max(FieldI1StageFrameMsMax, ms);
+                if (over) FieldI1StageFramesOver48++;
+            }
+            if (prevApplied)
+            {
+                FieldI1ApplyFramesMeasured++;
+                applyMsSum += ms;
+                FieldI1ApplyFrameMsMax = Max(FieldI1ApplyFrameMsMax, ms);
+                if (over) FieldI1ApplyFramesOver48++;
+            }
+            if (prevAfter)
+            {
+                FieldI1AfterApplyFrameMsMax = Max(FieldI1AfterApplyFrameMsMax, ms);
+                if (over) FieldI1ApplyFramesOver48++;
+            }
+            prevAfter = prevApplied;
+            prevApplied = false;
+            prevStaged = false;
+        }
+
+        private void RunFeed()
+        {
+            if (feed == null || renderer == null) return;
+            try
+            {
+                MeasureApplyFrames();
+                double weatherUt = TimeService.Running ? TimeService.Current.WeatherUt : double.NaN;
+                GeneratorI1Host g = TimeService.Running ? generator : null;
+                feed.Frame(g, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
+                // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
+                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
+                if (step == FieldI1Feed.ApplyStep.Staged)
+                {
+                    FieldI1StageCpuMsMax = Max(FieldI1StageCpuMsMax, renderer.LastStageStepMs);
+                    ApplyLog.Staged(StopwatchSeconds());
+                    prevStaged = true;
+                }
+                else if (step != FieldI1Feed.ApplyStep.None)
+                {
+                    if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
+                    if (feed.Source == WeatherStateSource.Generator)
+                    {
+                        ApplyLog.Applied(StopwatchSeconds(), weatherUt);
+                        FieldI1ApplyCpuMsMax = Max(FieldI1ApplyCpuMsMax, feed.LastApplyMs);
+                        prevApplied = true;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                AtmospheresLog.Say("S0 field host: the field's I1 input stopped: " + e.GetType().Name + ": " + e.Message);
+                StopFeed(true);
+                FieldInput = "stub fallback: the I1 input stopped (" + e.GetType().Name + ": " + e.Message + ")";
+                return;
+            }
+            PublishFeed();
+        }
+
+        private FieldI1Reader.Result publishedBuild;
+
+        private void PublishFeed()
+        {
+            if (feed == null) return;
+            WeatherSource = feed.Source;
+            SayInput(feed.Status);
+            FieldI1Builds = feed.Core.Builds;
+            FieldI1Fallbacks = feed.Core.Fallbacks;
+            FieldI1Readbacks = feed.Readbacks;
+            FieldI1Alpha = feed.Core.ShownAlpha;
+            FieldI1DecodeErrors = feed.Core.DecodeErrors;
+            FieldI1BuildErrors = feed.Core.BuildErrors;
+            FieldI1Reader.Result b = feed.LastBuild;
+            // M1: the build's rows once per build (BandLines makes strings: not every frame)
+            if (b == null || ReferenceEquals(b, publishedBuild)) return;
+            publishedBuild = b;
+            FieldI1BuildSeconds = b.Seconds;
+            FieldI1BaseBelowShell = b.BaseBelowShellTexels;
+            FieldI1MeanCu = b.MeanCu;
+            FieldI1MeanSc = b.MeanSc;
+            FieldI1Bands = FieldI1Reader.BandLines(b.Bands);
+        }
+
+        // restore: put the stub back into the CPU field (and the renderer, while it is bound)
+        private void StopFeed(bool restore)
+        {
+            if (feed == null) return;
+            feed.Dispose();
+            if (restore && field != null)
+            {
+                bool wasGenerator = feed.Core.Shown == I1Input.FieldI1Shown.Generator;
+                feed.RestoreStub();
+                if (wasGenerator && renderer != null) renderer.UpdateWeather();
+            }
+            feed = null;
+            if (stub != null) WeatherSource = stub.Source;
+        }
+
+        private static void SayInput(string status)
+        {
+            if (status == FieldInput) return;
+            FieldInput = status;
+            AtmospheresLog.Say("S0 field host: field input " + status);
+        }
+
         private static void SayGenerator(string status)
         {
             if (status == GeneratorStatus) return;
@@ -191,7 +411,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             Step();
             Running = enabled && phase == Phase.Running;
-            if (Running) RunGenerator();
+            if (Running)
+            {
+                RunGenerator();
+                RunFeed();
+            }
             BufferAttached = renderer != null && renderer.Attached;
         }
 
@@ -200,6 +424,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (!enabled)
             {
                 Unhook();
+                // P20: off puts the stub back into the CPU field (the next bind starts from it) and ends the I1 input
+                if (feed != null) SayInput("off");
+                StopFeed(true);
                 // P20b: off releases the generator (GPU buffers, the snapshot worker); switched on again it starts anew
                 if (generator != null) SayGenerator("off");
                 StopGenerator();
@@ -259,18 +486,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 case Phase.Terrain:
                     // S0 P11, D10 gate: no weather of the home body before its terrain raster (and h_eff) exists; its raster hash enters the
                     // definition hash and through it the tables' key (D-TABLES-1)
-                    if (!TerrainRasterModule.HomeReady)
+                    // D-MOD-1 G5: a body WITHOUT a surface has no raster and never gets one; "absent is valid" (P2-v4 C9), so the gate passes it
+                    // without a raster (TerrainGate) instead of waiting forever (audit K13)
+                    TerrainRasterModule.BodyRaster t = TerrainRasterModule.HomeState;
+                    TerrainGateState gate = TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean), TerrainRasterModule.HomeReady,
+                        t != null && t.Stage == TerrainRasterModule.Stage.Failed);
+                    if (gate == TerrainGateState.Fail)
                     {
-                        TerrainRasterModule.BodyRaster t = TerrainRasterModule.HomeState;
-                        if (t != null && t.Stage == TerrainRasterModule.Stage.Failed)
-                        {
-                            Fail("the home body's terrain raster failed (" + t.Note + "): no weather (D10 gate)");
-                            return;
-                        }
+                        Fail("the home body's terrain raster failed (" + t.Note + "): no weather (D10 gate)");
+                        return;
+                    }
+                    if (gate == TerrainGateState.Wait)
+                    {
                         Say("on, waiting for the home body's terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")");
                         return;
                     }
-                    StartWorker(surfaceProfile, TerrainRasterModule.HomeState.RasterHash, TerrainRasterModule.HomeState.Raster);
+                    if (gate == TerrainGateState.GoWithoutSurface) StartWorker(surfaceProfile, 0UL, null);
+                    else StartWorker(surfaceProfile, t.RasterHash, t.Raster);
                     phase = Phase.Building;
                     break;
                 case Phase.Building:
@@ -303,11 +535,30 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 try
                 {
-                    ScaleSheet sheet = ScaleSheet.ForHomeBody(radius, day, solid, ocean, kpa, ScaleSheet.ProductVariant);
-                    stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
+                    // S0 P20 R3: the build's inputs in one record, the same steps as the tables warm-up (FieldBuildInputs: sheet, stub,
+                    // definition hash), written into the tables folder so that the runner's warm-up builds the game's key; the sheet carries
+                    // the body's s_v from I6 (FieldBuildInputs.Sheet -> BodyWeather.SheetOf, D-MOD-1 G4)
+                    var inputs = new FieldBuildInputs
+                    {
+                        RadiusM = radius, SiderealDayS = day, Solid = solid, Ocean = ocean, SurfaceKpa = kpa,
+                        SurfaceK = FieldBuildInputs.Values(surface), RasterHash = rasterHash,
+                    };
+                    ScaleSheet sheet = inputs.Sheet();
+                    stub = inputs.Stub(sheet);
                     WeatherSource = stub.Source;
-                    ulong hash = WeatherDefinitionPart.Compute(sheet, surface, rasterHash);
+                    ulong hash = inputs.DefinitionHash();
                     DefinitionHash = hash;
+                    if (dir != null)
+                    {
+                        try
+                        {
+                            inputs.Save(System.IO.Path.Combine(dir, FieldBuildInputs.RecordFile));
+                        }
+                        catch (Exception e)
+                        {
+                            AtmospheresLog.Say("S0 field host: the build inputs record could not be written (" + e.GetType().Name + ": " + e.Message + ")");
+                        }
+                    }
                     var watch = System.Diagnostics.Stopwatch.StartNew();
                     string note;
                     // N5: the bakes' parallel loops at below-normal priority, one core left to the game
@@ -328,11 +579,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
                         SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
                     BuildSeconds = watch.Elapsed.TotalSeconds;
-                    Built = new FieldBuild(new FieldBuildInputs
-                    {
-                        RadiusM = radius, SiderealDayS = day, Solid = solid, Ocean = ocean, SurfaceKpa = kpa,
-                        SurfaceK = FieldBuildInputs.Values(surface), RasterHash = rasterHash,
-                    }, field, noise, cells, stub, hash, note, BuildSeconds);
+                    Built = new FieldBuild(inputs, field, noise, cells, stub, hash, note, BuildSeconds);
                     AtmospheresLog.Say("S0 field host: field built in " + watch.Elapsed.TotalSeconds.ToString("0.0") + " s (tables: " + note
                                        + "; definition hash " + hash.ToString("x16") + "; weather input " + StubI1.Label + ", " + StubPlace.ViewDataLine + ")");
                 }
@@ -375,15 +622,30 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // where they were)
             RegionTopM = Math.Max(field.Types[0].TopM, field.Types[1].TopM);
             HasVerticalMap = field.Vertical != null;
-            frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), CoverUnion.DecorrelationLengthM(stub.Sheet));
+            // the march settings at the quality tier in force at the bind (N_max per tier, D-FPS-2: Medium 192); a tier change takes effect
+            // at the next bind
+            ReDefinition.Core.QualityTier tier = QualityProfile.Effective();
+            frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings((int)tier), CoverUnion.DecorrelationLengthM(stub.Sheet));
+            // P20: the field's I1 input over the bound field (it starts on the stub, as built and bound, and says so)
+            StopFeed(false);
+            if (FieldReadsGenerator)
+            {
+                ResetApplyRows();
+                prevApplied = prevAfter = prevStaged = false;
+                publishedBuild = null;
+                feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet));
+                SayInput(feed.Status);
+            }
+            else SayInput("stub (FieldReadsGenerator off)");
             phase = Phase.Running;
-            Say("on, bound; drawing in flight over " + home.bodyName);
+            Say("on, bound; drawing in flight over " + home.bodyName + "; tier " + tier + ", N_max " + frameCore.Settings.NMax.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
         }
 
         private void Fail(string why)
         {
             phase = Phase.Failed;
             Unhook();
+            StopFeed(true);
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
@@ -509,6 +771,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         public void Shutdown()
         {
             Unhook();
+            StopFeed(false);
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;

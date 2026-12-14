@@ -94,7 +94,7 @@ namespace ReDefinition.Atmospheres.Moisture
                         dst[p + 12] = (float)b.BodyLength(c.OuterE);
                         dst[p + 13] = (float)c.RmwM;
                         dst[p + 14] = (float)c.ReachM;
-                        dst[p + 15] = (float)Math.Abs(TropicalCyclones.CoriolisE(c.LatC));
+                        dst[p + 15] = (float)Math.Abs(TropicalCyclones.CoriolisE(b.Ref, c.LatC));
                         nC++;
                         break;
                     }
@@ -109,7 +109,7 @@ namespace ReDefinition.Atmospheres.Moisture
                         dst[p + 3] = (float)Math.Sin(y.AxisRad);
                         dst[p + 4] = (float)y.Aspect;
                         dst[p + 5] = (float)y.McsRadiusM;
-                        dst[p + 6] = (float)(y.Strength * y.Window * SkeletonReference.WMcsE);
+                        dst[p + 6] = (float)(y.Strength * y.Window * b.Ref.WMcsE);
                         dst[p + 7] = y.Kind == SystemKind.SquallLine ? 1f : 0f;
                         dst[p + 8] = (float)y.MotionEast;
                         nM++;
@@ -125,8 +125,8 @@ namespace ReDefinition.Atmospheres.Moisture
             // the mass balance per w level and meridional cell (Skeleton.Balance), body m/s
             if (s.WComp != null)
                 for (int k = 0; k < 3; k++)
-                    for (int j = 0; j < SkeletonReference.BalanceCells; j++)
-                        dst[o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * k + j] = (float)s.WComp[k * SkeletonReference.BalanceCells + j];
+                    for (int j = 0; j < SkeletonLayout.BalanceCells; j++)
+                        dst[o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * k + j] = (float)s.WComp[k * SkeletonLayout.BalanceCells + j];
             for (int k = 0; k < RdfPackLayout.Phases; k++) dst[o + 8 + k] = (float)Belts.Phase(b, k, s.Ut);
             return ok;
         }
@@ -193,7 +193,7 @@ namespace ReDefinition.Atmospheres.Moisture
             c[7] = (float)b.MinWidthL2M;
             c[8] = (float)b.GridL0TexelM;
             c[9] = (float)Belts.HighSemiAxisM(b);
-            c[10] = (float)SkeletonReference.OmegaE;
+            c[10] = (float)b.Ref.OmegaE;
             c[11] = (b.Water != null ? 1f : 0f) + (b.HEff != null ? 2f : 0f) + (b.OceanWithoutRaster ? 4f : 0f);
             for (int k = 0; k < 6; k++) c[12 + k] = (float)b.HighLongitudes[k];
             // the steering's parts (the trade speed recovered from ClimatologicalSteering's own function at the equator, where it is -trade)
@@ -201,10 +201,10 @@ namespace ReDefinition.Atmospheres.Moisture
             c[18] = (float)steer.PatternOmega;
             c[19] = (float)(-e0);
             c[20] = (float)steer.PoleDriftMs;
-            c[21] = (float)b.BodySpeed(SkeletonReference.TropicDriftE);
-            c[22] = (float)(SkeletonReference.WHeightRefM(0) / SkeletonReference.TroposphereE);
-            c[23] = (float)(SkeletonReference.WHeightRefM(1) / SkeletonReference.TroposphereE);
-            c[24] = (float)(SkeletonReference.WHeightRefM(2) / SkeletonReference.TroposphereE);
+            c[21] = (float)b.BodySpeed(b.Ref.TropicDriftE);
+            c[22] = (float)(b.Ref.WHeightRefM(0) / b.Ref.TroposphereE);
+            c[23] = (float)(b.Ref.WHeightRefM(1) / b.Ref.TroposphereE);
+            c[24] = (float)(b.Ref.WHeightRefM(2) / b.Ref.TroposphereE);
             c[25] = (float)RdfReference.LatticeSeconds;
             c[26] = (float)RdfReference.MidWindShare;
             c[27] = (float)(RdfReference.EvapTauE / b.St);

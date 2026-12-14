@@ -54,7 +54,7 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             Assert.IsNotNull(vm);
             float[] lift = vm.Lift;
             PlaceFrame place = S0MarchPoses.Place;
-            MarchSettings s = FieldHostFrame.ProductSettings();
+            MarchSettings s = FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier);
             OccupiedRegion flat = FieldHostFrame.RegionOf(f, place, f.GroundM);
             // BEFORE's region: every type's real interval (the first commit's RegionOf), h_cell kept at the layer depth
             double lo = double.MaxValue, hi = double.MinValue;
@@ -157,7 +157,7 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             }).ColumnAt(StubPlace.LatitudeDeg));
             FieldVerticalMap vm = FieldBuildInputs.Vertical(f, stub, sheet, raster, S0MarchPoses.Place.RadiusM);
             PlaceFrame place = S0MarchPoses.Place;
-            MarchSettings s = FieldHostFrame.ProductSettings();
+            MarchSettings s = FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier);
             OccupiedRegion flat = FieldHostFrame.RegionOf(f, place, f.GroundM);
             FieldVerticalMap before = f.Vertical;
             float slope0 = f.ClearFootSlope;

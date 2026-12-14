@@ -13,7 +13,8 @@ ATMO_MAINREPO, else the repository the script's git worktree belongs to. Every w
 holds JSON: id, pid, since, expires, exclusive, kind, command. It expires max-minutes plus a 5-minute margin after it was taken. A
 lock whose process is dead or that has expired is stale; the next user takes it over (under a short guard file, so that two
 takers do not both win). --exclusive marks a timing run: tools/dotnet_test.py and other builders wait while an exclusive lock is
-held (status shows it). --lock-path is accepted only together with --selftest, for the temporary lock of the self test.
+held (status shows it). A waiting exclusive run writes <lock>.xwait; shared takers do not take the lock while that waiter lives,
+so a timing run is not starved by shared runs. --lock-path is accepted only together with --selftest, for the temporary lock of the self test.
 """
 import argparse
 import ctypes
@@ -211,16 +212,71 @@ def release(path, who=None, pid=None, since=None, force=False):
         return False
 
 
+def _xwait_path(path):
+    return path + ".xwait"
+
+
+def pending_exclusive(path, pid):
+    """The info of a live EXCLUSIVE waiter other than pid, or None. A shared taker yields to it, so that a timing run is not starved
+    by shared runs that follow each other (12-14: a timing run waited over an hour)."""
+    info = read_lock(_xwait_path(path))
+    if info is None:
+        return None
+    if info.get("pid") == pid:
+        return None
+    if not pid_alive(info.get("pid")) or time.time() > info.get("expires", 0):
+        try:
+            os.remove(_xwait_path(path))
+        except OSError:
+            pass
+        return None
+    return info
+
+
+def _claim_xwait(path, who, pid, wait_minutes):
+    """Registers an exclusive waiter (first one wins; others wait as usual). Returns True where this process holds the claim."""
+    now = time.time()
+    try:
+        _write_new(_xwait_path(path), {"id": who, "pid": pid, "since": now, "expires": now + (wait_minutes or 180.0) * 60, "exclusive": True})
+        return True
+    except FileExistsError:
+        info = read_lock(_xwait_path(path))
+        return info is not None and info.get("pid") == pid
+
+
+def _drop_xwait(path, pid):
+    info = read_lock(_xwait_path(path))
+    if info is not None and info.get("pid") == pid:
+        try:
+            os.remove(_xwait_path(path))
+        except OSError:
+            pass
+
+
 def wait_acquire(path, who, max_minutes, exclusive, kind, pid, command="", poll=2.0, wait_minutes=180.0):
-    """Waits for the lock and takes it; returns its info. Exits the program where the wait is over."""
+    """Waits for the lock and takes it; returns its info. Exits the program where the wait is over. An exclusive waiter registers
+    itself; shared takers do not take the lock while it waits."""
     started = time.time()
     last_report = 0.0
     while True:
-        info, holder = try_acquire(path, who, max_minutes, exclusive, kind, pid, command)
+        # The wait mark carries the WAITING process's pid (not the lock's pid, which for `acquire` is the long-lived parent), so a
+        # killed waiter leaves a mark that is stale at once.
+        if exclusive:
+            _claim_xwait(path, who, os.getpid(), wait_minutes)
+            info, holder = try_acquire(path, who, max_minutes, exclusive, kind, pid, command)
+        else:
+            holder = pending_exclusive(path, os.getpid())
+            info = None if holder is not None else try_acquire(path, who, max_minutes, exclusive, kind, pid, command)[0]
+            if info is None and holder is None:
+                holder = read_lock(path)
         if info is not None:
+            if exclusive:
+                _drop_xwait(path, os.getpid())
             return info
         now = time.time()
         if wait_minutes and now - started > wait_minutes * 60:
+            if exclusive:
+                _drop_xwait(path, os.getpid())
             print("gpu_lock: waited %.0f minutes for %s; giving up" % (wait_minutes, describe(holder) if holder else path), flush=True)
             sys.exit(75)
         if now - last_report >= WAIT_REPORT_SECONDS or last_report == 0.0:
@@ -380,6 +436,43 @@ def _selftest():
         check("two worktrees serialise (B starts after A ends)", ("B", "start") in ev and ("A", "end") in ev and ev[("B", "start")] >= ev[("A", "end")],
               "B.start - A.end = %.2f s" % (ev.get(("B", "start"), 0) - ev.get(("A", "end"), 0)))
         check("lock file is gone after the runs", not os.path.exists(lock))
+
+        # 1b. A waiting exclusive run goes before a shared run that asks later (no starvation of timing runs).
+        os.remove(log)
+        h = launch(trees[0], "H", 1.5, "H")
+        deadline = time.time() + 15
+        while not os.path.exists(lock) and time.time() < deadline:
+            time.sleep(0.05)
+        x = launch(trees[1], "X", 0.3, "X", ["--exclusive"])
+        deadline = time.time() + 15
+        while not os.path.exists(lock + ".xwait") and time.time() < deadline:
+            time.sleep(0.05)
+        s = launch(trees[0], "S", 0.3, "S")
+        for p in (h, x, s):
+            p.communicate(timeout=60)
+        ev = events()
+        check("a waiting exclusive run goes before a later shared run", ("X", "start") in ev and ("S", "start") in ev and ev[("S", "start")] >= ev[("X", "end")],
+              "S.start - X.end = %.2f s" % (ev.get(("S", "start"), 0) - ev.get(("X", "end"), 0)))
+        check("the exclusive wait mark is gone after the runs", not os.path.exists(lock + ".xwait"))
+
+        # 1c. A killed exclusive waiter does not block shared takers (its wait mark is stale at once).
+        os.remove(log)
+        h = launch(trees[0], "H2", 1.0, "H2")
+        deadline = time.time() + 15
+        while not os.path.exists(lock) and time.time() < deadline:
+            time.sleep(0.05)
+        x = launch(trees[1], "X2", 0.3, "X2", ["--exclusive"])
+        deadline = time.time() + 15
+        while not os.path.exists(lock + ".xwait") and time.time() < deadline:
+            time.sleep(0.05)
+        kill_tree(x.pid)
+        x.wait(timeout=20)
+        s = launch(trees[0], "S2", 0.3, "S2")
+        for p in (h, s):
+            p.communicate(timeout=60)
+        ev = events()
+        check("a killed exclusive waiter does not block a shared run", ("S2", "start") in ev and ("H2", "end") in ev and ev[("S2", "start")] - ev[("H2", "end")] < 5.0,
+              "S2.start - H2.end = %.2f s" % (ev.get(("S2", "start"), 0) - ev.get(("H2", "end"), 0)))
 
         # 2. A killed holder is taken over.
         os.remove(log)

@@ -53,7 +53,7 @@ namespace ReDefinition.WeatherPlayer
             ScaleSheet sheet = ScaleSheet.ForHomeBody(KerbinRadius, KerbinSiderealDay, true, true, 101.325, ScaleSheet.ProductVariant);
             TerrainRaster raster = P20SceneCommon.Raster(sheet);
             Sink.Info("p20t.raster_loaded", raster != null ? 1 : 0);
-            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster);
+            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster, true, P20SceneCommon.HomeWeather(sheet));
             var sk = new Skeleton(body);
             double keyUt = Math.Floor(Arg("-p20Ut", 12445600.0) / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
             var plan = new RdfKeyframePlan();

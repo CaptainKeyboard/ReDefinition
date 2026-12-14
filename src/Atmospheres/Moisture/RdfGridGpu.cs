@@ -41,6 +41,94 @@ namespace ReDefinition.Atmospheres.Moisture
         internal readonly RdfGridSequencer Sequencer;
         internal readonly RdfGridHostCore Core;
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
+        // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
+        private static readonly int IdDyn = Shader.PropertyToID("_RdfDyn");
+        private readonly Vector4[] dynVec;
+        // the body's generator column (D-MOD-1 G2, _RdfColumn float2 T / ln p, _RdfColumnZ, _RdfColumnTop)
+        private static readonly int IdColumn = Shader.PropertyToID("_RdfColumn"), IdColumnZ = Shader.PropertyToID("_RdfColumnZ"),
+            IdColumnTop = Shader.PropertyToID("_RdfColumnTop"), IdColumnAxes = Shader.PropertyToID("_RdfColumnAxes"),
+            IdColumnLat = Shader.PropertyToID("_RdfColumnLat");
+        private ComputeBuffer column, columnAxes;
+        private readonly int columnZ, columnLat;
+
+        // _RdfColumnGrid of a body (GeneratorColumn.GpuGrid: the O(1) cell index, D-MOD-2 fix 1)
+        private static readonly int IdColumnGrid = Shader.PropertyToID("_RdfColumnGrid");
+        private readonly Vector4 columnGrid;
+
+        internal static Vector4 ColumnGrid(SkeletonBody b)
+        {
+            float[] g = b.Column.GpuGrid();
+            return new Vector4(g[0], g[1], g[2], g[3]);
+        }
+
+        // _RdfColumnCells of a body (GeneratorColumn.GpuCells: one float4 record per base cell, D-MOD-2 fix 1)
+        private static readonly int IdColumnCells = Shader.PropertyToID("_RdfColumnCells");
+        private ComputeBuffer columnCells;
+
+        internal static ComputeBuffer ColumnCellsBuffer(SkeletonBody b)
+        {
+            float[] c = b.Column.GpuCells();
+            var buf = new ComputeBuffer(c.Length / 4, 16);
+            buf.SetData(c);
+            return buf;
+        }
+
+        // _RdfColumnEnds of a body (GeneratorColumn.GpuEnds: the first and last rows, so the cell search reads no row twice)
+        private static readonly int IdColumnEnds = Shader.PropertyToID("_RdfColumnEnds");
+        private readonly Vector4 columnEnds;
+
+        internal static Vector4 ColumnEnds(SkeletonBody b)
+        {
+            float[] e = b.Column.GpuEnds();
+            return new Vector4(e[0], e[1], e[2], e[3]);
+        }
+
+        // _RdfColumnAxes of a body: the column's latitude then height rows (GeneratorColumn.GpuAxes, D-MOD-2 3)
+        internal static ComputeBuffer ColumnAxesBuffer(SkeletonBody b)
+        {
+            float[] a = b.Column.GpuAxes();
+            var buf = new ComputeBuffer(a.Length, 4);
+            buf.SetData(a);
+            return buf;
+        }
+        private readonly float columnTop;
+
+        // the body's composition table (D-MOD-1 G3, _RdfComp; RdfTraceCommon.cginc COMP_*)
+        private static readonly int IdComp = Shader.PropertyToID("_RdfComp");
+        private readonly Vector4[] compVec;
+
+        // _RdfComp of a body: (Magnus A, B, C, epsilon), (L_v, R_v, c_p, R_d), (g, kappa, T0, particle class), (ice Magnus B, C, all-ice T,
+        // all-liquid T) (P21C-A2 F2: the one mixed-phase saturation reference)
+        internal static Vector4[] CompVectors(SkeletonBody b)
+        {
+            CompositionTable a = b.RequiredWeather.Composition;
+            Condensable k = a.Condensable;
+            return new[]
+            {
+                new Vector4((float)k.MagnusAHpa, (float)k.MagnusB, (float)k.MagnusCK, (float)k.Epsilon),
+                new Vector4((float)k.LatentHeatJKg, (float)k.GasConstantJKgK, (float)a.Cp, (float)a.Rd),
+                new Vector4((float)a.G, (float)a.Kappa, (float)k.T0K, (float)k.Class),
+                new Vector4((float)k.IceMagnusB, (float)k.IceMagnusCK, (float)k.IceK, (float)k.MixTopK),
+            };
+        }
+
+        // _RdfColumn of a body: its generator column's GPU copy (GeneratorColumn.GpuPack, float2 per node)
+        internal static ComputeBuffer ColumnBuffer(SkeletonBody b)
+        {
+            GeneratorColumn c = b.Column;
+            var buf = new ComputeBuffer(c.Nodes, 8);
+            buf.SetData(c.GpuPack());
+            return buf;
+        }
+
+        // _RdfDyn of a body: its dynamics reference table's GPU copy (DynamicsReferenceTable.GpuPack) as float4s
+        internal static Vector4[] DynVectors(SkeletonBody b)
+        {
+            float[] d = b.Ref.GpuPack();
+            var v = new Vector4[DynamicsReferenceTable.GpuFloat4];
+            for (int k = 0; k < v.Length; k++) v[k] = new Vector4(d[4 * k], d[4 * k + 1], d[4 * k + 2], d[4 * k + 3]);
+            return v;
+        }
         private readonly Vector4[] stagingV = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly Vector4[] tcV = new Vector4[RdfGridRaster.TcFloat4];
         private readonly int[] dispatchParams = new int[4];
@@ -98,6 +186,16 @@ namespace ReDefinition.Atmospheres.Moisture
             l0Arrival.SetData(RdfKeyframeGpu.ArrivalTable());
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
+            dynVec = DynVectors(b);
+            column = ColumnBuffer(b);
+            columnAxes = ColumnAxesBuffer(b);
+            columnGrid = ColumnGrid(b);
+            columnEnds = ColumnEnds(b);
+            columnCells = ColumnCellsBuffer(b);
+            columnLat = b.Column.LatRows;
+            compVec = CompVectors(b);
+            columnZ = b.Column.ZRows;
+            columnTop = (float)b.Column.TopE;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 outRh[k] = new ComputeBuffer(L0Cube.Count, 16);
@@ -111,7 +209,7 @@ namespace ReDefinition.Atmospheres.Moisture
             get
             {
                 long b = 0;
-                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival })
+                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival, column, columnAxes, columnCells })
                     if (x != null) b += (long)x.count * x.stride;
                 for (int k = 0; k < RdfKeyframePlan.Held; k++) b += (long)outRh[k].count * outRh[k].stride + (long)outUp[k].count * outUp[k].stride;
                 return b / 1048576.0;
@@ -148,11 +246,21 @@ namespace ReDefinition.Atmospheres.Moisture
         private void BindCommon(int kernel)
         {
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
+            cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
+            cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
             cb.SetComputeIntParam(cs, IdRing, Sequencer.Ring.Size);
             cb.SetComputeIntParam(cs, IdSteps, Schedule.Steps);
             cb.SetComputeFloatParam(cs, IdWindow, (float)Schedule.Window);
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
+            cb.SetComputeBufferParam(cs, kernel, IdColumn, column);
+            cb.SetComputeBufferParam(cs, kernel, IdColumnAxes, columnAxes);
+            cb.SetComputeBufferParam(cs, kernel, IdColumnCells, columnCells);
+            cb.SetComputeIntParam(cs, IdColumnLat, columnLat);
+            cb.SetComputeVectorParam(cs, IdColumnGrid, columnGrid);
+            cb.SetComputeVectorParam(cs, IdColumnEnds, columnEnds);
+            cb.SetComputeIntParam(cs, IdColumnZ, columnZ);
+            cb.SetComputeFloatParam(cs, IdColumnTop, columnTop);
         }
 
         private void SetDispatch(int x, int y, int z, int w)
@@ -240,7 +348,8 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival }) if (b != null) b.Release();
+            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival, column, columnAxes, columnCells }) if (b != null) b.Release();
+            column = columnAxes = columnCells = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 if (outRh[k] != null) outRh[k].Release();

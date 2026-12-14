@@ -169,9 +169,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         }
 
         // the RDF's saturation q over the mixed-phase q_s at (lat, zE) in the code's column: turns the RDF's RH into r = q / q_s,mix
-        internal static double RdfToMix(double latRad, double zE)
+        internal static double RdfToMix(ReDefinition.Atmospheres.BodyParameters.BodyWeather w, double latRad, double zE)
         {
-            return RdfReference.SaturationQ(latRad, zE) / RegimeDiagnosis.QsRef(RdfReference.TemperatureK(latRad, zE), RdfReference.PressureHpa(latRad, zE));
+            return RdfReference.SaturationQ(w, latRad, zE) / RegimeDiagnosis.QsRef(w, w.Column.TemperatureK(latRad, zE), w.Column.PressureHpa(latRad, zE));
         }
 
         // THE LIDAR VIEW of one record (see the class comment). Parts: 0 Cb, 1 Cu, 2 high layer, 3 Ns, 4 low layer, 5 mid layer; the low and
@@ -315,6 +315,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             int keys = string.IsNullOrEmpty(ke) ? 16 : int.Parse(ke, CultureInfo.InvariantCulture);
             Skeleton s = P19RdfTests.Kerbin();
             SkeletonBody b = s.Body;
+            ReDefinition.Atmospheres.BodyParameters.BodyWeather bw = b.RequiredWeather;
             double lv = CoverUnion.DecorrelationLengthM(b.Sheet);
             double sv = b.Sv;
             double[] keyUts = P19RdfTests.KeyUts(keys, 2121);
@@ -362,16 +363,16 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                             return cpu.NodeDouble(bn, mm);
                         }));
                         double z = RdfReference.ArrivalHeightE(m, r.HE, b.Climate.ZiE(la, r.Water));
-                        r.R[m] = r.Rh[m] * RdfToMix(la, z);
-                        r.Ncep[m] = NcepRh(la, RdfReference.PressureHpa(la, z), r.Water);
+                        r.R[m] = r.Rh[m] * RdfToMix(bw, la, z);
+                        r.Ncep[m] = NcepRh(la, bw.Column.PressureHpa(la, z), r.Water);
                     }
                     RegimeTexel.Diagnose(s, snap, la, lo, r.Rh[0], r.Rh[1], r.Rh[2], sc, r.Rec, lv);
                     // the diagnosis' boundary-layer column, rebuilt from the same inputs (sc holds the texel's skeleton sample)
                     double tAnom = sc.TAnomK, wf = Clamp01(sc.WarmFront);
-                    double t0 = RegimeDiagnosis.ColumnT(la, r.HE, tAnom, wf);
+                    double t0 = RegimeDiagnosis.ColumnT(bw, la, r.HE, tAnom, wf);
                     double sf = b.SpeedFactor > 0.0 ? b.SpeedFactor : 1.0;
                     double wind0 = Math.Sqrt(sc.WindE[0] * sc.WindE[0] + sc.WindN[0] * sc.WindN[0]) / sf;
-                    RegimeDiagnosis.BlColumn bl = RegimeDiagnosis.Bl(b.Climate, la, r.HE, r.Water, t0, tAnom, wf, r.Rh[0], r.Rh[1], wind0, 0.0, 0.0);
+                    RegimeDiagnosis.BlColumn bl = RegimeDiagnosis.Bl(bw, b.Climate, la, r.HE, r.Water, t0, tAnom, wf, r.Rh[0], r.Rh[1], wind0, 0.0, 0.0);
                     r.ZiAg = bl.ZiE - r.HE;
                     r.LclAg = bl.ZLclE - r.HE;
                     r.Decoupled = bl.Decoupled;
@@ -387,14 +388,14 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     }
                     for (int g = 0; g < 2; g++)
                     {
-                        double zp = RegimeDiagnosis.HeightOfPressure(la, GateHpa[g]);
+                        double zp = RegimeDiagnosis.HeightOfPressure(bw, la, GateHpa[g]);
                         if (zp <= r.HE)
                         {
                             r.GateD[g] = r.GateRef[g] = r.GateModel[g] = double.NaN;
                             continue;
                         }
                         double tN = BandTable(NcepTOcean, NcepTLand, g, la, r.Water), qN = 1e-3 * BandTable(NcepQOcean, NcepQLand, g, la, r.Water);
-                        double qsN = RegimeDiagnosis.QsRef(tN, GateHpa[g]);
+                        double qsN = RegimeDiagnosis.QsRef(bw, tN, GateHpa[g]);
                         r.GateRef[g] = qN / qsN;
                         r.GateModel[g] = bl.Q(zp) / qsN;
                         r.GateD[g] = r.GateModel[g] - r.GateRef[g];

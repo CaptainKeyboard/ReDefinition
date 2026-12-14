@@ -90,7 +90,7 @@ namespace ReDefinition.WeatherPlayer
             ScaleSheet sheet = ScaleSheet.ForHomeBody(KerbinRadius, KerbinSiderealDay, true, true, 101.325, ScaleSheet.ProductVariant);
             TerrainRaster raster = P20SceneCommon.Raster(sheet);
             Sink.Info("i1.raster_loaded", raster != null ? 1 : 0);
-            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster);
+            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster, true, P20SceneCommon.HomeWeather(sheet));
             // the scene's own skeleton for the double reference (the host's worker owns another instance)
             var sk = new Skeleton(body);
             float lv = CoverUnion.DecorrelationLengthM(sheet);

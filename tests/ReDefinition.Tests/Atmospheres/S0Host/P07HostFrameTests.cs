@@ -5,6 +5,7 @@ using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Core;
 
 namespace ReDefinition.Tests.Atmospheres.S0Host
 {
@@ -89,7 +90,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         {
             PlaceFrame place = S0MarchPoses.Place;
             OccupiedRegion region = Region(place);
-            MarchSettings settings = FieldHostFrame.ProductSettings();
+            MarchSettings settings = FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier);
             string[] names = { "ground_up", "flight_3km", "flight_20km", "orbit_nadir", "orbit_slant", "limb", "low_above", "near_side", "ground_up_deck" };
             foreach (string name in names)
             {
@@ -144,7 +145,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             {
                 MarchCamera cam = HarnessCamera(name, region.TopM);
                 HostPose p = WorldPose(cam, place.RadiusM, place.Up * 1.5e11, 0.0);
-                HostFrame f = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv).Step(p);
+                HostFrame f = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv).Step(p);
                 Double3 world = p.CameraWorld + p.ForwardWorld * 100.0 + p.RightWorld * 30.0 + p.UpWorld * 30.0;
                 double px, py;
                 Assert.IsTrue(f.Camera.Project(p.Body.Point(world) - f.Camera.Position, out px, out py), name + ": in front");
@@ -162,7 +163,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             HostPose p = WorldPose(HarnessCamera("orbit_nadir", region.TopM), place.RadiusM, place.East * 1.5e11, 0.0);
             Double3 eastWorld = R(place.East);
             Assert.AreEqual(1.0, Double3.Dot(p.Body.Direction(eastWorld), place.East), 1e-12, "east stays east");
-            HostFrame f = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv).Step(p);
+            HostFrame f = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv).Step(p);
             Assert.AreEqual(1f, f.SunEast, 1e-6f, "a sun due east arrives due east");
         }
 
@@ -182,7 +183,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
                 Body = BodyFrame.FromSurfacePoints(B, B + Proper(new Double3(r, 0, 0)), B + Proper(new Double3(0, r, 0)), B + Proper(new Double3(0, 0, r))),
                 FovYDeg = S0MarchPoses.FovYDeg, Width = W, Height = H, DisplayHeight = DisplayH,
             };
-            HostFrame f = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv).Step(p);
+            HostFrame f = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv).Step(p);
             Assert.AreEqual(-1.0, f.RightAgreement, 1e-9);
             Assert.IsTrue(f.RightAgreement < S0FieldHost.MinRightAgreement);
             Assert.AreEqual(1.0, p.Body.WorldHandedness);
@@ -303,7 +304,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         {
             // FieldScene.Fs3Settings: MinStepM 1.5, ClearFloorM FieldCost.ClearFloorM, CapSamples 8, NMax 256, Requeries 1, TMin FieldCost.TMin;
             // the rest MarchSettings' defaults
-            MarchSettings s = FieldHostFrame.ProductSettings(), d = new MarchSettings();
+            MarchSettings s = FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), d = new MarchSettings();
             Assert.AreEqual(1.5f, s.MinStepM);
             Assert.AreEqual(FieldCost.ClearFloorM, s.ClearFloorM);
             Assert.AreEqual(8f, s.CapSamples);
@@ -318,11 +319,67 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         }
 
         [TestMethod]
+        public void TheStagedUploadsRowSlicesCoverEveryRowInsideTheTexture()
+        {
+            // APPLY HITCH: the back set receives every row (no row left at its old value), no slice reaches outside the texture; at the
+            // 1 024^2 grid 16 slices per texture, so 16 + 16 + 1 (the lift) = 33 staging frames
+            foreach (int ny in new[] { 1, 7, 63, 64, 65, 127, 128, 1000, 1024, 1025 })
+            {
+                int rows = WeatherStageSlices.Rows(ny, FieldHostRenderer.StageRows);
+                int steps = WeatherStageSlices.Steps(ny, FieldHostRenderer.StageRows);
+                Assert.AreEqual((ny + rows - 1) / rows, steps, "ny " + ny);
+                var hit = new bool[ny];
+                for (int k = 0; k < steps; k++)
+                {
+                    int y = WeatherStageSlices.FirstRow(k, ny, FieldHostRenderer.StageRows);
+                    Assert.IsTrue(y >= 0 && y + rows <= ny, "ny " + ny + " step " + k);
+                    for (int r = y; r < y + rows; r++) hit[r] = true;
+                }
+                Assert.IsTrue(Array.TrueForAll(hit, h => h), "ny " + ny + ": every row staged");
+            }
+            Assert.AreEqual(16, WeatherStageSlices.Steps(1024, FieldHostRenderer.StageRows));
+            Assert.AreEqual(960, WeatherStageSlices.FirstRow(15, 1024, FieldHostRenderer.StageRows));
+        }
+
+        [TestMethod]
+        public void NMaxIsTheOnlyTierKnobAndLowAndMediumAre192()
+        {
+            // D-FPS-2 (owner 2026-12-14): L4-6 N_max 192 at Medium; Auto read as Medium (TierRows.For); Low 192 too (Claude (D-FPS-4), not
+            // an owner decision: a lower tier is never slower than Medium); High and above keep FS3's 256 (P4-v4 names no value); C13: every other march
+            // setting is the same in every tier
+            Assert.AreEqual(192f, FieldHostFrame.NMaxForTier((int)QualityTier.Medium));
+            Assert.AreEqual(192f, FieldHostFrame.NMaxForTier((int)QualityTier.Auto));
+            Assert.AreEqual(192f, FieldHostFrame.NMaxForTier((int)QualityTier.Low));
+            foreach (QualityTier t in new[] { QualityTier.High, QualityTier.Ultra, QualityTier.Max })
+                Assert.AreEqual(256f, FieldHostFrame.NMaxForTier((int)t), t.ToString());
+            // no tier below another marches more samples than it (Low <= Medium <= High <= Ultra <= Max)
+            QualityTier[] order = { QualityTier.Low, QualityTier.Medium, QualityTier.High, QualityTier.Ultra, QualityTier.Max };
+            for (int i = 1; i < order.Length; i++)
+                Assert.IsTrue(FieldHostFrame.NMaxForTier((int)order[i - 1]) <= FieldHostFrame.NMaxForTier((int)order[i]), order[i - 1] + " vs " + order[i]);
+            Assert.AreEqual((int)QualityTier.High, FieldHostFrame.ReferenceTier);
+            Assert.AreEqual((int)QualityTier.Medium, FieldHostFrame.TierMedium);
+            MarchSettings r = FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier);
+            foreach (QualityTier t in new[] { QualityTier.Auto, QualityTier.Low, QualityTier.Medium, QualityTier.High, QualityTier.Ultra, QualityTier.Max })
+            {
+                MarchSettings s = FieldHostFrame.ProductSettings((int)t);
+                Assert.AreEqual(FieldHostFrame.NMaxForTier((int)t), s.NMax, t.ToString());
+                Assert.AreEqual(r.MinStepM, s.MinStepM);
+                Assert.AreEqual(r.ClearFloorM, s.ClearFloorM);
+                Assert.AreEqual(r.CapSamples, s.CapSamples);
+                Assert.AreEqual(r.Requeries, s.Requeries);
+                Assert.AreEqual(r.TMin, s.TMin);
+                Assert.AreEqual(r.AlphaMax, s.AlphaMax);
+                Assert.AreEqual(r.CStep, s.CStep);
+                Assert.AreEqual(r.KLod, s.KLod);
+            }
+        }
+
+        [TestMethod]
         public void SliceSlotJitterAndHistoryFollowFieldScenesReconCell()
         {
             PlaceFrame place = S0MarchPoses.Place;
             OccupiedRegion region = Region(place);
-            var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             MarchCamera cam = HarnessCamera("orbit_nadir", region.TopM);
             int[] slotOrder = { 0, 4, 8, 1, 5, 6, 2, 3, 7 };
             MarchCamera previous = null;
@@ -360,7 +417,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             FieldSlicePoses.SunLocal(out e, out n, out u);
             Double3 dir = place.East * e + place.North * n + place.Up * u;
             OccupiedRegion region = Region(place);
-            var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), Lv);
+            var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             HostFrame f = host.Step(WorldPose(HarnessCamera("low_above", region.TopM), place.RadiusM, dir * 1.5e11, 0.0));
             Assert.AreEqual(e, f.SunEast, 1e-6f);
             Assert.AreEqual(n, f.SunNorth, 1e-6f);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ReDefinition.Atmospheres.Advection;
+using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.Skeleton;
 
 namespace ReDefinition.Atmospheres.Moisture
@@ -20,6 +21,11 @@ namespace ReDefinition.Atmospheres.Moisture
         ClimateTable Climate { get; }
         // the body's speed factor (U = U_E SpeedFactor; SkeletonBody.SpeedFactor): the BL budget's surface flux needs the reference wind
         double SpeedFactor { get; }
+        // the body's I6 weather record (column, condensable; SkeletonBody.RequiredWeather): the BL budget reads its column (P21C)
+        BodyWeather Weather { get; }
+        // the environment's saturation mixing ratio (kg/kg) at reference height zE in the body's column (D-MOD-1 G2: RdfReference.SaturationQ
+        // over the body's GeneratorColumn)
+        double SaturationQ(double latRad, double zE);
     }
 
     // ONE ARRIVAL'S RESULT
@@ -100,7 +106,7 @@ namespace ReDefinition.Atmospheres.Moisture
             Vec3d p = FromLatLonRad(latArr, lonArr);
             double lat = latArr, lon = lonArr;
             double z = RdfReference.ArrivalHeightE(m, f.HEffAt(lat, lon) * sv, f.Climate.ZiE(lat, f.WaterAt(lat, lon)));
-            double qsArr = RdfReference.SaturationQ(lat, z);
+            double qsArr = f.SaturationQ(lat, z);
             double cC = 1.0, cA = 1.0, cB = 0.0;
             double e1, n1, w1, zeta, e2, n2, w2, zz;
             for (int j = 0; j < sch.Steps; j++)
@@ -159,7 +165,7 @@ namespace ReDefinition.Atmospheres.Moisture
                         r.Evaluations++;
                     }
                     // the cap at the newer node (this substep's start)
-                    double qsN = RdfReference.SaturationQ(lat, z);
+                    double qsN = f.SaturationQ(lat, z);
                     cC = Math.Min(cC, cA * qsN + cB);
                     // RK2 backward
                     Vec3d pm;
@@ -208,7 +214,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     double ziM = f.Climate.ZiE(latM, waterM);
                     double beta = RdfReference.BoundaryLayerWeight(zMid, hM, ziM);
                     double kBl, qStar;
-                    RdfReference.BlSource(f.Climate, latM, hM, waterM, ziM, Math.Sqrt(e2 * e2 + n2 * n2) / f.SpeedFactor, out kBl, out qStar);
+                    RdfReference.BlSource(f.Weather, f.Climate, latM, hM, waterM, ziM, Math.Sqrt(e2 * e2 + n2 * n2) / f.SpeedFactor, out kBl, out qStar);
                     double a = Math.Exp(-beta * kBl * st * h);
                     double b = (1.0 - a) * qStar;
                     cB = cA * b + cB;
@@ -227,7 +233,7 @@ namespace ReDefinition.Atmospheres.Moisture
             double eo, no, wo, zo;
             f.Eval(sc, sch.Steps - 1, sch.Window, lat, lon, m, out eo, out no, out wo, out zo);
             r.Evaluations++;
-            double q0 = RdfReference.ClimateRh(f.Climate, lat, z, f.WaterAt(lat, lon), wo * sv / st) * RdfReference.SaturationQ(lat, z);
+            double q0 = RdfReference.ClimateRh(f.Weather, f.Climate, lat, z, f.WaterAt(lat, lon), wo * sv / st) * f.SaturationQ(lat, z);
             double q = Math.Min(cC, cA * q0 + cB);
             r.Q = q;
             r.QsArrival = qsArr;
@@ -455,5 +461,9 @@ namespace ReDefinition.Atmospheres.Moisture
         public ClimateTable Climate { get { return sk.Body.Climate; } }
 
         public double SpeedFactor { get { return sk.Body.SpeedFactor; } }
+
+        public BodyWeather Weather { get { return sk.Body.RequiredWeather; } }
+
+        public double SaturationQ(double latRad, double zE) { return RdfReference.SaturationQ(sk.Body.RequiredWeather, latRad, zE); }
     }
 }

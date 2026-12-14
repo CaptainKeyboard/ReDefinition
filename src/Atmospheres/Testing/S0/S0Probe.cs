@@ -146,12 +146,14 @@ namespace ReDefinition.Atmospheres
                                       + cell.PlannedSeconds.ToString("0", CultureInfo.InvariantCulture) + " s planned, " + clock.SecondsLeft(Elapsed).ToString("0", CultureInfo.InvariantCulture) + " s left)");
                 yield break;
             }
-            S0View view = cell.ViewId != null ? S0Views.Resolve(cell.ViewId, ShellTopM(), ScaleSheet.VerticalScale(ScaleSheet.ProductVariant)) : null;
+            S0View view = cell.ViewId != null ? S0Views.Resolve(cell.ViewId, ShellTopM(), FieldSv()) : null;
             S0Admit admit = S0Admission.Admit(cell.Purpose, view != null && view.OverStub && S0FieldHost.WeatherSource == WeatherStateSource.Unknown
                 ? WeatherStateSource.PaintedStub : S0FieldHost.WeatherSource);
             cellRows.Clear();
             cellPictures.Clear();
-            string label = view != null ? (view.OverStub ? StubPlace.ViewDataLine : admit.Label) : "no field (" + cell.Kind + ")";
+            // S0 P20: a view over StubPlace whose field reads the generator's I1 carries the generator's label, not the stub line
+            bool stubWeather = view != null && view.OverStub && S0FieldHost.WeatherSource != WeatherStateSource.Generator;
+            string label = view != null ? (stubWeather ? StubPlace.ViewDataLine : admit.Label) : "no field (" + cell.Kind + ")";
             Row(p + "label", label);
             if (view != null) Row(p + "view", view.DataLine);
             if (!admit.Runs)
@@ -211,6 +213,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.HostBuild: return HostBuild(view, p);
                 case S0CellKind.OnOff: return OnOff(view, p);
                 case S0CellKind.VerticalOnOff: return VerticalOnOff(view, p);
+                case S0CellKind.FieldI1Wait: return FieldI1Wait(view, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -231,6 +234,13 @@ namespace ReDefinition.Atmospheres
         {
             double top = S0FieldHost.RegionTopM;
             return double.IsNaN(top) ? 344.7 : top;
+        }
+
+        // the field's s_v: the built field's sheet (the home body's I6 s_v, D-MOD-1 G4), before the build the resolver's default
+        private static double FieldSv()
+        {
+            FieldBuild b = S0FieldHost.Built;
+            return b != null && b.Stub != null ? b.Stub.Sheet.Sv : BodyWeather.DefaultSv;
         }
 
         // --- the cells -------------------------------------------------------------------------------------------------------------------
@@ -619,7 +629,118 @@ namespace ReDefinition.Atmospheres
             BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
             Summary(p + "frame", frame);
             Emit(p + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+            // S0 P20 M1: the frame-time tail and the frames that applied a field I1 build
+            FrameTail(p, list);
+            // S0 P20: what the field shows in this picture (the generator's I1 or the stub fallback, with its reason)
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
+            Emit(p + "field_i1_alpha", S0FieldHost.FieldI1Alpha);
+            // S0 P20 R4: the march's work rows at this pose (after the timed window: the work kernel's frame is not in it)
+            foreach (ProbeWait w in WorkRows(p)) yield return w;
             foreach (ProbeWait w in Picture(p, "on")) yield return w;
+        }
+
+        // S0 P20 R4 (FIELD-I1-R4 task 1): one frame's work rows of the march at the placed pose, measured on the GPU (FieldHostRenderer's
+        // MarchWork, FieldWorkRows): <p>work.samples_per_px, cloudy_per_px, clear_per_px, taps_per_px,
+        // j_computed_per_px, j_requested_per_px, iterations_per_px, marched_share, active_lanes (warp of 32), active_lanes64, pixels; and
+        // <p>work.state ("measured", or why not).
+        private IEnumerable<ProbeWait> WorkRows(string p)
+        {
+            int before = FieldHostRenderer.WorkResults;
+            FieldHostRenderer.WorkRequests++;
+            foreach (ProbeWait w in scenes.WaitFor(() => FieldHostRenderer.WorkResults != before, WorkTimeoutS)) yield return w;
+            FieldWorkRows rows = FieldHostRenderer.LastWork;
+            if (!scenes.Waited || rows == null)
+            {
+                Row(p + "work.state", "not measured: no work readback within " + WorkTimeoutS + " s (a bundle without MarchWork, or the host did not draw)");
+                yield break;
+            }
+            Row(p + "work.state", "measured");
+            rows.Each(p, (k, v) => Emit(k, v));
+        }
+
+        private const double WorkTimeoutS = 10.0;
+
+        // S0 P20: the host drawing at the view, the wait until the field reads the generator's I1 (bounded by S0Cells.FieldI1WaitSeconds),
+        // then the input's rows: the status line (generator or stub fallback with its reason), the generator's counters, the reader's last
+        // build (seconds, map means, texels below the flat shell), the 10-degree band rows (I1 total cover, the S0 cover by I1ColumnCover,
+        // the map's Cu and Sc) and a picture at the view.
+        private IEnumerable<ProbeWait> FieldI1Wait(S0View view, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            double t0 = Elapsed;
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.WeatherSource == WeatherStateSource.Generator, S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
+            Emit(p + "reached", scenes.Waited);
+            Emit(p + "wait_s", Elapsed - t0);
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
+            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
+            Emit(p + "readbacks", S0FieldHost.FieldI1Readbacks);
+            Emit(p + "builds", S0FieldHost.FieldI1Builds);
+            Emit(p + "fallbacks", S0FieldHost.FieldI1Fallbacks);
+            Emit(p + "alpha", S0FieldHost.FieldI1Alpha);
+            Emit(p + "build_s", S0FieldHost.FieldI1BuildSeconds);
+            Emit(p + "map_mean_cu", S0FieldHost.FieldI1MeanCu);
+            Emit(p + "map_mean_sc", S0FieldHost.FieldI1MeanSc);
+            Emit(p + "base_below_shell_texels", S0FieldHost.FieldI1BaseBelowShell);
+            string[] bands = S0FieldHost.FieldI1Bands ?? new string[0];
+            for (int i = 0; i < bands.Length; i++) Row(p + "band" + i.ToString(CultureInfo.InvariantCulture), bands[i]);
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            foreach (ProbeWait w in Picture(p, scenes.Waited ? "generator" : "stub_fallback")) yield return w;
+        }
+
+        // S0 P20 M1 (FIELD-I1-CHECK M1; memory fps-48-always-ours): rows of the windows' frame-time tail (S0FrameTail: frame_p99_ms,
+        // fps_1pct_low, frame_max_ms, frames) and of the frames that applied a field I1 build inside them (build_frames, build_frame_ms_max,
+        // build_frame_ms_mean, build_after_frame_ms_max, build_frames_over_48: an applied frame or the frame after it longer than 1 000 / 48 ms).
+        // D-FPS-3: the ordinary tail without the applied, after and staging frames (ordinary_frames, stage_frames, frame_p99_ordinary_ms),
+        // the pose's apply bar max(1 000 / 48, ordinary p99) (apply_bar_ms), the applied frames over it on the windows' clock
+        // (build_frames_over_bar), and the host's apply records inside the windows get this pose and its bar (S0ApplyLog.Attribute).
+        private void FrameTail(string p, List<G0Window> windows)
+        {
+            var starts = new List<double[]>();
+            var ms = new List<double[]>();
+            var applies = new List<double>();
+            var stages = new List<double>();
+            foreach (G0Window w in windows)
+            {
+                var s = new double[w.Frames.Length];
+                var m = new double[w.Frames.Length];
+                for (int i = 0; i < w.Frames.Length; i++)
+                {
+                    s[i] = w.Frames[i].Time;
+                    m[i] = w.Frames[i].FrameMs;
+                }
+                starts.Add(s);
+                ms.Add(m);
+                S0FieldHost.ApplyTimesBetween(w.Start, w.End, applies);
+                S0FieldHost.StageTimesBetween(w.Start, w.End, stages);
+            }
+            S0FrameTail t = S0FrameTail.Of(starts, ms, applies, stages);
+            string cell = p.TrimEnd('.');
+            int attributed = 0;
+            foreach (G0Window w in windows) attributed += S0FieldHost.ApplyLog.Attribute(w.Start, w.End, cell, t.OrdinaryP99Ms);
+            Emit(p + "ordinary_frames", t.OrdinaryFrames);
+            Emit(p + "stage_frames", t.StageFrames);
+            Emit(p + "frame_p99_ordinary_ms", t.OrdinaryP99Ms);
+            Emit(p + "apply_bar_ms", t.ApplyBarMs);
+            Emit(p + "build_frames_over_bar", t.BuildFramesOverBar);
+            Emit(p + "applies_attributed", attributed);
+            Emit(p + "frames", t.Frames);
+            Emit(p + "frame_p99_ms", t.P99Ms);
+            Emit(p + "fps_1pct_low", t.OnePercentLowFps);
+            Emit(p + "frame_max_ms", t.MaxMs);
+            Emit(p + "build_frames", t.BuildFrames);
+            Emit(p + "build_frame_ms_max", t.BuildFrameMsMax);
+            Emit(p + "build_frame_ms_mean", t.BuildFrameMsMean);
+            Emit(p + "build_after_frame_ms_max", t.AfterBuildFrameMsMax);
+            Emit(p + "build_frames_over_48", t.BuildFramesOver48);
         }
 
         // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
@@ -645,12 +766,58 @@ namespace ReDefinition.Atmospheres
             Emit(p + "generator_snapshots", S0FieldHost.GeneratorSnapshots);
             Emit(p + "generator_pack_overflows", S0FieldHost.GeneratorPackOverflows);
             Emit(p + "generator_dispatch_frames", S0FieldHost.GeneratorDispatches);
+            // S0 P20: the field's I1 input over the probe's host time
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            Emit(p + "field_i1_builds", S0FieldHost.FieldI1Builds);
+            Emit(p + "field_i1_fallbacks", S0FieldHost.FieldI1Fallbacks);
+            Emit(p + "field_i1_decode_errors", S0FieldHost.FieldI1DecodeErrors);
+            Emit(p + "field_i1_build_errors", S0FieldHost.FieldI1BuildErrors);
+            // S0 P20 M1: every frame that applied a field I1 build over the host's time (also outside the pose windows), read one frame later
+            Emit(p + "field_i1_applies", S0FieldHost.FieldI1Applies);
+            Emit(p + "field_i1_apply_frames_measured", S0FieldHost.FieldI1ApplyFramesMeasured);
+            Emit(p + "field_i1_apply_frame_ms_max", S0FieldHost.FieldI1ApplyFrameMsMax);
+            Emit(p + "field_i1_apply_frame_ms_mean", S0FieldHost.FieldI1ApplyFrameMsMean);
+            Emit(p + "field_i1_after_apply_frame_ms_max", S0FieldHost.FieldI1AfterApplyFrameMsMax);
+            Emit(p + "field_i1_apply_frames_over_48", S0FieldHost.FieldI1ApplyFramesOver48);
+            // D-FPS-3: one record per apply (field_i1_apply.<n>.: cell = the pose whose windows hold it or "outside", time_s on the
+            // Stopwatch clock, ut = the weather UT, ms and after_ms = the applied frame and the frame after it, bar_ms = max(1 000 / 48, the
+            // pose's ordinary frame_p99_ms) or 1 000 / 48 outside every pose window, over = 1 when either frame is longer than the bar), and
+            // the count over the bar (the merge bar), the applies outside every pose window, the records not judged (a frame not yet
+            // measured) and those past the log's capacity
+            S0ApplyLog log = S0FieldHost.ApplyLog;
+            for (int i = 0; i < log.Records.Count; i++)
+            {
+                S0ApplyLog.Record r = log.Records[i];
+                string q = p + "field_i1_apply." + i.ToString(CultureInfo.InvariantCulture) + ".";
+                Row(q + "cell", r.Cell);
+                Emit(q + "time_s", r.TimeS);
+                Emit(q + "ut", r.Ut);
+                Emit(q + "ms", r.Ms);
+                Emit(q + "after_ms", r.AfterMs);
+                Emit(q + "bar_ms", r.BarMs);
+                Emit(q + "over", r.Over);
+            }
+            Emit(p + "field_i1_apply_records", log.Records.Count);
+            Emit(p + "field_i1_apply_frames_over_bar", log.OverBar);
+            Emit(p + "field_i1_apply_outside_poses", log.OutsideCount);
+            Emit(p + "field_i1_apply_records_unjudged", log.Unjudged);
+            Emit(p + "field_i1_apply_records_dropped", log.Dropped);
+            // APPLY HITCH: the staged apply (the staging frames before each applied frame)
+            Emit(p + "field_i1_stage_frames_measured", S0FieldHost.FieldI1StageFramesMeasured);
+            Emit(p + "field_i1_stage_frame_ms_max", S0FieldHost.FieldI1StageFrameMsMax);
+            Emit(p + "field_i1_stage_frame_ms_mean", S0FieldHost.FieldI1StageFrameMsMean);
+            Emit(p + "field_i1_stage_frames_over_48", S0FieldHost.FieldI1StageFramesOver48);
+            Emit(p + "field_i1_stage_cpu_ms_max", S0FieldHost.FieldI1StageCpuMsMax);
+            Emit(p + "field_i1_apply_cpu_ms_max", S0FieldHost.FieldI1ApplyCpuMsMax);
+            Emit(p + "field_i1_one_frame_applies", S0FieldHost.FieldI1OneFrameApplies);
             S0HostSwitch.Set(false);
             yield return ProbeWait.Frames(5);
             Emit(p + "buffer_attached", S0FieldHost.BufferAttached);
             Emit(p + "passes", S0FieldHost.LastPasses != null ? S0FieldHost.LastPasses.Length : -1);
             Row(p + "host_status", S0FieldHost.Status ?? "");
             Row(p + "generator_status_after_off", S0FieldHost.GeneratorStatus ?? "");
+            // expected "off": the input ended with the host and the stub is back in the CPU field
+            Row(p + "field_input_after_off", S0FieldHost.FieldInput ?? "");
         }
 
         // The 2 ms dummy calibrated by the proxy's timestamps (G0Probe.CalibrateDummy's method).
@@ -714,7 +881,7 @@ namespace ReDefinition.Atmospheres
             Emit("S0.pre.quality_level", QualitySettings.GetQualityLevel());
             Emit("S0.pre.eve_loaded", Loaded("EVEManager"));
             Emit("S0.pre.scatterer_loaded", Loaded("scatterer"));
-            double sv = ScaleSheet.VerticalScale(ScaleSheet.ProductVariant);
+            double sv = FieldSv();
             Emit("S0.pre.product_sv", sv);
             Emit("S0.pre.product_sv_is_base", Math.Abs(sv - S0Cells.BaseSv) < 1e-9);
             Row("S0.pre.product_sv_note", "the field product's s_v (ScaleSheet.ProductVariant " + ScaleSheet.ProductVariant + "); D-S0-BASE: W-v 3.5 is the base, 3.0 only K2d's comparison");
@@ -793,7 +960,7 @@ namespace ReDefinition.Atmospheres
                     .Text("owner", cell.Owner).Text("purpose", cell.Purpose.ToString()).Text("how", how).Text("label", label)
                     .Number("plannedSeconds", cell.PlannedSeconds).Number("seconds", seconds).Number("scenarioSeconds", clock.Scenario(Elapsed))
                     .Text("screen", Screen.width + "x" + Screen.height).Text("hostStatus", S0FieldHost.Status ?? "").Text("weatherSource", S0FieldHost.WeatherSource.ToString())
-                    .Text("tables", S0FieldHost.TablesNote ?? "").Number("productSv", ScaleSheet.VerticalScale(ScaleSheet.ProductVariant))
+                    .Text("tables", S0FieldHost.TablesNote ?? "").Number("productSv", FieldSv())
                     .Text("cloudSource", AtmospheresSettings.CloudSource.ToString()).Flag("ownClouds", AtmospheresSettings.OwnClouds);
                 if (view != null) json.Text("view", view.DataLine);
                 json.BeginArray("pictures");

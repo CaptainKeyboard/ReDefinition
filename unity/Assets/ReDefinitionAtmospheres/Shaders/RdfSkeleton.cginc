@@ -1,8 +1,8 @@
 // S0 P19 THE SKELETON ON THE GPU (HLSL twin of src/Atmospheres/Moisture/PackedSkeleton.cs, which mirrors Skeleton.Sample of P18 for ONE
 // moisture level in float). Reads one catalogue snapshot packed by RdfPack into a slot of _RdfSlots (float4 records, layout RdfPackLayout);
 // gives the level's wind (body m/s east / north), w (body m/s) and |zeta| (body 1/s). w and wind only: nothing is drawn (D-FIELD-1).
-// The SR_* and RDF_* defines are the C# constants of SkeletonReference / RdfReference / RdfPackLayout under the same names; P19's test
-// compares every define with its C# value.
+// The RDF_* defines are the C# constants of RdfReference / RdfPackLayout under the same names; the SR_* names read the body's dynamics
+// reference table from _RdfDyn (D-MOD-1 G1). P19's test compares every define and every SR_ index with its C# value.
 #ifndef RDF_SKELETON_INCLUDED
 #define RDF_SKELETON_INCLUDED
 
@@ -21,86 +21,90 @@
 #define RDF_SlotFloat4 970
 #define RDF_SlotCount 512
 
-// ---- SkeletonReference (P18)
-#define SR_ItczSeasonFactor 0.55
-#define SR_SubtropicalLatDeg 30.0
-#define SR_JetLatDeg 48.0
-#define SR_BeltSeasonFactor 0.22
-#define SR_BeltWidth2 0.06
-#define SR_SubWidth2 0.03584
-#define SR_RigidBandLoDeg 18.0
-#define SR_RigidBandHiDeg 32.0
-#define SR_PolarFadeLoDeg 70.0
-#define SR_PolarFadeHiDeg 85.0
-#define SR_TradeSteerE 7.0
-#define SR_JetSpeedE 30.0
-#define SR_JetWidthDeg 12.0
-#define SR_AirDensityE 1.15
-#define SR_TcEyewallWidth 0.3
-#define SR_TcEyeIn 0.3
-#define SR_TcEyeOut 0.8
-#define SR_TcBandStartLo 1.5
-#define SR_TcBandStartHi 2.5
-#define SR_TcSecondaryBandAmp 0.5
-#define SR_TcBandTurns 2.5
-#define SR_TcBandJetShare 0.3
-#define SR_TcInflowDeg 20.0
-#define SR_TcPressureTaper 0.3
-#define SR_EnvelopeCoreL 1.0
-#define SR_EnvelopeRingL 2.0
-#define SR_BalanceAscentE 0.02
+// ---- the body's dynamics reference table (D-MOD-1 G1): DynamicsReferenceTable.GpuPack() in _RdfDyn, set per host from the body's
+// table (no compile-time reference value). SR_<name> = RDF_D(index of <name> in DynamicsReferenceTable.GpuNames); P19's test compares
+// every index and the array size (GpuFloat4). A trailing digit is a level function's level (SR_LevelSurfaceFactor1 =
+// LevelSurfaceFactor(1)).
+float4 _RdfDyn[19];
+#define RDF_D(i) (_RdfDyn[(i) >> 2][(i) & 3])
+#define SR_ItczSeasonFactor RDF_D(0)
+#define SR_SubtropicalLatDeg RDF_D(1)
+#define SR_JetLatDeg RDF_D(2)
+#define SR_BeltSeasonFactor RDF_D(3)
+#define SR_BeltWidth2 RDF_D(4)
+#define SR_SubWidth2 RDF_D(5)
+#define SR_RigidBandLoDeg RDF_D(6)
+#define SR_RigidBandHiDeg RDF_D(7)
+#define SR_PolarFadeLoDeg RDF_D(8)
+#define SR_PolarFadeHiDeg RDF_D(9)
+#define SR_TradeSteerE RDF_D(10)
+#define SR_JetSpeedE RDF_D(11)
+#define SR_JetWidthDeg RDF_D(12)
+#define SR_AirDensityE RDF_D(13)
+#define SR_TcEyewallWidth RDF_D(14)
+#define SR_TcEyeIn RDF_D(15)
+#define SR_TcEyeOut RDF_D(16)
+#define SR_TcBandStartLo RDF_D(17)
+#define SR_TcBandStartHi RDF_D(18)
+#define SR_TcSecondaryBandAmp RDF_D(19)
+#define SR_TcBandTurns RDF_D(20)
+#define SR_TcBandJetShare RDF_D(21)
+#define SR_TcInflowDeg RDF_D(22)
+#define SR_TcPressureTaper RDF_D(23)
+#define SR_EnvelopeCoreL RDF_D(24)
+#define SR_EnvelopeRingL RDF_D(25)
+#define SR_BalanceAscentE RDF_D(26)
+#define SR_BalanceCellBlendDeg RDF_D(27)
+#define SR_McsReach RDF_D(28)
+#define SR_SquallLeadShare RDF_D(29)
+#define SR_WFrontE RDF_D(30)
+#define SR_WDryE RDF_D(31)
+#define SR_WSubE RDF_D(32)
+#define SR_WHighE RDF_D(33)
+#define SR_WBeltE RDF_D(34)
+#define SR_WTcEyewallE RDF_D(35)
+#define SR_WTcBandE RDF_D(36)
+#define SR_WTcEyeE RDF_D(37)
+#define SR_EkmanViscosityE RDF_D(38)
+#define SR_BruntE RDF_D(39)
+#define SR_CoriolisCapDeg RDF_D(40)
+#define SR_SaturationJetFactor RDF_D(41)
+#define SR_TradeLatDeg RDF_D(42)
+#define SR_TradeWidthDeg RDF_D(43)
+#define SR_WesterlySurfaceE RDF_D(44)
+#define SR_WesterlyWidthDeg RDF_D(45)
+#define SR_PolarEasterlyE RDF_D(46)
+#define SR_PolarEasterlyLatDeg RDF_D(47)
+#define SR_PolarEasterlyWidthDeg RDF_D(48)
+#define SR_TradeEquatorwardE RDF_D(49)
+#define SR_FrictionTurnDeg RDF_D(50)
+#define SR_FrictionSpeed RDF_D(51)
+#define SR_LevelSurfaceFactor0 RDF_D(52)
+#define SR_LevelSurfaceFactor1 RDF_D(53)
+#define SR_LevelSurfaceFactor2 RDF_D(54)
+#define SR_LevelSurfaceFactor3 RDF_D(55)
+#define SR_LevelJetFactor0 RDF_D(56)
+#define SR_LevelJetFactor1 RDF_D(57)
+#define SR_LevelJetFactor2 RDF_D(58)
+#define SR_LevelJetFactor3 RDF_D(59)
+#define SR_CycloneLevelAmp1 RDF_D(60)
+#define SR_CycloneLevelAmp2 RDF_D(61)
+#define SR_CycloneLevelAmp3 RDF_D(62)
+#define SR_CycloneLevelTilt1 RDF_D(63)
+#define SR_CycloneLevelTilt2 RDF_D(64)
+#define SR_CycloneLevelTilt3 RDF_D(65)
+#define SR_HighLevelAmp1 RDF_D(66)
+#define SR_HighLevelAmp2 RDF_D(67)
+#define SR_HighLevelAmp3 RDF_D(68)
+#define SR_TcLevelFactor0 RDF_D(69)
+#define SR_TcLevelFactor1 RDF_D(70)
+#define SR_TcLevelFactor2 RDF_D(71)
+#define SR_TcLevelFactor3 RDF_D(72)
+// the layout's mass-balance cells per level (SkeletonLayout.BalanceCells = RdfPackLayout.BalanceLevelFloats; structural, every body)
 #define SR_BalanceCells 4
-#define SR_BalanceCellBlendDeg 5.0
 // CycloneTemplates.BumpCut and Skeleton.HighCut (compact C1 Gaussians, P19 round 2)
 #define SK_BumpCut 6.25
 #define SK_HighCut 16.0
-#define SR_McsReach 4.0
-#define SR_SquallLeadShare 0.3
-#define SR_WFrontE 0.03
-#define SR_WDryE 0.05
-#define SR_WSubE 0.005
-#define SR_WHighE 0.008
-#define SR_WBeltE 0.004
-#define SR_WTcEyewallE 1.0
-#define SR_WTcBandE 0.3
-#define SR_WTcEyeE -0.1
-#define SR_EkmanViscosityE 10.0
-#define SR_BruntE 0.01
-#define SR_CoriolisCapDeg 12.0
-#define SR_SaturationJetFactor 2.0
-#define SR_TradeLatDeg 15.0
-#define SR_TradeWidthDeg 10.0
-#define SR_WesterlySurfaceE 7.0
-#define SR_WesterlyWidthDeg 12.0
-#define SR_PolarEasterlyE 3.0
-#define SR_PolarEasterlyLatDeg 78.0
-#define SR_PolarEasterlyWidthDeg 8.0
-#define SR_TradeEquatorwardE 2.0
-// level functions of SkeletonReference (wind levels 1, 2, 3)
-#define SR_LevelSurfaceFactor1 1.3
-#define SR_LevelSurfaceFactor2 1.0
-#define SR_LevelSurfaceFactor3 0.3
-#define SR_LevelJetFactor1 0.0
-#define SR_LevelJetFactor2 0.4
-#define SR_LevelJetFactor3 1.0
-#define SR_CycloneLevelAmp1 1.0
-#define SR_CycloneLevelAmp2 0.9
-#define SR_CycloneLevelAmp3 0.7
-#define SR_CycloneLevelTilt1 0.0
-#define SR_CycloneLevelTilt2 0.15
-#define SR_CycloneLevelTilt3 0.3
-// P20b (I1Regime.cginc): the level-0 wind and the highs' level-1 factor (the I1 heights of Skeleton.Sample)
-#define SR_LevelSurfaceFactor0 1.0
-#define SR_LevelJetFactor0 0.0
-#define SR_HighLevelAmp1 1.0
-#define SR_TcLevelFactor0 0.85
-#define SR_FrictionTurnDeg 25.0
-#define SR_FrictionSpeed 0.65
-#define SR_HighLevelAmp2 0.9
-#define SR_HighLevelAmp3 0.6
-#define SR_TcLevelFactor1 1.0
-#define SR_TcLevelFactor2 0.8
-#define SR_TcLevelFactor3 -0.15
 
 #define RDF_PI 3.14159265
 #define RDF_TWO_PI 6.28318531
