@@ -49,31 +49,48 @@ float _RdfWindow;
 // ---- the body's generator column (D-MOD-1 G2; GeneratorColumn.GpuPack): float2 (T K, ln p hPa) per node, [lat row x _RdfColumnZ + z row].
 // The rows follow A3's own breakpoints (D-MOD-2 3; GeneratorColumn.GpuAxes): _RdfColumnAxes holds the _RdfColumnLat latitude rows (rad,
 // ascending) and then the _RdfColumnZ height rows (reference m, ascending, the last = _RdfColumnTop). The twin is GeneratorColumn.
-// TemperatureKF / LnPressureF (the same binary search and bilinear operations in float).
+// TemperatureKF / LnPressureF (the same cell search and bilinear operations in float).
 StructuredBuffer<float2> _RdfColumn;
-// rows then per-base-cell start rows (GeneratorColumn.GpuAxes): [lat rows][z rows][lat starts (_RdfColumnGrid.z)][z starts (_RdfColumnGrid.w)]
+// the rows (GeneratorColumn.GpuAxes): [lat rows][z rows]
 StructuredBuffer<float> _RdfColumnAxes;
+// per base cell (k0, row k0, row k0 + 1, row k0 + 2) (GeneratorColumn.GpuCells): [lat cells (_RdfColumnGrid.z)][z cells (_RdfColumnGrid.w)]
+StructuredBuffer<float4> _RdfColumnCells;
 int _RdfColumnLat;
 int _RdfColumnZ;
 float _RdfColumnTop;
 // (latitude 1 / base step, height 1 / base step, latitude base cells, height base cells) (GeneratorColumn.GpuGrid)
 float4 _RdfColumnGrid;
+// (first latitude row, last latitude row, first height row, last height row) as float (GeneratorColumn.GpuEnds)
+float4 _RdfColumnEnds;
 
 // THE O(1) CELL (D-MOD-2 fix 1; GeneratorColumn.Cell / CellF): the cell [i, i + 1] of the ascending rows _RdfColumnAxes[off .. off + n)
-// holding x (clamped) and the fraction in it: the base cell's start row (_RdfColumnAxes[soff + b]), then the steps over the rows inside the
-// base cell (down for a rounding of b, up for the breakpoint rows); i = the largest row <= x, i <= n - 2
-void RdfColumnCell(int off, int n, int soff, int nb, float inv, float x, out int i, out float f)
+// holding x (clamped) and the fraction in it. One read of the base cell's record (k0, row k0, row k0 + 1, row k0 + 2): x in [row k0, row
+// k0 + 2) gives the cell at once; otherwise (two breakpoint rows in one base cell, a rounding of b) the steps over the rows from k0.
+// i = the largest row <= x, i <= n - 2. r0 / rn: the first and last row (_RdfColumnEnds).
+void RdfColumnCell(int off, int n, int coff, int nb, float inv, float r0, float rn, float x, out int i, out float f)
 {
-    float r0 = _RdfColumnAxes[off], rn = _RdfColumnAxes[off + n - 1];
     float c = x < r0 ? r0 : (x > rn ? rn : x);
     int b = (int)floor((c - r0) * inv);
     b = b < 0 ? 0 : (b > nb - 1 ? nb - 1 : b);
-    int k = (int)_RdfColumnAxes[soff + b];
-    [loop] while (k > 0 && _RdfColumnAxes[off + k] > c) k--;
-    [loop] while (k < n - 2 && _RdfColumnAxes[off + k + 1] <= c) k++;
+    float4 cell = _RdfColumnCells[coff + b];
+    int k = (int)cell.x;
+    float a, e;
+    if (cell.y <= c && c < cell.w)
+    {
+        bool up = c >= cell.z;
+        k += up ? 1 : 0;
+        a = up ? cell.z : cell.y;
+        e = up ? cell.w : cell.z;
+    }
+    else
+    {
+        [loop] while (k > 0 && _RdfColumnAxes[off + k] > c) k--;
+        [loop] while (k < n - 2 && _RdfColumnAxes[off + k + 1] <= c) k++;
+        a = _RdfColumnAxes[off + k];
+        e = _RdfColumnAxes[off + k + 1];
+    }
     i = k;
-    float a = _RdfColumnAxes[off + k];
-    f = (c - a) / (_RdfColumnAxes[off + k + 1] - a);
+    f = (c - a) / (e - a);
 }
 
 // the latitude cell, cached per thread (the regime's column walks and a parcel's substeps ask the same latitude many times); the cache holds
@@ -86,16 +103,28 @@ void RdfColumnLatCell(float lat, out int i, out float f)
 {
     if (lat != s_colLat)
     {
-        RdfColumnCell(0, _RdfColumnLat, _RdfColumnLat + _RdfColumnZ, (int)_RdfColumnGrid.z, _RdfColumnGrid.x, lat, s_colI, s_colF);
+        RdfColumnCell(0, _RdfColumnLat, 0, (int)_RdfColumnGrid.z, _RdfColumnGrid.x, _RdfColumnEnds.x, _RdfColumnEnds.y, lat, s_colI, s_colF);
         s_colLat = lat;
     }
     i = s_colI;
     f = s_colF;
 }
 
+// the height cell, cached per thread like the latitude cell (T and p are read at one height in pairs)
+static float s_colZ = 1e30;
+static int s_colJ = 0;
+static float s_colG = 0.0;
+
 void RdfColumnZCell(float zE, out int j, out float g)
 {
-    RdfColumnCell(_RdfColumnLat, _RdfColumnZ, _RdfColumnLat + _RdfColumnZ + (int)_RdfColumnGrid.z, (int)_RdfColumnGrid.w, _RdfColumnGrid.y, zE, j, g);
+    if (zE != s_colZ)
+    {
+        RdfColumnCell(_RdfColumnLat, _RdfColumnZ, (int)_RdfColumnGrid.z, (int)_RdfColumnGrid.w, _RdfColumnGrid.y, _RdfColumnEnds.z, _RdfColumnEnds.w,
+            zE, s_colJ, s_colG);
+        s_colZ = zE;
+    }
+    j = s_colJ;
+    g = s_colG;
 }
 
 void RdfColumnLocate(float lat, float zE, out int i, out float f, out int j, out float g)

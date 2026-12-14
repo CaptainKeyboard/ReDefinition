@@ -27,10 +27,14 @@ namespace ReDefinition.Atmospheres.BodyParameters
         // the rows: latitudes (rad, ascending, -pi/2 .. pi/2) and heights (reference m, ascending, 0 .. TopE)
         private readonly double[] latRows, zRows;
         private readonly float[] latRowsF, zRowsF;
-        // THE O(1) CELL INDEX (D-MOD-2 fix 1): per cell of the uniform base grid (1 deg, 500 m) the largest row at or below the base cell's
-        // start; the cell of x is found from floor((x - row0) / base step) and at most a few steps over the breakpoint rows inside that base
-        // cell, with the same result as a binary search (rows strictly ascending)
+        // THE O(1) CELL INDEX (D-MOD-2 fix 1): per cell of the uniform base grid (1 deg, 500 m) the largest row k0 at or below the base cell's
+        // start and the rows k0, k0 + 1, k0 + 2 (clamped to the last row) in ONE record, so the cell of x needs one read: x in [row k0, row
+        // k0 + 2) gives k0 or k0 + 1 directly (a base cell holds at most one breakpoint row on this path); otherwise (two breakpoints in one
+        // base cell, or a rounding of the base index) the steps over the rows from k0. The result is always the binary search's: the largest
+        // row <= x, at most the second-last.
         private readonly int[] latStart, zStart;
+        private readonly double[] latCellRows, zCellRows;
+        private readonly float[] latCellsF, zCellsF;
         internal readonly double LatInvStep, ZInvStep;
         private readonly float latInvStepF, zInvStepF;
         internal readonly double TopE;
@@ -66,6 +70,32 @@ namespace ReDefinition.Atmospheres.BodyParameters
             zInvStepF = (float)ZInvStep;
             latStart = Starts(latRows, LatInvStep);
             zStart = Starts(zRows, ZInvStep);
+            latCellRows = CellRows(latRows, latStart);
+            zCellRows = CellRows(zRows, zStart);
+            latCellsF = CellsF(latStart, latCellRows);
+            zCellsF = CellsF(zStart, zCellRows);
+        }
+
+        // per base cell the rows k0, k0 + 1, k0 + 2 (clamped to the last row)
+        private static double[] CellRows(double[] rows, int[] start)
+        {
+            int n = rows.Length;
+            var r = new double[3 * start.Length];
+            for (int b = 0; b < start.Length; b++)
+                for (int q = 0; q < 3; q++) r[3 * b + q] = rows[Math.Min(start[b] + q, n - 1)];
+            return r;
+        }
+
+        // the float records (k0, row k0, row k0 + 1, row k0 + 2) of the float twin and the GPU (_RdfColumnCells)
+        private static float[] CellsF(int[] start, double[] cellRows)
+        {
+            var d = new float[4 * start.Length];
+            for (int b = 0; b < start.Length; b++)
+            {
+                d[4 * b] = start[b];
+                for (int q = 0; q < 3; q++) d[4 * b + 1 + q] = (float)cellRows[3 * b + q];
+            }
+            return d;
         }
 
         // per base cell b (0 .. nb - 1) the largest row index i <= n - 2 with rows[i] <= row0 + b / inv
@@ -177,21 +207,41 @@ namespace ReDefinition.Atmospheres.BodyParameters
 
         // the cell [i, i + 1] of ascending rows holding x (clamped to the rows) and the fraction in it: the base cell's start, then the steps
         // over the rows inside it (down for a rounding of the base index, up for the breakpoint rows); i = the largest row <= x, i <= n - 2
-        private static void Cell(double[] rows, int[] start, double inv, double x, out int i, out double f)
+        private static void Cell(double[] rows, int[] start, double[] cellRows, double inv, double x, out int i, out double f)
         {
             int n = rows.Length;
             double c = x < rows[0] ? rows[0] : (x > rows[n - 1] ? rows[n - 1] : x);
             int b = (int)Math.Floor((c - rows[0]) * inv);
             b = b < 0 ? 0 : (b > start.Length - 1 ? start.Length - 1 : b);
             int k = start[b];
-            while (k > 0 && rows[k] > c) k--;
-            while (k < n - 2 && rows[k + 1] <= c) k++;
+            double r0 = cellRows[3 * b], r1 = cellRows[3 * b + 1], r2 = cellRows[3 * b + 2], a, e;
+            if (r0 <= c && c < r2)
+            {
+                if (c >= r1)
+                {
+                    k++;
+                    a = r1;
+                    e = r2;
+                }
+                else
+                {
+                    a = r0;
+                    e = r1;
+                }
+            }
+            else
+            {
+                while (k > 0 && rows[k] > c) k--;
+                while (k < n - 2 && rows[k + 1] <= c) k++;
+                a = rows[k];
+                e = rows[k + 1];
+            }
             i = k;
-            f = (c - rows[k]) / (rows[k + 1] - rows[k]);
+            f = (c - a) / (e - a);
         }
 
-        private void LatCell(double latRad, out int i, out double f) { Cell(latRows, latStart, LatInvStep, latRad, out i, out f); }
-        private void ZCell(double zE, out int j, out double g) { Cell(zRows, zStart, ZInvStep, zE, out j, out g); }
+        private void LatCell(double latRad, out int i, out double f) { Cell(latRows, latStart, latCellRows, LatInvStep, latRad, out i, out f); }
+        private void ZCell(double zE, out int j, out double g) { Cell(zRows, zStart, zCellRows, ZInvStep, zE, out j, out g); }
 
         private double Bilinear(double[] a, int i, double f, int j, double g)
         {
@@ -253,17 +303,37 @@ namespace ReDefinition.Atmospheres.BodyParameters
 
         // ---------------------------------------------------------------- the float twin (RdfTraceCommon.cginc RdfColumnCell / RdfColumn)
 
-        private static void CellF(float[] rows, int[] start, float inv, float x, out int i, out float f)
+        private static void CellF(float[] rows, float[] cells, float inv, float x, out int i, out float f)
         {
-            int n = rows.Length;
+            int n = rows.Length, nb = cells.Length / 4;
             float c = x < rows[0] ? rows[0] : (x > rows[n - 1] ? rows[n - 1] : x);
             int b = (int)Math.Floor((c - rows[0]) * inv);
-            b = b < 0 ? 0 : (b > start.Length - 1 ? start.Length - 1 : b);
-            int k = start[b];
-            while (k > 0 && rows[k] > c) k--;
-            while (k < n - 2 && rows[k + 1] <= c) k++;
+            b = b < 0 ? 0 : (b > nb - 1 ? nb - 1 : b);
+            int k = (int)cells[4 * b];
+            float r0 = cells[4 * b + 1], r1 = cells[4 * b + 2], r2 = cells[4 * b + 3], a, e;
+            if (r0 <= c && c < r2)
+            {
+                if (c >= r1)
+                {
+                    k++;
+                    a = r1;
+                    e = r2;
+                }
+                else
+                {
+                    a = r0;
+                    e = r1;
+                }
+            }
+            else
+            {
+                while (k > 0 && rows[k] > c) k--;
+                while (k < n - 2 && rows[k + 1] <= c) k++;
+                a = rows[k];
+                e = rows[k + 1];
+            }
             i = k;
-            f = (c - rows[k]) / (rows[k + 1] - rows[k]);
+            f = (c - a) / (e - a);
         }
 
         private float BilinearF(float[] a, int i, float f, int j, float g)
@@ -278,8 +348,8 @@ namespace ReDefinition.Atmospheres.BodyParameters
         {
             int i, j;
             float f, g;
-            CellF(latRowsF, latStart, latInvStepF, lat, out i, out f);
-            CellF(zRowsF, zStart, zInvStepF, zE, out j, out g);
+            CellF(latRowsF, latCellsF, latInvStepF, lat, out i, out f);
+            CellF(zRowsF, zCellsF, zInvStepF, zE, out j, out g);
             return BilinearF(tf, i, f, j, g);
         }
 
@@ -287,8 +357,8 @@ namespace ReDefinition.Atmospheres.BodyParameters
         {
             int i, j;
             float f, g;
-            CellF(latRowsF, latStart, latInvStepF, lat, out i, out f);
-            CellF(zRowsF, zStart, zInvStepF, zE, out j, out g);
+            CellF(latRowsF, latCellsF, latInvStepF, lat, out i, out f);
+            CellF(zRowsF, zCellsF, zInvStepF, zE, out j, out g);
             return BilinearF(lnpf, i, f, j, g);
         }
 
@@ -306,18 +376,28 @@ namespace ReDefinition.Atmospheres.BodyParameters
             return d;
         }
 
-        // _RdfColumnAxes: the latitude rows (rad), the height rows (reference m), then the latitude base cells' start rows and the height
-        // base cells' start rows (exact small integers), as float
+        // _RdfColumnAxes: the latitude rows (rad) then the height rows (reference m), as float (the search's slow path)
         internal float[] GpuAxes()
         {
-            var d = new float[latRowsF.Length + zRowsF.Length + latStart.Length + zStart.Length];
+            var d = new float[latRowsF.Length + zRowsF.Length];
             Array.Copy(latRowsF, d, latRowsF.Length);
             Array.Copy(zRowsF, 0, d, latRowsF.Length, zRowsF.Length);
-            int o = latRowsF.Length + zRowsF.Length;
-            for (int b = 0; b < latStart.Length; b++) d[o + b] = latStart[b];
-            o += latStart.Length;
-            for (int b = 0; b < zStart.Length; b++) d[o + b] = zStart[b];
             return d;
+        }
+
+        // _RdfColumnCells: per base cell the float4 (k0, row k0, row k0 + 1, row k0 + 2), latitude cells then height cells
+        internal float[] GpuCells()
+        {
+            var d = new float[latCellsF.Length + zCellsF.Length];
+            Array.Copy(latCellsF, d, latCellsF.Length);
+            Array.Copy(zCellsF, 0, d, latCellsF.Length, zCellsF.Length);
+            return d;
+        }
+
+        // the GPU's _RdfColumnEnds: the first and last latitude row, the first and last height row (float)
+        internal float[] GpuEnds()
+        {
+            return new[] { latRowsF[0], latRowsF[latRowsF.Length - 1], zRowsF[0], zRowsF[zRowsF.Length - 1] };
         }
 
         // the GPU's _RdfColumnGrid: (latitude 1 / base step (1/rad), height 1 / base step (1/m), latitude base cells, height base cells)

@@ -30,9 +30,9 @@ namespace ReDefinition.Atmospheres.Moisture
         // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
         private readonly Vector4[] dynVec;
         // the body's generator column (D-MOD-1 G2)
-        private ComputeBuffer column, columnAxes;
+        private ComputeBuffer column, columnAxes, columnCells;
         private readonly int columnLat;
-        private readonly Vector4 columnGrid;
+        private readonly Vector4 columnGrid, columnEnds;
         // the body's composition table (D-MOD-1 G3, _RdfComp)
         private readonly Vector4[] compVec;
         private readonly int columnZ;
@@ -73,8 +73,10 @@ namespace ReDefinition.Atmospheres.Moisture
             dynVec = RdfGridGpu.DynVectors(b);
             column = RdfGridGpu.ColumnBuffer(b);
             columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
+            columnCells = RdfGridGpu.ColumnCellsBuffer(b);
             columnLat = b.Column.LatRows;
             columnGrid = RdfGridGpu.ColumnGrid(b);
+            columnEnds = RdfGridGpu.ColumnEnds(b);
             compVec = RdfGridGpu.CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
@@ -174,8 +176,10 @@ namespace ReDefinition.Atmospheres.Moisture
             cs.SetBuffer(kernel, "_RdfHEff", heff);
             cs.SetBuffer(kernel, "_RdfColumn", column);
             cs.SetBuffer(kernel, "_RdfColumnAxes", columnAxes);
+            cs.SetBuffer(kernel, "_RdfColumnCells", columnCells);
             cs.SetInt("_RdfColumnLat", columnLat);
             cs.SetVector("_RdfColumnGrid", columnGrid);
+            cs.SetVector("_RdfColumnEnds", columnEnds);
             cs.SetInt("_RdfColumnZ", columnZ);
             cs.SetFloat("_RdfColumnTop", columnTop);
             cs.SetBuffer(kernel, "_RdfList", list);
@@ -207,14 +211,17 @@ namespace ReDefinition.Atmospheres.Moisture
             return true;
         }
 
+        // the slot buffer (the parity scene reads it back)
+        internal ComputeBuffer SlotBuffer { get { return slots; } }
+
         internal ComputeBuffer ListRh { get { return listOut; } }
         internal ComputeBuffer ListUp { get { return listUp; } }
         internal ComputeBuffer ListDebug { get { return debug; } }
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, steps, water, heff, list, debug, listOut, listUp, arrival, column, columnAxes }) if (b != null) b.Release();
-            column = columnAxes = null;
+            foreach (ComputeBuffer b in new[] { slots, steps, water, heff, list, debug, listOut, listUp, arrival, column, columnAxes, columnCells }) if (b != null) b.Release();
+            column = columnAxes = columnCells = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 if (outRh[k] != null) outRh[k].Release();

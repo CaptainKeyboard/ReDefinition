@@ -80,7 +80,9 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             StringAssert.Contains(text, "StructuredBuffer<float2> _RdfColumn;");
             StringAssert.Contains(text, "StructuredBuffer<float> _RdfColumnAxes;");
             float[] axes = Kerbin().GpuAxes(), grid = Kerbin().GpuGrid();
-            Assert.AreEqual(Kerbin().LatRows + Kerbin().ZRows + (int)grid[2] + (int)grid[3], axes.Length);
+            Assert.AreEqual(Kerbin().LatRows + Kerbin().ZRows, axes.Length);
+            Assert.AreEqual(4 * ((int)grid[2] + (int)grid[3]), Kerbin().GpuCells().Length);
+            StringAssert.Contains(text, "StructuredBuffer<float4> _RdfColumnCells;");
             StringAssert.Contains(text, "float4 _RdfColumnGrid;");
             for (int k = 1; k < Kerbin().LatRows; k++) Assert.IsTrue(axes[k] > axes[k - 1], "ascending latitude rows in float");
             for (int k = Kerbin().LatRows + 1; k < Kerbin().LatRows + Kerbin().ZRows; k++) Assert.IsTrue(axes[k] > axes[k - 1], "ascending height rows in float");
