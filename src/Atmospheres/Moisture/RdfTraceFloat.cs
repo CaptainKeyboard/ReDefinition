@@ -276,7 +276,6 @@ namespace ReDefinition.Atmospheres.Moisture
                 LatLon(pn, out latN, out lonN);
                 float hN = HEff(latN, lonN) * Sv;
                 float zN = z - aw * Sv * h;
-                if (aw < 0f && z - hN < (float)RdfReference.BlDepthE) zN = z;
                 zN = Math.Min(Math.Max(zN, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
                 float zMid = 0.5f * (z + zN);
                 float hM = HEff(latM, lonM) * Sv;

@@ -495,10 +495,7 @@ void RdfGridTrace(uint3 id : SV_DispatchThreadID)
         RdfLatLon(s.pm, latM, lonM);
         RdfLatLon(pn, latN, lonN);
         float hN = RdfHEffAt(latN, lonN) * Sv;
-        // P21C: the inversion holds the boundary layer (RdfTrace)
-        float zN0 = s.z - aww * Sv * h;
-        if (aww < 0.0 && s.z - hN < RDF_BlDepthE) zN0 = s.z;
-        float zN = min(max(zN0, max(hN, 0.0)), RDF_TropopauseE);
+        float zN = min(max(s.z - aww * Sv * h, max(hN, 0.0)), RDF_TropopauseE);
         float zMid = 0.5 * (s.z + zN);
         float hM = RdfHEffAt(latM, lonM) * Sv;
         float beta = 1.0 - RdfSmooth(RDF_BlDepthE, RDF_BlDepthE + RDF_BlEdgeE, zMid - hM);

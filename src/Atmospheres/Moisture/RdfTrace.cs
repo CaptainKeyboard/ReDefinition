@@ -186,11 +186,6 @@ namespace ReDefinition.Atmospheres.Moisture
                     LatLon(pn, out latN, out lonN);
                     double hN = f.HEffAt(latN, lonN) * sv;
                     double zN = z - w2 * sv * h;
-                    // THE INVERSION HOLDS THE BOUNDARY LAYER (P21C): large-scale subsidence does not carry free-tropospheric air into the
-                    // mixed layer; the inversion is held against it by entrainment (Wood 2012, MWR 140, p. 2407, z_i^eq = w_e / D), whose
-                    // drying the diagnosis applies (Wood and Bretherton 2004's alpha_q). So a parcel inside the boundary layer (below
-                    // BlDepthE over the ground) is not moved down by subsidence; ascent lifts it out as before.
-                    if (w2 < 0.0 && z - hN < RdfReference.BlDepthE) zN = z;
                     zN = Math.Max(zN, Math.Max(hN, 0.0));
                     if (zN > RdfReference.TropopauseE) zN = RdfReference.TropopauseE;
                     // the source over the interval, at the midpoint's surface and the mean height
