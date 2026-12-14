@@ -58,8 +58,8 @@ namespace ReDefinition.Atmospheres.DensityField
 
         internal static MarchCamera Pose(string name, double shellTopM)
         {
-            return Pose(name, shellTopM, ReDefinition.Atmospheres.BodyParameters.ScaleSheet.VerticalScale(
-                ReDefinition.Atmospheres.BodyParameters.ScaleSheet.ProductVariant));
+            // the home body's s_v from its I6 record (BodyWeather.DefaultSv, D-MOD-1 G4)
+            return Pose(name, shellTopM, ReDefinition.Atmospheres.BodyParameters.BodyWeather.DefaultSv);
         }
 
         internal static MarchCamera Pose(string name, double shellTopM, double sv)

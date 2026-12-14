@@ -146,7 +146,7 @@ namespace ReDefinition.Atmospheres
                                       + cell.PlannedSeconds.ToString("0", CultureInfo.InvariantCulture) + " s planned, " + clock.SecondsLeft(Elapsed).ToString("0", CultureInfo.InvariantCulture) + " s left)");
                 yield break;
             }
-            S0View view = cell.ViewId != null ? S0Views.Resolve(cell.ViewId, ShellTopM(), ScaleSheet.VerticalScale(ScaleSheet.ProductVariant)) : null;
+            S0View view = cell.ViewId != null ? S0Views.Resolve(cell.ViewId, ShellTopM(), FieldSv()) : null;
             S0Admit admit = S0Admission.Admit(cell.Purpose, view != null && view.OverStub && S0FieldHost.WeatherSource == WeatherStateSource.Unknown
                 ? WeatherStateSource.PaintedStub : S0FieldHost.WeatherSource);
             cellRows.Clear();
@@ -234,6 +234,13 @@ namespace ReDefinition.Atmospheres
         {
             double top = S0FieldHost.RegionTopM;
             return double.IsNaN(top) ? 344.7 : top;
+        }
+
+        // the field's s_v: the built field's sheet (the home body's I6 s_v, D-MOD-1 G4), before the build the resolver's default
+        private static double FieldSv()
+        {
+            FieldBuild b = S0FieldHost.Built;
+            return b != null && b.Stub != null ? b.Stub.Sheet.Sv : BodyWeather.DefaultSv;
         }
 
         // --- the cells -------------------------------------------------------------------------------------------------------------------
@@ -874,7 +881,7 @@ namespace ReDefinition.Atmospheres
             Emit("S0.pre.quality_level", QualitySettings.GetQualityLevel());
             Emit("S0.pre.eve_loaded", Loaded("EVEManager"));
             Emit("S0.pre.scatterer_loaded", Loaded("scatterer"));
-            double sv = ScaleSheet.VerticalScale(ScaleSheet.ProductVariant);
+            double sv = FieldSv();
             Emit("S0.pre.product_sv", sv);
             Emit("S0.pre.product_sv_is_base", Math.Abs(sv - S0Cells.BaseSv) < 1e-9);
             Row("S0.pre.product_sv_note", "the field product's s_v (ScaleSheet.ProductVariant " + ScaleSheet.ProductVariant + "); D-S0-BASE: W-v 3.5 is the base, 3.0 only K2d's comparison");
@@ -953,7 +960,7 @@ namespace ReDefinition.Atmospheres
                     .Text("owner", cell.Owner).Text("purpose", cell.Purpose.ToString()).Text("how", how).Text("label", label)
                     .Number("plannedSeconds", cell.PlannedSeconds).Number("seconds", seconds).Number("scenarioSeconds", clock.Scenario(Elapsed))
                     .Text("screen", Screen.width + "x" + Screen.height).Text("hostStatus", S0FieldHost.Status ?? "").Text("weatherSource", S0FieldHost.WeatherSource.ToString())
-                    .Text("tables", S0FieldHost.TablesNote ?? "").Number("productSv", ScaleSheet.VerticalScale(ScaleSheet.ProductVariant))
+                    .Text("tables", S0FieldHost.TablesNote ?? "").Number("productSv", FieldSv())
                     .Text("cloudSource", AtmospheresSettings.CloudSource.ToString()).Flag("ownClouds", AtmospheresSettings.OwnClouds);
                 if (view != null) json.Text("view", view.DataLine);
                 json.BeginArray("pictures");

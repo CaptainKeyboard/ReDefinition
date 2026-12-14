@@ -141,7 +141,7 @@ namespace ReDefinition.WeatherPlayer
             double u0 = ArgD("-fiUt", 12445200.0), alphaArg = Math.Max(0.0, Math.Min(0.999, ArgD("-fiAlpha", 0.5)));
             double weatherUt = Math.Floor(u0 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds + alphaArg * RateClasses.LatticeSeconds;
             Sink.Info("fi.weather_ut", weatherUt);
-            var body = new SkeletonBody(sheet, S0FieldQueryCostScene.HomeRadiusM, 0.0, KerbinYear, S0FieldHostSeed, raster);
+            var body = new SkeletonBody(sheet, S0FieldQueryCostScene.HomeRadiusM, 0.0, KerbinYear, S0FieldHostSeed, raster, true, P20SceneCommon.HomeWeather(sheet));
             using (var host = new GeneratorI1Host(rdfCs, regCs, body, lv))
             {
                 var feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, StubPlace.HomeRadiusM, lv);

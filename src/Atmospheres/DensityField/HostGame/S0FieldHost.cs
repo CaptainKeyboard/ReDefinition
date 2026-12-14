@@ -127,8 +127,21 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double year = home.orbit != null ? home.orbit.period : 0.0;
                 try
                 {
-                    var body = new SkeletonBody(stub.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster);
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(stub.Sheet));
+                    // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
+                    BodyWeather weather = BodyWeather.Resolve(new GeneratorFacts
+                    {
+                        RadiusM = home.Radius, SiderealDayS = home.rotationPeriod, SurfacePressureKpa = home.atmospherePressureSeaLevel,
+                        HasSolidSurface = home.hasSolidSurface, HasOcean = home.ocean, Surface = surfaceProfile,
+                    });
+                    // G3 (composition / dynamics) and D-MOD-2 (the GPU slot ring): refused by name, the status row says why
+                    if (weather.Refusal != null || weather.GpuRefusal != null)
+                    {
+                        SayGenerator(weather.StatusRow);
+                        return;
+                    }
+                    // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
+                    var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
+                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet));
                     SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
                 }
                 catch (Exception e)
@@ -473,18 +486,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 case Phase.Terrain:
                     // S0 P11, D10 gate: no weather of the home body before its terrain raster (and h_eff) exists; its raster hash enters the
                     // definition hash and through it the tables' key (D-TABLES-1)
-                    if (!TerrainRasterModule.HomeReady)
+                    // D-MOD-1 G5: a body WITHOUT a surface has no raster and never gets one; "absent is valid" (P2-v4 C9), so the gate passes it
+                    // without a raster (TerrainGate) instead of waiting forever (audit K13)
+                    TerrainRasterModule.BodyRaster t = TerrainRasterModule.HomeState;
+                    TerrainGateState gate = TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean), TerrainRasterModule.HomeReady,
+                        t != null && t.Stage == TerrainRasterModule.Stage.Failed);
+                    if (gate == TerrainGateState.Fail)
                     {
-                        TerrainRasterModule.BodyRaster t = TerrainRasterModule.HomeState;
-                        if (t != null && t.Stage == TerrainRasterModule.Stage.Failed)
-                        {
-                            Fail("the home body's terrain raster failed (" + t.Note + "): no weather (D10 gate)");
-                            return;
-                        }
+                        Fail("the home body's terrain raster failed (" + t.Note + "): no weather (D10 gate)");
+                        return;
+                    }
+                    if (gate == TerrainGateState.Wait)
+                    {
                         Say("on, waiting for the home body's terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")");
                         return;
                     }
-                    StartWorker(surfaceProfile, TerrainRasterModule.HomeState.RasterHash, TerrainRasterModule.HomeState.Raster);
+                    if (gate == TerrainGateState.GoWithoutSurface) StartWorker(surfaceProfile, 0UL, null);
+                    else StartWorker(surfaceProfile, t.RasterHash, t.Raster);
                     phase = Phase.Building;
                     break;
                 case Phase.Building:
@@ -518,7 +536,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 try
                 {
                     // S0 P20 R3: the build's inputs in one record, the same steps as the tables warm-up (FieldBuildInputs: sheet, stub,
-                    // definition hash), written into the tables folder so that the runner's warm-up builds the game's key
+                    // definition hash), written into the tables folder so that the runner's warm-up builds the game's key; the sheet carries
+                    // the body's s_v from I6 (FieldBuildInputs.Sheet -> BodyWeather.SheetOf, D-MOD-1 G4)
                     var inputs = new FieldBuildInputs
                     {
                         RadiusM = radius, SiderealDayS = day, Solid = solid, Ocean = ocean, SurfaceKpa = kpa,

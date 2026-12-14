@@ -35,8 +35,8 @@ namespace ReDefinition.Atmospheres.DensityField
         // (FS7-FS12's 19.53125 m) at the s_v it was chosen at (3.0), i.e. 58.59375 reference m, / the product's s_v (ScaleSheet.ProductVariant;
         // the host uploads it as _FsLvGrid.x). At s_v 3.5: 16.74 m. The knob fields of other sheets keep the product's light lengths (named).
         internal const float VoxelDesignM = 19.53125f, VoxelDesignSv = 3f;
-        internal static readonly float VoxelM0 = (float)(VoxelDesignM * VoxelDesignSv /
-            ReDefinition.Atmospheres.BodyParameters.ScaleSheet.VerticalScale(ReDefinition.Atmospheres.BodyParameters.ScaleSheet.ProductVariant));
+        // the home body's s_v from its I6 record (BodyWeather.DefaultSv, D-MOD-1 G4; same value as before)
+        internal static readonly float VoxelM0 = (float)(VoxelDesignM * VoxelDesignSv / ReDefinition.Atmospheres.BodyParameters.BodyWeather.DefaultSv);
 
         internal readonly float ZBaseM, ZTopM;
         // the light direction (FieldLight.Direction of the sun)

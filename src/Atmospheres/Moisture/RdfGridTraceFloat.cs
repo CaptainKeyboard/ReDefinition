@@ -1,6 +1,5 @@
 using System;
 using ReDefinition.Atmospheres.Skeleton;
-using S = ReDefinition.Atmospheres.Skeleton.SkeletonReference;
 
 namespace ReDefinition.Atmospheres.Moisture
 {
@@ -19,6 +18,8 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly RdfGridRaster[] byK;
         private readonly float[] b;
         private readonly SkeletonBody body;
+        // the body's dynamics reference table (D-MOD-1 G1; the GPU's _RdfDyn holds (float) of the same values)
+        private readonly DynamicsReferenceTable S;
         private readonly float[] steps; // per step: dt, start offset
         private readonly int n;
         private readonly float window;
@@ -26,6 +27,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal RdfGridTraceFloat(SkeletonBody skeletonBody, float[] bodyConstants, RdfSchedule sch, double keyUt, Func<long, RdfGridRaster> rasters)
         {
             body = skeletonBody;
+            S = skeletonBody.Ref;
             b = bodyConstants;
             n = sch.Steps;
             steps = new float[2 * n];
@@ -44,6 +46,8 @@ namespace ReDefinition.Atmospheres.Moisture
             }
         }
 
+        // the saturation mixing ratio in the body's column (D-MOD-1 G2; RdfTraceCommon.cginc RdfQs)
+        private float Qs(float lat, float zE) { return RdfReference.SaturationQF(body.RequiredWeather, lat, zE); }
         private float Water(float la, float lo) { return (float)body.WaterAt(la, lo); }
         private float HEff(float la, float lo) { return (float)body.HEffAt(la, lo); }
 
@@ -119,7 +123,7 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 int q = 4 + ic * RdfPackLayout.TcStride * 4;
                 float ccx = T[q], ccy = T[q + 1], ccz = T[q + 2];
-                if (shift != 0f) PackedSkeleton.MoveVec(b, ref ccx, ref ccy, ref ccz, shift);
+                if (shift != 0f) PackedSkeleton.MoveVec(b, S, ref ccx, ref ccy, ref ccz, shift);
                 float hsC = T[q + 4], rmwE = T[q + 5], dpE = T[q + 6], bH = T[q + 7], win = T[q + 8];
                 int bands = (int)T[q + 9];
                 float kS = T[q + 10], phi0 = T[q + 11], outer = T[q + 12], rmwM = T[q + 13], reach = T[q + 14], fAbs = T[q + 15];
@@ -144,7 +148,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 band *= Fm.SmoothStep((float)S.TcBandStartLo, (float)S.TcBandStartHi, rr / rmwM);
                 wTc += win * (eyewall + eye + (m == 2 ? (float)S.TcBandJetShare : 1f) * (float)S.WTcBandE * band);
                 float rE = rr * Sh;
-                float vBody = PackedSkeleton.Holland(rE, rmwE, bH, dpE, fAbs) * SF * taper;
+                float vBody = PackedSkeleton.Holland(rE, rmwE, bH, dpE, fAbs, (float)S.AirDensityE) * SF * taper;
                 float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
                 float tE = -cg * hsC, tN = sg * hsC;
                 float inflow = (float)S.TcInflowDeg * Fm.Deg, ci = Fm.Cos(inflow), si = Fm.Sin(inflow);
@@ -156,8 +160,9 @@ namespace ReDefinition.Atmospheres.Moisture
                 t3n += (float)S.TcLevelFactor(3) * vBody * tN;
                 float rv = rE > 100f ? rE : 100f;
                 float hv = 0.01f * rv;
-                float v0 = PackedSkeleton.Holland(rv, rmwE, bH, dpE, fAbs);
-                float dv = (PackedSkeleton.Holland(rv + hv, rmwE, bH, dpE, fAbs) - PackedSkeleton.Holland(rv - hv, rmwE, bH, dpE, fAbs)) / (2f * hv);
+                float rhoT = (float)S.AirDensityE;
+                float v0 = PackedSkeleton.Holland(rv, rmwE, bH, dpE, fAbs, rhoT);
+                float dv = (PackedSkeleton.Holland(rv + hv, rmwE, bH, dpE, fAbs, rhoT) - PackedSkeleton.Holland(rv - hv, rmwE, bH, dpE, fAbs, rhoT)) / (2f * hv);
                 zetaTc += (dv + v0 / rv) * hsC * win;
             }
             if (m == 0)
@@ -232,7 +237,7 @@ namespace ReDefinition.Atmospheres.Moisture
             float h0 = Math.Max(HEff(latA, lonA) * Sv, 0f);
             float z = m == 0 ? h0 + 1000f : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
             s.Z = Math.Min(z, (float)RdfReference.TropopauseE);
-            s.QsArr = RdfTraceFloat.Qs(latA, s.Z);
+            s.QsArr = Qs(latA, s.Z);
             s.CC = 1f;
             s.CA = 1f;
             s.CB = 0f;
@@ -272,7 +277,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     float rr = Fm.Clamp(r0 - (float)RdfReference.RhClimDrop * s.Z / (float)RdfReference.TropopauseE
                                         + (float)RdfReference.RhClimW * Fm.Tanh(wv * Sv / St / (float)RdfReference.RhClimW0E),
                         (float)RdfReference.RhClimMin, (float)RdfReference.RhClimMax);
-                    float q = Math.Min(s.CC, s.CA * rr * RdfTraceFloat.Qs(s.Lat, s.Z) + s.CB);
+                    float q = Math.Min(s.CC, s.CA * rr * Qs(s.Lat, s.Z) + s.CB);
                     s.Rh = q / s.QsArr;
                     s.Phase = PhaseDone;
                     return true;
@@ -352,7 +357,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 }
                 if (!apply) continue;
                 float h = s.H;
-                s.CC = Math.Min(s.CC, s.CA * RdfTraceFloat.Qs(s.Lat, s.Z) + s.CB);
+                s.CC = Math.Min(s.CC, s.CA * Qs(s.Lat, s.Z) + s.CB);
                 V k2 = Carry(s.Pm, s.P, Tangent(s.Pm, awe, awn));
                 V pn = Move(s.P, k2, -h, R);
                 float latM, lonM, latN, lonN;
@@ -366,7 +371,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 float beta = 1f - Fm.SmoothStep((float)RdfReference.BlDepthE, (float)(RdfReference.BlDepthE + RdfReference.BlEdgeE), zMid - hM);
                 float a = Fm.Exp(-beta * h / tau);
                 float rhEq = (float)RdfReference.RhEqLand + (float)(RdfReference.RhEqWater - RdfReference.RhEqLand) * Fm.Clamp(Water(latM, lonM), 0f, 1f);
-                float bb = (1f - a) * rhEq * RdfTraceFloat.Qs(latM, zMid);
+                float bb = (1f - a) * rhEq * Qs(latM, zMid);
                 s.CB = s.CA * bb + s.CB;
                 s.CA = s.CA * a;
                 s.P = pn;

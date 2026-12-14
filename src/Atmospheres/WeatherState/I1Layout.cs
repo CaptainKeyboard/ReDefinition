@@ -29,6 +29,9 @@ namespace ReDefinition.Atmospheres.WeatherState
         internal const int Genera = 10;
         internal const int RecordBytes = 118;
         internal const int StrideBytes = 120;
+        // THE PARTICLE CLASS (D-MOD-1 G3; I2 "particle class"): one byte per texel in the first of the stride's two pad bytes, so the record's
+        // 118 bytes and the 120 B stride are unchanged; BodyParameters.ParticleClass (water = 0: a water body's keyframes keep their bits)
+        internal const int ParticleClassOffset = RecordBytes;
         internal const float TauMin = 0.1f, TauMax = 400f;
         // WindProfile's level heights, reference-equivalent metres above h_eff (body = / s_v)
         internal static readonly double[] WindHeightsRefM = { 10.0, 1000.0, 3000.0, 9000.0 };
@@ -137,9 +140,11 @@ namespace ReDefinition.Atmospheres.WeatherState
 
         // ---------------------------------------------------------------- pack / unpack
 
-        // Writes one record at dst[offset .. offset + RecordBytes) (the 2 pad bytes of the stride are the caller's).
+        // Writes one record at dst[offset .. offset + RecordBytes) and, where dst holds the stride, the particle class at
+        // ParticleClassOffset (the last pad byte stays the caller's).
         internal static void Pack(I1Record r, byte[] dst, int offset)
         {
+            if (offset + ParticleClassOffset < dst.Length) dst[offset + ParticleClassOffset] = r.ParticleClass;
             for (int g = 0; g < Genera; g++)
             {
                 PutHalf(dst, offset + BaseOffset + 2 * g, r.BaseM[g]);
@@ -156,6 +161,7 @@ namespace ReDefinition.Atmospheres.WeatherState
         internal static I1Record Unpack(byte[] src, int offset)
         {
             var r = new I1Record();
+            if (offset + ParticleClassOffset < src.Length) r.ParticleClass = src[offset + ParticleClassOffset];
             for (int g = 0; g < Genera; g++)
             {
                 r.BaseM[g] = GetHalf(src, offset + BaseOffset + 2 * g);
@@ -195,6 +201,8 @@ namespace ReDefinition.Atmospheres.WeatherState
         internal readonly float[] TauE = new float[I1Layout.Genera];
         internal readonly float[] Halves = new float[I1Layout.HalfScalars.Length];
         internal readonly float[] Bytes = new float[I1Layout.ByteScalars.Length];
+        // the texel's particle class (BodyParameters.ParticleClass; I1Layout.ParticleClassOffset)
+        internal byte ParticleClass;
 
         internal float this[string name]
         {

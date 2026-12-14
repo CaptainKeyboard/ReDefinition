@@ -171,7 +171,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             // (t - t_k) and (t_{k+1} - t) in double (P2-v4 6: "reduced in double on the CPU"), within the bracket
             double dtA = alpha * dk, dtB = (1.0 - alpha) * dk;
             int nx = map.Nx, ny = map.Ny;
-            float hb = terrain != null ? terrain.BlendDepthM : FieldVerticalMap.StubBlendDepthM(types, groundM, ScaleSheet.VerticalScale(ScaleSheet.ProductVariant));
+            float hb = terrain != null ? terrain.BlendDepthM : FieldVerticalMap.StubBlendDepthM(types, groundM, BodyWeather.DefaultSv);
             float[] vals = buffers != null && buffers.Values != null && buffers.Values.Length == nx * ny * FieldVerticalMap.Channels
                 ? buffers.Values : FieldVerticalMap.NewValues(map);
             if (buffers != null) buffers.Values = vals;

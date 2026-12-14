@@ -18,6 +18,20 @@ namespace ReDefinition.WeatherPlayer
     // the home raster of -terrainDir (the game's PluginData/terrain or the runner's store), derived for the sheet; null without it
     internal static class P20SceneCommon
     {
+        // D-MOD-1 G2: the generator's column is the body's A3 column from the game's daily-mean sea-level temperature per latitude. The
+        // home body's profile of the G0 census dump (tests/data/census/dumps/full-facts-Kerbin.json, -90..90 every 10 deg; the same numbers
+        // as ScaleSheetAndColumnTests.HomeSurfaceK), so the scenes' CPU twins and GPU read the game host's column.
+        private static readonly double[] HomeSurfaceK =
+        {
+            240.65000000000003, 246.36, 256.913, 262.157875, 267.99875000000003, 278, 294.76, 299.763, 305.41725, 309.65,
+            305.41725, 299.763, 294.76, 278, 267.99875000000003, 262.157875, 256.913, 246.36, 240.65000000000003,
+        };
+
+        internal static BodyWeather HomeWeather(ScaleSheet sheet)
+        {
+            return BodyWeather.FromSurface(new SurfaceTemperatureProfile(HomeSurfaceK), DynamicsReferenceTable.For(sheet.Reference).TroposphereE);
+        }
+
         internal static TerrainRaster Raster(ScaleSheet sheet)
         {
             string path = TerrainRasterCache.HomeFile(WeatherPass.Argument("-terrainDir"));
@@ -52,7 +66,7 @@ namespace ReDefinition.WeatherPlayer
             ScaleSheet sheet = ScaleSheet.ForHomeBody(KerbinRadius, KerbinSiderealDay, true, true, 101.325, ScaleSheet.ProductVariant);
             TerrainRaster raster = P20SceneCommon.Raster(sheet);
             Sink.Info("p20.raster_loaded", raster != null ? 1 : 0);
-            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster);
+            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster, true, P20SceneCommon.HomeWeather(sheet));
             var sk = new Skeleton(body);
             double lv = CoverUnion.DecorrelationLengthM(sheet);
             var uts = new List<double>();
