@@ -141,6 +141,8 @@ namespace ReDefinition.WeatherPlayer
         private FieldShaders cs;
         // kMarch, kFill: the bound field's march and light-fill kernels (Bind)
         private int kMarch, kAccum, kProbe, kDump, kFill, kLightProbe;
+        // S0 P20 L4-2 the sink of March's per-pixel iterations (kept for the process: the scene has many exits)
+        private static RenderTexture itersSink;
         // FS8 (1): the product march with the light's counters (MarchLightCount, define FS_LIGHT_COUNT; not timed)
         private int kMarchCount;
         // the march kernels: March (the dome N), MarchFs5 (knob fs5form), MarchFs7Form (knob fs7form)
@@ -244,6 +246,14 @@ namespace ReDefinition.WeatherPlayer
             kFill = kFillProduct;
             kLightProbe = cs.FindKernel(FieldShaders.Product, "LightProbe");
             kMarchCount = cs.FindKernel(FieldShaders.Product, "MarchLightCount");
+            // S0 P20 L4-2: March writes each pixel's loop iterations for the host's lane gate into _MarchIters; here bound to a 1 x 1 sink (the
+            // writes outside it are dropped), never read
+            if (itersSink == null)
+            {
+                itersSink = new RenderTexture(1, 1, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear) { enableRandomWrite = true, name = "fs8 iterations sink" };
+                itersSink.Create();
+            }
+            cs.SetTexture(kMarchN6, "_MarchIters", itersSink);
             comp = new Material(compShader);
             bg = new Material(bgShader);
 

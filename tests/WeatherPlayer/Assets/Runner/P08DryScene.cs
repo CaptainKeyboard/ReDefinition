@@ -181,7 +181,7 @@ namespace ReDefinition.WeatherPlayer
                 SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
             place = FieldHostFrame.PlaceOn(StubPlace.HomeRadiusM);
             renderer.Bind(field, place, noise, ceiling);
-            core = new FieldHostFrame(place, FieldHostFrame.RegionOf(field, place, stub.HEffM), FieldHostFrame.ProductSettings(), CoverUnion.DecorrelationLengthM(sheet));
+            core = new FieldHostFrame(place, FieldHostFrame.RegionOf(field, place, stub.HEffM), FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), CoverUnion.DecorrelationLengthM(sheet));
             topM = core.Region.TopM;
             MarchCamera pose = S0Views.Camera(S0Views.V5StubNadir, topM, ScaleSheet.VerticalScale(ScaleSheet.ProductVariant));
             int frames = 0;

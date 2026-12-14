@@ -17,7 +17,8 @@ guard; any FAIL refuses the run. A run, inside the GPU lock (tools/gpu_lock.py, 
 
   1. refuses while KSP_x64 runs (every start is written to MAINREPO/.local/work/atmo-series-starts.jsonl);
   2. builds src/ReDefinition.csproj of THIS worktree in the configuration of the definition ("configuration": "Debug" by default,
-     "Release" for a series whose rows are Release limits, such as K-W3a with the audio CPU budget; the report names the
+     "Release" for a series whose rows are Release limits, such as K-W3a with the audio CPU budget; a start may carry its own
+     "configuration" over the series', e.g. K-S0's k20 with its fps rows; the selected starts must agree; the report names the
      configuration that ran) with the default deploy into the KSP folder (and, for a series with
      "bundle": true, the shader bundle through tools/build_atmospheres_bundle.ps1 inside the unity lock; a missing bundle refuses
      the run), then compares the deployed DLLs
@@ -853,6 +854,16 @@ def start_selected(only_start, sid):
     return only_start is None or sid in [x.strip() for x in only_start.split(",")]
 
 
+def run_configuration(defn, starts):
+    """The build configuration of a run: a start's own "configuration" over the series' (default Debug). The run builds once, so the
+    selected starts must agree; returns (configuration, None) or (None, the refusal text)."""
+    configs = sorted({s.get("configuration", defn.get("configuration", "Debug")) for s in starts})
+    if len(configs) > 1:
+        return None, "the selected starts ask for different build configurations (%s); run them separately" % ", ".join(
+            "%s %s" % (s["id"], s.get("configuration", defn.get("configuration", "Debug"))) for s in starts)
+    return (configs[0] if configs else defn.get("configuration", "Debug")), None
+
+
 def build_command(repo, ksp, dotnet, configuration="Debug"):
     """The command line of the build with deploy, in the given configuration."""
     return [dotnet, "build", os.path.join(repo, "src", "ReDefinition.csproj"), "-c", configuration, "-nologo", "-v:minimal",
@@ -1019,14 +1030,20 @@ def tables_into_game(store, ksp):
     return copied
 
 
+FIELD_INPUTS_FILE = "field-inputs.txt"  # S0 P20 R3: the game host's build inputs (FieldBuildInputs.RecordFile), the warm-up's inputs
+
+
 def tables_back_to_store(ksp, store):
-    """Copies a table file the game wrote (a miss in the game) into the store, before the snapshot removes it. Returns the names copied."""
+    """Copies a table file the game wrote (a miss in the game) and its key trace (field-tables-<key>.key.txt) into the store, before the
+    snapshot removes them; S0 P20 R3: and the game's build inputs record (field-inputs.txt, the newest replaces the stored one), from which
+    the next warm-up builds the game's key. Returns the names copied."""
     src = os.path.join(ksp, *FIELD_TABLES_REL.split("/"))
     copied = []
     if not os.path.isdir(src):
         return copied
     for name in sorted(os.listdir(src)):
-        if name.startswith("field-tables-") and name.endswith(".bin") and not os.path.exists(os.path.join(store, name)):
+        new_file = name.startswith("field-tables-") and (name.endswith(".bin") or name.endswith(".key.txt"))
+        if (new_file and not os.path.exists(os.path.join(store, name))) or name == FIELD_INPUTS_FILE:
             os.makedirs(store, exist_ok=True)
             shutil.copy2(os.path.join(src, name), os.path.join(store, name))
             copied.append(name)
@@ -1196,7 +1213,10 @@ class Runner:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.now()))
         out_dir = os.path.join(self.repo, "build", "atmo-series")
         os.makedirs(out_dir, exist_ok=True)
-        self.configuration = defn.get("configuration", "Debug")
+        configuration, refusal = run_configuration(defn, starts)
+        if refusal:
+            raise Refusal(refusal)
+        self.configuration = configuration
         self.log("build: configuration %s" % self.configuration)
         # The run's phases before the first game start; the first start's record carries them, so that its table is the whole story.
         run_phases = list(self.lead_phases)
@@ -1710,6 +1730,10 @@ def _selftest():
         release_command = build_command("wt", "ksp", "dotnet", "Release")
         check("the build command carries the configuration of the definition", release_command[release_command.index("-c") + 1] == "Release"
               and build_command("wt", "ksp", "dotnet")[release_command.index("-c") + 1] == "Debug")
+        cdef = {"configuration": "Debug"}
+        check("a start's own configuration wins over the series'", run_configuration(cdef, [{"id": "a", "configuration": "Release"}]) == ("Release", None)
+              and run_configuration({}, [{"id": "a"}]) == ("Debug", None) and run_configuration({"configuration": "Release"}, [{"id": "a"}]) == ("Release", None))
+        check("starts that disagree on the configuration are refused", run_configuration(cdef, [{"id": "a"}, {"id": "b", "configuration": "Release"}])[0] is None)
         text = format_table("K-test", rep["table"])
         check("the table has the fixed columns", text.splitlines()[1].split() == ["metric", "value", "threshold", "result"])
 
@@ -2019,6 +2043,15 @@ def _selftest():
         back = tables_back_to_store(k15, store15)
         check("a table file the game wrote comes back into the store, the others stay", back == ["field-tables-00000000000000bb.bin"]
               and os.path.isfile(os.path.join(store15, "field-tables-00000000000000bb.bin")))
+        # S0 P20 R3: the game's build inputs record comes back every time (the newest replaces the stored one), a key trace once
+        write(os.path.join(store15, FIELD_INPUTS_FILE), "old\n")
+        write(os.path.join(game_tables, FIELD_INPUTS_FILE), "game inputs\n")
+        write(os.path.join(game_tables, "field-tables-00000000000000bb.key.txt"), "key bb\n")
+        back2 = tables_back_to_store(k15, store15)
+        with open(os.path.join(store15, FIELD_INPUTS_FILE), "r", encoding="utf-8") as f:
+            inputs_now = f.read()
+        check("the game's build inputs record replaces the store's, its key trace comes back once",
+              back2 == [FIELD_INPUTS_FILE, "field-tables-00000000000000bb.key.txt"] and inputs_now == "game inputs\n", "%s %r" % (back2, inputs_now))
         # S0 P11: the terrain store in and out (a rebuilt file replaces the stored one; an unchanged one is not copied)
         tstore15 = os.path.join(root, "tstore15")
         write(os.path.join(tstore15, "terrain-Home.bin"), b"raster v1", True)

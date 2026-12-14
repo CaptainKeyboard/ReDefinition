@@ -7,5 +7,7 @@ unity/Assets/ReDefinitionAtmospheres/**/CloudMarch.cginc
 # split 12-05 (FS1): the geometry and the loop of the march, shared with FS1's density field
 unity/Assets/ReDefinitionAtmospheres/**/CloudMarchCore.cginc
 unity/Assets/ReDefinitionAtmospheres/**/CloudMarchLoop.cginc
+# S0 P20 L4-2: the loop's body, included by the march and the lane-compacted march
+unity/Assets/ReDefinitionAtmospheres/**/CloudMarchLoopBody.cginc
 unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresMarch.compute
 unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresComposite.shader

@@ -153,11 +153,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             frame = index;
         }
 
-        // FieldScene.Fs3Settings: the product march settings (FS3 N_max 256, one re-query, 1.5 m in-cloud floor, FS18's clear floor and
-        // early termination from FieldCost, 8 remainder samples).
-        internal static MarchSettings ProductSettings()
+        // The quality tiers by the numeric value of ReDefinition.Core.QualityTier (0 Auto, 1 Low, 2 Medium, 3 High, 4 Ultra, 5 Max); ints
+        // here because the weather player links this file without the tier enum. Reference: the tier whose N_max is FS3's 256 (FieldScene.Fs3Settings),
+        // which the player's FS3-reference scenes and the frame-core tests run.
+        internal const int TierAuto = 0, TierLow = 1, TierMedium = 2, TierHigh = 3, TierUltra = 4, TierMax = 5, ReferenceTier = TierHigh;
+
+        // P4-v4 L4-6 / WP10 / C13: N_max, the only F4 tier knob, per quality tier. Medium 192 (owner decision D-FPS-2, 2026-12-14: closes the
+        // 48 fps gap of flight_20km and low_above on the A4500; accepted cost the far-band grey smear of distant holes in low_above). Low
+        // 192 as well (Claude (D-FPS-4), not an owner decision: a lower tier is never slower than Medium). P4-v4 names no value for the other
+        // tiers; High and above keep the product's 256 (FS3). Auto is read as Medium, as TierRows.For reads it.
+        internal const float NMaxProduct = 256f, NMaxMedium = 192f;
+
+        internal static float NMaxForTier(int tier)
         {
-            return new MarchSettings { MinStepM = 1.5f, ClearFloorM = FieldCost.ClearFloorM, CapSamples = 8f, NMax = 256f, Requeries = 1f, TMin = FieldCost.TMin };
+            return tier == TierMedium || tier == TierAuto || tier == TierLow ? NMaxMedium : NMaxProduct;
+        }
+
+        // FieldScene.Fs3Settings at the tier's N_max: the product march settings (one re-query, 1.5 m in-cloud floor, FS18's clear floor
+        // and early termination from FieldCost, 8 remainder samples; N_max from NMaxForTier, FS3's 256 at ReferenceTier).
+        internal static MarchSettings ProductSettings(int tier)
+        {
+            return new MarchSettings { MinStepM = 1.5f, ClearFloorM = FieldCost.ClearFloorM, CapSamples = 8f, NMax = NMaxForTier(tier), Requeries = 1f, TMin = FieldCost.TMin };
         }
 
         // FieldScene.Region: the occupied region of the stub field (the types' [base, top], a sphere over the map's half diagonal about the
@@ -303,6 +319,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // stand in its frame and LayCentre compares the camera with the real volume top above it
         internal Terrain.FieldVerticalMap Vertical;
 
+        // S0 P20 (FieldI1Reader through FieldHostRenderer.UpdateWeather): the weather input changed (the map's covers, the vertical map's
+        // frame or the volume's z range): the next frame without a running re-lay starts one (the drawn volume stays drawn until it is
+        // complete, as for any re-lay).
+        private bool relayAsked;
+
+        internal void RequestRelay()
+        {
+            relayAsked = true;
+        }
+
         // Plans this frame's fill and draw for the camera, the field's z range and the sun (place frame).
         internal void Next(MarchCamera cam, PlaceFrame place, float zb, float zt, float sunE, float sunN, float sunU)
         {
@@ -314,11 +340,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 float window = FieldLightVolume.GridN * FieldLightVolume.VoxelOf(0);
                 // against the drawn lay's CENTRE (P07-CHECK note 1: the lay's CameraX / Y hold the camera's chart point, km behind the centre
                 // for views from above the layer)
-                bool need = drawLay == null
+                bool need = drawLay == null || relayAsked
                             || Math.Abs(cx - drawCx) + Math.Abs(cy - drawCy) >= MoveShare * window
                             || (double)drawSunE * sunE + (double)drawSunN * sunN + (double)drawSunU * sunU < RelaySunCos;
                 if (need)
                 {
+                    relayAsked = false;
                     double camX, camY, camZ;
                     place.Chart(cam.Position, out camX, out camY, out camZ);
                     fillLay = new FieldLightVolume(cx, cy, zb, zt, sunE, sunN, sunU) { CameraX = (float)camX, CameraY = (float)camY, Vertical = Vertical };
@@ -391,6 +418,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             fillLay = null;
             drawIdx = -1;
             DrawVolume = -1;
+            relayAsked = false;
         }
 
         // S0 P09 (I11-S): the schedule's whole state between two frames (the lays' centres, suns, camera points and volumes, the re-lay's
@@ -475,6 +503,29 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             double a = -0.5 * p23, b = 0.5 * (-1.0 - p22);
             near = (float)(a / (1.0 + b));
             far = (float)(a / b);
+        }
+    }
+
+    // APPLY HITCH THE STAGED UPLOAD'S ROW SLICES (FieldHostRenderer.StageWeather; engine-free for the tests): a texture of ny rows goes
+    // into the back set in Steps slices of Rows rows each (StageRows, or ny when smaller); slice k starts at row k * Rows, the last one
+    // ends at the top row (it may start below the previous slice's end: those rows are copied again with the same values).
+    internal static class WeatherStageSlices
+    {
+        internal static int Rows(int ny, int stageRows)
+        {
+            return Math.Max(1, Math.Min(stageRows, ny));
+        }
+
+        internal static int Steps(int ny, int stageRows)
+        {
+            int rows = Rows(ny, stageRows);
+            return (ny + rows - 1) / rows;
+        }
+
+        internal static int FirstRow(int step, int ny, int stageRows)
+        {
+            int rows = Rows(ny, stageRows);
+            return Math.Min(step * rows, ny - rows);
         }
     }
 }

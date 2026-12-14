@@ -5,6 +5,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.DensityField;
+using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.Sites;
 using ReDefinition.Tests.Atmospheres.B09;
 
@@ -17,12 +18,13 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
     //   dotnet test tests/ReDefinition.Tests/ReDefinition.Tests.csproj -c Release -p:DeployToGameData=false
     //     --filter "FullyQualifiedName~S0TablesWarmUp"   with REDEFINITION_S0_TABLES_DIR=<store>
     // The runner accepts exit 0 only with a fresh warm-up.txt that names a tables file standing in the store.
-    // It builds the product field exactly as the game host does (S0FieldHost's worker: ScaleSheet.ForHomeBody with the home body's numbers,
-    // StubI1.Paint at StubPlace, WeatherDefinitionPart.Compute with the home raster's hash from REDEFINITION_S0_TERRAIN_DIR (S0 P11; 0 when
-    // the store has none), FieldTables.BuildProduct into the folder), with the
-    // SurfaceTemperatureProfile filled from the G0 census dump of the game's own calls (P07: the same profile bits and definition hash as the
-    // game's thermal table, P07SurfaceTemperatureTests). A hit returns in the bakes' seconds; a miss calibrates (~255 s) and writes the file
-    // the game's host then reads. The runner copies the store into the game's PluginData/field-tables before the start.
+    // It builds the product field with the game host's own steps (S0FieldHost's worker and this class both go through FieldBuildInputs:
+    // Sheet, Stub, DefinitionHash; then FieldTables.BuildProduct into the folder) on the game's own inputs: the record the game host wrote
+    // into its tables folder (FieldBuildInputs.RecordFile; the runner keeps it in the store), with the home raster's hash from
+    // REDEFINITION_S0_TERRAIN_DIR (S0 P11). S0 P20 R3: the G0 census dump is only the stand-in without a record (its 1 mK values differ
+    // from the game's in one sample at +-50 deg, so its definition hash 4f2ef760cbbfbd8e was never the game's 3b4f9492f765616a). A hit
+    // returns in the bakes' seconds; a miss calibrates (~255 s) and writes the file the game's host then reads. The runner copies the store
+    // into the game's PluginData/field-tables before the start.
     [TestClass]
     public class S0TablesWarmUp
     {
@@ -42,24 +44,65 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 return;
             }
             Directory.CreateDirectory(dir);
-            SurfaceTemperatureProfile surface = SurfaceTemperatureFill.FromSamples(FromDump());
-            ScaleSheet sheet = ScaleSheet.ForHomeBody(HomeRadiusM, HomeRotationPeriodS, true, true, HomeSeaLevelKpa, ScaleSheet.ProductVariant);
-            StubI1 stub = StubI1.Paint(sheet, surface.ColumnAt(StubPlace.LatitudeDeg));
-            // S0 P11 (D10, D-TABLES-1): the home raster's hash from the runner's terrain store (the game's cache of an earlier start); 0 with a
-            // note when the store holds none (the first start after P11 builds the raster: its tables are a miss in the game, written back)
-            string terrainNote;
-            ulong rasterHash = TerrainRasterCache.HomeRasterHash(Environment.GetEnvironmentVariable(TerrainDirVariable), out terrainNote);
-            ulong hash = WeatherDefinitionPart.Compute(sheet, surface, rasterHash);
+            string inputsNote;
+            FieldBuildInputs inputs = Inputs(dir, Environment.GetEnvironmentVariable(TerrainDirVariable), out inputsNote);
             var watch = System.Diagnostics.Stopwatch.StartNew();
             float[] ceiling;
             string note;
-            DensityFieldSlice field = FieldTables.BuildProduct(stub, hash, dir, out ceiling, out note);
-            ulong key = FieldTables.Key(field, stub, hash);
-            string line = "S0 tables warm-up: " + note + "; " + terrainNote + "; definition hash " + hash.ToString("x16") + "; file " + Path.GetFileName(FieldTables.PathFor(dir, key))
+            ulong hash, key;
+            DensityFieldSlice field = Build(inputs, dir, out hash, out key, out ceiling, out note);
+            // the warm-up's key trace (compare with the game's field-tables-<key>.key.txt when a start misses)
+            FieldTables.WriteKeyTrace(Path.Combine(dir, "warm-up-key.txt"), field, inputs.Stub(inputs.Sheet()), hash);
+            string line = "S0 tables warm-up: " + note + "; " + inputsNote + "; definition hash " + hash.ToString("x16") + "; file " + Path.GetFileName(FieldTables.PathFor(dir, key))
                           + "; " + watch.Elapsed.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s";
             File.WriteAllText(Path.Combine(dir, "warm-up.txt"), line + Environment.NewLine);
             Console.WriteLine(line);
             Assert.IsTrue(File.Exists(FieldTables.PathFor(dir, key)), "the tables file stands in the store: " + note);
+        }
+
+        // S0 P20 R3: the warm-up's inputs. The game's own record (FieldBuildInputs.RecordFile, written by S0FieldHost into its tables folder
+        // and kept by the runner in the store): the game's body numbers and its surface temperatures at full precision. Without a record the
+        // G0 census dump (the game's numbers rounded to 1 mK: its definition hash is not the game's; named in the note). The home raster's
+        // hash from the runner's terrain store where it holds one (S0 P11, D10: the raster the game loads next), else the record's.
+        internal static FieldBuildInputs Inputs(string tablesDir, string terrainDir, out string note)
+        {
+            string why;
+            FieldBuildInputs inputs = FieldBuildInputs.TryLoad(Path.Combine(tablesDir, FieldBuildInputs.RecordFile), out why);
+            if (inputs != null)
+                note = "the game's build inputs (" + FieldBuildInputs.RecordFile + ")";
+            else
+            {
+                inputs = new FieldBuildInputs
+                {
+                    RadiusM = HomeRadiusM, SiderealDayS = HomeRotationPeriodS, Solid = true, Ocean = true, SurfaceKpa = HomeSeaLevelKpa,
+                    SurfaceK = FieldBuildInputs.Values(SurfaceTemperatureFill.FromSamples(FromDump())),
+                };
+                note = "STAND-IN inputs: " + why + "; the census dump's surface temperatures (not the game's key)";
+            }
+            if (!string.IsNullOrEmpty(terrainDir))
+            {
+                string terrainNote;
+                ulong store = TerrainRasterCache.HomeRasterHash(terrainDir, out terrainNote);
+                if (store != 0UL)
+                {
+                    if (inputs.RasterHash != 0UL && inputs.RasterHash != store)
+                        note += "; the terrain store's raster " + store.ToString("x16") + " replaces the record's " + inputs.RasterHash.ToString("x16");
+                    inputs.RasterHash = store;
+                }
+                note += "; " + terrainNote;
+            }
+            return inputs;
+        }
+
+        // The game host's steps on the inputs (S0FieldHost's worker: FieldBuildInputs.Sheet, Stub, DefinitionHash, FieldTables.BuildProduct).
+        internal static DensityFieldSlice Build(FieldBuildInputs inputs, string tablesDir, out ulong hash, out ulong key, out float[] ceiling, out string note)
+        {
+            ScaleSheet sheet = inputs.Sheet();
+            StubI1 stub = inputs.Stub(sheet);
+            hash = inputs.DefinitionHash();
+            DensityFieldSlice field = FieldTables.BuildProduct(stub, hash, tablesDir, out ceiling, out note);
+            key = FieldTables.Key(field, stub, hash);
+            return field;
         }
 
         private static string RepoRoot()

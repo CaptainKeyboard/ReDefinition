@@ -3076,12 +3076,7 @@ namespace ReDefinition.Atmospheres.DensityField
                     float lo = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl, hi = t.TopM + 0.5f * bl;
                     // P17 fix round: the lifted cell step's top: the layer top without the dome ceiling (which holds at wHi only), its band at
                     // the footprint after EmptyClearMaxM, carried to the cell's real material top
-                    if (vm != null)
-                    {
-                        float hiLong = t.TopM + 0.5f * LayerBandM(bv, w + ClearFootSlope * EmptyClearMaxM, hz), mLo, mHi;
-                        vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hiLong, out mLo, out mHi);
-                        topMax = Math.Max(topMax, mHi);
-                    }
+                    if (vm != null) topMax = Math.Max(topMax, TypeMaterialTopM(ti, t, bv, lo, w, hz, vm));
                     // FS9 (5b): the map cell's ceiling part from the baked table (as the GPU's _FsCeil); a forced cover (tests) computes it
                     bool baked = !(Fs7DomeForm || ForcedCover != null);
                     CeilingCell cell = baked ? CeilingCellBaked(ti, CoverByte(fMin), CoverByte(fMax)) : CeilingCellOf(t, fMin, fMax);
@@ -3169,6 +3164,40 @@ namespace ReDefinition.Atmospheres.DensityField
             // a BALL (direction-free; the dilation holds within one tile of the sample; half a tile for the chart's scale): the height above
             // that top and half a tile
             return Math.Min(Math.Min(pz - top, 0.5f * vm.LiftTileM), EmptyClearMaxM);
+        }
+
+        // P17 fix round THE LIFTED CELL STEP'S TOP of type ti (SampleDome; twin CloudFieldDome.cginc's topMax): the layer top without the dome
+        // ceiling, its band at the footprint after EmptyClearMaxM, carried through the vertical map's cell ranges (vLo4 / vHi4 / vDh2, filled
+        // by vm.CellRange for the sample's cell) to the cell's real material top. bv the sample's vertical band, lo the type's slab bottom.
+        private float TypeMaterialTopM(int ti, FieldType t, float bv, float lo, float w, float hz, Terrain.FieldVerticalMap vm)
+        {
+            float hiLong = t.TopM + 0.5f * LayerBandM(bv, w + ClearFootSlope * EmptyClearMaxM, hz), mLo, mHi;
+            vm.MaterialSlab(ti, vLo4, vHi4, vDh2, lo, hiLong, out mLo, out mHi);
+            return mHi;
+        }
+
+        // TESTS (S0 P20 R3 descent fix, DESCENT-FIX-REPORT): the lifted cell step's topMax for a march sample at (px, py) with footprint wF, step
+        // delta and local ray (vx, vy, vz), computed as SampleDome computes it (the map cell's covers, the vertical map's cell ranges, the
+        // footprint after ClearMaxM for the slab bottom); float.MinValue where no type has cover in the cell; NaN without a vertical map.
+        internal float CellMaterialTopM(float px, float py, float wF, float delta, float vx, float vy, float vz)
+        {
+            Terrain.FieldVerticalMap vm = Vertical;
+            if (vm == null) return float.NaN;
+            float w = Math.Max(Math.Max(wF, 0.25f * delta), 1e-6f);
+            float hz = (float)Math.Sqrt(vx * vx + vy * vy);
+            float cuMin, cuMax, scMin, scMax, edgeM;
+            Map.CellBound(px, py, out cuMin, out cuMax, out scMin, out scMax, out edgeM);
+            vm.CellRange(px, py, vLo4, vHi4, vDh2);
+            float wHi = w + ClearFootSlope * ClearMaxM, topMax = float.MinValue;
+            for (int ti = 0; ti < Types.Length; ti++)
+            {
+                FieldType t = Types[ti];
+                if (!((ti == 0 ? cuMax : scMax) > 0f)) continue;
+                float bv = Math.Max(t.BandM, VStepFactor * delta * Math.Abs(vz)), bl = LayerBandM(bv, wHi, hz);
+                float lo = t.BaseM - LumpClamp * t.BaseLumpM - 0.5f * bl;
+                topMax = Math.Max(topMax, TypeMaterialTopM(ti, t, bv, lo, w, hz, vm));
+            }
+            return topMax;
         }
 
         // ---------------------------------------------------------------- the FS5 N (knob fs5form; twin of the shader's FieldSample in MarchFs5)

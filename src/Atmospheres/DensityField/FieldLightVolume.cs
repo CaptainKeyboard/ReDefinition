@@ -73,18 +73,18 @@ namespace ReDefinition.Atmospheres.DensityField
             zTopM = float.MinValue;
             foreach (FieldType t in f.Types)
             {
-                // S0 P17: in the vertical map's frame (type 0's) type 1's slab moves by delta_1 - delta_0 (its spread over the map; 0 for the
-                // stub, whose types share one offset)
-                float lo = t.Index == 1 && f.Vertical != null ? f.Vertical.SpreadLoM : 0f;
-                float hi = t.Index == 1 && f.Vertical != null ? f.Vertical.SpreadHiM : 0f;
+                // S0 P17 / P20 R3: in the vertical map's frame (the cover-weighted offset) each type's slab moves by delta_t - the frame
+                // offset (its range where the type holds cloud; 0 for the stub, whose types share one offset)
+                float lo = f.Vertical != null ? f.Vertical.FrameLoM(t.Index) : 0f;
+                float hi = f.Vertical != null ? f.Vertical.FrameHiM(t.Index) : 0f;
                 zBaseM = Math.Min(zBaseM, t.BaseM - DensityFieldSlice.LumpClamp * t.BaseLumpM - 0.5f * t.BandM + lo);
                 zTopM = Math.Max(zTopM, t.TopM + 0.5f * t.BandM + hi);
             }
         }
 
         // S0 P17 THE VOLUME'S VERTICAL FRAME: with a vertical map (DensityFieldSlice.Vertical, set by whoever fills on the CPU; the GPU reads
-        // _FsVert) the slices stand in type 0's frame z_v = Inverse(z) - delta_0 (FieldVerticalMap.FrameZ), so the volume follows the
-        // terrain-following, base-shifted layer; null: the flat frame (z_v = z).
+        // _FsVert) the slices stand in the frame z_v = Inverse(z) - the cover-weighted type offset (FieldVerticalMap.FrameZ; S0 P20 R3: type
+        // 0's delta_0 before), so the volume follows the terrain-following, base-shifted layer that holds the cloud; null: the flat frame.
         internal Terrain.FieldVerticalMap Vertical;
 
         internal float FrameZ(float x, float y, float z)

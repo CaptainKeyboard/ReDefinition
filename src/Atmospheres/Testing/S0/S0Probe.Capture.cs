@@ -114,7 +114,8 @@ namespace ReDefinition.Atmospheres
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             string error;
             double t0 = Elapsed;
-            S0CaptureReplay replay = S0CaptureReplay.Load(captureFolder, built, null, out error);
+            // the tier in force: the one the game host bound the captured frames at (S0FieldHost)
+            S0CaptureReplay replay = S0CaptureReplay.Load(captureFolder, built, null, (int)QualityProfile.Effective(), out error);
             if (replay == null)
             {
                 Row(p + "state", "refused: " + error);

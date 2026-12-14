@@ -96,6 +96,13 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
             return new FieldWeatherMap(size, size, texelM, x0, y0, rgba);
         }
 
+        // S0 P20 (FieldI1Reader): a map on the same grid with a copy of the bytes (the reader's scratch; the field's own map is written
+        // only on the main thread).
+        internal FieldWeatherMap Copy()
+        {
+            return new FieldWeatherMap(Nx, Ny, TexelM, OriginXM, OriginYM, (byte[])Rgba.Clone());
+        }
+
         // The painted values at a point (before byte storage).
         // mesoscale: the organisation multiplies the background Cu field only (the high region and the Sc layer keep their covers).
         // deckCells: the Sc layer's closed-cell modulation (DeckCells).
