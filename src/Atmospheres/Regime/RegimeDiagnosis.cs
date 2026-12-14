@@ -69,6 +69,26 @@ namespace ReDefinition.Atmospheres.Regime
 
         internal static double PressureHpa(BodyWeather w, double latRad, double zE) { return w.Column.PressureHpa(latRad, zE); }
 
+        // THE COLUMN RELATIVE HUMIDITY r = W / W* (Bretherton et al. 2004, p. 1519: the water vapour path over its saturation value) from the
+        // three level RHs at their heights z0 < z1 < z2 (reference m above sea level) over the ground hE: layer k reaches from the surface,
+        // the midpoints between the levels and the tropopause; W*_k = q_s,ref(T(z_k), p(z_k)) (p_lower - p_upper) [CLAUDE: three layers at
+        // the level heights; g cancels]. Twin: I1Regime.cginc RegColumnRh.
+        internal static double ColumnRh(BodyWeather w, double latRad, double tAnomK, double warmFront, double hE, double z0, double z1, double z2,
+            double rh0, double rh1, double rh2)
+        {
+            double top = RdfReference.TropopauseE;
+            double b1 = Math.Min(0.5 * (z0 + z1), top), b2 = Math.Min(0.5 * (z1 + z2), top);
+            double p0 = PressureHpa(w, latRad, hE), p1 = PressureHpa(w, latRad, b1), p2 = PressureHpa(w, latRad, b2), p3 = PressureHpa(w, latRad, top);
+            double s0 = QsRef(w, ColumnT(w, latRad, z0, tAnomK, warmFront), PressureHpa(w, latRad, z0)) * Math.Max(0.0, p0 - p1);
+            double s1 = QsRef(w, ColumnT(w, latRad, z1, tAnomK, warmFront), PressureHpa(w, latRad, z1)) * Math.Max(0.0, p1 - p2);
+            double s2 = QsRef(w, ColumnT(w, latRad, z2, tAnomK, warmFront), PressureHpa(w, latRad, z2)) * Math.Max(0.0, p2 - p3);
+            double sum = s0 + s1 + s2;
+            return sum > 0.0 ? (Clamp01(rh0) * s0 + Clamp01(rh1) * s1 + Clamp01(rh2) * s2) / sum : 0.0;
+        }
+
+        // the deep-convection moisture trigger M(r) (RegimeReference.DeepRhSlope / DeepRhOnset; Bretherton et al. 2004 eq. 1)
+        internal static double DeepMoisture(double r) { return 1.0 / (1.0 + Math.Exp(-R.DeepRhSlope * (r - R.DeepRhOnset))); }
+
         // saturation mixing ratio (kg/kg) at T (K) and p (hPa): the body's condensable (water: Bolton 1980 eq. 10, RdfReference's form)
         internal static double Qs(BodyWeather w, double tK, double pHpa)
         {
@@ -384,7 +404,10 @@ namespace ReDefinition.Atmospheres.Regime
             Convective(c, lat, hE, t0, rhSfc, tAnom, warmFront, out bIndex, out cape);
             double stable = Smooth(R.StableLoK, R.StableHiK, eis);
             double wetLow = Smooth(R.BlMoistLo, R.BlMoistHi, rhSfc);
-            double moistMid = Smooth(R.MidMoistLo, R.MidMoistHi, x.RhMid);
+            // the deep-convection moisture trigger on the column RH of the three RDF levels at their arrival heights (D-P21C-5 (A))
+            double ziArr = (x.Climate ?? ClimateTable.Reference).ZiE(lat, water);
+            double moistMid = DeepMoisture(ColumnRh(c, lat, tAnom, warmFront, hE, RdfReference.ArrivalHeightE(0, hE, ziArr),
+                RdfReference.ArrivalHeightE(1, hE, ziArr), RdfReference.ArrivalHeightE(2, hE, ziArr), x.RhLow, x.RhMid, x.RhHigh));
 
             // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low on the boundary-layer column
             // evaluated at the low level's height h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1: continuous in z_i;

@@ -65,10 +65,10 @@ namespace ReDefinition.Atmospheres.Regime
                     return;
                 default:
                     // RH low from dry (BlMoistLo) to saturation; the regime's BOUNDARY LAYER IS FORCED DECOUPLED (ForcedDecoupled 1: the
-                    // cumulus share of the low cloud is the diagnosis' decoupled share, P21C), mid at MidMoistLo (no deep drive), high dry, no
-                    // ascent
+                    // cumulus share of the low cloud is the diagnosis' decoupled share, P21C), mid and high dry (the column RH, and with it the
+                    // deep-convection trigger, as low as the moist boundary layer allows; D-P21C-5 (A)), no ascent
                     rhL = RegimeReference.BlMoistLo + x * (1.0 - RegimeReference.BlMoistLo);
-                    rhM = RegimeReference.MidMoistLo;
+                    rhM = 0.0;
                     rhH = 0.0;
                     wL = 0.0;
                     wM = 0.0;

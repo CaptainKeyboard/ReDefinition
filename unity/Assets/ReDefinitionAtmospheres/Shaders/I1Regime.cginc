@@ -31,8 +31,8 @@
 #define REG_LclPerK 125.0
 #define REG_CapeDepthE 5000.0
 #define REG_CapeDeepJ 1500.0
-#define REG_MidMoistLo 0.3
-#define REG_MidMoistHi 0.8
+#define REG_DeepRhSlope 15.6
+#define REG_DeepRhOnset 0.603
 #define REG_ShallowSpanK 12.0
 #define REG_BlMoistLo 0.5
 #define REG_BlMoistHi 0.9
@@ -846,6 +846,22 @@ float RegQsRef(float tK, float pHpa)
     return COMP_Epsilon * es / max(pHpa - (1.0 - COMP_Epsilon) * es, 1e-3);
 }
 
+// THE COLUMN RELATIVE HUMIDITY r = W / W* of the three level RHs (RegimeDiagnosis.ColumnRh; Bretherton et al. 2004 p. 1519)
+float RegColumnRh(float lat, float tAnomK, float warmFront, float hE, float z0, float z1, float z2, float3 rh)
+{
+    float top = RDF_TropopauseE;
+    float b1 = min(0.5 * (z0 + z1), top), b2 = min(0.5 * (z1 + z2), top);
+    float p0 = RegPressure(lat, hE), p1 = RegPressure(lat, b1), p2 = RegPressure(lat, b2), p3 = RegPressure(lat, top);
+    float s0 = RegQsRef(RegColumnT(lat, z0, tAnomK, warmFront), RegPressure(lat, z0)) * max(0.0, p0 - p1);
+    float s1 = RegQsRef(RegColumnT(lat, z1, tAnomK, warmFront), RegPressure(lat, z1)) * max(0.0, p1 - p2);
+    float s2 = RegQsRef(RegColumnT(lat, z2, tAnomK, warmFront), RegPressure(lat, z2)) * max(0.0, p2 - p3);
+    float sum = s0 + s1 + s2;
+    return sum > 0.0 ? (saturate(rh.x) * s0 + saturate(rh.y) * s1 + saturate(rh.z) * s2) / sum : 0.0;
+}
+
+// the deep-convection moisture trigger M(r) (RegimeDiagnosis.DeepMoisture; Bretherton et al. 2004 eq. 1)
+float RegDeepMoisture(float r) { return 1.0 / (1.0 + exp(-REG_DeepRhSlope * (r - REG_DeepRhOnset))); }
+
 float RegLcl(float lat, float z0E, float t0K, float q)
 {
     if (RegQsRef(t0K, RegPressure(lat, z0E)) <= q) return z0E;
@@ -958,7 +974,9 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     RegConvective(lat, hE, t0, rhSfc, tAnom, warmFront, bIndex, cape);
     float stable = RegSmooth(REG_StableLoK, REG_StableHiK, eis);
     float wetLow = RegSmooth(REG_BlMoistLo, REG_BlMoistHi, rhSfc);
-    float moistMid = RegSmooth(REG_MidMoistLo, REG_MidMoistHi, rh.y);
+    // the deep-convection moisture trigger on the column RH of the three RDF levels at their arrival heights (D-P21C-5 (A))
+    float ziArr = RdfZiE(lat, water);
+    float moistMid = RegDeepMoisture(RegColumnRh(lat, tAnom, warmFront, hE, RdfArrivalZ(0, hE, ziArr), RdfArrivalZ(1, hE, ziArr), RdfArrivalZ(2, hE, ziArr), rh));
 
     // ---- 2. level fractions (P21C): low on the boundary-layer column (P21C-A2)
     // at h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1; RegimeDiagnosis)

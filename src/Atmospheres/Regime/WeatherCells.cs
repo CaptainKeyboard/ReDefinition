@@ -40,8 +40,8 @@ namespace ReDefinition.Atmospheres.Regime
     //     count (by hash) at the full-drive parent rate over the whole sphere, each at a uniform place (equal area) and birth time;
     //   - acceptance p = Q(lambda) / lambda_max with lambda / lambda_max = D, the SKELETON-LEVEL deep drive at the parent from the snapshot at
     //     the bucket's start (the snapshot the worker builds for that raster anyway), Q = quantisation to 1/1024 (P2-v4 4.0 point 4);
-    //   - D = the regime diagnosis' own free-convection law (RegimeDiagnosis: smoothstep(0, CapeDeepJ, CAPE) x smoothstep(MidMoistLo,
-    //     MidMoistHi, RH_mid) x (1 - S(EIS))) evaluated on skeleton-level inputs only: the reference column with the skeleton's thermal
+    //   - D = the regime diagnosis' own free-convection law (RegimeDiagnosis: smoothstep(0, CapeDeepJ, CAPE) x DeepMoisture(column RH)
+    //     x (1 - S(EIS)); D-P21C-5 (A)) evaluated on skeleton-level inputs only: the reference column with the skeleton's thermal
     //     anomaly and warm-front nose, and the CLIMATOLOGICAL humidity (RdfReference.ClimateRh with the skeleton's w) modified by the moisture
     //     template's drying aloft (DryMid). It NEVER reads the trajectory humidity, so the list is the same in the full classes and the warp
     //     tier (R38) by construction: one law, the same inputs, no rate class anywhere in it;
@@ -146,12 +146,17 @@ namespace ReDefinition.Atmospheres.Regime
             // the skeleton's moisture template (one law with the warp tier's RH, P21)
             double rhLow = SkeletonMoisture.Low(c, body.Climate, latRad, hE, water, scratch.W[0] / wf);
             double rhMid = SkeletonMoisture.Mid(c, body.Climate, latRad, hE, water, scratch.W[1] / wf, scratch.DryMid);
+            double rhHigh = SkeletonMoisture.High(c, body.Climate, latRad, hE, water, scratch.W[2] / wf, scratch.DryHigh);
             double tAnom = scratch.TAnomK, warm = Math.Max(0.0, Math.Min(1.0, scratch.WarmFront));
             double t0 = RegimeDiagnosis.ColumnT(c, latRad, hE, tAnom, warm);
             double eis = RegimeDiagnosis.Eis(c, latRad, hE, t0, rhLow, tAnom, warm);
             double bIndex, cape;
             RegimeDiagnosis.Convective(c, latRad, hE, t0, rhLow, tAnom, warm, out bIndex, out cape);
-            return RegimeDiagnosis.Smooth(0.0, RegimeReference.CapeDeepJ, cape) * RegimeDiagnosis.Smooth(RegimeReference.MidMoistLo, RegimeReference.MidMoistHi, rhMid)
+            // the moisture trigger on the column RH of the template's three levels at the template's heights (SkeletonMoisture)
+            double r = RegimeDiagnosis.ColumnRh(c, latRad, tAnom, warm, hE, hE + RdfReference.LevelRefM(0),
+                Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), Math.Max(RdfReference.LevelRefM(2), hE + RdfReference.LevelGroundClearE),
+                rhLow, rhMid, rhHigh);
+            return RegimeDiagnosis.Smooth(0.0, RegimeReference.CapeDeepJ, cape) * RegimeDiagnosis.DeepMoisture(r)
                    * (1.0 - RegimeDiagnosis.Smooth(RegimeReference.StableLoK, RegimeReference.StableHiK, eis));
         }
 
