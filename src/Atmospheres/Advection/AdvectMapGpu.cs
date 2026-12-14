@@ -50,9 +50,19 @@ namespace ReDefinition.Atmospheres.Advection
 
         internal double VramMb { get { return (double)nodes.count * 16 / 1048576.0; } }
 
-        // all nodes of a phase (its length sets the segment and the substeps, AdvectMap's rule)
+        // all nodes of a phase in one dispatch (its length sets the segment and the substeps, AdvectMap's rule)
         internal void Build(AdvectPhase p)
         {
+            BuildSlice(p, 0, 1);
+        }
+
+        // SLICE s OF n of a phase's build (P21, D-P21-1 item 5; P10-v4 2.5 "amortised over >= 24 frames", P2-v4 8 "<= 0.5 ms any frame"):
+        // the nodes [s Nodes / n, (s + 1) Nodes / n); the consumer runs the n slices over n frames inside the half phase that the next
+        // phase's build may take (T_eff / 2 of game time), each node a pure function, so the slicing changes no bit
+        internal void BuildSlice(AdvectPhase p, int s, int n)
+        {
+            if (n < 1 || s < 0 || s >= n) throw new ArgumentOutOfRangeException("s");
+            int first = (int)((long)Nodes * s / n), count = (int)((long)Nodes * (s + 1) / n) - first;
             double seg = p.Length / (AdvectMap.Snapshots - 1);
             SegmentSteps = Math.Max(1, Trajectory.Substeps(seg, stepLimit));
             cb.Clear();
@@ -61,13 +71,24 @@ namespace ReDefinition.Atmospheres.Advection
             dispatchParams[0] = Cells;
             dispatchParams[1] = SegmentSteps;
             dispatchParams[2] = AdvectMap.Snapshots;
-            dispatchParams[3] = 0;
+            dispatchParams[3] = first;
             cb.SetComputeIntParams(cs, IdDispatch, dispatchParams);
-            cb.SetComputeVectorParam(cs, IdParams, new Vector4((float)seg, 0f, 0f, 0f));
+            cb.SetComputeVectorParam(cs, IdParams, new Vector4((float)seg, count, 0f, 0f));
             cb.SetComputeBufferParam(cs, kernel, IdNodes, nodes);
-            cb.DispatchCompute(cs, kernel, (Nodes + GroupSize - 1) / GroupSize, 1, 1);
+            cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
             if (AfterDispatch != null) AfterDispatch(cb);
             Graphics.ExecuteCommandBuffer(cb);
+        }
+
+        // [P10-v4 2.5] a build is amortised over (at most) this many frames
+        internal const int MaxSlices = 24;
+
+        // the slice count of a phase at gameSecondsPerFrame (rate / fps): as many frames as the half phase holds, at most MaxSlices, at least 1
+        internal static int SlicesFor(AdvectPhase p, double gameSecondsPerFrame)
+        {
+            if (!(gameSecondsPerFrame > 0.0)) return MaxSlices;
+            double frames = Math.Floor(0.5 * p.Length / gameSecondsPerFrame);
+            return (int)Math.Max(1.0, Math.Min(MaxSlices, frames));
         }
 
         // the node index of AdvectMap's key (f, i, j)

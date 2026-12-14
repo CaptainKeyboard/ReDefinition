@@ -14,9 +14,9 @@
 #include "RdfTraceCommon.cginc"
 
 RWStructuredBuffer<float4> _MapNodes;
-// x cells per face edge, y substeps per segment, z snapshots (8)
+// x cells per face edge, y substeps per segment, z snapshots (8), w the slice's first node (P21 D-P21-1 item 5: the build is sliced)
 int4 _MapDispatch;
-// x the segment length (s, T_eff / 7)
+// x the segment length (s, T_eff / 7), y the slice's node count
 float4 _MapParams;
 
 // AdvectMap's faces (P16 frame): normal, u, v
@@ -43,7 +43,8 @@ float3 MapStep(float3 p, float h, float R)
 void AdvectMapNodes(uint3 id : SV_DispatchThreadID)
 {
     int cells = _MapDispatch.x, side = cells + 1;
-    int k = (int)id.x;
+    if ((int)id.x >= (int)_MapParams.y) return;
+    int k = _MapDispatch.w + (int)id.x;
     if (k >= 6 * side * side) return;
     int f = k / (side * side);
     int rest = k - f * side * side;
