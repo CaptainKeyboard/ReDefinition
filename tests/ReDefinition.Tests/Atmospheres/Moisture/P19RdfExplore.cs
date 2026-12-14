@@ -54,6 +54,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return wind.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return wind.HEffAt(latRad, lonRad); }
+            public double SaturationQ(double latRad, double zE) { return wind.SaturationQ(latRad, zE); }
         }
 
         // a field with a constant offset on w and on the east wind (the problem's conditioning)
@@ -72,6 +73,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return f.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return f.HEffAt(latRad, lonRad); }
+            public double SaturationQ(double latRad, double zE) { return f.SaturationQ(latRad, zE); }
         }
 
         // the parity prediction split: float wind + double w, double wind + float w; and the double field against itself with the arrival moved
@@ -82,7 +84,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             ScaleSheet sheet = ScaleSheet.ForHomeBody(600000.0, 21549.425, true, true, 101.325, ScaleSheet.ProductVariant);
             TerrainRaster r = P11TerrainRasterTests.HomeRaster();
             r.Derive(sheet);
-            var body = new SkeletonBody(sheet, 600000.0, 0.0, 9203544.6, 0x5EEDUL, r);
+            var body = new SkeletonBody(sheet, 600000.0, 0.0, 9203544.6, 0x5EEDUL, r, true, Modularity.StockBodies.Weather("Kerbin"));
             var sk = new Skeleton(body);
             RdfSchedule sch = RdfSchedule.GridL0(body.St);
             double keyUt = 12445800;
@@ -137,7 +139,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void ShiftedSnapshotAgainstTheCatalogue()
         {
             ScaleSheet sheet = ScaleSheet.ForHomeBody(600000.0, 21549.425, true, true, 101.325, ScaleSheet.ProductVariant);
-            var body = new SkeletonBody(sheet, 600000.0, 0.0, 9203544.6, 0x5EEDUL);
+            var body = new SkeletonBody(sheet, 600000.0, 0.0, 9203544.6, 0x5EEDUL, null, true, Modularity.StockBodies.Weather("Kerbin"));
             var sk = new Skeleton(body);
             RdfSchedule s1 = RdfSchedule.GridL0(body.St);
             double t0 = 13868400, d = 450.0;
@@ -217,6 +219,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return d.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return d.HEffAt(latRad, lonRad); }
+            public double SaturationQ(double latRad, double zE) { return d.SaturationQ(latRad, zE); }
         }
 
         private static string F(double v, string fmt = "0.000000") { return v.ToString(fmt, CultureInfo.InvariantCulture); }
@@ -464,7 +467,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             ScaleSheet sheet = ScaleSheet.ForHomeBody(600000.0, 21549.425, true, true, 101.325, ScaleSheet.ProductVariant);
             TerrainRaster r = P11TerrainRasterTests.HomeRaster();
             r.Derive(sheet);
-            var body = new SkeletonBody(sheet, 600000.0, 0.0, 9203544.6, 0x5EEDUL, r);
+            var body = new SkeletonBody(sheet, 600000.0, 0.0, 9203544.6, 0x5EEDUL, r, true, Modularity.StockBodies.Weather("Kerbin"));
             var sk = new Skeleton(body);
             double lat = Env("P19_LAT", 29.09) * Math.PI / 180.0, lon = Env("P19_LON", -16.00) * Math.PI / 180.0, ut = Math.Floor(Env("P19_UT", 13868400) / RdfReference.LatticeSeconds) * RdfReference.LatticeSeconds;
             int m = (int)Env("P19_LEVEL", 0);

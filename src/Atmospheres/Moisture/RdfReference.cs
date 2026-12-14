@@ -1,4 +1,5 @@
 using System;
+using ReDefinition.Atmospheres.BodyParameters;
 
 namespace ReDefinition.Atmospheres.Moisture
 {
@@ -43,12 +44,10 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ---- thermodynamics of the environment (advection-condensation model: the parcel saturates at the ENVIRONMENT's saturation mixing
         // ratio at its place; Pierrehumbert, Brogniez & Roca 2007 and Galewsky, Sobel & Held 2005 as cited by P2 43-44, not read here)
-        // surface temperature T_s(lat) = TsEquator - TsContrast sin^2(lat) [CLAUDE: an Earth zonal-mean stand-in, 300 K at the equator, 255 K
-        // at the poles; the sin^2 shape as in Held & Suarez 1994's radiative-equilibrium profile (P2 39), not its numbers]
-        internal const double TsEquatorK = 300.0, TsContrastK = 45.0;
-        // lapse rate 6.5 K/km and the barometric exponent g M / (R Gamma) = 5.2559 [SRC: US Standard Atmosphere 1976, troposphere layer]
-        internal const double LapseRateKPerM = 0.0065, BarometricExponent = 5.2559, SurfacePressureHpa = 1013.25;
-        // tropopause = the skeleton's troposphere (11 km) [DynamicsReferenceTable.TroposphereE]; the parcel is kept between h_eff and it
+        // D-MOD-1 G2: the environment is the BODY's column (GeneratorColumn: the A3 reference column anchored at the game's daily-mean
+        // surface temperature, P1-v3 2.3), no longer the Earth zonal stand-in (300 - 45 sin^2(lat) K, 6.5 K/km, 1013.25 hPa).
+        // tropopause = the skeleton's troposphere (11 km) [DynamicsReferenceTable.TroposphereE, Earth reference; the column's top]; the parcel is
+        // kept between h_eff and it
         internal const double TropopauseE = 11000.0;
         // saturation vapour pressure over water, Bolton 1980 (MWR 108, 1046-1053) eq. 10: e_s = 6.112 exp(17.67 T_c / (T_c + 243.5)) hPa
         // [SRC, textbook form; used below 0 C too (over water): named]; mixing ratio q_s = eps e_s / (p - (1 - eps) e_s), eps 0.622 [SRC]
@@ -66,32 +65,23 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ---- functions (double reference; the HLSL twin has the same operations in float)
 
-        internal static double SurfaceTemperatureK(double latRad)
+        // the environment's saturation mixing ratio (kg/kg) at (lat, zE) in the body's column c (clamped to [0, c.TopE])
+        internal static double SaturationQ(GeneratorColumn c, double latRad, double zE)
         {
-            double s = Math.Sin(latRad);
-            return TsEquatorK - TsContrastK * s * s;
-        }
-
-        // environmental temperature (K) and pressure (hPa) at reference height zE (m above sea level), clamped to the troposphere
-        internal static double TemperatureK(double latRad, double zE)
-        {
-            double z = zE < 0.0 ? 0.0 : (zE > TropopauseE ? TropopauseE : zE);
-            return SurfaceTemperatureK(latRad) - LapseRateKPerM * z;
-        }
-
-        internal static double PressureHpa(double latRad, double zE)
-        {
-            double ts = SurfaceTemperatureK(latRad);
-            return SurfacePressureHpa * Math.Pow(TemperatureK(latRad, zE) / ts, BarometricExponent);
-        }
-
-        // the environment's saturation mixing ratio (kg/kg) at (lat, zE)
-        internal static double SaturationQ(double latRad, double zE)
-        {
-            double tc = TemperatureK(latRad, zE) - 273.15;
+            double tc = c.TemperatureK(latRad, zE) - 273.15;
             double es = BoltonA * Math.Exp(BoltonB * tc / (tc + BoltonC));
-            double p = PressureHpa(latRad, zE);
+            double p = c.PressureHpa(latRad, zE);
             return Epsilon * es / (p - (1.0 - Epsilon) * es);
+        }
+
+        // the float twin (RdfTraceCommon.cginc RdfQs): the column's T and ln p in float, the same operations
+        internal static float SaturationQF(GeneratorColumn c, float lat, float zE)
+        {
+            float t = c.TemperatureKF(lat, zE);
+            float tc = t - 273.15f;
+            float es = (float)BoltonA * Fm.Exp((float)BoltonB * tc / (tc + (float)BoltonC));
+            float p = Fm.Exp(c.LnPressureF(lat, zE));
+            return (float)Epsilon * es / (p - (1f - (float)Epsilon) * es);
         }
 
         // the boundary-layer weight 0..1 of a parcel at zE above a ground at hE (reference metres)

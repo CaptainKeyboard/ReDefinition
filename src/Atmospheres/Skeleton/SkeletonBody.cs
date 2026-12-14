@@ -34,6 +34,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly ScaleSheet Sheet;
         // the body's dynamics reference table (D-MOD-1 G1; DynamicsReferenceTable.For(Sheet.Reference))
         internal readonly DynamicsReferenceTable Ref;
+        // the body's I6 generator record (D-MOD-1 G2: the A3 column); null on the skeleton-only path (the RDF and the regime refuse it)
+        internal readonly BodyWeather Weather;
         internal readonly double RadiusM;
         // the body's obliquity (rad) and year (s): seasons are the body's (Kerbin: obliquity 0, the equinox frame of P2 R17)
         internal readonly double ObliquityRad, YearS;
@@ -62,13 +64,14 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly double[] WindHeightsM, WHeightsM;
 
         internal SkeletonBody(ScaleSheet sheet, double radiusM, double obliquityRad, double yearS, ulong seed, TerrainRaster raster = null,
-            bool oceanWithoutRaster = true)
+            bool oceanWithoutRaster = true, BodyWeather weather = null)
         {
             if (sheet == null) throw new ArgumentNullException("sheet");
             if (!(radiusM > 0.0)) throw new ArgumentOutOfRangeException("radiusM");
             if (!(yearS > 0.0)) throw new ArgumentOutOfRangeException("yearS");
             // Mars / Jupiter: no table yet, refused by name (P2 WP13)
             Ref = DynamicsReferenceTable.For(sheet.Reference);
+            Weather = weather;
             Sheet = sheet;
             RadiusM = radiusM;
             ObliquityRad = obliquityRad;
@@ -94,6 +97,16 @@ namespace ReDefinition.Atmospheres.Skeleton
             WHeightsM = new double[3];
             for (int k = 0; k < 3; k++) WHeightsM[k] = Ref.WHeightRefM(k) / Sv;
             HighLongitudes = BuildHighLongitudes();
+        }
+
+        // the body's generator column (G2); the RDF and the regime need it, the skeleton alone does not
+        internal GeneratorColumn Column
+        {
+            get
+            {
+                if (Weather == null) throw new InvalidOperationException("the body has no I6 generator record (BodyWeather): no RDF and no regime");
+                return Weather.Column;
+            }
         }
 
         // reference-equivalent time of a body time span and back

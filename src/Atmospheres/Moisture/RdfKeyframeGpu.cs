@@ -29,6 +29,10 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
         // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
         private readonly Vector4[] dynVec;
+        // the body's generator column (D-MOD-1 G2)
+        private ComputeBuffer column;
+        private readonly int columnZ;
+        private readonly float columnTop;
         private ComputeBuffer slots, steps, water, heff, list, debug, listOut, listUp, arrival;
         private readonly ComputeBuffer[] outRh = new ComputeBuffer[RdfKeyframePlan.Held], outUp = new ComputeBuffer[RdfKeyframePlan.Held];
         private readonly RdfPackedSnapshot syncPack = new RdfPackedSnapshot();
@@ -63,6 +67,9 @@ namespace ReDefinition.Atmospheres.Moisture
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
+            column = RdfGridGpu.ColumnBuffer(b);
+            columnZ = b.Column.ZRows;
+            columnTop = (float)b.Column.TopE;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 outRh[k] = new ComputeBuffer(L0Cube.Count, 16);
@@ -156,6 +163,9 @@ namespace ReDefinition.Atmospheres.Moisture
             cs.SetBuffer(kernel, "_RdfSteps", steps);
             cs.SetBuffer(kernel, "_RdfWater", water);
             cs.SetBuffer(kernel, "_RdfHEff", heff);
+            cs.SetBuffer(kernel, "_RdfColumn", column);
+            cs.SetInt("_RdfColumnZ", columnZ);
+            cs.SetFloat("_RdfColumnTop", columnTop);
             cs.SetBuffer(kernel, "_RdfList", list);
             cs.SetBuffer(kernel, "_RdfArrival", arrival);
             cs.SetBuffer(kernel, "_RdfDebug", debug);
@@ -191,7 +201,8 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, steps, water, heff, list, debug, listOut, listUp, arrival }) if (b != null) b.Release();
+            foreach (ComputeBuffer b in new[] { slots, steps, water, heff, list, debug, listOut, listUp, arrival, column }) if (b != null) b.Release();
+            column = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
             {
                 if (outRh[k] != null) outRh[k].Release();

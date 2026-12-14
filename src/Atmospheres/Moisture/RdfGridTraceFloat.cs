@@ -46,6 +46,8 @@ namespace ReDefinition.Atmospheres.Moisture
             }
         }
 
+        // the saturation mixing ratio in the body's column (D-MOD-1 G2; RdfTraceCommon.cginc RdfQs)
+        private float Qs(float lat, float zE) { return RdfReference.SaturationQF(body.Column, lat, zE); }
         private float Water(float la, float lo) { return (float)body.WaterAt(la, lo); }
         private float HEff(float la, float lo) { return (float)body.HEffAt(la, lo); }
 
@@ -235,7 +237,7 @@ namespace ReDefinition.Atmospheres.Moisture
             float h0 = Math.Max(HEff(latA, lonA) * Sv, 0f);
             float z = m == 0 ? h0 + 1000f : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
             s.Z = Math.Min(z, (float)RdfReference.TropopauseE);
-            s.QsArr = RdfTraceFloat.Qs(latA, s.Z);
+            s.QsArr = Qs(latA, s.Z);
             s.CC = 1f;
             s.CA = 1f;
             s.CB = 0f;
@@ -275,7 +277,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     float rr = Fm.Clamp(r0 - (float)RdfReference.RhClimDrop * s.Z / (float)RdfReference.TropopauseE
                                         + (float)RdfReference.RhClimW * Fm.Tanh(wv * Sv / St / (float)RdfReference.RhClimW0E),
                         (float)RdfReference.RhClimMin, (float)RdfReference.RhClimMax);
-                    float q = Math.Min(s.CC, s.CA * rr * RdfTraceFloat.Qs(s.Lat, s.Z) + s.CB);
+                    float q = Math.Min(s.CC, s.CA * rr * Qs(s.Lat, s.Z) + s.CB);
                     s.Rh = q / s.QsArr;
                     s.Phase = PhaseDone;
                     return true;
@@ -355,7 +357,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 }
                 if (!apply) continue;
                 float h = s.H;
-                s.CC = Math.Min(s.CC, s.CA * RdfTraceFloat.Qs(s.Lat, s.Z) + s.CB);
+                s.CC = Math.Min(s.CC, s.CA * Qs(s.Lat, s.Z) + s.CB);
                 V k2 = Carry(s.Pm, s.P, Tangent(s.Pm, awe, awn));
                 V pn = Move(s.P, k2, -h, R);
                 float latM, lonM, latN, lonN;
@@ -369,7 +371,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 float beta = 1f - Fm.SmoothStep((float)RdfReference.BlDepthE, (float)(RdfReference.BlDepthE + RdfReference.BlEdgeE), zMid - hM);
                 float a = Fm.Exp(-beta * h / tau);
                 float rhEq = (float)RdfReference.RhEqLand + (float)(RdfReference.RhEqWater - RdfReference.RhEqLand) * Fm.Clamp(Water(latM, lonM), 0f, 1f);
-                float bb = (1f - a) * rhEq * RdfTraceFloat.Qs(latM, zMid);
+                float bb = (1f - a) * rhEq * Qs(latM, zMid);
                 s.CB = s.CA * bb + s.CB;
                 s.CA = s.CA * a;
                 s.P = pn;

@@ -6,11 +6,6 @@
 #define RDF_TRACE_COMMON_INCLUDED
 
 // ---- RdfReference
-#define RDF_TsEquatorK 300.0
-#define RDF_TsContrastK 45.0
-#define RDF_LapseRateKPerM 0.0065
-#define RDF_BarometricExponent 5.2559
-#define RDF_SurfacePressureHpa 1013.25
 #define RDF_TropopauseE 11000.0
 #define RDF_BoltonA 6.112
 #define RDF_BoltonB 17.67
@@ -38,15 +33,49 @@
 // the window W (body s) of the schedule
 float _RdfWindow;
 
+// ---- the body's generator column (D-MOD-1 G2; GeneratorColumn.GpuPack): float2 (T K, ln p hPa) per node, [lat row x _RdfColumnZ + z row];
+// latitude rows every COL_LatStepDeg from -90 (COL_LatRows rows), height rows every COL_DzE reference m from 0 to _RdfColumnTop. The twin is
+// GeneratorColumn.TemperatureKF / LnPressureF (same operations in float); P19's column test compares the defines.
+#define COL_LatRows 91
+#define COL_LatStepDeg 2.0
+#define COL_DzE 500.0
+StructuredBuffer<float2> _RdfColumn;
+int _RdfColumnZ;
+float _RdfColumnTop;
+
+void RdfColumnLocate(float lat, float zE, out int i, out float f, out int j, out float g)
+{
+    float x = (lat * 57.2957795 + 90.0) * (1.0 / COL_LatStepDeg);
+    x = x < 0.0 ? 0.0 : (x > COL_LatRows - 1 ? COL_LatRows - 1 : x);
+    i = min((int)floor(x), COL_LatRows - 2);
+    f = x - i;
+    float zz = zE < 0.0 ? 0.0 : (zE > _RdfColumnTop ? _RdfColumnTop : zE);
+    float y = zz * (1.0 / COL_DzE);
+    j = min((int)floor(y), _RdfColumnZ - 2);
+    g = y - j;
+}
+
+// (T K, ln p) at (lat, zE): bilinear, height first
+float2 RdfColumn(float lat, float zE)
+{
+    int i, j;
+    float f, g;
+    RdfColumnLocate(lat, zE, i, f, j, g);
+    int k0 = i * _RdfColumnZ + j, k1 = k0 + _RdfColumnZ;
+    float2 a0 = _RdfColumn[k0], a1 = _RdfColumn[k0 + 1], b0 = _RdfColumn[k1], b1 = _RdfColumn[k1 + 1];
+    float2 lo = a0 + (a1 - a0) * g;
+    float2 hi = b0 + (b1 - b0) * g;
+    return lo + (hi - lo) * f;
+}
+
+// the saturation mixing ratio in the body's column (RdfReference.SaturationQF)
 float RdfQs(float lat, float zE)
 {
-    float z = clamp(zE, 0.0, RDF_TropopauseE);
-    float s = sin(lat);
-    float ts = RDF_TsEquatorK - RDF_TsContrastK * s * s;
-    float t = ts - RDF_LapseRateKPerM * z;
+    float2 c = RdfColumn(lat, zE);
+    float t = c.x;
     float tc = t - 273.15;
     float es = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
-    float p = RDF_SurfacePressureHpa * pow(t / ts, RDF_BarometricExponent);
+    float p = exp(c.y);
     return RDF_Epsilon * es / (p - (1.0 - RDF_Epsilon) * es);
 }
 

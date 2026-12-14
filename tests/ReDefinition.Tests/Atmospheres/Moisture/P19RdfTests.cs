@@ -40,7 +40,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 ScaleSheet sheet = ScaleSheet.ForHomeBody(KerbinRadius, KerbinSiderealDay, true, true, 101.325, ScaleSheet.ProductVariant);
                 TerrainRaster r = P11TerrainRasterTests.HomeRaster();
                 r.Derive(sheet);
-                body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, r);
+                body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, r, true, Modularity.StockBodies.Weather("Kerbin"));
                 return sk = new Skeleton(body);
             }
         }

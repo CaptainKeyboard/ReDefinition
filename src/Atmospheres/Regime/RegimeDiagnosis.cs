@@ -1,4 +1,5 @@
 using System;
+using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.Moisture;
 using ReDefinition.Atmospheres.Skeleton;
 using ReDefinition.Atmospheres.WeatherState;
@@ -21,6 +22,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal double Deformation, DeformationAxis;
         // the overlap rule's decorrelation length (body m; CoverUnion.DecorrelationLengthM)
         internal double LvBodyM;
+        // the body's generator column (D-MOD-1 G2; SkeletonBody.Column)
+        internal GeneratorColumn Column;
     }
 
     // THE REGIME DIAGNOSIS (S0-PLAN P20 Out "10 genera amount / base / top / tau_E, precipitation with rain / snow fraction, fog"; P2-v4 4.0
@@ -30,7 +33,7 @@ namespace ReDefinition.Atmospheres.Regime
     // D-FIELD-1: the output is the weather state (amounts, heights, tau, rates); nothing here places or draws a cloud.
     //
     // CHAIN per texel:
-    //  1. the column: the reference temperature (RdfReference: T_s(lat) and 6.5 K/km) plus the skeleton's thermal anomaly near the surface and a
+    //  1. the column: the body's reference column (GeneratorColumn, A3 anchored at the game's surface temperature, D-MOD-1 G2) plus the skeleton's thermal anomaly near the surface and a
     //     warm-front nose aloft; pressure barometric. From it: T surface, the wet-bulb freezing level, EIS (Wood and Bretherton 2006 Eq. 4) with
     //     the free troposphere at 700 hPa under the weak temperature gradient, CAPE-equivalent (moist static energy, one layer).
     //  2. level fractions f_low / f_mid / f_high = smoothstep(RHc, 1, RH) as the texel mean over the RH spread (CoverBudget, ported); over
@@ -48,17 +51,17 @@ namespace ReDefinition.Atmospheres.Regime
 
         // ---------------------------------------------------------------- column
 
-        // the column's temperature (K) at reference height zE (m above sea level)
-        internal static double ColumnT(double latRad, double zE, double tAnomK, double warmFront)
+        // the column's temperature (K) at reference height zE (m above sea level); c: the body's generator column (D-MOD-1 G2)
+        internal static double ColumnT(GeneratorColumn c, double latRad, double zE, double tAnomK, double warmFront)
         {
-            double t = RdfReference.TemperatureK(latRad, zE);
+            double t = c.TemperatureK(latRad, zE);
             double fade = 1.0 - Smooth(0.0, R.AnomTopE, zE);
             double nose = R.WarmNoseK * warmFront;
             double u = (zE - R.WarmNoseZE) / R.WarmNoseWE;
             return t + tAnomK * fade + nose * Math.Exp(-u * u) - 0.5 * nose * (1.0 - Smooth(0.0, R.WarmNoseZE, zE));
         }
 
-        internal static double PressureHpa(double latRad, double zE) { return RdfReference.PressureHpa(latRad, zE); }
+        internal static double PressureHpa(GeneratorColumn c, double latRad, double zE) { return c.PressureHpa(latRad, zE); }
 
         // saturation mixing ratio (kg/kg) at T (K) and p (hPa) (Bolton 1980 eq. 10 over water, RdfReference's form)
         internal static double Qs(double tK, double pHpa)
@@ -68,11 +71,10 @@ namespace ReDefinition.Atmospheres.Regime
             return RdfReference.Epsilon * es / Math.Max(pHpa - (1.0 - RdfReference.Epsilon) * es, 1e-3);
         }
 
-        // the height (m above sea level) of a pressure level in the reference column (barometric inversion)
-        internal static double HeightOfPressure(double latRad, double pHpa)
+        // the height (m above sea level) of a pressure level in the body's column (GeneratorColumn: ln p linear per height row)
+        internal static double HeightOfPressure(GeneratorColumn c, double latRad, double pHpa)
         {
-            double ts = RdfReference.SurfaceTemperatureK(latRad);
-            return ts / RdfReference.LapseRateKPerM * (1.0 - Math.Pow(pHpa / RdfReference.SurfacePressureHpa, 1.0 / RdfReference.BarometricExponent));
+            return c.HeightOfPressure(latRad, pHpa);
         }
 
         // THE MOIST-ADIABATIC POTENTIAL-TEMPERATURE GRADIENT (K/m) of Wood and Bretherton 2006 Eq. 5 (p. 6428), the Gamma_m of their EIS:
@@ -97,15 +99,15 @@ namespace ReDefinition.Atmospheres.Regime
 
         // EIS (K), Wood and Bretherton 2006 Eq. 4: LTS - Gamma_m^850 (z700 - LCL), LTS = theta700 - theta0; T700 of the free troposphere
         // under the weak temperature gradient (RegimeReference.Wtg*)
-        internal static double Eis(double latRad, double z0E, double t0K, double rhLow, double tAnomK, double warmFront)
+        internal static double Eis(GeneratorColumn c, double latRad, double z0E, double t0K, double rhLow, double tAnomK, double warmFront)
         {
-            double z700 = HeightOfPressure(latRad, 700.0);
-            double tLocal = ColumnT(latRad, z700, tAnomK, warmFront);
-            double tEq = RdfReference.TemperatureK(0.0, z700);
+            double z700 = HeightOfPressure(c, latRad, 700.0);
+            double tLocal = ColumnT(c, latRad, z700, tAnomK, warmFront);
+            double tEq = c.TemperatureK(0.0, z700);
             double alat = Math.Abs(latRad) * 180.0 / Math.PI;
             double wtg = 1.0 - Smooth(R.WtgLoDeg, R.WtgHiDeg, alat);
-            double t700 = tLocal + (tEq - RdfReference.TemperatureK(latRad, z700)) * wtg;
-            double p0 = PressureHpa(latRad, z0E);
+            double t700 = tLocal + (tEq - c.TemperatureK(latRad, z700)) * wtg;
+            double p0 = PressureHpa(c, latRad, z0E);
             double th0 = t0K * Math.Pow(1000.0 / p0, R.Kappa), th700 = t700 * Math.Pow(1000.0 / 700.0, R.Kappa);
             double lcl = z0E + R.LclPerK * Math.Max(0.0, t0K - Dewpoint(t0K, rhLow));
             double g850 = MoistThetaGradient(0.5 * (t0K + t700), 850.0);
@@ -114,11 +116,12 @@ namespace ReDefinition.Atmospheres.Regime
 
         // the surface parcel's buoyancy index (K, moist static energy excess over the saturated environment at the mid level, divided by cp
         // and the moist factor) and the CAPE-equivalent (J/kg, >= 0)
-        internal static void Convective(double latRad, double z0E, double t0K, double rhLow, double tAnomK, double warmFront, out double indexK, out double cape)
+        internal static void Convective(GeneratorColumn c, double latRad, double z0E, double t0K, double rhLow, double tAnomK, double warmFront,
+            out double indexK, out double cape)
         {
             double zm = RdfReference.LevelRefM(1);
-            double p0 = PressureHpa(latRad, z0E), pm = PressureHpa(latRad, zm);
-            double tm = ColumnT(latRad, zm, tAnomK, warmFront);
+            double p0 = PressureHpa(c, latRad, z0E), pm = PressureHpa(c, latRad, zm);
+            double tm = ColumnT(c, latRad, zm, tAnomK, warmFront);
             double hb = R.Cp * t0K + R.G * z0E + R.Lv * Clamp01(rhLow) * Qs(t0K, p0);
             double qm = Qs(tm, pm);
             double hm = R.Cp * tm + R.G * zm + R.Lv * qm;
@@ -154,12 +157,13 @@ namespace ReDefinition.Atmospheres.Regime
 
         // the wet-bulb freezing level (reference m above sea level): the lowest height from the ground where Tw <= 0 C (steps of
         // ProfileDzE, linear between); the ground when it is frozen; the tropopause at most
-        internal static double WetBulbFreezingLevel(double latRad, double z0E, double rhL, double rhM, double rhH, double tAnomK, double warmFront)
+        internal static double WetBulbFreezingLevel(GeneratorColumn c, double latRad, double z0E, double rhL, double rhM, double rhH, double tAnomK,
+            double warmFront)
         {
             double zPrev = z0E, fPrev = 0.0;
             for (double z = z0E; z <= RdfReference.TropopauseE; z += R.ProfileDzE)
             {
-                double tw = WetBulb(ColumnT(latRad, z, tAnomK, warmFront), PressureHpa(latRad, z), ColumnRh(z, z0E, rhL, rhM, rhH)) - 273.15;
+                double tw = WetBulb(ColumnT(c, latRad, z, tAnomK, warmFront), PressureHpa(c, latRad, z), ColumnRh(z, z0E, rhL, rhM, rhH)) - 273.15;
                 if (tw <= 0.0)
                 {
                     if (z == z0E) return z0E;
@@ -172,19 +176,20 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         // BOURGOUIN'S AREA METHOD on the column (RegimeReference.Bg*): the rain, snow and ice-pellet / freezing-rain fractions (sum 1)
-        internal static void PrecipType(double latRad, double z0E, double tAnomK, double warmFront, out double rain, out double snow, out double sleet)
+        internal static void PrecipType(GeneratorColumn c, double latRad, double z0E, double tAnomK, double warmFront, out double rain, out double snow,
+            out double sleet)
         {
             // signed areas of the layers from the ground up: segment 0 touches the ground, 1 above it, 2 above that (the first three sign
             // segments carry every case of the paper)
             double a0 = 0.0, a1 = 0.0, a2 = 0.0;
             int seg = 0, sign0 = 0, sign = 0;
             double z = z0E;
-            double tB = ColumnT(latRad, z, tAnomK, warmFront), pB = PressureHpa(latRad, z);
+            double tB = ColumnT(c, latRad, z, tAnomK, warmFront), pB = PressureHpa(c, latRad, z);
             double thB = tB * Math.Pow(1000.0 / pB, R.Kappa);
             while (z < R.ProfileTopE && seg < 3)
             {
                 double zt = z + R.ProfileDzE;
-                double tT = ColumnT(latRad, zt, tAnomK, warmFront), pT = PressureHpa(latRad, zt);
+                double tT = ColumnT(c, latRad, zt, tAnomK, warmFront), pT = PressureHpa(c, latRad, zt);
                 double thT = tT * Math.Pow(1000.0 / pT, R.Kappa);
                 double tm = 0.5 * (tB + tT) - 273.15;
                 int s = tm > 0.0 ? 1 : -1;
@@ -272,12 +277,14 @@ namespace ReDefinition.Atmospheres.Regime
             double wf = x.WFactor > 0.0 ? x.WFactor : 1.0;
             double wL = s.W[0] / wf, wM = s.W[1] / wf, wH = s.W[2] / wf;
             double tAnom = s.TAnomK, warmFront = Clamp01(s.WarmFront);
+            GeneratorColumn c = x.Column;
+            if (c == null) throw new ArgumentException("the regime input has no body column (BodyWeather)", "x");
 
             // ---- 1. the column
-            double t0 = ColumnT(lat, hE, tAnom, warmFront);
-            double eis = Eis(lat, hE, t0, x.RhLow, tAnom, warmFront);
+            double t0 = ColumnT(c, lat, hE, tAnom, warmFront);
+            double eis = Eis(c, lat, hE, t0, x.RhLow, tAnom, warmFront);
             double bIndex, cape;
-            Convective(lat, hE, t0, x.RhLow, tAnom, warmFront, out bIndex, out cape);
+            Convective(c, lat, hE, t0, x.RhLow, tAnom, warmFront, out bIndex, out cape);
             double stable = Smooth(R.StableLoK, R.StableHiK, eis);
             double wetLow = Smooth(R.BlMoistLo, R.BlMoistHi, x.RhLow);
             double moistMid = Smooth(R.MidMoistLo, R.MidMoistHi, x.RhMid);
@@ -360,8 +367,8 @@ namespace ReDefinition.Atmospheres.Regime
             double total = OverlapRule.ColumnCoverRef(am, bb, tb, x.LvBodyM);
 
             // ---- 5. precipitation (mm/h, real)
-            double pNs = PressureHpa(lat, baseE[Ns]), pNt = PressureHpa(lat, topE[Ns]);
-            double dq = Math.Max(0.0, Qs(ColumnT(lat, baseE[Ns], tAnom, warmFront), pNs) - Qs(ColumnT(lat, topE[Ns], tAnom, warmFront), pNt));
+            double pNs = PressureHpa(c, lat, baseE[Ns]), pNt = PressureHpa(c, lat, topE[Ns]);
+            double dq = Math.Max(0.0, Qs(ColumnT(c, lat, baseE[Ns], tAnom, warmFront), pNs) - Qs(ColumnT(c, lat, topE[Ns], tAnom, warmFront), pNt));
             // in-cloud rates per genus (mm/h inside the genus' share; the texel mean is the amount-weighted sum)
             double rNs = R.EffStrat * R.AirDensity0 * dq * Math.Max(0.0, wM) * 3600.0;
             double rCb = R.CbRainMmH * moistMid, rCu = R.CuShowerMmH * deep, rDr = R.DrizzleMmH * wetLow;
@@ -379,7 +386,7 @@ namespace ReDefinition.Atmospheres.Regime
             double pDriz = (amount[Sc] + amount[St]) * rDr;
             double rate = pStrat + pConv + pDriz;
             double rainF = 0.0, snowF = 0.0, sleetF = 0.0;
-            if (rate > 0.0) PrecipType(lat, hE, tAnom, warmFront, out rainF, out snowF, out sleetF);
+            if (rate > 0.0) PrecipType(c, lat, hE, tAnom, warmFront, out rainF, out snowF, out sleetF);
 
             // ---- 6. fog (index 0..1), regime scalars
             double windLowE = Math.Sqrt(s.WindE[1] * s.WindE[1] + s.WindN[1] * s.WindN[1]) / (x.SpeedFactor > 0.0 ? x.SpeedFactor : 1.0);
@@ -407,7 +414,7 @@ namespace ReDefinition.Atmospheres.Regime
             o["u_p"] = (float)x.UpEast;
             o["v_p"] = (float)x.UpNorth;
             o["t_surface"] = (float)(t0 - 273.15);
-            o["freezing_level"] = (float)(WetBulbFreezingLevel(lat, hE, x.RhLow, x.RhMid, x.RhHigh, tAnom, warmFront) / x.Sv);
+            o["freezing_level"] = (float)(WetBulbFreezingLevel(c, lat, hE, x.RhLow, x.RhMid, x.RhHigh, tAnom, warmFront) / x.Sv);
             o["eis"] = (float)eis;
             o["cape"] = (float)cape;
             o["precip_rate"] = (float)rate;

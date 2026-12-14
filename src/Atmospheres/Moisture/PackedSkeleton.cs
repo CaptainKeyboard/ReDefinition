@@ -636,5 +636,7 @@ namespace ReDefinition.Atmospheres.Moisture
         public double WaterAt(double latRad, double lonRad) { return b.WaterAt(latRad, lonRad); }
 
         public double HEffAt(double latRad, double lonRad) { return b.HEffAt(latRad, lonRad); }
+
+        public double SaturationQ(double latRad, double zE) { return RdfReference.SaturationQ(b.Column, latRad, zE); }
     }
 }

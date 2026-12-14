@@ -58,7 +58,7 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info("p19.raster_key_low32", (double)(entry.Key & 0xFFFFFFFFUL));
             }
             Sink.Info("p19.raster_loaded", raster != null ? 1 : 0);
-            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster);
+            var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster, true, P20SceneCommon.HomeWeather(sheet));
             var sk = new Skeleton(body);
             // three key UTs by default (P19-CHECK 5), or -p19Uts a,b,c
             var uts = new List<double>();

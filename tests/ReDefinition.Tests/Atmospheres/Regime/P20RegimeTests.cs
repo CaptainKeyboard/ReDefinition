@@ -227,37 +227,48 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             }
         }
 
+        // THE CHECKER'S COLUMN (D-MOD-1 G2): the P20A-CHECK tables below were computed on the former generator stand-in column (T_s = 300 -
+        // 45 sin^2(lat) K, 6.5 K/km to 11 km, 1013.25 hPa barometric with exponent 5.2559). The generator now reads the body's A3 column; these
+        // FORMULA tests keep the checker's column as a fixed test input (sampled on GeneratorColumn's grid), so their bars stay the checker's.
+        internal static GeneratorColumn CheckerColumn()
+        {
+            Func<double, double> ts = la => 300.0 - 45.0 * Math.Sin(la) * Math.Sin(la);
+            Func<double, double, double> t = (la, z) => ts(la) - 0.0065 * Math.Max(0.0, Math.Min(11000.0, z));
+            return GeneratorColumn.FromFunctions(t, (la, z) => 1013.25 * Math.Pow(t(la, z) / ts(la), 5.2559), 11000.0);
+        }
+
         // Bourgouin's thresholds on synthetic profiles (the paper's three cases) and the column functions
         [TestMethod]
         public void BourgouinTypesFollowThePapersAreas()
         {
             double rain, snow, sleet;
+            GeneratorColumn c = CheckerColumn();
             // a cold column (60 deg, -12 K anomaly): snow
-            RegimeDiagnosis.PrecipType(60.0 * Math.PI / 180.0, 0.0, -12.0, 0.0, out rain, out snow, out sleet);
+            RegimeDiagnosis.PrecipType(c, 60.0 * Math.PI / 180.0, 0.0, -12.0, 0.0, out rain, out snow, out sleet);
             Assert.AreEqual(1.0, snow, 1e-9, "cold column: snow");
             // a warm column (equator): rain
-            RegimeDiagnosis.PrecipType(0.0, 0.0, 0.0, 0.0, out rain, out snow, out sleet);
+            RegimeDiagnosis.PrecipType(c, 0.0, 0.0, 0.0, 0.0, out rain, out snow, out sleet);
             Assert.AreEqual(1.0, rain, 1e-9, "warm column: rain");
             // a warm nose over a cold surface layer: freezing rain / ice pellets somewhere in a sweep of the anomaly
             bool sawSleet = false;
             for (double la = 40.0; la <= 55.0; la += 2.5)
                 for (double a = -20.0; a <= 0.0; a += 0.5)
                 {
-                    RegimeDiagnosis.PrecipType(la * Math.PI / 180.0, 0.0, a, 1.0, out rain, out snow, out sleet);
+                    RegimeDiagnosis.PrecipType(c, la * Math.PI / 180.0, 0.0, a, 1.0, out rain, out snow, out sleet);
                     Assert.AreEqual(1.0, rain + snow + sleet, 1e-9);
                     if (sleet > 0.0) sawSleet = true;
                 }
             Assert.IsTrue(sawSleet, "a warm front over cold air gives the sleet-freezing class");
             // a surface just above 0 C: the area grows with the warm layer's depth; snow below 5.6 J/kg (a very shallow warm layer)
-            double latFrz = Math.Asin(Math.Sqrt((RdfReference.TsEquatorK - 273.15) / RdfReference.TsContrastK));
-            RegimeDiagnosis.PrecipType(latFrz - 0.002, 0.0, 0.0, 0.0, out rain, out snow, out sleet);
+            double latFrz = Math.Asin(Math.Sqrt((300.0 - 273.15) / 45.0));
+            RegimeDiagnosis.PrecipType(c, latFrz - 0.002, 0.0, 0.0, 0.0, out rain, out snow, out sleet);
             Assert.IsTrue(snow > 0.5, "a shallow warm surface layer does not melt the snow: snow " + F(snow));
             // EIS: positive in the subtropics under the WTG free troposphere, the LCL raises nothing above the 700 hPa level
-            double eisSub = RegimeDiagnosis.Eis(28.0 * Math.PI / 180.0, 0.0, RdfReference.SurfaceTemperatureK(28.0 * Math.PI / 180.0), 0.8, 0.0, 0.0);
-            double eisEq = RegimeDiagnosis.Eis(0.0, 0.0, RdfReference.SurfaceTemperatureK(0.0), 0.8, 0.0, 0.0);
+            double eisSub = RegimeDiagnosis.Eis(c, 28.0 * Math.PI / 180.0, 0.0, c.SurfaceTemperatureK(28.0 * Math.PI / 180.0), 0.8, 0.0, 0.0);
+            double eisEq = RegimeDiagnosis.Eis(c, 0.0, 0.0, c.SurfaceTemperatureK(0.0), 0.8, 0.0, 0.0);
             Console.WriteLine("EIS equator " + F(eisEq, "0.00") + " K, 28 deg " + F(eisSub, "0.00") + " K");
             Assert.IsTrue(eisSub > eisEq + 2.0, "the subtropics are more stable than the equator");
-            double eis55 = RegimeDiagnosis.Eis(55.0 * Math.PI / 180.0, 0.0, RdfReference.SurfaceTemperatureK(55.0 * Math.PI / 180.0), 0.8, 0.0, 0.0);
+            double eis55 = RegimeDiagnosis.Eis(c, 55.0 * Math.PI / 180.0, 0.0, c.SurfaceTemperatureK(55.0 * Math.PI / 180.0), 0.8, 0.0, 0.0);
             Assert.IsTrue(eis55 > 0.0, "the mid-latitude EIS is positive (WB06: the North Atlantic is stable): " + F(eis55, "0.00"));
         }
 
@@ -278,10 +289,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             }
             var lat = new[] { 0.0, 28.0, 45.0, 60.0, 75.0 };
             var want = new[] { -3.93, 7.28, 2.52, 5.40, 6.83 };
+            GeneratorColumn c = CheckerColumn();
             for (int k = 0; k < lat.Length; k++)
             {
                 double la = lat[k] * Math.PI / 180.0;
-                double eis = RegimeDiagnosis.Eis(la, 0.0, RdfReference.SurfaceTemperatureK(la), 0.8, 0.0, 0.0);
+                double eis = RegimeDiagnosis.Eis(c, la, 0.0, c.SurfaceTemperatureK(la), 0.8, 0.0, 0.0);
                 Console.WriteLine("EIS at " + lat[k] + " deg: " + F(eis, "0.00") + " K (checker WB06 Eq. 4/5: " + F(want[k], "0.00") + ")");
                 Assert.AreEqual(want[k], eis, 0.06, "EIS at " + lat[k] + " deg");
             }

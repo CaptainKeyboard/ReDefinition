@@ -579,9 +579,9 @@ float RegRamp(float a, float b, float x)
 
 float RegLerp(float land, float ocean, float water) { return land + (ocean - land) * water; }
 
-float RegTs(float lat) { float s = sin(lat); return RDF_TsEquatorK - RDF_TsContrastK * s * s; }
-float RegTempK(float lat, float zE) { return RegTs(lat) - RDF_LapseRateKPerM * clamp(zE, 0.0, RDF_TropopauseE); }
-float RegPressure(float lat, float zE) { return RDF_SurfacePressureHpa * pow(RegTempK(lat, zE) / RegTs(lat), RDF_BarometricExponent); }
+// the body's column (D-MOD-1 G2; RdfTraceCommon.cginc RdfColumn = GeneratorColumn)
+float RegTempK(float lat, float zE) { return RdfColumn(lat, zE).x; }
+float RegPressure(float lat, float zE) { return exp(RdfColumn(lat, zE).y); }
 
 float RegColumnT(float lat, float zE, float tAnomK, float warmFront)
 {
@@ -599,10 +599,27 @@ float RegQs(float tK, float pHpa)
     return RDF_Epsilon * es / max(pHpa - (1.0 - RDF_Epsilon) * es, 1e-3);
 }
 
+// GeneratorColumn.HeightOfPressure: ln p of the latitude's column, linear per height row, the end rows' slopes continued
+float RegColumnLnPRow(int i, float f, int k)
+{
+    float lo = _RdfColumn[i * _RdfColumnZ + k].y, hi = _RdfColumn[(i + 1) * _RdfColumnZ + k].y;
+    return lo + (hi - lo) * f;
+}
+
 float RegHeightOfPressure(float lat, float pHpa)
 {
-    float ts = RegTs(lat);
-    return ts / RDF_LapseRateKPerM * (1.0 - pow(pHpa / RDF_SurfacePressureHpa, 1.0 / RDF_BarometricExponent));
+    int i, j;
+    float f, g;
+    RdfColumnLocate(lat, 0.0, i, f, j, g);
+    float target = log(pHpa);
+    float a = RegColumnLnPRow(i, f, 0);
+    for (int k = 0; k < _RdfColumnZ - 1; k++)
+    {
+        float b = RegColumnLnPRow(i, f, k + 1);
+        if (target >= b || k == _RdfColumnZ - 2) return (k + (target - a) / (b - a)) * COL_DzE;
+        a = b;
+    }
+    return _RdfColumnTop;
 }
 
 float RegMoistThetaGradient(float tK, float pHpa)

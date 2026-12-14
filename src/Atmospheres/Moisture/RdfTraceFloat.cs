@@ -37,17 +37,8 @@ namespace ReDefinition.Atmospheres.Moisture
         private float Water(float la, float lo) { return (float)body.WaterAt(la, lo); }
         private float HEff(float la, float lo) { return (float)body.HEffAt(la, lo); }
 
-        internal static float Qs(float lat, float zE)
-        {
-            float z = Fm.Clamp(zE, 0f, (float)RdfReference.TropopauseE);
-            float s = Fm.Sin(lat);
-            float ts = (float)RdfReference.TsEquatorK - (float)RdfReference.TsContrastK * s * s;
-            float t = ts - (float)RdfReference.LapseRateKPerM * z;
-            float tc = t - 273.15f;
-            float es = (float)RdfReference.BoltonA * Fm.Exp((float)RdfReference.BoltonB * tc / (tc + (float)RdfReference.BoltonC));
-            float p = (float)RdfReference.SurfacePressureHpa * Fm.Pow(t / ts, (float)RdfReference.BarometricExponent);
-            return (float)RdfReference.Epsilon * es / (p - (1f - (float)RdfReference.Epsilon) * es);
-        }
+        // the saturation mixing ratio in the body's column (D-MOD-1 G2; RdfTraceCommon.cginc RdfQs)
+        private float Qs(float lat, float zE) { return RdfReference.SaturationQF(body.Column, lat, zE); }
 
         private struct V
         {
