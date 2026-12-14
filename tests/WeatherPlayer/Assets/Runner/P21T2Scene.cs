@@ -246,6 +246,8 @@ namespace ReDefinition.WeatherPlayer
                     var perKey = new List<double[]>();
                     var rasterCounts = new List<int>();
                     double dispatchMax = 0.0;
+                    // the longest dispatch per kind (D-P21-6 (1): which kind sets the any-frame maximum)
+                    var kindMax = new double[kinds.Length];
                     int lost = 0;
                     var seg = new double[1];
                     var ends = new[] { MarkEnd };
@@ -298,6 +300,7 @@ namespace ReDefinition.WeatherPlayer
                             timed[kind]++;
                             sums[kind] += seg[0];
                             dispatchMax = Math.Max(dispatchMax, seg[0]);
+                            kindMax[kind] = Math.Max(kindMax[kind], seg[0]);
                         }
                         if (k == 0) continue;
                         // a dispatch whose timestamp was lost counts with its kind's mean in this keyframe (raw sums in the table line)
@@ -322,6 +325,8 @@ namespace ReDefinition.WeatherPlayer
                     for (int i = 0; i < kinds.Length; i++) Sink.Info("t2.key." + kinds[i] + "_median_ms", Median(perKey.Select(s => s[i]).ToList()));
                     Sink.Info("t2.key.lost_timestamps", lost);
                     Sink.AtMost("t2.key.dispatch_max_ms", dispatchMax, AnyFrameBarMs);
+                    for (int i = 0; i < kinds.Length; i++) Sink.Info("t2.key." + kinds[i] + "_dispatch_max_ms", kindMax[i]);
+                    table.Add("3. dispatch max per kind: " + string.Join(", ", kinds.Select((nm, i) => nm + " " + Fs(kindMax[i], "0.000"))) + " ms");
                     table.Add("3. steady keyframe GPU: median " + Fs(keyGpu, "0.000") + " ms (max " + Fs(Max(totals), "0.000") + "), per raster " + Fs(rasterMs, "0.000")
                               + " ms, dispatch max " + Fs(dispatchMax, "0.000") + " ms, lost timestamps " + lost);
                 }
@@ -531,7 +536,9 @@ namespace ReDefinition.WeatherPlayer
                 int hostFrames = Math.Max(96, ArgI("-t2HostFrames", 480));
                 int fpsBefore = Application.targetFrameRate;
                 Application.targetFrameRate = (int)Fps;
-                using (var host = new WarpTierHost(regCs, body, lv))
+                // the tier reads the generator host's body tables (D-P21-6 (2): one upload per body)
+                using (var gen = new GeneratorI1Host(rdfCs, regCs, body, lv))
+                using (var host = new WarpTierHost(regCs, body, lv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, gen))
                 {
                     Sink.Info("t2.wh.vram_mb", host.Gpu.VramMb);
                     Sink.Info("t2.wh.slices", host.Slices);
