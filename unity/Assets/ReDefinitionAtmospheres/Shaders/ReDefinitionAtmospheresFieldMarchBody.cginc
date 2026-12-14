@@ -13,8 +13,10 @@ RWTexture2D<float4> _MarchStats;
 RWTexture2D<float4> _MarchSteps;
 RWTexture2D<float> _MarchIters;   // S0 P20 L4-2 per pixel the march loop's iterations (MARCH_LANE_ITERS kernels; read by LaneCount)
 float4 _FsStrip;        // x0, y0 of the dispatch (lattice units with the interleave), z 1 = linear output, w 0
-float4 _FsInterleave;   // x cell size n (1 = off), y slot (0 .. n^2 - 1), z 0, w 1 = THE PRODUCT'S OUTPUTS ONLY (CLEAN-1, R28, the game
-                        // host: the diagnostic _MarchSteps and _FsRejectOut are not written); 0 = every output (the weather player's scenes)
+float4 _FsInterleave;   // x cell size n (1 = off), y slot (0 .. n^2 - 1), z 1 = THE LATTICE LAYOUT (CLEAN-1, the game host: _MarchColour,
+                        // _MarchStats, _MarchSteps and _MarchIters hold this frame's lattice only, ceil(W / n) x ceil(H / n) texels, texel
+                        // (px - slot) / n; FsStore), w 1 = THE PRODUCT'S OUTPUTS ONLY (CLEAN-1, R28, the game host: the diagnostic _MarchSteps
+                        // and _FsRejectOut are not written); z = w = 0: full-size targets and every output (the weather player's scenes)
 
 Texture2D<float4> _FsHistory;
 Texture2D<float> _FsHistDist;
@@ -71,15 +73,29 @@ bool FsOutsideTarget(uint2 px)
     return px.x >= (uint)_MarchTarget.x || px.y >= (uint)_MarchTarget.y;
 }
 
+// CLEAN-1 the march targets' texel of this frame's lattice pixel px (px = slot mod n per axis): (px - slot) / n in the lattice layout
+// (_FsInterleave.z 1), else px. Each lattice pixel has its own texel, so the layout changes where a value is stored, not the value.
+int2 FsStore(int2 px)
+{
+    if (_FsInterleave.z < 0.5) return px;
+    return (px - FsSlot()) / FsCell();
+}
+
 // CLEAN-1 (R28): whether this frame writes the diagnostic outputs (_MarchSteps, _FsRejectOut); off under _FsInterleave.w 1
 bool FsDiagnostics()
 {
     return _FsInterleave.w < 0.5;
 }
 
-// The march's outputs of one pixel.
+// The march's outputs of one pixel px, at its texel t of the march targets (FsStore; the work kernel keeps the full-size layout of its
+// own targets, which FieldWorkRows reads).
 void MarchWrite(uint2 px, MarchOut o)
 {
+#if defined(MARCH_WORK_COUNT)
+    uint2 t = px;
+#else
+    uint2 t = (uint2)FsStore((int2)px);
+#endif
     float a = o.colour.a;
     float3 c = o.colour.rgb;
     if (_FsStrip.z < 0.5)
@@ -88,27 +104,27 @@ void MarchWrite(uint2 px, MarchOut o)
         c = a > 1e-6 ? a * pow(max(c / a * _FsSunColour.w, 0.0), 1.0 / 2.2) : 0.0;
     }
     if (!(all(c == c) && a == a)) { c = 0.0; a = 0.0; }
-    _MarchColour[px] = float4(c, a);
+    _MarchColour[t] = float4(c, a);
 #if defined(MARCH_LANE_ITERS)
     // S0 P20 L4-2 the loop's iterations for the lane gate (LaneCount; kernels March and MarchQueue)
-    _MarchIters[px] = o.iters;
+    _MarchIters[t] = o.iters;
 #endif
 #if defined(MARCH_WORK_COUNT)
     // S0 P20 R4 THE WORK ROWS (kernel MarchWork; FieldWorkRows reads them back): _MarchSteps (march queries, of them with cloud, near-tap
     // queries, loop iterations), _MarchStats (J computed, J requested, 1 when the march loop ran: the ray met the shell; w unused)
-    _MarchSteps[px] = float4(o.samples, g_workCloudy, g_lightCount.z, g_workIters);
-    _MarchStats[px] = float4(g_lightCount.y, g_lightCount.x, g_workIters > 0.0 ? 1.0 : 0.0, 0.0);
+    _MarchSteps[t] = float4(o.samples, g_workCloudy, g_lightCount.z, g_workIters);
+    _MarchStats[t] = float4(g_lightCount.y, g_lightCount.x, g_workIters > 0.0 ? 1.0 : 0.0, 0.0);
 #else
     // x d_c (read by Accumulate); yzw diagnostics (field queries, cap hit, entries; the game host's R32F target keeps x only)
-    _MarchStats[px] = float4(o.dc, o.samples, o.capHit, o.entries);
+    _MarchStats[t] = float4(o.dc, o.samples, o.capHit, o.entries);
 #endif
 #if defined(MARCH_WORK_COUNT)
 #elif defined(FS_LIGHT_COUNT)
     // the light's counters (kernel MarchLightCount): _FsMeasure.z <= 1.5 the counts, > 1.5 the per-cascade reads (CloudFieldLight.cginc)
-    _MarchSteps[px] = _FsMeasure.z > 1.5 ? g_lightCascade : g_lightCount;
+    _MarchSteps[t] = _FsMeasure.z > 1.5 ? g_lightCascade : g_lightCount;
 #else
     // _FsMeasure.z = 1 writes the split of the floor / end / skip steps instead (diagnostic: not under _FsInterleave.w 1)
-    if (FsDiagnostics()) _MarchSteps[px] = _FsMeasure.z > 0.5 ? o.steps2 : o.steps;
+    if (FsDiagnostics()) _MarchSteps[t] = _FsMeasure.z > 0.5 ? o.steps2 : o.steps;
 #endif
 }
 
@@ -158,7 +174,7 @@ void FsLaneCountBody(uint3 id, uint gi)
     if (gi < 2) gsLaneMax[gi] = 0;
     GroupMemoryBarrierWithGroupSync();
     uint2 px = FsLatticePixel(id.xy);
-    uint s = FsOutsideTarget(px) ? 0u : (uint)(_MarchIters[px] + 0.5);
+    uint s = FsOutsideTarget(px) ? 0u : (uint)(_MarchIters[FsStore((int2)px)] + 0.5);
     InterlockedAdd(gsLaneSum, s);
     InterlockedMax(gsLaneMax[gi >> 5], s);
     GroupMemoryBarrierWithGroupSync();

@@ -1063,8 +1063,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // S2: the history counts only if the previous render frame drew it into these targets
             bool history = f.HistoryValid && historyWritten && lastDrawnFrame == Time.frameCount - 1;
             SetCloudShift(history ? f.DtUt : 0.0);
-            // w: the product's outputs only while the diagnostic outputs are off (CLEAN-1, R28)
-            SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 0f, diagnosticTargets ? 0f : 1f));
+            // z: the lattice layout of the march targets (CLEAN-1; made for FieldHostFrame.Cell); w: the product's outputs only while the
+            // diagnostic outputs are off (CLEAN-1, R28)
+            if (f.Cell != FieldHostFrame.Cell) throw new InvalidOperationException("the march targets' lattice is made for cell " + FieldHostFrame.Cell + ", not " + f.Cell);
+            SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 1f, diagnosticTargets ? 0f : 1f));
             SetCs("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
             SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, 0f));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
@@ -1311,6 +1313,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the switch the current targets were made with
         private bool diagnosticTargets;
 
+        // CLEAN-1 (DUPLICATION-AUDIT 4.7) THE LATTICE LAYOUT: each frame marches one pixel of every FieldHostFrame.Cell x Cell block (its slot),
+        // and Accumulate reads the march's targets only at that frame's lattice pixels, so the march colour, stats, step bounds and iterations
+        // hold the lattice alone: LatticeSize(W) x LatticeSize(H) texels (1/9 of the screen), texel (px - slot) / Cell (_FsInterleave.z 1,
+        // FsStore in the march body). The accumulation, distance and flag targets stay full size.
+        internal static int LatticeSize(int screen)
+        {
+            return (screen + FieldHostFrame.Cell - 1) / FieldHostFrame.Cell;
+        }
+
         // The march's targets at the camera's internal size (FieldScene.CreateTargets, the product's part), recreated on a size change.
         private void EnsureTargets(int w, int h)
         {
@@ -1320,10 +1331,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             width = w;
             height = h;
             diagnosticTargets = diagnostics;
+            int lw = LatticeSize(w), lh = LatticeSize(h);
             merged = Rt(RenderTextureFormat.RFloat, false, "S0 merged distance R32F");
-            cloud = Rt(RenderTextureFormat.ARGBHalf, true, "S0 march colour");
-            stats = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march stats") : Rt(RenderTextureFormat.RFloat, true, "S0 march d_c R32F");
-            steps = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds")
+            cloud = Rt(RenderTextureFormat.ARGBHalf, true, "S0 march colour (lattice)", lw, lh);
+            stats = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march stats (lattice)", lw, lh)
+                : Rt(RenderTextureFormat.RFloat, true, "S0 march d_c R32F (lattice)", lw, lh);
+            steps = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds (lattice)", lw, lh)
                 : Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds stand-in (diagnostics off)", 1, 1);
             accumA = Rt(RenderTextureFormat.ARGBHalf, true, "S0 accumulation A");
             accumB = Rt(RenderTextureFormat.ARGBHalf, true, "S0 accumulation B");
@@ -1341,8 +1354,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             comp.SetTexture("_DepthScaled", noGeometry);
             comp.SetTexture("_MergedDistance", merged);
-            comp.SetTexture("_CloudColour", cloud);
-            comp.SetTexture("_CloudStats", stats);
+            // the composite reads the accumulated targets (Frame binds this frame's before its draws; the march's lattice targets never)
+            comp.SetTexture("_CloudColour", accumA);
+            comp.SetTexture("_CloudStats", distA);
             cs.SetTexture(kMarch, "_MarchDistance", merged);
             cs.SetTexture(kMarch, "_MarchColour", cloud);
             cs.SetTexture(kMarch, "_MarchStats", stats);
@@ -1354,7 +1368,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetTexture(kQueue, "_MarchColour", cloud);
                 cs.SetTexture(kQueue, "_MarchStats", stats);
                 cs.SetTexture(kQueue, "_MarchSteps", steps);
-                iters = Rt(RenderTextureFormat.RFloat, true, "S0 march iterations");
+                iters = Rt(RenderTextureFormat.RFloat, true, "S0 march iterations (lattice)", lw, lh);
                 foreach (int k in new[] { kMarch, kQueue, kLaneCount }) cs.SetTexture(k, "_MarchIters", iters);
             }
             // (the work kernel's targets: EnsureWorkTargets at a request, CLEAN-1)
