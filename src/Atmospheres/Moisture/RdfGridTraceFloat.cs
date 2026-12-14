@@ -359,9 +359,11 @@ namespace ReDefinition.Atmospheres.Moisture
                 zN = Math.Min(Math.Max(zN, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
                 float zMid = 0.5f * (s.Z + zN);
                 float hM = HEff(latM, lonM) * Sv;
-                float beta = 1f - Fm.SmoothStep((float)RdfReference.BlDepthE, (float)(RdfReference.BlDepthE + RdfReference.BlEdgeE), zMid - hM);
+                float waterM = Water(latM, lonM);
+                float zi = ClimateTable.ZiF(latM, waterM);
+                float beta = 1f - Fm.SmoothStep(zi, zi + (float)RdfReference.BlEdgeE, zMid - hM);
                 float a = Fm.Exp(-beta * h / tau);
-                float bb = (1f - a) * RdfTraceFloat.SurfaceQ(latM, hM, Water(latM, lonM));
+                float bb = (1f - a) * RdfTraceFloat.SurfaceQ(latM, hM, waterM);
                 s.CB = s.CA * bb + s.CB;
                 s.CA = s.CA * a;
                 s.P = pn;

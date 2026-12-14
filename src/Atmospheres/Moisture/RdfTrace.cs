@@ -191,9 +191,10 @@ namespace ReDefinition.Atmospheres.Moisture
                     // the source over the interval, at the midpoint's surface and the mean height
                     double zMid = 0.5 * (z + zN);
                     double hM = f.HEffAt(latM, lonM) * sv;
-                    double beta = RdfReference.BoundaryLayerWeight(zMid, hM);
+                    double waterM = f.WaterAt(latM, lonM);
+                    double beta = RdfReference.BoundaryLayerWeight(zMid, hM, f.Climate.ZiE(latM, waterM));
                     double a = Math.Exp(-beta * h / tau);
-                    double b = (1.0 - a) * RdfReference.SurfaceQ(f.Climate, latM, hM, f.WaterAt(latM, lonM));
+                    double b = (1.0 - a) * RdfReference.SurfaceQ(f.Climate, latM, hM, waterM);
                     cB = cA * b + cB;
                     cA = cA * a;
                     // diagnosis (P19 R3): per substep the step, its start age, the new node, the height before / after, the w used, q_s at

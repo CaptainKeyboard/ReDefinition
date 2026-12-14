@@ -778,12 +778,12 @@ float RegMoistLapse(float tK, float pHpa)
 
 float RegLcl(float lat, float z0E, float t0K, float q)
 {
-    if (RegQs(t0K, RegPressure(lat, z0E)) <= q) return z0E;
+    if (RegQsRef(t0K, RegPressure(lat, z0E)) <= q) return z0E;
     float lo = 0.0, hi = REG_LclSpanE;
     [loop] for (int i = 0; i < 32; i++)
     {
         float m = 0.5 * (lo + hi);
-        float qs = RegQs(t0K - REG_G / REG_Cp * m, RegPressure(lat, z0E + m));
+        float qs = RegQsRef(t0K - REG_G / REG_Cp * m, RegPressure(lat, z0E + m));
         if (qs > q) lo = m;
         else hi = m;
     }
@@ -805,19 +805,52 @@ float RegMixedLayerT(float lat, float z0E, float t0K, float zLcl, float zE)
     return t;
 }
 
-float RegLowRatio(float lat, float hE, float t0K, float tAnomK, float warmFront, float rhLow, float rhMid, float windE, float2 dForce, out float decoupled)
+// THE BOUNDARY-LAYER COLUMN (RegimeDiagnosis.BlColumn / Bl, P21C-A2 F1)
+struct RegBlColumn
 {
-    float zTop = RdfArrivalZ(0, hE);
-    float qBl = saturate(rhLow) * RdfQs(lat, zTop);
-    float zLcl = RegLcl(lat, hE, t0K, qBl);
-    float tTop = RegMixedLayerT(lat, hE, t0K, zLcl, zTop);
-    float pTop = RegPressure(lat, zTop), p0 = RegPressure(lat, hE);
-    float lhf = p0 * 100.0 / (REG_Rd * t0K) * REG_Lv * REG_BulkCe * windE * max(0.0, REG_SeaQsFactor * RegQs(t0K, p0) - qBl);
-    decoupled = RegSmooth(REG_LhfCoupledW, REG_LhfDecoupledW, lhf) * (1.0 - dForce.y) + dForce.x;
-    float aq = REG_AlphaQCoupled + (REG_AlphaQDecoupled - REG_AlphaQCoupled) * decoupled;
-    float qFt = saturate(rhMid) * RegQsRef(RegColumnT(lat, zTop, tAnomK, warmFront), pTop);
-    float qTop = qBl + aq * (qFt - qBl);
-    return qTop / RegQsRef(tTop, pTop);
+    float lat, hE, t0K, tAnomK, warmFront, ziE, zLclE, qBl, qFt, alphaQ, decoupled;
+};
+
+float RegBlQ(RegBlColumn c, float zE)
+{
+    if (zE >= c.ziE) return c.qFt;
+    float zc = min(c.zLclE, c.ziE);
+    if (zE <= zc || !(c.ziE > zc)) return c.qBl;
+    return c.qBl + c.alphaQ * (c.qFt - c.qBl) * (zE - zc) / (c.ziE - zc);
+}
+
+float RegBlT(RegBlColumn c, float zE)
+{
+    return zE < c.ziE ? RegMixedLayerT(c.lat, c.hE, c.t0K, c.zLclE, zE) : RegColumnT(c.lat, zE, c.tAnomK, c.warmFront);
+}
+
+float RegBlRatio(RegBlColumn c, float zE) { return RegBlQ(c, zE) / RegQsRef(RegBlT(c, zE), RegPressure(c.lat, zE)); }
+
+float RegBlSurfaceRh(RegBlColumn c) { return saturate(c.qBl / RegQsRef(c.t0K, RegPressure(c.lat, c.hE))); }
+
+RegBlColumn RegBl(float lat, float hE, float water, float t0K, float tAnomK, float warmFront, float rhLow, float rhMid, float windE, float2 dForce)
+{
+    RegBlColumn c;
+    c.lat = lat;
+    c.hE = hE;
+    c.t0K = t0K;
+    c.tAnomK = tAnomK;
+    c.warmFront = warmFront;
+    float ziDepth = RdfZiE(lat, water);
+    c.ziE = hE + ziDepth;
+    float z0 = RdfArrivalZ(0, hE);
+    float q0 = saturate(rhLow) * RdfQs(lat, z0);
+    float beta = 1.0 - RdfSmooth(ziDepth, ziDepth + RDF_BlEdgeE, z0 - hE);
+    float qMidFt = saturate(rhMid) * RegQsRef(RegColumnT(lat, c.ziE, tAnomK, warmFront), RegPressure(lat, c.ziE));
+    float qSfc = RdfSurfaceQ(lat, hE, water);
+    c.qBl = beta * q0 + (1.0 - beta) * qSfc;
+    c.qFt = beta * qMidFt + (1.0 - beta) * q0;
+    c.zLclE = RegLcl(lat, hE, t0K, c.qBl);
+    float p0 = RegPressure(lat, hE);
+    float lhf = p0 * 100.0 / (REG_Rd * t0K) * REG_Lv * REG_BulkCe * windE * max(0.0, REG_SeaQsFactor * RegQsRef(t0K, p0) - c.qBl);
+    c.decoupled = RegSmooth(REG_LhfCoupledW, REG_LhfDecoupledW, lhf) * (1.0 - dForce.y) + dForce.x;
+    c.alphaQ = REG_AlphaQCoupled + (REG_AlphaQDecoupled - REG_AlphaQCoupled) * c.decoupled;
+    return c;
 }
 
 // ---------------------------------------------------------------- the diagnosis (RegimeDiagnosis.Diagnose)
@@ -866,18 +899,20 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
 
     // ---- 1. the column
     float t0 = RegColumnT(lat, hE, tAnom, warmFront);
-    float eis = RegEis(lat, hE, t0, rh.x, tAnom, warmFront);
-    float bIndex, cape;
-    RegConvective(lat, hE, t0, rh.x, tAnom, warmFront, bIndex, cape);
-    float stable = RegSmooth(REG_StableLoK, REG_StableHiK, eis);
-    float wetLow = RegSmooth(REG_BlMoistLo, REG_BlMoistHi, rh.x);
-    float moistMid = RegSmooth(REG_MidMoistLo, REG_MidMoistHi, rh.y);
-
-    // ---- 2. level fractions (P21C)
     float sf = speedFactor > 0.0 ? speedFactor : 1.0;
     float wind0E = sqrt(s.wind[0].x * s.wind[0].x + s.wind[0].y * s.wind[0].y) / sf;
-    float decoupled;
-    float fL = RegFraction(RegLowRatio(lat, hE, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce, decoupled));
+    RegBlColumn bl = RegBl(lat, hE, water, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce);
+    float decoupled = bl.decoupled;
+    float rhSfc = RegBlSurfaceRh(bl);
+    float eis = RegEis(lat, hE, t0, rhSfc, tAnom, warmFront);
+    float bIndex, cape;
+    RegConvective(lat, hE, t0, rhSfc, tAnom, warmFront, bIndex, cape);
+    float stable = RegSmooth(REG_StableLoK, REG_StableHiK, eis);
+    float wetLow = RegSmooth(REG_BlMoistLo, REG_BlMoistHi, rhSfc);
+    float moistMid = RegSmooth(REG_MidMoistLo, REG_MidMoistHi, rh.y);
+
+    // ---- 2. level fractions (P21C): low on the boundary-layer column (P21C-A2)
+    float fL = RegFraction(RegBlRatio(bl, RdfArrivalZ(0, hE)));
     // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
     float fM = RegFraction(saturate(rh.y));
     float fH = RegFraction(saturate(rh.z));
@@ -955,9 +990,9 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     // ---- 6. fog, regime scalars
     float2 w1 = s.wind[1];
     float windLowE = sqrt(w1.x * w1.x + w1.y * w1.y) / (speedFactor > 0.0 ? speedFactor : 1.0);
-    float fogAdv = water * RegSmooth(REG_FogRhLo, 1.0, rh.x) * RegSmooth(0.0, REG_FogWarmK, tAnom);
-    float fogFront = RegSmooth(REG_FogRhLo, 1.0, rh.x) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
-    float fogRad = (1.0 - water) * RegSmooth(REG_FogRadRhLo, 1.0, rh.x) * saturate(1.0 - fL - fM) * (1.0 - RegSmooth(0.0, REG_FogCalmE, windLowE)) * REG_FogNightShare;
+    float fogAdv = water * RegSmooth(REG_FogRhLo, 1.0, rhSfc) * RegSmooth(0.0, REG_FogWarmK, tAnom);
+    float fogFront = RegSmooth(REG_FogRhLo, 1.0, rhSfc) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
+    float fogRad = (1.0 - water) * RegSmooth(REG_FogRadRhLo, 1.0, rhSfc) * saturate(1.0 - fL - fM) * (1.0 - RegSmooth(0.0, REG_FogCalmE, windLowE)) * REG_FogNightShare;
     float fog = max(fogAdv, max(fogFront, fogRad));
     float vis = REG_ClearVisM * pow(REG_FogVisOnsetM / REG_ClearVisM, RegSmooth(0.0, 0.05, fog)) * pow(REG_FogVisDenseM / REG_FogVisOnsetM, fog);
     float cao = water * RegSmooth(0.0, 4.0, -tAnom);
@@ -980,7 +1015,7 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     o.halves[15] = up.x;
     o.halves[16] = up.y;
     o.halves[17] = t0 - 273.15;
-    o.halves[18] = RegWetBulbFreezingLevel(lat, hE, rh.x, rh.y, rh.z, tAnom, warmFront) / sv;
+    o.halves[18] = RegWetBulbFreezingLevel(lat, hE, rhSfc, rh.y, rh.z, tAnom, warmFront) / sv;
     o.halves[19] = eis;
     o.halves[20] = cape;
     o.halves[21] = rate;

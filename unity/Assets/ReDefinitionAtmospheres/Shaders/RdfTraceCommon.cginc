@@ -16,7 +16,6 @@
 #define RDF_BoltonB 17.67
 #define RDF_BoltonC 243.5
 #define RDF_Epsilon 0.622
-#define RDF_BlDepthE 1500.0
 #define RDF_BlEdgeE 500.0
 #define RDF_RhClimW 0.15
 #define RDF_RhClimW0E 0.02
@@ -103,10 +102,17 @@ static const float RDF_StartLand[72] = {
 static const float RDF_SurfaceOcean[9] = { 80.910, 80.294, 79.815, 80.847, 84.632, 87.285, 88.896, 88.867, 87.911 };
 static const float RDF_SurfaceLand[9] = { 83.622, 57.888, 48.671, 57.754, 73.350, 86.174, 86.023, 78.867, 70.915 };
 
-// band weights: linear in |lat| between band centres, clamped (ClimateTable.BandWeightsF)
+// the boundary layer's depth z_i (m above the surface) per band, ocean / land (ClimateTable.ZiOceanM / ZiLandM, P21C-A2 F1)
+static const float RDF_ZiOcean[9] = { 1620.0, 1730.0, 1730.0, 1580.0, 1360.0, 1250.0, 1080.0, 700.0, 700.0 };
+static const float RDF_ZiLand[9] = { 1770.0, 2400.0, 2200.0, 1740.0, 1500.0, 1320.0, 680.0, 380.0, 380.0 };
+
+// THE ONE BODY-ACCESS KEY of the tables (ClimateTable.ReferenceLatitudeRadF, P21C-A2 F8): the reference-equivalent latitude
+float RdfReferenceLat(float lat) { return abs(lat); }
+
+// band weights: linear in the reference latitude between band centres, clamped (ClimateTable.BandWeightsF)
 void RdfBandWeights(float lat, out int b0, out int b1, out float t)
 {
-    float x = abs(lat) * (180.0 / 3.14159265) / 10.0 - 0.5;
+    float x = RdfReferenceLat(lat) * (180.0 / 3.14159265) / 10.0 - 0.5;
     b0 = 0;
     b1 = 0;
     t = 0.0;
@@ -149,6 +155,18 @@ float RdfClimateRh(float lat, float zE, float water, float wE)
     float v00 = RdfStartTable(l0 * 9 + b0, w), v01 = RdfStartTable(l0 * 9 + b1, w), v10 = RdfStartTable(l1 * 9 + b0, w), v11 = RdfStartTable(l1 * 9 + b1, w);
     float a = v00 + (v01 - v00) * tb, c = v10 + (v11 - v10) * tb;
     return clamp(0.01 * (a + (c - a) * tl) + RDF_RhClimW * RdfTanh(wE / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
+}
+
+// the boundary layer's depth z_i (reference m above the ground) (ClimateTable.ZiF)
+float RdfZiE(float lat, float water)
+{
+    int b0, b1;
+    float tb;
+    RdfBandWeights(lat, b0, b1, tb);
+    float w = saturate(water);
+    float v0 = RDF_ZiLand[b0] + (RDF_ZiOcean[b0] - RDF_ZiLand[b0]) * w;
+    float v1 = RDF_ZiLand[b1] + (RDF_ZiOcean[b1] - RDF_ZiLand[b1]) * w;
+    return v0 + (v1 - v0) * tb;
 }
 
 // the boundary layer's source target q: the surface air's q (RdfTraceFloat.SurfaceQ)

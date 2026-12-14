@@ -23,7 +23,7 @@ namespace ReDefinition.Atmospheres.Regime
                 LatRad = latRad, LonRad = lonRad, Water = b.WaterAt(latRad, lonRad), HEffBodyM = b.HEffAt(latRad, lonRad),
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
                 SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM,
-                ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight,
+                ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, Climate = b.Climate,
             };
             RegimeDiagnosis.Diagnose(ref x, o, inCloudRate);
         }

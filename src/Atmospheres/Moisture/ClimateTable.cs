@@ -59,15 +59,40 @@ namespace ReDefinition.Atmospheres.Moisture
         internal static readonly double[] SurfaceOceanPct = { 80.910, 80.294, 79.815, 80.847, 84.632, 87.285, 88.896, 88.867, 87.911 };
         internal static readonly double[] SurfaceLandPct = { 83.622, 57.888, 48.671, 57.754, 73.350, 86.174, 86.023, 78.867, 70.915 };
 
+        // THE BOUNDARY LAYER'S DEPTH z_i (m above the surface) per band, ocean / land (P21C-A2 F1), MAM+SON. Source: the NASA GES DISC
+        // GNSS radio-occultation PBL climatology GPSROZPBLS v2 (COSMIC + TerraSAR-X + KOMPSAT-5 + PAZ, 2006-2019, 2 x 2 deg seasonal, DOI
+        // 10.5067/DKDMKV7IOB1P; algorithm paper Kalmus et al. 2022, Remote Sens. Environ. 276, 113037). The gridded file needs an Earthdata
+        // login and was NOT reachable here, so the values are [SRC-FIG]: READ OFF Kalmus et al. 2022 Fig. 4 (p. 6, the product's MAM and
+        // SON maps) by inverting the Robinson projection and the colour bar per 2-degree cell, NCEP land mask (land > 0.5, cells whose
+        // +-2.5 deg neighbours are of one type), cos-lat band means, N and S averaged; digitising error ~+-30 m ocean, ~+-100 m land, land
+        // 10-30 deg slightly low (colour bar clips at 3 000 m). 70-90 deg: the 70-90 value for both bands. WHAT z_i IS: the height of the
+        // minimum of dN/dz, mostly the hydrolapse; over the trades the top of the decoupled trade-wind layer (Chan and Wood 2013, JGR 118,
+        // p. 12 428 para 34), i.e. the top of the whole BL including its cloud layer. Cross-check: "PBL depths are lowest (<1 km) over high
+        // latitudes and highest (~2 km) over the subtropics and tropical trades, with additional minima (~1.4 km) over the maritime
+        // continent and over the cold eastern subtropical oceans" (Chan and Wood 2013, p. 12 427 para 32). Known biases: high where the PBL
+        // is below 500 m; ship radiosondes 77 m higher on average (Kalmus et al. 2022, pp. 3-4, 7).
+        internal static readonly double[] ZiOceanM = { 1620.0, 1730.0, 1730.0, 1580.0, 1360.0, 1250.0, 1080.0, 700.0, 700.0 };
+        internal static readonly double[] ZiLandM = { 1770.0, 2400.0, 2200.0, 1740.0, 1500.0, 1320.0, 680.0, 380.0, 380.0 };
+
         // the reference tables (Earth); D-MOD-1 keys them per body
         internal static readonly ClimateTable Reference = new ClimateTable();
 
-        // ---- lookups: linear in |lat| between band centres (5, 15, ..., 85 deg; clamped at the ends) and linear in pressure between levels
-        // (clamped above 300 hPa and below 1000 hPa); water share 0..1 blends land and ocean linearly
+        // THE ONE BODY-ACCESS KEY of every table here (P21C-A2 F8; P21C-APPROACH2-CHECK 4 "body-generic"): the tables are Earth's, keyed by
+        // the REFERENCE-EQUIVALENT latitude, i.e. the place in the reference circulation (Hadley cell, subtropical high, storm track) that a
+        // body latitude corresponds to. The skeleton builds its belts at the reference latitudes by construction (P2-v4 3 "belts ... are
+        // the dynamics reference's"), so for every body today this is |latitude|. D-MOD-1 redirects THIS function (and its HLSL twin
+        // RdfReferenceLat) when a body's belts move (another rotation rate: fraction of the Hadley width, distance from the jet); no other
+        // code here reads a latitude.
+        internal static double ReferenceLatitudeRad(double latRad) { return Math.Abs(latRad); }
+
+        internal static float ReferenceLatitudeRadF(float latRad) { return Math.Abs(latRad); }
+
+        // ---- lookups: linear in the reference latitude between band centres (5, 15, ..., 85 deg; clamped at the ends) and linear in
+        // pressure between levels (clamped above 300 hPa and below 1000 hPa); water share 0..1 blends land and ocean linearly
 
         internal static void BandWeights(double latRad, out int b0, out int b1, out double t)
         {
-            double x = Math.Abs(latRad) * 180.0 / Math.PI / 10.0 - 0.5;
+            double x = ReferenceLatitudeRad(latRad) * 180.0 / Math.PI / 10.0 - 0.5;
             if (x <= 0.0)
             {
                 b0 = b1 = 0;
@@ -136,7 +161,28 @@ namespace ReDefinition.Atmospheres.Moisture
             return 0.01 * (v0 + (v1 - v0) * tb);
         }
 
+        // the boundary layer's depth z_i (reference m above the ground) over a surface of water share `water`
+        internal double ZiE(double latRad, double water)
+        {
+            int b0, b1;
+            double tb;
+            BandWeights(latRad, out b0, out b1, out tb);
+            double v0 = Blend(ZiOceanM, ZiLandM, b0, water), v1 = Blend(ZiOceanM, ZiLandM, b1, water);
+            return v0 + (v1 - v0) * tb;
+        }
+
         // ---- float twins (the HLSL's operations: float tables, the same weights in float)
+
+        internal static float ZiF(float latRad, float water)
+        {
+            int b0, b1;
+            float tb;
+            BandWeightsF(latRad, out b0, out b1, out tb);
+            float w = Fm.Clamp(water, 0f, 1f);
+            float v0 = (float)ZiLandM[b0] + ((float)ZiOceanM[b0] - (float)ZiLandM[b0]) * w;
+            float v1 = (float)ZiLandM[b1] + ((float)ZiOceanM[b1] - (float)ZiLandM[b1]) * w;
+            return v0 + (v1 - v0) * tb;
+        }
 
         internal static float StartRhF(float latRad, float pHpa, float water)
         {
@@ -164,7 +210,7 @@ namespace ReDefinition.Atmospheres.Moisture
 
         internal static void BandWeightsF(float latRad, out int b0, out int b1, out float t)
         {
-            float x = Math.Abs(latRad) * (180f / Fm.Pi) / 10f - 0.5f;
+            float x = ReferenceLatitudeRadF(latRad) * (180f / Fm.Pi) / 10f - 0.5f;
             if (x <= 0f)
             {
                 b0 = b1 = 0;

@@ -85,6 +85,23 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             62.786, 42.685, 42.352, 53.517, 62.522, 59.467, 41.521, 26.984, 16.645,
         };
 
+        // NCEP-1 LTM q (g/kg) and T (K) at 925 and 850 hPa per band, ocean / land, MAM+SON (rhclim2.py): the low level's gate on q
+        private static readonly double[] GateHpa = { 925.0, 850.0 };
+        private static readonly double[,] NcepQOcean = { { 12.903, 11.717, 9.420, 7.186, 5.248, 3.775, 2.548, 1.450, 0.926 }, { 9.709, 8.175, 6.124, 4.708, 3.651, 2.765, 1.956, 1.225, 0.827 } };
+        private static readonly double[,] NcepQLand = { { 14.227, 10.915, 7.868, 6.583, 5.038, 3.977, 1.767, 1.065, 0.671 }, { 11.063, 8.810, 6.444, 5.187, 3.868, 3.012, 1.394, 0.872, 0.552 } };
+        private static readonly double[,] NcepTOcean = { { 294.271, 293.136, 289.729, 284.840, 278.788, 273.225, 267.801, 261.333, 256.934 }, { 290.072, 289.634, 286.865, 282.099, 276.100, 270.028, 264.874, 259.470, 255.068 } };
+        private static readonly double[,] NcepTLand = { { 296.400, 298.586, 295.690, 289.149, 280.756, 274.448, 261.788, 254.952, 250.720 }, { 292.100, 293.890, 291.181, 285.071, 277.167, 271.123, 259.152, 252.261, 248.691 } };
+
+        // a band-centre-linear, water-blended value of a [level, band] table pair
+        private static double BandTable(double[,] ocean, double[,] land, int l, double latRad, double water)
+        {
+            int b0, b1;
+            double tb;
+            ClimateTable.BandWeights(latRad, out b0, out b1, out tb);
+            Func<int, double> v = b => land[l, b] + (ocean[l, b] - land[l, b]) * Clamp01(water);
+            return v(b0) + (v(b1) - v(b0)) * tb;
+        }
+
         private static string F(double v, string fmt = "0.000") { return v.ToString(fmt, CultureInfo.InvariantCulture); }
 
         private static double Clamp01(double x) { return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x); }
@@ -96,6 +113,10 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             internal readonly double[] Rh = new double[3];
             // r = q / q_s,mix per level (the moisture gate's and the closure's quantity) and NCEP's value at the same pressure and water
             internal readonly double[] R = new double[3], Ncep = new double[3];
+            // the low level's gate on the diagnosis' own boundary-layer profile (F1): (q_diag - q_NCEP) / q_s,mix(T_NCEP) at 925 / 850 hPa
+            // (NaN below ground), and NCEP's q / q_s,mix there; the BL column: z_i, LCL (above ground), D, r at the LCL and just below z_i
+            internal readonly double[] GateD = new double[2], GateRef = new double[2], GateModel = new double[2];
+            internal double ZiAg, LclAg, Decoupled, RLcl, RZi;
             internal I1Record Rec;
             internal double Total;
             internal readonly double[] Lidar = new double[3], NoAtt = new double[3], FullAtt = new double[3];
@@ -245,6 +266,20 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             hi = bs[(int)(0.975 * Boot) - 1];
         }
 
+        // the mean of the defined entries (NaN when none)
+        private static double GateMean(double[] v)
+        {
+            double s = 0.0;
+            int n = 0;
+            foreach (double x in v)
+                if (!double.IsNaN(x))
+                {
+                    s += x;
+                    n++;
+                }
+            return n > 0 ? s / n : double.NaN;
+        }
+
         private static string Histogram(IEnumerable<double> values)
         {
             // bins of 0.1 from 0 to 1.2, the last open (>= 1.2): shares
@@ -310,6 +345,31 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                         r.Ncep[m] = NcepRh(la, RdfReference.PressureHpa(la, z), r.Water);
                     }
                     RegimeTexel.Diagnose(s, snap, la, lo, r.Rh[0], r.Rh[1], r.Rh[2], sc, r.Rec, lv);
+                    // the diagnosis' boundary-layer column, rebuilt from the same inputs (sc holds the texel's skeleton sample)
+                    double tAnom = sc.TAnomK, wf = Clamp01(sc.WarmFront);
+                    double t0 = RegimeDiagnosis.ColumnT(la, r.HE, tAnom, wf);
+                    double sf = b.SpeedFactor > 0.0 ? b.SpeedFactor : 1.0;
+                    double wind0 = Math.Sqrt(sc.WindE[0] * sc.WindE[0] + sc.WindN[0] * sc.WindN[0]) / sf;
+                    RegimeDiagnosis.BlColumn bl = RegimeDiagnosis.Bl(b.Climate, la, r.HE, r.Water, t0, tAnom, wf, r.Rh[0], r.Rh[1], wind0, 0.0, 0.0);
+                    r.ZiAg = bl.ZiE - r.HE;
+                    r.LclAg = bl.ZLclE - r.HE;
+                    r.Decoupled = bl.Decoupled;
+                    r.RLcl = bl.Ratio(Math.Min(bl.ZLclE, bl.ZiE - 1.0));
+                    r.RZi = bl.Ratio(bl.ZiE - 1.0);
+                    for (int g = 0; g < 2; g++)
+                    {
+                        double zp = RegimeDiagnosis.HeightOfPressure(la, GateHpa[g]);
+                        if (zp <= r.HE)
+                        {
+                            r.GateD[g] = r.GateRef[g] = r.GateModel[g] = double.NaN;
+                            continue;
+                        }
+                        double tN = BandTable(NcepTOcean, NcepTLand, g, la, r.Water), qN = 1e-3 * BandTable(NcepQOcean, NcepQLand, g, la, r.Water);
+                        double qsN = RegimeDiagnosis.QsRef(tN, GateHpa[g]);
+                        r.GateRef[g] = qN / qsN;
+                        r.GateModel[g] = bl.Q(zp) / qsN;
+                        r.GateD[g] = r.GateModel[g] - r.GateRef[g];
+                    }
                     r.LatDeg = la * 180.0 / Math.PI;
                     r.Total = r.Rec["total_cover"];
                     LidarView(r.Rec, sv, AttenuationTau, r.Lidar, r.NoAtt, r.FullAtt);
@@ -381,10 +441,23 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 var line = new StringBuilder(((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6));
                 for (int m = 0; m < 3; m++)
                 {
-                    double mean, lo, hi;
+                    double mean, lo, hi, nc;
                     int mm = m;
-                    BandStat(br, keys, r => r.R[mm], brng, out mean, out lo, out hi);
-                    double nc = br.Average(r => r.Ncep[mm]), d = mean - nc;
+                    if (m == 0)
+                    {
+                        // THE LOW LEVEL ON THE DIAGNOSIS' OWN PROFILE (F1): q at the 925 and 850 hPa heights over NCEP's q_s,mix there, against
+                        // NCEP's q over the same q_s (texels whose 925 / 850 hPa height is below ground skip that level)
+                        Func<Row, double> model = r => GateMean(r.GateModel), refv = r => GateMean(r.GateRef);
+                        Row[] ok0 = br.Where(r => !double.IsNaN(GateMean(r.GateModel))).ToArray();
+                        BandStat(ok0, keys, model, brng, out mean, out lo, out hi);
+                        nc = ok0.Average(refv);
+                    }
+                    else
+                    {
+                        BandStat(br, keys, r => r.R[mm], brng, out mean, out lo, out hi);
+                        nc = br.Average(r => r.Ncep[mm]);
+                    }
+                    double d = mean - nc;
                     bool ok = Math.Abs(d) <= 0.05;
                     if (bnd < 7)
                     {
@@ -396,7 +469,23 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 line.Append(" | " + F(br.Average(r => r.Rh[0]), "0.00") + "/" + F(br.Average(r => r.Rh[1]), "0.00") + "/" + F(br.Average(r => r.Rh[2]), "0.00"));
                 W(line.ToString());
             }
-            W("moisture gate 0-70 deg: " + gatePass + " of " + gateN + " band-levels within 0.05");
+            W("moisture gate 0-70 deg: " + gatePass + " of " + gateN + " band-levels within 0.05 (low: the diagnosis' BL profile's q at 925 / 850 hPa vs NCEP q, as q / q_s,mix(T_NCEP))");
+            W("  level-0 RDF arrival r (q / q_s,mix at h + 1 km in the column; inside z_i the BL air mass' q, not an RH of a height) vs NCEP there: "
+              + string.Join(", ", Enumerable.Range(0, 7).Select(bb => (bb * 10) + "-" + (bb * 10 + 10) + " " + F(rows.Where(r => r.Band == bb).Average(r => r.R[0]), "0.00") + "/"
+                                                                      + F(rows.Where(r => r.Band == bb).Average(r => r.Ncep[0]), "0.00"))));
+            W("");
+            W("BOUNDARY-LAYER COLUMN per band (means): z_i above ground, LCL above ground, decoupled share D, r at the LCL (cloud base) and just below z_i; share of texels r >= 0.95 at each");
+            for (int bnd = 0; bnd < 7; bnd++)
+            {
+                Row[] br = rows.Where(r => r.Band == bnd).ToArray();
+                W("  " + ((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6) + " z_i " + F(br.Average(r => r.ZiAg), "0") + " m, LCL " + F(br.Average(r => r.LclAg), "0") + " m, D "
+                  + F(br.Average(r => r.Decoupled), "0.00") + ", r(LCL) " + F(br.Average(r => r.RLcl), "0.000") + " [>=0.95: " + F(br.Count(r => r.RLcl >= 0.95) / (double)br.Length, "0.00")
+                  + "], r(z_i) " + F(br.Average(r => r.RZi), "0.000") + " [>=0.95: " + F(br.Count(r => r.RZi >= 0.95) / (double)br.Length, "0.00") + "]"
+                  + "; gate 925/850 model " + F(br.Where(r => !double.IsNaN(r.GateModel[0])).DefaultIfEmpty().Average(r => r == null ? double.NaN : r.GateModel[0]), "0.00") + "/"
+                  + F(br.Where(r => !double.IsNaN(r.GateModel[1])).DefaultIfEmpty().Average(r => r == null ? double.NaN : r.GateModel[1]), "0.00") + " NCEP "
+                  + F(br.Where(r => !double.IsNaN(r.GateRef[0])).DefaultIfEmpty().Average(r => r == null ? double.NaN : r.GateRef[0]), "0.00") + "/"
+                  + F(br.Where(r => !double.IsNaN(r.GateRef[1])).DefaultIfEmpty().Average(r => r == null ? double.NaN : r.GateRef[1]), "0.00"));
+            }
 
             // ---- per-level histograms (0-70 deg): RH_rdf (the RDF's own RH) and r = q / q_s,mix, bins of 0.1 from 0 to 1.2 (last >= 1.2)
             W("");

@@ -202,9 +202,11 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         zN = min(max(zN, max(hN, 0.0)), RDF_TropopauseE);
         float zMid = 0.5 * (z + zN);
         float hM = RdfHEffAt(latM, lonM) * Sv;
-        float beta = 1.0 - RdfSmooth(RDF_BlDepthE, RDF_BlDepthE + RDF_BlEdgeE, zMid - hM);
+        float waterM = RdfWaterAt(latM, lonM);
+        float zi = RdfZiE(latM, waterM);
+        float beta = 1.0 - RdfSmooth(zi, zi + RDF_BlEdgeE, zMid - hM);
         float a = exp(-beta * h / tau);
-        float b = (1.0 - a) * RdfSurfaceQ(latM, hM, RdfWaterAt(latM, lonM));
+        float b = (1.0 - a) * RdfSurfaceQ(latM, hM, waterM);
         cB = cA * b + cB;
         cA = cA * a;
         p = pn;

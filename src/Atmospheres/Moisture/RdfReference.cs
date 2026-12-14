@@ -66,12 +66,14 @@ namespace ReDefinition.Atmospheres.Moisture
         // G3-COVER-SPLIT V2, G3-CHECK 4): inside the boundary layer the parcel's q relaxes toward the SURFACE air's q, RH_sfc x q_s(surface)
         // (conserved q of a well-mixed layer: Wood 2012, MWR 140, p. 2383 "near-constant conserved variables, a near-dry adiabatic lapse rate
         // below cloud"), RH_sfc from ClimateTable.SurfaceRh (NCEP-1 sigma 0.995 per band, ocean / land, deserts inside the land bands) [SRC].
-        // Depth BlDepthE [SRC range: Wood and Bretherton 2004, J. Climate 17, Table 1, inversion heights z_i 1 140-1 730 m over the
-        // subtropical and tropical oceans; Chan and Wood 2013, JGR 118, p. 12 427, ~1.4-2 km subtropics and trades, < 1 km at high latitudes]:
-        // 1 500 m inside the ocean range; the fade BlEdgeE [CLAUDE: a C1 edge]; the e-folding time EvapTauE [CLAUDE: one Earth-eq day; the bulk
-        // estimate z_i / (C_E U) = 1 500 m / (1.1e-3 x 7 m/s) ~ 2.3 days (C_E: Fairall et al. 1996, JGR 101, p. 3747) is of that order].
-        // The arrival's RH is still read at the level height in the environment column; the diagnosis turns it back into q (P21C).
-        internal const double BlDepthE = 1500.0, BlEdgeE = 500.0, EvapTauE = 86400.0;
+        // P21C-A2 F1: the source acts on the BOUNDARY-LAYER AIR MASS below z_i, the depth from ClimateTable.ZiE (per reference band and
+        // surface: the GNSS radio-occultation PBL climatology, see there), not a fixed 1 500 m. The level-0 parcel below z_i IS that air mass:
+        // its q is the sub-cloud mixed layer's q_BL; the vertical structure inside the layer (well mixed up to the LCL, the alpha_q drying from
+        // the LCL to z_i) is the diagnosis' (RegimeDiagnosis.BlColumn), so the level-0 "RH" in the environment column is no RH of a height and
+        // is never judged as one (the moisture gate reads the diagnosis' profile). The fade BlEdgeE above z_i [CLAUDE: a C1 edge]; the
+        // e-folding time EvapTauE [CLAUDE: one Earth-eq day; the bulk estimate z_i / (C_E U) = 1 500 m / (1.1e-3 x 7 m/s) ~ 2.3 days (C_E:
+        // Fairall et al. 1996, JGR 101, p. 3747) is of that order].
+        internal const double BlEdgeE = 500.0, EvapTauE = 86400.0;
 
         // ---- the start value q_clim(lat, surface type, z_E, skeleton w at the origin) [P2 109]: RH_clim = the climatological RH at the
         // reference pressure of z_E (ClimateTable.StartRh, NCEP-1 MAM+SON per band and level, ocean / land) [SRC] + RhClimW tanh(w_E /
@@ -128,9 +130,10 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // the boundary-layer weight 0..1 of a parcel at zE above a ground at hE (reference metres)
-        internal static double BoundaryLayerWeight(double zE, double hE)
+        // ziE the boundary layer's depth there (reference m above the ground, ClimateTable.ZiE)
+        internal static double BoundaryLayerWeight(double zE, double hE, double ziE)
         {
-            return 1.0 - SmoothStep(BlDepthE, BlDepthE + BlEdgeE, zE - hE);
+            return 1.0 - SmoothStep(ziE, ziE + BlEdgeE, zE - hE);
         }
 
         // THE BOUNDARY LAYER'S SOURCE TARGET q (kg/kg): the surface air's q over a ground at hE (reference m), water share 0..1
