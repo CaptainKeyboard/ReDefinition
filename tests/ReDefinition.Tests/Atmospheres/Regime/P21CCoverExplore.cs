@@ -92,12 +92,22 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         private static readonly double[,] NcepTOcean = { { 294.271, 293.136, 289.729, 284.840, 278.788, 273.225, 267.801, 261.333, 256.934 }, { 290.072, 289.634, 286.865, 282.099, 276.100, 270.028, 264.874, 259.470, 255.068 } };
         private static readonly double[,] NcepTLand = { { 296.400, 298.586, 295.690, 289.149, 280.756, 274.448, 261.788, 254.952, 250.720 }, { 292.100, 293.890, 291.181, 285.071, 277.167, 271.123, 259.152, 252.261, 248.691 } };
 
+        // the probe's own reference interpolation: linear in |lat| between band centres, clamped at 5 and 85 deg
+        private static void LinearBands(double latRad, out int b0, out int b1, out double t)
+        {
+            double x = Math.Abs(latRad) * 180.0 / Math.PI / 10.0 - 0.5;
+            x = x < 0.0 ? 0.0 : (x > Bands - 1 ? Bands - 1 : x);
+            b0 = Math.Min((int)Math.Floor(x), Bands - 2);
+            b1 = b0 + 1;
+            t = x - b0;
+        }
+
         // a band-centre-linear, water-blended value of a [level, band] table pair
         private static double BandTable(double[,] ocean, double[,] land, int l, double latRad, double water)
         {
             int b0, b1;
             double tb;
-            ClimateTable.BandWeights(latRad, out b0, out b1, out tb);
+            LinearBands(latRad, out b0, out b1, out tb);
             Func<int, double> v = b => land[l, b] + (ocean[l, b] - land[l, b]) * Clamp01(water);
             return v(b0) + (v(b1) - v(b0)) * tb;
         }
@@ -131,7 +141,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         {
             int b0, b1, l0, l1;
             double tb, tl;
-            ClimateTable.BandWeights(latRad, out b0, out b1, out tb);
+            LinearBands(latRad, out b0, out b1, out tb);
             LevelWeights(pHpa, out l0, out l1, out tl);
             Func<int, double> v = i => NcepMixLand[i] + (NcepMixOcean[i] - NcepMixLand[i]) * Clamp01(water);
             double a = v(l0 * Bands + b0) + (v(l0 * Bands + b1) - v(l0 * Bands + b0)) * tb;

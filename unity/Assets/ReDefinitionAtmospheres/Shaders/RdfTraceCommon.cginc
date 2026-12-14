@@ -111,18 +111,17 @@ static const float RDF_ZiLand[9] = { 1770.0, 2400.0, 2200.0, 1740.0, 1500.0, 132
 // THE ONE BODY-ACCESS KEY of the tables (ClimateTable.ReferenceLatitudeRadF, P21C-A2 F8): the reference-equivalent latitude
 float RdfReferenceLat(float lat) { return abs(lat); }
 
-// band weights: linear in the reference latitude between band centres, clamped (ClimateTable.BandWeightsF)
-void RdfBandWeights(float lat, out int b0, out int b1, out float t)
+// band weights: C1 Catmull-Rom through the band centres, bands mirrored at the equator and the pole (ClimateTable.BandWeightsF,
+// P21C-A2 fix 2)
+int RdfMirrorBand(int k) { return k < 0 ? -1 - k : (k > 8 ? 17 - k : k); }
+
+void RdfBandWeights(float lat, out int4 i4, out float4 w4)
 {
-    float x = RdfReferenceLat(lat) * (180.0 / 3.14159265) / 10.0 - 0.5;
-    b0 = 0;
-    b1 = 0;
-    t = 0.0;
-    if (x <= 0.0) return;
-    if (x >= 8.0) { b0 = 8; b1 = 8; return; }
-    b0 = (int)floor(x);
-    b1 = b0 + 1;
-    t = x - b0;
+    float x = clamp(RdfReferenceLat(lat) * (180.0 / 3.14159265) / 10.0 - 0.5, -0.5, 8.5);
+    int i = (int)floor(x);
+    float t = x - i, t2 = t * t, t3 = t2 * t;
+    i4 = int4(RdfMirrorBand(i - 1), RdfMirrorBand(i), RdfMirrorBand(i + 1), RdfMirrorBand(i + 2));
+    w4 = float4(0.5 * (-t3 + 2.0 * t2 - t), 0.5 * (3.0 * t3 - 5.0 * t2 + 2.0), 0.5 * (-3.0 * t3 + 4.0 * t2 + t), 0.5 * (t3 - t2));
 }
 
 // level weights: linear in pressure between levels, clamped (ClimateTable.LevelWeightsF)
@@ -147,40 +146,48 @@ void RdfLevelWeights(float p, out int l0, out int l1, out float t)
 float RdfStartTable(int i, float w) { return RDF_StartLand[i] + (RDF_StartOcean[i] - RDF_StartLand[i]) * w; }
 
 // the start value's RH at the origin (RdfTraceFloat.StartRh): wE the level's skeleton w (reference m/s)
+float RdfStartBands(int o, int4 i4, float4 w4, float w)
+{
+    return w4.x * RdfStartTable(o + i4.x, w) + w4.y * RdfStartTable(o + i4.y, w) + w4.z * RdfStartTable(o + i4.z, w) + w4.w * RdfStartTable(o + i4.w, w);
+}
+
 float RdfClimateRh(float lat, float zE, float water, float wE)
 {
-    int b0, b1, l0, l1;
-    float tb, tl;
-    RdfBandWeights(lat, b0, b1, tb);
+    int4 i4;
+    float4 w4;
+    int l0, l1;
+    float tl;
+    RdfBandWeights(lat, i4, w4);
     RdfLevelWeights(RdfPressure(lat, zE), l0, l1, tl);
     float w = saturate(water);
-    float v00 = RdfStartTable(l0 * 9 + b0, w), v01 = RdfStartTable(l0 * 9 + b1, w), v10 = RdfStartTable(l1 * 9 + b0, w), v11 = RdfStartTable(l1 * 9 + b1, w);
-    float a = v00 + (v01 - v00) * tb, c = v10 + (v11 - v10) * tb;
+    float a = RdfStartBands(l0 * 9, i4, w4, w), c = RdfStartBands(l1 * 9, i4, w4, w);
     return clamp(0.01 * (a + (c - a) * tl) + RDF_RhClimW * RdfTanh(wE / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
 }
 
 // the boundary layer's depth z_i (reference m above the ground) (ClimateTable.ZiF)
 float RdfZiE(float lat, float water)
 {
-    int b0, b1;
-    float tb;
-    RdfBandWeights(lat, b0, b1, tb);
+    int4 i4;
+    float4 w4;
+    RdfBandWeights(lat, i4, w4);
     float w = saturate(water);
-    float v0 = RDF_ZiLand[b0] + (RDF_ZiOcean[b0] - RDF_ZiLand[b0]) * w;
-    float v1 = RDF_ZiLand[b1] + (RDF_ZiOcean[b1] - RDF_ZiLand[b1]) * w;
-    return v0 + (v1 - v0) * tb;
+    float4 v = float4(RDF_ZiLand[i4.x] + (RDF_ZiOcean[i4.x] - RDF_ZiLand[i4.x]) * w, RDF_ZiLand[i4.y] + (RDF_ZiOcean[i4.y] - RDF_ZiLand[i4.y]) * w,
+        RDF_ZiLand[i4.z] + (RDF_ZiOcean[i4.z] - RDF_ZiLand[i4.z]) * w, RDF_ZiLand[i4.w] + (RDF_ZiOcean[i4.w] - RDF_ZiLand[i4.w]) * w);
+    return w4.x * v.x + w4.y * v.y + w4.z * v.z + w4.w * v.w;
 }
 
 // the boundary layer's source target q: the surface air's q (RdfTraceFloat.SurfaceQ)
 float RdfSurfaceQ(float lat, float hE, float water)
 {
-    int b0, b1;
-    float tb;
-    RdfBandWeights(lat, b0, b1, tb);
+    int4 i4;
+    float4 w4;
+    RdfBandWeights(lat, i4, w4);
     float w = saturate(water);
-    float v0 = RDF_SurfaceLand[b0] + (RDF_SurfaceOcean[b0] - RDF_SurfaceLand[b0]) * w;
-    float v1 = RDF_SurfaceLand[b1] + (RDF_SurfaceOcean[b1] - RDF_SurfaceLand[b1]) * w;
-    return 0.01 * (v0 + (v1 - v0) * tb) * RdfQs(lat, hE);
+    float4 v = float4(RDF_SurfaceLand[i4.x] + (RDF_SurfaceOcean[i4.x] - RDF_SurfaceLand[i4.x]) * w,
+        RDF_SurfaceLand[i4.y] + (RDF_SurfaceOcean[i4.y] - RDF_SurfaceLand[i4.y]) * w,
+        RDF_SurfaceLand[i4.z] + (RDF_SurfaceOcean[i4.z] - RDF_SurfaceLand[i4.z]) * w,
+        RDF_SurfaceLand[i4.w] + (RDF_SurfaceOcean[i4.w] - RDF_SurfaceLand[i4.w]) * w);
+    return 0.01 * (w4.x * v.x + w4.y * v.y + w4.z * v.z + w4.w * v.w) * RdfQs(lat, hE);
 }
 
 // quantised substep inputs (RdfTrace.Quantise / Count)

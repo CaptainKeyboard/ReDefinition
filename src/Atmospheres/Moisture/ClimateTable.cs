@@ -87,27 +87,41 @@ namespace ReDefinition.Atmospheres.Moisture
 
         internal static float ReferenceLatitudeRadF(float latRad) { return Math.Abs(latRad); }
 
-        // ---- lookups: linear in the reference latitude between band centres (5, 15, ..., 85 deg; clamped at the ends) and linear in
-        // pressure between levels (clamped above 300 hPa and below 1000 hPa); water share 0..1 blends land and ocean linearly
+        // ---- lookups. IN THE REFERENCE LATITUDE: C1-CONTINUOUS (P21C-A2 fix 2): Catmull-Rom through the band centres (5, 15, ..., 85
+        // deg), the bands MIRRORED at the equator and the pole (band -1 = band 0, -2 = 1; 9 = 8, 10 = 7), so the value has zero slope at
+        // both (a zonal field symmetric about them) and no kink anywhere [CLAUDE: the interpolation; the band means are the sources']. The
+        // former linear-between-centres form, clamped beyond 5 and 85 deg, put slope breaks at every centre; where the RDF field is
+        // saturated (the Antarctic plateau) only these table functions of latitude remained and drew zonal stripes (P21C-A2 maps).
+        // Catmull-Rom may overshoot a band mean by a few per cent between steep neighbours (named). In pressure: linear between levels
+        // (clamped above 300 hPa and below 1000 hPa). Water share 0..1 blends land and ocean linearly.
 
-        internal static void BandWeights(double latRad, out int b0, out int b1, out double t)
+        // the four band indices and their Catmull-Rom weights at a reference latitude
+        internal struct BandW
+        {
+            internal int I0, I1, I2, I3;
+            internal double W0, W1, W2, W3;
+        }
+
+        internal static int MirrorBand(int k) { return k < 0 ? -1 - k : (k > Bands - 1 ? 2 * Bands - 1 - k : k); }
+
+        internal static BandW BandWeights(double latRad)
         {
             double x = ReferenceLatitudeRad(latRad) * 180.0 / Math.PI / 10.0 - 0.5;
-            if (x <= 0.0)
+            double xc = x < -0.5 ? -0.5 : (x > Bands - 0.5 ? Bands - 0.5 : x);
+            int i = (int)Math.Floor(xc);
+            double t = xc - i, t2 = t * t, t3 = t2 * t;
+            return new BandW
             {
-                b0 = b1 = 0;
-                t = 0.0;
-                return;
-            }
-            if (x >= Bands - 1)
-            {
-                b0 = b1 = Bands - 1;
-                t = 0.0;
-                return;
-            }
-            b0 = (int)Math.Floor(x);
-            b1 = b0 + 1;
-            t = x - b0;
+                I0 = MirrorBand(i - 1), I1 = MirrorBand(i), I2 = MirrorBand(i + 1), I3 = MirrorBand(i + 2),
+                W0 = 0.5 * (-t3 + 2.0 * t2 - t), W1 = 0.5 * (3.0 * t3 - 5.0 * t2 + 2.0), W2 = 0.5 * (-3.0 * t3 + 4.0 * t2 + t), W3 = 0.5 * (t3 - t2),
+            };
+        }
+
+        // a [band] table pair at the band weights (offset: the level's row start)
+        private static double Bands4(double[] ocean, double[] land, int offset, BandW b, double water)
+        {
+            return b.W0 * Blend(ocean, land, offset + b.I0, water) + b.W1 * Blend(ocean, land, offset + b.I1, water) + b.W2 * Blend(ocean, land, offset + b.I2, water)
+                   + b.W3 * Blend(ocean, land, offset + b.I3, water);
         }
 
         internal static void LevelWeights(double pHpa, out int l0, out int l1, out double t)
@@ -141,92 +155,70 @@ namespace ReDefinition.Atmospheres.Moisture
         // the climatological RH (0..1) at the reference pressure pHpa over a surface of water share `water`
         internal double StartRh(double latRad, double pHpa, double water)
         {
-            int b0, b1, l0, l1;
-            double tb, tl;
-            BandWeights(latRad, out b0, out b1, out tb);
+            int l0, l1;
+            double tl;
+            BandW b = BandWeights(latRad);
             LevelWeights(pHpa, out l0, out l1, out tl);
-            double v00 = Blend(StartOceanPct, StartLandPct, l0 * Bands + b0, water), v01 = Blend(StartOceanPct, StartLandPct, l0 * Bands + b1, water);
-            double v10 = Blend(StartOceanPct, StartLandPct, l1 * Bands + b0, water), v11 = Blend(StartOceanPct, StartLandPct, l1 * Bands + b1, water);
-            double a = v00 + (v01 - v00) * tb, c = v10 + (v11 - v10) * tb;
+            double a = Bands4(StartOceanPct, StartLandPct, l0 * Bands, b, water), c = Bands4(StartOceanPct, StartLandPct, l1 * Bands, b, water);
             return 0.01 * (a + (c - a) * tl);
         }
 
         // the near-surface RH (0..1)
         internal double SurfaceRh(double latRad, double water)
         {
-            int b0, b1;
-            double tb;
-            BandWeights(latRad, out b0, out b1, out tb);
-            double v0 = Blend(SurfaceOceanPct, SurfaceLandPct, b0, water), v1 = Blend(SurfaceOceanPct, SurfaceLandPct, b1, water);
-            return 0.01 * (v0 + (v1 - v0) * tb);
+            return 0.01 * Bands4(SurfaceOceanPct, SurfaceLandPct, 0, BandWeights(latRad), water);
         }
 
         // the boundary layer's depth z_i (reference m above the ground) over a surface of water share `water`
         internal double ZiE(double latRad, double water)
         {
-            int b0, b1;
-            double tb;
-            BandWeights(latRad, out b0, out b1, out tb);
-            double v0 = Blend(ZiOceanM, ZiLandM, b0, water), v1 = Blend(ZiOceanM, ZiLandM, b1, water);
-            return v0 + (v1 - v0) * tb;
+            return Bands4(ZiOceanM, ZiLandM, 0, BandWeights(latRad), water);
         }
 
         // ---- float twins (the HLSL's operations: float tables, the same weights in float)
 
-        internal static float ZiF(float latRad, float water)
+        internal struct BandWF
         {
-            int b0, b1;
-            float tb;
-            BandWeightsF(latRad, out b0, out b1, out tb);
-            float w = Fm.Clamp(water, 0f, 1f);
-            float v0 = (float)ZiLandM[b0] + ((float)ZiOceanM[b0] - (float)ZiLandM[b0]) * w;
-            float v1 = (float)ZiLandM[b1] + ((float)ZiOceanM[b1] - (float)ZiLandM[b1]) * w;
-            return v0 + (v1 - v0) * tb;
+            internal int I0, I1, I2, I3;
+            internal float W0, W1, W2, W3;
         }
+
+        internal static BandWF BandWeightsF(float latRad)
+        {
+            float x = ReferenceLatitudeRadF(latRad) * (180f / Fm.Pi) / 10f - 0.5f;
+            float xc = Fm.Clamp(x, -0.5f, Bands - 0.5f);
+            int i = (int)Math.Floor(xc);
+            float t = xc - i, t2 = t * t, t3 = t2 * t;
+            return new BandWF
+            {
+                I0 = MirrorBand(i - 1), I1 = MirrorBand(i), I2 = MirrorBand(i + 1), I3 = MirrorBand(i + 2),
+                W0 = 0.5f * (-t3 + 2f * t2 - t), W1 = 0.5f * (3f * t3 - 5f * t2 + 2f), W2 = 0.5f * (-3f * t3 + 4f * t2 + t), W3 = 0.5f * (t3 - t2),
+            };
+        }
+
+        private static float Bands4F(double[] ocean, double[] land, int offset, BandWF b, float water)
+        {
+            float w = Fm.Clamp(water, 0f, 1f);
+            float v0 = (float)land[offset + b.I0] + ((float)ocean[offset + b.I0] - (float)land[offset + b.I0]) * w;
+            float v1 = (float)land[offset + b.I1] + ((float)ocean[offset + b.I1] - (float)land[offset + b.I1]) * w;
+            float v2 = (float)land[offset + b.I2] + ((float)ocean[offset + b.I2] - (float)land[offset + b.I2]) * w;
+            float v3 = (float)land[offset + b.I3] + ((float)ocean[offset + b.I3] - (float)land[offset + b.I3]) * w;
+            return b.W0 * v0 + b.W1 * v1 + b.W2 * v2 + b.W3 * v3;
+        }
+
+        internal static float ZiF(float latRad, float water) { return Bands4F(ZiOceanM, ZiLandM, 0, BandWeightsF(latRad), water); }
 
         internal static float StartRhF(float latRad, float pHpa, float water)
         {
-            int b0, b1, l0, l1;
-            float tb, tl;
-            BandWeightsF(latRad, out b0, out b1, out tb);
+            int l0, l1;
+            float tl;
+            BandWF b = BandWeightsF(latRad);
             LevelWeightsF(pHpa, out l0, out l1, out tl);
-            float w = Fm.Clamp(water, 0f, 1f);
-            Func<int, float> v = i => (float)StartLandPct[i] + ((float)StartOceanPct[i] - (float)StartLandPct[i]) * w;
-            float v00 = v(l0 * Bands + b0), v01 = v(l0 * Bands + b1), v10 = v(l1 * Bands + b0), v11 = v(l1 * Bands + b1);
-            float a = v00 + (v01 - v00) * tb, c = v10 + (v11 - v10) * tb;
+            float a = Bands4F(StartOceanPct, StartLandPct, l0 * Bands, b, water), c = Bands4F(StartOceanPct, StartLandPct, l1 * Bands, b, water);
             return 0.01f * (a + (c - a) * tl);
         }
 
-        internal static float SurfaceRhF(float latRad, float water)
-        {
-            int b0, b1;
-            float tb;
-            BandWeightsF(latRad, out b0, out b1, out tb);
-            float w = Fm.Clamp(water, 0f, 1f);
-            float v0 = (float)SurfaceLandPct[b0] + ((float)SurfaceOceanPct[b0] - (float)SurfaceLandPct[b0]) * w;
-            float v1 = (float)SurfaceLandPct[b1] + ((float)SurfaceOceanPct[b1] - (float)SurfaceLandPct[b1]) * w;
-            return 0.01f * (v0 + (v1 - v0) * tb);
-        }
-
-        internal static void BandWeightsF(float latRad, out int b0, out int b1, out float t)
-        {
-            float x = ReferenceLatitudeRadF(latRad) * (180f / Fm.Pi) / 10f - 0.5f;
-            if (x <= 0f)
-            {
-                b0 = b1 = 0;
-                t = 0f;
-                return;
-            }
-            if (x >= Bands - 1)
-            {
-                b0 = b1 = Bands - 1;
-                t = 0f;
-                return;
-            }
-            b0 = (int)Math.Floor(x);
-            b1 = b0 + 1;
-            t = x - b0;
-        }
+        internal static float SurfaceRhF(float latRad, float water) { return 0.01f * Bands4F(SurfaceOceanPct, SurfaceLandPct, 0, BandWeightsF(latRad), water); }
 
         internal static void LevelWeightsF(float pHpa, out int l0, out int l1, out float t)
         {
