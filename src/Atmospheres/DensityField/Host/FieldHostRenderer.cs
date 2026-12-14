@@ -1063,7 +1063,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // S2: the history counts only if the previous render frame drew it into these targets
             bool history = f.HistoryValid && historyWritten && lastDrawnFrame == Time.frameCount - 1;
             SetCloudShift(history ? f.DtUt : 0.0);
-            SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 0f, 0f));
+            // w: the product's outputs only while the diagnostic outputs are off (CLEAN-1, R28)
+            SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 0f, diagnosticTargets ? 0f : 1f));
             SetCs("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
             SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, 0f));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
@@ -1301,22 +1302,35 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return new Vector4(a[0], a[1], a[2], a[3]);
         }
 
+        // CLEAN-1 (R28 "diagnostics behind a debug switch"; DUPLICATION-AUDIT 1.8): the march's diagnostic outputs, read by no pass of the
+        // frame and by no getter: _MarchSteps (the step bounds), _FsRejectOut (the distance rejection's flags) and _MarchStats yzw (field
+        // queries, cap hit, entries). Off (the default) the kernels skip the writes (_FsInterleave.w 1), the step bounds and the flags get
+        // 1 x 1 stand-ins (the kernels still bind them) and the stats target is R32F (x = d_c, the only channel Accumulate reads). A change
+        // makes the targets anew at the next drawn frame (the history starts again).
+        internal static volatile bool DiagnosticOutputs;
+        // the switch the current targets were made with
+        private bool diagnosticTargets;
+
         // The march's targets at the camera's internal size (FieldScene.CreateTargets, the product's part), recreated on a size change.
         private void EnsureTargets(int w, int h)
         {
-            if (w == width && h == height && merged != null) return;
+            bool diagnostics = DiagnosticOutputs;
+            if (w == width && h == height && merged != null && diagnostics == diagnosticTargets) return;
             ReleaseTargets();
             width = w;
             height = h;
+            diagnosticTargets = diagnostics;
             merged = Rt(RenderTextureFormat.RFloat, false, "S0 merged distance R32F");
             cloud = Rt(RenderTextureFormat.ARGBHalf, true, "S0 march colour");
-            stats = Rt(RenderTextureFormat.ARGBFloat, true, "S0 march stats");
-            steps = Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds");
+            stats = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march stats") : Rt(RenderTextureFormat.RFloat, true, "S0 march d_c R32F");
+            steps = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds")
+                : Rt(RenderTextureFormat.ARGBFloat, true, "S0 march step bounds stand-in (diagnostics off)", 1, 1);
             accumA = Rt(RenderTextureFormat.ARGBHalf, true, "S0 accumulation A");
             accumB = Rt(RenderTextureFormat.ARGBHalf, true, "S0 accumulation B");
             distA = Rt(RenderTextureFormat.RFloat, true, "S0 accumulated distance A");
             distB = Rt(RenderTextureFormat.RFloat, true, "S0 accumulated distance B");
-            reject = Rt(RenderTextureFormat.RFloat, true, "S0 reject flags");
+            reject = diagnostics ? Rt(RenderTextureFormat.RFloat, true, "S0 reject flags")
+                : Rt(RenderTextureFormat.RFloat, true, "S0 reject flags stand-in (diagnostics off)", 1, 1);
             if (noGeometry == null)
             {
                 // the scaled-space depth stand-in: one texel of reversed-Z 0 = no geometry (Load outside a texture reads 0 as well)
@@ -1351,7 +1365,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private RenderTexture Rt(RenderTextureFormat f, bool random, string name)
         {
-            var r = new RenderTexture(width, height, 0, f, RenderTextureReadWrite.Linear) { name = name, enableRandomWrite = random, filterMode = FilterMode.Point };
+            return Rt(f, random, name, width, height);
+        }
+
+        private RenderTexture Rt(RenderTextureFormat f, bool random, string name, int w, int h)
+        {
+            var r = new RenderTexture(w, h, 0, f, RenderTextureReadWrite.Linear) { name = name, enableRandomWrite = random, filterMode = FilterMode.Point };
             r.Create();
             targets.Add(r);
             return r;

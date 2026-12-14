@@ -13,7 +13,8 @@ RWTexture2D<float4> _MarchStats;
 RWTexture2D<float4> _MarchSteps;
 RWTexture2D<float> _MarchIters;   // S0 P20 L4-2 per pixel the march loop's iterations (MARCH_LANE_ITERS kernels; read by LaneCount)
 float4 _FsStrip;        // x0, y0 of the dispatch (lattice units with the interleave), z 1 = linear output, w 0
-float4 _FsInterleave;   // x cell size n (1 = off), y slot (0 .. n^2 - 1), zw 0
+float4 _FsInterleave;   // x cell size n (1 = off), y slot (0 .. n^2 - 1), z 0, w 1 = THE PRODUCT'S OUTPUTS ONLY (CLEAN-1, R28, the game
+                        // host: the diagnostic _MarchSteps and _FsRejectOut are not written); 0 = every output (the weather player's scenes)
 
 Texture2D<float4> _FsHistory;
 Texture2D<float> _FsHistDist;
@@ -70,6 +71,12 @@ bool FsOutsideTarget(uint2 px)
     return px.x >= (uint)_MarchTarget.x || px.y >= (uint)_MarchTarget.y;
 }
 
+// CLEAN-1 (R28): whether this frame writes the diagnostic outputs (_MarchSteps, _FsRejectOut); off under _FsInterleave.w 1
+bool FsDiagnostics()
+{
+    return _FsInterleave.w < 0.5;
+}
+
 // The march's outputs of one pixel.
 void MarchWrite(uint2 px, MarchOut o)
 {
@@ -92,6 +99,7 @@ void MarchWrite(uint2 px, MarchOut o)
     _MarchSteps[px] = float4(o.samples, g_workCloudy, g_lightCount.z, g_workIters);
     _MarchStats[px] = float4(g_lightCount.y, g_lightCount.x, g_workIters > 0.0 ? 1.0 : 0.0, 0.0);
 #else
+    // x d_c (read by Accumulate); yzw diagnostics (field queries, cap hit, entries; the game host's R32F target keeps x only)
     _MarchStats[px] = float4(o.dc, o.samples, o.capHit, o.entries);
 #endif
 #if defined(MARCH_WORK_COUNT)
@@ -99,8 +107,8 @@ void MarchWrite(uint2 px, MarchOut o)
     // the light's counters (kernel MarchLightCount): _FsMeasure.z <= 1.5 the counts, > 1.5 the per-cascade reads (CloudFieldLight.cginc)
     _MarchSteps[px] = _FsMeasure.z > 1.5 ? g_lightCascade : g_lightCount;
 #else
-    // _FsMeasure.z = 1 writes the split of the floor / end / skip steps instead
-    _MarchSteps[px] = _FsMeasure.z > 0.5 ? o.steps2 : o.steps;
+    // _FsMeasure.z = 1 writes the split of the floor / end / skip steps instead (diagnostic: not under _FsInterleave.w 1)
+    if (FsDiagnostics()) _MarchSteps[px] = _FsMeasure.z > 0.5 ? o.steps2 : o.steps;
 #endif
 }
 

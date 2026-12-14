@@ -238,7 +238,8 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
         }
     }
     if (!all(outv == outv)) outv = 0.0;
-    _FsRejectOut[px] = rejected;
+    // CLEAN-1 (R28): the rejection's flags are a diagnostic (the weather player's logged share), not written under _FsInterleave.w 1
+    if (FsDiagnostics()) _FsRejectOut[px] = rejected;
     _FsAccum[px] = outv;
     _FsAccumDist[px] = dcNow;
 }
