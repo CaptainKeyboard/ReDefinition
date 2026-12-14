@@ -158,6 +158,10 @@ namespace ReDefinition.Atmospheres.Regime
         internal double ShownUt { get; private set; } = double.NaN;
         internal double LastCpuMs { get; private set; } = double.NaN;
         internal int Frames { get; private set; }
+        // THE OVERFLOW ROW (D-P21-1 item 3; D-P20-3 (2) "an overflow row"): cells beyond the 1 024 buffer in the shown frame (deep cells cut,
+        // never a system; WeatherCellList.At's fixed order) and the frames that had any; never silent
+        internal int CellOverflow { get; private set; }
+        internal int CellOverflowFrames { get; private set; }
         internal IList<WeatherEntity> Rotating { get { return rotating; } }
 
         internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN)
@@ -192,6 +196,8 @@ namespace ReDefinition.Atmospheres.Regime
                 Gpu.Dispatch(0, Gpu.Texels);
                 ShownUt = f.Ut;
                 LastCpuMs = f.TotalMs;
+                CellOverflow = f.CellOverflow;
+                if (f.CellOverflow > 0) CellOverflowFrames++;
                 rotating.Clear();
                 rotating.AddRange(f.Rotating);
                 Frames++;

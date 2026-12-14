@@ -117,34 +117,106 @@ namespace ReDefinition.Atmospheres.Regime
     // THE WARP TIER'S CPU PART on the thread that owns the skeleton (P2-v4 6; P10-v4 2.2 "CPU per body per frame in W ... catalogue 0.3 ms +
     // cell-list build 1.0 ms"). Skeleton.At = SkeletonCatalogue.At + Skeleton.Balance (the same two calls, timed apart). The cell and system
     // list is WeatherCellList (identical in every class, R38; its buckets memoised and forgotten behind the UT).
+    // THE MASS BALANCE PER LATTICE SNAPSHOT (P21, D-P21-1 item 2; D-P18-2 (1) "Balance runs per lattice snapshot on the worker, never per
+    // frame (class W row 0.3 ms)"): the closure coefficients of the frame's catalogue are interpolated linearly in time between the balanced
+    // snapshots of the two bracketing points of the 600 s raster lattice (RdfGrid.RasterSpacing; the same snapshots the full classes' rasters
+    // and the cell buckets use) [CLAUDE: linear in time, as the rasters]. At a lattice UT the result is that snapshot's own coefficients, bit
+    // for bit. The balanced lattice snapshots are memoised (pure) and shared with the cell list's buckets; the worker builds those ahead of
+    // the frames that need them (Prefetch), never on the main thread.
     internal sealed class WarpTierBuilder
     {
+        internal const double LatticeS = RdfGrid.RasterSpacing;
+
         private readonly Skeleton.Skeleton sk;
         private readonly WeatherCellList cells;
+        private readonly Dictionary<long, SkeletonSnapshot> lattice = new Dictionary<long, SkeletonSnapshot>();
+        private readonly List<long> forget = new List<long>();
+        private double latticeMs;
 
         internal WarpTierBuilder(Skeleton.Skeleton skeleton)
         {
             sk = skeleton ?? throw new ArgumentNullException("skeleton");
-            cells = new WeatherCellList(sk);
+            cells = new WeatherCellList(sk, LatticeSnapshot);
         }
 
         internal WeatherCellList CellList { get { return cells; } }
+        // balanced lattice snapshots built so far
+        internal int LatticeBuilt { get; private set; }
 
-        internal void Build(double ut, WarpTierFrame f)
+        private void CheckOwner()
         {
             Thread o = sk.Owner;
             if (o != null && o != Thread.CurrentThread) throw new InvalidOperationException("the warp tier's skeleton is owned by another thread");
+        }
+
+        // the balanced snapshot of lattice index k (Skeleton.At at k x 600 s; memoised)
+        internal SkeletonSnapshot LatticeSnapshot(long k)
+        {
+            SkeletonSnapshot s;
+            if (lattice.TryGetValue(k, out s)) return s;
+            var w = Stopwatch.StartNew();
+            s = sk.At(k * LatticeS);
+            lattice[k] = s;
+            LatticeBuilt++;
+            latticeMs += w.Elapsed.TotalMilliseconds;
+            return s;
+        }
+
+        // ahead of the frames: the balanced snapshot and the cell bucket of lattice index k (the worker's idle work)
+        internal void Prefetch(long k)
+        {
+            LatticeSnapshot(k);
+            cells.Bucket(k);
+        }
+
+        internal bool HasLattice(long k) { return lattice.ContainsKey(k); }
+
+        // drops the lattice snapshots no frame or cell bucket at or after ut reads again (the cell list's span behind ut)
+        private void ForgetLattice(double ut)
+        {
+            SkeletonBody b = sk.Body;
+            double span = b.BodyTime(WeatherCellList.ClusterSpanE) + WeatherCellList.LifeMaxE / b.Sheet.Stc;
+            long k0 = (long)Math.Floor((ut - span) / LatticeS) - 1;
+            forget.Clear();
+            foreach (long k in lattice.Keys) if (k < k0) forget.Add(k);
+            foreach (long k in forget) lattice.Remove(k);
+        }
+
+        // THE TIER'S CATALOGUE AT ut: SkeletonCatalogue.At(ut) with the closure interpolated from the bracketing lattice snapshots
+        internal SkeletonSnapshot Snapshot(double ut, out double catalogueMs)
+        {
+            CheckOwner();
+            long k0 = (long)Math.Floor(ut / LatticeS);
+            double a = (ut - k0 * LatticeS) / LatticeS;
+            SkeletonSnapshot s0 = LatticeSnapshot(k0);
+            SkeletonSnapshot s1 = a > 0.0 ? LatticeSnapshot(k0 + 1) : s0;
             var w = Stopwatch.StartNew();
             SkeletonSnapshot snap = sk.Catalogue.At(ut);
-            double t1 = w.Elapsed.TotalMilliseconds;
-            sk.Balance(snap);
+            catalogueMs = w.Elapsed.TotalMilliseconds;
+            double[] c0 = s0.WComp, c1 = s1.WComp;
+            var c = new double[c0.Length];
+            for (int i = 0; i < c.Length; i++) c[i] = a > 0.0 ? (1.0 - a) * c0[i] + a * c1[i] : c0[i];
+            snap.WComp = c;
+            snap.WCompClamped = Math.Max(s0.WCompClamped, s1.WCompClamped);
+            return snap;
+        }
+
+        internal void Build(double ut, WarpTierFrame f)
+        {
+            CheckOwner();
+            latticeMs = 0.0;
+            var w = Stopwatch.StartNew();
+            double catMs;
+            SkeletonSnapshot snap = Snapshot(ut, out catMs);
             double t2 = w.Elapsed.TotalMilliseconds;
+            double t1 = catMs;
             f.Fits = RdfPack.PackSnapshot(sk.Body, snap, f.Slot, 0);
             RdfPack.PackTierHeads(snap, f.Heads);
             double t3 = w.Elapsed.TotalMilliseconds;
             int before = cells.BucketsBuilt;
             cells.At(ut, snap);
             cells.Forget(ut);
+            ForgetLattice(ut);
             double t4 = w.Elapsed.TotalMilliseconds;
             f.Ut = ut;
             f.Cells = cells.Count;
@@ -252,43 +324,76 @@ namespace ReDefinition.Atmospheres.Regime
             throw new TimeoutException("warp tier worker");
         }
 
+        // the worker's total CPU ms (frames + prefetch) and the prefetch share: its load per frame is the honest W share (P2-v4 T2)
+        internal double BusyMs { get { lock (gate) return busyMs; } }
+        internal double PrefetchMs { get { lock (gate) return prefetchMs; } }
+
+        private double busyMs, prefetchMs;
+        // [CLAUDE] the prefetch reaches this many frame steps ahead of the last frame's UT
+        internal const int PrefetchFrames = 2;
+        private double lastUt = double.NaN;
+        private long prefetchNext = long.MinValue, prefetchTo = long.MinValue;
+
         private void Run()
         {
             while (!stop)
             {
-                wake.WaitOne();
-                while (!stop)
+                double ut = double.NaN;
+                WarpTierFrame f = null;
+                long pk = long.MinValue;
+                lock (gate)
                 {
-                    double ut;
-                    WarpTierFrame f;
-                    lock (gate)
+                    if (hasRequest)
                     {
-                        if (!hasRequest) break;
                         ut = requested;
                         hasRequest = false;
                         busy = true;
                         f = pool.Count > 0 ? pool.Pop() : new WarpTierFrame();
                     }
-                    try
-                    {
-                        builder.Build(ut, f);
-                    }
-                    catch (Exception e)
-                    {
-                        lock (gate)
-                        {
-                            failure = e;
-                            busy = false;
-                        }
-                        return;
-                    }
+                    else if (prefetchNext <= prefetchTo) pk = prefetchNext++;
+                }
+                if (f == null && pk == long.MinValue)
+                {
+                    wake.WaitOne(50);
+                    continue;
+                }
+                var w = Stopwatch.StartNew();
+                try
+                {
+                    if (f != null) builder.Build(ut, f);
+                    else if (!builder.HasLattice(pk)) builder.Prefetch(pk);
+                }
+                catch (Exception e)
+                {
                     lock (gate)
                     {
-                        if (ready != null) pool.Push(ready);
-                        ready = f;
+                        failure = e;
                         busy = false;
-                        Built++;
                     }
+                    return;
+                }
+                double ms = w.Elapsed.TotalMilliseconds;
+                lock (gate)
+                {
+                    busyMs += ms;
+                    if (f == null)
+                    {
+                        prefetchMs += ms;
+                        continue;
+                    }
+                    // the lattice points the next frames will need, in the direction time runs
+                    double step = double.IsNaN(lastUt) ? 0.0 : ut - lastUt;
+                    lastUt = ut;
+                    long k = (long)Math.Floor(ut / WarpTierBuilder.LatticeS) + 1;
+                    if (step > 0.0)
+                    {
+                        prefetchNext = Math.Max(prefetchNext, k + 1);
+                        prefetchTo = (long)Math.Floor((ut + PrefetchFrames * step) / WarpTierBuilder.LatticeS) + 1;
+                    }
+                    if (ready != null) pool.Push(ready);
+                    ready = f;
+                    busy = false;
+                    Built++;
                 }
             }
         }

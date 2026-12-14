@@ -82,13 +82,26 @@ namespace ReDefinition.Atmospheres.Regime
         internal int Overflow { get; private set; }
         internal int BucketsBuilt { get; private set; }
 
+        // the bucket's snapshot by lattice index (P21: the warp tier shares its balanced lattice snapshots; null: Skeleton.At, the same bits)
+        private readonly Func<long, SkeletonSnapshot> bucketSnapshot;
+
         // skeleton: owned by the calling thread (Skeleton.At of the bucket snapshots; on the game path the snapshot worker's thread)
-        internal WeatherCellList(Skeleton.Skeleton skeleton)
+        internal WeatherCellList(Skeleton.Skeleton skeleton, Func<long, SkeletonSnapshot> bucketSnapshot = null)
         {
             sk = skeleton ?? throw new ArgumentNullException("skeleton");
             body = sk.Body;
             tracks = new AdvectTracks(sk.Catalogue.Steering, body.RadiusM);
+            this.bucketSnapshot = bucketSnapshot;
         }
+
+        // the slab heights as troposphere shares (Skeleton's own; Evaluate needs them, the anomaly and front nearness do not depend on them)
+        private static readonly double zL = SkeletonReference.WHeightRefM(0) / SkeletonReference.TroposphereE;
+        private static readonly double zM = SkeletonReference.WHeightRefM(1) / SkeletonReference.TroposphereE;
+        private static readonly double zH = SkeletonReference.WHeightRefM(2) / SkeletonReference.TroposphereE;
+
+        // drive evaluations skipped by the exact pre-rejection, and evaluated (P21 rows)
+        internal long DrivesSkipped { get; private set; }
+        internal long DrivesEvaluated { get; private set; }
 
         internal double ParentRatePerM2S
         {
@@ -120,6 +133,34 @@ namespace ReDefinition.Atmospheres.Regime
                    * (1.0 - RegimeDiagnosis.Smooth(RegimeReference.StableLoK, RegimeReference.StableHiK, eis));
         }
 
+        // THE EXACT PRE-REJECTION (P21, D-P21-1 item 3; P2-v4 4.0 point 4 "hierarchical rejection: buckets whose regional lambda_max is 0
+        // (subsidence, no instability) are skipped"): a candidate can have D > 0 only if its CAPE can be > 0. An UPPER BOUND of the
+        // diagnosis' buoyancy index from the cyclone templates alone (no full skeleton sample: no highs, TCs, MCS, balanced winds, Ekman,
+        // orography, mass balance): the thermal anomaly and the warm-front nearness exactly as Drive takes them (CycloneTemplates.Evaluate,
+        // their only source), the low RH at its clamp RhClimMax (Drive's rhLow is ClimateRh, clamped; the surface parcel's moist static
+        // energy grows with RH). The true index is <= this bound; bound <= 0 means CAPE 0, D 0, q 0: the candidate is rejected exactly as
+        // Drive would reject it (the list is unchanged bit for bit). No constant of its own. Returns false: D is 0.
+        internal bool MayDrive(SkeletonSnapshot snap, double latRad, double lonRad)
+        {
+            // Skeleton.Sample's own sin / cos, so the in-reach test is the same bits
+            double sinLat = DMath.Sin(latRad), cosLat = DMath.Cos(latRad);
+            // the thermal anomaly and the warm-front nearness EXACTLY as Skeleton.Sample takes them (CycloneTemplates.Evaluate over the
+            // snapshot's templates; both are independent of the slab heights and of the envelope cut), only the RH bounded
+            var to = new TemplateOutput();
+            to.Clear(0.0);
+            CycloneTemplate[] t = snap.Templates;
+            if (t != null)
+                for (int i = 0; i < t.Length; i++)
+                    if (CycloneTemplates.InReach(t[i], sinLat, cosLat, lonRad))
+                        CycloneTemplates.Evaluate(t[i], sinLat, cosLat, latRad, lonRad, zL, zM, zH, false, ref to);
+            double tAnom = to.TAnom, warm = Math.Max(0.0, Math.Min(1.0, to.WarmFront));
+            double hE = Math.Max(0.0, body.HEffAt(latRad, lonRad) * body.Sv);
+            double t0 = RegimeDiagnosis.ColumnT(latRad, hE, tAnom, warm);
+            double index, cape;
+            RegimeDiagnosis.Convective(latRad, hE, t0, RdfReference.RhClimMax, tAnom, warm, out index, out cape);
+            return index > 0.0;
+        }
+
         // a Poisson count of mean `mean`, counter-based and exact for any mean: the arrivals of a unit-rate process with exponential gaps
         // -ln(U_k) / mean (U_k = Hash.Draw(h, k)) counted until the unit interval is passed (no exp(-mean) underflow; O(mean) draws)
         internal static int Poisson(double mean, ulong h)
@@ -141,7 +182,7 @@ namespace ReDefinition.Atmospheres.Regime
         {
             WeatherCell[] got;
             if (buckets.TryGetValue(b, out got)) return got;
-            SkeletonSnapshot snap = sk.At(b * BucketS);
+            SkeletonSnapshot snap = bucketSnapshot != null ? bucketSnapshot(b) : sk.At(b * BucketS);
             tmp.Clear();
             double area = 4.0 * Math.PI * body.RadiusM * body.RadiusM;
             ulong hb = Hash.Of(body.Seed ^ SaltParent, b, 0, 1);
@@ -153,7 +194,13 @@ namespace ReDefinition.Atmospheres.Regime
                 double z = 2.0 * Hash.Draw(hp, 0) - 1.0, lon = Math.PI * (2.0 * Hash.Draw(hp, 1) - 1.0);
                 double lat = Math.Asin(z);
                 double tp = b * BucketS + BucketS * Hash.Draw(hp, 2);
-                double d = Drive(snap, lat, lon);
+                double d = 0.0;
+                if (MayDrive(snap, lat, lon))
+                {
+                    d = Drive(snap, lat, lon);
+                    DrivesEvaluated++;
+                }
+                else DrivesSkipped++;
                 double q = Math.Floor(d * Quantum) / Quantum;
                 if (!(Hash.Draw(hp, 3) < q)) continue;
                 long parentId = (long)(Hash.Mix(hp) >> 1);
