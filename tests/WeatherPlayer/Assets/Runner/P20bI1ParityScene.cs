@@ -244,6 +244,23 @@ namespace ReDefinition.WeatherPlayer
                         info["rh"].Add(Math.Max(Math.Abs(g["rh_low"] - c["rh_low"]), Math.Max(Math.Abs(g["rh_mid"] - c["rh_mid"]), Math.Abs(g["rh_high"] - c["rh_high"]))));
                     }
                     for (int k = 0; k < 11; k++) CountForm("i1.parity." + (k < 10 ? Names[k] : "total_cover"), q[k], true, table);
+                    // the texels off by more than 0.01 in any genus: their inputs and both records (to find a discrete GPU / CPU switch)
+                    for (int i = 0; i < n; i++)
+                    {
+                        bool off = false;
+                        for (int k = 0; k < 10; k++) off |= q[k][i] > 0.01;
+                        if (!off) continue;
+                        int tx = texels[i];
+                        double la = ll[2 * tx], lo = ll[2 * tx + 1];
+                        I1Record g = I1Layout.Unpack(bytes, tx * I1Layout.StrideBytes), c = refQ[i];
+                        table.Add("off texel " + tx + " lat " + Fs(la * 180.0 / Math.PI, "0.000") + " lon " + Fs(lo * 180.0 / Math.PI, "0.000") + " water "
+                                  + Fs(body.WaterAt(la, lo), "0.0000") + " hEff " + Fs(body.HEffAt(la, lo), "0.0") + " rh " + Fs(rh[tx].x, "0.00000") + " "
+                                  + Fs(rh[tx].y, "0.00000") + " " + Fs(rh[tx].z, "0.00000"));
+                        table.Add("   gpu " + string.Join(" ", Enumerable.Range(0, 10).Select(k => Names[k] + " " + Fs(g.Amount[k], "0.0000")))
+                                  + " | eis " + Fs(g["eis"], "0.00") + " cape " + Fs(g["cape"], "0") + " rh_low " + Fs(g["rh_low"], "0.0000"));
+                        table.Add("   ref " + string.Join(" ", Enumerable.Range(0, 10).Select(k => Names[k] + " " + Fs(c.Amount[k], "0.0000")))
+                                  + " | eis " + Fs(c["eis"], "0.00") + " cape " + Fs(c["cape"], "0") + " rh_low " + Fs(c["rh_low"], "0.0000"));
+                    }
                     foreach (var kv in info)
                     {
                         List<double> v = kv.Value;
