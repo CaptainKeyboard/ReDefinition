@@ -1,25 +1,77 @@
 using System;
+using ReDefinition.Atmospheres.Skeleton;
 
 namespace ReDefinition.Atmospheres.BodyParameters
 {
-    // I6 BODY PARAMETERS, THE GENERATOR'S PART (D-MOD-1; P1-v3 5 I6 "column: reference column converted by s_v, anchoring rule"). One
-    // immutable record per body, built from the body's facts (no body name); SkeletonBody carries it to the RDF and the regime diagnosis.
-    // G2: the temperature column (GeneratorColumn, A3 anchored at the game's daily-mean surface temperature per latitude).
+    // THE FACTS OF A BODY the generator's I6 record is resolved from (read live from the game by the host; no body name).
+    internal sealed class GeneratorFacts
+    {
+        internal double RadiusM, SiderealDayS, SurfacePressureKpa;
+        internal bool HasSolidSurface, HasOcean;
+        // the game's daily-mean sea-level temperature per latitude (SurfaceTemperatureFill)
+        internal SurfaceTemperatureProfile Surface;
+    }
+
+    // I6 BODY PARAMETERS, THE GENERATOR'S PART (D-MOD-1; P1-v3 2.8 "I6(body) = Resolve(Facts(body), ReferenceTables, OverrideNode(body)?)
+    // is pure; no body name in code"; P1-v3 5 I6 "references", "column"). One immutable record per body; SkeletonBody carries it to the RDF
+    // and the regime diagnosis.
+    //   G2: the temperature column (GeneratorColumn, A3 anchored at the game's daily-mean surface temperature per latitude).
+    //   G3: the composition analogue and its table (condensable, air); the refusal of what the S0 generator cannot compute yet.
     internal sealed class BodyWeather
     {
-        // the generator's column of the body (reference heights; T, p)
+        internal readonly DynamicsReference Dynamics;
+        internal readonly CompositionAnalogue Analogue;
+        internal readonly CompositionTable Composition;
+        internal readonly SurfaceModel Surface;
+        // the generator's column of the body (reference heights; T, p); null when refused
         internal readonly GeneratorColumn Column;
+        // null: the generator runs; else why it refuses the body (the host's status row, "refused: <reason>")
+        internal readonly string Refusal;
 
-        internal BodyWeather(GeneratorColumn column)
+        private BodyWeather(DynamicsReference dynamics, CompositionAnalogue analogue, SurfaceModel surface, GeneratorColumn column, string refusal)
         {
-            if (column == null) throw new ArgumentNullException("column");
+            Dynamics = dynamics;
+            Analogue = analogue;
+            Composition = CompositionTable.For(analogue);
+            Surface = surface;
             Column = column;
+            Refusal = refusal;
         }
 
-        // the record from the game's surface temperature profile; topE: the parcel ceiling of the body's dynamics reference (reference m)
+        // the condensable the generator's moisture and regime read (G3)
+        internal Condensable Condensable { get { return Composition.Condensable; } }
+
+        // the host's status row for the generator
+        internal string StatusRow { get { return Refusal == null ? "ok" : "refused: " + Refusal; } }
+
+        // THE RESOLVER (pure; facts only): the dynamics reference and the composition analogue by P1-v3 2.8's rules, their tables, the
+        // surface model, the column; a body whose dynamics reference or composition has no generator table yet is refused by name.
+        internal static BodyWeather Resolve(GeneratorFacts f)
+        {
+            if (f == null) throw new ArgumentNullException("f");
+            if (f.Surface == null) throw new ArgumentException("the facts carry no surface temperature profile", "f");
+            DynamicsReference dyn = DynamicsReferences.For(f.HasSolidSurface, f.HasOcean, f.SurfacePressureKpa);
+            CompositionAnalogue comp = CompositionAnalogues.For(f.HasSolidSurface, f.HasOcean, f.SurfacePressureKpa, CompositionAnalogues.MeanSurfaceK(f.Surface));
+            SurfaceModel surface = SurfaceModels.For(f.HasSolidSurface, f.HasOcean);
+            string refusal = null;
+            if (!DynamicsReferenceTable.Exists(dyn)) refusal = "the " + dyn + " dynamics reference has no generator table yet (P2 WP13)";
+            else refusal = CompositionTable.For(comp).Refusal;
+            GeneratorColumn column = refusal == null ? GeneratorColumn.From(f.Surface, DynamicsReferenceTable.For(dyn).TroposphereE) : null;
+            return new BodyWeather(dyn, comp, surface, column, refusal);
+        }
+
+        // an Earth-dynamics, Earth-composition record from a surface profile alone (the S0 home body's players and tests; topE: the parcel
+        // ceiling of the dynamics reference, reference m)
         internal static BodyWeather FromSurface(SurfaceTemperatureProfile surface, double topE)
         {
-            return new BodyWeather(GeneratorColumn.From(surface, topE));
+            return new BodyWeather(DynamicsReference.Earth, CompositionAnalogue.Earth, SurfaceModel.OceanAndLand, GeneratorColumn.From(surface, topE), null);
+        }
+
+        // the same with a given column (tests: a fixed column)
+        internal static BodyWeather FromColumn(GeneratorColumn column)
+        {
+            if (column == null) throw new ArgumentNullException("column");
+            return new BodyWeather(DynamicsReference.Earth, CompositionAnalogue.Earth, SurfaceModel.OceanAndLand, column, null);
         }
     }
 }

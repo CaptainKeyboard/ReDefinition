@@ -54,15 +54,16 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         [TestMethod]
         public void TheFloatTwinOfTheColumnMatchesTheDouble()
         {
-            GeneratorColumn c = Kerbin();
+            BodyWeather w = StockBodies.Weather("Kerbin");
+            GeneratorColumn c = w.Column;
             var rng = new Random(6);
             double maxT = 0.0, maxQ = 0.0;
             for (int n = 0; n < 20000; n++)
             {
                 double la = Math.Asin(2.0 * rng.NextDouble() - 1.0), z = -500.0 + 12500.0 * rng.NextDouble();
                 maxT = Math.Max(maxT, Math.Abs(c.TemperatureKF((float)la, (float)z) - c.TemperatureK(la, z)));
-                double q = RdfReference.SaturationQ(c, la, z);
-                maxQ = Math.Max(maxQ, Math.Abs(RdfReference.SaturationQF(c, (float)la, (float)z) / q - 1.0));
+                double q = RdfReference.SaturationQ(w, la, z);
+                maxQ = Math.Max(maxQ, Math.Abs(RdfReference.SaturationQF(w, (float)la, (float)z) / q - 1.0));
             }
             Console.WriteLine("float twin: T max " + F(maxT, "0.000000") + " K, q_s max rel " + F(maxQ, "0.0000000"));
             Assert.IsTrue(maxT < 1e-3, "T in float");

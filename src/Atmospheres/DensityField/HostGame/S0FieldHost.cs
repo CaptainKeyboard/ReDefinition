@@ -125,8 +125,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double year = home.orbit != null ? home.orbit.period : 0.0;
                 try
                 {
-                    // D-MOD-1 G2: the generator's column is the home body's A3 column from the game's surface temperature
-                    BodyWeather weather = BodyWeather.FromSurface(surfaceProfile, DynamicsReferenceTable.For(stub.Sheet.Reference).TroposphereE);
+                    // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
+                    BodyWeather weather = BodyWeather.Resolve(new GeneratorFacts
+                    {
+                        RadiusM = home.Radius, SiderealDayS = home.rotationPeriod, SurfacePressureKpa = home.atmospherePressureSeaLevel,
+                        HasSolidSurface = home.hasSolidSurface, HasOcean = home.ocean, Surface = surfaceProfile,
+                    });
+                    if (weather.Refusal != null)
+                    {
+                        SayGenerator(weather.StatusRow);
+                        return;
+                    }
                     var body = new SkeletonBody(stub.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
                     generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(stub.Sheet));
                     SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");

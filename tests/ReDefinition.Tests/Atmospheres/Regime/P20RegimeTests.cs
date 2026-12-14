@@ -230,11 +230,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         // THE CHECKER'S COLUMN (D-MOD-1 G2): the P20A-CHECK tables below were computed on the former generator stand-in column (T_s = 300 -
         // 45 sin^2(lat) K, 6.5 K/km to 11 km, 1013.25 hPa barometric with exponent 5.2559). The generator now reads the body's A3 column; these
         // FORMULA tests keep the checker's column as a fixed test input (sampled on GeneratorColumn's grid), so their bars stay the checker's.
-        internal static GeneratorColumn CheckerColumn()
+        internal static BodyWeather CheckerColumn()
         {
             Func<double, double> ts = la => 300.0 - 45.0 * Math.Sin(la) * Math.Sin(la);
             Func<double, double, double> t = (la, z) => ts(la) - 0.0065 * Math.Max(0.0, Math.Min(11000.0, z));
-            return GeneratorColumn.FromFunctions(t, (la, z) => 1013.25 * Math.Pow(t(la, z) / ts(la), 5.2559), 11000.0);
+            return BodyWeather.FromColumn(GeneratorColumn.FromFunctions(t, (la, z) => 1013.25 * Math.Pow(t(la, z) / ts(la), 5.2559), 11000.0));
         }
 
         // Bourgouin's thresholds on synthetic profiles (the paper's three cases) and the column functions
@@ -242,7 +242,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         public void BourgouinTypesFollowThePapersAreas()
         {
             double rain, snow, sleet;
-            GeneratorColumn c = CheckerColumn();
+            BodyWeather c = CheckerColumn();
             // a cold column (60 deg, -12 K anomaly): snow
             RegimeDiagnosis.PrecipType(c, 60.0 * Math.PI / 180.0, 0.0, -12.0, 0.0, out rain, out snow, out sleet);
             Assert.AreEqual(1.0, snow, 1e-9, "cold column: snow");
@@ -264,11 +264,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             RegimeDiagnosis.PrecipType(c, latFrz - 0.002, 0.0, 0.0, 0.0, out rain, out snow, out sleet);
             Assert.IsTrue(snow > 0.5, "a shallow warm surface layer does not melt the snow: snow " + F(snow));
             // EIS: positive in the subtropics under the WTG free troposphere, the LCL raises nothing above the 700 hPa level
-            double eisSub = RegimeDiagnosis.Eis(c, 28.0 * Math.PI / 180.0, 0.0, c.SurfaceTemperatureK(28.0 * Math.PI / 180.0), 0.8, 0.0, 0.0);
-            double eisEq = RegimeDiagnosis.Eis(c, 0.0, 0.0, c.SurfaceTemperatureK(0.0), 0.8, 0.0, 0.0);
+            double eisSub = RegimeDiagnosis.Eis(c, 28.0 * Math.PI / 180.0, 0.0, c.Column.SurfaceTemperatureK(28.0 * Math.PI / 180.0), 0.8, 0.0, 0.0);
+            double eisEq = RegimeDiagnosis.Eis(c, 0.0, 0.0, c.Column.SurfaceTemperatureK(0.0), 0.8, 0.0, 0.0);
             Console.WriteLine("EIS equator " + F(eisEq, "0.00") + " K, 28 deg " + F(eisSub, "0.00") + " K");
             Assert.IsTrue(eisSub > eisEq + 2.0, "the subtropics are more stable than the equator");
-            double eis55 = RegimeDiagnosis.Eis(c, 55.0 * Math.PI / 180.0, 0.0, c.SurfaceTemperatureK(55.0 * Math.PI / 180.0), 0.8, 0.0, 0.0);
+            double eis55 = RegimeDiagnosis.Eis(c, 55.0 * Math.PI / 180.0, 0.0, c.Column.SurfaceTemperatureK(55.0 * Math.PI / 180.0), 0.8, 0.0, 0.0);
             Assert.IsTrue(eis55 > 0.0, "the mid-latitude EIS is positive (WB06: the North Atlantic is stable): " + F(eis55, "0.00"));
         }
 
@@ -280,20 +280,21 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         [TestMethod]
         public void TheEisFollowsWoodAndBretherton2006Eq5()
         {
+            BodyWeather earth = CheckerColumn();
             foreach (double t in new[] { 270.0, 290.0 })
             {
-                double q = RegimeDiagnosis.Qs(t, 850.0);
+                double q = RegimeDiagnosis.Qs(earth, t, 850.0);
                 double eq5 = 9.81 / 1004.0 * (1.0 - (1.0 + 2.5e6 * q / (287.0 * t)) / (1.0 + 2.5e6 * 2.5e6 * q / (1004.0 * 461.5 * t * t)));
-                Assert.AreEqual(eq5, RegimeDiagnosis.MoistThetaGradient(t, 850.0), 1e-12, "Eq. 5 at " + t + " K");
+                Assert.AreEqual(eq5, RegimeDiagnosis.MoistThetaGradient(earth, t, 850.0), 1e-12, "Eq. 5 at " + t + " K");
                 Assert.IsTrue(eq5 > 0.0 && eq5 < 9.81 / 1004.0, "a potential-temperature gradient between 0 and g / cp");
             }
             var lat = new[] { 0.0, 28.0, 45.0, 60.0, 75.0 };
             var want = new[] { -3.93, 7.28, 2.52, 5.40, 6.83 };
-            GeneratorColumn c = CheckerColumn();
+            BodyWeather c = CheckerColumn();
             for (int k = 0; k < lat.Length; k++)
             {
                 double la = lat[k] * Math.PI / 180.0;
-                double eis = RegimeDiagnosis.Eis(c, la, 0.0, c.SurfaceTemperatureK(la), 0.8, 0.0, 0.0);
+                double eis = RegimeDiagnosis.Eis(c, la, 0.0, c.Column.SurfaceTemperatureK(la), 0.8, 0.0, 0.0);
                 Console.WriteLine("EIS at " + lat[k] + " deg: " + F(eis, "0.00") + " K (checker WB06 Eq. 4/5: " + F(want[k], "0.00") + ")");
                 Assert.AreEqual(want[k], eis, 0.06, "EIS at " + lat[k] + " deg");
             }

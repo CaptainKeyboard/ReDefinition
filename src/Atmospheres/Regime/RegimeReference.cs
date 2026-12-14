@@ -116,7 +116,7 @@ namespace ReDefinition.Atmospheres.Regime
         internal static readonly double[] GlX = { -0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640 };
         internal static readonly double[] GlW = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
 
-        // ---- physical constants (textbook)
-        internal const double G = 9.81, Cp = 1004.0, Rd = 287.0, Rv = 461.5, Lv = 2.5e6, Kappa = 0.2857;
+        // ---- physical constants: D-MOD-1 G3 moved g, c_p, R_d, kappa (the air) and L_v, R_v (the condensable) into the body's composition
+        // table (BodyParameters/Composition.cs: CompositionTable, Condensable; Earth / water values unchanged)
     }
 }

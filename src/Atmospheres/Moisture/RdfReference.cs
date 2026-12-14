@@ -49,9 +49,8 @@ namespace ReDefinition.Atmospheres.Moisture
         // tropopause = the skeleton's troposphere (11 km) [DynamicsReferenceTable.TroposphereE, Earth reference; the column's top]; the parcel is
         // kept between h_eff and it
         internal const double TropopauseE = 11000.0;
-        // saturation vapour pressure over water, Bolton 1980 (MWR 108, 1046-1053) eq. 10: e_s = 6.112 exp(17.67 T_c / (T_c + 243.5)) hPa
-        // [SRC, textbook form; used below 0 C too (over water): named]; mixing ratio q_s = eps e_s / (p - (1 - eps) e_s), eps 0.622 [SRC]
-        internal const double BoltonA = 6.112, BoltonB = 17.67, BoltonC = 243.5, Epsilon = 0.622;
+        // D-MOD-1 G3: the saturation law is the body's CONDENSABLE's (Condensable: the Magnus fit about T0, epsilon; water = Bolton 1980 eq.
+        // 10, 6.112 / 17.67 / 243.5 hPa / - / K, used below 0 C too, over water; eps 0.622), mixing ratio q_s = eps e_s / (p - (1 - eps) e_s)
 
         // ---- sources (P2-v4 4.0 point 2 "evaporation by surface type and air-sea difference") [CLAUDE]: inside the boundary layer (h_eff +
         // 1 500 m, fading over 500 m) the parcel relaxes toward RH_eq x q_s with an e-folding time of one Earth-eq day; RH_eq 0.85 over
@@ -65,23 +64,27 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ---- functions (double reference; the HLSL twin has the same operations in float)
 
-        // the environment's saturation mixing ratio (kg/kg) at (lat, zE) in the body's column c (clamped to [0, c.TopE])
-        internal static double SaturationQ(GeneratorColumn c, double latRad, double zE)
+        // the environment's saturation mixing ratio (kg/kg) at (lat, zE) in the body's column (clamped to [0, TopE]) for its condensable
+        internal static double SaturationQ(BodyWeather w, double latRad, double zE)
         {
-            double tc = c.TemperatureK(latRad, zE) - 273.15;
-            double es = BoltonA * Math.Exp(BoltonB * tc / (tc + BoltonC));
+            GeneratorColumn c = w.Column;
+            Condensable k = w.Condensable;
+            double tc = c.TemperatureK(latRad, zE) - k.T0K;
+            double es = k.MagnusAHpa * Math.Exp(k.MagnusB * tc / (tc + k.MagnusCK));
             double p = c.PressureHpa(latRad, zE);
-            return Epsilon * es / (p - (1.0 - Epsilon) * es);
+            return k.Epsilon * es / (p - (1.0 - k.Epsilon) * es);
         }
 
         // the float twin (RdfTraceCommon.cginc RdfQs): the column's T and ln p in float, the same operations
-        internal static float SaturationQF(GeneratorColumn c, float lat, float zE)
+        internal static float SaturationQF(BodyWeather w, float lat, float zE)
         {
+            GeneratorColumn c = w.Column;
+            Condensable k = w.Condensable;
             float t = c.TemperatureKF(lat, zE);
-            float tc = t - 273.15f;
-            float es = (float)BoltonA * Fm.Exp((float)BoltonB * tc / (tc + (float)BoltonC));
+            float tc = t - (float)k.T0K;
+            float es = (float)k.MagnusAHpa * Fm.Exp((float)k.MagnusB * tc / (tc + (float)k.MagnusCK));
             float p = Fm.Exp(c.LnPressureF(lat, zE));
-            return (float)Epsilon * es / (p - (1f - (float)Epsilon) * es);
+            return (float)k.Epsilon * es / (p - (1f - (float)k.Epsilon) * es);
         }
 
         // the boundary-layer weight 0..1 of a parcel at zE above a ground at hE (reference metres)

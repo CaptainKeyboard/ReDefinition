@@ -31,6 +31,8 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly Vector4[] dynVec;
         // the body's generator column (D-MOD-1 G2)
         private ComputeBuffer column;
+        // the body's composition table (D-MOD-1 G3, _RdfComp)
+        private readonly Vector4[] compVec;
         private readonly int columnZ;
         private readonly float columnTop;
         private ComputeBuffer slots, steps, water, heff, list, debug, listOut, listUp, arrival;
@@ -68,6 +70,7 @@ namespace ReDefinition.Atmospheres.Moisture
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
             column = RdfGridGpu.ColumnBuffer(b);
+            compVec = RdfGridGpu.CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
@@ -156,6 +159,7 @@ namespace ReDefinition.Atmospheres.Moisture
             long key = RdfSlotTable.CheckedLattice(keyUt);
             cs.SetVectorArray("_RdfBody", bodyVec);
             cs.SetVectorArray("_RdfDyn", dynVec);
+            cs.SetVectorArray("_RdfComp", compVec);
             cs.SetInts("_RdfDispatch", RdfPackLayout.SlotOf(key), Schedule.Steps, first, count);
             cs.SetInts("_RdfMode", listMode ? 1 : 0, dbg ? 1 : 0, 0, 0);
             cs.SetFloat("_RdfWindow", (float)Schedule.Window);

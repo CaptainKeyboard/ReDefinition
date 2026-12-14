@@ -71,6 +71,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             if (!(yearS > 0.0)) throw new ArgumentOutOfRangeException("yearS");
             // Mars / Jupiter: no table yet, refused by name (P2 WP13)
             Ref = DynamicsReferenceTable.For(sheet.Reference);
+            // G3: a body the generator refuses (no table for its composition yet) never gets a skeleton for the RDF / regime
+            if (weather != null && weather.Refusal != null) throw new NotSupportedException("the generator refuses this body: " + weather.Refusal);
             Weather = weather;
             Sheet = sheet;
             RadiusM = radiusM;
@@ -100,12 +102,15 @@ namespace ReDefinition.Atmospheres.Skeleton
         }
 
         // the body's generator column (G2); the RDF and the regime need it, the skeleton alone does not
-        internal GeneratorColumn Column
+        internal GeneratorColumn Column { get { return RequiredWeather.Column; } }
+
+        // the body's I6 generator record; the RDF and the regime need it (column G2, composition G3)
+        internal BodyWeather RequiredWeather
         {
             get
             {
                 if (Weather == null) throw new InvalidOperationException("the body has no I6 generator record (BodyWeather): no RDF and no regime");
-                return Weather.Column;
+                return Weather;
             }
         }
 

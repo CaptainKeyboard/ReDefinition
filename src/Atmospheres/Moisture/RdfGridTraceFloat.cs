@@ -47,7 +47,7 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // the saturation mixing ratio in the body's column (D-MOD-1 G2; RdfTraceCommon.cginc RdfQs)
-        private float Qs(float lat, float zE) { return RdfReference.SaturationQF(body.Column, lat, zE); }
+        private float Qs(float lat, float zE) { return RdfReference.SaturationQF(body.RequiredWeather, lat, zE); }
         private float Water(float la, float lo) { return (float)body.WaterAt(la, lo); }
         private float HEff(float la, float lo) { return (float)body.HEffAt(la, lo); }
 

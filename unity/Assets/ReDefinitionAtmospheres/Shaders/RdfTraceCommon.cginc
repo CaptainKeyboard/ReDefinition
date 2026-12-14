@@ -7,10 +7,23 @@
 
 // ---- RdfReference
 #define RDF_TropopauseE 11000.0
-#define RDF_BoltonA 6.112
-#define RDF_BoltonB 17.67
-#define RDF_BoltonC 243.5
-#define RDF_Epsilon 0.622
+
+// ---- the body's composition table (D-MOD-1 G3; RdfGridGpu.CompVectors from BodyParameters.CompositionTable / Condensable): the condensable's
+// Magnus fit (A hPa, B, C K about T0 K) and epsilon, L_v and R_v, the air's c_p, R_d, g and kappa, the particle class. No compile-time
+// value: water is one row of the table (Bolton 1980), not the shader's.
+float4 _RdfComp[3];
+#define COMP_MagnusA _RdfComp[0].x
+#define COMP_MagnusB _RdfComp[0].y
+#define COMP_MagnusC _RdfComp[0].z
+#define COMP_Epsilon _RdfComp[0].w
+#define COMP_Lv _RdfComp[1].x
+#define COMP_Rv _RdfComp[1].y
+#define COMP_Cp _RdfComp[1].z
+#define COMP_Rd _RdfComp[1].w
+#define COMP_G _RdfComp[2].x
+#define COMP_Kappa _RdfComp[2].y
+#define COMP_T0 _RdfComp[2].z
+#define COMP_Class _RdfComp[2].w
 #define RDF_BlDepthE 1500.0
 #define RDF_BlEdgeE 500.0
 #define RDF_RhEqWater 0.85
@@ -73,10 +86,10 @@ float RdfQs(float lat, float zE)
 {
     float2 c = RdfColumn(lat, zE);
     float t = c.x;
-    float tc = t - 273.15;
-    float es = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
+    float tc = t - COMP_T0;
+    float es = COMP_MagnusA * exp(COMP_MagnusB * tc / (tc + COMP_MagnusC));
     float p = exp(c.y);
-    return RDF_Epsilon * es / (p - (1.0 - RDF_Epsilon) * es);
+    return COMP_Epsilon * es / (p - (1.0 - COMP_Epsilon) * es);
 }
 
 float RdfLevelRef(int m) { return m == 0 ? 1000.0 : (m == 1 ? 5000.0 : 9000.0); }

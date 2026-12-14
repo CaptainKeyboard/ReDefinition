@@ -92,12 +92,13 @@
 #define REG_FogVisOnsetM 1000.0
 #define REG_FogVisDenseM 100.0
 #define REG_ClearVisM 50000.0
-#define REG_G 9.81
-#define REG_Cp 1004.0
-#define REG_Rd 287.0
-#define REG_Rv 461.5
-#define REG_Lv 2.5e6
-#define REG_Kappa 0.2857
+// g, c_p, R_d, R_v, L_v, kappa: the body's composition table (RdfTraceCommon.cginc COMP_*, D-MOD-1 G3)
+#define REG_G COMP_G
+#define REG_Cp COMP_Cp
+#define REG_Rd COMP_Rd
+#define REG_Rv COMP_Rv
+#define REG_Lv COMP_Lv
+#define REG_Kappa COMP_Kappa
 
 #define REG_Ci 0
 #define REG_Cc 1
@@ -594,9 +595,9 @@ float RegColumnT(float lat, float zE, float tAnomK, float warmFront)
 
 float RegQs(float tK, float pHpa)
 {
-    float tc = tK - 273.15;
-    float es = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
-    return RDF_Epsilon * es / max(pHpa - (1.0 - RDF_Epsilon) * es, 1e-3);
+    float tc = tK - COMP_T0;
+    float es = COMP_MagnusA * exp(COMP_MagnusB * tc / (tc + COMP_MagnusC));
+    return COMP_Epsilon * es / max(pHpa - (1.0 - COMP_Epsilon) * es, 1e-3);
 }
 
 // GeneratorColumn.HeightOfPressure: ln p of the latitude's column, linear per height row, the end rows' slopes continued
@@ -630,11 +631,11 @@ float RegMoistThetaGradient(float tK, float pHpa)
 
 float RegDewpoint(float tK, float rh)
 {
-    float tc = tK - 273.15;
-    float es = RDF_BoltonA * exp(RDF_BoltonB * tc / (tc + RDF_BoltonC));
+    float tc = tK - COMP_T0;
+    float es = COMP_MagnusA * exp(COMP_MagnusB * tc / (tc + COMP_MagnusC));
     float e = max(rh, 1e-3) * es;
-    float l = log(e / RDF_BoltonA);
-    return RDF_BoltonC * l / (RDF_BoltonB - l) + 273.15;
+    float l = log(e / COMP_MagnusA);
+    return COMP_MagnusC * l / (COMP_MagnusB - l) + COMP_T0;
 }
 
 float RegEis(float lat, float z0E, float t0K, float rhLow, float tAnomK, float warmFront)
@@ -660,7 +661,7 @@ void RegConvective(float lat, float z0E, float t0K, float rhLow, float tAnomK, f
     float hb = REG_Cp * t0K + REG_G * z0E + REG_Lv * saturate(rhLow) * RegQs(t0K, p0);
     float qm = RegQs(tm, pm);
     float hm = REG_Cp * tm + REG_G * zm + REG_Lv * qm;
-    float moist = 1.0 + REG_Lv * REG_Lv * qm * RDF_Epsilon / (REG_Cp * REG_Rd * tm * tm);
+    float moist = 1.0 + REG_Lv * REG_Lv * qm * COMP_Epsilon / (REG_Cp * REG_Rd * tm * tm);
     indexK = (hb - hm) / (REG_Cp * moist);
     cape = indexK > 0.0 ? REG_G * indexK / tm * REG_CapeDepthE : 0.0;
 }
@@ -986,6 +987,8 @@ void RegStore(RWByteAddressBuffer dst, uint texel, RegRecord r)
     }
     [unroll] for (int h = 0; h < REG_HALVES; h++) RegPutHalf(words, I1_OFF_H_EFF + 2u * h, r.halves[h]);
     [unroll] for (int b = 0; b < REG_BYTES; b++) RegPutByte(words, I1_OFF_TOTAL_COVER + b, b == 8 ? RegSNorm8(r.bytes[b]) : RegUNorm8(r.bytes[b]));
+    // the body's particle class in the first pad byte (I1Layout.ParticleClassOffset; water 0, D-MOD-1 G3)
+    RegPutByte(words, I1_OFF_PARTICLE_CLASS, (uint)COMP_Class);
     uint a = texel * I1_STRIDE;
     [unroll] for (int k = 0; k < 30; k++) dst.Store(a + 4u * k, words[k]);
 }

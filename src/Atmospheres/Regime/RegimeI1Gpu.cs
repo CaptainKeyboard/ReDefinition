@@ -91,6 +91,9 @@ namespace ReDefinition.Atmospheres.Regime
         private static readonly int IdColumn = Shader.PropertyToID("_RdfColumn"), IdColumnZ = Shader.PropertyToID("_RdfColumnZ"),
             IdColumnTop = Shader.PropertyToID("_RdfColumnTop");
         private ComputeBuffer column;
+        // the body's composition table (D-MOD-1 G3, _RdfComp)
+        private static readonly int IdComp = Shader.PropertyToID("_RdfComp");
+        private readonly Vector4[] compVec;
         private readonly int columnZ;
         private readonly float columnTop;
         private readonly Vector4[] slotV = new Vector4[RdfPackLayout.SlotFloat4];
@@ -141,6 +144,7 @@ namespace ReDefinition.Atmospheres.Regime
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
             column = RdfGridGpu.ColumnBuffer(b);
+            compVec = RdfGridGpu.CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
@@ -179,6 +183,7 @@ namespace ReDefinition.Atmospheres.Regime
             if (BeforeDispatch != null) BeforeDispatch(cb);
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
             cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
+            cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
             cb.SetComputeVectorParam(cs, IdParams, parameters);
             FillForces(Sequence.KeyUt);
             cb.SetComputeVectorArrayParam(cs, IdForce, forceV);

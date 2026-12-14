@@ -113,7 +113,7 @@ namespace ReDefinition.Atmospheres.Regime
             double rhMid = RdfReference.ClimateRh(Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, scratch.W[1] / wf)
                            * (1.0 - Math.Max(0.0, Math.Min(1.0, scratch.DryMid)));
             double tAnom = scratch.TAnomK, warm = Math.Max(0.0, Math.Min(1.0, scratch.WarmFront));
-            GeneratorColumn c = body.Column;
+            BodyWeather c = body.RequiredWeather;
             double t0 = RegimeDiagnosis.ColumnT(c, latRad, hE, tAnom, warm);
             double eis = RegimeDiagnosis.Eis(c, latRad, hE, t0, rhLow, tAnom, warm);
             double bIndex, cape;

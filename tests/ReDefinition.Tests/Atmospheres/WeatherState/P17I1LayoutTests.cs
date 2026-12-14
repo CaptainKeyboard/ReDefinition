@@ -144,6 +144,9 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             Assert.AreEqual(I1Layout.Genera, I("I1_GENERA"));
             Assert.AreEqual(I1Layout.RecordBytes, I("I1_RECORD_BYTES"));
             Assert.AreEqual(I1Layout.StrideBytes, I("I1_STRIDE"));
+            // D-MOD-1 G3: the particle class in the first pad byte; the record and the stride unchanged
+            Assert.AreEqual(I1Layout.ParticleClassOffset, I("I1_OFF_PARTICLE_CLASS"));
+            Assert.IsTrue(I1Layout.ParticleClassOffset >= I1Layout.RecordBytes && I1Layout.ParticleClassOffset < I1Layout.StrideBytes);
             Assert.AreEqual(I1Layout.BaseOffset, I("I1_OFF_BASE"));
             Assert.AreEqual(I1Layout.TopOffset, I("I1_OFF_TOP"));
             Assert.AreEqual(I1Layout.AmountOffset, I("I1_OFF_AMOUNT"));

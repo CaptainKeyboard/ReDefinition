@@ -76,6 +76,13 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                          "TemperatureK", "PressureHpa" })
                 Assert.AreEqual(0, typeof(RdfReference).GetMember(gone, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).Length,
                     "RdfReference." + gone + " must not exist (G2)");
+            // G3: no water constant in RdfReference / RegimeReference (the condensable and air records hold them)
+            foreach (string gone in new[] { "BoltonA", "BoltonB", "BoltonC", "Epsilon" })
+                Assert.AreEqual(0, typeof(RdfReference).GetMember(gone, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).Length,
+                    "RdfReference." + gone + " must not exist (G3)");
+            foreach (string gone in new[] { "G", "Cp", "Rd", "Rv", "Lv", "Kappa" })
+                Assert.AreEqual(0, typeof(RegimeReference).GetMember(gone, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).Length,
+                    "RegimeReference." + gone + " must not exist (G3)");
             // no mutable static field anywhere in the chain (tables are instances; static readonly only for immutable values)
             var mutable = new List<string>();
             foreach (Type t in ChainTypes())

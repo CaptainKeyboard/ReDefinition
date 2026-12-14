@@ -51,6 +51,23 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly int columnZ;
         private readonly float columnTop;
 
+        // the body's composition table (D-MOD-1 G3, _RdfComp; RdfTraceCommon.cginc COMP_*)
+        private static readonly int IdComp = Shader.PropertyToID("_RdfComp");
+        private readonly Vector4[] compVec;
+
+        // _RdfComp of a body: (Magnus A, B, C, epsilon), (L_v, R_v, c_p, R_d), (g, kappa, T0, particle class)
+        internal static Vector4[] CompVectors(SkeletonBody b)
+        {
+            CompositionTable a = b.RequiredWeather.Composition;
+            Condensable k = a.Condensable;
+            return new[]
+            {
+                new Vector4((float)k.MagnusAHpa, (float)k.MagnusB, (float)k.MagnusCK, (float)k.Epsilon),
+                new Vector4((float)k.LatentHeatJKg, (float)k.GasConstantJKgK, (float)a.Cp, (float)a.Rd),
+                new Vector4((float)a.G, (float)a.Kappa, (float)k.T0K, (float)k.Class),
+            };
+        }
+
         // _RdfColumn of a body: its generator column's GPU copy (GeneratorColumn.GpuPack, float2 per node)
         internal static ComputeBuffer ColumnBuffer(SkeletonBody b)
         {
@@ -127,6 +144,7 @@ namespace ReDefinition.Atmospheres.Moisture
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = DynVectors(b);
             column = ColumnBuffer(b);
+            compVec = CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
@@ -180,6 +198,7 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
             cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
+            cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
             cb.SetComputeIntParam(cs, IdRing, Sequencer.Ring.Size);
             cb.SetComputeIntParam(cs, IdSteps, Schedule.Steps);
             cb.SetComputeFloatParam(cs, IdWindow, (float)Schedule.Window);
