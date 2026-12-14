@@ -36,7 +36,10 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly int[] dispatchParams = new int[4];
         private readonly Vector4 parameters;
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition warp tier" };
-        private ComputeBuffer slot, heads, latLon, water, heff, i1;
+        private ComputeBuffer slot, heads, latLon, water, heff;
+        // the tier's I1 states (the W-state ring of WarpTierPlan: Held buffers; 1 for a single-state measurement) and the one dispatches write
+        private readonly ComputeBuffer[] i1;
+        internal int Target;
 
         internal readonly int GridN, Texels;
         internal Action<CommandBuffer> BeforeDispatch, AfterDispatch;
@@ -46,8 +49,10 @@ namespace ReDefinition.Atmospheres.Regime
         internal double Ut { get; private set; } = double.NaN;
         internal int Dispatches { get; private set; }
 
-        internal WarpTierGpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int gridN = WarpTierGrid.DefaultN)
+        internal WarpTierGpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int buffers = 1)
         {
+            if (buffers < 1) throw new ArgumentOutOfRangeException("buffers");
+            i1 = new ComputeBuffer[buffers];
             if (compute == null) throw new ArgumentNullException("compute");
             if (gridN < 1) throw new ArgumentOutOfRangeException("gridN");
             cs = compute;
@@ -65,17 +70,18 @@ namespace ReDefinition.Atmospheres.Regime
             heff.SetData(b.HEff ?? new float[1]);
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
-            i1 = new ComputeBuffer((int)((long)Texels * I1Layout.StrideBytes / 4), 4, ComputeBufferType.Raw);
+            for (int k = 0; k < buffers; k++) i1[k] = new ComputeBuffer((int)((long)Texels * I1Layout.StrideBytes / 4), 4, ComputeBufferType.Raw);
         }
 
-        internal ComputeBuffer I1 { get { return i1; } }
+        internal ComputeBuffer I1 { get { return i1[Target]; } }
+        internal ComputeBuffer I1Of(int buffer) { return i1[buffer]; }
 
         internal double VramMb
         {
             get
             {
                 long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)water.count * 4 + (long)heff.count * 4
-                         + (long)i1.count * 4;
+                         + (long)i1[0].count * 4 * i1.Length;
                 return n / 1048576.0;
             }
         }
@@ -125,7 +131,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
-            cb.SetComputeBufferParam(cs, kernel, IdI1, i1);
+            cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Target]);
             cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
             if (AfterDispatch != null) AfterDispatch(cb);
             Graphics.ExecuteCommandBuffer(cb);
@@ -135,43 +141,58 @@ namespace ReDefinition.Atmospheres.Regime
 
         public void Dispose()
         {
-            foreach (ComputeBuffer x in new[] { slot, heads, latLon, water, heff, i1 }) if (x != null) x.Release();
-            slot = heads = latLon = water = heff = i1 = null;
+            foreach (ComputeBuffer x in new[] { slot, heads, latLon, water, heff }) if (x != null) x.Release();
+            for (int k = 0; k < i1.Length; k++)
+                if (i1[k] != null) i1[k].Release();
+            slot = heads = latLon = water = heff = null;
             cb.Release();
         }
     }
 
-    // THE WARP TIER PER FRAME (S0-PLAN P21 Out "W per frame from skeleton + coarse regime diagnosis, feeding Advect() map mode"): while I12
-    // names class W, each frame takes the worker's finished frame (the CPU part at a UT), uploads it and dispatches the tier over the whole
-    // grid, then asks the worker for the next frame's UT (WeatherUt + DeltaWeatherUt: the tier's state lags by the worker's latency, never
-    // shows a state from before the frame it was asked for). A cut drops the shown state. It hands Advect() the rotating systems of the shown
-    // state (Advect.Frames: the rigid frames of map mode in W); the steering wind of W's maps is Advect's own G-OBJ wind (Advect.WindOf).
-    // NOT IN P21 (P21-REPORT): the field reading the tier's I1 (consumer wiring), the class-change blend (I12 ClassBlend), pace misses.
+    // THE WARP TIER (S0-PLAN P21 Out "W ... from skeleton + coarse regime diagnosis, feeding Advect() map mode"; D-P21-4 strided states):
+    // while I12 names class W, the host keeps WarpTierPlan's ring of tier STATES on the strided lattice: per frame it (1) dispatches the next
+    // GPU slice of the state being built (Slices per state, one per frame), (2) or uploads that state's CPU part when the worker has it, (3)
+    // or asks the worker for the next state the plan names (the bracket of WeatherUt, then one ahead). The stride follows the rate and the
+    // worker's measured state cost (WarpTierPlan.StrideFor). A reader takes only a bracket of COMPLETE states (TryBracket); the field's
+    // blend between them is not built (P21-REPORT, D-P21-3). A cut drops every state. It hands Advect() the rotating systems of the newest
+    // complete state (Advect.Frames); the steering wind of W's maps is Advect's own G-OBJ wind (Advect.WindOf).
     internal sealed class WarpTierHost : IDisposable
     {
+        // [MEASURED] P21 p21-t2d: the 256^2 tier's whole-grid median 0.664 ms; slices per state = ceil(0.664 / 0.1) (P2 T2's W bar per
+        // frame; the bar stays open until K5, D-P21-2)
+        internal const int DefaultSlices = 7;
+
         private readonly Skeleton.Skeleton workerSkeleton;
         private readonly WarpTierWorker worker;
         internal readonly WarpTierGpu Gpu;
+        internal readonly WarpTierPlan Plan;
+        internal readonly int Slices;
         private readonly List<WeatherEntity> rotating = new List<WeatherEntity>();
+        private bool uploaded;
+        private int sliceDone;
 
-        // the shown state's UT (NaN: none), the last taken frame's CPU ms and its parts
+        // the newest complete state's UT (NaN: none), the last state's CPU ms; states completed; whether the stride met the W share
         internal double ShownUt { get; private set; } = double.NaN;
         internal double LastCpuMs { get; private set; } = double.NaN;
         internal int Frames { get; private set; }
+        internal bool WithinShare { get; private set; }
+        internal double WorkerBusyMs { get { return worker.BusyMs; } }
         // THE OVERFLOW ROW (D-P21-1 item 3; D-P20-3 (2) "an overflow row"): cells beyond the buffer (WeatherCellList.Capacity) in the shown frame (deep cells cut,
         // never a system; WeatherCellList.At's fixed order) and the frames that had any; never silent
         internal int CellOverflow { get; private set; }
         internal int CellOverflowFrames { get; private set; }
         internal IList<WeatherEntity> Rotating { get { return rotating; } }
 
-        internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN)
+        internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices)
         {
             if (body == null) throw new ArgumentNullException("body");
+            Slices = Math.Max(1, slices);
+            Plan = new WarpTierPlan(Slices);
             workerSkeleton = new Skeleton.Skeleton(body);
-            worker = new WarpTierWorker(workerSkeleton);
+            worker = new WarpTierWorker(workerSkeleton) { Prefetching = false };
             try
             {
-                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN);
+                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held);
             }
             catch
             {
@@ -180,30 +201,77 @@ namespace ReDefinition.Atmospheres.Regime
             }
         }
 
+        internal void Reset()
+        {
+            worker.Clear();
+            Plan.Reset();
+            uploaded = false;
+            sliceDone = 0;
+            ShownUt = double.NaN;
+            rotating.Clear();
+        }
+
+        // the rate the class follows (FilteredRate, or s x FilteredRate under the viewer's speed control), as Advect.ClassRate
+        private static double Rate(TimeRecord t) { return double.IsNaN(t.Speed) ? t.FilteredRate : t.Speed * t.FilteredRate; }
+
         internal void Frame(TimeRecord t)
         {
-            if (t.Cut != CutReason.None)
-            {
-                worker.Clear();
-                ShownUt = double.NaN;
-                rotating.Clear();
-            }
+            if (t.Cut != CutReason.None) Reset();
             if (t.RateClass != RateClass.W) return;
-            WarpTierFrame f;
-            if (worker.TryTake(out f))
+            int b = Plan.Building;
+            if (b >= 0 && uploaded)
             {
+                // (1) one GPU slice of the state being built
+                int first = (int)((long)Gpu.Texels * sliceDone / Slices), count = (int)((long)Gpu.Texels * (sliceDone + 1) / Slices) - first;
+                Gpu.Target = b;
+                Gpu.Dispatch(first, count);
+                if (++sliceDone >= Slices)
+                {
+                    Plan.Completed(b);
+                    uploaded = false;
+                    ShownUt = double.IsNaN(ShownUt) ? Plan.StateUt(b) : Math.Max(ShownUt, Plan.StateUt(b));
+                    Frames++;
+                }
+                return;
+            }
+            if (b >= 0)
+            {
+                // (2) the state's CPU part from the worker
+                WarpTierFrame f;
+                if (!worker.TryTake(out f)) return;
+                if (f.Ut != Plan.StateUt(b))
+                {
+                    worker.Recycle(f);
+                    return;
+                }
                 Gpu.Upload(f);
-                Gpu.Dispatch(0, Gpu.Texels);
-                ShownUt = f.Ut;
+                uploaded = true;
+                sliceDone = 0;
                 LastCpuMs = f.TotalMs;
                 CellOverflow = f.CellOverflow;
                 if (f.CellOverflow > 0) CellOverflowFrames++;
                 rotating.Clear();
                 rotating.AddRange(f.Rotating);
-                Frames++;
                 worker.Recycle(f);
+                return;
             }
-            worker.Request(t.WeatherUt + t.DeltaWeatherUt);
+            // (3) the stride for this rate from the worker's last state cost, then the next state the plan names
+            double cost = worker.LastBuildMs;
+            if (!double.IsNaN(cost))
+            {
+                bool within;
+                Plan.SetStride(WarpTierPlan.StrideFor(Rate(t), cost, Slices, out within));
+                WithinShare = within;
+            }
+            double su;
+            int buf;
+            if (Plan.Next(t.WeatherUt, out su, out buf)) worker.Request(su);
+        }
+
+        // the reader's bracket of complete states (WarpTierPlan.TryBracket) and its I1 buffers
+        internal bool TryBracket(double weatherUt, out int bufA, out int bufB, out double alpha, out double lagS)
+        {
+            return Plan.TryBracket(weatherUt, out bufA, out bufB, out alpha, out lagS);
         }
 
         public void Dispose()
