@@ -211,9 +211,6 @@ namespace ReDefinition.Atmospheres.Moisture
             return true;
         }
 
-        // the slot buffer (the parity scene reads it back)
-        internal ComputeBuffer SlotBuffer { get { return slots; } }
-
         internal ComputeBuffer ListRh { get { return listOut; } }
         internal ComputeBuffer ListUp { get { return listUp; } }
         internal ComputeBuffer ListDebug { get { return debug; } }

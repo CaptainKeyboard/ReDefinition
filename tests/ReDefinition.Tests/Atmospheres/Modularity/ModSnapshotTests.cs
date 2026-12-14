@@ -199,6 +199,80 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             Assert.AreEqual(0, diff.Count, "bit-different outputs: " + string.Join(", ", diff));
         }
 
+        // D-MOD-2 fix 2 diagnosis: a packed snapshot is a pure function of its lattice UT, whatever the skeleton computed before (the p19
+        // keyframe-vs-list check relies on it: its slots are rebuilt after other key UTs were traced)
+        [TestMethod]
+        public void APackedSnapshotDoesNotDependOnTheSkeletonsHistory()
+        {
+            SkeletonBody b = P19RdfTests.Kerbin().Body;
+            double key = Math.Floor(12445600.0 / 150.0) * 150.0;
+            var fresh = new Skeleton(b);
+            var used = new Skeleton(b);
+            foreach (double u in new[] { 10232200.0, 12362800.0, 10232200.0 - 66900.0, key + 600.0 }) used.At(Math.Floor(u / 150.0) * 150.0);
+            int differ = 0;
+            var s1 = new float[RdfPackLayout.SlotFloats];
+            var s2 = new float[RdfPackLayout.SlotFloats];
+            for (int k = 0; k <= 446; k += 3)
+            {
+                double ut = key - k * 150.0;
+                RdfPack.PackSnapshot(b, fresh.At(ut), s1, 0);
+                RdfPack.PackSnapshot(b, used.At(ut), s2, 0);
+                for (int i = 0; i < s1.Length; i++)
+                    if (BitConverter.ToInt32(BitConverter.GetBytes(s1[i]), 0) != BitConverter.ToInt32(BitConverter.GetBytes(s2[i]), 0)) { differ++; break; }
+            }
+            Console.WriteLine("snapshots differing with history: " + differ);
+            Assert.AreEqual(0, differ);
+        }
+
+        // the p19 scene's history in full: a skeleton that packed the key UT's window, then traced the CPU twin at three key UTs (SkeletonRdfField,
+        // shifted TC copies) and packed their windows, packs the key UT's window again: every lattice of it bit-identical to a fresh skeleton's
+        [TestMethod]
+        public void TheP19HistoryLeavesEveryPackOfTheWindowUnchanged()
+        {
+            SkeletonBody b = P19RdfTests.Kerbin().Body;
+            RdfSchedule sch = RdfSchedule.GridL0(b.St);
+            double[] uts = { 12445200.0, 10231800.0, 12362400.0 };
+            var fresh = new Skeleton(b);
+            var used = new Skeleton(b);
+            int[] offs = sch.Offsets();
+            var s1 = new float[RdfPackLayout.SlotFloats];
+            var s2 = new float[RdfPackLayout.SlotFloats];
+            foreach (double u in uts)
+            {
+                long key = RdfKeyframePlan.LatticeOf(u);
+                foreach (int off in offs) RdfPack.PackSnapshot(b, used.At((key - off) * RdfReference.LatticeSeconds), s2, 0);
+                var field = new SkeletonRdfField(used, sch, u, false);
+                field.Prepare();
+                var rng = new Random(19);
+                var cells = new int[512];
+                for (int i = 0; i < cells.Length; i++) cells[i] = rng.Next(L0Cube.Count);
+                // in parallel, as the scene's CPU twin runs
+                Parallel.For(0, cells.Length, i =>
+                {
+                    double lat, lon;
+                    P19RdfTests.Arrival(cells[i], out lat, out lon);
+                    for (int m = 0; m < 3; m++) RdfTrace.Trace(field, sch, b.Sv, b.St, b.RadiusM, lat, lon, m);
+                });
+            }
+            long k0 = RdfKeyframePlan.LatticeOf(uts[0]);
+            int differ = 0;
+            foreach (int off in offs)
+            {
+                double ut = (k0 - off) * RdfReference.LatticeSeconds;
+                RdfPack.PackSnapshot(b, fresh.At(ut), s1, 0);
+                RdfPack.PackSnapshot(b, used.At(ut), s2, 0);
+                for (int i = 0; i < s1.Length; i++)
+                    if (BitConverter.ToInt32(BitConverter.GetBytes(s1[i]), 0) != BitConverter.ToInt32(BitConverter.GetBytes(s2[i]), 0))
+                    {
+                        if (differ < 5) Console.WriteLine("lattice offset " + off + ": float " + i + " fresh " + s1[i].ToString("R") + " used " + s2[i].ToString("R"));
+                        differ++;
+                        break;
+                    }
+            }
+            Console.WriteLine("window lattices " + offs.Length + ", differing after the p19 history: " + differ);
+            Assert.AreEqual(0, differ);
+        }
+
         // ================================================================ the per-band table (G2 before / after)
 
         // |latitude| bands (deg)
