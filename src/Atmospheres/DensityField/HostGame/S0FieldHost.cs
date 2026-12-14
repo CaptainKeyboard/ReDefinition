@@ -553,7 +553,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // where they were)
             RegionTopM = Math.Max(field.Types[0].TopM, field.Types[1].TopM);
             HasVerticalMap = field.Vertical != null;
-            frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(), CoverUnion.DecorrelationLengthM(stub.Sheet));
+            // the march settings at the quality tier in force at the bind (N_max per tier, D-FPS-2: Medium 192); a tier change takes effect
+            // at the next bind
+            ReDefinition.Core.QualityTier tier = QualityProfile.Effective();
+            frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings((int)tier), CoverUnion.DecorrelationLengthM(stub.Sheet));
             // P20: the field's I1 input over the bound field (it starts on the stub, as built and bound, and says so)
             StopFeed(false);
             if (FieldReadsGenerator)
@@ -566,7 +569,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             else SayInput("stub (FieldReadsGenerator off)");
             phase = Phase.Running;
-            Say("on, bound; drawing in flight over " + home.bodyName);
+            Say("on, bound; drawing in flight over " + home.bodyName + "; tier " + tier + ", N_max " + frameCore.Settings.NMax.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
         }
 
         private void Fail(string why)

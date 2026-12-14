@@ -47,7 +47,9 @@ namespace ReDefinition.WeatherPlayer
             AtmosphereShaders.Reset(bundle);
             string error;
             float t0 = Time.realtimeSinceStartup;
-            S0CaptureReplay replay = S0CaptureReplay.Load(folder, null, WeatherPass.Argument("-tablesDir") ?? Path.Combine(Output, "field-tables"), out error);
+            // Medium: the tier of the game's captures on the A4500 and of the player's p09-capture (P09CaptureScene)
+            S0CaptureReplay replay = S0CaptureReplay.Load(folder, null, WeatherPass.Argument("-tablesDir") ?? Path.Combine(Output, "field-tables"),
+                FieldHostFrame.TierMedium, out error);
             Sink.Flag("p09.loaded", replay != null);
             if (replay == null)
             {

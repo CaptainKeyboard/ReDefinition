@@ -93,7 +93,7 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             }).ColumnAt(StubPlace.LatitudeDeg));
             PlaceFrame place = S0MarchPoses.Place;
             FieldVerticalMap terrain = FieldBuildInputs.Vertical(f, stub, sheet, raster, place.RadiusM);
-            MarchSettings s = FieldHostFrame.ProductSettings();
+            MarchSettings s = FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier);
             OccupiedRegion flat = FieldHostFrame.RegionOf(f, place, f.GroundM);
             var fails = new List<string>();
             try

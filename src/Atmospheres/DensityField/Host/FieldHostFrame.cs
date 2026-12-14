@@ -153,11 +153,26 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             frame = index;
         }
 
-        // FieldScene.Fs3Settings: the product march settings (FS3 N_max 256, one re-query, 1.5 m in-cloud floor, FS18's clear floor and
-        // early termination from FieldCost, 8 remainder samples).
-        internal static MarchSettings ProductSettings()
+        // The quality tiers by the numeric value of ReDefinition.Core.QualityTier (0 Auto, 1 Low, 2 Medium, 3 High, 4 Ultra, 5 Max); ints
+        // here because the weather player links this file without the tier enum. Reference: the tier whose N_max is FS3's 256 (FieldScene.Fs3Settings),
+        // which the player's FS3-reference scenes and the frame-core tests run.
+        internal const int TierAuto = 0, TierLow = 1, TierMedium = 2, TierHigh = 3, TierUltra = 4, TierMax = 5, ReferenceTier = TierHigh;
+
+        // P4-v4 L4-6 / WP10 / C13: N_max, the only F4 tier knob, per quality tier. Medium 192 (owner decision D-FPS-2, 2026-12-14: closes the
+        // 48 fps gap of flight_20km and low_above on the A4500; accepted cost the far-band grey smear of distant holes in low_above). P4-v4
+        // names no value for the other tiers; they keep the product's 256 (FS3). Auto is read as Medium, as TierRows.For reads it.
+        internal const float NMaxProduct = 256f, NMaxMedium = 192f;
+
+        internal static float NMaxForTier(int tier)
         {
-            return new MarchSettings { MinStepM = 1.5f, ClearFloorM = FieldCost.ClearFloorM, CapSamples = 8f, NMax = 256f, Requeries = 1f, TMin = FieldCost.TMin };
+            return tier == TierMedium || tier == TierAuto ? NMaxMedium : NMaxProduct;
+        }
+
+        // FieldScene.Fs3Settings at the tier's N_max: the product march settings (one re-query, 1.5 m in-cloud floor, FS18's clear floor
+        // and early termination from FieldCost, 8 remainder samples; N_max from NMaxForTier, FS3's 256 at ReferenceTier).
+        internal static MarchSettings ProductSettings(int tier)
+        {
+            return new MarchSettings { MinStepM = 1.5f, ClearFloorM = FieldCost.ClearFloorM, CapSamples = 8f, NMax = NMaxForTier(tier), Requeries = 1f, TMin = FieldCost.TMin };
         }
 
         // FieldScene.Region: the occupied region of the stub field (the types' [base, top], a sphere over the map's half diagonal about the

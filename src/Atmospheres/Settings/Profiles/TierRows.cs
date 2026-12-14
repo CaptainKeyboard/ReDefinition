@@ -12,6 +12,8 @@ namespace ReDefinition.Atmospheres
     // steps 16/20/28/36/48; light count 2/4/8; orbit map 2048, 4096 from High); the whole-system GPU budget by tier (Low 1.2, Medium 2.6,
     // High 3.6, Ultra 5.0 ms, master plan section 10) scales the particle cap from 20 000 billboards at High (brief C22): 6 700, 14 400,
     // 27 800. The generator's map width and update interval and the painter width are estimates [EST] for E42 to tune.
+    // The S0 field's tier knob (P4-v4 C13: N_max only) is not in this row: FieldHostFrame.NMaxForTier holds it, because the weather
+    // player links the host without this table; the game host reads it at QualityProfile.Effective().
     internal sealed class TierRow
     {
         internal TierRow(QualityTier tier, int volumeSteps, float volumeResolutionAfterGate, int lightCount, SimGridChoice simGrid,

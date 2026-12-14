@@ -229,10 +229,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return FieldHostFrame.PlaceOn(Inputs.RadiusM);
         }
 
-        internal FieldHostFrame Core()
+        // The frame core at a quality tier (FieldHostFrame.NMaxForTier: the tier's N_max).
+        internal FieldHostFrame Core(int tier)
         {
             PlaceFrame place = Place();
-            return new FieldHostFrame(place, FieldHostFrame.RegionOf(Field, place, Stub.HEffM), FieldHostFrame.ProductSettings(),
+            return new FieldHostFrame(place, FieldHostFrame.RegionOf(Field, place, Stub.HEffM), FieldHostFrame.ProductSettings(tier),
                 CoverUnion.DecorrelationLengthM(Stub.Sheet));
         }
     }

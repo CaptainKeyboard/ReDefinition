@@ -56,7 +56,8 @@ namespace ReDefinition.WeatherPlayer
             Debug.Log("WEATHERPLAYER p09cap: tables " + build.TablesNote + "; definition hash " + build.DefinitionHash.ToString("x16") + "; " + StubPlace.ViewDataLine);
             PlaceFrame place = build.Place();
             renderer.Bind(build.Field, place, build.Noise, build.Ceiling);
-            FieldHostFrame core = build.Core();
+            // Medium: the tier the game's replay binds on the A4500 (S0CaptureReplay takes the tier in force; the constants carry N_max)
+            FieldHostFrame core = build.Core(FieldHostFrame.TierMedium);
             MarchCamera pose = S0Views.Camera(S0Views.V5StubNadir, core.Region.TopM, ScaleSheet.VerticalScale(ScaleSheet.ProductVariant));
             var writer = new S0CaptureWriter();
             double ut = 100.0;

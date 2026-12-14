@@ -123,7 +123,11 @@ namespace ReDefinition.WeatherPlayer
             PlaceFrame place = FieldHostFrame.PlaceOn(StubPlace.HomeRadiusM);
             renderer.Bind(field, place, noise, ceiling);
             float lv = CoverUnion.DecorrelationLengthM(sheet);
-            var core = new FieldHostFrame(place, FieldHostFrame.RegionOf(field, place, stub.HEffM), FieldHostFrame.ProductSettings(), lv);
+            // the quality tier (numeric QualityTier): -fiTier n, default Medium, the tier of the K starts on the A4500 (N_max per tier, D-FPS-2)
+            int tier = (int)ArgD("-fiTier", FieldHostFrame.TierMedium);
+            var core = new FieldHostFrame(place, FieldHostFrame.RegionOf(field, place, stub.HEffM), FieldHostFrame.ProductSettings(tier), lv);
+            Sink.Info("fi.tier", tier);
+            Sink.Info("fi.n_max", core.Settings.NMax);
             double sv = ScaleSheet.VerticalScale(ScaleSheet.ProductVariant);
             const double renderUt = 100.0;
 

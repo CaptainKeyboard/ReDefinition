@@ -75,7 +75,7 @@ namespace ReDefinition.WeatherPlayer
                 SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
             PlaceFrame place = FieldHostFrame.PlaceOn(StubPlace.HomeRadiusM);
             renderer.Bind(field, place, noise, ceiling);
-            var core = new FieldHostFrame(place, FieldHostFrame.RegionOf(field, place, stub.HEffM), FieldHostFrame.ProductSettings(),
+            var core = new FieldHostFrame(place, FieldHostFrame.RegionOf(field, place, stub.HEffM), FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier),
                 CoverUnion.DecorrelationLengthM(sheet));
 
             // OFF with everything built and bound
