@@ -184,13 +184,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int FieldI1BuildErrors { get; private set; }
 
         // S0 P20 M1 (FIELD-I1-CHECK: "no hitch tied to the builds") THE FRAMES THAT APPLIED A BUILD of the generator's I1 (TakeApply +
-        // renderer.SwapWeather after the staging, or UpdateWeather; FieldI1Feed.ApplyFrame): their Stopwatch time (seconds, G0Sampler's clock; the probe matches them with its windows' frames, the
-        // last ApplyRing kept) and their frame time, read one frame later (Time.unscaledDeltaTime of the next frame is the applied frame's
-        // length), with the frame after it (the upload's render-thread side and a GC pause may land there). Since the feed started.
-        // [CLAUDE] ring size: more than the builds of one pose window (one per >= 2 s real)
-        internal const int ApplyRing = 64;
-        private static readonly double[] applyTimes = new double[ApplyRing];
-        internal static int FieldI1Applies { get; private set; }
+        // renderer.SwapWeather after the staging, or UpdateWeather; FieldI1Feed.ApplyFrame): their Stopwatch time (seconds, G0Sampler's
+        // clock; the probe matches them with its windows' frames) and their frame time, read one frame later (Time.unscaledDeltaTime of the
+        // next frame is the applied frame's length), with the frame after it (the upload's render-thread side and a GC pause may land there).
+        // Since the feed started. D-FPS-3: one record per apply (ApplyLog: time, weather UT, applied and after ms, the pose whose windows
+        // hold it or "outside", the bar) and the staging frames' times (left out of the pose's ordinary p99).
+        internal static readonly S0ApplyLog ApplyLog = new S0ApplyLog();
+        internal static int FieldI1Applies { get { return ApplyLog.Applies; } }
         internal static int FieldI1ApplyFramesMeasured { get; private set; }
         internal static double FieldI1ApplyFrameMsMax { get; private set; } = double.NaN;
         internal static double FieldI1ApplyFrameMsMean { get { return FieldI1ApplyFramesMeasured > 0 ? applyMsSum / FieldI1ApplyFramesMeasured : double.NaN; } }
@@ -210,23 +210,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double FieldI1StageCpuMsMax { get; private set; } = double.NaN;
         internal static double FieldI1ApplyCpuMsMax { get; private set; } = double.NaN;
         internal static int FieldI1OneFrameApplies { get; private set; }
-        // the kind of the previous frame whose length is read now (0 none, 1 applied, 2 the frame after an applied one, 3 staging)
-        private int sinceApply;
+        // the kinds of the previous frame whose length is read now (a frame can be both the frame after an applied one and a staging frame)
+        private bool prevApplied, prevAfter, prevStaged;
 
-        // The apply times within [from, to] (Stopwatch seconds), into the list (oldest first; at most the last ApplyRing).
+        // The apply times within [from, to] (Stopwatch seconds), into the list (oldest first).
         internal static void ApplyTimesBetween(double from, double to, System.Collections.Generic.List<double> into)
         {
-            int n = Math.Min(FieldI1Applies, ApplyRing);
-            for (int k = FieldI1Applies - n; k < FieldI1Applies; k++)
-            {
-                double t = applyTimes[k % ApplyRing];
-                if (t >= from && t <= to) into.Add(t);
-            }
+            ApplyLog.TimesBetween(from, to, into);
+        }
+
+        // The staging times within [from, to] (Stopwatch seconds), into the list (oldest first).
+        internal static void StageTimesBetween(double from, double to, System.Collections.Generic.List<double> into)
+        {
+            ApplyLog.StageTimesBetween(from, to, into);
         }
 
         private static void ResetApplyRows()
         {
-            FieldI1Applies = 0;
+            ApplyLog.Reset();
             FieldI1ApplyFramesMeasured = 0;
             FieldI1ApplyFrameMsMax = double.NaN;
             FieldI1AfterApplyFrameMsMax = double.NaN;
@@ -246,32 +247,40 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return double.IsNaN(have) ? v : Math.Max(have, v);
         }
 
+        // G0Sampler's clock (Stopwatch seconds)
+        private static double StopwatchSeconds()
+        {
+            return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+        }
+
         private void MeasureApplyFrames()
         {
-            if (sinceApply == 0) return;
+            if (!prevApplied && !prevAfter && !prevStaged) return;
             double ms = Time.unscaledDeltaTime * 1000.0;
-            bool over = ms > 1000.0 / 48.0;
-            if (sinceApply == 3)
+            bool over = ms > S0ApplyLog.FloorMs;
+            ApplyLog.FrameLength(ms);
+            if (prevStaged)
             {
                 FieldI1StageFramesMeasured++;
                 stageMsSum += ms;
                 FieldI1StageFrameMsMax = Max(FieldI1StageFrameMsMax, ms);
                 if (over) FieldI1StageFramesOver48++;
-                sinceApply = 0;
-                return;
             }
-            if (sinceApply == 1)
+            if (prevApplied)
             {
                 FieldI1ApplyFramesMeasured++;
                 applyMsSum += ms;
-                FieldI1ApplyFrameMsMax = double.IsNaN(FieldI1ApplyFrameMsMax) ? ms : Math.Max(FieldI1ApplyFrameMsMax, ms);
+                FieldI1ApplyFrameMsMax = Max(FieldI1ApplyFrameMsMax, ms);
                 if (over) FieldI1ApplyFramesOver48++;
-                sinceApply = 2;
-                return;
             }
-            FieldI1AfterApplyFrameMsMax = double.IsNaN(FieldI1AfterApplyFrameMsMax) ? ms : Math.Max(FieldI1AfterApplyFrameMsMax, ms);
-            if (over) FieldI1ApplyFramesOver48++;
-            sinceApply = 0;
+            if (prevAfter)
+            {
+                FieldI1AfterApplyFrameMsMax = Max(FieldI1AfterApplyFrameMsMax, ms);
+                if (over) FieldI1ApplyFramesOver48++;
+            }
+            prevAfter = prevApplied;
+            prevApplied = false;
+            prevStaged = false;
         }
 
         private void RunFeed()
@@ -288,17 +297,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (step == FieldI1Feed.ApplyStep.Staged)
                 {
                     FieldI1StageCpuMsMax = Max(FieldI1StageCpuMsMax, renderer.LastStageStepMs);
-                    sinceApply = 3;
+                    ApplyLog.Staged(StopwatchSeconds());
+                    prevStaged = true;
                 }
                 else if (step != FieldI1Feed.ApplyStep.None)
                 {
                     if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
                     if (feed.Source == WeatherStateSource.Generator)
                     {
-                        applyTimes[FieldI1Applies % ApplyRing] = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
-                        FieldI1Applies++;
+                        ApplyLog.Applied(StopwatchSeconds(), weatherUt);
                         FieldI1ApplyCpuMsMax = Max(FieldI1ApplyCpuMsMax, feed.LastApplyMs);
-                        sinceApply = 1;
+                        prevApplied = true;
                     }
                 }
             }
@@ -603,7 +612,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (FieldReadsGenerator)
             {
                 ResetApplyRows();
-                sinceApply = 0;
+                prevApplied = prevAfter = prevStaged = false;
                 publishedBuild = null;
                 feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet));
                 SayInput(feed.Status);

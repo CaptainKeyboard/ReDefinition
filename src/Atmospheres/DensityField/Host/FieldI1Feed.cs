@@ -222,7 +222,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // What one ApplyFrame did.
         internal enum ApplyStep { None, Staged, Swapped, Updated }
 
-        // APPLY HITCH (FIELD-I1 merge row field_i1_apply_frames_over_48): main-thread milliseconds of the last frame that applied a change
+        // APPLY HITCH (FIELD-I1 merge row field_i1_apply_frames_over_bar, D-FPS-3): main-thread milliseconds of the last frame that applied a change
         // (TakeApply, then SwapWeather or UpdateWeather) and of its TakeApply alone (the CPU field's 4 MB map copy).
         internal double LastApplyMs { get; private set; }
         internal double LastTakeApplyMs { get; private set; }

@@ -25,14 +25,16 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 bool warp0 = i < 8 && j < 4;
                 float it = warp0 ? (i == 0 && j == 0 ? 10f : 0f) : 4f;
                 steps[k] = 2f; steps[k + 1] = 1f; steps[k + 2] = 3f; steps[k + 3] = it;
-                stats[k] = 0.5f; stats[k + 1] = 1f; stats[k + 2] = 2f; stats[k + 3] = it > 0f ? 1f : 0f;
+                // stats: J computed, J requested, 1 = the loop ran, w unused (a value that must not be read)
+                stats[k] = 1f; stats[k + 1] = 2f; stats[k + 2] = it > 0f ? 1f : 0f; stats[k + 3] = 7f;
             }
             FieldWorkRows r = FieldWorkRows.Reduce(steps, stats, w, h, n, slot);
             Assert.AreEqual(128, r.Threads);
             Assert.AreEqual(2.0, r.SamplesPerPx, 1e-12);
             Assert.AreEqual(1.0, r.ClearPerPx, 1e-12);
             Assert.AreEqual(3.0, r.TapsPerPx, 1e-12);
-            Assert.AreEqual(0.5, r.SkippedPerPx, 1e-12);
+            Assert.AreEqual(1.0, r.JComputedPerPx, 1e-12);
+            Assert.AreEqual(2.0, r.JRequestedPerPx, 1e-12);
             Assert.AreEqual(97.0 / 128.0, r.MarchedShare, 1e-12);
             // warps: (10) / (32 x 10), and three of 32 x 4 / 32 x 4: (10 + 384) / (320 + 384)
             Assert.AreEqual((10.0 + 384.0) / (320.0 + 384.0), r.Lanes32, 1e-12);

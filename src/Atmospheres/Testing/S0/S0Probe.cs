@@ -634,7 +634,7 @@ namespace ReDefinition.Atmospheres
         }
 
         // S0 P20 R4 (FIELD-I1-R4 task 1): one frame's work rows of the march at the placed pose, measured on the GPU (FieldHostRenderer's
-        // MarchWork, FieldWorkRows): <p>work.samples_per_px, cloudy_per_px, clear_per_px, clear_skipped_per_px, taps_per_px,
+        // MarchWork, FieldWorkRows): <p>work.samples_per_px, cloudy_per_px, clear_per_px, taps_per_px,
         // j_computed_per_px, j_requested_per_px, iterations_per_px, marched_share, active_lanes (warp of 32), active_lanes64, pixels; and
         // <p>work.state ("measured", or why not).
         private IEnumerable<ProbeWait> WorkRows(string p)
@@ -692,11 +692,15 @@ namespace ReDefinition.Atmospheres
         // S0 P20 M1 (FIELD-I1-CHECK M1; memory fps-48-always-ours): rows of the windows' frame-time tail (S0FrameTail: frame_p99_ms,
         // fps_1pct_low, frame_max_ms, frames) and of the frames that applied a field I1 build inside them (build_frames, build_frame_ms_max,
         // build_frame_ms_mean, build_after_frame_ms_max, build_frames_over_48: an applied frame or the frame after it longer than 1 000 / 48 ms).
+        // D-FPS-3: the ordinary tail without the applied, after and staging frames (ordinary_frames, stage_frames, frame_p99_ordinary_ms),
+        // the pose's apply bar max(1 000 / 48, ordinary p99) (apply_bar_ms), the applied frames over it on the windows' clock
+        // (build_frames_over_bar), and the host's apply records inside the windows get this pose and its bar (S0ApplyLog.Attribute).
         private void FrameTail(string p, List<G0Window> windows)
         {
             var starts = new List<double[]>();
             var ms = new List<double[]>();
             var applies = new List<double>();
+            var stages = new List<double>();
             foreach (G0Window w in windows)
             {
                 var s = new double[w.Frames.Length];
@@ -709,8 +713,18 @@ namespace ReDefinition.Atmospheres
                 starts.Add(s);
                 ms.Add(m);
                 S0FieldHost.ApplyTimesBetween(w.Start, w.End, applies);
+                S0FieldHost.StageTimesBetween(w.Start, w.End, stages);
             }
-            S0FrameTail t = S0FrameTail.Of(starts, ms, applies);
+            S0FrameTail t = S0FrameTail.Of(starts, ms, applies, stages);
+            string cell = p.TrimEnd('.');
+            int attributed = 0;
+            foreach (G0Window w in windows) attributed += S0FieldHost.ApplyLog.Attribute(w.Start, w.End, cell, t.OrdinaryP99Ms);
+            Emit(p + "ordinary_frames", t.OrdinaryFrames);
+            Emit(p + "stage_frames", t.StageFrames);
+            Emit(p + "frame_p99_ordinary_ms", t.OrdinaryP99Ms);
+            Emit(p + "apply_bar_ms", t.ApplyBarMs);
+            Emit(p + "build_frames_over_bar", t.BuildFramesOverBar);
+            Emit(p + "applies_attributed", attributed);
             Emit(p + "frames", t.Frames);
             Emit(p + "frame_p99_ms", t.P99Ms);
             Emit(p + "fps_1pct_low", t.OnePercentLowFps);
@@ -758,6 +772,29 @@ namespace ReDefinition.Atmospheres
             Emit(p + "field_i1_apply_frame_ms_mean", S0FieldHost.FieldI1ApplyFrameMsMean);
             Emit(p + "field_i1_after_apply_frame_ms_max", S0FieldHost.FieldI1AfterApplyFrameMsMax);
             Emit(p + "field_i1_apply_frames_over_48", S0FieldHost.FieldI1ApplyFramesOver48);
+            // D-FPS-3: one record per apply (field_i1_apply.<n>.: cell = the pose whose windows hold it or "outside", time_s on the
+            // Stopwatch clock, ut = the weather UT, ms and after_ms = the applied frame and the frame after it, bar_ms = max(1 000 / 48, the
+            // pose's ordinary frame_p99_ms) or 1 000 / 48 outside every pose window, over = 1 when either frame is longer than the bar), and
+            // the count over the bar (the merge bar), the applies outside every pose window, the records not judged (a frame not yet
+            // measured) and those past the log's capacity
+            S0ApplyLog log = S0FieldHost.ApplyLog;
+            for (int i = 0; i < log.Records.Count; i++)
+            {
+                S0ApplyLog.Record r = log.Records[i];
+                string q = p + "field_i1_apply." + i.ToString(CultureInfo.InvariantCulture) + ".";
+                Row(q + "cell", r.Cell);
+                Emit(q + "time_s", r.TimeS);
+                Emit(q + "ut", r.Ut);
+                Emit(q + "ms", r.Ms);
+                Emit(q + "after_ms", r.AfterMs);
+                Emit(q + "bar_ms", r.BarMs);
+                Emit(q + "over", r.Over);
+            }
+            Emit(p + "field_i1_apply_records", log.Records.Count);
+            Emit(p + "field_i1_apply_frames_over_bar", log.OverBar);
+            Emit(p + "field_i1_apply_outside_poses", log.OutsideCount);
+            Emit(p + "field_i1_apply_records_unjudged", log.Unjudged);
+            Emit(p + "field_i1_apply_records_dropped", log.Dropped);
             // APPLY HITCH: the staged apply (the staging frames before each applied frame)
             Emit(p + "field_i1_stage_frames_measured", S0FieldHost.FieldI1StageFramesMeasured);
             Emit(p + "field_i1_stage_frame_ms_max", S0FieldHost.FieldI1StageFrameMsMax);

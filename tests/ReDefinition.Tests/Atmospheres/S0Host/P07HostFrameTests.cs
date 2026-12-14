@@ -344,8 +344,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         [TestMethod]
         public void NMaxIsTheOnlyTierKnobAndLowAndMediumAre192()
         {
-            // D-FPS-2 (owner 2026-12-14): L4-6 N_max 192 at Medium; Auto read as Medium (TierRows.For); Low 192 too (owner, PRUEFPROTOKOLL
-            // 892: a lower tier is never slower than Medium); High and above keep FS3's 256 (P4-v4 names no value); C13: every other march
+            // D-FPS-2 (owner 2026-12-14): L4-6 N_max 192 at Medium; Auto read as Medium (TierRows.For); Low 192 too (Claude (D-FPS-4), not
+            // an owner decision: a lower tier is never slower than Medium); High and above keep FS3's 256 (P4-v4 names no value); C13: every other march
             // setting is the same in every tier
             Assert.AreEqual(192f, FieldHostFrame.NMaxForTier((int)QualityTier.Medium));
             Assert.AreEqual(192f, FieldHostFrame.NMaxForTier((int)QualityTier.Auto));

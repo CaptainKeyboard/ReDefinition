@@ -41,7 +41,7 @@ namespace ReDefinition.WeatherPlayer
     //     cut (GeneratorI1Host.Reset) drops the bracket: fi.cut.falls_back (the stub comes back, its status starts "stub fallback") and a
     //     picture field-i1-V5_stub_nadir-after-cut.png.
     //   WORK ROWS (S0 P20 R4): per view the march's GPU work counters of its last frame (FieldWorkRows: fi.view.<view>.work.samples_per_px,
-    //     cloudy / clear / clear_skipped / taps / j_computed / iterations per px, marched_share, active_lanes), a "work:" line per view.
+    //     cloudy / clear / taps / j_computed / iterations per px, marched_share, active_lanes), a "work:" line per view.
     //   TIMED VIEWS (S0 P20 march regression; -fiTime N, default 0 = off): after each view's picture N more frames at its still pose with
     //     the host renderer's GPU segment markers; per segment the median ms (fi.time.<view>.march_ms, light_fill, distance, accumulate,
     //     composite, field, frame_total), a "time" line per view. Pictures of later views are then not comparable to a run without it.

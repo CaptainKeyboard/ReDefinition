@@ -7,18 +7,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // kernel MarchWork (March with counters only: the same samples, ReDefinitionAtmospheresFieldMarchBody.cginc) and read back into two
     // RGBAFloat pictures:
     //   steps  (march queries N, of them with cloud, near-tap queries, loop iterations)
-    //   stats  (march queries whose density was skipped: 0 since the slabs-first lever (b) was reverted, a net GPU loss (MARCH-REGRESSION);
-    //          J computed, J requested, 1 = the loop ran)
+    //   stats  (J computed, J requested, 1 = the loop ran, w unused)
     // The march's dispatch is COMPACT under the interleave (cell n, this frame's slot s: thread (i, j) marches pixel (n i + s % n, n j + s / n),
     // (W / n + 7) / 8 x (H / n + 7) / 8 groups of 8 x 8 threads). Rows per marched lattice pixel (a thread whose pixel lies in the target):
-    //   samples (N), cloudy, clear (N - cloudy), skipped (of the clear), taps, j_computed, j_requested, iterations, the share of rays whose loop
+    //   samples (N), cloudy, clear (N - cloudy), taps, j_computed, j_requested, iterations, the share of rays whose loop
     //   ran; and THE ACTIVE-LANE SHARE of the march loop: per warp of 32 threads (8 x 4, the A4500's warp over a group's rows 0-3 / 4-7) the
     //   sum of the lanes' iterations over 32 x the warp's largest, pooled as sum / sum over the warps (threads outside the target count as idle
     //   lanes); lanes64 the same over the 8 x 8 group (a 64-wide wave). L4-2 (lane compaction) is allowed only below 0.60 (P4-v4).
     internal sealed class FieldWorkRows
     {
         internal int Threads, Marched;
-        internal double Samples, Cloudy, Skipped, Taps, JComputed, JRequested, Iterations;
+        internal double Samples, Cloudy, Taps, JComputed, JRequested, Iterations;
         internal double Lanes32, Lanes64;
 
         internal double Per(double v)
@@ -29,7 +28,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal double SamplesPerPx { get { return Per(Samples); } }
         internal double CloudyPerPx { get { return Per(Cloudy); } }
         internal double ClearPerPx { get { return Per(Samples - Cloudy); } }
-        internal double SkippedPerPx { get { return Per(Skipped); } }
         internal double TapsPerPx { get { return Per(Taps); } }
         internal double JComputedPerPx { get { return Per(JComputed); } }
         internal double JRequestedPerPx { get { return Per(JRequested); } }
@@ -65,10 +63,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         r.Cloudy += steps[k + 1];
                         r.Taps += steps[k + 2];
                         r.Iterations += it;
-                        r.Skipped += stats[k];
-                        r.JComputed += stats[k + 1];
-                        r.JRequested += stats[k + 2];
-                        if (stats[k + 3] > 0.5f) r.Marched++;
+                        r.JComputed += stats[k];
+                        r.JRequested += stats[k + 1];
+                        if (stats[k + 2] > 0.5f) r.Marched++;
                         wSum += it;
                         wMax = Math.Max(wMax, it);
                     }
@@ -92,7 +89,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             emit(prefix + "work.samples_per_px", SamplesPerPx);
             emit(prefix + "work.cloudy_per_px", CloudyPerPx);
             emit(prefix + "work.clear_per_px", ClearPerPx);
-            emit(prefix + "work.clear_skipped_per_px", SkippedPerPx);
             emit(prefix + "work.taps_per_px", TapsPerPx);
             emit(prefix + "work.j_computed_per_px", JComputedPerPx);
             emit(prefix + "work.j_requested_per_px", JRequestedPerPx);
@@ -105,8 +101,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal string Line()
         {
             Func<double, string> f = v => double.IsNaN(v) ? "-" : v.ToString("0.000", CultureInfo.InvariantCulture);
-            return "work: " + Threads + " lattice px, samples/px " + f(SamplesPerPx) + " (cloudy " + f(CloudyPerPx) + ", clear " + f(ClearPerPx) + " of them skipped "
-                   + f(SkippedPerPx) + "), taps/px " + f(TapsPerPx) + ", J computed/px " + f(JComputedPerPx) + " of requested " + f(JRequestedPerPx)
+            return "work: " + Threads + " lattice px, samples/px " + f(SamplesPerPx) + " (cloudy " + f(CloudyPerPx) + ", clear " + f(ClearPerPx)
+                   + "), taps/px " + f(TapsPerPx) + ", J computed/px " + f(JComputedPerPx) + " of requested " + f(JRequestedPerPx)
                    + ", iterations/px " + f(IterationsPerPx) + ", marched " + f(MarchedShare) + ", active lanes " + f(Lanes32) + " (64-wide " + f(Lanes64) + ")";
         }
     }

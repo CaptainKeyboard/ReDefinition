@@ -160,7 +160,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // P4-v4 L4-6 / WP10 / C13: N_max, the only F4 tier knob, per quality tier. Medium 192 (owner decision D-FPS-2, 2026-12-14: closes the
         // 48 fps gap of flight_20km and low_above on the A4500; accepted cost the far-band grey smear of distant holes in low_above). Low
-        // 192 as well (owner decision, PRUEFPROTOKOLL 892: a lower tier is never slower than Medium). P4-v4 names no value for the other
+        // 192 as well (Claude (D-FPS-4), not an owner decision: a lower tier is never slower than Medium). P4-v4 names no value for the other
         // tiers; High and above keep the product's 256 (FS3). Auto is read as Medium, as TierRows.For reads it.
         internal const float NMaxProduct = 256f, NMaxMedium = 192f;
 
