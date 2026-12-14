@@ -144,7 +144,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             double latMid = jetLat + (Hash.Draw(hg, 1) * 2.0 - 1.0) * SkeletonReference.CycloneLatScatter * c.Scale / a
                             - (c.HeadOnly ? 0.14 + 0.12 * Hash.Draw(hg, 34) : 0.0);
             double drift = Steering.PoleDriftMs * 0.5 * c.Life / a;
-            c.LatBirthAbs = DMath.Clamp(latMid - drift, SkeletonReference.CycloneLatMinDeg * SkeletonReference.Deg, SkeletonReference.CycloneLatMaxDeg * SkeletonReference.Deg);
+            double latMin = c.HeadOnly ? SkeletonReference.CutOffLatMinDeg : SkeletonReference.CycloneLatMinDeg;
+            c.LatBirthAbs = DMath.Clamp(latMid - drift, latMin * SkeletonReference.Deg, SkeletonReference.CycloneLatMaxDeg * SkeletonReference.Deg);
             double comb = DMath.TwoPi * (j + 0.5 + 0.6 * (Hash.Draw(hg, 0) - 0.5)) / n;
             c.LonBirth = DMath.WrapPi(comb + Reduce(Steering.PatternOmega * c.Tb));
             c.Empty = Hash.Draw(hg, 35) < SkeletonReference.CycloneEmptyShare;
@@ -417,7 +418,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     if (Hash.Draw(hg, 0) >= SkeletonReference.MigratoryHighShare) continue;
                     double scale = Body.BodyLength(SkeletonReference.CycloneScaleMinE * (0.8 + 0.4 * Hash.Draw(hg, 1)) * DMath.Exp(SkeletonReference.CycloneScaleSpread * Hash.Draw(hg, 2)));
                     double latMid = Belts.JetLatitude(Body, hs, tb + 0.5 * life) - (SkeletonReference.MigratoryHighLatOffsetDeg + 4.0 * (Hash.Draw(hg, 3) - 0.5)) * SkeletonReference.Deg;
-                    double latB = DMath.Clamp(latMid - Steering.PoleDriftMs * 0.5 * life / a, SkeletonReference.CycloneLatMinDeg * SkeletonReference.Deg, SkeletonReference.CycloneLatMaxDeg * SkeletonReference.Deg);
+                    double latB = DMath.Clamp(latMid - Steering.PoleDriftMs * 0.5 * life / a, SkeletonReference.RigidBandHiDeg * SkeletonReference.Deg, SkeletonReference.CycloneLatMaxDeg * SkeletonReference.Deg);
                     double comb = DMath.TwoPi * (j + 1.0 + 0.2 * (Hash.Draw(hg, 4) - 0.5)) / n;
                     double lonB = DMath.WrapPi(comb + Reduce(Steering.PatternOmega * tb));
                     long id = IdOf(hg);

@@ -70,9 +70,19 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal const double CycloneScaleMinE = 0.26 * 6371000.0, CycloneScaleSpread = 0.5261;
         // empty slots 0.15, occupancy spacing 0.35 (L_i + L_j) [OLD BodyParams.cs:171]; cut-off lows 0.15 [OLD Generator.cs:314]
         internal const double CycloneEmptyShare = 0.15, CycloneSpacing = 0.35, CutOffShare = 0.15;
-        // the latitude scatter 0.8 L about the jet, latitude clamp [OLD Generator.cs:315-316; the lower clamp raised from 20 to 32 deg so every
-        // cyclone starts inside the rigid steering band, CLAUDE]
-        internal const double CycloneLatScatter = 0.8, CycloneLatMinDeg = 32.0, CycloneLatMaxDeg = 74.5;
+        // the latitude scatter 0.8 L about the jet [OLD Generator.cs:315-316], the upper clamp 74.5 deg [OLD]. THE LOWER CLAMP (P21C-A2 M2;
+        // P21C-APPROACH2-CHECK 3.4; was 32 deg [CLAUDE], "so every cyclone starts inside the rigid steering band"; no plan text fixes it: P2-v4
+        // 3 names only "storm tracks ~45-50 deg", S0-PLAN P18 none):
+        //   surface cyclones 30 deg [SRC: Ulbrich, Leckebusch and Pinto 2009, Theor. Appl. Climatol. 96, p. 120, "Most of the SH transient
+        //   activity is organized between 30 deg and 65 deg S"; Lakkis et al. 2021, Int. J. Climatol., doi:10.1002/joc.7056, "Most of the SH
+        //   activity develops between 30 S and 70 S"; NH genesis latitudes (Hoskins and Hodges 2002) not reachable: unclear];
+        //   cut-off lows (the head-only templates) 20 deg [SRC: Nieto et al. 2005, J. Climate 18, p. 3088, "cutoff lows southward of 20 deg"
+        //   excluded for their "small probability of occurrence", main sectors 25-47.5 N (p. 3095), in NH fall the American sector's "at
+        //   latitudes lower than 35 N" (p. 3097); Reboita et al. 2010, JGR 115, D17104, p. 10: three regions "covering the 15 S-50 S
+        //   latitude bands"]. These are the upper-level intrusions that moisten the subtropical upper troposphere in bursts (Ryoo, Waugh and
+        //   Gettelman 2008, ACP 8, p. 2647, 2649).
+        //   The migratory highs keep the rigid steering band's start (RigidBandHiDeg), the reason the old clamp had.
+        internal const double CycloneLatScatter = 0.8, CycloneLatMinDeg = 30.0, CutOffLatMinDeg = 20.0, CycloneLatMaxDeg = 74.5;
         // Shapiro-Keyser share of the parents [CLAUDE]
         internal const double ShapiroKeyserShare = 0.5;
         // children: polar low p 0.4 from parent age 0.2, secondary wave p 0.35 from parent age 0.4 [OLD Generator.cs:386, 400]
