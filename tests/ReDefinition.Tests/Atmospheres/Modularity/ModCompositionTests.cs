@@ -88,6 +88,27 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             catch (InvalidOperationException) { }
         }
 
+        // T-MOD-NOSURFACE (audit 5.4; G5's D10 fix): a body without a surface (Jool's facts) has the surface model None and passes the D10
+        // gate without a raster (P2-v4 C9 "a missing I10 is valid"), whether or not a raster build was tried; a body with a surface still waits
+        // for its raster and fails on a failed build. The generator then refuses Jool by name (Jupiter dynamics, WP13), not by a hang.
+        [TestMethod]
+        public void ANoSurfaceBodyIsAcceptedByTheD10Gate()
+        {
+            BodyWeather jool = BodyWeather.Resolve(FactsOf("Jool"));
+            Assert.AreEqual(SurfaceModel.None, jool.Surface);
+            Assert.AreEqual(TerrainGateState.GoWithoutSurface, TerrainGate.Decide(jool.Surface, false, false), "no raster, no wait");
+            Assert.AreEqual(TerrainGateState.GoWithoutSurface, TerrainGate.Decide(jool.Surface, false, true), "a failed PQS query is no failure");
+            StringAssert.Contains(jool.StatusRow, "Jupiter dynamics reference");
+            Assert.AreEqual(SurfaceModel.OceanAndLand, BodyWeather.Resolve(FactsOf("Kerbin")).Surface);
+            Assert.AreEqual(SurfaceModel.LandOnly, BodyWeather.Resolve(FactsOf("Duna")).Surface);
+            Assert.AreEqual(TerrainGateState.Wait, TerrainGate.Decide(SurfaceModel.OceanAndLand, false, false));
+            Assert.AreEqual(TerrainGateState.GoWithRaster, TerrainGate.Decide(SurfaceModel.LandOnly, true, false));
+            Assert.AreEqual(TerrainGateState.Fail, TerrainGate.Decide(SurfaceModel.OceanAndLand, false, true));
+            // the game host asks the gate (no raster wait of its own left)
+            string host = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
+            StringAssert.Contains(host, "TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean)");
+        }
+
         // the water path reads the same numbers as before, now from the record (Bolton 1980; textbook air and latent heat)
         [TestMethod]
         public void TheWaterRecordHoldsTheFormerConstants()

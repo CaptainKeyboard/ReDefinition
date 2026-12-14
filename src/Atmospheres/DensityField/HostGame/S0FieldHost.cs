@@ -271,18 +271,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 case Phase.Terrain:
                     // S0 P11, D10 gate: no weather of the home body before its terrain raster (and h_eff) exists; its raster hash enters the
                     // definition hash and through it the tables' key (D-TABLES-1)
-                    if (!TerrainRasterModule.HomeReady)
+                    // D-MOD-1 G5: a body WITHOUT a surface has no raster and never gets one; "absent is valid" (P2-v4 C9), so the gate passes it
+                    // without a raster (TerrainGate) instead of waiting forever (audit K13)
+                    TerrainRasterModule.BodyRaster t = TerrainRasterModule.HomeState;
+                    TerrainGateState gate = TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean), TerrainRasterModule.HomeReady,
+                        t != null && t.Stage == TerrainRasterModule.Stage.Failed);
+                    if (gate == TerrainGateState.Fail)
                     {
-                        TerrainRasterModule.BodyRaster t = TerrainRasterModule.HomeState;
-                        if (t != null && t.Stage == TerrainRasterModule.Stage.Failed)
-                        {
-                            Fail("the home body's terrain raster failed (" + t.Note + "): no weather (D10 gate)");
-                            return;
-                        }
+                        Fail("the home body's terrain raster failed (" + t.Note + "): no weather (D10 gate)");
+                        return;
+                    }
+                    if (gate == TerrainGateState.Wait)
+                    {
                         Say("on, waiting for the home body's terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")");
                         return;
                     }
-                    StartWorker(surfaceProfile, TerrainRasterModule.HomeState.RasterHash, TerrainRasterModule.HomeState.Raster);
+                    if (gate == TerrainGateState.GoWithoutSurface) StartWorker(surfaceProfile, 0UL, null);
+                    else StartWorker(surfaceProfile, t.RasterHash, t.Raster);
                     phase = Phase.Building;
                     break;
                 case Phase.Building:
