@@ -55,6 +55,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private readonly LightLaySchedule lay = new LightLaySchedule();
         private readonly Vector4[] drawOrigins = new Vector4[FieldLightVolume.Cascades], fillOrigins = new Vector4[FieldLightVolume.Cascades];
         private float zBase, zTop;
+
+        // the light volume's z range of the bound weather (FieldLightVolume.ShellRange; set at the bind and every weather change; CLEAN-1:
+        // the player's apply measurement reads it)
+        internal float LightZBase { get { return zBase; } }
+        internal float LightZTop { get { return zTop; } }
         private Texture2D noGeometry;
         private int width, height;
         private DensityFieldSlice field;
