@@ -48,7 +48,9 @@ namespace ReDefinition.Atmospheres.Regime
             try
             {
                 Rdf = new RdfGridGpu(rdfCompute, body, null, worker);
-                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM);
+                // CLEAN-1: the regime pass reads the RDF host's upload of the body's tables (one copy; the RDF host releases them, after
+                // the regime pass in Dispose)
+                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf);
             }
             catch
             {

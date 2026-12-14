@@ -5,7 +5,8 @@
 //               (d_c, field queries, cap hit, entries), _MarchSteps (debug). _FsStrip.z = 1 writes linear radiance.
 //               INTERLEAVE: _FsInterleave.x = cell size n (1 = every pixel, 2, 3), y = this frame's slot 0..n^2 - 1; the dispatch is
 //               COMPACT, (W / n) x (H / n) threads, thread (i, j) -> pixel (n i + slot % n, n j + slot / n); _FsStrip.xy is then in lattice
-//               units. The other pixels keep stale values that Accumulate never reads as current.
+//               units. The other pixels keep stale values that Accumulate never reads as current. CLEAN-1: _FsInterleave.z 1 (the game
+//               host) stores only this frame's lattice, ceil(W / n) x ceil(H / n) texels (FsStore); every reader goes through FsStore.
 //   Accumulate  TEMPORAL RECONSTRUCTION (own code; the techniques studied in TVC / EVE's reconstruction, see the credits; Karis 2014
 //               neighbourhood clamp): per pixel
 //               - the nearest marched lattice sample m0 and the 3 x 3 lattice samples around it, step n, counted only where the merged
@@ -143,7 +144,9 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
     int n = FsCell();
     int2 slot = FsSlot();
     bool marched = FsMarchedThisFrame(px);
-    float4 cur = _MarchColour[px];
+    // the march targets are read at this frame's lattice pixels only (FsStore: the lattice layout or full size); cur and the d_c below
+    // count only where px was marched (an unmarched pixel's are set from its lattice neighbours further down)
+    float4 cur = marched ? _MarchColour[FsStore(px)] : 0.0;
     float sceneD = _MarchDistance.Load(int3(px, 0));
     // the lattice point at or below px per axis, and the nearest one
     int2 r = ((px - slot) % n + n) % n;
@@ -161,7 +164,7 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
         if (any(q < 0) || any(q >= size)) continue;
         float qd = _MarchDistance.Load(int3(q, 0));
         if (abs(qd - sceneD) > FS_DEPTH_TOLERANCE * max(sceneD, 1e-3)) continue;
-        float4 v = _MarchColour[q];
+        float4 v = _MarchColour[FsStore(q)];
         lo = min(lo, v);
         hi = max(hi, v);
         cnt += 1.0;
@@ -170,7 +173,7 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
     // counted samples only (a clear ray carries MARCH_FAR); the pixel counts as cloudy when the cloudy weight share is >= 0.5, else its d_c
     // is MARCH_FAR
     float4 fresh = cur;
-    float dcNow = _MarchStats[px].x;
+    float dcNow = marched ? _MarchStats[FsStore(px)].x : MARCH_FAR;
     if (!marched)
     {
         float2 fr = (float2)r / n;
@@ -186,9 +189,9 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
             if (abs(qd - sceneD) > FS_DEPTH_TOLERANCE * max(sceneD, 1e-3)) continue;
             float wb = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
             float wq = wb + 1e-4;
-            acc += wq * _MarchColour[q];
+            acc += wq * _MarchColour[FsStore(q)];
             wsum += wq;
-            float dq = _MarchStats[q].x;
+            float dq = _MarchStats[FsStore(q)].x;
             wall += wb;
             if (dq < 0.5 * MARCH_FAR)
             {
@@ -196,10 +199,12 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
                 wcl += wb;
             }
         }
+        // the nearest lattice sample clamped into the screen (at the left / top / right / bottom border it can leave this frame's lattice: the
+        // full-size layout then reads the texel an earlier slot left there, the lattice layout this frame's lattice texel at or below it)
         int2 mc = clamp(m0, 0, size - 1);
-        fresh = wsum > 0.0 ? acc / wsum : _MarchColour[mc];
+        fresh = wsum > 0.0 ? acc / wsum : _MarchColour[FsStore(mc)];
         if (wsum > 0.0) dcNow = (wcl > 0.0 && wcl >= 0.5 * wall) ? dsum / wcl : MARCH_FAR;
-        else dcNow = _MarchStats[mc].x;
+        else dcNow = _MarchStats[FsStore(mc)].x;
     }
     float4 outv = fresh;
     float rejected = 0.0;
@@ -238,7 +243,8 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
         }
     }
     if (!all(outv == outv)) outv = 0.0;
-    _FsRejectOut[px] = rejected;
+    // CLEAN-1 (R28): the rejection's flags are a diagnostic (the weather player's logged share), not written under _FsInterleave.w 1
+    if (FsDiagnostics()) _FsRejectOut[px] = rejected;
     _FsAccum[px] = outv;
     _FsAccumDist[px] = dcNow;
 }

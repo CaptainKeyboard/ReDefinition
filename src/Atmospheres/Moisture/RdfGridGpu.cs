@@ -10,7 +10,9 @@ namespace ReDefinition.Atmospheres.Moisture
     // THE GPU HOST OF THE GRIDDED RDF (D-RDF-1 / D-RDF-3; production; engine code, the sequence is RdfGridSequencer's). It owns the raster
     // ring (RdfGrid.RingSize rasters of IEEE halves), the per-raster TC records, one staging slot for the packed snapshot the raster kernel
     // evaluates, the trajectory states (the in-time split), the node results and the Held keyframe outputs (float4 RH low / mid / high per
-    // grid-L0 texel + float2 u_p, the same outputs as the analytic host RdfKeyframeGpu, which stays a test reference only).
+    // grid-L0 texel, as the analytic host RdfKeyframeGpu, which stays a test reference only). CLEAN-1 (DUPLICATION-AUDIT 1.6 / 4.5): the
+    // pattern velocity u_p is no output here (nothing read it; the regime pass computes RdfSteering itself), and the body's read-only tables
+    // (water, h_eff, the generator column) are uploaded once here and shared with the regime pass (RegimeI1Gpu, 4.6).
     // Step(): at most ONE dispatch per call (one call per frame; P2-v4 8 "<= 0.5 ms any frame"), recorded in a CommandBuffer so a caller
     // can bracket it (BeforeDispatch / AfterDispatch: the player's GPU timestamps). The finished counter is read asynchronously after a
     // trace dispatch (CommandBuffer.RequestAsyncReadback; never a stall); a read of an earlier keyframe is ignored (generation).
@@ -32,8 +34,8 @@ namespace ReDefinition.Atmospheres.Moisture
         private static readonly int IdStepBuf = Shader.PropertyToID("_RdfSteps"), IdArrival = Shader.PropertyToID("_RdfArrival");
         private static readonly int IdState = Shader.PropertyToID("_GridState"), IdNodes = Shader.PropertyToID("_GridNodes");
         private static readonly int IdDone = Shader.PropertyToID("_GridDone"), IdTc = Shader.PropertyToID("_GridTc");
-        private static readonly int IdNodesRead = Shader.PropertyToID("_GridNodesRead"), IdL0Arrival = Shader.PropertyToID("_GridL0Arrival");
-        private static readonly int IdOut = Shader.PropertyToID("_RdfOut"), IdOutUp = Shader.PropertyToID("_RdfOutUp");
+        private static readonly int IdNodesRead = Shader.PropertyToID("_GridNodesRead");
+        private static readonly int IdOut = Shader.PropertyToID("_RdfOut");
 
         private readonly ComputeShader cs;
         private readonly int kRaster, kInit, kTrace, kUp;
@@ -130,8 +132,8 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly Vector4[] stagingV = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly Vector4[] tcV = new Vector4[RdfGridRaster.TcFloat4];
         private readonly int[] dispatchParams = new int[4];
-        private ComputeBuffer slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival;
-        private readonly ComputeBuffer[] outRh = new ComputeBuffer[RdfKeyframePlan.Held], outUp = new ComputeBuffer[RdfKeyframePlan.Held];
+        private ComputeBuffer slots, raster, tc, state, nodes, done, steps, water, heff, arrival;
+        private readonly ComputeBuffer[] outRh = new ComputeBuffer[RdfKeyframePlan.Held];
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition RDF grid" };
         private readonly Action<AsyncGPUReadbackRequest> onFinishedRead;
         private int generation, readGeneration;
@@ -180,8 +182,6 @@ namespace ReDefinition.Atmospheres.Moisture
             heff.SetData(b.HEff ?? new float[1]);
             arrival = new ComputeBuffer(RdfGrid.NodeCount, 8);
             arrival.SetData(RdfGrid.NodeArrivalTable());
-            l0Arrival = new ComputeBuffer(L0Cube.Count, 8);
-            l0Arrival.SetData(RdfKeyframeGpu.ArrivalTable());
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = DynVectors(b);
@@ -194,11 +194,7 @@ namespace ReDefinition.Atmospheres.Moisture
             compVec = CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
-            for (int k = 0; k < RdfKeyframePlan.Held; k++)
-            {
-                outRh[k] = new ComputeBuffer(L0Cube.Count, 16);
-                outUp[k] = new ComputeBuffer(L0Cube.Count, 8);
-            }
+            for (int k = 0; k < RdfKeyframePlan.Held; k++) outRh[k] = new ComputeBuffer(L0Cube.Count, 16);
         }
 
         // VRAM of the host's buffers (MB, 2^20 B)
@@ -207,15 +203,20 @@ namespace ReDefinition.Atmospheres.Moisture
             get
             {
                 long b = 0;
-                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival, column, columnAxes, columnCells })
+                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells })
                     if (x != null) b += (long)x.count * x.stride;
-                for (int k = 0; k < RdfKeyframePlan.Held; k++) b += (long)outRh[k].count * outRh[k].stride + (long)outUp[k].count * outUp[k].stride;
+                for (int k = 0; k < RdfKeyframePlan.Held; k++) b += (long)outRh[k].count * outRh[k].stride;
                 return b / 1048576.0;
             }
         }
 
         internal ComputeBuffer KeyframeRh(int buffer) { return outRh[buffer]; }
-        internal ComputeBuffer KeyframeUp(int buffer) { return outUp[buffer]; }
+        // CLEAN-1 the body's read-only tables, shared with the regime pass (RegimeI1Gpu; released by this host only)
+        internal ComputeBuffer WaterBuffer { get { return water; } }
+        internal ComputeBuffer HEffBuffer { get { return heff; } }
+        internal ComputeBuffer ColumnNodes { get { return column; } }
+        internal ComputeBuffer ColumnAxes { get { return columnAxes; } }
+        internal ComputeBuffer ColumnCells { get { return columnCells; } }
         // for the player's parity: the raster ring, the node results (level-major) and the trajectory states
         internal ComputeBuffer RasterBuffer { get { return raster; } }
         internal ComputeBuffer NodeBuffer { get { return nodes; } }
@@ -325,9 +326,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     BindCommon(kUp);
                     SetDispatch(key, s.First, s.Count, 0);
                     cb.SetComputeBufferParam(cs, kUp, IdNodesRead, nodes);
-                    cb.SetComputeBufferParam(cs, kUp, IdL0Arrival, l0Arrival);
                     cb.SetComputeBufferParam(cs, kUp, IdOut, outRh[w.Buffer]);
-                    cb.SetComputeBufferParam(cs, kUp, IdOutUp, outUp[w.Buffer]);
                     cb.DispatchCompute(cs, kUp, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
                     break;
             }
@@ -346,14 +345,11 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, l0Arrival, column, columnAxes, columnCells }) if (b != null) b.Release();
+            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells }) if (b != null) b.Release();
             column = columnAxes = columnCells = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
-            {
                 if (outRh[k] != null) outRh[k].Release();
-                if (outUp[k] != null) outUp[k].Release();
-            }
-            slots = raster = tc = state = nodes = done = steps = water = heff = arrival = l0Arrival = null;
+            slots = raster = tc = state = nodes = done = steps = water = heff = arrival = null;
             cb.Release();
         }
     }

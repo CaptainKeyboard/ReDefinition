@@ -676,7 +676,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 CelestialBody active = FlightGlobals.currentMainBody;
                 bool homeBody = active != null && active == home && !MapView.MapIsEnabled;
-                if (!enabled || !homeBody)
+                if (!enabled || !homeBody || !RendererGate(home))
                 {
                     LastPasses = renderer.Frame(null, null, false, false);
                     frameCore.Reset();
@@ -731,6 +731,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 AtmospheresLog.Say("S0 field host: a frame failed (" + frameFailures + " in a row): " + e.GetType().Name + ": " + e.Message);
                 if (frameFailures >= FrameFailureLimit) Fail("a frame failed " + frameFailures + " times in a row: " + e.GetType().Name + ": " + e.Message);
             }
+        }
+
+        // CLEAN-1 THE RENDERER GATE (R31 "never both drawn"; CloudGates.S0FieldMayDraw): the field draws only while the product switches
+        // select no other cloud renderer (the mod on, cloudSource None globally and for the body) and the own layer pass does not draw. K-S0's
+        // preconditions (cloudSource None, ownClouds 0, weatherEffects 0) leave it open. A closed gate draws nothing (the buffer leaves the
+        // camera, as off the home body); GateWhy says why ("" open), and the log line comes once per change.
+        internal static bool GateOpen { get; private set; } = true;
+        internal static string GateWhy { get; private set; } = "";
+
+        private static bool RendererGate(CelestialBody b)
+        {
+            BodyClimate c = Bodies.Get(b);
+            CloudSourceKind? bodySource = c != null ? c.Clouds.Source : null;
+            bool layerPass = OwnCloudModule.Drawing;
+            bool open = CloudGates.S0FieldMayDraw(AtmospheresSettings.Number, bodySource, layerPass);
+            if (open != GateOpen)
+            {
+                GateOpen = open;
+                GateWhy = open ? "" : CloudGates.S0FieldGateWhy(AtmospheresSettings.Number, bodySource, layerPass);
+                AtmospheresLog.Say("S0 field host: renderer gate " + (open ? "open" : "closed (" + GateWhy + "): nothing is drawn"));
+            }
+            return open;
         }
 
         // The layer pass's rule for the greatest scene depth that counts (OwnCloudModule.Record, AerialPerspectivePlan.SceneDepthMaxM,

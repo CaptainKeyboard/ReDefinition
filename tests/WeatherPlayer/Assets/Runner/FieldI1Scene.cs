@@ -179,6 +179,8 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info("fi.readbacks_dropped", feed.ReadbacksDropped);
                 Sink.Info("fi.weather_updates", updates);
                 Sink.Info("fi.keyframes_ready", host.KeyframesReady);
+                // CLEAN-1: the generator's buffers (MB, 2^20 B; GeneratorI1Host.VramMb, the shared body tables counted once)
+                Sink.Info("fi.generator_vram_mb", host.VramMb);
                 Sink.Info("fi.pack_overflows", host.PackOverflows);
                 table.Add("feed after " + frames + " frames (" + Fs(gw.Elapsed.TotalSeconds, "0.0") + " s; first bracket at " + Fs(firstBracketS, "0.0") + " s): " + feed.Status);
                 if (feed.LastError != null) table.Add("feed error: " + feed.LastError);
@@ -254,7 +256,7 @@ namespace ReDefinition.WeatherPlayer
                 int applyRuns = (int)Math.Max(0, ArgD("-fiApplies", 0));
                 if (applyRuns > 0)
                 {
-                    IEnumerator at = ApplyTiming(feed, host, renderer, core, place, sv, renderUt, weatherUt, applyRuns);
+                    IEnumerator at = ApplyTiming(feed, host, renderer, core, place, sv, renderUt, weatherUt, applyRuns, field);
                     while (at.MoveNext()) yield return at.Current;
                     table.AddRange(ApplyLines);
                 }
@@ -286,6 +288,9 @@ namespace ReDefinition.WeatherPlayer
         // the game host's generator seed (S0FieldHost.GeneratorSeed is game-only; the same value)
         private const ulong S0FieldHostSeed = 0x5EEDUL;
 
+        // [CLAUDE] the settle frame whose screen targets are recorded (CLEAN-1; a few frames for the readbacks' callbacks)
+        private const int WorkReleaseFrame = 6;
+
         // One view: the pose, the lay and FrameSettle frames still, the picture.
         private IEnumerator View(FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, string id, double sv, double renderUt, string png)
         {
@@ -301,6 +306,13 @@ namespace ReDefinition.WeatherPlayer
                 if (i == frames - 1) FieldHostRenderer.WorkRequests++;
                 bool touched = FieldHostPlan.TouchesScreen(renderer.Frame(Cam, f, true, true));
                 if (touched) drawn++;
+                // CLEAN-1: the screen targets' VRAM in a settle frame without a work request (the previous view's work targets released
+                // once their readbacks were in); recorded only, the frame is drawn as before
+                if (i == WorkReleaseFrame)
+                {
+                    Sink.Info("fi.view." + id + ".targets_mb", renderer.TargetBytes / 1e6);
+                    Sink.Info("fi.view." + id + ".work_targets_held", renderer.WorkTargetsHeld ? 1 : 0);
+                }
                 // S0 P20 L4-2 the settle frames the lane gate marched with MarchQueue
                 if (touched && renderer.LastMarchQueued)
                 {
@@ -420,8 +432,15 @@ namespace ReDefinition.WeatherPlayer
         private const int GpuLag = 4;
 
         private IEnumerator ApplyTiming(FieldI1Feed feed, GeneratorI1Host host, FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, double sv,
-            double renderUt, double weatherUt, int n)
+            double renderUt, double weatherUt, int n, DensityFieldSlice field)
         {
+            // CLEAN-1 (DUPLICATION-AUDIT 1.3, measured only): per apply the light volume's z range (FieldLightVolume.ShellRange, which
+            // BindWeather sets before it asks the re-lay) and the vertical map's frame offsets per type (FrameLoM / FrameHiM) against the
+            // previous apply's: does the volume's z range or frame change with every build?
+            float pzb = renderer.LightZBase, pzt = renderer.LightZTop;
+            float[] pFrame = FrameOffsets(field);
+            int zChanged = 0, frameChanged = 0, measured = 0;
+            double zMax = 0.0, frameMax = 0.0;
             string id = WeatherPass.Argument("-fiApplyView") ?? "low_above";
             MarchCamera pose = S0Views.Camera(id, core.Region.TopM, sv);
             bool gpu = WeatherGpuTimer.Available;
@@ -491,6 +510,21 @@ namespace ReDefinition.WeatherPlayer
                             since = 0;
                             inSeq = true;
                             if (step == FieldI1Feed.ApplyStep.Updated) oneFrame++;
+                            // CLEAN-1 the z range and the frame offsets against the previous apply's
+                            float zb = renderer.LightZBase, zt = renderer.LightZTop;
+                            float[] offsets = FrameOffsets(field);
+                            double dz = Math.Max(Math.Abs(zb - pzb), Math.Abs(zt - pzt)), df = 0.0;
+                            for (int k = 0; k < offsets.Length && k < pFrame.Length; k++) df = Math.Max(df, Math.Abs(offsets[k] - pFrame[k]));
+                            measured++;
+                            if (dz > 0.0) zChanged++;
+                            if (df > 0.0) frameChanged++;
+                            zMax = Math.Max(zMax, dz);
+                            frameMax = Math.Max(frameMax, df);
+                            RelayLines.Add(mode + " apply " + applies + ": z " + Fs(zb, "0.000") + " .. " + Fs(zt, "0.000") + " m (change " + Fs(dz, "0.000")
+                                           + " m), frame offsets [" + string.Join(", ", Array.ConvertAll(offsets, x => Fs(x, "0.000"))) + "] m (change " + Fs(df, "0.000") + " m)");
+                            pzb = zb;
+                            pzt = zt;
+                            pFrame = offsets;
                             cpuApply.Add(feed.LastApplyMs);
                             cpuTake.Add(feed.LastTakeApplyMs);
                             if (step == FieldI1Feed.ApplyStep.Updated)
@@ -562,6 +596,30 @@ namespace ReDefinition.WeatherPlayer
                 Debug.Log("WEATHERPLAYER field-i1 " + line);
             }
             FieldHostRenderer.SegmentMark = null;
+            Sink.Info("fi.relay.applies_measured", measured);
+            Sink.Info("fi.relay.z_range_changed", zChanged);
+            Sink.Info("fi.relay.z_range_change_m_max", zMax);
+            Sink.Info("fi.relay.frame_changed", frameChanged);
+            Sink.Info("fi.relay.frame_change_m_max", frameMax);
+            ApplyLines.Add("light re-lay per apply (CLEAN-1, measured): " + measured + " applies, z range changed in " + zChanged + " (max " + Fs(zMax, "0.000")
+                           + " m), frame offsets changed in " + frameChanged + " (max " + Fs(frameMax, "0.000") + " m)");
+            ApplyLines.AddRange(RelayLines);
+        }
+
+        // CLEAN-1 the re-lay measurement's lines (one per apply)
+        private readonly List<string> RelayLines = new List<string>();
+
+        // the vertical map's frame offsets per type (FrameLoM, FrameHiM of type 0, then type 1, ...; empty without a vertical map)
+        private static float[] FrameOffsets(DensityFieldSlice field)
+        {
+            if (field.Vertical == null) return new float[0];
+            var o = new float[2 * field.Types.Length];
+            for (int t = 0; t < field.Types.Length; t++)
+            {
+                o[2 * t] = field.Vertical.FrameLoM(t);
+                o[2 * t + 1] = field.Vertical.FrameHiM(t);
+            }
+            return o;
         }
 
         private static double MaxOf(List<double> v)
