@@ -133,7 +133,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         RadiusM = home.Radius, SiderealDayS = home.rotationPeriod, SurfacePressureKpa = home.atmospherePressureSeaLevel,
                         HasSolidSurface = home.hasSolidSurface, HasOcean = home.ocean, Surface = surfaceProfile,
                     });
-                    if (weather.Refusal != null)
+                    // G3 (composition / dynamics) and D-MOD-2 (the GPU slot ring): refused by name, the status row says why
+                    if (weather.Refusal != null || weather.GpuRefusal != null)
                     {
                         SayGenerator(weather.StatusRow);
                         return;

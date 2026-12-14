@@ -48,6 +48,17 @@ namespace ReDefinition.Atmospheres.Moisture
         // the lattice offset of the origin (the window's end)
         internal int OriginOffset { get { return EndOffset[Dt.Length - 1]; } }
 
+        // THE SLOT NEED of a body's keyframe on the GPU (D-MOD-2 2): the grid-L0 window in lattice units plus two class-3 keyframe steps
+        // (P19-CHECK F4), held in RdfPackLayout.SlotCount slots. The lattice is in body seconds (K16), so a slow rotator needs more slots
+        // than the ring holds until G6 puts the lattice into reference-equivalent time.
+        internal static int SlotNeed(double st)
+        {
+            int dk3 = (int)(TimeBase.RateClasses.KeyframeStep(3) / RdfReference.LatticeSeconds);
+            return GridL0(st).OriginOffset + 2 * dk3;
+        }
+
+        internal static bool FitsSlotRing(double st) { return SlotNeed(st) < RdfPackLayout.SlotCount; }
+
         // The grid-L0 schedule of a body with time factor s_t (P2-v4 4.1: W0 72 h, dt0 20 min, growth 12 h, all Earth-eq).
         internal static RdfSchedule GridL0(double st)
         {

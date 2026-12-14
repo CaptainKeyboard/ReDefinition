@@ -109,6 +109,28 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             StringAssert.Contains(host, "TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean)");
         }
 
+        // D-MOD-2 2: THE SLOT-RING GUARD. A body whose GPU keyframe needs more snapshot slots than the ring holds is refused by the game host
+        // with a status row (no silent cut) until G6; its CPU chain still runs. Kerbin fits (510 of 512); Laythe (s_t 1.63) does not.
+        [TestMethod]
+        public void TheSlotRingGuardRefusesLaytheAndPassesKerbin()
+        {
+            BodyWeather k = BodyWeather.Resolve(FactsOf("Kerbin")), l = BodyWeather.Resolve(FactsOf("Laythe"));
+            Console.WriteLine("Kerbin: slot need " + RdfSchedule.SlotNeed(k.Sheet.St) + ", " + k.StatusRow);
+            Console.WriteLine("Laythe: slot need " + RdfSchedule.SlotNeed(l.Sheet.St) + ", " + l.StatusRow);
+            Assert.IsNull(k.Refusal);
+            Assert.IsNull(k.GpuRefusal, "Kerbin fits the ring");
+            Assert.AreEqual("ok", k.StatusRow);
+            Assert.IsNull(l.Refusal, "Laythe's physics has its tables");
+            Assert.IsNotNull(l.GpuRefusal, "Laythe's keyframe does not fit the ring");
+            StringAssert.StartsWith(l.StatusRow, "refused: the GPU keyframe needs ");
+            StringAssert.Contains(l.StatusRow, "until G6");
+            Assert.IsFalse(RdfSchedule.FitsSlotRing(l.Sheet.St));
+            Assert.IsTrue(RdfSchedule.FitsSlotRing(k.Sheet.St));
+            // the host asks for both refusals before it starts the GPU generator
+            string host = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
+            StringAssert.Contains(host, "weather.Refusal != null || weather.GpuRefusal != null");
+        }
+
         // the water path reads the same numbers as before, now from the record (Bolton 1980; textbook air and latent heat)
         [TestMethod]
         public void TheWaterRecordHoldsTheFormerConstants()

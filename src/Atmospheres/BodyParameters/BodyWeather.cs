@@ -35,9 +35,10 @@ namespace ReDefinition.Atmospheres.BodyParameters
         internal readonly ScaleSheet Sheet;
 
         private BodyWeather(DynamicsReference dynamics, CompositionAnalogue analogue, SurfaceModel surface, GeneratorColumn column, string refusal,
-            ScaleSheet sheet = null)
+            ScaleSheet sheet = null, string gpuRefusal = null)
         {
             Sheet = sheet;
+            GpuRefusal = gpuRefusal;
             Dynamics = dynamics;
             Analogue = analogue;
             Composition = CompositionTable.For(analogue);
@@ -74,8 +75,19 @@ namespace ReDefinition.Atmospheres.BodyParameters
         // the condensable the generator's moisture and regime read (G3)
         internal Condensable Condensable { get { return Composition.Condensable; } }
 
+        // null: the GPU generator fits; else why the game host refuses it (D-MOD-2 2: the slot ring). The CPU chain still runs such a body
+        // (SkeletonBody takes its record); the host does not start the GPU generator, no silent cut.
+        internal readonly string GpuRefusal;
+
         // the host's status row for the generator
-        internal string StatusRow { get { return Refusal == null ? "ok" : "refused: " + Refusal; } }
+        internal string StatusRow
+        {
+            get
+            {
+                string r = Refusal ?? GpuRefusal;
+                return r == null ? "ok" : "refused: " + r;
+            }
+        }
 
         // THE RESOLVER (pure; facts only): the dynamics reference and the composition analogue by P1-v3 2.8's rules, their tables, the
         // surface model, the column; a body whose dynamics reference or composition has no generator table yet is refused by name.
@@ -90,7 +102,15 @@ namespace ReDefinition.Atmospheres.BodyParameters
             if (!DynamicsReferenceTable.Exists(dyn)) refusal = "the " + dyn + " dynamics reference has no generator table yet (P2 WP13)";
             else refusal = CompositionTable.For(comp).Refusal;
             GeneratorColumn column = refusal == null ? GeneratorColumn.From(f.Surface, DynamicsReferenceTable.For(dyn).TroposphereE) : null;
-            return new BodyWeather(dyn, comp, surface, column, refusal, SheetOf(f));
+            ScaleSheet sheet = SheetOf(f);
+            // D-MOD-2 2: the GPU keyframe must fit the slot ring (lattice in body seconds until G6, audit K16); no silent cut
+            string gpu = null;
+            int need = Moisture.RdfSchedule.SlotNeed(sheet.St);
+            if (need >= Moisture.RdfPackLayout.SlotCount)
+                gpu = "the GPU keyframe needs " + need + " snapshot slots of the ring's " + Moisture.RdfPackLayout.SlotCount
+                      + " (s_t " + sheet.St.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
+                      + ", lattice in body seconds) until G6 (D-MOD-1)";
+            return new BodyWeather(dyn, comp, surface, column, refusal, sheet, gpu);
         }
 
         // an Earth-dynamics, Earth-composition record from a surface profile alone (the S0 home body's players and tests; topE: the parcel
