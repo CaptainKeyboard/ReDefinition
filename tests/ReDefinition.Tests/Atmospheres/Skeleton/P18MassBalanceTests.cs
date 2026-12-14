@@ -149,8 +149,9 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             }
             // monotone closure: w -> w - C weight(w) folds where -C > BalanceAscentE / 1.5 (smoothstep's slope)
             double minC = f.Coeff.Min(), maxC = f.Coeff.Max();
-            Console.WriteLine("cell coefficients over 12 UTs: min " + F(minC) + ", max " + F(maxC) + " m/s ref (monotone while > -" + F(SkeletonReference.BalanceAscentE / 1.5, "0.00000") + ")");
-            if (minC <= -SkeletonReference.BalanceAscentE / 1.5) fails.Add("closure map folds: C " + F(minC));
+            double ascentE = DynamicsReferenceTable.Earth.BalanceAscentE;
+            Console.WriteLine("cell coefficients over 12 UTs: min " + F(minC) + ", max " + F(maxC) + " m/s ref (monotone while > -" + F(ascentE / 1.5, "0.00000") + ")");
+            if (minC <= -ascentE / 1.5) fails.Add("closure map folds: C " + F(minC));
             Assert.AreEqual(0, fails.Count, string.Join("; ", fails));
         }
 
@@ -174,7 +175,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             {
                 // a template of scale L with 4 L = reach x R (Kerbin: L 156-264 km body, 4 L / R = 1.0-1.76)
                 double R = 600000.0, L = reach * R / 4.0;
-                CycloneTemplate t = CycloneTemplates.Build(1, 0.8, 0.3, L, 0.5, 1.0, 0x1234UL, 0, 1.2, 2000.0, 4.5, 0.4, false, false, R, 11000.0);
+                CycloneTemplate t = CycloneTemplates.Build(1, 0.8, 0.3, L, 0.5, 1.0, 0x1234UL, 0, 1.2, 2000.0, 4.5, 0.4, false, false, R, 11000.0, DynamicsReferenceTable.Earth);
                 CycloneTemplates.SetEnvelope(ref t, 0.0);
                 double net = 0.0, pos = 0.0, netPlane = 0.0, posPlane = 0.0;
                 const int nodes = 20000;
@@ -186,7 +187,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     double v = CycloneTemplates.EnvelopeShape(t, rho);
                     net += wgt * v;
                     if (v > 0.0) pos += wgt * v;
-                    t.EnvRing = (SkeletonReference.EnvelopeCoreL / SkeletonReference.EnvelopeRingL) * (SkeletonReference.EnvelopeCoreL / SkeletonReference.EnvelopeRingL);
+                    t.EnvRing = (t.EnvelopeCoreL / t.EnvelopeRingL) * (t.EnvelopeCoreL / t.EnvelopeRingL);
                     double vp = CycloneTemplates.EnvelopeShape(t, rho);
                     t.EnvRing = ring;
                     netPlane += wgt * vp;

@@ -68,38 +68,41 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly SkeletonBody Body;
         internal readonly SkeletonCatalogue Catalogue;
         private readonly double zL, zM, zH;
+        // the body's dynamics reference table (D-MOD-1 G1)
+        private readonly DynamicsReferenceTable T;
 
         internal Skeleton(SkeletonBody body, int bodyIndex = 1, Func<ISteeringWind, ISteeringWind> trackWind = null)
         {
             Body = body;
+            T = body.Ref;
             Catalogue = new SkeletonCatalogue(body, bodyIndex, trackWind);
-            zL = SkeletonReference.WHeightRefM(0) / SkeletonReference.TroposphereE;
-            zM = SkeletonReference.WHeightRefM(1) / SkeletonReference.TroposphereE;
-            zH = SkeletonReference.WHeightRefM(2) / SkeletonReference.TroposphereE;
+            zL = T.WHeightRefM(0) / T.TroposphereE;
+            zM = T.WHeightRefM(1) / T.TroposphereE;
+            zH = T.WHeightRefM(2) / T.TroposphereE;
         }
 
 
         // the climatological wind (body m/s) at level k and latitude lat (rad) at the snapshot's season
         internal void ClimateWind(SkeletonSnapshot snap, int k, double lat, out double east, out double north)
         {
-            double d = (lat < 0.0 ? -lat : lat) / SkeletonReference.Deg;
+            double d = (lat < 0.0 ? -lat : lat) / SkeletonUnits.Deg;
             int hs = lat < 0.0 ? -1 : 1;
-            double jetDeg = SkeletonReference.JetLatDeg + SkeletonReference.BeltSeasonFactor * hs * snap.DeclinationLag / SkeletonReference.Deg;
-            double t = (d - SkeletonReference.TradeLatDeg) / SkeletonReference.TradeWidthDeg, w = (d - jetDeg) / SkeletonReference.WesterlyWidthDeg;
-            double p = (d - SkeletonReference.PolarEasterlyLatDeg) / SkeletonReference.PolarEasterlyWidthDeg;
+            double jetDeg = T.JetLatDeg + T.BeltSeasonFactor * hs * snap.DeclinationLag / SkeletonUnits.Deg;
+            double t = (d - T.TradeLatDeg) / T.TradeWidthDeg, w = (d - jetDeg) / T.WesterlyWidthDeg;
+            double p = (d - T.PolarEasterlyLatDeg) / T.PolarEasterlyWidthDeg;
             double et = DMath.Exp(-t * t);
-            double u0 = -SkeletonReference.TradeSteerE * et + SkeletonReference.WesterlySurfaceE * DMath.Exp(-w * w) - SkeletonReference.PolarEasterlyE * DMath.Exp(-p * p);
-            double v0 = -SmoothSign(lat) * SkeletonReference.TradeEquatorwardE * et;
-            double jw = (d - jetDeg) / SkeletonReference.JetWidthDeg;
-            double jet = SkeletonReference.JetSpeedE * DMath.Exp(-jw * jw);
-            double sf = SkeletonReference.LevelSurfaceFactor(k);
-            east = Body.BodySpeed(sf * u0 + SkeletonReference.LevelJetFactor(k) * jet);
+            double u0 = -T.TradeSteerE * et + T.WesterlySurfaceE * DMath.Exp(-w * w) - T.PolarEasterlyE * DMath.Exp(-p * p);
+            double v0 = -SmoothSign(lat) * T.TradeEquatorwardE * et;
+            double jw = (d - jetDeg) / T.JetWidthDeg;
+            double jet = T.JetSpeedE * DMath.Exp(-jw * jw);
+            double sf = T.LevelSurfaceFactor(k);
+            east = Body.BodySpeed(sf * u0 + T.LevelJetFactor(k) * jet);
             north = k <= 1 ? Body.BodySpeed(sf * v0) : 0.0;
         }
 
-        private static double CycloneLevelAmp(int k) { return SkeletonReference.CycloneLevelAmp(k); }
-        private static double CycloneLevelTilt(int k) { return SkeletonReference.CycloneLevelTilt(k); }
-        private static double HighLevelAmp(int k) { return SkeletonReference.HighLevelAmp(k); }
+        private double CycloneLevelAmp(int k) { return T.CycloneLevelAmp(k); }
+        private double CycloneLevelTilt(int k) { return T.CycloneLevelTilt(k); }
+        private double HighLevelAmp(int k) { return T.HighLevelAmp(k); }
 
         // an elliptical Gaussian high (Pa) in the local east / north plane about the system (equirectangular, as the old highs)
         private void HighPressure(SkeletonSystem s, double latRad, double lonRad, ref double p, ref double ge, ref double gn, ref double lap,
@@ -127,7 +130,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         // a smooth hemisphere sign (-1 .. 1 over +-2 deg about the equator): the trades' equatorward wind changes sign without a step
         internal static double SmoothSign(double latRad)
         {
-            return 2.0 * DMath.SmoothStep(-2.0 * SkeletonReference.Deg, 2.0 * SkeletonReference.Deg, latRad) - 1.0;
+            return 2.0 * DMath.SmoothStep(-2.0 * SkeletonUnits.Deg, 2.0 * SkeletonUnits.Deg, latRad) - 1.0;
         }
 
         // THE SKELETON'S FIELDS at (lat, lon) (rad) at the snapshot's UT. warpTier: the stamped head spiral of the warp tier (P21) instead
@@ -142,7 +145,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             o.Belt = belt;
             o.Sub = sub;
             for (int k = 0; k < 3; k++)
-                o.WBelts[k] = SkeletonReference.WBeltE * belt - (k == 0 ? 0.5 : 1.0) * SkeletonReference.WSubE * sub;
+                o.WBelts[k] = T.WBeltE * belt - (k == 0 ? 0.5 : 1.0) * T.WSubE * sub;
 
             // ---- cyclones: slabs (max over systems) and pressure per level (sum)
             var to = new TemplateOutput();
@@ -179,12 +182,12 @@ namespace ReDefinition.Atmospheres.Skeleton
             o.WarmFront = to.WarmFront;
             o.DryMid = to.DryMid;
             o.DryHigh = to.DryHigh;
-            o.WFrontal[0] = SkeletonReference.WFrontE * (to.AscentLow + to.EnvLow) - SkeletonReference.WDryE * to.Descent;
-            o.WFrontal[1] = SkeletonReference.WFrontE * (to.AscentMid + to.EnvMid) - SkeletonReference.WDryE * to.Descent;
-            o.WFrontal[2] = SkeletonReference.WFrontE * (to.AscentHigh + to.EnvHigh) - SkeletonReference.WDryE * to.Descent;
-            o.WEnvelope[0] = SkeletonReference.WFrontE * to.EnvLow;
-            o.WEnvelope[1] = SkeletonReference.WFrontE * to.EnvMid;
-            o.WEnvelope[2] = SkeletonReference.WFrontE * to.EnvHigh;
+            o.WFrontal[0] = T.WFrontE * (to.AscentLow + to.EnvLow) - T.WDryE * to.Descent;
+            o.WFrontal[1] = T.WFrontE * (to.AscentMid + to.EnvMid) - T.WDryE * to.Descent;
+            o.WFrontal[2] = T.WFrontE * (to.AscentHigh + to.EnvHigh) - T.WDryE * to.Descent;
+            o.WEnvelope[0] = T.WFrontE * to.EnvLow;
+            o.WEnvelope[1] = T.WFrontE * to.EnvMid;
+            o.WEnvelope[2] = T.WFrontE * to.EnvHigh;
 
             // ---- anticyclones, TC, MCS
             double mcs0 = 0.0, mcs1 = 0.0, mcs2 = 0.0, zetaTc = 0.0;
@@ -209,7 +212,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                         }
                         // the subtropical highs' subsidence is the belts' term; a migratory high adds its own
                         if (s.Kind == SystemKind.MigratoryHigh)
-                            for (int k = 0; k < 3; k++) o.WHighs[k] -= (k == 0 ? 0.5 : 1.0) * SkeletonReference.WHighE * s.Window * wgt;
+                            for (int k = 0; k < 3; k++) o.WHighs[k] -= (k == 0 ? 0.5 : 1.0) * T.WHighE * s.Window * wgt;
                         break;
                     }
                     case SystemKind.TropicalCyclone:
@@ -228,7 +231,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     {
                         double a = Body.RadiusM;
                         double dx = DMath.WrapPi(lonRad - s.LonRad) * a * DMath.Cos(latRad), dy = (latRad - s.LatRad) * a;
-                        double reach = SkeletonReference.McsReach * s.McsRadiusM * s.Aspect;
+                        double reach = T.McsReach * s.McsRadiusM * s.Aspect;
                         if (dx * dx + dy * dy > reach * reach) break;
                         o.SystemsInReach++;
                         double ca = DMath.Cos(s.AxisRad), sa = DMath.Sin(s.AxisRad);
@@ -239,11 +242,11 @@ namespace ReDefinition.Atmospheres.Skeleton
                         double r2L = r2;
                         if (s.Kind == SystemKind.SquallLine)
                         {
-                            double dxL = dx - s.MotionEast * SkeletonReference.SquallLeadShare * s.McsRadiusM / s.Aspect;
+                            double dxL = dx - s.MotionEast * T.SquallLeadShare * s.McsRadiusM / s.Aspect;
                             double qx = (dxL * ca + dy * sa) * invAlong, qy = (-dxL * sa + dy * ca) * invAcross;
                             r2L = qx * qx + qy * qy;
                         }
-                        double st = s.Strength * s.Window * SkeletonReference.WMcsE;
+                        double st = s.Strength * s.Window * T.WMcsE;
                         // [OLD Generator.cs:1766-1771] low core, wider middle level (trailing stratiform), widest high level (anvil outflow)
                         double l = st * DMath.Exp(-r2L), m = st * DMath.Exp(-r2 / 1.44), hh = st * DMath.Exp(-r2 / 2.56);
                         if (l > mcs0) mcs0 = l;
@@ -258,13 +261,13 @@ namespace ReDefinition.Atmospheres.Skeleton
             o.WMcs[2] = mcs2;
 
             // ---- the PV-blob flow at the four heights: climatological wind + balanced wind of the summed pressure + TC (added above)
-            double fE = TropicalCyclones.CoriolisE(latRad);
-            double fCap = 2.0 * SkeletonReference.OmegaE * DMath.Sin(SkeletonReference.CoriolisCapDeg * SkeletonReference.Deg);
-            double f0 = 2.0 * SkeletonReference.OmegaE * sinLat;
+            double fE = TropicalCyclones.CoriolisE(T, latRad);
+            double fCap = 2.0 * T.OmegaE * DMath.Sin(T.CoriolisCapDeg * SkeletonUnits.Deg);
+            double f0 = 2.0 * T.OmegaE * sinLat;
             // [OLD Generator.cs:1343] f / (f^2 + f_cap^2): 1/f away from the equator, 0 at it
             double fe = f0 / (f0 * f0 + fCap * fCap);
-            double rho = SkeletonReference.AirDensityE;
-            double vsat = SkeletonReference.SaturationJetFactor * SkeletonReference.JetSpeedE;
+            double rho = T.AirDensityE;
+            double vsat = T.SaturationJetFactor * T.JetSpeedE;
             int hs = latRad < 0.0 ? -1 : 1;
             for (int k = 0; k < 4; k++)
             {
@@ -280,8 +283,8 @@ namespace ReDefinition.Atmospheres.Skeleton
                 }
                 if (k == 0)
                 {
-                    double tr = SkeletonReference.FrictionTurnDeg * SkeletonReference.Deg, cr = DMath.Cos(tr), sr = DMath.Sin(tr);
-                    double us = SkeletonReference.FrictionSpeed * (cr * ug - hs * sr * vg), vs = SkeletonReference.FrictionSpeed * (hs * sr * ug + cr * vg);
+                    double tr = T.FrictionTurnDeg * SkeletonUnits.Deg, cr = DMath.Cos(tr), sr = DMath.Sin(tr);
+                    double us = T.FrictionSpeed * (cr * ug - hs * sr * vg), vs = T.FrictionSpeed * (hs * sr * ug + cr * vg);
                     ug = us;
                     vg = vs;
                 }
@@ -298,9 +301,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             {
                 double af = DMath.Max(DMath.Abs(fE), fCap);
                 double lapE = lap1 / (Body.Sh * Body.Sh);
-                double ek = DMath.Sqrt(SkeletonReference.EkmanViscosityE / (2.0 * af));
+                double ek = DMath.Sqrt(T.EkmanViscosityE / (2.0 * af));
                 // d|f|/dy (1 / (s ref m)) where |f| is above the cap, 0 below it; dG/dy = -1.5 G / |f| d|f|/dy; dp/dy = gn[1] / s_h
-                double dfdy = DMath.Abs(fE) > fCap ? 2.0 * SkeletonReference.OmegaE * cosLat * hs / (Body.RadiusM * Body.Sh) : 0.0;
+                double dfdy = DMath.Abs(fE) > fCap ? 2.0 * T.OmegaE * cosLat * hs / (Body.RadiusM * Body.Sh) : 0.0;
                 double flux = -1.5 / af * dfdy * gn[1] / Body.Sh;
                 double wek = ek * ((lapE + flux) / (rho * af) + zetaTc * hs);
                 o.WEkman = Body.WFactor * wek;
@@ -320,7 +323,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     double dhdy = (Body.HEffAt(latRad + dLat, lonRad) - Body.HEffAt(latRad - dLat, lonRad)) / (2.0 * dM);
                     double u = o.WindE[1], v = o.WindN[1];
                     double uE = DMath.Sqrt(u * u + v * v) * Body.Sh / Body.St;
-                    double fr = uE / (SkeletonReference.BruntE * h0 * Body.Sv);
+                    double fr = uE / (T.BruntE * h0 * Body.Sv);
                     o.Froude = fr;
                     o.WOrographic = DMath.Min(1.0, fr) * (u * dhdx + v * dhdy);
                 }
@@ -346,7 +349,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 if (snap.WComp != null)
                 {
                     double[] c = snap.WComp;
-                    int b = k * SkeletonReference.BalanceCells;
+                    int b = k * SkeletonLayout.BalanceCells;
                     double comp = c[b] * c0 + c[b + 1] * c1 + c[b + 2] * c2 + c[b + 3] * c3;
                     o.W[k] -= comp * BalanceWeight(o.W[k]);
                 }
@@ -357,13 +360,13 @@ namespace ReDefinition.Atmospheres.Skeleton
         // Hadley, north extratropics. Edges: the subtropical edges (Belts.HighLatitude: 30 deg shifted by BeltSeasonFactor x the lagged
         // declination) and the ITCZ (ItczSeasonFactor x the lagged declination); each blends over +- BalanceCellBlendDeg. The weights are
         // >= 0 and sum to 1.
-        internal static void CellWeights(double latRad, double declLag, out double c0, out double c1, out double c2, out double c3)
+        internal void CellWeights(double latRad, double declLag, out double c0, out double c1, out double c2, out double c3)
         {
-            double h = SkeletonReference.BalanceCellBlendDeg * SkeletonReference.Deg;
-            double shift = SkeletonReference.BeltSeasonFactor * declLag;
-            double sub = SkeletonReference.SubtropicalLatDeg * SkeletonReference.Deg;
+            double h = T.BalanceCellBlendDeg * SkeletonUnits.Deg;
+            double shift = T.BeltSeasonFactor * declLag;
+            double sub = T.SubtropicalLatDeg * SkeletonUnits.Deg;
             double s0 = DMath.SmoothStep(-sub + shift - h, -sub + shift + h, latRad);
-            double itcz = SkeletonReference.ItczSeasonFactor * declLag;
+            double itcz = T.ItczSeasonFactor * declLag;
             double s1 = DMath.SmoothStep(itcz - h, itcz + h, latRad);
             double s2 = DMath.SmoothStep(sub + shift - h, sub + shift + h, latRad);
             c0 = 1.0 - s0;
@@ -375,7 +378,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         // the descent weight of a raw w (body m/s): 1 where the air does not rise, 0 above BalanceAscentE (reference)
         internal double BalanceWeight(double wRaw)
         {
-            return 1.0 - DMath.SmoothStep(0.0, SkeletonReference.BalanceAscentE * Body.WFactor, wRaw);
+            return 1.0 - DMath.SmoothStep(0.0, T.BalanceAscentE * Body.WFactor, wRaw);
         }
 
         // THE CATALOGUE AT A UT WITH ITS MASS BALANCE (P19 round 2, D-P18-2; continuity). The mean meridional circulation closes its mass
@@ -428,7 +431,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal void Balance(SkeletonSnapshot snap, double foldShare)
         {
             snap.WComp = null;
-            int n = SkeletonReference.BalancePoints, nc = SkeletonReference.BalanceCells;
+            int n = SkeletonLayout.BalancePoints, nc = SkeletonLayout.BalanceCells;
             var o = new SkeletonSample();
             var m = new double[3, nc];
             var d = new double[3, nc, nc];
@@ -485,7 +488,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal const double FoldGuardShare = 0.99;
 
         // the exact fold bound of the closure map (body m/s): -C must stay below BalanceAscentE x WFactor / 1.5
-        internal double FoldBound { get { return SkeletonReference.BalanceAscentE * Body.WFactor / 1.5; } }
+        internal double FoldBound { get { return T.BalanceAscentE * Body.WFactor / 1.5; } }
 
         // Gaussian elimination with partial pivoting of the small symmetric system a x = r (r becomes x); a cell without descent weight
         // (a zero pivot) keeps 0 compensation

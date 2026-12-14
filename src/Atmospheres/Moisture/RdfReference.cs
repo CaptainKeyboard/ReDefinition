@@ -1,4 +1,5 @@
 using System;
+using ReDefinition.Atmospheres.BodyParameters;
 
 namespace ReDefinition.Atmospheres.Moisture
 {
@@ -33,7 +34,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const double StepDoublingBarTexels = 0.25;
 
         // ---- the three moisture levels (P2-v4 4.0 point 2 "per texel and level (low, mid, high)"; I1 "RH low, mid, high") [CLAUDE: the
-        // levels are I1's three w heights, SkeletonReference.WHeightRefM 1 000 / 5 000 / 9 000 m]: the low level arrives at the BL top above
+        // levels are I1's three w heights, DynamicsReferenceTable.WHeightRefM 1 000 / 5 000 / 9 000 m]: the low level arrives at the BL top above
         // h_eff (terrain-following, as low clouds); mid and high at their height above sea level, at least LevelGroundClearE above h_eff
         internal const int Levels = 3;
         internal static double LevelRefM(int m) { return m == 0 ? 1000.0 : (m == 1 ? 5000.0 : 9000.0); }
@@ -43,16 +44,13 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ---- thermodynamics of the environment (advection-condensation model: the parcel saturates at the ENVIRONMENT's saturation mixing
         // ratio at its place; Pierrehumbert, Brogniez & Roca 2007 and Galewsky, Sobel & Held 2005 as cited by P2 43-44, not read here)
-        // surface temperature T_s(lat) = TsEquator - TsContrast sin^2(lat) [CLAUDE: an Earth zonal-mean stand-in, 300 K at the equator, 255 K
-        // at the poles; the sin^2 shape as in Held & Suarez 1994's radiative-equilibrium profile (P2 39), not its numbers]
-        internal const double TsEquatorK = 300.0, TsContrastK = 45.0;
-        // lapse rate 6.5 K/km and the barometric exponent g M / (R Gamma) = 5.2559 [SRC: US Standard Atmosphere 1976, troposphere layer]
-        internal const double LapseRateKPerM = 0.0065, BarometricExponent = 5.2559, SurfacePressureHpa = 1013.25;
-        // tropopause = the skeleton's troposphere (11 km) [SkeletonReference.TroposphereE]; the parcel is kept between h_eff and it
+        // D-MOD-1 G2: the environment is the BODY's column (GeneratorColumn: the A3 reference column anchored at the game's daily-mean
+        // surface temperature, P1-v3 2.3), no longer the Earth zonal stand-in (300 - 45 sin^2(lat) K, 6.5 K/km, 1013.25 hPa).
+        // tropopause = the skeleton's troposphere (11 km) [DynamicsReferenceTable.TroposphereE, Earth reference; the column's top]; the parcel is
+        // kept between h_eff and it
         internal const double TropopauseE = 11000.0;
-        // saturation vapour pressure over water, Bolton 1980 (MWR 108, 1046-1053) eq. 10: e_s = 6.112 exp(17.67 T_c / (T_c + 243.5)) hPa
-        // [SRC, textbook form; used below 0 C too (over water): named]; mixing ratio q_s = eps e_s / (p - (1 - eps) e_s), eps 0.622 [SRC]
-        internal const double BoltonA = 6.112, BoltonB = 17.67, BoltonC = 243.5, Epsilon = 0.622;
+        // D-MOD-1 G3: the saturation law is the body's CONDENSABLE's (Condensable: the Magnus fit about T0, epsilon; water = Bolton 1980 eq.
+        // 10, 6.112 / 17.67 / 243.5 hPa / - / K, used below 0 C too, over water; eps 0.622), mixing ratio q_s = eps e_s / (p - (1 - eps) e_s)
 
         // ---- sources (P2-v4 4.0 point 2 "evaporation by surface type and air-sea difference") [CLAUDE]: inside the boundary layer (h_eff +
         // 1 500 m, fading over 500 m) the parcel relaxes toward RH_eq x q_s with an e-folding time of one Earth-eq day; RH_eq 0.85 over
@@ -66,32 +64,27 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ---- functions (double reference; the HLSL twin has the same operations in float)
 
-        internal static double SurfaceTemperatureK(double latRad)
+        // the environment's saturation mixing ratio (kg/kg) at (lat, zE) in the body's column (clamped to [0, TopE]) for its condensable
+        internal static double SaturationQ(BodyWeather w, double latRad, double zE)
         {
-            double s = Math.Sin(latRad);
-            return TsEquatorK - TsContrastK * s * s;
+            GeneratorColumn c = w.Column;
+            Condensable k = w.Condensable;
+            double tc = c.TemperatureK(latRad, zE) - k.T0K;
+            double es = k.MagnusAHpa * Math.Exp(k.MagnusB * tc / (tc + k.MagnusCK));
+            double p = c.PressureHpa(latRad, zE);
+            return k.Epsilon * es / (p - (1.0 - k.Epsilon) * es);
         }
 
-        // environmental temperature (K) and pressure (hPa) at reference height zE (m above sea level), clamped to the troposphere
-        internal static double TemperatureK(double latRad, double zE)
+        // the float twin (RdfTraceCommon.cginc RdfQs): the column's T and ln p in float, the same operations
+        internal static float SaturationQF(BodyWeather w, float lat, float zE)
         {
-            double z = zE < 0.0 ? 0.0 : (zE > TropopauseE ? TropopauseE : zE);
-            return SurfaceTemperatureK(latRad) - LapseRateKPerM * z;
-        }
-
-        internal static double PressureHpa(double latRad, double zE)
-        {
-            double ts = SurfaceTemperatureK(latRad);
-            return SurfacePressureHpa * Math.Pow(TemperatureK(latRad, zE) / ts, BarometricExponent);
-        }
-
-        // the environment's saturation mixing ratio (kg/kg) at (lat, zE)
-        internal static double SaturationQ(double latRad, double zE)
-        {
-            double tc = TemperatureK(latRad, zE) - 273.15;
-            double es = BoltonA * Math.Exp(BoltonB * tc / (tc + BoltonC));
-            double p = PressureHpa(latRad, zE);
-            return Epsilon * es / (p - (1.0 - Epsilon) * es);
+            GeneratorColumn c = w.Column;
+            Condensable k = w.Condensable;
+            float t = c.TemperatureKF(lat, zE);
+            float tc = t - (float)k.T0K;
+            float es = (float)k.MagnusAHpa * Fm.Exp((float)k.MagnusB * tc / (tc + (float)k.MagnusCK));
+            float p = Fm.Exp(c.LnPressureF(lat, zE));
+            return (float)k.Epsilon * es / (p - (1f - (float)k.Epsilon) * es);
         }
 
         // the boundary-layer weight 0..1 of a parcel at zE above a ground at hE (reference metres)

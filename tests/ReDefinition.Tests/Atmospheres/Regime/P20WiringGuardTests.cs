@@ -22,7 +22,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         public void TheFoldGuardNeverActsOver240KerbinDays()
         {
             Skeleton s = P19RdfTests.Kerbin();
-            double bound = SkeletonReference.BalanceAscentE * s.Body.WFactor / 1.5;
+            double bound = s.Body.Ref.BalanceAscentE * s.Body.WFactor / 1.5;
             double minC = double.MaxValue;
             int clamped = 0;
             foreach (double ut in P19RdfTests.KeyUts(240, 18))

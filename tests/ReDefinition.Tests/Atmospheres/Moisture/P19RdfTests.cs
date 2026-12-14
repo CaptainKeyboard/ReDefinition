@@ -40,7 +40,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 ScaleSheet sheet = ScaleSheet.ForHomeBody(KerbinRadius, KerbinSiderealDay, true, true, 101.325, ScaleSheet.ProductVariant);
                 TerrainRaster r = P11TerrainRasterTests.HomeRaster();
                 r.Derive(sheet);
-                body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, r);
+                body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, r, true, Modularity.StockBodies.Weather("Kerbin"));
                 return sk = new Skeleton(body);
             }
         }
@@ -138,13 +138,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                     Assert.AreEqual(L0Cube.N, kv.Value, key);
                     continue;
                 }
-                Match lv = Regex.Match(key, @"^SR_(\w+?)(\d)$");
-                if (lv.Success && typeof(SkeletonReference).GetMethod(lv.Groups[1].Value, BindingFlags.Static | BindingFlags.NonPublic) != null)
-                {
-                    MethodInfo mi = typeof(SkeletonReference).GetMethod(lv.Groups[1].Value, BindingFlags.Static | BindingFlags.NonPublic);
-                    cpu = (double)mi.Invoke(null, new object[] { int.Parse(lv.Groups[2].Value) });
-                }
-                else if (key.StartsWith("SR_")) cpu = ConstOf(typeof(SkeletonReference), key.Substring(3));
+                // D-MOD-1 G1: the only numeric SR_ define left is the layout's balance-cell count (the table values travel in _RdfDyn)
+                if (key == "SR_BalanceCells") cpu = SkeletonLayout.BalanceCells;
                 else
                 {
                     string name = key.Substring(4);
@@ -158,7 +153,30 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(CycloneTemplates.BumpCut, double.Parse(Regex.Match(sk, @"#define\s+SK_BumpCut\s+(\S+)").Groups[1].Value, CultureInfo.InvariantCulture));
             Assert.AreEqual(Skeleton.HighCut, double.Parse(Regex.Match(sk, @"#define\s+SK_HighCut\s+(\S+)").Groups[1].Value, CultureInfo.InvariantCulture));
             Console.WriteLine(n + " defines equal their C# constants (+ SK_BumpCut, SK_HighCut)");
-            Assert.IsTrue(n >= 80);
+            Assert.IsTrue(n >= 10);
+            // D-MOD-1 G1: every SR_<name> of the dynamics reference table is RDF_D(i) with i its index in DynamicsReferenceTable.GpuNames, the
+            // array size equals GpuFloat4, and no SR_ value is a numeric define any more (except the layout's SR_BalanceCells)
+            var map = new Dictionary<string, int>();
+            foreach (Match m in Regex.Matches(sk, @"#define\s+SR_(\w+)\s+RDF_D\((\d+)\)\s*$", RegexOptions.Multiline))
+                map[m.Groups[1].Value] = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+            string[] names = DynamicsReferenceTable.GpuNames;
+            Assert.AreEqual(names.Length, map.Count, "one SR_ macro per table value");
+            for (int i = 0; i < names.Length; i++)
+            {
+                Assert.IsTrue(map.ContainsKey(names[i]), "SR_" + names[i] + " missing");
+                Assert.AreEqual(i, map[names[i]], "SR_" + names[i] + " index");
+            }
+            Assert.IsTrue(Regex.IsMatch(sk, @"float4\s+_RdfDyn\[" + DynamicsReferenceTable.GpuFloat4 + @"\]"), "the _RdfDyn array size");
+            Assert.IsTrue(names.Length <= 4 * DynamicsReferenceTable.GpuFloat4);
+            float[] pack = DynamicsReferenceTable.Earth.GpuPack();
+            for (int i = 0; i < names.Length; i++) Assert.AreEqual((float)DynamicsReferenceTable.Earth.GpuValue(names[i]), pack[i], names[i]);
+            foreach (string f in new[] { "RdfSkeleton.cginc", "I1Regime.cginc", "RdfTraceCommon.cginc", "ReDefinitionAtmospheresRdf.compute",
+                         "ReDefinitionAtmospheresRdfGrid.compute", "ReDefinitionAtmospheresRegime.compute" })
+            {
+                string text = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", f));
+                foreach (Match m in Regex.Matches(text, @"#define\s+SR_(\w+)\s+(-?[0-9.]+)\s*$", RegexOptions.Multiline))
+                    Assert.AreEqual("BalanceCells", m.Groups[1].Value, f + ": SR_" + m.Groups[1].Value + " is still a numeric define");
+            }
         }
 
         // ================================================================ the arcs (RDF-COST-PARITY-ANALYSIS C.3 / C.6, RDF-ANALYSIS-CHECK C4)
@@ -274,7 +292,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                         SkeletonRdfField.LevelValues(sample, m, out e, out nn, out w);
                         double zeta = (Math.Abs(sample.ZetaGeoE) + Math.Abs(sample.ZetaTcE)) * s.Body.St;
                         float fe, fn, fw, fz;
-                        PackedSkeleton.Eval(slot, 0, bc, (float)p[0], (float)p[1], m, 0f, (la, lo) => (float)s.Body.WaterAt(la, lo),
+                        PackedSkeleton.Eval(slot, 0, bc, s.Body.Ref, (float)p[0], (float)p[1], m, 0f, (la, lo) => (float)s.Body.WaterAt(la, lo),
                             (la, lo) => (float)s.Body.HEffAt(la, lo), out fe, out fn, out fw, out fz);
                         double dw = Math.Sqrt((fe - e) * (fe - e) + (fn - nn) * (fn - nn));
                         maxWind = Math.Max(maxWind, dw);

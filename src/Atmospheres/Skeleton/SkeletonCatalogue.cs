@@ -84,7 +84,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         // salts of the system types (the "system type" coordinate of the hash)
         private const ulong SaltCyclone = 0x1C1C10E5UL, SaltHigh = 0x41A7C0DEUL, SaltTc = 0x7C7C7C7CUL, SaltMcs = 0x5157E3A7UL, SaltSub = 0x5B7A1C0FUL;
         // track memo cap (entities; P10-v4 RAM row 1 024); above it the memo is cleared (values unchanged)
-        internal const int MemoCap = SkeletonReference.TrackMemoEntities;
+        internal const int MemoCap = SkeletonLayout.TrackMemoEntities;
         // the tracks the memo holds from the last snapshot (forgotten when they are not alive at the next one); guarded by memoGate
         private readonly Dictionary<long, WeatherEntity> memoEntities = new Dictionary<long, WeatherEntity>();
         private readonly object memoGate = new object();
@@ -93,12 +93,15 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly ClimatologicalSteering Steering;
         internal readonly Advect Advect;
         private readonly double a;
+        // the body's dynamics reference table (D-MOD-1 G1)
+        private readonly DynamicsReferenceTable T;
 
         // trackWind: a test hook only (P16's injected-counter check): the wind Advect's tracks integrate, wrapped around the steering
         internal SkeletonCatalogue(SkeletonBody body, int bodyIndex = 1, Func<ISteeringWind, ISteeringWind> trackWind = null)
         {
             if (body == null) throw new ArgumentNullException("body");
             Body = body;
+            T = body.Ref;
             a = body.RadiusM;
             Steering = new ClimatologicalSteering(body);
             ISteeringWind w = trackWind != null ? trackWind(Steering) : Steering;
@@ -109,9 +112,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         private static long IdOf(ulong h) { return (long)(h >> 1); }
 
         // the life window [OLD Generator.cs:439 with WindowRise 0.3]
-        internal static double LifeWindow(double u)
+        internal double LifeWindow(double u)
         {
-            return DMath.SmoothStep(0.0, SkeletonReference.WindowRise, u) * DMath.SmoothStep(1.0, 1.0 - SkeletonReference.WindowRise, u);
+            return DMath.SmoothStep(0.0, T.WindowRise, u) * DMath.SmoothStep(1.0, 1.0 - T.WindowRise, u);
         }
 
         // ================================================================ extratropical cyclones
@@ -129,25 +132,25 @@ namespace ReDefinition.Atmospheres.Skeleton
         {
             var c = new CycloneDraw();
             int hs = h == 0 ? 1 : -1;
-            int n = SkeletonReference.CycloneSlots;
+            int n = T.CycloneSlots;
             ulong hj = Hash.Of(Body.Seed ^ SaltCyclone, h * 64 + j, 0, 11);
-            c.Life = Body.BodyTime(SkeletonReference.CycloneLifeMinE + (SkeletonReference.CycloneLifeMaxE - SkeletonReference.CycloneLifeMinE) * Hash.Draw(hj, 0));
+            c.Life = Body.BodyTime(T.CycloneLifeMinE + (T.CycloneLifeMaxE - T.CycloneLifeMinE) * Hash.Draw(hj, 0));
             double off = Hash.Draw(hj, 1) * c.Life;
             c.Tb = off + gen * c.Life;
             double tm = c.Tb + 0.5 * c.Life;
             ulong hg = Hash.Of(Body.Seed ^ SaltCyclone, h * 64 + j, gen, 12);
             c.Hg = hg;
-            c.Scale = Body.BodyLength(SkeletonReference.CycloneScaleMinE * DMath.Exp(SkeletonReference.CycloneScaleSpread * Hash.Draw(hg, 20)));
-            c.HeadOnly = Hash.Draw(hg, 33) < SkeletonReference.CutOffShare;
-            c.ShapiroKeyser = !c.HeadOnly && Hash.Draw(hg, 60) < SkeletonReference.ShapiroKeyserShare;
+            c.Scale = Body.BodyLength(T.CycloneScaleMinE * DMath.Exp(T.CycloneScaleSpread * Hash.Draw(hg, 20)));
+            c.HeadOnly = Hash.Draw(hg, 33) < T.CutOffShare;
+            c.ShapiroKeyser = !c.HeadOnly && Hash.Draw(hg, 60) < T.ShapiroKeyserShare;
             double jetLat = Belts.JetLatitude(Body, hs, tm);
-            double latMid = jetLat + (Hash.Draw(hg, 1) * 2.0 - 1.0) * SkeletonReference.CycloneLatScatter * c.Scale / a
+            double latMid = jetLat + (Hash.Draw(hg, 1) * 2.0 - 1.0) * T.CycloneLatScatter * c.Scale / a
                             - (c.HeadOnly ? 0.14 + 0.12 * Hash.Draw(hg, 34) : 0.0);
             double drift = Steering.PoleDriftMs * 0.5 * c.Life / a;
-            c.LatBirthAbs = DMath.Clamp(latMid - drift, SkeletonReference.CycloneLatMinDeg * SkeletonReference.Deg, SkeletonReference.CycloneLatMaxDeg * SkeletonReference.Deg);
+            c.LatBirthAbs = DMath.Clamp(latMid - drift, T.CycloneLatMinDeg * SkeletonUnits.Deg, T.CycloneLatMaxDeg * SkeletonUnits.Deg);
             double comb = DMath.TwoPi * (j + 0.5 + 0.6 * (Hash.Draw(hg, 0) - 0.5)) / n;
             c.LonBirth = DMath.WrapPi(comb + Reduce(Steering.PatternOmega * c.Tb));
-            c.Empty = Hash.Draw(hg, 35) < SkeletonReference.CycloneEmptyShare;
+            c.Empty = Hash.Draw(hg, 35) < T.CycloneEmptyShare;
             return c;
         }
 
@@ -158,7 +161,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         // drift; the occupancy test uses this form (cheap, pure) instead of the integrated track.
         private void ReferenceDrift(double latBirthAbs, double lonBirth, double tb, double t, out double latAbs, out double lon)
         {
-            latAbs = DMath.Min(latBirthAbs + Steering.PoleDriftMs * (t - tb) / a, SkeletonReference.PolarFadeLoDeg * SkeletonReference.Deg);
+            latAbs = DMath.Min(latBirthAbs + Steering.PoleDriftMs * (t - tb) / a, T.PolarFadeLoDeg * SkeletonUnits.Deg);
             lon = DMath.WrapPi(lonBirth + Reduce(Steering.PatternOmega * (t - tb)));
         }
 
@@ -179,7 +182,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     if (ci.Empty) continue;
                     double s0 = DMath.Max(t0, ci.Tb), s1 = DMath.Min(t1, ci.Tb + ci.Life);
                     if (s1 <= s0) continue;
-                    double reach = SkeletonReference.CycloneSpacing * (ci.Scale + cj.Scale);
+                    double reach = T.CycloneSpacing * (ci.Scale + cj.Scale);
                     for (int k = 0; k < 8; k++)
                     {
                         double t = s0 + (k + 0.5) / 8.0 * (s1 - s0);
@@ -201,7 +204,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 Id = id,
                 BirthUt = birth,
                 LifeSeconds = life,
-                BirthAnchor = Sphere.FromLatLon(latRad / SkeletonReference.Deg, lonRad / SkeletonReference.Deg),
+                BirthAnchor = Sphere.FromLatLon(latRad / SkeletonUnits.Deg, lonRad / SkeletonUnits.Deg),
                 AngularRate = 0.0,
                 RadiusM = radiusM,
             };
@@ -224,23 +227,23 @@ namespace ReDefinition.Atmospheres.Skeleton
         {
             ulong hg = c.Hg;
             amp = (1.0 + 0.5 * Hash.Draw(hg, 36)) * (1.0 + 0.3 * Belts.Winter(Body, hs, ut));
-            pAmp = SkeletonReference.CyclonePressureE * (0.85 + 0.55 * Hash.Draw(hg, 2));
-            bk = SkeletonReference.FrontContrastK * (0.8 + 0.5 * Hash.Draw(hg, 5));
+            pAmp = T.CyclonePressureE * (0.85 + 0.55 * Hash.Draw(hg, 2));
+            bk = T.FrontContrastK * (0.8 + 0.5 * Hash.Draw(hg, 5));
         }
 
         // the clip latitude: fronts fade equatorward of the subtropical edge minus 15 deg [OLD Generator.cs:378]
-        private static double ClipLat { get { return SkeletonReference.SubtropicalLatDeg * SkeletonReference.Deg - 0.2618; } }
+        private double ClipLat { get { return T.SubtropicalLatDeg * SkeletonUnits.Deg - 0.2618; } }
 
         private CycloneTemplate ParentTemplate(CycloneDraw c, int hs, double lat, double lon, double u, double ut)
         {
             double amp, pAmp, bk;
             ParentAmplitudes(c, hs, ut, out amp, out pAmp, out bk);
-            return CycloneTemplates.Build(hs, lat, lon, c.Scale, u, LifeWindow(u), c.Hg, 21, amp, pAmp, bk, ClipLat, c.HeadOnly, c.ShapiroKeyser, a, Body.MinWidthM);
+            return CycloneTemplates.Build(hs, lat, lon, c.Scale, u, LifeWindow(u), c.Hg, 21, amp, pAmp, bk, ClipLat, c.HeadOnly, c.ShapiroKeyser, a, Body.MinWidthM, T);
         }
 
         private void AddCyclones(SkeletonSnapshot snap, List<CycloneTemplate> templates, double ut)
         {
-            int n = SkeletonReference.CycloneSlots;
+            int n = T.CycloneSlots;
             for (int h = 0; h < 2; h++)
             {
                 int hs = h == 0 ? 1 : -1;
@@ -270,10 +273,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                     snap.Systems.Add(ps);
                     if (c.HeadOnly) continue;
                     // ---- POLAR LOW (old polar comma, now a type with its own anchor and parent id) [OLD Generator.cs:383-398]
-                    if (Hash.Draw(c.Hg, 37) < SkeletonReference.PolarLowShare)
+                    if (Hash.Draw(c.Hg, 37) < T.PolarLowShare)
                         AddChild(snap, templates, c, hs, pe, pid, ut, u, true);
                     // ---- SECONDARY WAVE (an entry with a parent id; interaction template material, fallback (i)) [OLD Generator.cs:399-411]
-                    if (Hash.Draw(c.Hg, 40) < SkeletonReference.SecondaryShare)
+                    if (Hash.Draw(c.Hg, 40) < T.SecondaryShare)
                         AddChild(snap, templates, c, hs, pe, pid, ut, u, false);
                 }
             }
@@ -282,8 +285,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         private void AddChild(SkeletonSnapshot snap, List<CycloneTemplate> templates, CycloneDraw c, int hs, WeatherEntity pe, long pid, double ut,
             double u, bool polar)
         {
-            double birthAge = polar ? SkeletonReference.PolarLowBirthAge : SkeletonReference.SecondaryBirthAge;
-            double endAge = polar ? SkeletonReference.PolarLowEndAge : 1.0;
+            double birthAge = polar ? T.PolarLowBirthAge : T.SecondaryBirthAge;
+            double endAge = polar ? T.PolarLowEndAge : 1.0;
             if (u < birthAge || u > endAge) return;
             double tb = c.Tb + birthAge * c.Life;
             // the birth anchor: the old parent-frame position at the child's birth UT (PRE-P18 C4)
@@ -332,7 +335,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 uc = DMath.Clamp((u - 0.4) * 1.2, 0.0, 0.5);
             }
             CycloneTemplate ct = CycloneTemplates.Build(hs, lat, lon, scale, uc, wc, c.Hg, polar ? 41 : 54, (polar ? 0.8 : 0.9) * amp,
-                (polar ? 0.3 : 0.5) * pAmp, (polar ? 0.3 : 0.6) * bk, ClipLat, false, false, a, Body.MinWidthM);
+                (polar ? 0.3 : 0.5) * pAmp, (polar ? 0.3 : 0.6) * bk, ClipLat, false, false, a, Body.MinWidthM, T);
             snap.Systems.Add(new SkeletonSystem
             {
                 Kind = polar ? SystemKind.PolarLow : SystemKind.SecondaryWave, Id = cid, ParentId = pid, Hs = hs, Entity = ce, Tracked = true,
@@ -374,7 +377,7 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         private void AddSubtropicalHighs(SkeletonSnapshot snap, double ut)
         {
-            int nh = SkeletonReference.SubtropicalHighsPerHemisphere;
+            int nh = T.SubtropicalHighsPerHemisphere;
             double ax = Belts.HighSemiAxisM(Body);
             for (int h = 0; h < 2; h++)
             {
@@ -390,7 +393,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     {
                         Kind = SystemKind.SubtropicalHigh, Id = IdOf(hk), Hs = hs, Entity = e, Tracked = false, Position = e.BirthAnchor,
                         LatRad = lat, LonRad = lon, Age = 0.5, Window = 1.0, Stage = "quasi-stationary", RadiusM = ax,
-                        PressurePa = SkeletonReference.SubtropicalHighPressureE, AxisEastM = ax, AxisNorthM = 0.45 * ax,
+                        PressurePa = T.SubtropicalHighPressureE, AxisEastM = ax, AxisNorthM = 0.45 * ax,
                     });
                 }
             }
@@ -400,24 +403,24 @@ namespace ReDefinition.Atmospheres.Skeleton
         // equatorward of the jet; tracked by the same steering, so it stays in its gap.
         private void AddMigratoryHighs(SkeletonSnapshot snap, double ut)
         {
-            int n = SkeletonReference.CycloneSlots;
+            int n = T.CycloneSlots;
             for (int h = 0; h < 2; h++)
             {
                 int hs = h == 0 ? 1 : -1;
                 for (int j = 0; j < n; j++)
                 {
                     ulong hj = Hash.Of(Body.Seed ^ SaltHigh, h * 64 + j, 0, 13);
-                    double life = Body.BodyTime(SkeletonReference.CycloneLifeMinE + (SkeletonReference.CycloneLifeMaxE - SkeletonReference.CycloneLifeMinE) * Hash.Draw(hj, 0));
+                    double life = Body.BodyTime(T.CycloneLifeMinE + (T.CycloneLifeMaxE - T.CycloneLifeMinE) * Hash.Draw(hj, 0));
                     double off = Hash.Draw(hj, 1) * life;
                     long gen = (long)DMath.Floor((ut - off) / life);
                     double tb = off + gen * life;
                     if (ut < tb) { gen--; tb = off + gen * life; }
                     else if (ut >= tb + life) { gen++; tb = off + gen * life; }
                     ulong hg = Hash.Of(Body.Seed ^ SaltHigh, h * 64 + j, gen, 14);
-                    if (Hash.Draw(hg, 0) >= SkeletonReference.MigratoryHighShare) continue;
-                    double scale = Body.BodyLength(SkeletonReference.CycloneScaleMinE * (0.8 + 0.4 * Hash.Draw(hg, 1)) * DMath.Exp(SkeletonReference.CycloneScaleSpread * Hash.Draw(hg, 2)));
-                    double latMid = Belts.JetLatitude(Body, hs, tb + 0.5 * life) - (SkeletonReference.MigratoryHighLatOffsetDeg + 4.0 * (Hash.Draw(hg, 3) - 0.5)) * SkeletonReference.Deg;
-                    double latB = DMath.Clamp(latMid - Steering.PoleDriftMs * 0.5 * life / a, SkeletonReference.CycloneLatMinDeg * SkeletonReference.Deg, SkeletonReference.CycloneLatMaxDeg * SkeletonReference.Deg);
+                    if (Hash.Draw(hg, 0) >= T.MigratoryHighShare) continue;
+                    double scale = Body.BodyLength(T.CycloneScaleMinE * (0.8 + 0.4 * Hash.Draw(hg, 1)) * DMath.Exp(T.CycloneScaleSpread * Hash.Draw(hg, 2)));
+                    double latMid = Belts.JetLatitude(Body, hs, tb + 0.5 * life) - (T.MigratoryHighLatOffsetDeg + 4.0 * (Hash.Draw(hg, 3) - 0.5)) * SkeletonUnits.Deg;
+                    double latB = DMath.Clamp(latMid - Steering.PoleDriftMs * 0.5 * life / a, T.CycloneLatMinDeg * SkeletonUnits.Deg, T.CycloneLatMaxDeg * SkeletonUnits.Deg);
                     double comb = DMath.TwoPi * (j + 1.0 + 0.2 * (Hash.Draw(hg, 4) - 0.5)) / n;
                     double lonB = DMath.WrapPi(comb + Reduce(Steering.PatternOmega * tb));
                     long id = IdOf(hg);
@@ -430,7 +433,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     {
                         Kind = SystemKind.MigratoryHigh, Id = id, Hs = hs, Entity = e, Tracked = true, Position = p, LatRad = lat, LonRad = lon,
                         Age = u, Window = LifeWindow(u), Stage = "migratory", RadiusM = scale,
-                        PressurePa = SkeletonReference.MigratoryHighPressureE * (0.8 + 0.4 * Hash.Draw(hg, 5)), AxisEastM = scale, AxisNorthM = scale,
+                        PressurePa = T.MigratoryHighPressureE * (0.8 + 0.4 * Hash.Draw(hg, 5)), AxisEastM = scale, AxisNorthM = scale,
                     });
                 }
             }
@@ -440,30 +443,30 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         private void AddTropicalCyclones(SkeletonSnapshot snap, double ut)
         {
-            double bucket = Body.BodyTime(SkeletonReference.TcBucketE);
-            double lifeMin = Body.BodyTime(SkeletonReference.TcLifeMinE), lifeMax = Body.BodyTime(SkeletonReference.TcLifeMaxE);
+            double bucket = Body.BodyTime(T.TcBucketE);
+            double lifeMin = Body.BodyTime(T.TcLifeMinE), lifeMax = Body.BodyTime(T.TcLifeMaxE);
             int backs = 1 + (int)DMath.Floor(lifeMax / bucket);
             long bF = (long)DMath.Floor(ut / bucket);
-            double sector = DMath.TwoPi / SkeletonReference.TcSectors;
+            double sector = DMath.TwoPi / T.TcSectors;
             for (int h = 0; h < 2; h++)
             {
                 int hs = h == 0 ? 1 : -1;
                 for (long bk = bF - backs; bk <= bF; bk++)
                 {
-                    for (int k = 0; k < SkeletonReference.TcSectors; k++)
+                    for (int k = 0; k < T.TcSectors; k++)
                     {
                         ulong hk = Hash.Of(Body.Seed ^ SaltTc, h * 64 + k, bk, 15);
                         double draw = Hash.Draw(hk, 0);
-                        if (draw >= SkeletonReference.TcGenesisShare) continue;
+                        if (draw >= T.TcGenesisShare) continue;
                         double t0 = bk * bucket + bucket * Hash.Draw(hk, 1);
                         double life = lifeMin + (lifeMax - lifeMin) * Hash.Draw(hk, 2);
                         if (ut < t0 || ut > t0 + life) continue;
-                        double lat0 = hs * (SkeletonReference.TcGenesisLatMinDeg + (SkeletonReference.TcGenesisLatMaxDeg - SkeletonReference.TcGenesisLatMinDeg) * Hash.Draw(hk, 3)) * SkeletonReference.Deg;
+                        double lat0 = hs * (T.TcGenesisLatMinDeg + (T.TcGenesisLatMaxDeg - T.TcGenesisLatMinDeg) * Hash.Draw(hk, 3)) * SkeletonUnits.Deg;
                         double lon0 = -DMath.Pi + (k + Hash.Draw(hk, 4)) * sector;
                         // genesis over warm water: the draw lies below the share times the water share at the birth place, in the hemisphere's
                         // warm season [CLAUDE: no season for an obliquity-0 body]
                         double season = 1.0 - 0.5 * Belts.Winter(Body, hs, t0);
-                        if (draw >= SkeletonReference.TcGenesisShare * Body.WaterAt(lat0, lon0) * season) continue;
+                        if (draw >= T.TcGenesisShare * Body.WaterAt(lat0, lon0) * season) continue;
                         long id = IdOf(hk);
                         var e = EntityOf(id, t0, life, lat0, lon0, 0.0);
                         Vec3d p;
@@ -473,7 +476,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                         // intensity: the life window, weakened over land and in the extratropics [CLAUDE]
                         double la = lat < 0.0 ? -lat : lat;
                         double w = DMath.SmoothStep(0.0, 0.3, v) * (1.0 - DMath.SmoothStep(0.7, 1.0, v)) * (0.3 + 0.7 * Body.WaterAt(lat, lon))
-                                   * (1.0 - DMath.SmoothStep(30.0 * SkeletonReference.Deg, 40.0 * SkeletonReference.Deg, la));
+                                   * (1.0 - DMath.SmoothStep(30.0 * SkeletonUnits.Deg, 40.0 * SkeletonUnits.Deg, la));
                         TropicalCycloneState tc = TropicalCyclones.Build(Body, hs, lat, lon, hk, w);
                         e.RadiusM = tc.ReachM;
                         snap.Systems.Add(new SkeletonSystem
@@ -493,14 +496,14 @@ namespace ReDefinition.Atmospheres.Skeleton
         // co-moving index), positions from Advect tracks.
         private void AddMcs(SkeletonSnapshot snap, double ut)
         {
-            double rowH = Body.BodyLength(SkeletonReference.McsRowE) / a;
-            double bucket = Body.BodyTime(SkeletonReference.McsBucketE);
-            double lifeMin = Body.BodyTime(SkeletonReference.McsLifeMinE), lifeSpan = Body.BodyTime(SkeletonReference.McsLifeMaxE - SkeletonReference.McsLifeMinE);
+            double rowH = Body.BodyLength(T.McsRowE) / a;
+            double bucket = Body.BodyTime(T.McsBucketE);
+            double lifeMin = Body.BodyTime(T.McsLifeMinE), lifeSpan = Body.BodyTime(T.McsLifeMaxE - T.McsLifeMinE);
             int backs = 1 + (int)DMath.Floor((lifeMin + lifeSpan) / bucket);
             long bF = (long)DMath.Floor(ut / bucket);
-            double latMax = SkeletonReference.McsLatMaxDeg * SkeletonReference.Deg;
+            double latMax = T.McsLatMaxDeg * SkeletonUnits.Deg;
             long jMax = (long)DMath.Floor(latMax / rowH);
-            double share = SkeletonReference.McsShare;
+            double share = T.McsShare;
             for (long bk = bF - backs; bk <= bF; bk++)
             {
                 for (long j = -jMax - 1; j <= jMax; j++)
@@ -525,9 +528,9 @@ namespace ReDefinition.Atmospheres.Skeleton
                         Belts.At(Body, lat0, lon0, t0, out belt0, out sub0);
                         double margin = share * belt0 - draw;
                         if (margin <= 0.0) continue;
-                        bool squall = Hash.Draw(hs, 9) < SkeletonReference.SquallShare;
-                        double radius = rowH * a * (SkeletonReference.McsRadiusMin + (SkeletonReference.McsRadiusMax - SkeletonReference.McsRadiusMin) * Hash.Draw(hs, 5));
-                        double aspect = squall ? SkeletonReference.SquallAspectMin + SkeletonReference.SquallAspectSpan * Hash.Draw(hs, 10) : 1.0 + 0.8 * Hash.Draw(hs, 7);
+                        bool squall = Hash.Draw(hs, 9) < T.SquallShare;
+                        double radius = rowH * a * (T.McsRadiusMin + (T.McsRadiusMax - T.McsRadiusMin) * Hash.Draw(hs, 5));
+                        double aspect = squall ? T.SquallAspectMin + T.SquallAspectSpan * Hash.Draw(hs, 10) : 1.0 + 0.8 * Hash.Draw(hs, 7);
                         // squall line: the line lies across the steering (zonal in the tropics: a north-south line) [CLAUDE]
                         double axis = squall ? DMath.HalfPi + 0.3 * (Hash.Draw(hs, 11) - 0.5) : DMath.Pi * Hash.Draw(hs, 6);
                         long id = IdOf(hs);

@@ -16,6 +16,9 @@ namespace ReDefinition.Atmospheres.Moisture
             out double zetaAbs);
         double WaterAt(double latRad, double lonRad);
         double HEffAt(double latRad, double lonRad);
+        // the environment's saturation mixing ratio (kg/kg) at reference height zE in the body's column (D-MOD-1 G2: RdfReference.SaturationQ
+        // over the body's GeneratorColumn)
+        double SaturationQ(double latRad, double zE);
     }
 
     // ONE ARRIVAL'S RESULT
@@ -96,7 +99,7 @@ namespace ReDefinition.Atmospheres.Moisture
             Vec3d p = FromLatLonRad(latArr, lonArr);
             double lat = latArr, lon = lonArr;
             double z = RdfReference.ArrivalHeightE(m, f.HEffAt(lat, lon) * sv);
-            double qsArr = RdfReference.SaturationQ(lat, z);
+            double qsArr = f.SaturationQ(lat, z);
             double cC = 1.0, cA = 1.0, cB = 0.0;
             double tau = RdfReference.EvapTauE / st;
             double e1, n1, w1, zeta, e2, n2, w2, zz;
@@ -156,7 +159,7 @@ namespace ReDefinition.Atmospheres.Moisture
                         r.Evaluations++;
                     }
                     // the cap at the newer node (this substep's start)
-                    double qsN = RdfReference.SaturationQ(lat, z);
+                    double qsN = f.SaturationQ(lat, z);
                     cC = Math.Min(cC, cA * qsN + cB);
                     // RK2 backward
                     Vec3d pm;
@@ -191,7 +194,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     double hM = f.HEffAt(latM, lonM) * sv;
                     double beta = RdfReference.BoundaryLayerWeight(zMid, hM);
                     double a = Math.Exp(-beta * h / tau);
-                    double b = (1.0 - a) * RdfReference.EquilibriumRh(f.WaterAt(latM, lonM)) * RdfReference.SaturationQ(latM, zMid);
+                    double b = (1.0 - a) * RdfReference.EquilibriumRh(f.WaterAt(latM, lonM)) * f.SaturationQ(latM, zMid);
                     cB = cA * b + cB;
                     cA = cA * a;
                     // diagnosis (P19 R3): per substep the step, its start age, the new node, the height before / after, the w used, q_s at
@@ -208,7 +211,7 @@ namespace ReDefinition.Atmospheres.Moisture
             double eo, no, wo, zo;
             f.Eval(sc, sch.Steps - 1, sch.Window, lat, lon, m, out eo, out no, out wo, out zo);
             r.Evaluations++;
-            double q0 = RdfReference.ClimateRh(z, f.WaterAt(lat, lon), wo * sv / st) * RdfReference.SaturationQ(lat, z);
+            double q0 = RdfReference.ClimateRh(z, f.WaterAt(lat, lon), wo * sv / st) * f.SaturationQ(lat, z);
             double q = Math.Min(cC, cA * q0 + cB);
             r.Q = q;
             r.QsArrival = qsArr;
@@ -432,5 +435,7 @@ namespace ReDefinition.Atmospheres.Moisture
         public double WaterAt(double latRad, double lonRad) { return sk.Body.WaterAt(latRad, lonRad); }
 
         public double HEffAt(double latRad, double lonRad) { return sk.Body.HEffAt(latRad, lonRad); }
+
+        public double SaturationQ(double latRad, double zE) { return RdfReference.SaturationQ(sk.Body.RequiredWeather, latRad, zE); }
     }
 }

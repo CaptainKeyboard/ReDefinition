@@ -10,6 +10,8 @@
 #define I1_GENERA 10
 #define I1_RECORD_BYTES 118
 #define I1_STRIDE 120
+// the particle class byte in the first pad byte (I1Layout.ParticleClassOffset, D-MOD-1 G3)
+#define I1_OFF_PARTICLE_CLASS 118
 #define I1_OFF_BASE 0
 #define I1_OFF_TOP 20
 #define I1_OFF_H_EFF 40

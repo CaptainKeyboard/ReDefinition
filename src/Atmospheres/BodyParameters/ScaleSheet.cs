@@ -125,9 +125,16 @@ namespace ReDefinition.Atmospheres.BodyParameters
         internal static ScaleSheet ForHomeBody(double radiusM, double siderealDayS, bool hasSolidSurface, bool hasOcean, double surfacePressureKpa,
             VerticalScaleVariant variant, double stc = 1.0)
         {
+            return ForBody(radiusM, siderealDayS, hasSolidSurface, hasOcean, surfacePressureKpa, VerticalScale(variant), WidthRuleOf(variant), stc);
+        }
+
+        // Any body's sheet (D-MOD-1 G4): s_h and s_t from its facts against its dynamics reference, s_v and the width rule from the body's
+        // I6 record (BodyWeather.SheetOf), s_tc 1 unless overridden.
+        internal static ScaleSheet ForBody(double radiusM, double siderealDayS, bool hasSolidSurface, bool hasOcean, double surfacePressureKpa,
+            double sv, WidthRule width, double stc = 1.0)
+        {
             DynamicsReference reference = DynamicsReferences.For(hasSolidSurface, hasOcean, surfacePressureKpa);
-            return new ScaleSheet(HorizontalScale(reference, radiusM), VerticalScale(variant), TimeScale(reference, siderealDayS), stc,
-                WidthRuleOf(variant), reference);
+            return new ScaleSheet(HorizontalScale(reference, radiusM), sv, TimeScale(reference, siderealDayS), stc, width, reference);
         }
 
         // s_h = R_dynref / R_body x k_h (k_h = 1).
