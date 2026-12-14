@@ -82,6 +82,27 @@ namespace ReDefinition.Atmospheres.Moisture
             return ClimateTable.SurfaceRhF(lat, water) * Qs(lat, hE);
         }
 
+        // the level-0 parcel's height over a ground at hE: BlArrivalShare x z_i (RdfReference.ArrivalHeightE m = 0; HLSL RdfArrivalZ)
+        internal static float ArrivalZ0(float hE, float zi)
+        {
+            return Math.Min(Math.Max(hE, 0f) + (float)RdfReference.BlArrivalShare * zi, (float)RdfReference.TropopauseE);
+        }
+
+        // THE BL BUDGET'S RATE AND TARGET (RdfReference.BlSource in float; HLSL RdfBlSource)
+        internal static void BlSource(float lat, float hE, float water, float zi, float uE, out float k, out float qStar)
+        {
+            float w = Fm.Clamp(water, 0f, 1f);
+            float zTop = Math.Max(hE, 0f) + zi;
+            float qFt = ClimateTable.StartRhF(lat, Pressure(lat, zTop), w) * Qs(lat, zTop);
+            float ce = (float)RdfReference.BulkCe * uE;
+            float kO = (ce + (float)RdfReference.EntrainmentE) / zi;
+            float fO = (ce * (float)RdfReference.SeaQsFactor * Qs(lat, 0f) + (float)RdfReference.EntrainmentE * qFt) / zi;
+            float kL = 1f / (float)RdfReference.EvapTauE;
+            float fL = kL * SurfaceQ(lat, hE, 0f);
+            k = w * kO + (1f - w) * kL;
+            qStar = (w * fO + (1f - w) * fL) / k;
+        }
+
         private struct V
         {
             internal float X, Y, Z;
@@ -285,15 +306,16 @@ namespace ReDefinition.Atmospheres.Moisture
                 LatLon(pm, out latM, out lonM);
                 LatLon(pn, out latN, out lonN);
                 float hN = HEff(latN, lonN) * Sv;
-                float zN = z - aw * Sv * h;
-                zN = Math.Min(Math.Max(zN, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
+                float zN = m == 0 ? ArrivalZ0(hN, ClimateTable.ZiF(latN, Water(latN, lonN))) : Math.Min(Math.Max(z - aw * Sv * h, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
                 float zMid = 0.5f * (z + zN);
                 float hM = HEff(latM, lonM) * Sv;
                 float waterM = Water(latM, lonM);
                 float zi = ClimateTable.ZiF(latM, waterM);
                 float beta = 1f - Fm.SmoothStep(zi, zi + (float)RdfReference.BlEdgeE, zMid - hM);
-                float a = Fm.Exp(-beta * h / tau);
-                float bb = (1f - a) * SurfaceQ(latM, hM, waterM);
+                float kBl, qStar;
+                BlSource(latM, hM, waterM, zi, Fm.Sqrt(awe * awe + awn * awn) / b[4], out kBl, out qStar);
+                float a = Fm.Exp(-beta * kBl * St * h);
+                float bb = (1f - a) * qStar;
                 cB = cA * bb + cB;
                 cA = cA * a;
                 // diagnosis (P19 R3): the same row as RdfTrace's log

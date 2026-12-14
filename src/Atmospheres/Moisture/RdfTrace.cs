@@ -18,6 +18,8 @@ namespace ReDefinition.Atmospheres.Moisture
         double HEffAt(double latRad, double lonRad);
         // the body's climatological humidity tables (SkeletonBody.Climate; P21C)
         ClimateTable Climate { get; }
+        // the body's speed factor (U = U_E SpeedFactor; SkeletonBody.SpeedFactor): the BL budget's surface flux needs the reference wind
+        double SpeedFactor { get; }
     }
 
     // ONE ARRIVAL'S RESULT
@@ -100,7 +102,6 @@ namespace ReDefinition.Atmospheres.Moisture
             double z = RdfReference.ArrivalHeightE(m, f.HEffAt(lat, lon) * sv, f.Climate.ZiE(lat, f.WaterAt(lat, lon)));
             double qsArr = RdfReference.SaturationQ(lat, z);
             double cC = 1.0, cA = 1.0, cB = 0.0;
-            double tau = RdfReference.EvapTauE / st;
             double e1, n1, w1, zeta, e2, n2, w2, zz;
             for (int j = 0; j < sch.Steps; j++)
             {
@@ -185,16 +186,31 @@ namespace ReDefinition.Atmospheres.Moisture
                     double latN, lonN;
                     LatLon(pn, out latN, out lonN);
                     double hN = f.HEffAt(latN, lonN) * sv;
-                    double zN = z - w2 * sv * h;
-                    zN = Math.Max(zN, Math.Max(hN, 0.0));
-                    if (zN > RdfReference.TropopauseE) zN = RdfReference.TropopauseE;
-                    // the source over the interval, at the midpoint's surface and the mean height
+                    double zN;
+                    if (m == 0)
+                    {
+                        // P21C-A2 step 2: THE LEVEL-0 PARCEL STAYS IN THE BOUNDARY LAYER (it is the BL air mass): no vertical advection by
+                        // the level's w; terrain-following at its arrival share of z_i. BL air is replaced by FT air only through entrainment
+                        // (the budget's E term), not at the subsidence rate (Nuijens et al. 2015 eq. 1, p. 1755: dh/dt = E - M + w_h)
+                        zN = RdfReference.ArrivalHeightE(0, hN, f.Climate.ZiE(latN, f.WaterAt(latN, lonN)));
+                    }
+                    else
+                    {
+                        zN = z - w2 * sv * h;
+                        zN = Math.Max(zN, Math.Max(hN, 0.0));
+                        if (zN > RdfReference.TropopauseE) zN = RdfReference.TropopauseE;
+                    }
+                    // the source over the interval (the bulk mixed-layer budget, RdfReference.BlSource), at the midpoint's surface and the
+                    // mean height; the parcel's wind there in reference m/s; rates in body time (x s_t)
                     double zMid = 0.5 * (z + zN);
                     double hM = f.HEffAt(latM, lonM) * sv;
                     double waterM = f.WaterAt(latM, lonM);
-                    double beta = RdfReference.BoundaryLayerWeight(zMid, hM, f.Climate.ZiE(latM, waterM));
-                    double a = Math.Exp(-beta * h / tau);
-                    double b = (1.0 - a) * RdfReference.SurfaceQ(f.Climate, latM, hM, waterM);
+                    double ziM = f.Climate.ZiE(latM, waterM);
+                    double beta = RdfReference.BoundaryLayerWeight(zMid, hM, ziM);
+                    double kBl, qStar;
+                    RdfReference.BlSource(f.Climate, latM, hM, waterM, ziM, Math.Sqrt(e2 * e2 + n2 * n2) / f.SpeedFactor, out kBl, out qStar);
+                    double a = Math.Exp(-beta * kBl * st * h);
+                    double b = (1.0 - a) * qStar;
                     cB = cA * b + cB;
                     cA = cA * a;
                     // diagnosis (P19 R3): per substep the step, its start age, the new node, the height before / after, the w used, q_s at
@@ -437,5 +453,7 @@ namespace ReDefinition.Atmospheres.Moisture
         public double HEffAt(double latRad, double lonRad) { return sk.Body.HEffAt(latRad, lonRad); }
 
         public ClimateTable Climate { get { return sk.Body.Climate; } }
+
+        public double SpeedFactor { get { return sk.Body.SpeedFactor; } }
     }
 }

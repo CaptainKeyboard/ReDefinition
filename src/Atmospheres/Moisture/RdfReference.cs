@@ -74,6 +74,17 @@ namespace ReDefinition.Atmospheres.Moisture
         // e-folding time EvapTauE [CLAUDE: one Earth-eq day; the bulk estimate z_i / (C_E U) = 1 500 m / (1.1e-3 x 7 m/s) ~ 2.3 days (C_E:
         // Fairall et al. 1996, JGR 101, p. 3747) is of that order].
         internal const double BlEdgeE = 500.0, EvapTauE = 86400.0;
+        // THE BULK MIXED-LAYER MOISTURE BUDGET OVER WATER (P21C-A2 step 2; D-P21C-3 (2); P21C-LOWCLOSURE-CHECK 4 (B)): z_i dq/dt = C_E U
+        // (SeaQsFactor q_s(SST) - q) + E (q_FT - q): the surface flux [SRC: Fairall et al. 1996, JGR 101, Eq. 2b and Eq. 3 (q_s = 0.98
+        // q_sat(T_s)); C_E "1.1 x 10-3 +- 15%" (p. 3750)] and the entrainment of free-tropospheric air at the BL top [SRC: Nuijens et al.
+        // 2015, JAMES 7, eq. 1-2, p. 1755, the mixed-layer budget dh/dt = E - M + w_h with E "<~ 1 cm s-1"; the VALUE EntrainmentE 0.5 cm/s
+        // is the middle of that range, CLAUDE]. U = the level-0 parcel's wind (reference m/s) [CLAUDE: the BL air mass' wind for the
+        // surface wind]; SST = the column's surface temperature (RdfReference.SurfaceTemperatureK; the body's surface T after D-MOD-1);
+        // q_FT = the climatological RH just above z_i (ClimateTable.StartRh at the pressure of the BL top) x q_s there [CLAUDE: the FT air
+        // the layer entrains]. Linear in q: rate k = (C_E U + E) / z_i, target q* = (C_E U SeaQsFactor q_s(SST) + E q_FT) / (C_E U + E). The
+        // surface-air RH is then an OUTPUT of the budget (judged by the probe's ocean surface-RH gate against SurfaceOceanPct). OVER LAND
+        // the table target with EvapTauE stays (no SST; named). A water share blends the two sources linearly in rate and flux.
+        internal const double BulkCe = 1.1e-3, SeaQsFactor = 0.98, EntrainmentE = 5.0e-3;
 
         // ---- the start value q_clim(lat, surface type, z_E, skeleton w at the origin) [P2 109]: RH_clim = the climatological RH at the
         // reference pressure of z_E (ClimateTable.StartRh, NCEP-1 MAM+SON per band and level, ocean / land) [SRC] + RhClimW tanh(w_E /
@@ -140,6 +151,24 @@ namespace ReDefinition.Atmospheres.Moisture
         internal static double SurfaceQ(ClimateTable c, double latRad, double hE, double water)
         {
             return c.SurfaceRh(latRad, water) * SaturationQ(latRad, hE < 0.0 ? 0.0 : hE);
+        }
+
+        // THE BOUNDARY LAYER'S SOURCE (P21C-A2 step 2): the reference rate k (1/s) and the target q* (kg/kg) of the bulk budget at a place
+        // over a ground at hE (reference m), water share 0..1, BL depth ziE (reference m above the ground), wind uE (reference m/s); the
+        // parcel's q relaxes as q_new = q* + (q - q*) exp(-beta k dt_ref)
+        internal static void BlSource(ClimateTable c, double latRad, double hE, double water, double ziE, double uE, out double k, out double qStar)
+        {
+            double w = water < 0.0 ? 0.0 : (water > 1.0 ? 1.0 : water);
+            double h = hE < 0.0 ? 0.0 : hE;
+            double zTop = h + ziE;
+            double qFt = c.StartRh(latRad, PressureHpa(latRad, zTop), w) * SaturationQ(latRad, zTop);
+            double ce = BulkCe * uE;
+            double kO = (ce + EntrainmentE) / ziE;
+            double fO = (ce * SeaQsFactor * SaturationQ(latRad, 0.0) + EntrainmentE * qFt) / ziE;
+            double kL = 1.0 / EvapTauE;
+            double fL = kL * SurfaceQ(c, latRad, hE, 0.0);
+            k = w * kO + (1.0 - w) * kL;
+            qStar = (w * fO + (1.0 - w) * fL) / k;
         }
 
         // the start value's relative humidity at the origin: wE = the level's skeleton w there (reference m/s)

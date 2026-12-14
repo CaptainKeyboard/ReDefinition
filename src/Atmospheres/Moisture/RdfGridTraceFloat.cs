@@ -355,15 +355,18 @@ namespace ReDefinition.Atmospheres.Moisture
                 LatLon(s.Pm, out latM, out lonM);
                 LatLon(pn, out latN, out lonN);
                 float hN = HEff(latN, lonN) * Sv;
-                float zN = s.Z - aw * Sv * h;
-                zN = Math.Min(Math.Max(zN, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
+                // P21C-A2 step 2: level 0 stays in the BL (RdfTrace)
+                float zN = m == 0 ? RdfTraceFloat.ArrivalZ0(hN, ClimateTable.ZiF(latN, Water(latN, lonN)))
+                    : Math.Min(Math.Max(s.Z - aw * Sv * h, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
                 float zMid = 0.5f * (s.Z + zN);
                 float hM = HEff(latM, lonM) * Sv;
                 float waterM = Water(latM, lonM);
                 float zi = ClimateTable.ZiF(latM, waterM);
                 float beta = 1f - Fm.SmoothStep(zi, zi + (float)RdfReference.BlEdgeE, zMid - hM);
-                float a = Fm.Exp(-beta * h / tau);
-                float bb = (1f - a) * RdfTraceFloat.SurfaceQ(latM, hM, waterM);
+                float kBl, qStar;
+                RdfTraceFloat.BlSource(latM, hM, waterM, zi, Fm.Sqrt(awe * awe + awn * awn) / b[4], out kBl, out qStar);
+                float a = Fm.Exp(-beta * kBl * St * h);
+                float bb = (1f - a) * qStar;
                 s.CB = s.CA * bb + s.CB;
                 s.CA = s.CA * a;
                 s.P = pn;

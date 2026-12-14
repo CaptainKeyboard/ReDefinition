@@ -18,6 +18,10 @@
 #define RDF_Epsilon 0.622
 #define RDF_BlEdgeE 500.0
 #define RDF_BlArrivalShare 0.5
+#define RDF_EvapTauE 86400.0
+#define RDF_BulkCe 0.0011
+#define RDF_SeaQsFactor 0.98
+#define RDF_EntrainmentE 0.005
 #define RDF_RhClimW 0.15
 #define RDF_RhClimW0E 0.02
 #define RDF_RhClimMin 0.05
@@ -151,17 +155,23 @@ float RdfStartBands(int o, int4 i4, float4 w4, float w)
     return w4.x * RdfStartTable(o + i4.x, w) + w4.y * RdfStartTable(o + i4.y, w) + w4.z * RdfStartTable(o + i4.z, w) + w4.w * RdfStartTable(o + i4.w, w);
 }
 
-float RdfClimateRh(float lat, float zE, float water, float wE)
+// the start table's RH (0..1) at a pressure (ClimateTable.StartRhF)
+float RdfStartRhTable(float lat, float p, float water)
 {
     int4 i4;
     float4 w4;
     int l0, l1;
     float tl;
     RdfBandWeights(lat, i4, w4);
-    RdfLevelWeights(RdfPressure(lat, zE), l0, l1, tl);
+    RdfLevelWeights(p, l0, l1, tl);
     float w = saturate(water);
     float a = RdfStartBands(l0 * 9, i4, w4, w), c = RdfStartBands(l1 * 9, i4, w4, w);
-    return clamp(0.01 * (a + (c - a) * tl) + RDF_RhClimW * RdfTanh(wE / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
+    return 0.01 * (a + (c - a) * tl);
+}
+
+float RdfClimateRh(float lat, float zE, float water, float wE)
+{
+    return clamp(RdfStartRhTable(lat, RdfPressure(lat, zE), water) + RDF_RhClimW * RdfTanh(wE / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
 }
 
 // the boundary layer's depth z_i (reference m above the ground) (ClimateTable.ZiF)
@@ -188,6 +198,22 @@ float RdfSurfaceQ(float lat, float hE, float water)
         RDF_SurfaceLand[i4.z] + (RDF_SurfaceOcean[i4.z] - RDF_SurfaceLand[i4.z]) * w,
         RDF_SurfaceLand[i4.w] + (RDF_SurfaceOcean[i4.w] - RDF_SurfaceLand[i4.w]) * w);
     return 0.01 * (w4.x * v.x + w4.y * v.y + w4.z * v.z + w4.w * v.w) * RdfQs(lat, hE);
+}
+
+// THE BL BUDGET'S RATE AND TARGET (RdfReference.BlSource / RdfTraceFloat.BlSource, P21C-A2 step 2): z_i dq/dt = C_E U (0.98 q_s(SST)
+// - q) + E (q_FT - q) over water, the table target with EvapTauE over land; uE the parcel's wind (reference m/s)
+void RdfBlSource(float lat, float hE, float water, float zi, float uE, out float k, out float qStar)
+{
+    float w = saturate(water);
+    float zTop = max(hE, 0.0) + zi;
+    float qFt = RdfStartRhTable(lat, RdfPressure(lat, zTop), w) * RdfQs(lat, zTop);
+    float ce = RDF_BulkCe * uE;
+    float kO = (ce + RDF_EntrainmentE) / zi;
+    float fO = (ce * RDF_SeaQsFactor * RdfQs(lat, 0.0) + RDF_EntrainmentE * qFt) / zi;
+    float kL = 1.0 / RDF_EvapTauE;
+    float fL = kL * RdfSurfaceQ(lat, hE, 0.0);
+    k = w * kO + (1.0 - w) * kL;
+    qStar = (w * fO + (1.0 - w) * fL) / k;
 }
 
 // quantised substep inputs (RdfTrace.Quantise / Count)

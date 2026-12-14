@@ -636,5 +636,7 @@ namespace ReDefinition.Atmospheres.Moisture
         public double HEffAt(double latRad, double lonRad) { return b.HEffAt(latRad, lonRad); }
 
         public ClimateTable Climate { get { return b.Climate; } }
+
+        public double SpeedFactor { get { return b.SpeedFactor; } }
     }
 }

@@ -127,6 +127,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             // (NaN below ground), and NCEP's q / q_s,mix there; the BL column: z_i, LCL (above ground), D, r at the LCL and just below z_i
             internal readonly double[] GateD = new double[2], GateRef = new double[2], GateModel = new double[2];
             internal double ZiAg, LclAg, Decoupled, RLcl, RZi;
+            // the BL column's surface-air RH (an output of the BL budget, D-P21C-3 (2)) and NCEP's ocean sigma-0.995 value there
+            internal double SfcRh, SfcRhNcepOcean;
             internal I1Record Rec;
             internal double Total;
             internal readonly double[] Lidar = new double[3], NoAtt = new double[3], FullAtt = new double[3];
@@ -373,6 +375,13 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     r.Decoupled = bl.Decoupled;
                     r.RLcl = bl.Ratio(Math.Min(bl.ZLclE, bl.ZiE - 1.0));
                     r.RZi = bl.Ratio(bl.ZiE - 1.0);
+                    r.SfcRh = bl.SurfaceRh;
+                    {
+                        int sb0, sb1;
+                        double st;
+                        LinearBands(la, out sb0, out sb1, out st);
+                        r.SfcRhNcepOcean = 0.01 * (ClimateTable.SurfaceOceanPct[sb0] + (ClimateTable.SurfaceOceanPct[sb1] - ClimateTable.SurfaceOceanPct[sb0]) * st);
+                    }
                     for (int g = 0; g < 2; g++)
                     {
                         double zp = RegimeDiagnosis.HeightOfPressure(la, GateHpa[g]);
@@ -498,6 +507,24 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             W("  level-0 RDF arrival r (q / q_s,mix at h + 1 km in the column; inside z_i the BL air mass' q, not an RH of a height) vs NCEP there: "
               + string.Join(", ", Enumerable.Range(0, 7).Select(bb => (bb * 10) + "-" + (bb * 10 + 10) + " " + F(rows.Where(r => r.Band == bb).Average(r => r.R[0]), "0.00") + "/"
                                                                       + F(rows.Where(r => r.Band == bb).Average(r => r.Ncep[0]), "0.00"))));
+            // THE OCEAN SURFACE-RH GATE (D-P21C-3 (2); P21C-LOWCLOSURE-CHECK 4): over water (texel water share > 0.5) the BL column's surface-
+            // air RH, q_BL / q_s,mix(T_0), an OUTPUT of the bulk budget, against NCEP-1's sigma-0.995 ocean RH (ClimateTable.SurfaceOceanPct,
+            // mixed phase; linear between band centres); bar +-0.05 [CLAUDE, as the moisture gate]
+            W("OCEAN SURFACE-RH GATE (water > 0.5: model q_BL / q_s,mix(T_0) vs NCEP sigma-0.995 ocean RH; bar +-0.05):");
+            int sfcPass = 0;
+            for (int bnd = 0; bnd < Bands; bnd++)
+            {
+                Row[] bo = rows.Where(r => r.Band == bnd && r.Water > 0.5).ToArray();
+                if (bo.Length == 0) continue;
+                double mean, lo, hi;
+                BandStat(bo, keys, r => r.SfcRh, brng, out mean, out lo, out hi);
+                double nc = bo.Average(r => r.SfcRhNcepOcean), d = mean - nc;
+                bool ok = Math.Abs(d) <= 0.05;
+                if (bnd < 7 && ok) sfcPass++;
+                W("  " + ((bnd * 10) + "-" + (bnd * 10 + 10)).PadRight(6) + " n " + bo.Length + ": model " + F(mean) + " [" + F(lo) + "," + F(hi) + "] NCEP " + F(nc) + " d "
+                  + F(d, "+0.00;-0.00") + (ok ? "" : " *") + (bnd < 7 ? "" : " (not judged)"));
+            }
+            W("ocean surface-RH gate 0-70 deg: " + sfcPass + " of 7 bands within 0.05");
             W("");
             W("BOUNDARY-LAYER COLUMN per band (means): z_i above ground, LCL above ground, decoupled share D, r at the LCL (cloud base) and just below z_i; share of texels r >= 0.95 at each");
             for (int bnd = 0; bnd < 7; bnd++)

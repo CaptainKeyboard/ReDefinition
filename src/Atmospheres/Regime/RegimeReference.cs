@@ -43,7 +43,7 @@ namespace ReDefinition.Atmospheres.Regime
         // LHF); the bulk flux LHF = rho L_v C_E U (SeaQsFactor q_s(T_0) - q) [SRC: Fairall et al. 1996, JGR 101, Eq. 2b and Eq. 3 (q_s =
         // 0.98 q_sat(T_s)); C_E "1.11 x 10-3" (abstract p. 3747), "1.1 x 10-3 +- 15%" (p. 3750)]; U the skeleton's surface wind, T_0 the air
         // at the surface for T_s [CLAUDE: no sea-air difference is carried].
-        internal const double LhfCoupledW = 50.0, LhfDecoupledW = 100.0, BulkCe = 1.1e-3, SeaQsFactor = 0.98;
+        internal const double LhfCoupledW = 50.0, LhfDecoupledW = 100.0, BulkCe = Moisture.RdfReference.BulkCe, SeaQsFactor = Moisture.RdfReference.SeaQsFactor;
         // THE DECOUPLED LAYER'S DRYING: q at the BL top = q_BL + alpha_q (q_FT - q_BL) [SRC: Wood and Bretherton 2004, J. Climate 17, Eq. 5;
         // Table 2 medians alpha_q: stratocumulus regions 0.18 / 0.13, trade-cumulus regions 0.32 / 0.27 -> 0.155 coupled, 0.295 decoupled,
         // blended by D]; q_FT = RH_mid x q_s at the low level's height [CLAUDE: the free troposphere just above the inversion read from the
