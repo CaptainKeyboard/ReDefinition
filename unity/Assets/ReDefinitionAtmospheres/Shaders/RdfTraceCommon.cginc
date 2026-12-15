@@ -297,6 +297,43 @@ float RdfCoverB(float lat, int cls)
     return w4.x * RDF_CoverB[o + i4.x] + w4.y * RDF_CoverB[o + i4.y] + w4.z * RDF_CoverB[o + i4.z] + w4.w * RDF_CoverB[o + i4.w];
 }
 
+// the deep trigger's unresolved spread (ClimateTable.Spread, P21D): rows Oh, Sh, Or, Sr, Rho x 9 bands, ocean / land
+// (ClimateTable.TriggerOceanDerived / TriggerLandDerived; [SRC data] NCEP/NCAR R1 via tools/p21d_trigger_spread.py minus the generator's own part)
+static const float RDF_TriggerOcean[45] = {
+    -7041.3, -6209.5, -2341.3, 278.8, 1272.2, 2501.1, 2469.0, 2251.9, -608.1,
+    2215.8, 5181.9, 6913.4, 6179.8, 6184.0, 6004.8, 7158.5, 8396.3, 6877.5,
+    -0.0284, -0.0522, -0.0462, -0.0452, -0.0195, -0.0152, -0.0202, 0.0212, 0.0411,
+    0.0897, 0.1013, 0.1277, 0.1573, 0.1788, 0.1802, 0.2179, 0.2558, 0.2540,
+    0.3982, 0.5383, 0.5967, 0.4882, 0.3630, 0.2959, 0.4799, 0.5277, 0.5412 };
+static const float RDF_TriggerLand[45] = {
+    8456.2, 4373.5, 98.8, -2000.2, -2143.1, -3683.9, -3562.8, -535.5, 630.4,
+    0.0, 4554.3, 9333.5, 7601.2, 6849.3, 5566.2, 3974.2, 2622.2, 6087.4,
+    0.0499, 0.0234, 0.0114, 0.0156, -0.0014, 0.0065, 0.0276, -0.0546, -0.0426,
+    0.0765, 0.0988, 0.1629, 0.1761, 0.1784, 0.1819, 0.2215, 0.3529, 0.3727,
+    0.3433, 0.6295, 0.6093, 0.4378, 0.3860, 0.3205, 0.3569, 0.3057, 0.3056 };
+
+float RdfTriggerRow(int o, int4 i4, float4 w4, float w)
+{
+    float4 v = float4(RDF_TriggerLand[o + i4.x] + (RDF_TriggerOcean[o + i4.x] - RDF_TriggerLand[o + i4.x]) * w,
+        RDF_TriggerLand[o + i4.y] + (RDF_TriggerOcean[o + i4.y] - RDF_TriggerLand[o + i4.y]) * w,
+        RDF_TriggerLand[o + i4.z] + (RDF_TriggerOcean[o + i4.z] - RDF_TriggerLand[o + i4.z]) * w,
+        RDF_TriggerLand[o + i4.w] + (RDF_TriggerOcean[o + i4.w] - RDF_TriggerLand[o + i4.w]) * w);
+    return w4.x * v.x + w4.y * v.y + w4.z * v.z + w4.w * v.w;
+}
+
+void RdfTriggerSpread(float lat, float water, out float oh, out float sh, out float orr, out float sr, out float rho)
+{
+    int4 i4;
+    float4 w4;
+    RdfBandWeights(lat, i4, w4);
+    float w = saturate(water);
+    oh = RdfTriggerRow(0, i4, w4, w);
+    sh = max(0.0, RdfTriggerRow(9, i4, w4, w));
+    orr = RdfTriggerRow(18, i4, w4, w);
+    sr = max(0.0, RdfTriggerRow(27, i4, w4, w));
+    rho = clamp(RdfTriggerRow(36, i4, w4, w), -1.0, 1.0);
+}
+
 // the boundary layer's depth z_i (reference m above the ground) (ClimateTable.ZiF), on given band weights
 float RdfZiEW(int4 i4, float4 w4, float water)
 {

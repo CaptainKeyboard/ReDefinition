@@ -92,6 +92,65 @@ namespace ReDefinition.Atmospheres.Moisture
             1.0000, 0.5459, 0.3402, 0.5089, 0.7001, 0.8378, 0.9566, 0.7389, 0.3000,
         };
 
+        // THE DEEP TRIGGER'S UNRESOLVED SPREAD (P21D, D-P21D-1..3; RegimeDiagnosis.DeepDrive), rows [row x Bands + band]: 0 Oh (class offset of
+        // the parcel's moist-static-energy excess Delta h, J/kg), 1 Sh (its sd, J/kg), 2 Or (class offset of the column RH r = W / W*), 3 Sr
+        // (its sd), 4 Rho (the correlation of Delta h and r); over ocean and land (water share blends them like every table here).
+        // [SRC data] NCEP/NCAR Reanalysis 1 (Kalnay et al. 1996, BAMS 77; NOAA PSL), 4xdaily, MAM+SON 2013-2022, by tools/p21d_trigger_spread.py
+        // (its log tests/ReDefinition.Tests/Atmospheres/Regime/P21D/spread_derivation.txt): anomalies about each grid point's smooth seasonal
+        // climatology (the seasonal march removed) plus the point's stationary offset from its latitude row's class mean, per hemisphere and
+        // season, then folded (the hemispheric mean difference removed); 2.5-degree grid (no mesoscale variance: an under-estimate, named).
+        // [CLAUDE] MINUS THE GENERATOR'S OWN PART (P21D-DESIGN-CHECK F3 / F4): Sh^2 = max(0, Sh_R1^2 - Sh_gen^2), Sr likewise; Oh = Oh_R1 -
+        // Oh_gen, Or likewise, the generator's class offsets and sds measured on its own skeleton-level trigger inputs (P21DSpreadExplore, log
+        // P21D/skeleton_spread.txt; the model already separates land and sea in its RH tables, so only the difference it does not carry is
+        // added); Rho from R1's total, not from the residual (named). The Gaussian form is CLAUDE's (warm-sector tails are skewed). MAM+SON is
+        // the equinox form (P2 R17) for every body in S0 (per-season tables: seasons backlog).
+        internal static readonly double[] TriggerOceanDerived =
+        {
+            -7041.3, -6209.5, -2341.3, 278.8, 1272.2, 2501.1, 2469.0, 2251.9, -608.1,
+            2215.8, 5181.9, 6913.4, 6179.8, 6184.0, 6004.8, 7158.5, 8396.3, 6877.5,
+            -0.0284, -0.0522, -0.0462, -0.0452, -0.0195, -0.0152, -0.0202, 0.0212, 0.0411,
+            0.0897, 0.1013, 0.1277, 0.1573, 0.1788, 0.1802, 0.2179, 0.2558, 0.2540,
+            0.3982, 0.5383, 0.5967, 0.4882, 0.3630, 0.2959, 0.4799, 0.5277, 0.5412,
+        };
+
+        internal static readonly double[] TriggerLandDerived =
+        {
+            8456.2, 4373.5, 98.8, -2000.2, -2143.1, -3683.9, -3562.8, -535.5, 630.4,
+            0.0, 4554.3, 9333.5, 7601.2, 6849.3, 5566.2, 3974.2, 2622.2, 6087.4,
+            0.0499, 0.0234, 0.0114, 0.0156, -0.0014, 0.0065, 0.0276, -0.0546, -0.0426,
+            0.0765, 0.0988, 0.1629, 0.1761, 0.1784, 0.1819, 0.2215, 0.3529, 0.3727,
+            0.3433, 0.6295, 0.6093, 0.4378, 0.3860, 0.3205, 0.3569, 0.3057, 0.3056,
+        };
+
+        internal struct TriggerSpread
+        {
+            internal double Oh, Sh, Or, Sr, Rho;
+        }
+
+        // the trigger's spread at a latitude over a surface of water share `water`
+        internal TriggerSpread Spread(double latRad, double water)
+        {
+            BandW b = BandWeights(latRad);
+            return new TriggerSpread
+            {
+                Oh = Bands4(triggerOcean, triggerLand, 0, b, water), Sh = Math.Max(0.0, Bands4(triggerOcean, triggerLand, Bands, b, water)),
+                Or = Bands4(triggerOcean, triggerLand, 2 * Bands, b, water), Sr = Math.Max(0.0, Bands4(triggerOcean, triggerLand, 3 * Bands, b, water)),
+                Rho = Math.Max(-1.0, Math.Min(1.0, Bands4(triggerOcean, triggerLand, 4 * Bands, b, water))),
+            };
+        }
+
+        // this table's trigger spread (the derived one, or a test's)
+        private readonly double[] triggerOcean = TriggerOceanDerived, triggerLand = TriggerLandDerived;
+
+        // a table with the derived cover thresholds and a given trigger spread (tests and the probe only)
+        internal ClimateTable(double[] triggerOceanTable, double[] triggerLandTable) : this(CoverBDerived)
+        {
+            if (triggerOceanTable == null || triggerOceanTable.Length != 5 * Bands || triggerLandTable == null || triggerLandTable.Length != 5 * Bands)
+                throw new ArgumentException("5 x " + Bands + " trigger rows");
+            triggerOcean = triggerOceanTable;
+            triggerLand = triggerLandTable;
+        }
+
         // this table's cover thresholds (the derived ones, or a candidate's during the derivation)
         private readonly double[] coverB;
 
