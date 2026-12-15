@@ -525,6 +525,7 @@ namespace ReDefinition.Atmospheres.Moisture
             float wOro = 0f;
             if ((flags & 2) != 0 && m < 2)
             {
+                // zero over sea; over land ramped in over one texel's height change (Skeleton.Sample, P21C merge check item 3)
                 float h0 = heff(lat, lon);
                 if (h0 > 0f)
                 {
@@ -533,7 +534,8 @@ namespace ReDefinition.Atmospheres.Moisture
                     float dhdy = (heff(lat + dLat, lon) - heff(lat - dLat, lon)) / (2f * texelM);
                     float uE = Fm.Sqrt(w1e * w1e + w1n * w1n) * Sh / St;
                     float fr = uE / ((float)S.BruntE * h0 * Sv);
-                    wOro = Fm.Min(1f, fr) * (w1e * dhdx + w1n * dhdy);
+                    float ramp = Fm.Min(1f, h0 / (Fm.Sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));
+                    wOro = ramp * Fm.Min(1f, fr) * (w1e * dhdx + w1n * dhdy);
                 }
             }
 
@@ -636,6 +638,12 @@ namespace ReDefinition.Atmospheres.Moisture
         public double WaterAt(double latRad, double lonRad) { return b.WaterAt(latRad, lonRad); }
 
         public double HEffAt(double latRad, double lonRad) { return b.HEffAt(latRad, lonRad); }
+
+        public ClimateTable Climate { get { return b.Climate; } }
+
+        public double SpeedFactor { get { return b.SpeedFactor; } }
+
+        public BodyParameters.BodyWeather Weather { get { return b.RequiredWeather; } }
 
         public double SaturationQ(double latRad, double zE) { return RdfReference.SaturationQ(b.RequiredWeather, latRad, zE); }
     }

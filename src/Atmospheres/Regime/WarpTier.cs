@@ -21,20 +21,21 @@ namespace ReDefinition.Atmospheres.Regime
     // is not yet calibrated against the full method's mean cover per band and regime; T4 / K5 judge it.
     internal static class SkeletonMoisture
     {
-        internal static double Low(double hE, double water, double w0E)
+        // bw / c / latRad: the body's column and climate table at the place (the RDF start value per band and level, P21C)
+        internal static double Low(BodyWeather bw, ClimateTable c, double latRad, double hE, double water, double w0E)
         {
-            return RdfReference.ClimateRh(hE + RdfReference.LevelRefM(0), water, w0E);
+            return RdfReference.ClimateRh(bw, c, latRad, hE + RdfReference.LevelRefM(0), water, w0E);
         }
 
-        internal static double Mid(double hE, double water, double w1E, double dryMid)
+        internal static double Mid(BodyWeather bw, ClimateTable c, double latRad, double hE, double water, double w1E, double dryMid)
         {
-            return RdfReference.ClimateRh(Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, w1E)
+            return RdfReference.ClimateRh(bw, c, latRad, Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, w1E)
                    * (1.0 - Math.Max(0.0, Math.Min(1.0, dryMid)));
         }
 
-        internal static double High(double hE, double water, double w2E, double dryHigh)
+        internal static double High(BodyWeather bw, ClimateTable c, double latRad, double hE, double water, double w2E, double dryHigh)
         {
-            return RdfReference.ClimateRh(Math.Max(RdfReference.LevelRefM(2), hE + RdfReference.LevelGroundClearE), water, w2E)
+            return RdfReference.ClimateRh(bw, c, latRad, Math.Max(RdfReference.LevelRefM(2), hE + RdfReference.LevelGroundClearE), water, w2E)
                    * (1.0 - Math.Max(0.0, Math.Min(1.0, dryHigh)));
         }
     }
@@ -53,17 +54,20 @@ namespace ReDefinition.Atmospheres.Regime
             double water = b.WaterAt(latRad, lonRad), heff = b.HEffAt(latRad, lonRad);
             double hE = Math.Max(0.0, heff * b.Sv);
             double wf = b.WFactor > 0.0 ? b.WFactor : 1.0;
-            double rhLow = SkeletonMoisture.Low(hE, water, scratch.W[0] / wf);
-            double rhMid = SkeletonMoisture.Mid(hE, water, scratch.W[1] / wf, scratch.DryMid);
-            double rhHigh = SkeletonMoisture.High(hE, water, scratch.W[2] / wf, scratch.DryHigh);
-            I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch);
+            BodyWeather bw = b.RequiredWeather;
+            double rhLow = SkeletonMoisture.Low(bw, b.Climate, latRad, hE, water, scratch.W[0] / wf);
+            double rhMid = SkeletonMoisture.Mid(bw, b.Climate, latRad, hE, water, scratch.W[1] / wf, scratch.DryMid);
+            double rhHigh = SkeletonMoisture.High(bw, b.Climate, latRad, hE, water, scratch.W[2] / wf, scratch.DryHigh);
+            double dValue = 0.0, dWeight = 0.0, eValue = 0.0, eWeight = 0.0;
+            I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch, ref dValue, ref dWeight, ref eValue, ref eWeight);
             double ue, un;
             sk.Catalogue.Steering.AtLatitude(latRad, out ue, out un);
             var x = new RegimeInput
             {
                 LatRad = latRad, LonRad = lonRad, Water = water, HEffBodyM = heff,
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
-                SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = b.RequiredWeather,
+                SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = bw,
+                ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, ForcedDeep = eValue, ForcedDeepWeight = eWeight, Climate = b.Climate,
             };
             RegimeDiagnosis.Diagnose(ref x, o);
         }

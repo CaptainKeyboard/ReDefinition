@@ -190,6 +190,8 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             {
                 { "MagnusA", "0x" }, { "MagnusB", "0y" }, { "MagnusC", "0z" }, { "Epsilon", "0w" }, { "Lv", "1x" }, { "Rv", "1y" }, { "Cp", "1z" },
                 { "Rd", "1w" }, { "G", "2x" }, { "Kappa", "2y" }, { "T0", "2z" }, { "Class", "2w" },
+                // P21C-A2 F2: the ice branch of the one mixed-phase saturation reference
+                { "IceB", "3x" }, { "IceC", "3y" }, { "IceK", "3z" }, { "MixTopK", "3w" },
             };
             foreach (var kv in want) Assert.AreEqual(kv.Value, map[kv.Key], "COMP_" + kv.Key);
             // no numeric thermodynamic define is left in the generator's shaders

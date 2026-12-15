@@ -9,14 +9,18 @@
 #define REDEFINITION_I1_REGIME_INCLUDED
 
 // ---- RegimeReference
-#define REG_RhcLow 0.60
-#define REG_RhcMid 0.60
-#define REG_RhcHigh 0.40
+#define REG_ClosureA 12.14
+#define REG_ClosureB 0.95
+#define REG_LhfCoupledW 50.0
+#define REG_LhfDecoupledW 100.0
+#define REG_BulkCe 1.1e-3
+#define REG_SeaQsFactor 0.98
+#define REG_AlphaQCoupled 0.155
+#define REG_AlphaQDecoupled 0.295
+#define REG_LclSpanE 5000.0
 #define REG_WSheetE 0.02
 #define REG_WNsE 0.03
 #define REG_CcShare 0.1
-#define REG_WbA 0.14
-#define REG_WbB 0.060
 #define REG_StableLoK 2.0
 #define REG_StableHiK 8.0
 #define REG_StShareMax 0.4
@@ -27,12 +31,12 @@
 #define REG_LclPerK 125.0
 #define REG_CapeDepthE 5000.0
 #define REG_CapeDeepJ 1500.0
-#define REG_MidMoistLo 0.3
-#define REG_MidMoistHi 0.8
+#define REG_DeepRhSlope 15.6
+#define REG_DeepRhOnset 0.603
+#define REG_DeepRainFullMmDay 8.0
 #define REG_ShallowSpanK 12.0
 #define REG_BlMoistLo 0.5
 #define REG_BlMoistHi 0.9
-#define REG_CuMax 0.30
 #define REG_CbFreeMax 0.20
 #define REG_CbOrgMax 0.70
 #define REG_WOrgE 0.05
@@ -124,6 +128,9 @@ struct SkelRegimeOut
     float wMcsMid, wTcMid, tAnom, warmFront;
     float2 wind[4];
     float dryMid, dryHigh;
+    // the mid level's w terms (body m/s; read only by the probe kernel RegimeSkelProbe): front (asc + env - dry), belts, highs, TC, MCS,
+    // Ekman, orographic, w before the mass balance, the balance's compensation, asc, env, desc
+    float probe[12];
 };
 
 // THE WARP TIER'S HEAD SPIRALS (P21; RdfPack.PackTierHeads): per packed template (K, Phi0, PhiMax, 0). Read only when warpTier is true
@@ -533,6 +540,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     float wOro = 0.0;
     if ((flags & 2) != 0)
     {
+        // zero over sea; over land ramped in over one texel's height change (Skeleton.Sample, P21C merge check item 3)
         float hh = RdfHEffAt(lat, lon);
         if (hh > 0.0)
         {
@@ -542,7 +550,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             float2 w1 = so.wind[1];
             float uE = sqrt(w1.x * w1.x + w1.y * w1.y) * Sh / St;
             float frn = uE / (SR_BruntE * hh * Sv);
-            wOro = min(1.0, frn) * (w1.x * dhdx + w1.y * dhdy);
+            float ramp = min(1.0, hh / (sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));
+            wOro = ramp * min(1.0, frn) * (w1.x * dhdx + w1.y * dhdy);
         }
     }
 
@@ -560,7 +569,22 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         float4 cab = _RdfSlots[o + RDF_BalanceFloat / 4 + m];
         float comp = cab.x * (1.0 - s0) + cab.y * (s0 - s1) + cab.z * (s1 - s2) + cab.w * s2;
         so.w[m] = w - comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+        if (m == 1)
+        {
+            so.probe[0] = wFront * WF;
+            so.probe[1] = wBelt * WF;
+            so.probe[2] = wHigh[m] * WF;
+            so.probe[3] = wTc[m] * WF;
+            so.probe[4] = mcs[m] * WF;
+            so.probe[7] = w;
+            so.probe[8] = comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+            so.probe[9] = asc[m];
+            so.probe[10] = envS[m];
+            so.probe[11] = desc;
+        }
     }
+    so.probe[5] = wEk;
+    so.probe[6] = wOro;
     so.wMcsMid = mcs[1] * WF;
     so.wTcMid = wTc[1] * WF;
     so.tAnom = tAnom;
@@ -572,7 +596,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
 
 // ---------------------------------------------------------------- the I11 forced regimes (twin I11Force.Apply)
 // per force k (at most 2): [4k] centre unit vector (P16 frame) + radius (body m); [4k + 1] RH low, mid, high + edge share; [4k + 2] w low,
-// mid, high (reference m/s) + active (1); [4k + 3] unused. The host fills only the forces active at the keyframe UT.
+// mid, high (reference m/s) + active (1); [4k + 3] x the forced decoupled share D (I11Force.ForcedDecoupled), y the forced deep drive
+// (I11Force.ForcedDeep). The host fills only the forces active at the keyframe UT.
 float4 _RegForce[8];
 
 // RegimeDiagnosis.Smooth (0 below a, 1 above b)
@@ -584,11 +609,13 @@ float RegSmoothF(float a, float b, float x)
     return t * t * (3.0 - 2.0 * t);
 }
 
-void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout SkelRegimeOut s)
+// dForce: the forced decoupled share (x value, y weight; I11Force.Apply's dValue / dWeight; _RegForce[4 k + 3].x = ForcedDecoupled, P21C)
+// and the forced deep drive (z value, w weight; deepValue / deepWeight; _RegForce[4 k + 3].y = ForcedDeep, D-P21C-8)
+void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout SkelRegimeOut s, inout float4 dForce)
 {
     [unroll] for (int k = 0; k < 2; k++)
     {
-        float4 a = _RegForce[4 * k], b = _RegForce[4 * k + 1], c = _RegForce[4 * k + 2];
+        float4 a = _RegForce[4 * k], b = _RegForce[4 * k + 1], c = _RegForce[4 * k + 2], e = _RegForce[4 * k + 3];
         if (!(c.w > 0.5)) continue;
         float d = RdfAtan2(length(cross(pv, a.xyz)), dot(pv, a.xyz)) * bodyR;
         float g = 1.0 - RegSmoothF(b.w * a.w, a.w, d);
@@ -597,6 +624,10 @@ void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout Ske
         s.w[0] += (c.x * wf - s.w[0]) * g;
         s.w[1] += (c.y * wf - s.w[1]) * g;
         s.w[2] += (c.z * wf - s.w[2]) * g;
+        dForce.x = dForce.x * (1.0 - g) + e.x * g;
+        dForce.y = 1.0 - (1.0 - dForce.y) * (1.0 - g);
+        dForce.z = dForce.z * (1.0 - g) + e.y * g;
+        dForce.w = 1.0 - (1.0 - dForce.w) * (1.0 - g);
     }
 }
 
@@ -806,19 +837,90 @@ void RegPrecipType(float lat, float z0E, float tAnomK, float warmFront, out floa
     snow = 1.0 - r;
 }
 
-// ---------------------------------------------------------------- the closure (texel mean over a uniform RH spread, 5-point Gauss-Legendre)
-float RegRhc(int level) { return level == 0 ? REG_RhcLow : (level == 1 ? REG_RhcMid : REG_RhcHigh); }
+// ---------------------------------------------------------------- the closure and the mixed layer (P21C; RegimeDiagnosis' twins)
+// Wood and Field 2000 Eq. 3 on the box ratio r = q_t / q_s,ref
+// the threshold b the calibrated one of the height class and band (RdfCoverB, ClimateTable.CoverB; D-P21C-4)
+float RegFraction(float r, float b) { return 0.5 * (1.0 + tanh(REG_ClosureA * (r - b))); }
 
-float RegFraction(int level, float rh) { return RegSmooth(RegRhc(level), 1.0, rh); }
+// the one mixed-phase saturation reference of the RDF and the closure (RdfEsMix, P21C-A2 F2)
+float RegEsRef(float tK) { return RdfEsMix(tK); }
 
-float RegFractionMean(int level, float rh, float sd)
+float RegQsRef(float tK, float pHpa)
 {
-    if (!(sd > 1e-6)) return RegFraction(level, rh);
-    static const float glx[5] = { -0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640 };
-    static const float glw[5] = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
-    float h = 1.7320508075688772 * sd, sum = 0.0;
-    [unroll] for (int i = 0; i < 5; i++) sum += glw[i] * RegFraction(level, min(1.0, max(0.0, rh + h * glx[i])));
-    return 0.5 * sum;
+    float es = RegEsRef(tK);
+    return COMP_Epsilon * es / max(pHpa - (1.0 - COMP_Epsilon) * es, 1e-3);
+}
+
+// THE COLUMN RELATIVE HUMIDITY r = W / W* of the three level RHs (RegimeDiagnosis.ColumnRh; Bretherton et al. 2004 p. 1519)
+float RegColumnRh(float lat, float tAnomK, float warmFront, float hE, float z0, float z1, float z2, float3 rh)
+{
+    float top = RDF_TropopauseE;
+    float b1 = min(0.5 * (z0 + z1), top), b2 = min(0.5 * (z1 + z2), top);
+    float p0 = RegPressure(lat, hE), p1 = RegPressure(lat, b1), p2 = RegPressure(lat, b2), p3 = RegPressure(lat, top);
+    float s0 = RegQsRef(RegColumnT(lat, z0, tAnomK, warmFront), RegPressure(lat, z0)) * max(0.0, p0 - p1);
+    float s1 = RegQsRef(RegColumnT(lat, z1, tAnomK, warmFront), RegPressure(lat, z1)) * max(0.0, p1 - p2);
+    float s2 = RegQsRef(RegColumnT(lat, z2, tAnomK, warmFront), RegPressure(lat, z2)) * max(0.0, p2 - p3);
+    float sum = s0 + s1 + s2;
+    return sum > 0.0 ? (saturate(rh.x) * s0 + saturate(rh.y) * s1 + saturate(rh.z) * s2) / sum : 0.0;
+}
+
+// the deep-convection moisture factor M(r) = min(1, P_d(r) / P_full) (RegimeDiagnosis.DeepMoisture; Bretherton et al. 2004 pp. 1519, 1521)
+float RegDeepMoisture(float r) { return min(1.0, exp(REG_DeepRhSlope * (r - REG_DeepRhOnset)) / REG_DeepRainFullMmDay); }
+
+float RegLcl(float lat, float z0E, float t0K, float q)
+{
+    if (RegQsRef(t0K, RegPressure(lat, z0E)) <= q) return z0E;
+    float lo = 0.0, hi = REG_LclSpanE;
+    [loop] for (int i = 0; i < 32; i++)
+    {
+        float m = 0.5 * (lo + hi);
+        float qs = RegQsRef(t0K - REG_G / REG_Cp * m, RegPressure(lat, z0E + m));
+        if (qs > q) lo = m;
+        else hi = m;
+    }
+    return z0E + 0.5 * (lo + hi);
+}
+
+// THE BOUNDARY-LAYER COLUMN (RegimeDiagnosis.BlColumn / Bl, P21C-A2 F1)
+struct RegBlColumn
+{
+    float lat, hE, t0K, tAnomK, warmFront, ziE, zLclE, qBl, qFt, alphaQ, decoupled;
+};
+
+float RegBlQ(RegBlColumn c, float zE)
+{
+    if (zE >= c.ziE) return c.qFt;
+    float zc = min(c.zLclE, c.ziE);
+    if (zE <= zc || !(c.ziE > zc)) return c.qBl;
+    return c.qBl + c.alphaQ * (c.qFt - c.qBl) * (zE - zc) / (c.ziE - zc);
+}
+
+// the box-mean T is the column's at every height (RegimeDiagnosis.BlColumn.T, P21C-A2 fix 3)
+float RegBlT(RegBlColumn c, float zE) { return RegColumnT(c.lat, zE, c.tAnomK, c.warmFront); }
+
+float RegBlRatio(RegBlColumn c, float zE) { return RegBlQ(c, zE) / RegQsRef(RegBlT(c, zE), RegPressure(c.lat, zE)); }
+
+float RegBlSurfaceRh(RegBlColumn c) { return saturate(c.qBl / RegQsRef(c.t0K, RegPressure(c.lat, c.hE))); }
+
+RegBlColumn RegBl(float lat, float hE, float water, float t0K, float tAnomK, float warmFront, float rhLow, float rhMid, float windE, float2 dForce)
+{
+    RegBlColumn c;
+    c.lat = lat;
+    c.hE = hE;
+    c.t0K = t0K;
+    c.tAnomK = tAnomK;
+    c.warmFront = warmFront;
+    float ziDepth = RdfZiE(lat, water);
+    c.ziE = hE + ziDepth;
+    float z0 = RdfArrivalZ(0, hE, ziDepth);
+    c.qBl = saturate(rhLow) * RdfQs(lat, z0);
+    c.qFt = saturate(rhMid) * RegQsRef(RegColumnT(lat, c.ziE, tAnomK, warmFront), RegPressure(lat, c.ziE));
+    c.zLclE = RegLcl(lat, hE, t0K, c.qBl);
+    float p0 = RegPressure(lat, hE);
+    float lhf = p0 * 100.0 / (REG_Rd * t0K) * REG_Lv * REG_BulkCe * windE * max(0.0, REG_SeaQsFactor * RegQsRef(t0K, p0) - c.qBl);
+    c.decoupled = RegSmooth(REG_LhfCoupledW, REG_LhfDecoupledW, lhf) * (1.0 - dForce.y) + dForce.x;
+    c.alphaQ = REG_AlphaQCoupled + (REG_AlphaQDecoupled - REG_AlphaQCoupled) * c.decoupled;
+    return c;
 }
 
 // ---------------------------------------------------------------- the diagnosis (RegimeDiagnosis.Diagnose)
@@ -853,9 +955,9 @@ void RegTauLandOcean(int g, out float land, out float ocean)
     else { land = 11.0; ocean = 6.0; }
 }
 
-// inputs: the place, the surface (water share, h_eff body m), the RDF RH per level and its spread, the skeleton sample, the body's s_v /
+// inputs: the place, the surface (water share, h_eff body m), the RDF RH per level, the skeleton sample, the body's s_v /
 // w factor / speed factor, the pattern velocity, the overlap rule's decorrelation length (body m)
-RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float3 spread, SkelRegimeOut s, float sv, float wFactor, float speedFactor,
+RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float4 dForce, SkelRegimeOut s, float sv, float wFactor, float speedFactor,
     float2 up, float lvBodyM)
 {
     RegRecord o;
@@ -867,34 +969,46 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
 
     // ---- 1. the column
     float t0 = RegColumnT(lat, hE, tAnom, warmFront);
-    float eis = RegEis(lat, hE, t0, rh.x, tAnom, warmFront);
+    float sf = speedFactor > 0.0 ? speedFactor : 1.0;
+    float wind0E = sqrt(s.wind[0].x * s.wind[0].x + s.wind[0].y * s.wind[0].y) / sf;
+    RegBlColumn bl = RegBl(lat, hE, water, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce.xy);
+    float decoupled = bl.decoupled;
+    float rhSfc = RegBlSurfaceRh(bl);
+    float eis = RegEis(lat, hE, t0, rhSfc, tAnom, warmFront);
     float bIndex, cape;
-    RegConvective(lat, hE, t0, rh.x, tAnom, warmFront, bIndex, cape);
+    RegConvective(lat, hE, t0, rhSfc, tAnom, warmFront, bIndex, cape);
     float stable = RegSmooth(REG_StableLoK, REG_StableHiK, eis);
-    float wetLow = RegSmooth(REG_BlMoistLo, REG_BlMoistHi, rh.x);
-    float moistMid = RegSmooth(REG_MidMoistLo, REG_MidMoistHi, rh.y);
+    float wetLow = RegSmooth(REG_BlMoistLo, REG_BlMoistHi, rhSfc);
+    // the deep-convection moisture trigger on the column RH of the three RDF levels at their arrival heights (D-P21C-5 (A))
+    float ziArr = RdfZiE(lat, water);
+    float moistMid = RegDeepMoisture(RegColumnRh(lat, tAnom, warmFront, hE, RdfArrivalZ(0, hE, ziArr), RdfArrivalZ(1, hE, ziArr), RdfArrivalZ(2, hE, ziArr), rh));
 
-    // ---- 2. level fractions
-    float fL = RegFractionMean(0, rh.x, spread.x);
-    float fM = RegFractionMean(1, rh.y, spread.y);
-    float fH = RegFractionMean(2, rh.z, spread.z);
-    float wb = saturate(REG_WbA + REG_WbB * eis) * wetLow * water;
-    if (wb > fL) fL = wb;
+    // ---- 2. level fractions (P21C): low on the boundary-layer column (P21C-A2)
+    // at h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1; RegimeDiagnosis)
+    // the calibrated threshold per height class and band (RdfCoverB; D-P21C-4)
+    float fL = RegFraction(RegBlRatio(bl, min(hE + RdfLevelRef(0), bl.ziE - 1.0)), RdfCoverB(lat, 0));
+    // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
+    float fM = RegFraction(saturate(rh.y), RdfCoverB(lat, 1));
+    float fH = RegFraction(saturate(rh.z), RdfCoverB(lat, 2));
 
     // ---- 3. genera
-    float deep = RegSmooth(0.0, REG_CapeDeepJ, cape) * moistMid;
+    // the free deep drive; an I11 force sets its own deep-convective state (dForce.zw; RegimeDiagnosis)
+    float deep = RegSmooth(0.0, REG_CapeDeepJ, cape) * moistMid * (1.0 - dForce.w) + dForce.z;
     float wOrg = max(0.0, (s.wMcsMid + s.wTcMid) / wf);
     float cbOrg = REG_CbOrgMax * RegSmooth(0.0, REG_WOrgE, wOrg);
     float cbFree = REG_CbFreeMax * deep * (1.0 - stable);
     float cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
-    float shallow = RegSmooth(-REG_ShallowSpanK, 0.0, bIndex) * (1.0 - stable) * wetLow;
-    float cu = REG_CuMax * shallow * (1.0 - cb);
     float ns = min(fM, fL) * RegSmooth(0.0, REG_WNsE, wM);
     float asA = (fM - ns) * RegSmooth(0.0, REG_WSheetE, wM);
     float ac = max(0.0, fM - ns - asA);
     float fLs = max(0.0, fL - ns);
+    // the low cloud's form: cumuliform where decoupled OR no inversion, D_form = 1 - (1 - D) S (P21C merge check; RegimeDiagnosis)
+    // the I11 force on the coupling sets the form too: (1 - w)(1 - S) + S (D - v) + v (RegimeDiagnosis)
+    float formCu = (1.0 - dForce.y) * (1.0 - stable) + stable * (decoupled - dForce.x) + dForce.x;
+    float cu = fLs * formCu * (1.0 - cb);
+    float fStrat = fLs * (1.0 - formCu);
     float stShare = REG_StShareMax * RegSmooth(REG_StLoK, REG_StHiK, eis);
-    float st = fLs * stShare, sc = fLs - st;
+    float st = fStrat * stShare, sc = fStrat - st;
     float cs = fH * RegSmooth(0.0, REG_WSheetE, wH);
     float cc = REG_CcShare * (fH - cs);
     float anvil = min(max(0.0, 1.0 - fH), REG_AnvilPerCb * cb);
@@ -954,9 +1068,9 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     // ---- 6. fog, regime scalars
     float2 w1 = s.wind[1];
     float windLowE = sqrt(w1.x * w1.x + w1.y * w1.y) / (speedFactor > 0.0 ? speedFactor : 1.0);
-    float fogAdv = water * RegSmooth(REG_FogRhLo, 1.0, rh.x) * RegSmooth(0.0, REG_FogWarmK, tAnom);
-    float fogFront = RegSmooth(REG_FogRhLo, 1.0, rh.x) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
-    float fogRad = (1.0 - water) * RegSmooth(REG_FogRadRhLo, 1.0, rh.x) * saturate(1.0 - fL - fM) * (1.0 - RegSmooth(0.0, REG_FogCalmE, windLowE)) * REG_FogNightShare;
+    float fogAdv = water * RegSmooth(REG_FogRhLo, 1.0, rhSfc) * RegSmooth(0.0, REG_FogWarmK, tAnom);
+    float fogFront = RegSmooth(REG_FogRhLo, 1.0, rhSfc) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
+    float fogRad = (1.0 - water) * RegSmooth(REG_FogRadRhLo, 1.0, rhSfc) * saturate(1.0 - fL - fM) * (1.0 - RegSmooth(0.0, REG_FogCalmE, windLowE)) * REG_FogNightShare;
     float fog = max(fogAdv, max(fogFront, fogRad));
     float vis = REG_ClearVisM * pow(REG_FogVisOnsetM / REG_ClearVisM, RegSmooth(0.0, 0.05, fog)) * pow(REG_FogVisDenseM / REG_FogVisOnsetM, fog);
     float cao = water * RegSmooth(0.0, 4.0, -tAnom);
@@ -979,7 +1093,7 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     o.halves[15] = up.x;
     o.halves[16] = up.y;
     o.halves[17] = t0 - 273.15;
-    o.halves[18] = RegWetBulbFreezingLevel(lat, hE, rh.x, rh.y, rh.z, tAnom, warmFront) / sv;
+    o.halves[18] = RegWetBulbFreezingLevel(lat, hE, rhSfc, rh.y, rh.z, tAnom, warmFront) / sv;
     o.halves[19] = eis;
     o.halves[20] = cape;
     o.halves[21] = rate;

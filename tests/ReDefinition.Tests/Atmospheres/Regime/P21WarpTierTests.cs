@@ -63,14 +63,19 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         public void TheMoistureTemplateIsTheCellListsLaw()
         {
             var rng = new Random(9);
+            SkeletonBody body = P19RdfTests.Kerbin().Body;
+            BodyWeather bw = body.RequiredWeather;
+            ClimateTable c = body.Climate;
             for (int s = 0; s < 5000; s++)
             {
                 double hE = rng.NextDouble() * 20000.0, water = rng.NextDouble() * 1.2 - 0.1, w = (rng.NextDouble() - 0.5) * 0.2, dry = rng.NextDouble() * 1.4 - 0.2;
-                double low = RdfReference.ClimateRh(hE + RdfReference.LevelRefM(0), water, w);
-                double mid = RdfReference.ClimateRh(Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, w) * (1.0 - Math.Max(0.0, Math.Min(1.0, dry)));
-                Assert.AreEqual(BitConverter.DoubleToInt64Bits(low), BitConverter.DoubleToInt64Bits(SkeletonMoisture.Low(hE, water, w)));
-                Assert.AreEqual(BitConverter.DoubleToInt64Bits(mid), BitConverter.DoubleToInt64Bits(SkeletonMoisture.Mid(hE, water, w, dry)));
-                double high = SkeletonMoisture.High(hE, water, w, dry);
+                double lat = Math.Asin(2.0 * rng.NextDouble() - 1.0);
+                double low = RdfReference.ClimateRh(bw, c, lat, hE + RdfReference.LevelRefM(0), water, w);
+                double mid = RdfReference.ClimateRh(bw, c, lat, Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), water, w)
+                             * (1.0 - Math.Max(0.0, Math.Min(1.0, dry)));
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(low), BitConverter.DoubleToInt64Bits(SkeletonMoisture.Low(bw, c, lat, hE, water, w)));
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(mid), BitConverter.DoubleToInt64Bits(SkeletonMoisture.Mid(bw, c, lat, hE, water, w, dry)));
+                double high = SkeletonMoisture.High(bw, c, lat, hE, water, w, dry);
                 Assert.IsTrue(high >= 0.0 && high <= RdfReference.RhClimMax, "high in range");
             }
         }
@@ -303,8 +308,10 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 WarpTierTexel.Diagnose(sk, snap, lat, lon, sc, o, 3000.0);
                 sk.Sample(snap, lat, lon, sc2, true);
                 double hE = Math.Max(0.0, sk.Body.HEffAt(lat, lon) * sk.Body.Sv), water = sk.Body.WaterAt(lat, lon), wf = sk.Body.WFactor;
-                double rl = SkeletonMoisture.Low(hE, water, sc2.W[0] / wf), rm = SkeletonMoisture.Mid(hE, water, sc2.W[1] / wf, sc2.DryMid);
-                double rh = SkeletonMoisture.High(hE, water, sc2.W[2] / wf, sc2.DryHigh);
+                BodyWeather bw = sk.Body.RequiredWeather;
+                ClimateTable c = sk.Body.Climate;
+                double rl = SkeletonMoisture.Low(bw, c, lat, hE, water, sc2.W[0] / wf), rm = SkeletonMoisture.Mid(bw, c, lat, hE, water, sc2.W[1] / wf, sc2.DryMid);
+                double rh = SkeletonMoisture.High(bw, c, lat, hE, water, sc2.W[2] / wf, sc2.DryHigh);
                 Assert.AreEqual((float)Math.Max(0.0, Math.Min(1.0, rl)), o["rh_low"], 1e-6, "rh low");
                 Assert.AreEqual((float)Math.Max(0.0, Math.Min(1.0, rm)), o["rh_mid"], 1e-6, "rh mid");
                 Assert.AreEqual((float)Math.Max(0.0, Math.Min(1.0, rh)), o["rh_high"], 1e-6, "rh high");
@@ -322,7 +329,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             StringAssert.Contains(comp, "#pragma kernel WarpTierI1");
             StringAssert.Contains(comp, "SkelRegime(0, pv, lat, lon, false)");
             StringAssert.Contains(comp, "SkelRegime(0, pv, lat, lon, true)");
-            StringAssert.Contains(comp, "RdfClimateRh(hE + RdfLevelRef(0), water, wL)");
+            StringAssert.Contains(comp, "RdfClimateRh(lat, hE + RdfLevelRef(0), water, wL)");
             StringAssert.Contains(inc, "if (warpTier)");
             StringAssert.Contains(inc, "_RegTierHeads[i]");
             StringAssert.Contains(map, "#pragma kernel AdvectMapNodes");

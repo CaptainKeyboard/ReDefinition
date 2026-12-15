@@ -16,6 +16,7 @@
 #pragma kernel RegimeI1
 #pragma kernel RegimeColumnCover
 #pragma kernel WarpTierI1
+#pragma kernel RegimeSkelProbe
 
 #include "RdfSkeleton.cginc"
 #include "RdfTraceCommon.cginc"
@@ -44,8 +45,9 @@ void RegimeI1(uint3 id : SV_DispatchThreadID)
     SkelRegimeOut s = SkelRegime(0, pv, lat, lon, false);
     float3 rh = saturate(_RegRh[t].xyz);
     // the I11 forced regimes active at the keyframe UT (I11Force.Apply)
-    RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s);
-    RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, float3(0.0, 0.0, 0.0), s, RDF_B(2), RDF_B(5),
+    float4 dForce = float4(0.0, 0.0, 0.0, 0.0);
+    RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s, dForce);
+    RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, dForce, s, RDF_B(2), RDF_B(5),
         RDF_B(4), RdfSteering(lat), _RegParams.x);
     RegStore(_RegI1, t, r);
 }
@@ -57,11 +59,11 @@ RWByteAddressBuffer _WarpI1;
 
 // the skeleton's moisture template (SkeletonMoisture.Low / Mid / High): the RDF start value at the level's height, mid and high times
 // (1 - the template's drying aloft); hE reference m, w reference m/s
-float3 WarpTemplateRh(float hE, float water, float wL, float wM, float wH, float dryMid, float dryHigh)
+float3 WarpTemplateRh(float lat, float hE, float water, float wL, float wM, float wH, float dryMid, float dryHigh)
 {
-    float low = RdfClimateRh(hE + RdfLevelRef(0), water, wL);
-    float mid = RdfClimateRh(max(RdfLevelRef(1), hE + RDF_LevelGroundClearE), water, wM) * (1.0 - saturate(dryMid));
-    float high = RdfClimateRh(max(RdfLevelRef(2), hE + RDF_LevelGroundClearE), water, wH) * (1.0 - saturate(dryHigh));
+    float low = RdfClimateRh(lat, hE + RdfLevelRef(0), water, wL);
+    float mid = RdfClimateRh(lat, max(RdfLevelRef(1), hE + RDF_LevelGroundClearE), water, wM) * (1.0 - saturate(dryMid));
+    float high = RdfClimateRh(lat, max(RdfLevelRef(2), hE + RDF_LevelGroundClearE), water, wH) * (1.0 - saturate(dryHigh));
     return float3(low, mid, high);
 }
 
@@ -78,10 +80,32 @@ void WarpTierI1(uint3 id : SV_DispatchThreadID)
     float sv = RDF_B(2);
     float wf = RDF_B(5) > 0.0 ? RDF_B(5) : 1.0;
     float hE = max(0.0, heff * sv);
-    float3 rh = WarpTemplateRh(hE, water, s.w[0] / wf, s.w[1] / wf, s.w[2] / wf, s.dryMid, s.dryHigh);
-    RegApplyForces(pv, RDF_B(0), wf, rh, s);
-    RegRecord r = RegDiagnose(lat, water, heff, rh, float3(0.0, 0.0, 0.0), s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x);
+    float3 rh = WarpTemplateRh(lat, hE, water, s.w[0] / wf, s.w[1] / wf, s.w[2] / wf, s.dryMid, s.dryHigh);
+    float4 dForce = float4(0.0, 0.0, 0.0, 0.0);
+    RegApplyForces(pv, RDF_B(0), wf, rh, s, dForce);
+    RegRecord r = RegDiagnose(lat, water, heff, rh, dForce, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x);
     RegStore(_WarpI1, t, r);
+}
+
+// THE SKELETON PROBE (P21C merge check item 3; test only): SkelRegime at _RegProbeIn[i] (lat, lon rad), i < _RegDispatch.y, for slot 0:
+// w[0..2], then the mid level's 12 probe terms (SkelRegimeOut.probe) -> _RegProbeOut[16 i ..]
+StructuredBuffer<float2> _RegProbeIn;
+RWStructuredBuffer<float> _RegProbeOut;
+
+[numthreads(64, 1, 1)]
+void RegimeSkelProbe(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _RegDispatch.y) return;
+    float2 ll = _RegProbeIn[id.x];
+    float lat = ll.x, lon = ll.y;
+    float3 pv = float3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat));
+    SkelRegimeOut s = SkelRegime(0, pv, lat, lon, false);
+    uint b = 16u * id.x;
+    _RegProbeOut[b] = s.w[0];
+    _RegProbeOut[b + 1u] = s.w[1];
+    _RegProbeOut[b + 2u] = s.w[2];
+    [unroll] for (int k = 0; k < 12; k++) _RegProbeOut[b + 3u + k] = s.probe[k];
+    _RegProbeOut[b + 15u] = 0.0;
 }
 
 StructuredBuffer<float> _RegColumnIn;

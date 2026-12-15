@@ -10,11 +10,13 @@ namespace ReDefinition.Atmospheres.Regime
     internal static class RegimeTexel
     {
         internal static void Diagnose(Skeleton.Skeleton sk, SkeletonSnapshot snap, double latRad, double lonRad, double rhLow, double rhMid, double rhHigh,
-            SkeletonSample scratch, I1Record o, double lvBodyM, double[] inCloudRate = null, I11Force[] forces = null)
+            SkeletonSample scratch, I1Record o, double lvBodyM, double[] inCloudRate = null, I11Force[] forces = null,
+            ReDefinition.Atmospheres.Moisture.ClimateTable climate = null)
         {
             SkeletonBody b = sk.Body;
             sk.Sample(snap, latRad, lonRad, scratch);
-            I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch);
+            double dValue = 0.0, dWeight = 0.0, eValue = 0.0, eWeight = 0.0;
+            I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch, ref dValue, ref dWeight, ref eValue, ref eWeight);
             double ue, un;
             sk.Catalogue.Steering.AtLatitude(latRad, out ue, out un);
             var x = new RegimeInput
@@ -22,6 +24,7 @@ namespace ReDefinition.Atmospheres.Regime
                 LatRad = latRad, LonRad = lonRad, Water = b.WaterAt(latRad, lonRad), HEffBodyM = b.HEffAt(latRad, lonRad),
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
                 SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = b.RequiredWeather,
+                ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, ForcedDeep = eValue, ForcedDeepWeight = eWeight, Climate = climate ?? b.Climate,
             };
             RegimeDiagnosis.Diagnose(ref x, o, inCloudRate);
         }

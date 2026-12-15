@@ -36,9 +36,18 @@ namespace ReDefinition.Atmospheres.Moisture
         private static readonly int IdDone = Shader.PropertyToID("_GridDone"), IdTc = Shader.PropertyToID("_GridTc");
         private static readonly int IdNodesRead = Shader.PropertyToID("_GridNodesRead");
         private static readonly int IdOut = Shader.PropertyToID("_RdfOut");
+        // the active-trajectory work lists (stream compaction, D-P21C-6 (C); the compute's header)
+        private static readonly int IdList = Shader.PropertyToID("_GridList"), IdListIn = Shader.PropertyToID("_GridListIn");
+        private static readonly int IdListOut = Shader.PropertyToID("_GridListOut"), IdListCount = Shader.PropertyToID("_GridListCount");
+        private static readonly int IdArgs = Shader.PropertyToID("_GridArgs"), IdListInit = Shader.PropertyToID("_GridListInit");
 
         private readonly ComputeShader cs;
-        private readonly int kRaster, kInit, kTrace, kUp;
+        private readonly int kRaster, kInit, kTrace, kUp, kListReset, kListArgs;
+        private readonly ComputeBuffer[] lists = new ComputeBuffer[2];
+        private ComputeBuffer listCount, listArgs;
+        private readonly int[] listParams = new int[4];
+        // the input list of the next trace dispatch; the generation the lists were reset for (-1: never)
+        private int listIn, listGeneration = -1;
         internal readonly RdfSchedule Schedule;
         internal readonly RdfGridSequencer Sequencer;
         internal readonly RdfGridHostCore Core;
@@ -99,7 +108,8 @@ namespace ReDefinition.Atmospheres.Moisture
         private static readonly int IdComp = Shader.PropertyToID("_RdfComp");
         private readonly Vector4[] compVec;
 
-        // _RdfComp of a body: (Magnus A, B, C, epsilon), (L_v, R_v, c_p, R_d), (g, kappa, T0, particle class)
+        // _RdfComp of a body: (Magnus A, B, C, epsilon), (L_v, R_v, c_p, R_d), (g, kappa, T0, particle class), (ice Magnus B, C, all-ice T,
+        // all-liquid T) (P21C-A2 F2: the one mixed-phase saturation reference)
         internal static Vector4[] CompVectors(SkeletonBody b)
         {
             CompositionTable a = b.RequiredWeather.Composition;
@@ -109,6 +119,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 new Vector4((float)k.MagnusAHpa, (float)k.MagnusB, (float)k.MagnusCK, (float)k.Epsilon),
                 new Vector4((float)k.LatentHeatJKg, (float)k.GasConstantJKgK, (float)a.Cp, (float)a.Rd),
                 new Vector4((float)a.G, (float)a.Kappa, (float)k.T0K, (float)k.Class),
+                new Vector4((float)k.IceMagnusB, (float)k.IceMagnusCK, (float)k.IceK, (float)k.MixTopK),
             };
         }
 
@@ -157,6 +168,13 @@ namespace ReDefinition.Atmospheres.Moisture
             kInit = cs.FindKernel("RdfGridInit");
             kTrace = cs.FindKernel("RdfGridTrace");
             kUp = cs.FindKernel("RdfGridUpsample");
+            kListReset = cs.FindKernel("RdfGridListReset");
+            kListArgs = cs.FindKernel("RdfGridListArgs");
+            for (int k = 0; k < 2; k++) lists[k] = new ComputeBuffer(RdfGrid.Trajectories, 4);
+            listCount = new ComputeBuffer(2, 4);
+            listCount.SetData(new uint[2]);
+            listArgs = new ComputeBuffer(3, 4, ComputeBufferType.IndirectArguments);
+            listArgs.SetData(new uint[] { 0, 1, 1 });
             Schedule = RdfSchedule.GridL0(b.St);
             Sequencer = new RdfGridSequencer(Schedule, rasterSlices, RdfGridSequencer.DefaultInitSlices, RdfGridSequencer.DefaultUpsampleSlices,
                 iterationBudget, maxIterations);
@@ -203,7 +221,8 @@ namespace ReDefinition.Atmospheres.Moisture
             get
             {
                 long b = 0;
-                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells })
+                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells,
+                             lists[0], lists[1], listCount, listArgs })
                     if (x != null) b += (long)x.count * x.stride;
                 for (int k = 0; k < RdfKeyframePlan.Held; k++) b += (long)outRh[k].count * outRh[k].stride;
                 return b / 1048576.0;
@@ -271,6 +290,16 @@ namespace ReDefinition.Atmospheres.Moisture
             cb.SetComputeIntParams(cs, IdDispatch, dispatchParams);
         }
 
+        // the work lists' roles: x the input list, y the output list, z the trajectory count
+        private void SetList(int inList, int outList)
+        {
+            listParams[0] = inList;
+            listParams[1] = outList;
+            listParams[2] = RdfGrid.Trajectories;
+            listParams[3] = 0;
+            cb.SetComputeIntParams(cs, IdList, listParams);
+        }
+
         private void OnFinishedRead(AsyncGPUReadbackRequest r)
         {
             readPending = false;
@@ -312,15 +341,37 @@ namespace ReDefinition.Atmospheres.Moisture
                     cb.DispatchCompute(cs, kInit, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
                     break;
                 case RdfGridStepKind.Trace:
+                    if (listGeneration != generation)
+                    {
+                        // the first trace dispatch after an Init: list 0 := every trajectory
+                        listIn = 0;
+                        SetList(0, 1);
+                        cb.SetComputeBufferParam(cs, kListReset, IdListInit, lists[0]);
+                        cb.SetComputeBufferParam(cs, kListReset, IdListCount, listCount);
+                        cb.SetComputeBufferParam(cs, kListReset, IdArgs, listArgs);
+                        cb.DispatchCompute(cs, kListReset, (RdfGrid.Trajectories + GroupSize - 1) / GroupSize, 1, 1);
+                        listGeneration = generation;
+                    }
                     BindCommon(kTrace);
-                    SetDispatch(key, s.First, s.Count, s.Budget);
+                    // the items come from the work list (its count by the indirect arguments), not from a first / count range
+                    SetDispatch(key, 0, 0, s.Budget);
+                    SetList(listIn, 1 - listIn);
                     cb.SetComputeBufferParam(cs, kTrace, IdStepBuf, steps);
                     cb.SetComputeBufferParam(cs, kTrace, IdRasterRead, raster);
                     cb.SetComputeBufferParam(cs, kTrace, IdTc, tc);
                     cb.SetComputeBufferParam(cs, kTrace, IdState, state);
                     cb.SetComputeBufferParam(cs, kTrace, IdNodes, nodes);
                     cb.SetComputeBufferParam(cs, kTrace, IdDone, done);
-                    cb.DispatchCompute(cs, kTrace, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
+                    cb.SetComputeBufferParam(cs, kTrace, IdListIn, lists[listIn]);
+                    cb.SetComputeBufferParam(cs, kTrace, IdListOut, lists[1 - listIn]);
+                    cb.SetComputeBufferParam(cs, kTrace, IdListCount, listCount);
+                    // only the active trajectories (the input list's count, by the indirect arguments)
+                    cb.DispatchCompute(cs, kTrace, listArgs, 0);
+                    // the next round's arguments from the output list's count; the input list's count := 0
+                    cb.SetComputeBufferParam(cs, kListArgs, IdListCount, listCount);
+                    cb.SetComputeBufferParam(cs, kListArgs, IdArgs, listArgs);
+                    cb.DispatchCompute(cs, kListArgs, 1, 1, 1);
+                    listIn = 1 - listIn;
                     break;
                 case RdfGridStepKind.Upsample:
                     BindCommon(kUp);
@@ -345,7 +396,9 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells }) if (b != null) b.Release();
+            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells,
+                         lists[0], lists[1], listCount, listArgs }) if (b != null) b.Release();
+            lists[0] = lists[1] = listCount = listArgs = null;
             column = columnAxes = columnCells = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
                 if (outRh[k] != null) outRh[k].Release();

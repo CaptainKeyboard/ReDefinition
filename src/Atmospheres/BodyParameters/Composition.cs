@@ -88,10 +88,21 @@ namespace ReDefinition.Atmospheres.BodyParameters
         internal readonly double MagnusAHpa, MagnusB, MagnusCK;
         // epsilon = M_condensable / M_dry air of the composition (the mixing ratio's factor)
         internal readonly double Epsilon;
+        // THE ONE SATURATION REFERENCE (P21C-A2 F2): the mixed-phase e_s = alpha e_liquid + (1 - alpha) e_ice, alpha = ((T - IceK) / (MixTopK
+        // - IceK))^2 clamped to 0..1, the ice branch a Magnus fit with the same A about T0 (IceMagnusB, IceMagnusCK). Water: ECMWF IFS
+        // documentation Cy49r1 Part IV eqs. 7.99 and 7.101, p. 136-137 (T_ice 250.16 K, T_0 273.16 K) and WMO-No. 8 (2018 prelim. ed.) Annex
+        // 4.B eq. 4.B.3 (ice: 22.46 / 272.62) [SRC]. A condensable without an ice branch carries its liquid fit there (e_ice = e_liquid).
+        internal readonly double IceMagnusB, IceMagnusCK, IceK, MixTopK;
 
         private Condensable(CondensableSpecies species, ParticleClass cls, CondensableSource source, bool hasValues, double molar, double latent,
-            double gas, double e0, double t0, double phase, double a, double b, double c, double eps)
+            double gas, double e0, double t0, double phase, double a, double b, double c, double eps, double iceB = double.NaN, double iceC = double.NaN,
+            double iceK = double.NaN, double mixTopK = double.NaN)
         {
+            bool ice = !double.IsNaN(iceB);
+            IceMagnusB = ice ? iceB : b;
+            IceMagnusCK = ice ? iceC : c;
+            IceK = ice ? iceK : t0 - 1.0;
+            MixTopK = ice ? mixTopK : t0;
             Species = species;
             Class = cls;
             Source = source;
@@ -112,7 +123,7 @@ namespace ReDefinition.Atmospheres.BodyParameters
         // former RegimeReference values); e_s(0 C) 6.112 hPa and the Magnus fit 6.112 / 17.67 / 243.5 (Bolton 1980, MWR 108, eq. 10; the
         // former RdfReference values, used below 0 C too, over water); epsilon 0.622 (textbook, Earth air); freezing 273.15 K.
         internal static readonly Condensable Water = new Condensable(CondensableSpecies.Water, ParticleClass.Water, CondensableSource.SurfaceEvaporation,
-            true, 0.018015, 2.5e6, 461.5, 6.112, 273.15, 273.15, 6.112, 17.67, 243.5, 0.622);
+            true, 0.018015, 2.5e6, 461.5, 6.112, 273.15, 273.15, 6.112, 17.67, 243.5, 0.622, 22.46, 272.62, 250.16, 273.16);
 
         // a named species without numbers yet (F10 brings them) [CLAUDE: class and source from P1-v3 2.9 / P2-v4 R33, VERIFY with F10]
         internal static Condensable Pending(CondensableSpecies species, ParticleClass cls, CondensableSource source)
@@ -126,6 +137,44 @@ namespace ReDefinition.Atmospheres.BodyParameters
         {
             double tc = tK - T0K;
             return MagnusAHpa * Math.Exp(MagnusB * tc / (tc + MagnusCK));
+        }
+
+        // the liquid share of the mixed-phase reference (IFS eq. 7.101)
+        internal double LiquidShare(double tK)
+        {
+            if (tK <= IceK) return 0.0;
+            if (tK >= MixTopK) return 1.0;
+            double u = (tK - IceK) / (MixTopK - IceK);
+            return u * u;
+        }
+
+        // THE ONE SATURATION REFERENCE (hPa): alpha e_liquid + (1 - alpha) e_ice (IFS eq. 7.99)
+        internal double SaturationRefHpa(double tK)
+        {
+            double tc = tK - T0K;
+            double ew = MagnusAHpa * Math.Exp(MagnusB * tc / (tc + MagnusCK));
+            double ei = MagnusAHpa * Math.Exp(IceMagnusB * tc / (tc + IceMagnusCK));
+            double a = LiquidShare(tK);
+            return a * ew + (1.0 - a) * ei;
+        }
+
+        // the float twin (RdfTraceCommon.cginc RdfEsRef)
+        internal float SaturationRefHpaF(float tK)
+        {
+            float tc = tK - (float)T0K;
+            float ew = (float)MagnusAHpa * (float)Math.Exp((float)MagnusB * tc / (tc + (float)MagnusCK));
+            float ei = (float)MagnusAHpa * (float)Math.Exp((float)IceMagnusB * tc / (tc + (float)IceMagnusCK));
+            float u = (tK - (float)IceK) / ((float)MixTopK - (float)IceK);
+            u = u < 0f ? 0f : (u > 1f ? 1f : u);
+            float a = u * u;
+            return a * ew + (1f - a) * ei;
+        }
+
+        // the saturation mixing ratio (kg/kg) at T (K) and p (hPa) on the one reference; floor: the denominator's lower bound (hPa)
+        internal double MixingRatioRef(double tK, double pHpa, double floor)
+        {
+            double es = SaturationRefHpa(tK);
+            return Epsilon * es / Math.Max(pHpa - (1.0 - Epsilon) * es, floor);
         }
 
         // the saturation mixing ratio (kg/kg) at T (K) and p (hPa); floor: the denominator's lower bound (hPa)

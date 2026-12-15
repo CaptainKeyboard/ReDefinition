@@ -698,6 +698,7 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     float wOro = 0.0;
     if ((flags & 2) != 0 && m < 2)
     {
+        // zero over sea; over land ramped in over one texel's height change (Skeleton.Sample, P21C merge check item 3)
         float hh = RdfHEffAt(lat, lon);
         if (hh > 0.0)
         {
@@ -706,7 +707,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
             float dhdy = (RdfHEffAt(lat + dLat, lon) - RdfHEffAt(lat - dLat, lon)) / (2.0 * texelM);
             float uE = sqrt(w1.x * w1.x + w1.y * w1.y) * Sh / St;
             float fr = uE / (SR_BruntE * hh * Sv);
-            wOro = min(1.0, fr) * (w1.x * dhdx + w1.y * dhdy);
+            float ramp = min(1.0, hh / (sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));
+            wOro = ramp * min(1.0, fr) * (w1.x * dhdx + w1.y * dhdy);
         }
     }
 

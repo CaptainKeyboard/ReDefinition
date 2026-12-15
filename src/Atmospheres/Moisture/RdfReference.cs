@@ -50,27 +50,83 @@ namespace ReDefinition.Atmospheres.Moisture
         // kept between h_eff and it
         internal const double TropopauseE = 11000.0;
         // D-MOD-1 G3: the saturation law is the body's CONDENSABLE's (Condensable: the Magnus fit about T0, epsilon; water = Bolton 1980 eq.
-        // 10, 6.112 / 17.67 / 243.5 hPa / - / K, used below 0 C too, over water; eps 0.622), mixing ratio q_s = eps e_s / (p - (1 - eps) e_s)
+        // 10, 6.112 / 17.67 / 243.5 hPa / - / K), mixing ratio q_s = eps e_s / (p - (1 - eps) e_s).
+        // THE ONE SATURATION REFERENCE (P21C-A2 F2; P21C-APPROACH2-CHECK 1.4): the RDF's condensation cap, its arrival RH, the start and
+        // surface tables and the closure all use the condensable's MIXED-PHASE e_s (Condensable.SaturationRefHpa: for water the IFS Cy49r1
+        // Part IV eqs. 7.99 / 7.101 blend of Bolton over water and WMO-No. 8 4.B.3 over ice between 250.16 and 273.16 K) [SRC]. Before A2 the
+        // RDF saturated over WATER at every temperature and so held air at RH_i up to ~1.8 at 205 K; real cirrus relaxes to RH_i ~1.0-1.14
+        // (Luo et al. 2012, J. Climate 25, p. 1343). No nucleation threshold above ice saturation is applied (none sourced here).
 
-        // ---- sources (P2-v4 4.0 point 2 "evaporation by surface type and air-sea difference") [CLAUDE]: inside the boundary layer (h_eff +
-        // 1 500 m, fading over 500 m) the parcel relaxes toward RH_eq x q_s with an e-folding time of one Earth-eq day; RH_eq 0.85 over
-        // water, 0.55 over land
-        internal const double BlDepthE = 1500.0, BlEdgeE = 500.0, EvapTauE = 86400.0, RhEqWater = 0.85, RhEqLand = 0.55;
+        // ---- sources (P2-v4 4.0 point 2 "evaporation by surface type and air-sea difference"). THE WELL-MIXED BOUNDARY LAYER (P21C;
+        // G3-COVER-SPLIT V2, G3-CHECK 4): inside the boundary layer the parcel's q relaxes toward the SURFACE air's q, RH_sfc x q_s(surface)
+        // (conserved q of a well-mixed layer: Wood 2012, MWR 140, p. 2383 "near-constant conserved variables, a near-dry adiabatic lapse rate
+        // below cloud"), RH_sfc from ClimateTable.SurfaceRh (NCEP-1 sigma 0.995 per band, ocean / land, deserts inside the land bands) [SRC].
+        // P21C-A2 F1: the source acts on the BOUNDARY-LAYER AIR MASS below z_i, the depth from ClimateTable.ZiE (per reference band and
+        // surface: the GNSS radio-occultation PBL climatology, see there), not a fixed 1 500 m. The level-0 parcel below z_i IS that air mass:
+        // its q is the sub-cloud mixed layer's q_BL; the vertical structure inside the layer (well mixed up to the LCL, the alpha_q drying from
+        // the LCL to z_i) is the diagnosis' (RegimeDiagnosis.BlColumn), so the level-0 "RH" in the environment column is no RH of a height and
+        // is never judged as one (the moisture gate reads the diagnosis' profile). The fade BlEdgeE above z_i [CLAUDE: a C1 edge]; the
+        // e-folding time EvapTauE [CLAUDE: one Earth-eq day; the bulk estimate z_i / (C_E U) = 1 500 m / (1.1e-3 x 7 m/s) ~ 2.3 days (C_E:
+        // Fairall et al. 1996, JGR 101, p. 3747) is of that order].
+        internal const double BlEdgeE = 500.0, EvapTauE = 86400.0;
+        // THE BULK MIXED-LAYER MOISTURE BUDGET OVER WATER (P21C-A2 step 2; D-P21C-3 (2); P21C-LOWCLOSURE-CHECK 4 (B)): z_i dq/dt = C_E U
+        // (SeaQsFactor q_s(SST) - q) + E (q_FT - q): the surface flux [SRC: Fairall et al. 1996, JGR 101, Eq. 2b and Eq. 3 (q_s = 0.98
+        // q_sat(T_s)); C_E "1.1 x 10-3 +- 15%" (p. 3750)] and the entrainment of free-tropospheric air at the BL top [SRC: Nuijens et al.
+        // 2015, JAMES 7, eq. 1-2, p. 1755, the mixed-layer budget dh/dt = E - M + w_h with E "<~ 1 cm s-1"; the VALUE EntrainmentE 0.5 cm/s
+        // is the middle of that range, CLAUDE]. U = the level-0 parcel's wind (reference m/s) [CLAUDE: the BL air mass' wind for the
+        // surface wind]; SST = the body column's sea-level temperature (GeneratorColumn, the game's daily mean; D-MOD-1 G2);
+        // q_FT = the climatological RH just above z_i (ClimateTable.StartRh at the pressure of the BL top) x q_s there [CLAUDE: the FT air
+        // the layer entrains]. Linear in q: rate k = (C_E U + E) / z_i, target q* = (C_E U SeaQsFactor q_s(SST) + E q_FT) / (C_E U + E). The
+        // surface-air RH is then an OUTPUT of the budget (judged by the probe's ocean surface-RH gate against SurfaceOceanPct). OVER LAND
+        // the table target with EvapTauE stays (no SST; named). A water share blends the two sources linearly in rate and flux.
+        // THE ENTRAINMENT VELOCITY IS FLUX-SCALED (D-P21C-5 (B); replaces the constant EntrainmentE 0.5 cm/s of the paragraph above): the
+        // zero-order-jump convective layer growing into a stratified column, E = (1 + 2A) B_0 / (N^2 z_i) [SRC: Tennekes 1973, J. Atmos.
+        // Sci. 30, 558-567: the flux-ratio closure -(w'b')_zi = A B_0 with A = 0.2 and the growth of a layer into stratification; the
+        // (1 + 2A) / (N^2 h) growth law is that model's quasi-steady solution (page not verified here)], with
+        //   B_0 = g (1/eps - 1) C_E U dq_ref, the surface buoyancy flux of the MOISTURE flux only (1/eps - 1 = 0.61 for water)
+        //   [CLAUDE simplification: the sensible-heat part g/T H/(rho c_p) is left out, since SST = the column's sea-level T gives no air-sea
+        //   temperature difference. Over tropical oceans (H ~10 W/m^2, LE ~100 W/m^2) it is of the same order as the moisture part
+        //   (~2.7e-4 vs ~2.0e-4 m^2/s^3, P21C-R6-CHECK 2), so B_0 and E are low by about a factor 2 there; the calibrated cover table
+        //   absorbs the level], dq_ref = SeaQsFactor q_s(SST) - the climatological sea-surface q (ClimateTable.SurfaceRh ocean) [CLAUDE:
+        //   the climatological deficit keeps the source linear in q, which the trace's affine composition needs],
+        //   N^2 = g / StratDzE ((T_2 / T_1) (p_1 / p_2)^kappa - 1), the body column's stratification over StratDzE above z_i [CLAUDE: one
+        //   kilometre], at least N2MinE [CLAUDE: N = 1e-3 1/s, a near-neutral column]. At that floor E reaches ~0.2 m/s (finite, harmless
+        //   under the exponential integration, but no physical value: a body with a near-dry-adiabatic column above z_i needs its own
+        //   closure; named for F10).
+        // E is proportional to U like the surface flux, so their ratio does not depend on the wind: a calm layer is not dried by a fixed E
+        // (P21C merge check item 1: the calm equatorial site's surface RH 0.58 at U = 0.8 m/s).
+        internal const double BulkCe = 1.1e-3, SeaQsFactor = 0.98, EntrainmentA = 0.2, StratDzE = 1000.0, N2MinE = 1e-6;
 
-        // ---- the start value q_clim(lat, surface type, z_E, skeleton w at the origin) [P2 109] [CLAUDE]: RH_clim = r_0 - drop z_E / 11 km
-        // + RhClimW tanh(w_E / RhClimW0E), clamped; r_0 0.80 over water, 0.65 over land
-        internal const double RhClimWater = 0.80, RhClimLand = 0.65, RhClimDrop = 0.40, RhClimW = 0.15, RhClimW0E = 0.02;
+        // the entrainment velocity E (reference m/s) of the flux-scaled closure (twins: RdfTraceFloat.Entrainment, HLSL RdfEntrainment):
+        // ce = C_E U, qs0 = q_s(SST), rhOcean = the climatological sea-surface RH (0..1), t1 / p1 the column at the BL top, t2 / p2 StratDzE
+        // higher (K, hPa)
+        internal static double Entrainment(BodyWeather bw, double ce, double qs0, double rhOcean, double ziE, double t1, double p1, double t2,
+            double p2)
+        {
+            CompositionTable a = bw.Composition;
+            double n2 = a.G / StratDzE * (t2 / t1 * Math.Pow(p1 / p2, a.Kappa) - 1.0);
+            if (n2 < N2MinE) n2 = N2MinE;
+            double dq = (SeaQsFactor - rhOcean) * qs0;
+            if (dq < 0.0) dq = 0.0;
+            double b0 = a.G * (1.0 / bw.Condensable.Epsilon - 1.0) * ce * dq;
+            return (1.0 + 2.0 * EntrainmentA) * b0 / (n2 * ziE);
+        }
+
+        // ---- the start value q_clim(lat, surface type, z_E, skeleton w at the origin) [P2 109]: RH_clim = the climatological RH at the
+        // reference pressure of z_E (ClimateTable.StartRh, NCEP-1 MAM+SON per band and level, ocean / land) [SRC] + RhClimW tanh(w_E /
+        // RhClimW0E) [CLAUDE: the origin's resolved ascent or descent, unchanged from P19], clamped [CLAUDE]
+        internal const double RhClimW = 0.15, RhClimW0E = 0.02;
         internal const double RhClimMin = 0.05, RhClimMax = 0.95;
 
         // ---- functions (double reference; the HLSL twin has the same operations in float)
 
-        // the environment's saturation mixing ratio (kg/kg) at (lat, zE) in the body's column (clamped to [0, TopE]) for its condensable
+        // the environment's saturation mixing ratio (kg/kg) at (lat, zE) in the body's column (clamped to [0, TopE]) for its condensable, on
+        // the one mixed-phase reference
         internal static double SaturationQ(BodyWeather w, double latRad, double zE)
         {
             GeneratorColumn c = w.Column;
             Condensable k = w.Condensable;
-            double tc = c.TemperatureK(latRad, zE) - k.T0K;
-            double es = k.MagnusAHpa * Math.Exp(k.MagnusB * tc / (tc + k.MagnusCK));
+            double es = k.SaturationRefHpa(c.TemperatureK(latRad, zE));
             double p = c.PressureHpa(latRad, zE);
             return k.Epsilon * es / (p - (1.0 - k.Epsilon) * es);
         }
@@ -81,37 +137,66 @@ namespace ReDefinition.Atmospheres.Moisture
             GeneratorColumn c = w.Column;
             Condensable k = w.Condensable;
             float t = c.TemperatureKF(lat, zE);
-            float tc = t - (float)k.T0K;
-            float es = (float)k.MagnusAHpa * Fm.Exp((float)k.MagnusB * tc / (tc + (float)k.MagnusCK));
+            float es = k.SaturationRefHpaF(t);
             float p = Fm.Exp(c.LnPressureF(lat, zE));
             return (float)k.Epsilon * es / (p - (1f - (float)k.Epsilon) * es);
         }
 
         // the boundary-layer weight 0..1 of a parcel at zE above a ground at hE (reference metres)
-        internal static double BoundaryLayerWeight(double zE, double hE)
+        // ziE the boundary layer's depth there (reference m above the ground, ClimateTable.ZiE)
+        internal static double BoundaryLayerWeight(double zE, double hE, double ziE)
         {
-            return 1.0 - SmoothStep(BlDepthE, BlDepthE + BlEdgeE, zE - hE);
+            return 1.0 - SmoothStep(ziE, ziE + BlEdgeE, zE - hE);
         }
 
-        // RH_eq of the surface below (water share 0..1)
-        internal static double EquilibriumRh(double water)
+        // THE BOUNDARY LAYER'S TABLE TARGET q (kg/kg): the surface air's q over a ground at hE (reference m), water share 0..1
+        internal static double SurfaceQ(BodyWeather bw, ClimateTable c, double latRad, double hE, double water)
         {
-            return RhEqLand + (RhEqWater - RhEqLand) * Clamp01(water);
+            return c.SurfaceRh(latRad, water) * SaturationQ(bw, latRad, hE < 0.0 ? 0.0 : hE);
+        }
+
+        // THE BOUNDARY LAYER'S SOURCE (P21C-A2 step 2): the reference rate k (1/s) and the target q* (kg/kg) of the bulk budget at a place
+        // over a ground at hE (reference m), water share 0..1, BL depth ziE (reference m above the ground), wind uE (reference m/s); the
+        // parcel's q relaxes as q_new = q* + (q - q*) exp(-beta k dt_ref)
+        internal static void BlSource(BodyWeather bw, ClimateTable c, double latRad, double hE, double water, double ziE, double uE, out double k,
+            out double qStar)
+        {
+            double w = water < 0.0 ? 0.0 : (water > 1.0 ? 1.0 : water);
+            double h = hE < 0.0 ? 0.0 : hE;
+            double zTop = h + ziE;
+            double pTop = bw.Column.PressureHpa(latRad, zTop);
+            double qFt = c.StartRh(latRad, pTop, w) * SaturationQ(bw, latRad, zTop);
+            double ce = BulkCe * uE;
+            double qs0 = SaturationQ(bw, latRad, 0.0);
+            double e = Entrainment(bw, ce, qs0, c.SurfaceRh(latRad, 1.0), ziE, bw.Column.TemperatureK(latRad, zTop), pTop,
+                bw.Column.TemperatureK(latRad, zTop + StratDzE), bw.Column.PressureHpa(latRad, zTop + StratDzE));
+            double kO = (ce + e) / ziE;
+            double fO = (ce * SeaQsFactor * qs0 + e * qFt) / ziE;
+            double kL = 1.0 / EvapTauE;
+            double fL = kL * SurfaceQ(bw, c, latRad, hE, 0.0);
+            k = w * kO + (1.0 - w) * kL;
+            // no wind over pure water: no surface flux and no entrainment, the layer keeps its q (k = 0, the target is never used)
+            qStar = k > 0.0 ? (w * fO + (1.0 - w) * fL) / k : 0.0;
         }
 
         // the start value's relative humidity at the origin: wE = the level's skeleton w there (reference m/s)
-        internal static double ClimateRh(double zE, double water, double wE)
+        internal static double ClimateRh(BodyWeather bw, ClimateTable c, double latRad, double zE, double water, double wE)
         {
-            double r0 = RhClimLand + (RhClimWater - RhClimLand) * Clamp01(water);
-            double r = r0 - RhClimDrop * zE / TropopauseE + RhClimW * Math.Tanh(wE / RhClimW0E);
+            double r = c.StartRh(latRad, bw.Column.PressureHpa(latRad, zE), water) + RhClimW * Math.Tanh(wE / RhClimW0E);
             return r < RhClimMin ? RhClimMin : (r > RhClimMax ? RhClimMax : r);
         }
 
-        // the arrival height (reference m above sea level) of level m over a ground at hE
-        internal static double ArrivalHeightE(int m, double hE)
+        // THE LOW LEVEL ARRIVES INSIDE THE BOUNDARY LAYER (P21C-A2 fix 1): the level-0 parcel is the BL air mass (BlEdgeE comment), so it
+        // arrives at BlArrivalShare x z_i above the ground [CLAUDE: the middle of the layer], not at a fixed h + 1 km. With the fixed height
+        // the parcel left the layer where z_i fell below 1 km (60-70 deg land, z_i 680 m) and the low cover switched from BL air to free-
+        // tropospheric air within a few degrees: a straight zonal edge near 60 N (P21C-A2 maps). Now the arrival moves continuously with z_i.
+        internal const double BlArrivalShare = 0.5;
+
+        // the arrival height (reference m above sea level) of level m over a ground at hE; ziE the BL depth there (ClimateTable.ZiE)
+        internal static double ArrivalHeightE(int m, double hE, double ziE)
         {
             double h = hE < 0.0 ? 0.0 : hE;
-            double z = m == 0 ? h + LevelRefM(0) : Math.Max(LevelRefM(m), h + LevelGroundClearE);
+            double z = m == 0 ? h + BlArrivalShare * ziE : Math.Max(LevelRefM(m), h + LevelGroundClearE);
             return z > TropopauseE ? TropopauseE : z;
         }
 

@@ -80,7 +80,7 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
     float R = RDF_B(0), Sv = RDF_B(2), St = RDF_B(3), tau = RDF_B(27);
     float3 p = float3(cos(latA) * cos(lonA), cos(latA) * sin(lonA), sin(latA));
     float lat = latA, lon = lonA;
-    float z = RdfArrivalZ(m, RdfHEffAt(lat, lon) * Sv);
+    float z = RdfArrivalZ(m, RdfHEffAt(lat, lon) * Sv, RdfZiE(lat, RdfWaterAt(lat, lon)));
     float qsArr = RdfQs(lat, z);
     float cC = 1.0, cA = 1.0, cB = 0.0;
     int n = _RdfDispatch.y;
@@ -108,7 +108,7 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         if (phase == 4)
         {
             // the start value at the origin (the last step's end stage)
-            float q0 = RdfClimateRh(z, RdfWaterAt(lat, lon), wvw * Sv / St) * RdfQs(lat, z);
+            float q0 = RdfClimateRh(lat, z, RdfWaterAt(lat, lon), wvw * Sv / St) * RdfQs(lat, z);
             q = min(cC, cA * q0 + cB);
             break;
         }
@@ -198,14 +198,20 @@ float RdfTraceLevel(float latA, float lonA, int m, int dbg)
         RdfLatLon(pm, latM, lonM);
         RdfLatLon(pn, latN, lonN);
         float hN = RdfHEffAt(latN, lonN) * Sv;
-        float zN = z - wvw * Sv * h;
-        zN = min(max(zN, max(hN, 0.0)), RDF_TropopauseE);
+        // P21C-A2 step 2: level 0 stays in the BL (RdfTrace)
+        float zN = m == 0 ? RdfArrivalZ(0, hN, RdfZiE(latN, RdfWaterAt(latN, lonN))) : min(max(z - wvw * Sv * h, max(hN, 0.0)), RDF_TropopauseE);
         float zMid = 0.5 * (z + zN);
         float hM = RdfHEffAt(latM, lonM) * Sv;
-        float beta = 1.0 - RdfSmooth(RDF_BlDepthE, RDF_BlDepthE + RDF_BlEdgeE, zMid - hM);
-        float a = exp(-beta * h / tau);
-        float rhEq = RDF_RhEqLand + (RDF_RhEqWater - RDF_RhEqLand) * saturate(RdfWaterAt(latM, lonM));
-        float b = (1.0 - a) * rhEq * RdfQs(latM, zMid);
+        float waterM = RdfWaterAt(latM, lonM);
+        int4 bandI;
+        float4 bandW;
+        RdfBandWeights(latM, bandI, bandW);
+        float zi = RdfZiEW(bandI, bandW, waterM);
+        float beta = 1.0 - RdfSmooth(zi, zi + RDF_BlEdgeE, zMid - hM);
+        float kBl, qStar;
+        RdfBlSourceW(latM, bandI, bandW, hM, waterM, zi, sqrt(wv.x * wv.x + wv.y * wv.y) / RDF_B(4), kBl, qStar);
+        float a = exp(-beta * kBl * St * h);
+        float b = (1.0 - a) * qStar;
         cB = cA * b + cB;
         cA = cA * a;
         p = pn;

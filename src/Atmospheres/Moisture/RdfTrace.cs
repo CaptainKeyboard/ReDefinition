@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ReDefinition.Atmospheres.Advection;
+using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.Skeleton;
 
 namespace ReDefinition.Atmospheres.Moisture
@@ -16,6 +17,12 @@ namespace ReDefinition.Atmospheres.Moisture
             out double zetaAbs);
         double WaterAt(double latRad, double lonRad);
         double HEffAt(double latRad, double lonRad);
+        // the body's climatological humidity tables (SkeletonBody.Climate; P21C)
+        ClimateTable Climate { get; }
+        // the body's speed factor (U = U_E SpeedFactor; SkeletonBody.SpeedFactor): the BL budget's surface flux needs the reference wind
+        double SpeedFactor { get; }
+        // the body's I6 weather record (column, condensable; SkeletonBody.RequiredWeather): the BL budget reads its column (P21C)
+        BodyWeather Weather { get; }
         // the environment's saturation mixing ratio (kg/kg) at reference height zE in the body's column (D-MOD-1 G2: RdfReference.SaturationQ
         // over the body's GeneratorColumn)
         double SaturationQ(double latRad, double zE);
@@ -42,8 +49,8 @@ namespace ReDefinition.Atmospheres.Moisture
     // the step's k2 when n = 1.
     // VERTICAL [CLAUDE, P19 choice C3]: the parcel's height z_E (reference m above sea level) is carried backward with the level's skeleton
     // w at the midpoint stage, z(t - h) = z(t) - w s_v h, kept between h_eff and the tropopause; the arrival height is the level's.
-    // MOISTURE (P2 4.0 point 2): start value q_clim at the origin; forward in time each interval relaxes q toward RH_eq q_s inside the
-    // boundary layer (source) and caps q at the environment's q_s at the newer node (condensation sink: lift beyond the saturation deficit,
+    // MOISTURE (P2 4.0 point 2): start value q_clim at the origin (RdfReference.ClimateRh, P21C); forward in time each interval relaxes q
+    // toward the surface air's q, RH_sfc q_s(surface), inside the boundary layer (source; the well-mixed layer, P21C) and caps q at the environment's q_s at the newer node (condensation sink: lift beyond the saturation deficit,
     // orographic lift through w and the h_eff floor); arrival humidity = the last-saturation value. The forward recursion q_n = min(qs_n,
     // a q_o + b) is composed BACKWARD in one pass as G(q) = min(C, A q + B) (G o min(c, .) gives C' = min(C, A c + B); G o (a q + b) gives
     // A' = A a, B' = A b + B), so the kernel needs no per-node storage.
@@ -98,10 +105,9 @@ namespace ReDefinition.Atmospheres.Moisture
             object sc = f.NewScratch();
             Vec3d p = FromLatLonRad(latArr, lonArr);
             double lat = latArr, lon = lonArr;
-            double z = RdfReference.ArrivalHeightE(m, f.HEffAt(lat, lon) * sv);
+            double z = RdfReference.ArrivalHeightE(m, f.HEffAt(lat, lon) * sv, f.Climate.ZiE(lat, f.WaterAt(lat, lon)));
             double qsArr = f.SaturationQ(lat, z);
             double cC = 1.0, cA = 1.0, cB = 0.0;
-            double tau = RdfReference.EvapTauE / st;
             double e1, n1, w1, zeta, e2, n2, w2, zz;
             for (int j = 0; j < sch.Steps; j++)
             {
@@ -186,15 +192,31 @@ namespace ReDefinition.Atmospheres.Moisture
                     double latN, lonN;
                     LatLon(pn, out latN, out lonN);
                     double hN = f.HEffAt(latN, lonN) * sv;
-                    double zN = z - w2 * sv * h;
-                    zN = Math.Max(zN, Math.Max(hN, 0.0));
-                    if (zN > RdfReference.TropopauseE) zN = RdfReference.TropopauseE;
-                    // the source over the interval, at the midpoint's surface and the mean height
+                    double zN;
+                    if (m == 0)
+                    {
+                        // P21C-A2 step 2: THE LEVEL-0 PARCEL STAYS IN THE BOUNDARY LAYER (it is the BL air mass): no vertical advection by
+                        // the level's w; terrain-following at its arrival share of z_i. BL air is replaced by FT air only through entrainment
+                        // (the budget's E term), not at the subsidence rate (Nuijens et al. 2015 eq. 1, p. 1755: dh/dt = E - M + w_h)
+                        zN = RdfReference.ArrivalHeightE(0, hN, f.Climate.ZiE(latN, f.WaterAt(latN, lonN)));
+                    }
+                    else
+                    {
+                        zN = z - w2 * sv * h;
+                        zN = Math.Max(zN, Math.Max(hN, 0.0));
+                        if (zN > RdfReference.TropopauseE) zN = RdfReference.TropopauseE;
+                    }
+                    // the source over the interval (the bulk mixed-layer budget, RdfReference.BlSource), at the midpoint's surface and the
+                    // mean height; the parcel's wind there in reference m/s; rates in body time (x s_t)
                     double zMid = 0.5 * (z + zN);
                     double hM = f.HEffAt(latM, lonM) * sv;
-                    double beta = RdfReference.BoundaryLayerWeight(zMid, hM);
-                    double a = Math.Exp(-beta * h / tau);
-                    double b = (1.0 - a) * RdfReference.EquilibriumRh(f.WaterAt(latM, lonM)) * f.SaturationQ(latM, zMid);
+                    double waterM = f.WaterAt(latM, lonM);
+                    double ziM = f.Climate.ZiE(latM, waterM);
+                    double beta = RdfReference.BoundaryLayerWeight(zMid, hM, ziM);
+                    double kBl, qStar;
+                    RdfReference.BlSource(f.Weather, f.Climate, latM, hM, waterM, ziM, Math.Sqrt(e2 * e2 + n2 * n2) / f.SpeedFactor, out kBl, out qStar);
+                    double a = Math.Exp(-beta * kBl * st * h);
+                    double b = (1.0 - a) * qStar;
                     cB = cA * b + cB;
                     cA = cA * a;
                     // diagnosis (P19 R3): per substep the step, its start age, the new node, the height before / after, the w used, q_s at
@@ -211,7 +233,7 @@ namespace ReDefinition.Atmospheres.Moisture
             double eo, no, wo, zo;
             f.Eval(sc, sch.Steps - 1, sch.Window, lat, lon, m, out eo, out no, out wo, out zo);
             r.Evaluations++;
-            double q0 = RdfReference.ClimateRh(z, f.WaterAt(lat, lon), wo * sv / st) * f.SaturationQ(lat, z);
+            double q0 = RdfReference.ClimateRh(f.Weather, f.Climate, lat, z, f.WaterAt(lat, lon), wo * sv / st) * f.SaturationQ(lat, z);
             double q = Math.Min(cC, cA * q0 + cB);
             r.Q = q;
             r.QsArrival = qsArr;
@@ -435,6 +457,12 @@ namespace ReDefinition.Atmospheres.Moisture
         public double WaterAt(double latRad, double lonRad) { return sk.Body.WaterAt(latRad, lonRad); }
 
         public double HEffAt(double latRad, double lonRad) { return sk.Body.HEffAt(latRad, lonRad); }
+
+        public ClimateTable Climate { get { return sk.Body.Climate; } }
+
+        public double SpeedFactor { get { return sk.Body.SpeedFactor; } }
+
+        public BodyWeather Weather { get { return sk.Body.RequiredWeather; } }
 
         public double SaturationQ(double latRad, double zE) { return RdfReference.SaturationQ(sk.Body.RequiredWeather, latRad, zE); }
     }

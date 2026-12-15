@@ -8,13 +8,12 @@ using R = ReDefinition.Atmospheres.Regime.RegimeReference;
 namespace ReDefinition.Atmospheres.Regime
 {
     // WHAT THE DIAGNOSIS OF ONE TEXEL READS (all at the keyframe UT): the place, the surface (P11 raster), the RDF arrival humidity per level
-    // (P19), the skeleton's fields (P18), the body's scale factors and the pattern velocity. RhSpread: the RH standard deviation inside the
-    // texel per level (the texel mean of the closure; 0 = the point closure); Deformation / DeformationAxis: the caller's (0 without).
+    // (P19), the skeleton's fields (P18), the body's scale factors and the pattern velocity. Deformation / DeformationAxis: the caller's (0
+    // without). (P21C: the texel's RH spread input is gone; the closure is the measured box-scale relation of Wood and Field 2000.)
     internal struct RegimeInput
     {
         internal double LatRad, LonRad, Water, HEffBodyM;
         internal double RhLow, RhMid, RhHigh;
-        internal double SpreadLow, SpreadMid, SpreadHigh;
         internal SkeletonSample Skeleton;
         // s_v, s_t; w = w_E WFactor and U = U_E SpeedFactor (SkeletonBody)
         internal double Sv, St, WFactor, SpeedFactor;
@@ -22,6 +21,12 @@ namespace ReDefinition.Atmospheres.Regime
         internal double Deformation, DeformationAxis;
         // the overlap rule's decorrelation length (body m; CoverUnion.DecorrelationLengthM)
         internal double LvBodyM;
+        // the I11 forces' decoupled share (I11Force.Apply): D = D (1 - weight) + value (0, 0 without a force)
+        internal double ForcedDecoupled, ForcedDecoupledWeight;
+        // the I11 forces' deep-convective state (I11Force.ForcedDeep): deep = deep_n (1 - weight) + value
+        internal double ForcedDeep, ForcedDeepWeight;
+        // the body's climatological tables (SkeletonBody.Climate; null: the reference tables)
+        internal ClimateTable Climate;
         // the body's I6 generator record (D-MOD-1: column G2, condensable and air G3; SkeletonBody.RequiredWeather)
         internal BodyWeather Weather;
     }
@@ -36,11 +41,12 @@ namespace ReDefinition.Atmospheres.Regime
     //  1. the column: the body's reference column (GeneratorColumn, A3 anchored at the game's surface temperature, D-MOD-1 G2) plus the skeleton's thermal anomaly near the surface and a
     //     warm-front nose aloft; pressure barometric. From it: T surface, the wet-bulb freezing level, EIS (Wood and Bretherton 2006 Eq. 4) with
     //     the free troposphere at 700 hPa under the weak temperature gradient, CAPE-equivalent (moist static energy, one layer).
-    //  2. level fractions f_low / f_mid / f_high = smoothstep(RHc, 1, RH) as the texel mean over the RH spread (CoverBudget, ported); over
-    //     water the low stratiform floor CF = 0.14 + 0.060 EIS of Wood and Bretherton (ocean stratus regions) times the BL wetness.
+    //  2. level fractions f_low / f_mid / f_high = Wood and Field 2000's box closure of q_t / q_s (mixed-phase q_s) (P21C); the low level's
+    //     ratio at the BL top from the RDF's well-mixed q lifted along the mixed-layer profile, diluted toward the free troposphere by the
+    //     decoupling degree of Wood and Bretherton 2004; the decoupled share D from the bulk latent heat flux (Bretherton and Wyant 1997).
     //  3. genera: high -> Cs (sheet share by w_high) / Cc / Ci (+ anvil cirrus from Cb); mid -> Ns (deep saturated ascent) / As (sheet) / Ac;
-    //     low -> Cb (free convection by CAPE and mid moisture; organised by the skeleton's MCS / squall / TC ascent) / Cu (shallow drive,
-    //     suppressed by stability) / St / Sc (the stable share).
+    //     low -> Cb (free convection by CAPE and mid moisture; organised by the skeleton's MCS / squall / TC ascent); the low closure's rest
+    //     -> Cu (decoupled share D) / St / Sc (coupled share, St by EIS).
     //  4. heights (EWH11 bases for the low genera), tau_E (HRW01 means), total cover by the shared overlap rule (OverlapRule).
     //  5. precipitation: stratiform condensation of the Ns ascent + Cb / Cu congestus in-cloud rates + Sc / St drizzle; type by Bourgouin's
     //     area method on the column; convective fraction.
@@ -64,6 +70,30 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         internal static double PressureHpa(BodyWeather w, double latRad, double zE) { return w.Column.PressureHpa(latRad, zE); }
+
+        // THE COLUMN RELATIVE HUMIDITY r = W / W* (Bretherton et al. 2004, p. 1519: the water vapour path over its saturation value) from the
+        // three level RHs at their heights z0 < z1 < z2 (reference m above sea level) over the ground hE: layer k reaches from the surface,
+        // the midpoints between the levels and the tropopause; W*_k = q_s,ref(T(z_k), p(z_k)) (p_lower - p_upper) [CLAUDE: three layers at
+        // the level heights; g cancels]. Twin: I1Regime.cginc RegColumnRh.
+        internal static double ColumnRh(BodyWeather w, double latRad, double tAnomK, double warmFront, double hE, double z0, double z1, double z2,
+            double rh0, double rh1, double rh2)
+        {
+            double top = RdfReference.TropopauseE;
+            double b1 = Math.Min(0.5 * (z0 + z1), top), b2 = Math.Min(0.5 * (z1 + z2), top);
+            double p0 = PressureHpa(w, latRad, hE), p1 = PressureHpa(w, latRad, b1), p2 = PressureHpa(w, latRad, b2), p3 = PressureHpa(w, latRad, top);
+            double s0 = QsRef(w, ColumnT(w, latRad, z0, tAnomK, warmFront), PressureHpa(w, latRad, z0)) * Math.Max(0.0, p0 - p1);
+            double s1 = QsRef(w, ColumnT(w, latRad, z1, tAnomK, warmFront), PressureHpa(w, latRad, z1)) * Math.Max(0.0, p1 - p2);
+            double s2 = QsRef(w, ColumnT(w, latRad, z2, tAnomK, warmFront), PressureHpa(w, latRad, z2)) * Math.Max(0.0, p2 - p3);
+            double sum = s0 + s1 + s2;
+            return sum > 0.0 ? (Clamp01(rh0) * s0 + Clamp01(rh1) * s1 + Clamp01(rh2) * s2) / sum : 0.0;
+        }
+
+        // the deep-convection moisture factor M(r) = min(1, P_d(r) / P_full) (RegimeReference.DeepRhSlope / DeepRhOnset / DeepRainFullMmDay;
+        // Bretherton et al. 2004 eq. 1 p. 1519 and p. 1521)
+        internal static double DeepMoisture(double r)
+        {
+            return Math.Min(1.0, Math.Exp(R.DeepRhSlope * (r - R.DeepRhOnset)) / R.DeepRainFullMmDay);
+        }
 
         // saturation mixing ratio (kg/kg) at T (K) and p (hPa): the body's condensable (water: Bolton 1980 eq. 10, RdfReference's form)
         internal static double Qs(BodyWeather w, double tK, double pHpa)
@@ -250,20 +280,93 @@ namespace ReDefinition.Atmospheres.Regime
             snow = 1.0 - r;
         }
 
-        // ---------------------------------------------------------------- the closure
+        // ---------------------------------------------------------------- the closure (P21C)
 
-        internal static double Fraction(int level, double rh)
+        // THE CLOSURE: cloud fraction of a box with total-water ratio r = q_t / q_s,ref (Wood and Field 2000 Eq. 3 form), the slope A the
+        // measured scale value, the threshold b the calibrated one of the height class and band (ClimateTable.CoverB, D-P21C-4)
+        internal static double Fraction(double r, double b)
         {
-            return Smooth(R.Rhc(level), 1.0, rh);
+            return 0.5 * (1.0 + Math.Tanh(R.ClosureA * (r - b)));
         }
 
-        // the texel mean of the closure over a uniform RH spread of standard deviation sd (5-point Gauss-Legendre, CoverBudget's form)
-        internal static double FractionMean(int level, double rh, double sd)
+        // q_s,ref (kg/kg) at T, p: THE ONE MIXED-PHASE SATURATION REFERENCE of the RDF and the closure (Condensable.SaturationRefHpa,
+        // P21C-A2 F2)
+        internal static double QsRef(BodyWeather w, double tK, double pHpa) { return w.Condensable.MixingRatioRef(tK, pHpa, 1e-3); }
+
+        // ---------------------------------------------------------------- the boundary layer (P21C)
+
+        // THE LCL (reference m above sea level) of surface air at (z0E, t0K) with q: the height where q_s along the dry adiabat
+        // (g / cp) from the surface equals q (bisection, 32 steps, over [z0E, z0E + LclSpanE])
+        internal static double Lcl(BodyWeather w, double latRad, double z0E, double t0K, double q)
         {
-            if (!(sd > 1e-6)) return Fraction(level, rh);
-            double h = 1.7320508075688772 * sd, sum = 0.0;
-            for (int i = 0; i < 5; i++) sum += R.GlW[i] * Fraction(level, Math.Min(1.0, Math.Max(0.0, rh + h * R.GlX[i])));
-            return 0.5 * sum;
+            double lo = 0.0, hi = R.LclSpanE;
+            double gcp = w.Composition.G / w.Composition.Cp;
+            if (QsRef(w, t0K, PressureHpa(w, latRad, z0E)) <= q) return z0E;
+            for (int i = 0; i < 32; i++)
+            {
+                double m = 0.5 * (lo + hi);
+                double qs = QsRef(w, t0K - gcp * m, PressureHpa(w, latRad, z0E + m));
+                if (qs > q) lo = m;
+                else hi = m;
+            }
+            return z0E + 0.5 * (lo + hi);
+        }
+
+        // THE BOUNDARY-LAYER COLUMN (P21C-A2 F1; P21C-APPROACH2-CHECK F1): z_i from the radio-occultation climatology (ClimateTable.ZiE);
+        // q well mixed (q_BL) from the ground up to the LCL (Wood 2012, MWR 140, p. 2383 "near-constant conserved variables ... below
+        // cloud"); from the LCL to z_i q falls linearly to q_BL + alpha_q (q_FT - q_BL) at z_i [the value at z_i: Wood and Bretherton 2004,
+        // J. Climate 17, Eq. 5, alpha_q blended by the decoupled share D as RegimeReference; the LINEAR shape between: CLAUDE]; q_FT above
+        // z_i. T: the column's (the box mean; fix 3 below).
+        // WHERE q_BL AND q_FT COME FROM: the RDF level-0 parcel arrives inside the layer (RdfReference.ArrivalHeightE, half of z_i) and IS
+        // the BL air mass: q_BL = its q; q_FT = the mid level's RH at z_i (the free troposphere above the inversion read from the mid level's
+        // RH, CLAUDE as before). (P21C-A2 fix 1: the former blend toward the surface q where z_i fell below a fixed 1 km arrival made a zonal
+        // edge near 60 N.)
+        internal struct BlColumn
+        {
+            internal BodyWeather W;
+            internal double LatRad, HE, T0K, TAnomK, WarmFront, ZiE, Z0E, ZLclE, QBl, QFt, AlphaQ, Decoupled;
+
+            // q_t (kg/kg) at zE (reference m above sea level)
+            internal double Q(double zE)
+            {
+                if (zE >= ZiE) return QFt;
+                double zc = Math.Min(ZLclE, ZiE);
+                if (zE <= zc || !(ZiE > zc)) return QBl;
+                return QBl + AlphaQ * (QFt - QBl) * (zE - zc) / (ZiE - zc);
+            }
+
+            // THE BOX-MEAN T (P21C-A2 fix 3): the column's temperature at every height. The mixed-layer parcel profile (dry adiabat to the
+            // LCL, moist adiabat above: Wood 2012 p. 2383) describes a SATURATED cloud-topped layer; using it for the box mean made r jump
+            // to ~1 as soon as the LCL fell below the evaluation height, i.e. a threshold in the cover's response to the RH (the forced Ns+Sc
+            // regime's edge step rose from 0.073 to 0.130, P20bForceTests; the same construction gave r(LCL) ~ 1 everywhere in F4).
+            // W&F's closure is on the box-mean q_t / q_s(T_box); the box-mean T is the column's.
+            internal double T(double zE) { return ColumnT(W, LatRad, zE, TAnomK, WarmFront); }
+
+            // r = q_t / q_s,ref at zE
+            internal double Ratio(double zE) { return Q(zE) / QsRef(W, T(zE), PressureHpa(W, LatRad, zE)); }
+
+            // the surface air's RH (on the one saturation reference)
+            internal double SurfaceRh { get { return Clamp01(QBl / QsRef(W, T0K, PressureHpa(W, LatRad, HE))); } }
+        }
+
+        // rhLow / rhMid the RDF arrivals (q / q_s,ref in the body's column), hE the ground, t0K the surface air, windE the surface wind
+        // (reference m/s), the coupling by the bulk latent heat flux (see RegimeReference "THE BOUNDARY LAYER")
+        internal static BlColumn Bl(BodyWeather w, ClimateTable climate, double latRad, double hE, double water, double t0K, double tAnomK, double warmFront,
+            double rhLow, double rhMid, double windE, double forcedD, double forcedDWeight)
+        {
+            var c = new BlColumn { W = w, LatRad = latRad, HE = hE, T0K = t0K, TAnomK = tAnomK, WarmFront = warmFront };
+            double ziDepth = climate.ZiE(latRad, water);
+            c.ZiE = hE + ziDepth;
+            c.Z0E = RdfReference.ArrivalHeightE(0, hE, ziDepth);
+            c.QBl = Clamp01(rhLow) * RdfReference.SaturationQ(w, latRad, c.Z0E);
+            c.QFt = Clamp01(rhMid) * QsRef(w, ColumnT(w, latRad, c.ZiE, tAnomK, warmFront), PressureHpa(w, latRad, c.ZiE));
+            c.ZLclE = Lcl(w, latRad, hE, t0K, c.QBl);
+            double p0 = PressureHpa(w, latRad, hE);
+            double lhf = p0 * 100.0 / (w.Composition.Rd * t0K) * w.Condensable.LatentHeatJKg * R.BulkCe * windE
+                         * Math.Max(0.0, R.SeaQsFactor * QsRef(w, t0K, p0) - c.QBl);
+            c.Decoupled = Smooth(R.LhfCoupledW, R.LhfDecoupledW, lhf) * (1.0 - forcedDWeight) + forcedD;
+            c.AlphaQ = R.AlphaQCoupled + (R.AlphaQDecoupled - R.AlphaQCoupled) * c.Decoupled;
+            return c;
         }
 
         // ---------------------------------------------------------------- the diagnosis
@@ -293,37 +396,62 @@ namespace ReDefinition.Atmospheres.Regime
             BodyWeather c = x.Weather;
             if (c == null || c.Column == null) throw new ArgumentException("the regime input has no body record with a column (BodyWeather)", "x");
 
-            // ---- 1. the column
+            // ---- 1. the column; the boundary layer (P21C-A2 F1); the surface air's RH from it feeds EIS, the convective index, the drizzle
+            // wetness, the freezing level's low part and fog (the level-0 RDF value is the BL air mass' q, not an RH of a height)
             double t0 = ColumnT(c, lat, hE, tAnom, warmFront);
-            double eis = Eis(c, lat, hE, t0, x.RhLow, tAnom, warmFront);
+            double sf = x.SpeedFactor > 0.0 ? x.SpeedFactor : 1.0;
+            double wind0E = Math.Sqrt(s.WindE[0] * s.WindE[0] + s.WindN[0] * s.WindN[0]) / sf;
+            BlColumn bl = Bl(c, x.Climate ?? ClimateTable.Reference, lat, hE, water, t0, tAnom, warmFront, x.RhLow, x.RhMid, wind0E, x.ForcedDecoupled,
+                x.ForcedDecoupledWeight);
+            double decoupled = bl.Decoupled;
+            double rhSfc = bl.SurfaceRh;
+            double eis = Eis(c, lat, hE, t0, rhSfc, tAnom, warmFront);
             double bIndex, cape;
-            Convective(c, lat, hE, t0, x.RhLow, tAnom, warmFront, out bIndex, out cape);
+            Convective(c, lat, hE, t0, rhSfc, tAnom, warmFront, out bIndex, out cape);
             double stable = Smooth(R.StableLoK, R.StableHiK, eis);
-            double wetLow = Smooth(R.BlMoistLo, R.BlMoistHi, x.RhLow);
-            double moistMid = Smooth(R.MidMoistLo, R.MidMoistHi, x.RhMid);
+            double wetLow = Smooth(R.BlMoistLo, R.BlMoistHi, rhSfc);
+            // the deep-convection moisture trigger on the column RH of the three RDF levels at their arrival heights (D-P21C-5 (A))
+            double ziArr = (x.Climate ?? ClimateTable.Reference).ZiE(lat, water);
+            double moistMid = DeepMoisture(ColumnRh(c, lat, tAnom, warmFront, hE, RdfReference.ArrivalHeightE(0, hE, ziArr),
+                RdfReference.ArrivalHeightE(1, hE, ziArr), RdfReference.ArrivalHeightE(2, hE, ziArr), x.RhLow, x.RhMid, x.RhHigh));
 
-            // ---- 2. level fractions
-            double fL = FractionMean(0, x.RhLow, x.SpreadLow);
-            double fM = FractionMean(1, x.RhMid, x.SpreadMid);
-            double fH = FractionMean(2, x.RhHigh, x.SpreadHigh);
-            double wb = Clamp01(R.WbA + R.WbB * eis) * wetLow * water;
-            if (wb > fL) fL = wb;
+            // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low on the boundary-layer column
+            // evaluated at the low level's height h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1: continuous in z_i;
+            // a fixed 1 km jumped from BL air to free-tropospheric air where z_i crossed it) [CLAUDE]
+            // THE CALIBRATED THRESHOLD per height class and band (D-P21C-4; ClimateTable.CoverB). (P21C-A2 round 3's EDMF updraft mode is
+            // removed: a_u2 0.002-0.015 per band changed the low class by +0.00-0.01, below the probe's noise, and after the calibration the
+            // threshold carries the low class.)
+            ClimateTable ct = x.Climate ?? ClimateTable.Reference;
+            double fL = Fraction(bl.Ratio(Math.Min(hE + RdfReference.LevelRefM(0), bl.ZiE - 1.0)), ct.CoverB(lat, 0));
+            // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
+            double fM = Fraction(Clamp01(x.RhMid), ct.CoverB(lat, 1));
+            double fH = Fraction(Clamp01(x.RhHigh), ct.CoverB(lat, 2));
 
             // ---- 3. genera
-            double deep = Smooth(0.0, R.CapeDeepJ, cape) * moistMid;
+            // the free deep drive; an I11 force sets its own deep-convective state (I11Force.ForcedDeep)
+            double deep = Smooth(0.0, R.CapeDeepJ, cape) * moistMid * (1.0 - x.ForcedDeepWeight) + x.ForcedDeep;
             double wOrg = Math.Max(0.0, (s.WMcs[1] + s.WTc[1]) / wf);
             double cbOrg = R.CbOrgMax * Smooth(0.0, R.WOrgE, wOrg);
             double cbFree = R.CbFreeMax * deep * (1.0 - stable);
             double cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
-            double shallow = Smooth(-R.ShallowSpanK, 0.0, bIndex) * (1.0 - stable) * wetLow;
-            double cu = R.CuMax * shallow * (1.0 - cb);
 
             double ns = Math.Min(fM, fL) * Smooth(0.0, R.WNsE, wM);
             double asA = (fM - ns) * Smooth(0.0, R.WSheetE, wM);
             double ac = Math.Max(0.0, fM - ns - asA);
             double fLs = Math.Max(0.0, fL - ns);
+            // THE LOW CLOUD'S FORM: cumuliform where the layer is decoupled (the flux criterion, Bretherton and Wyant 1997) OR has no
+            // inversion to hold a sheet (stability S = smoothstep(StableLoK, StableHiK, EIS): stratiform cloud needs the inversion, Klein and
+            // Hartmann 1993 / Wood and Bretherton 2006 as cited in P20B-CHECK A3.3 / C4); stratiform (St / Sc by EIS) in the rest:
+            // D_form = 1 - (1 - D) S. (P21C merge check item 1: with the flux criterion alone the calm equatorial layer, LHF 38 W/m2 at the
+            // field site, EIS 0.6 K, CAPE 1 200 J/kg, was called coupled and its low cloud drawn as 114 m flat Sc discs.)
+            // An I11 force on the coupling sets the form as it sets D (weight w, value v pre-multiplied): D_form = (1 - (1 - D_n) S)(1 - w) + v,
+            // with D = D_n (1 - w) + v written as (1 - w)(1 - S) + S (D - v) + v.
+            double fw = x.ForcedDecoupledWeight, fv = x.ForcedDecoupled;
+            double formCu = (1.0 - fw) * (1.0 - stable) + stable * (decoupled - fv) + fv;
+            double cu = fLs * formCu * (1.0 - cb);
+            double fStrat = fLs * (1.0 - formCu);
             double stShare = R.StShareMax * Smooth(R.StLoK, R.StHiK, eis);
-            double st = fLs * stShare, sc = fLs - st;
+            double st = fStrat * stShare, sc = fStrat - st;
             double cs = fH * Smooth(0.0, R.WSheetE, wH);
             double cc = R.CcShare * (fH - cs);
             double anvil = Math.Min(Math.Max(0.0, 1.0 - fH), R.AnvilPerCb * cb);
@@ -403,9 +531,9 @@ namespace ReDefinition.Atmospheres.Regime
 
             // ---- 6. fog (index 0..1), regime scalars
             double windLowE = Math.Sqrt(s.WindE[1] * s.WindE[1] + s.WindN[1] * s.WindN[1]) / (x.SpeedFactor > 0.0 ? x.SpeedFactor : 1.0);
-            double fogAdv = water * Smooth(R.FogRhLo, 1.0, x.RhLow) * Smooth(0.0, R.FogWarmK, tAnom);
-            double fogFront = Smooth(R.FogRhLo, 1.0, x.RhLow) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
-            double fogRad = (1.0 - water) * Smooth(R.FogRadRhLo, 1.0, x.RhLow) * Clamp01(1.0 - fL - fM) * (1.0 - Smooth(0.0, R.FogCalmE, windLowE)) * R.FogNightShare;
+            double fogAdv = water * Smooth(R.FogRhLo, 1.0, rhSfc) * Smooth(0.0, R.FogWarmK, tAnom);
+            double fogFront = Smooth(R.FogRhLo, 1.0, rhSfc) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
+            double fogRad = (1.0 - water) * Smooth(R.FogRadRhLo, 1.0, rhSfc) * Clamp01(1.0 - fL - fM) * (1.0 - Smooth(0.0, R.FogCalmE, windLowE)) * R.FogNightShare;
             double fog = Math.Max(fogAdv, Math.Max(fogFront, fogRad));
             double vis = R.ClearVisM * Math.Pow(R.FogVisOnsetM / R.ClearVisM, Smooth(0.0, 0.05, fog)) * Math.Pow(R.FogVisDenseM / R.FogVisOnsetM, fog);
             double cao = water * Smooth(0.0, 4.0, -tAnom);
@@ -428,7 +556,7 @@ namespace ReDefinition.Atmospheres.Regime
             o["u_p"] = (float)x.UpEast;
             o["v_p"] = (float)x.UpNorth;
             o["t_surface"] = (float)(t0 - 273.15);
-            o["freezing_level"] = (float)(WetBulbFreezingLevel(c, lat, hE, x.RhLow, x.RhMid, x.RhHigh, tAnom, warmFront) / x.Sv);
+            o["freezing_level"] = (float)(WetBulbFreezingLevel(c, lat, hE, rhSfc, x.RhMid, x.RhHigh, tAnom, warmFront) / x.Sv);
             o["eis"] = (float)eis;
             o["cape"] = (float)cape;
             o["precip_rate"] = (float)rate;

@@ -147,7 +147,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             double latMid = jetLat + (Hash.Draw(hg, 1) * 2.0 - 1.0) * T.CycloneLatScatter * c.Scale / a
                             - (c.HeadOnly ? 0.14 + 0.12 * Hash.Draw(hg, 34) : 0.0);
             double drift = Steering.PoleDriftMs * 0.5 * c.Life / a;
-            c.LatBirthAbs = DMath.Clamp(latMid - drift, T.CycloneLatMinDeg * SkeletonUnits.Deg, T.CycloneLatMaxDeg * SkeletonUnits.Deg);
+            double latMin = c.HeadOnly ? T.CutOffLatMinDeg : T.CycloneLatMinDeg;
+            c.LatBirthAbs = DMath.Clamp(latMid - drift, latMin * SkeletonUnits.Deg, T.CycloneLatMaxDeg * SkeletonUnits.Deg);
             double comb = DMath.TwoPi * (j + 0.5 + 0.6 * (Hash.Draw(hg, 0) - 0.5)) / n;
             c.LonBirth = DMath.WrapPi(comb + Reduce(Steering.PatternOmega * c.Tb));
             c.Empty = Hash.Draw(hg, 35) < T.CycloneEmptyShare;
@@ -420,7 +421,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     if (Hash.Draw(hg, 0) >= T.MigratoryHighShare) continue;
                     double scale = Body.BodyLength(T.CycloneScaleMinE * (0.8 + 0.4 * Hash.Draw(hg, 1)) * DMath.Exp(T.CycloneScaleSpread * Hash.Draw(hg, 2)));
                     double latMid = Belts.JetLatitude(Body, hs, tb + 0.5 * life) - (T.MigratoryHighLatOffsetDeg + 4.0 * (Hash.Draw(hg, 3) - 0.5)) * SkeletonUnits.Deg;
-                    double latB = DMath.Clamp(latMid - Steering.PoleDriftMs * 0.5 * life / a, T.CycloneLatMinDeg * SkeletonUnits.Deg, T.CycloneLatMaxDeg * SkeletonUnits.Deg);
+                    double latB = DMath.Clamp(latMid - Steering.PoleDriftMs * 0.5 * life / a, T.RigidBandHiDeg * SkeletonUnits.Deg, T.CycloneLatMaxDeg * SkeletonUnits.Deg);
                     double comb = DMath.TwoPi * (j + 1.0 + 0.2 * (Hash.Draw(hg, 4) - 0.5)) / n;
                     double lonB = DMath.WrapPi(comb + Reduce(Steering.PatternOmega * tb));
                     long id = IdOf(hg);

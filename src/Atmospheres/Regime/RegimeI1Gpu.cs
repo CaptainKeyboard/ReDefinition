@@ -129,6 +129,7 @@ namespace ReDefinition.Atmospheres.Regime
                 forceV[4 * k] = new Vector4((float)(cl * Math.Cos(f.LonRad)), (float)(cl * Math.Sin(f.LonRad)), (float)Math.Sin(f.LatRad), (float)f.RadiusM);
                 forceV[4 * k + 1] = new Vector4((float)f.RhLow, (float)f.RhMid, (float)f.RhHigh, (float)I11Force.EdgeShare);
                 forceV[4 * k + 2] = new Vector4((float)f.WLowE, (float)f.WMidE, (float)f.WHighE, 1f);
+                forceV[4 * k + 3] = new Vector4((float)f.ForcedDecoupled, (float)f.ForcedDeep, 0f, 0f);
             }
         }
 
@@ -243,6 +244,43 @@ namespace ReDefinition.Atmospheres.Regime
             Sequence.Dispatched();
             Dispatches++;
             return true;
+        }
+
+        // TEST ONLY (P21C merge check item 3): SkelRegime on the GPU at the given places (lat, lon rad) for the given packed slot (kernel
+        // RegimeSkelProbe); 16 floats per place: w[0..2], then SkelRegimeOut.probe[0..11], 0. Writes the slot buffer (the next Step needs a
+        // new pack) and reads back synchronously.
+        internal float[] ProbeSkeleton(float[] slotFloats, Vector2[] places)
+        {
+            int k = cs.FindKernel("RegimeSkelProbe");
+            var sv = new Vector4[RdfPackLayout.SlotFloat4];
+            for (int i = 0; i < sv.Length; i++) sv[i] = new Vector4(slotFloats[4 * i], slotFloats[4 * i + 1], slotFloats[4 * i + 2], slotFloats[4 * i + 3]);
+            slot.SetData(sv);
+            var output = new float[16 * places.Length];
+            using (var pin = new ComputeBuffer(Math.Max(1, places.Length), 8))
+            using (var pout = new ComputeBuffer(Math.Max(1, output.Length), 4))
+            {
+                pin.SetData(places);
+                cs.SetVectorArray(IdBody, bodyVec);
+                cs.SetVectorArray(IdDyn, dynVec);
+                cs.SetVectorArray(IdComp, compVec);
+                cs.SetInts(IdDispatch, 0, places.Length, 0, 0);
+                cs.SetBuffer(k, IdSlots, slot);
+                cs.SetBuffer(k, IdWater, water);
+                cs.SetBuffer(k, IdHEff, heff);
+                cs.SetBuffer(k, IdColumn, column);
+                cs.SetBuffer(k, IdColumnAxes, columnAxes);
+                cs.SetBuffer(k, IdColumnCells, columnCells);
+                cs.SetInt(IdColumnLat, columnLat);
+                cs.SetVector(IdColumnGrid, columnGrid);
+                cs.SetVector(IdColumnEnds, columnEnds);
+                cs.SetInt(IdColumnZ, columnZ);
+                cs.SetFloat(IdColumnTop, columnTop);
+                cs.SetBuffer(k, "_RegProbeIn", pin);
+                cs.SetBuffer(k, "_RegProbeOut", pout);
+                cs.Dispatch(k, (places.Length + GroupSize - 1) / GroupSize, 1, 1);
+                pout.GetData(output);
+            }
+            return output;
         }
 
         public void Dispose()

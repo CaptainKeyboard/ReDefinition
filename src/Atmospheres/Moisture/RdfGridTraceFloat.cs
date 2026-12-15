@@ -235,7 +235,7 @@ namespace ReDefinition.Atmospheres.Moisture
             s.Lat = latA;
             s.Lon = lonA;
             float h0 = Math.Max(HEff(latA, lonA) * Sv, 0f);
-            float z = m == 0 ? h0 + 1000f : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
+            float z = m == 0 ? h0 + (float)RdfReference.BlArrivalShare * ClimateTable.ZiF(latA, Water(latA, lonA)) : Math.Max(m == 1 ? 5000f : 9000f, h0 + (float)RdfReference.LevelGroundClearE);
             s.Z = Math.Min(z, (float)RdfReference.TropopauseE);
             s.QsArr = Qs(latA, s.Z);
             s.CC = 1f;
@@ -272,11 +272,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 Stage(steps[2 * j + 1] * lattice + rel, pe, m, out we, out wn, out wv, out zv);
                 if (phase == 4)
                 {
-                    float wat = Water(s.Lat, s.Lon);
-                    float r0 = (float)RdfReference.RhClimLand + (float)(RdfReference.RhClimWater - RdfReference.RhClimLand) * Fm.Clamp(wat, 0f, 1f);
-                    float rr = Fm.Clamp(r0 - (float)RdfReference.RhClimDrop * s.Z / (float)RdfReference.TropopauseE
-                                        + (float)RdfReference.RhClimW * Fm.Tanh(wv * Sv / St / (float)RdfReference.RhClimW0E),
-                        (float)RdfReference.RhClimMin, (float)RdfReference.RhClimMax);
+                    float rr = RdfTraceFloat.StartRh(body.RequiredWeather, s.Lat, s.Z, Water(s.Lat, s.Lon), wv, Sv, St);
                     float q = Math.Min(s.CC, s.CA * rr * Qs(s.Lat, s.Z) + s.CB);
                     s.Rh = q / s.QsArr;
                     s.Phase = PhaseDone;
@@ -364,14 +360,18 @@ namespace ReDefinition.Atmospheres.Moisture
                 LatLon(s.Pm, out latM, out lonM);
                 LatLon(pn, out latN, out lonN);
                 float hN = HEff(latN, lonN) * Sv;
-                float zN = s.Z - aw * Sv * h;
-                zN = Math.Min(Math.Max(zN, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
+                // P21C-A2 step 2: level 0 stays in the BL (RdfTrace)
+                float zN = m == 0 ? RdfTraceFloat.ArrivalZ0(hN, ClimateTable.ZiF(latN, Water(latN, lonN)))
+                    : Math.Min(Math.Max(s.Z - aw * Sv * h, Math.Max(hN, 0f)), (float)RdfReference.TropopauseE);
                 float zMid = 0.5f * (s.Z + zN);
                 float hM = HEff(latM, lonM) * Sv;
-                float beta = 1f - Fm.SmoothStep((float)RdfReference.BlDepthE, (float)(RdfReference.BlDepthE + RdfReference.BlEdgeE), zMid - hM);
-                float a = Fm.Exp(-beta * h / tau);
-                float rhEq = (float)RdfReference.RhEqLand + (float)(RdfReference.RhEqWater - RdfReference.RhEqLand) * Fm.Clamp(Water(latM, lonM), 0f, 1f);
-                float bb = (1f - a) * rhEq * Qs(latM, zMid);
+                float waterM = Water(latM, lonM);
+                float zi = ClimateTable.ZiF(latM, waterM);
+                float beta = 1f - Fm.SmoothStep(zi, zi + (float)RdfReference.BlEdgeE, zMid - hM);
+                float kBl, qStar;
+                RdfTraceFloat.BlSource(body.RequiredWeather, latM, hM, waterM, zi, Fm.Sqrt(awe * awe + awn * awn) / b[4], out kBl, out qStar);
+                float a = Fm.Exp(-beta * kBl * St * h);
+                float bb = (1f - a) * qStar;
                 s.CB = s.CA * bb + s.CB;
                 s.CA = s.CA * a;
                 s.P = pn;

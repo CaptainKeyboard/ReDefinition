@@ -54,6 +54,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return wind.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return wind.HEffAt(latRad, lonRad); }
+            public ClimateTable Climate { get { return wind.Climate; } }
+            public double SpeedFactor { get { return wind.SpeedFactor; } }
+            public ReDefinition.Atmospheres.BodyParameters.BodyWeather Weather { get { return wind.Weather; } }
             public double SaturationQ(double latRad, double zE) { return wind.SaturationQ(latRad, zE); }
         }
 
@@ -73,6 +76,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return f.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return f.HEffAt(latRad, lonRad); }
+            public ClimateTable Climate { get { return f.Climate; } }
+            public double SpeedFactor { get { return f.SpeedFactor; } }
+            public ReDefinition.Atmospheres.BodyParameters.BodyWeather Weather { get { return f.Weather; } }
             public double SaturationQ(double latRad, double zE) { return f.SaturationQ(latRad, zE); }
         }
 
@@ -219,6 +225,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             public double WaterAt(double latRad, double lonRad) { return d.WaterAt(latRad, lonRad); }
             public double HEffAt(double latRad, double lonRad) { return d.HEffAt(latRad, lonRad); }
+            public ClimateTable Climate { get { return d.Climate; } }
+            public double SpeedFactor { get { return d.SpeedFactor; } }
+            public ReDefinition.Atmospheres.BodyParameters.BodyWeather Weather { get { return d.Weather; } }
             public double SaturationQ(double latRad, double zE) { return d.SaturationQ(latRad, zE); }
         }
 

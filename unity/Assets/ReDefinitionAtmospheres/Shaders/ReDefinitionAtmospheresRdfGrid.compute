@@ -13,11 +13,23 @@
 //                    The key's raster index mod the ring is _GridDispatch.x; raster k (UT key - 600 k) is ring slot (x - k) mod _GridRing.
 //   RdfGridUpsample  item = grid-L0 texel: the manual bilinear of the four nodes on its face (1/9 density) per level -> _RdfOut. (CLEAN-1:
 //                    the pattern velocity u_p is no output; nothing read it, the regime pass computes RdfSteering itself.)
+// THE ACTIVE-TRAJECTORY WORK LISTS (P21C D-P21C-6 (C); stream compaction [SRC: Billeter, Olsson and Assarsson 2009, "Efficient stream
+// compaction on wide SIMD many-core architectures", HPG 2009, pp. 159-166; the SIMD work-distribution loss it removes: Aila and Laine 2009,
+// "Understanding the efficiency of ray traversal on GPUs", HPG 2009, pp. 145-149]): RdfGridTrace runs by DispatchIndirect over the indices
+// of list _GridList.x only (count in _GridListCount), and appends every trajectory still unfinished after its budget to list _GridList.y.
+// Before, every trace dispatch ran all trajectory slots: finished ones left their SIMD groups partly empty, and the cost followed the groups
+// with any active trajectory x the budget, not the active trajectories x the budget the sequencer assumes (rdf-grid-gates r5: 0.60 ms rounds).
+//   RdfGridListReset item = trajectory t: list _GridList.x := identity, its count := _GridList.z, the other count := 0, the indirect arguments
+//                    for the whole list (after every Init: a new keyframe or a restart)
+//   RdfGridListArgs  one thread: the indirect arguments for list _GridList.y's count; list _GridList.x's count := 0 (it is the next output)
+// The order inside a list is the order of the atomic appends; no result depends on it (every iteration a function of the stored state).
 // ARCS: RdfAtan2 only (shader lint).
 #pragma kernel RdfGridRaster
 #pragma kernel RdfGridInit
 #pragma kernel RdfGridTrace
 #pragma kernel RdfGridUpsample
+#pragma kernel RdfGridListReset
+#pragma kernel RdfGridListArgs
 
 #include "RdfSkeleton.cginc"
 #include "RdfTraceCommon.cginc"
@@ -58,6 +70,14 @@ RWStructuredBuffer<float> _GridNodes;
 StructuredBuffer<float> _GridNodesRead;
 RWStructuredBuffer<uint> _GridDone;
 RWStructuredBuffer<float4> _RdfOut;
+// the work lists: x the input list (0 / 1), y the output list, z the trajectory count (RdfGridListReset)
+int4 _GridList;
+StructuredBuffer<uint> _GridListIn;
+RWStructuredBuffer<uint> _GridListOut;
+// [0] list 0's count, [1] list 1's count
+RWStructuredBuffer<uint> _GridListCount;
+// the trace's indirect arguments (thread groups x, y, z)
+RWBuffer<uint> _GridArgs;
 
 // the cube faces in the P16 frame (z north): L0Cube's frames with (x, y, z) -> (x, z, y) (RdfGrid.FA / FE1 / FE2)
 static const float3 GR_A[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 0, 1), float3(0, 0, -1), float3(0, 1, 0), float3(0, -1, 0) };
@@ -340,7 +360,7 @@ void RdfGridInit(uint3 id : SV_DispatchThreadID)
     s.lat = latA;
     s.lon = lonA;
     float h0 = max(RdfHEffAt(latA, lonA) * Sv, 0.0);
-    s.z = min(m == 0 ? h0 + 1000.0 : max(m == 1 ? 5000.0 : 9000.0, h0 + RDF_LevelGroundClearE), RDF_TropopauseE);
+    s.z = RdfArrivalZ(m, h0, RdfZiE(latA, RdfWaterAt(latA, lonA)));
     s.qsArr = RdfQs(latA, s.z);
     s.cC = 1.0;
     s.cA = 1.0;
@@ -370,9 +390,9 @@ void RdfGridInit(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void RdfGridTrace(uint3 id : SV_DispatchThreadID)
 {
-    int i = (int)id.x;
-    if (i >= _GridDispatch.z) return;
-    int t = _GridDispatch.y + i;
+    // the item is entry id.x of the input work list (the active trajectories)
+    if (id.x >= _GridListCount[_GridList.x]) return;
+    int t = (int)_GridListIn[id.x];
     if (t >= 3 * GR_NODES) return;
     int m = t / GR_NODES;
     GrState s = GrLoad(t);
@@ -404,8 +424,7 @@ void RdfGridTrace(uint3 id : SV_DispatchThreadID)
         GrStage(st.y * lattice + rel, pe, m, wv, wvw, zv);
         if (phase == 4)
         {
-            float r0 = RDF_RhClimLand + (RDF_RhClimWater - RDF_RhClimLand) * saturate(RdfWaterAt(s.lat, s.lon));
-            float rr = clamp(r0 - RDF_RhClimDrop * s.z / RDF_TropopauseE + RDF_RhClimW * RdfTanh(wvw * Sv / St / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
+            float rr = RdfClimateRh(s.lat, s.z, RdfWaterAt(s.lat, s.lon), wvw * Sv / St);
             float q = min(s.cC, s.cA * rr * RdfQs(s.lat, s.z) + s.cB);
             rh = q / s.qsArr;
             done = true;
@@ -494,13 +513,20 @@ void RdfGridTrace(uint3 id : SV_DispatchThreadID)
         RdfLatLon(s.pm, latM, lonM);
         RdfLatLon(pn, latN, lonN);
         float hN = RdfHEffAt(latN, lonN) * Sv;
-        float zN = min(max(s.z - aww * Sv * h, max(hN, 0.0)), RDF_TropopauseE);
+        // P21C-A2 step 2: level 0 stays in the BL (RdfTrace)
+        float zN = m == 0 ? RdfArrivalZ(0, hN, RdfZiE(latN, RdfWaterAt(latN, lonN))) : min(max(s.z - aww * Sv * h, max(hN, 0.0)), RDF_TropopauseE);
         float zMid = 0.5 * (s.z + zN);
         float hM = RdfHEffAt(latM, lonM) * Sv;
-        float beta = 1.0 - RdfSmooth(RDF_BlDepthE, RDF_BlDepthE + RDF_BlEdgeE, zMid - hM);
-        float a = exp(-beta * h / tau);
-        float rhEq = RDF_RhEqLand + (RDF_RhEqWater - RDF_RhEqLand) * saturate(RdfWaterAt(latM, lonM));
-        float bb = (1.0 - a) * rhEq * RdfQs(latM, zMid);
+        float waterM = RdfWaterAt(latM, lonM);
+        int4 bandI;
+        float4 bandW;
+        RdfBandWeights(latM, bandI, bandW);
+        float zi = RdfZiEW(bandI, bandW, waterM);
+        float beta = 1.0 - RdfSmooth(zi, zi + RDF_BlEdgeE, zMid - hM);
+        float kBl, qStar;
+        RdfBlSourceW(latM, bandI, bandW, hM, waterM, zi, sqrt(aw.x * aw.x + aw.y * aw.y) / RDF_B(4), kBl, qStar);
+        float a = exp(-beta * kBl * St * h);
+        float bb = (1.0 - a) * qStar;
         s.cB = s.cA * bb + s.cB;
         s.cA = s.cA * a;
         s.p = pn;
@@ -526,7 +552,43 @@ void RdfGridTrace(uint3 id : SV_DispatchThreadID)
         _GridNodes[t] = rh;
         InterlockedAdd(_GridDone[0], 1);
     }
+    else
+    {
+        // still active after this dispatch's budget: into the next round's list
+        uint slot;
+        InterlockedAdd(_GridListCount[_GridList.y], 1u, slot);
+        _GridListOut[slot] = (uint)t;
+    }
     GrStore(t, s);
+}
+
+// ================================================================ the work lists (stream compaction; see the header)
+
+RWStructuredBuffer<uint> _GridListInit;
+
+[numthreads(64, 1, 1)]
+void RdfGridListReset(uint3 id : SV_DispatchThreadID)
+{
+    uint n = (uint)_GridList.z;
+    if (id.x < n) _GridListInit[id.x] = id.x;
+    if (id.x == 0)
+    {
+        _GridListCount[_GridList.x] = n;
+        _GridListCount[_GridList.y] = 0;
+        _GridArgs[0] = (n + 63u) / 64u;
+        _GridArgs[1] = 1u;
+        _GridArgs[2] = 1u;
+    }
+}
+
+[numthreads(1, 1, 1)]
+void RdfGridListArgs(uint3 id : SV_DispatchThreadID)
+{
+    uint n = _GridListCount[_GridList.y];
+    _GridArgs[0] = (n + 63u) / 64u;
+    _GridArgs[1] = 1u;
+    _GridArgs[2] = 1u;
+    _GridListCount[_GridList.x] = 0;
 }
 
 // ================================================================ RdfGridUpsample

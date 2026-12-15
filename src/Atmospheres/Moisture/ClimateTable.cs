@@ -1,0 +1,292 @@
+using System;
+
+namespace ReDefinition.Atmospheres.Moisture
+{
+    // THE CLIMATOLOGICAL HUMIDITY TABLES OF THE COVER PACKAGE (S0 P21C; D-REAL-1 (1)): the RDF start value at the trajectory origin and the
+    // boundary layer's surface relative humidity, as REFERENCE TABLES keyed by the reference quantities (|latitude| band, pressure of the
+    // reference column, surface type). A body reads them through SkeletonBody.Climate (body-parameter access; D-MOD-1 will key them per body,
+    // no body name appears here). Every value [SRC]:
+    //   NCEP/NCAR Reanalysis 1 long-term monthly means 1991-2020 (Kalnay et al. 1996, BAMS 77; NOAA PSL files
+    //   ncep.reanalysis.derived/pressure/rhum.mon.ltm.1991-2020.nc, variable rhum, levels 1000-300 hPa; surface/rhum.sig995.mon.ltm.1991-2020.nc;
+    //   mask ncep.reanalysis/surface/land.nc, land > 0.5), computed for P21C (script scratch rhclim.py, P21C-REPORT): MAM+SON mean (the
+    //   equinox form of P2 R17), cos-latitude area weights, 10-degree |lat| bands, hemispheres symmetrised (mean of N and S), ocean and land
+    //   separately. Pressure levels raw (below-ground points are the reanalysis' own extrapolation). Limitation named by the source: NCEP-1
+    //   humidity is a class-B variable, "the model also has a very strong influence on the analysis value" (Kalnay et al. 1996).
+    //   Cross-checks: ocean surface RH "mean of 0.8 and a standard deviation of 0.07" (Wood and Bretherton 2006, J. Climate 19, p. 6428);
+    //   "75%-80% over most oceans ... 70%-80% over most land areas except for deserts and high terrain, where RH is 30%-60%" (Dai 2006,
+    //   J. Climate 19, abstract p. 3589); subtropical 500 hPa zonal-mean RH 26 % (Galewsky et al. 2005 p. 3362, P14 T1-20): the table gives
+    //   29.1 % at 20-30 deg (all surfaces).
+    // HLSL twin: RdfTraceCommon.cginc RdfStartRh / RdfSurfaceRh (static const tables; P21C's define test compares every entry).
+    internal sealed class ClimateTable
+    {
+        internal const int Bands = 9, Levels = 8;
+        // the pressure levels (hPa) of the start-value table, surface first
+        internal static readonly double[] LevelHpa = { 1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0 };
+
+        // ON THE ONE SATURATION REFERENCE (P21C-A2 F2): every RH here is q / q_s,mix (Condensable.SaturationRefHpa). NCEP-1's rhum is RH over WATER
+        // (measured for A2, rhclim2.py: in the warm levels and at the tropical 300 hPa rhum equals the RH over water of the same LTM q and T
+        // within 1-2 %, the mixed-phase RH of them differs by +17 %); each monthly grid value is carried to the mixed-phase reference by
+        // e_w(T) / e_mix(T) of NCEP's monthly LTM air temperature at the same level (air.mon.ltm.1991-2020, air.sig995.mon.ltm.1991-2020),
+        // then averaged as before. This keeps NCEP's mean of RH: the RH of the LTM q and T instead is biased high by up to +9 % at 300 hPa
+        // 40-60 deg (rhclim2.py). Warm levels (T >= 273.16 K) are unchanged.
+        // start-value RH (%) [level, band] over ocean and land (MAM+SON, NCEP-1 rhum x e_w / e_mix)
+        internal static readonly double[] StartOceanPct =
+        {
+            81.464, 81.125, 80.938, 81.641, 85.129, 87.369, 88.072, 85.560, 82.217,
+            76.371, 74.987, 74.276, 76.397, 82.071, 86.792, 82.343, 73.268, 68.444,
+            68.982, 59.848, 52.948, 54.648, 62.676, 74.070, 76.380, 73.569, 73.657,
+            50.147, 38.911, 33.407, 41.892, 56.180, 69.674, 73.575, 72.720, 70.279,
+            42.634, 33.012, 30.445, 41.241, 57.372, 70.526, 73.169, 70.415, 64.910,
+            39.432, 30.369, 32.153, 46.623, 63.034, 72.485, 72.181, 68.814, 60.139,
+            36.186, 32.916, 40.417, 54.132, 65.078, 67.048, 61.268, 52.639, 40.463,
+            60.641, 57.599, 64.822, 73.118, 71.424, 57.598, 42.762, 29.583, 18.429,
+        };
+
+        internal static readonly double[] StartLandPct =
+        {
+            83.297, 57.838, 48.539, 57.327, 73.082, 85.589, 81.596, 72.481, 65.508,
+            74.741, 53.255, 45.435, 54.525, 70.082, 82.250, 78.111, 68.487, 61.289,
+            69.523, 51.452, 44.028, 50.613, 63.172, 73.467, 72.596, 67.174, 56.780,
+            63.417, 52.427, 41.562, 41.418, 52.296, 66.666, 65.536, 62.665, 51.638,
+            54.439, 43.140, 35.554, 38.525, 53.061, 68.269, 65.975, 57.458, 48.868,
+            48.149, 29.699, 27.717, 37.685, 55.776, 69.448, 66.736, 57.423, 48.400,
+            44.076, 27.667, 28.481, 41.369, 59.283, 67.583, 61.574, 48.367, 39.049,
+            62.786, 42.685, 42.352, 53.517, 62.522, 59.467, 41.521, 26.984, 16.645,
+        };
+
+        // near-surface RH (%) per band, sigma 0.995 (~40 m; NCEP-1 has no 2 m RH: its 2 m q is the lowest layer's), MAM+SON, x e_w / e_mix
+        // of air.sig995
+        internal static readonly double[] SurfaceOceanPct = { 80.910, 80.294, 79.815, 80.847, 84.632, 87.285, 88.896, 88.867, 87.911 };
+        internal static readonly double[] SurfaceLandPct = { 83.622, 57.888, 48.671, 57.754, 73.350, 86.174, 86.023, 78.867, 70.915 };
+
+        // THE BOUNDARY LAYER'S DEPTH z_i (m above the surface) per band, ocean / land (P21C-A2 F1), MAM+SON. Source: the NASA GES DISC
+        // GNSS radio-occultation PBL climatology GPSROZPBLS v2 (COSMIC + TerraSAR-X + KOMPSAT-5 + PAZ, 2006-2019, 2 x 2 deg seasonal, DOI
+        // 10.5067/DKDMKV7IOB1P; algorithm paper Kalmus et al. 2022, Remote Sens. Environ. 276, 113037). The gridded file needs an Earthdata
+        // login and was NOT reachable here, so the values are [SRC-FIG]: READ OFF Kalmus et al. 2022 Fig. 4 (p. 6, the product's MAM and
+        // SON maps) by inverting the Robinson projection and the colour bar per 2-degree cell, NCEP land mask (land > 0.5, cells whose
+        // +-2.5 deg neighbours are of one type), cos-lat band means, N and S averaged; digitising error ~+-30 m ocean, ~+-100 m land, land
+        // 10-30 deg slightly low (colour bar clips at 3 000 m). 70-90 deg: the 70-90 value for both bands. WHAT z_i IS: the height of the
+        // minimum of dN/dz, mostly the hydrolapse; over the trades the top of the decoupled trade-wind layer (Chan and Wood 2013, JGR 118,
+        // p. 12 428 para 34), i.e. the top of the whole BL including its cloud layer. Cross-check: "PBL depths are lowest (<1 km) over high
+        // latitudes and highest (~2 km) over the subtropics and tropical trades, with additional minima (~1.4 km) over the maritime
+        // continent and over the cold eastern subtropical oceans" (Chan and Wood 2013, p. 12 427 para 32). Known biases: high where the PBL
+        // is below 500 m; ship radiosondes 77 m higher on average (Kalmus et al. 2022, pp. 3-4, 7).
+        internal static readonly double[] ZiOceanM = { 1620.0, 1730.0, 1730.0, 1580.0, 1360.0, 1250.0, 1080.0, 700.0, 700.0 };
+        internal static readonly double[] ZiLandM = { 1770.0, 2400.0, 2200.0, 1740.0, 1500.0, 1320.0, 680.0, 380.0, 380.0 };
+
+        // THE CALIBRATED COVER THRESHOLD B of the one closure C = 0.5 (1 + tanh(A (r - B))) per height class (0 low, 1 mid, 2 high) and band,
+        // [class x Bands + band] (D-P21C-4: the closure is calibrated against CALIPSO-GOCCP; this AMENDS the rule "never a tuned critical RH"
+        // for P21C by owner decision). [SRC: CALIPSO-GOCCP v3.1.2 MAM+SON band means (P14-TARGETS T1-2) via the derivation script
+        // P21CCalibrateExplore]: the script inverts the closure per band and class so that the long-term mean cover in the GOCCP lidar view
+        // (P21CCoverExplore.LidarView) matches GOCCP, on its own sample (16 key UTs, seed 4242; the validation probe uses seed 2121). A (the
+        // slope, RegimeReference.ClosureA) stays the measured scale value; only the threshold is fitted. C1 across bands like every table
+        // here; the same value in every rate class. The derivation's start: W&F's 0.95 everywhere. THE TARGETS: the low threshold is fitted to
+        // GOCCP's TOTAL cover (attenuation-free), mid and high to the lidar-view mid and high cover; the lidar low is reported, not fitted
+        // (with HRW01's mean tau on every upper layer the emulated lidar sees no low cloud under any upper cloud; fitting it forced a total of
+        // 0.99 at 40-70 deg). Derivation run 2026-12-15 (p21c/cal_derivation_r7.txt, the script at 01d30cbe with B <= 1.30 low and B <= 1.00
+        // mid / high): largest residual 0.028 (14 iterations); the mid and high bounds 1.00 are active at 0-10 deg.
+        internal static readonly double[] CoverBDerived =
+        {
+            0.9395, 0.8283, 0.8110, 0.7695, 0.8710, 0.7881, 0.7315, 0.7415, 0.6408,
+            1.0000, 0.6432, 0.3000, 0.3122, 0.5430, 0.6094, 0.6774, 0.6251, 0.5088,
+            1.0000, 0.5459, 0.3402, 0.5089, 0.7001, 0.8378, 0.9566, 0.7389, 0.3000,
+        };
+
+        // this table's cover thresholds (the derived ones, or a candidate's during the derivation)
+        private readonly double[] coverB;
+
+        internal ClimateTable() : this(CoverBDerived) { }
+
+        // a table with candidate cover thresholds (the derivation script only)
+        internal ClimateTable(double[] coverThresholds)
+        {
+            if (coverThresholds == null || coverThresholds.Length != 3 * Bands) throw new ArgumentException("3 x " + Bands + " thresholds", "coverThresholds");
+            coverB = coverThresholds;
+        }
+
+        // the reference tables (Earth); D-MOD-1 keys them per body
+        internal static readonly ClimateTable Reference = new ClimateTable();
+
+        // THE ONE BODY-ACCESS KEY of every table here (P21C-A2 F8; P21C-APPROACH2-CHECK 4 "body-generic"): the tables are Earth's, keyed by
+        // the REFERENCE-EQUIVALENT latitude, i.e. the place in the reference circulation (Hadley cell, subtropical high, storm track) that a
+        // body latitude corresponds to. The skeleton builds its belts at the reference latitudes by construction (P2-v4 3 "belts ... are
+        // the dynamics reference's"), so for every body today this is |latitude|. D-MOD-1 redirects THIS function (and its HLSL twin
+        // RdfReferenceLat) when a body's belts move (another rotation rate: fraction of the Hadley width, distance from the jet); no other
+        // code here reads a latitude.
+        internal static double ReferenceLatitudeRad(double latRad) { return Math.Abs(latRad); }
+
+        internal static float ReferenceLatitudeRadF(float latRad) { return Math.Abs(latRad); }
+
+        // ---- lookups. IN THE REFERENCE LATITUDE: C1-CONTINUOUS (P21C-A2 fix 2): Catmull-Rom through the band centres (5, 15, ..., 85
+        // deg), the bands MIRRORED at the equator and the pole (band -1 = band 0, -2 = 1; 9 = 8, 10 = 7), so the value has zero slope at
+        // both (a zonal field symmetric about them) and no kink anywhere [CLAUDE: the interpolation; the band means are the sources']. The
+        // former linear-between-centres form, clamped beyond 5 and 85 deg, put slope breaks at every centre; where the RDF field is
+        // saturated (the Antarctic plateau) only these table functions of latitude remained and drew zonal stripes (P21C-A2 maps).
+        // Catmull-Rom may overshoot a band mean by a few per cent between steep neighbours (named). In pressure: linear between levels
+        // (clamped above 300 hPa and below 1000 hPa). Water share 0..1 blends land and ocean linearly.
+
+        // the four band indices and their Catmull-Rom weights at a reference latitude
+        internal struct BandW
+        {
+            internal int I0, I1, I2, I3;
+            internal double W0, W1, W2, W3;
+        }
+
+        internal static int MirrorBand(int k) { return k < 0 ? -1 - k : (k > Bands - 1 ? 2 * Bands - 1 - k : k); }
+
+        internal static BandW BandWeights(double latRad)
+        {
+            double x = ReferenceLatitudeRad(latRad) * 180.0 / Math.PI / 10.0 - 0.5;
+            double xc = x < -0.5 ? -0.5 : (x > Bands - 0.5 ? Bands - 0.5 : x);
+            int i = (int)Math.Floor(xc);
+            double t = xc - i, t2 = t * t, t3 = t2 * t;
+            return new BandW
+            {
+                I0 = MirrorBand(i - 1), I1 = MirrorBand(i), I2 = MirrorBand(i + 1), I3 = MirrorBand(i + 2),
+                W0 = 0.5 * (-t3 + 2.0 * t2 - t), W1 = 0.5 * (3.0 * t3 - 5.0 * t2 + 2.0), W2 = 0.5 * (-3.0 * t3 + 4.0 * t2 + t), W3 = 0.5 * (t3 - t2),
+            };
+        }
+
+        // a [band] table pair at the band weights (offset: the level's row start)
+        private static double Bands4(double[] ocean, double[] land, int offset, BandW b, double water)
+        {
+            return b.W0 * Blend(ocean, land, offset + b.I0, water) + b.W1 * Blend(ocean, land, offset + b.I1, water) + b.W2 * Blend(ocean, land, offset + b.I2, water)
+                   + b.W3 * Blend(ocean, land, offset + b.I3, water);
+        }
+
+        internal static void LevelWeights(double pHpa, out int l0, out int l1, out double t)
+        {
+            if (pHpa >= LevelHpa[0])
+            {
+                l0 = l1 = 0;
+                t = 0.0;
+                return;
+            }
+            for (int l = 1; l < Levels; l++)
+            {
+                if (pHpa >= LevelHpa[l])
+                {
+                    l0 = l - 1;
+                    l1 = l;
+                    t = (LevelHpa[l0] - pHpa) / (LevelHpa[l0] - LevelHpa[l1]);
+                    return;
+                }
+            }
+            l0 = l1 = Levels - 1;
+            t = 0.0;
+        }
+
+        private static double Blend(double[] ocean, double[] land, int i, double water)
+        {
+            double w = water < 0.0 ? 0.0 : (water > 1.0 ? 1.0 : water);
+            return land[i] + (ocean[i] - land[i]) * w;
+        }
+
+        // the climatological RH (0..1) at the reference pressure pHpa over a surface of water share `water`
+        internal double StartRh(double latRad, double pHpa, double water)
+        {
+            int l0, l1;
+            double tl;
+            BandW b = BandWeights(latRad);
+            LevelWeights(pHpa, out l0, out l1, out tl);
+            double a = Bands4(StartOceanPct, StartLandPct, l0 * Bands, b, water), c = Bands4(StartOceanPct, StartLandPct, l1 * Bands, b, water);
+            return 0.01 * (a + (c - a) * tl);
+        }
+
+        // the near-surface RH (0..1)
+        internal double SurfaceRh(double latRad, double water)
+        {
+            return 0.01 * Bands4(SurfaceOceanPct, SurfaceLandPct, 0, BandWeights(latRad), water);
+        }
+
+        // the boundary layer's depth z_i (reference m above the ground) over a surface of water share `water`
+        internal double ZiE(double latRad, double water)
+        {
+            return Bands4(ZiOceanM, ZiLandM, 0, BandWeights(latRad), water);
+        }
+
+        // the calibrated cover threshold B of height class cls (0 low, 1 mid, 2 high) at a latitude
+        internal double CoverB(double latRad, int cls)
+        {
+            BandW b = BandWeights(latRad);
+            int o = cls * Bands;
+            return b.W0 * coverB[o + b.I0] + b.W1 * coverB[o + b.I1] + b.W2 * coverB[o + b.I2] + b.W3 * coverB[o + b.I3];
+        }
+
+        // the float twin of the derived table (HLSL RdfCoverB)
+        internal static float CoverBF(float latRad, int cls)
+        {
+            BandWF b = BandWeightsF(latRad);
+            int o = cls * Bands;
+            return b.W0 * (float)CoverBDerived[o + b.I0] + b.W1 * (float)CoverBDerived[o + b.I1] + b.W2 * (float)CoverBDerived[o + b.I2]
+                   + b.W3 * (float)CoverBDerived[o + b.I3];
+        }
+
+        // ---- float twins (the HLSL's operations: float tables, the same weights in float)
+
+        internal struct BandWF
+        {
+            internal int I0, I1, I2, I3;
+            internal float W0, W1, W2, W3;
+        }
+
+        internal static BandWF BandWeightsF(float latRad)
+        {
+            float x = ReferenceLatitudeRadF(latRad) * (180f / Fm.Pi) / 10f - 0.5f;
+            float xc = Fm.Clamp(x, -0.5f, Bands - 0.5f);
+            int i = (int)Math.Floor(xc);
+            float t = xc - i, t2 = t * t, t3 = t2 * t;
+            return new BandWF
+            {
+                I0 = MirrorBand(i - 1), I1 = MirrorBand(i), I2 = MirrorBand(i + 1), I3 = MirrorBand(i + 2),
+                W0 = 0.5f * (-t3 + 2f * t2 - t), W1 = 0.5f * (3f * t3 - 5f * t2 + 2f), W2 = 0.5f * (-3f * t3 + 4f * t2 + t), W3 = 0.5f * (t3 - t2),
+            };
+        }
+
+        private static float Bands4F(double[] ocean, double[] land, int offset, BandWF b, float water)
+        {
+            float w = Fm.Clamp(water, 0f, 1f);
+            float v0 = (float)land[offset + b.I0] + ((float)ocean[offset + b.I0] - (float)land[offset + b.I0]) * w;
+            float v1 = (float)land[offset + b.I1] + ((float)ocean[offset + b.I1] - (float)land[offset + b.I1]) * w;
+            float v2 = (float)land[offset + b.I2] + ((float)ocean[offset + b.I2] - (float)land[offset + b.I2]) * w;
+            float v3 = (float)land[offset + b.I3] + ((float)ocean[offset + b.I3] - (float)land[offset + b.I3]) * w;
+            return b.W0 * v0 + b.W1 * v1 + b.W2 * v2 + b.W3 * v3;
+        }
+
+        internal static float ZiF(float latRad, float water) { return Bands4F(ZiOceanM, ZiLandM, 0, BandWeightsF(latRad), water); }
+
+        internal static float StartRhF(float latRad, float pHpa, float water)
+        {
+            int l0, l1;
+            float tl;
+            BandWF b = BandWeightsF(latRad);
+            LevelWeightsF(pHpa, out l0, out l1, out tl);
+            float a = Bands4F(StartOceanPct, StartLandPct, l0 * Bands, b, water), c = Bands4F(StartOceanPct, StartLandPct, l1 * Bands, b, water);
+            return 0.01f * (a + (c - a) * tl);
+        }
+
+        internal static float SurfaceRhF(float latRad, float water) { return 0.01f * Bands4F(SurfaceOceanPct, SurfaceLandPct, 0, BandWeightsF(latRad), water); }
+
+        internal static void LevelWeightsF(float pHpa, out int l0, out int l1, out float t)
+        {
+            if (pHpa >= (float)LevelHpa[0])
+            {
+                l0 = l1 = 0;
+                t = 0f;
+                return;
+            }
+            for (int l = 1; l < Levels; l++)
+            {
+                if (pHpa >= (float)LevelHpa[l])
+                {
+                    l0 = l - 1;
+                    l1 = l;
+                    t = ((float)LevelHpa[l0] - pHpa) / ((float)LevelHpa[l0] - (float)LevelHpa[l1]);
+                    return;
+                }
+            }
+            l0 = l1 = Levels - 1;
+            t = 0f;
+        }
+    }
+}
