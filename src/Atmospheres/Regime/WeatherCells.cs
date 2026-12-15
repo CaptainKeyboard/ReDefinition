@@ -184,8 +184,8 @@ namespace ReDefinition.Atmospheres.Regime
         // (Drive's rhLow is ClimateRh, clamped; the excess grows with RH). P21D: the drive is an expected value over the trigger's spread, so
         // the bound is RegimeDiagnosis.DeepDriveBound at that excess (ES <= P(trigger), M <= 1); a candidate whose bound lies below one
         // quantum can only get q = floor(D x Quantum) / Quantum = 0 and is rejected exactly as Drive would reject it (the list is unchanged bit
-        // for bit). The bound is taken 1e-6 below the quantum: both sides carry the A&S 7.1.26 CDF (|error| <= 1.5e-7) (P21D-DESIGN-CHECK
-        // F7). Returns false: q is 0.
+        // for bit). The bound is taken 1e-6 below the quantum: both sides carry the normal CDF of Hart 1968 algorithm 5666
+        // (RegimeDiagnosis.NormTail, verified to 1e-12) and rounding (P21D-DESIGN-CHECK F7). Returns false: q is 0.
         internal const double BoundMargin = 1e-6;
 
         // P21D T5 only: every candidate evaluated (the list must equal the pre-rejected one bit for bit)

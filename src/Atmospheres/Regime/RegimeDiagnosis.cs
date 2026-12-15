@@ -286,7 +286,7 @@ namespace ReDefinition.Atmospheres.Regime
             double k = di.CapePerJ;
             double rho = Math.Max(-R.TrigRhoMax, Math.Min(R.TrigRhoMax, s.Rho));
             double sc = s.Sh * Math.Sqrt(1.0 - rho * rho);
-            double rc =R.DeepRhOnset + Math.Log(R.DeepRainFullMmDay) / R.DeepRhSlope - r - s.Or;
+            double rc = R.DeepRhOnset + Math.Log(R.DeepRainFullMmDay) / R.DeepRhSlope - r - s.Or;
             double zc = s.Sr > 0.0 ? Math.Max(-R.TrigZMax, Math.Min(R.TrigZMax, rc / s.Sr)) : (rc >= 0.0 ? R.TrigZMax : -R.TrigZMax);
             double b1 = Math.Min(0.0, zc), b2 = Math.Max(0.0, zc);
             double sum = 0.0, trig = 0.0, mass = 0.0;

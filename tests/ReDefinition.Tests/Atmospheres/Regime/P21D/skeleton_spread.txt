@@ -10,3 +10,14 @@ Land Oh: -7000.6, -6687.4, -5056.1, -980.9, 1477.9, 2696.9, 2855.8, 988.7, 0.0
 Land Sh: 10566.3, 7287.4, 4474.6, 3504.5, 4417.3, 5915.7, 6728.1, 6914.9, 1431.0
 Land Or: -0.0212, -0.0616, -0.0908, -0.0909, -0.0581, -0.0345, -0.0333, -0.0146, 0.0000
 Land Sr: 0.0811, 0.1095, 0.0938, 0.0967, 0.1119, 0.1045, 0.0763, 0.0520, 0.0281
+# the generator's zonal mean of the trigger inputs per band (all surfaces), the P21D cause table's Kerbin row; same run definition,
+# re-run 2026-12-15 at 8a7c0d49 (P21D-CHECK D3), the lines above reproduced identically
+# band 0-10: mean Delta h 22646 J/kg, mean r 0.655, share Delta h > 0 0.9456
+# band 10-20: mean Delta h 3743 J/kg, mean r 0.520, share Delta h > 0 0.6581
+# band 20-30: mean Delta h -6918 J/kg, mean r 0.459, share Delta h > 0 0.1513
+# band 30-40: mean Delta h -13863 J/kg, mean r 0.520, share Delta h > 0 0.0017
+# band 40-50: mean Delta h -21771 J/kg, mean r 0.656, share Delta h > 0 0.0007
+# band 50-60: mean Delta h -25921 J/kg, mean r 0.742, share Delta h > 0 0.0005
+# band 60-70: mean Delta h -29170 J/kg, mean r 0.737, share Delta h > 0 0.0012
+# band 70-80: mean Delta h -32817 J/kg, mean r 0.642, share Delta h > 0 0.0002
+# band 80-90: mean Delta h -40268 J/kg, mean r 0.534, share Delta h > 0 0.0000

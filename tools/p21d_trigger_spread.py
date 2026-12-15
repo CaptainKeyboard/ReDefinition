@@ -167,6 +167,7 @@ def main():
     ok = zs < HIGH_GROUND
     # per (band, class) pooled sums over the 4 blocks: area, M_c - M_all, and the deviation moments
     S = {k: np.zeros((BANDS, 2)) for k in ("w", "oh", "or", "hh", "rr", "hr", "n")}
+    Z = {k: np.zeros(BANDS) for k in ("w", "h", "r")}
     for season, months in (("MAM", (3, 4, 5)), ("SON", (9, 10, 11))):
         dhs, rs = [], []
         for yr in years:
@@ -188,6 +189,10 @@ def main():
                 continue
             mh_all = dh_m[j][okj].mean()
             mr_all = r_m[j][okj].mean()
+            # the zonal (all-surface) mean of Delta h and r per band, cos weights (evidence for the P21D cause table; not in the table)
+            Z["w"][b] += wl
+            Z["h"][b] += wl * mh_all
+            Z["r"][b] += wl * mr_all
             for c, cls in enumerate((~land[j], land[j])):
                 m = okj & cls
                 if not m.any():
@@ -226,7 +231,9 @@ def main():
            "# area weight per band and class (ocean, land): " + "; ".join("%.3f/%.3f" % (S["w"][b, 0] / max(1e-9, S["w"][b].sum()), S["w"][b, 1] / max(1e-9, S["w"][b].sum())) for b in range(BANDS)),
            "# samples per band and class (ocean, land): " + "; ".join("%d/%d" % (S["n"][b, 0], S["n"][b, 1]) for b in range(BANDS)),
            table.rstrip("\n"),
-           "# table sha256 " + sha]
+           "# table sha256 " + sha,
+           "# zonal (all-surface) mean Delta h per band (J/kg): " + ", ".join("%.1f" % (Z["h"][b] / max(1e-300, Z["w"][b])) for b in range(BANDS)),
+           "# zonal (all-surface) mean r per band: " + ", ".join("%.4f" % (Z["r"][b] / max(1e-300, Z["w"][b])) for b in range(BANDS))]
     text = "\n".join(log) + "\n"
     print(text)
     if a.out:

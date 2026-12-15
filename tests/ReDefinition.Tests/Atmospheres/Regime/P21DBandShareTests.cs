@@ -20,6 +20,12 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     // section 2), "available for research (i.e., non-commercial) use". The authors wish to thank the World Wide Lightning Location Network
     // (http://wwlln.net), a collaboration among over 50 universities and institutions, for providing the lightning data used in this paper.
     // These numbers never enter shipped code or configuration.
+    // NAMED BIASES of the identification "thunder-hour share = alive-storm share" (P21D-DESIGN 1.2, P21D-DESIGN-CHECK section 2):
+    // (1) footprint x duration per storm assumed independent of latitude (large mid-latitude land MCS over-weight the extratropics);
+    // (2) SATURATION: a thunder hour is any grid box within 15 km of a stroke in that hour, so several storms within 15 km in one hour
+    // count once; this under-counts dense tropical clusters and biases the target's 0-10 share LOW (toward the extratropics); part of
+    // a model/target ratio above 1 at 0-10 can be this under-count. Neither is corrected; the bar is not changed by them.
+    // KNOWN-RED (owner D-P21D-6): the bar is missed by round 1 (cause: Kerbin's mean column, P21D-REPORT.md); follow-up package P21D-2.
     [TestClass]
     public class P21DBandShareTests
     {
