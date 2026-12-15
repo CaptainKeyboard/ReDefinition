@@ -86,8 +86,12 @@ namespace ReDefinition.Atmospheres.Regime
             return sum > 0.0 ? (Clamp01(rh0) * s0 + Clamp01(rh1) * s1 + Clamp01(rh2) * s2) / sum : 0.0;
         }
 
-        // the deep-convection moisture trigger M(r) (RegimeReference.DeepRhSlope / DeepRhOnset; Bretherton et al. 2004 eq. 1)
-        internal static double DeepMoisture(double r) { return 1.0 / (1.0 + Math.Exp(-R.DeepRhSlope * (r - R.DeepRhOnset))); }
+        // the deep-convection moisture factor M(r) = min(1, P_d(r) / P_full) (RegimeReference.DeepRhSlope / DeepRhOnset / DeepRainFullMmDay;
+        // Bretherton et al. 2004 eq. 1 p. 1519 and p. 1521)
+        internal static double DeepMoisture(double r)
+        {
+            return Math.Min(1.0, Math.Exp(R.DeepRhSlope * (r - R.DeepRhOnset)) / R.DeepRainFullMmDay);
+        }
 
         // saturation mixing ratio (kg/kg) at T (K) and p (hPa): the body's condensable (water: Bolton 1980 eq. 10, RdfReference's form)
         internal static double Qs(BodyWeather w, double tK, double pHpa)

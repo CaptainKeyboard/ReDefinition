@@ -72,13 +72,18 @@ namespace ReDefinition.Atmospheres.Regime
         // CAPE-equivalent = g (dT / T_m) x CapeDepthE, dT the surface parcel's excess over the saturated environment at the mid level after
         // the moist-adiabatic factor [CLAUDE: a one-layer estimate, named "equivalent"]
         internal const double CapeDepthE = 5000.0;
-        // deep convection: drive smoothstep(0, CapeDeepJ, CAPE) [CLAUDE] x the moisture trigger M(r) on the column relative humidity
-        // r = W / W* (RegimeDiagnosis.ColumnRh): M = 1 / (1 + exp(-a (r - r_d))), the logistic whose odds are Bretherton et al.'s daily
-        // precipitation in units of the wet-day rain 1 mm/day, M = P_d / (P_d + 1 mm/day) with P_d = exp[a (r - r_d)] mm/day.
-        // [SRC] Bretherton, Peters and Back 2004, J. Climate 17, 1517-1528, eq. (1) p. 1519 (daily SSM/I tropical oceans 1998-2001):
-        // a_d = 15.6, r_d = 0.603 (P_d = 1 mm/day at r = r_d). [SRC convention] 1 mm/day = the wet-day threshold (ETCCDI R1mm).
-        // (D-P21C-5 (A): replaces the unsourced smoothstep(0.3, 0.8, RH_mid).)
-        internal const double CapeDeepJ = 1500.0, DeepRhSlope = 15.6, DeepRhOnset = 0.603;
+        // deep convection: drive smoothstep(0, CapeDeepJ, CAPE) [CLAUDE] x the moisture factor M(r) on the column relative humidity
+        // r = W / W* (RegimeDiagnosis.ColumnRh), PROPORTIONAL to the source's own quantity, the mean daily rain of a column at r:
+        //   M = min(1, P_d(r) / P_full), P_d = exp[a_d (r - r_d)] mm/day.
+        // [SRC] Bretherton, Peters and Back 2004, J. Climate 17, 1517-1528: eq. (1) p. 1519, a_d = 15.6, r_d = 0.603 (bin-mean daily
+        // SSM/I rain over 2.5 deg ocean boxes, 20S-20N, 1998-2001); P_full = 8 mm/day, their "heavily precipitating" days (p. 1521: "days
+        // with P exceeding 8 mm day-1 ... should typically have 0.75 < W/W* < 0.8"; also p. 1518, Fig. 1, the regions above 8 mm/day): a
+        // column of a heavily precipitating day is a FULL-DENSITY deep-convective column (D = 1 = ObjectsPerDomain) [CLAUDE: that
+        // identification]. M = 1 from r = r_d + ln(8) / a_d = 0.736.
+        // [CLAUDE] the law is applied beyond its fit: over land, at every latitude, and on the RDF / template column RH of this body.
+        // (D-P21C-5 (A) / D-P21C-7: replaces the unsourced smoothstep(0.3, 0.8, RH_mid) and then the [CLAUDE] mapping P_d / (P_d + 1 mm/day),
+        // which saturated: 1 399 of 1 902 alive cells at drive > 0.75, P21C-R6-CHECK 1.)
+        internal const double CapeDeepJ = 1500.0, DeepRhSlope = 15.6, DeepRhOnset = 0.603, DeepRainFullMmDay = 8.0;
         // the cumulus top's span by the buoyancy index K (CuDepthSpanE x smoothstep(-ShallowSpanK, ShallowSpanK, index)) and the low level's
         // wetness smoothstep(BlMoistLo, BlMoistHi, RH_low) of the drizzle rate [CLAUDE]. (P21C: the cumulus AMOUNT is the decoupled share of
         // the closure's low cloud; the former drive CuMax x smoothstep(-ShallowSpanK, 0, index) x (1 - S) x wetness is gone.)

@@ -86,9 +86,9 @@ namespace ReDefinition.Atmospheres.Moisture
         // 0.99 at 40-70 deg). Derivation run 2026-12-14 (p21c/cal_derivation.txt): largest residual 0.025 (mid 20-30 deg, the floor 0.30).
         internal static readonly double[] CoverBDerived =
         {
-            0.9390, 0.8299, 0.8108, 0.7696, 0.8710, 0.7881, 0.7315, 0.7415, 0.6408,
-            1.0000, 0.6407, 0.3000, 0.3122, 0.5430, 0.6094, 0.6774, 0.6251, 0.5088,
-            1.0000, 0.5442, 0.3404, 0.5089, 0.7001, 0.8378, 0.9566, 0.7389, 0.3000,
+            0.9395, 0.8283, 0.8110, 0.7695, 0.8710, 0.7881, 0.7315, 0.7415, 0.6408,
+            1.0000, 0.6432, 0.3000, 0.3122, 0.5430, 0.6094, 0.6774, 0.6251, 0.5088,
+            1.0000, 0.5459, 0.3402, 0.5089, 0.7001, 0.8378, 0.9566, 0.7389, 0.3000,
         };
 
         // this table's cover thresholds (the derived ones, or a candidate's during the derivation)

@@ -24,16 +24,18 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     // THE SAMPLE: its own (seed 4242, 16 key UTs, 60 area-uniform points per band and hemisphere), not the validation probe's (seed 2121).
     // The RDF field does not depend on B, so its texel RH is computed once; each evaluation reruns only the diagnosis and the lidar view.
     // THE INVERSION: damped Newton on the band means, the slope per class from a finite difference (all bands of the class moved by dB),
-    // the cross-class coupling (attenuation of the lidar by higher layers) by iterating; steps <= 0.1, B in [0.30, 1.00]; ends at a largest
+    // the cross-class coupling (attenuation of the lidar by higher layers) by iterating; steps <= 0.1, B in [0.30, 1.30] (low) / [0.30, 1.00] (mid, high); ends at a largest
     // error <= 0.005 or after MaxIter. Output: the console and P21C_CAL_OUT (the table as C# and HLSL lines, the per-band residuals).
     [TestClass]
     public class P21CCalibrateExplore
     {
         private const int Keys = 16, PerBand = 60, Bands = 9, MaxIter = 14, Seed = 4242;
-        // BMax 1.00 (D-P21C-5 round): B is the box-mean ratio at which half the box is cloudy; above 1 a saturated box would stay mostly
-        // clear (the 1.30 bound let the 0-10 deg mid threshold run to 1.30 once the tropical Cb filled the lidar mid, removing Ns / As / Ac
-        // there and breaking the I11 Ns + Sc regime)
-        private const double DB = 0.02, StepMax = 0.1, BMin = 0.30, BMax = 1.00, Damp = 0.8;
+        // THE UPPER BOUND PER CLASS (D-P21C-5 / D-P21C-7): B is the box-mean ratio q_t / q_s at which half the box is cloudy. For a
+        // SYMMETRIC sub-box distribution that is B = 1, so for the stratiform MID and HIGH classes (As / Ns / Ac, Cs / Cc / Ci) B <= 1.00 is
+        // the bound [CLAUDE: near-symmetric PDFs]; the LOW class keeps 1.30 (positively skewed shallow-cumulus PDFs put the median below the
+        // mean, B > 1 possible: Tompkins 2002 beta PDF, as P21C-R6-CHECK 3 notes). (The 1.30 bound for all classes let the 0-10 deg mid
+        // threshold run to 1.30 once the tropical Cb filled the lidar mid: no Ns / As / Ac there, the I11 Ns + Sc force test broke.)
+        private const double DB = 0.02, StepMax = 0.1, BMin = 0.30, BMaxLow = 1.30, BMaxStratiform = 1.00, Damp = 0.8;
 
         private sealed class Tx
         {
@@ -151,7 +153,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     {
                         double err = model(M, bnd, c) - target(bnd, c);
                         double step = Math.Max(-StepMax, Math.Min(StepMax, -Damp * err / slope[bnd, c]));
-                        B[c * Bands + bnd] = Math.Max(BMin, Math.Min(BMax, B[c * Bands + bnd] + step));
+                        B[c * Bands + bnd] = Math.Max(BMin, Math.Min(c == 0 ? BMaxLow : BMaxStratiform, B[c * Bands + bnd] + step));
                     }
                 M = eval(B);
             }

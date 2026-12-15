@@ -33,6 +33,7 @@
 #define REG_CapeDeepJ 1500.0
 #define REG_DeepRhSlope 15.6
 #define REG_DeepRhOnset 0.603
+#define REG_DeepRainFullMmDay 8.0
 #define REG_ShallowSpanK 12.0
 #define REG_BlMoistLo 0.5
 #define REG_BlMoistHi 0.9
@@ -859,8 +860,8 @@ float RegColumnRh(float lat, float tAnomK, float warmFront, float hE, float z0, 
     return sum > 0.0 ? (saturate(rh.x) * s0 + saturate(rh.y) * s1 + saturate(rh.z) * s2) / sum : 0.0;
 }
 
-// the deep-convection moisture trigger M(r) (RegimeDiagnosis.DeepMoisture; Bretherton et al. 2004 eq. 1)
-float RegDeepMoisture(float r) { return 1.0 / (1.0 + exp(-REG_DeepRhSlope * (r - REG_DeepRhOnset))); }
+// the deep-convection moisture factor M(r) = min(1, P_d(r) / P_full) (RegimeDiagnosis.DeepMoisture; Bretherton et al. 2004 pp. 1519, 1521)
+float RegDeepMoisture(float r) { return min(1.0, exp(REG_DeepRhSlope * (r - REG_DeepRhOnset)) / REG_DeepRainFullMmDay); }
 
 float RegLcl(float lat, float z0E, float t0K, float q)
 {
