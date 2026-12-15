@@ -83,7 +83,8 @@ namespace ReDefinition.Atmospheres.Moisture
         // here; the same value in every rate class. The derivation's start: W&F's 0.95 everywhere. THE TARGETS: the low threshold is fitted to
         // GOCCP's TOTAL cover (attenuation-free), mid and high to the lidar-view mid and high cover; the lidar low is reported, not fitted
         // (with HRW01's mean tau on every upper layer the emulated lidar sees no low cloud under any upper cloud; fitting it forced a total of
-        // 0.99 at 40-70 deg). Derivation run 2026-12-14 (p21c/cal_derivation.txt): largest residual 0.025 (mid 20-30 deg, the floor 0.30).
+        // 0.99 at 40-70 deg). Derivation run 2026-12-15 (p21c/cal_derivation_r7.txt, the script at 01d30cbe with B <= 1.30 low and B <= 1.00
+        // mid / high): largest residual 0.028 (14 iterations); the mid and high bounds 1.00 are active at 0-10 deg.
         internal static readonly double[] CoverBDerived =
         {
             0.9395, 0.8283, 0.8110, 0.7695, 0.8710, 0.7881, 0.7315, 0.7415, 0.6408,

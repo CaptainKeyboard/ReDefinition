@@ -80,7 +80,9 @@ namespace ReDefinition.Atmospheres.Regime
         // with P exceeding 8 mm day-1 ... should typically have 0.75 < W/W* < 0.8"; also p. 1518, Fig. 1, the regions above 8 mm/day): a
         // column of a heavily precipitating day is a FULL-DENSITY deep-convective column (D = 1 = ObjectsPerDomain) [CLAUDE: that
         // identification]. M = 1 from r = r_d + ln(8) / a_d = 0.736.
-        // [CLAUDE] the law is applied beyond its fit: over land, at every latitude, and on the RDF / template column RH of this body.
+        // [CLAUDE] the law is applied beyond its fit: over land, at every latitude, and on the RDF / template column RH of this body. In cold
+        // 50-70 deg columns the template's column RH gives M ~ 0.75 (P21C-R7-CHECK (a)); that is harmless only because CAPE is ~0 there (the
+        // CAPE factor and 1 - S(EIS) hold the drive at 0), not because the law fits cold columns.
         // (D-P21C-5 (A) / D-P21C-7: replaces the unsourced smoothstep(0.3, 0.8, RH_mid) and then the [CLAUDE] mapping P_d / (P_d + 1 mm/day),
         // which saturated: 1 399 of 1 902 alive cells at drive > 0.75, P21C-R6-CHECK 1.)
         internal const double CapeDeepJ = 1500.0, DeepRhSlope = 15.6, DeepRhOnset = 0.603, DeepRainFullMmDay = 8.0;
