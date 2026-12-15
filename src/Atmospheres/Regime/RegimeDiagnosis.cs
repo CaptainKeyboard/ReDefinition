@@ -23,6 +23,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal double LvBodyM;
         // the I11 forces' decoupled share (I11Force.Apply): D = D (1 - weight) + value (0, 0 without a force)
         internal double ForcedDecoupled, ForcedDecoupledWeight;
+        // the I11 forces' deep-convective state (I11Force.ForcedDeep): deep = deep_n (1 - weight) + value
+        internal double ForcedDeep, ForcedDeepWeight;
         // the body's climatological tables (SkeletonBody.Climate; null: the reference tables)
         internal ClimateTable Climate;
         // the body's I6 generator record (D-MOD-1: column G2, condensable and air G3; SkeletonBody.RequiredWeather)
@@ -426,7 +428,8 @@ namespace ReDefinition.Atmospheres.Regime
             double fH = Fraction(Clamp01(x.RhHigh), ct.CoverB(lat, 2));
 
             // ---- 3. genera
-            double deep = Smooth(0.0, R.CapeDeepJ, cape) * moistMid;
+            // the free deep drive; an I11 force sets its own deep-convective state (I11Force.ForcedDeep)
+            double deep = Smooth(0.0, R.CapeDeepJ, cape) * moistMid * (1.0 - x.ForcedDeepWeight) + x.ForcedDeep;
             double wOrg = Math.Max(0.0, (s.WMcs[1] + s.WTc[1]) / wf);
             double cbOrg = R.CbOrgMax * Smooth(0.0, R.WOrgE, wOrg);
             double cbFree = R.CbFreeMax * deep * (1.0 - stable);

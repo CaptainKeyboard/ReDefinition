@@ -58,8 +58,8 @@ namespace ReDefinition.Atmospheres.Regime
             double rhLow = SkeletonMoisture.Low(bw, b.Climate, latRad, hE, water, scratch.W[0] / wf);
             double rhMid = SkeletonMoisture.Mid(bw, b.Climate, latRad, hE, water, scratch.W[1] / wf, scratch.DryMid);
             double rhHigh = SkeletonMoisture.High(bw, b.Climate, latRad, hE, water, scratch.W[2] / wf, scratch.DryHigh);
-            double dValue = 0.0, dWeight = 0.0;
-            I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch, ref dValue, ref dWeight);
+            double dValue = 0.0, dWeight = 0.0, eValue = 0.0, eWeight = 0.0;
+            I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch, ref dValue, ref dWeight, ref eValue, ref eWeight);
             double ue, un;
             sk.Catalogue.Steering.AtLatitude(latRad, out ue, out un);
             var x = new RegimeInput
@@ -67,7 +67,7 @@ namespace ReDefinition.Atmospheres.Regime
                 LatRad = latRad, LonRad = lonRad, Water = water, HEffBodyM = heff,
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
                 SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = bw,
-                ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, Climate = b.Climate,
+                ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, ForcedDeep = eValue, ForcedDeepWeight = eWeight, Climate = b.Climate,
             };
             RegimeDiagnosis.Diagnose(ref x, o);
         }

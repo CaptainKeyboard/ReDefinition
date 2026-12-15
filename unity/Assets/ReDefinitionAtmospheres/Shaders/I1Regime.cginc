@@ -596,7 +596,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
 
 // ---------------------------------------------------------------- the I11 forced regimes (twin I11Force.Apply)
 // per force k (at most 2): [4k] centre unit vector (P16 frame) + radius (body m); [4k + 1] RH low, mid, high + edge share; [4k + 2] w low,
-// mid, high (reference m/s) + active (1); [4k + 3] unused. The host fills only the forces active at the keyframe UT.
+// mid, high (reference m/s) + active (1); [4k + 3] x the forced decoupled share D (I11Force.ForcedDecoupled), y the forced deep drive
+// (I11Force.ForcedDeep). The host fills only the forces active at the keyframe UT.
 float4 _RegForce[8];
 
 // RegimeDiagnosis.Smooth (0 below a, 1 above b)
@@ -609,7 +610,8 @@ float RegSmoothF(float a, float b, float x)
 }
 
 // dForce: the forced decoupled share (x value, y weight; I11Force.Apply's dValue / dWeight; _RegForce[4 k + 3].x = ForcedDecoupled, P21C)
-void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout SkelRegimeOut s, inout float2 dForce)
+// and the forced deep drive (z value, w weight; deepValue / deepWeight; _RegForce[4 k + 3].y = ForcedDeep, D-P21C-8)
+void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout SkelRegimeOut s, inout float4 dForce)
 {
     [unroll] for (int k = 0; k < 2; k++)
     {
@@ -624,6 +626,8 @@ void RegApplyForces(float3 pv, float bodyR, float wf, inout float3 rh, inout Ske
         s.w[2] += (c.z * wf - s.w[2]) * g;
         dForce.x = dForce.x * (1.0 - g) + e.x * g;
         dForce.y = 1.0 - (1.0 - dForce.y) * (1.0 - g);
+        dForce.z = dForce.z * (1.0 - g) + e.y * g;
+        dForce.w = 1.0 - (1.0 - dForce.w) * (1.0 - g);
     }
 }
 
@@ -953,7 +957,7 @@ void RegTauLandOcean(int g, out float land, out float ocean)
 
 // inputs: the place, the surface (water share, h_eff body m), the RDF RH per level, the skeleton sample, the body's s_v /
 // w factor / speed factor, the pattern velocity, the overlap rule's decorrelation length (body m)
-RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float2 dForce, SkelRegimeOut s, float sv, float wFactor, float speedFactor,
+RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float4 dForce, SkelRegimeOut s, float sv, float wFactor, float speedFactor,
     float2 up, float lvBodyM)
 {
     RegRecord o;
@@ -967,7 +971,7 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float t0 = RegColumnT(lat, hE, tAnom, warmFront);
     float sf = speedFactor > 0.0 ? speedFactor : 1.0;
     float wind0E = sqrt(s.wind[0].x * s.wind[0].x + s.wind[0].y * s.wind[0].y) / sf;
-    RegBlColumn bl = RegBl(lat, hE, water, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce);
+    RegBlColumn bl = RegBl(lat, hE, water, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce.xy);
     float decoupled = bl.decoupled;
     float rhSfc = RegBlSurfaceRh(bl);
     float eis = RegEis(lat, hE, t0, rhSfc, tAnom, warmFront);
@@ -988,7 +992,8 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float fH = RegFraction(saturate(rh.z), RdfCoverB(lat, 2));
 
     // ---- 3. genera
-    float deep = RegSmooth(0.0, REG_CapeDeepJ, cape) * moistMid;
+    // the free deep drive; an I11 force sets its own deep-convective state (dForce.zw; RegimeDiagnosis)
+    float deep = RegSmooth(0.0, REG_CapeDeepJ, cape) * moistMid * (1.0 - dForce.w) + dForce.z;
     float wOrg = max(0.0, (s.wMcsMid + s.wTcMid) / wf);
     float cbOrg = REG_CbOrgMax * RegSmooth(0.0, REG_WOrgE, wOrg);
     float cbFree = REG_CbFreeMax * deep * (1.0 - stable);

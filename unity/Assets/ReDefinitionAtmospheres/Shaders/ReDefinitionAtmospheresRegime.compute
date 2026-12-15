@@ -45,7 +45,7 @@ void RegimeI1(uint3 id : SV_DispatchThreadID)
     SkelRegimeOut s = SkelRegime(0, pv, lat, lon, false);
     float3 rh = saturate(_RegRh[t].xyz);
     // the I11 forced regimes active at the keyframe UT (I11Force.Apply)
-    float2 dForce = float2(0.0, 0.0);
+    float4 dForce = float4(0.0, 0.0, 0.0, 0.0);
     RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s, dForce);
     RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, dForce, s, RDF_B(2), RDF_B(5),
         RDF_B(4), RdfSteering(lat), _RegParams.x);
@@ -81,7 +81,7 @@ void WarpTierI1(uint3 id : SV_DispatchThreadID)
     float wf = RDF_B(5) > 0.0 ? RDF_B(5) : 1.0;
     float hE = max(0.0, heff * sv);
     float3 rh = WarpTemplateRh(lat, hE, water, s.w[0] / wf, s.w[1] / wf, s.w[2] / wf, s.dryMid, s.dryHigh);
-    float2 dForce = float2(0.0, 0.0);
+    float4 dForce = float4(0.0, 0.0, 0.0, 0.0);
     RegApplyForces(pv, RDF_B(0), wf, rh, s, dForce);
     RegRecord r = RegDiagnose(lat, water, heff, rh, dForce, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x);
     RegStore(_WarpI1, t, r);

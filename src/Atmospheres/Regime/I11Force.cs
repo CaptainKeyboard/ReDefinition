@@ -44,6 +44,12 @@ namespace ReDefinition.Atmospheres.Regime
         // stratiform regime (0), cumulus alone a decoupled one (1)
         internal double ForcedDecoupled { get { return Kind == I11RegimeKind.CumulusAlone ? 1.0 : 0.0; } }
 
+        // THE FORCED DEEP-CONVECTIVE STATE (D-P21C-8; P21C-R7-CHECK (b)): both regimes are regimes WITHOUT free deep convection (P9 T6: a
+        // forced Ns + Sc state; a single-genus cumulus regime), so the diagnosis' free deep drive `deep` is forced to 0 with the force's
+        // weight, the same sequential blend as D: deep = deep_n (1 - w) + v. Without it the Ns + Sc core held free Cb 0.20 + anvil 0.30
+        // (its column RH 0.93 is far above the deep-convection trigger's cap) and the ramp carried that term through the trigger's kink.
+        internal double ForcedDeep { get { return 0.0; } }
+
         internal bool Active(double ut) { return ut >= Ut0 && (double.IsNaN(Ut1) || ut <= Ut1); }
 
         // the regime's input line [CLAUDE: the dry and wet ends of each regime, chosen from the diagnosis' own thresholds (RegimeReference)]
@@ -143,6 +149,15 @@ namespace ReDefinition.Atmospheres.Regime
         internal static void Apply(I11Force[] forces, SkeletonBody body, double latRad, double lonRad, double ut, ref double rhL, ref double rhM,
             ref double rhH, SkeletonSample s, ref double dValue, ref double dWeight)
         {
+            double ev = 0.0, ew = 0.0;
+            Apply(forces, body, latRad, lonRad, ut, ref rhL, ref rhM, ref rhH, s, ref dValue, ref dWeight, ref ev, ref ew);
+        }
+
+        // the same with the forced deep-convective state (deepValue, deepWeight): the diagnosis' deep drive becomes deep (1 - deepWeight) +
+        // deepValue (ForcedDeep)
+        internal static void Apply(I11Force[] forces, SkeletonBody body, double latRad, double lonRad, double ut, ref double rhL, ref double rhM,
+            ref double rhH, SkeletonSample s, ref double dValue, ref double dWeight, ref double deepValue, ref double deepWeight)
+        {
             if (forces == null) return;
             double wf = body.WFactor > 0.0 ? body.WFactor : 1.0;
             for (int k = 0; k < forces.Length && k < MaxForces; k++)
@@ -159,6 +174,8 @@ namespace ReDefinition.Atmospheres.Regime
                 s.W[2] += (f.WHighE * wf - s.W[2]) * g;
                 dValue = dValue * (1.0 - g) + f.ForcedDecoupled * g;
                 dWeight = 1.0 - (1.0 - dWeight) * (1.0 - g);
+                deepValue = deepValue * (1.0 - g) + f.ForcedDeep * g;
+                deepWeight = 1.0 - (1.0 - deepWeight) * (1.0 - g);
             }
         }
     }
