@@ -353,7 +353,8 @@ namespace ReDefinition.Atmospheres.Moisture
                         listGeneration = generation;
                     }
                     BindCommon(kTrace);
-                    SetDispatch(key, s.First, s.Count, s.Budget);
+                    // the items come from the work list (its count by the indirect arguments), not from a first / count range
+                    SetDispatch(key, 0, 0, s.Budget);
                     SetList(listIn, 1 - listIn);
                     cb.SetComputeBufferParam(cs, kTrace, IdStepBuf, steps);
                     cb.SetComputeBufferParam(cs, kTrace, IdRasterRead, raster);

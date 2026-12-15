@@ -83,11 +83,16 @@ namespace ReDefinition.Atmospheres.Moisture
         // zero-order-jump convective layer growing into a stratified column, E = (1 + 2A) B_0 / (N^2 z_i) [SRC: Tennekes 1973, J. Atmos.
         // Sci. 30, 558-567: the flux-ratio closure -(w'b')_zi = A B_0 with A = 0.2 and the growth of a layer into stratification; the
         // (1 + 2A) / (N^2 h) growth law is that model's quasi-steady solution (page not verified here)], with
-        //   B_0 = g (1/eps - 1) C_E U dq_ref, the surface buoyancy flux of the moisture flux (1/eps - 1 = 0.61 for water; no sensible flux:
-        //   SST = the column's sea-level T), dq_ref = SeaQsFactor q_s(SST) - the climatological sea-surface q (ClimateTable.SurfaceRh
-        //   ocean) [CLAUDE: the climatological deficit keeps the source linear in q, which the trace's affine composition needs],
+        //   B_0 = g (1/eps - 1) C_E U dq_ref, the surface buoyancy flux of the MOISTURE flux only (1/eps - 1 = 0.61 for water)
+        //   [CLAUDE simplification: the sensible-heat part g/T H/(rho c_p) is left out, since SST = the column's sea-level T gives no air-sea
+        //   temperature difference. Over tropical oceans (H ~10 W/m^2, LE ~100 W/m^2) it is of the same order as the moisture part
+        //   (~2.7e-4 vs ~2.0e-4 m^2/s^3, P21C-R6-CHECK 2), so B_0 and E are low by about a factor 2 there; the calibrated cover table
+        //   absorbs the level], dq_ref = SeaQsFactor q_s(SST) - the climatological sea-surface q (ClimateTable.SurfaceRh ocean) [CLAUDE:
+        //   the climatological deficit keeps the source linear in q, which the trace's affine composition needs],
         //   N^2 = g / StratDzE ((T_2 / T_1) (p_1 / p_2)^kappa - 1), the body column's stratification over StratDzE above z_i [CLAUDE: one
-        //   kilometre], at least N2MinE [CLAUDE: N = 1e-3 1/s, a near-neutral column].
+        //   kilometre], at least N2MinE [CLAUDE: N = 1e-3 1/s, a near-neutral column]. At that floor E reaches ~0.2 m/s (finite, harmless
+        //   under the exponential integration, but no physical value: a body with a near-dry-adiabatic column above z_i needs its own
+        //   closure; named for F10).
         // E is proportional to U like the surface flux, so their ratio does not depend on the wind: a calm layer is not dried by a fixed E
         // (P21C merge check item 1: the calm equatorial site's surface RH 0.58 at U = 0.8 m/s).
         internal const double BulkCe = 1.1e-3, SeaQsFactor = 0.98, EntrainmentA = 0.2, StratDzE = 1000.0, N2MinE = 1e-6;

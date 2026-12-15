@@ -91,7 +91,8 @@ namespace ReDefinition.Atmospheres.Moisture
     //   1. every raster of the keyframe's window that the ring does not hold READY: its pack (worker) is uploaded, then RasterSlices
     //      dispatches over its 3 x RasterTexels items; one raster at a time (one staging slot);
     //   2. Init over all trajectories (InitSlices dispatches);
-    //   3. Trace rounds over all trajectories, each <= Budget iterations per trajectory, Budget = clamp(IterationBudget / active, 1,
+    //   3. Trace rounds over the ACTIVE trajectories (RdfGridGpu's compacted work list; the step's First / Count name the whole set and
+    //      are not read by the trace), each <= Budget iterations per trajectory, Budget = clamp(IterationBudget / active, 1,
     //      MaxIterations) with active = trajectories not yet seen finished (the host's asynchronous read of the finished counter);
     //      until the counter reads all finished (a later read can only be higher; dispatches after the end are no-ops);
     //   4. Upsample over grid L0 (UpsampleSlices dispatches); then the keyframe is complete.
