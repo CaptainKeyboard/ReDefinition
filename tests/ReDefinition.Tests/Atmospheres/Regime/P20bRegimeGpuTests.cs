@@ -82,9 +82,13 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                          new KeyValuePair<string, double[]>("RDF_SurfaceLand", ClimateTable.SurfaceLandPct),
                          new KeyValuePair<string, double[]>("RDF_ZiOcean", ClimateTable.ZiOceanM), new KeyValuePair<string, double[]>("RDF_ZiLand", ClimateTable.ZiLandM),
                          new KeyValuePair<string, double[]>("RDF_CoverB", ClimateTable.CoverBDerived),
+                         // P21D: the trigger's spread and the Gauss-Legendre nodes
+                         new KeyValuePair<string, double[]>("RDF_TriggerOcean", ClimateTable.TriggerOceanDerived),
+                         new KeyValuePair<string, double[]>("RDF_TriggerLand", ClimateTable.TriggerLandDerived),
+                         new KeyValuePair<string, double[]>("REG_GlX", RegimeReference.GlX), new KeyValuePair<string, double[]>("REG_GlW", RegimeReference.GlW),
                      })
             {
-                Match m = Regex.Match(common, @"static const float " + arr.Key + @"\[(\d+)\] = \{([^}]*)\}");
+                Match m = Regex.Match(arr.Key.StartsWith("REG_") ? text : common, @"static const float " + arr.Key + @"\[(\d+)\] = \{([^}]*)\}");
                 Assert.IsTrue(m.Success, arr.Key);
                 double[] v = m.Groups[2].Value.Split(',').Select(s => double.Parse(s.Trim(), CultureInfo.InvariantCulture)).ToArray();
                 Assert.AreEqual(arr.Value.Length, int.Parse(m.Groups[1].Value), arr.Key + " length");

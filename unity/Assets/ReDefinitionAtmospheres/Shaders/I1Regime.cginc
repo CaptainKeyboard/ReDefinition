@@ -30,7 +30,10 @@
 #define REG_WtgHiDeg 40.0
 #define REG_LclPerK 125.0
 #define REG_CapeDepthE 5000.0
-#define REG_CapeDeepJ 1500.0
+#define REG_CapeDeepJ 800.0
+#define REG_TrigZMax 4.0
+#define REG_TrigBoundFactor 2.0
+#define REG_TrigRhoMax 0.95
 #define REG_DeepRhSlope 15.6
 #define REG_DeepRhOnset 0.603
 #define REG_DeepRainFullMmDay 8.0
@@ -726,7 +729,9 @@ float RegEis(float lat, float z0E, float t0K, float rhLow, float tAnomK, float w
     return th0 > 0.0 ? th700 - th0 - g850 * max(0.0, z700 - lcl) : 0.0;
 }
 
-void RegConvective(float lat, float z0E, float t0K, float rhLow, float tAnomK, float warmFront, out float indexK, out float cape)
+// RegimeDiagnosis.Convective with the trigger's input (P21D): the moist-static-energy excess (J/kg) and dCAPE / d(excess)
+void RegConvective(float lat, float z0E, float t0K, float rhLow, float tAnomK, float warmFront, out float indexK, out float cape, out float excessJ,
+    out float capePerJ)
 {
     float zm = RdfLevelRef(1);
     float p0 = RegPressure(lat, z0E), pm = RegPressure(lat, zm);
@@ -735,8 +740,112 @@ void RegConvective(float lat, float z0E, float t0K, float rhLow, float tAnomK, f
     float qm = RegQs(tm, pm);
     float hm = REG_Cp * tm + REG_G * zm + REG_Lv * qm;
     float moist = 1.0 + REG_Lv * REG_Lv * qm * COMP_Epsilon / (REG_Cp * REG_Rd * tm * tm);
+    excessJ = hb - hm;
+    capePerJ = REG_G / (REG_Cp * moist * tm) * REG_CapeDepthE;
     indexK = (hb - hm) / (REG_Cp * moist);
     cape = indexK > 0.0 ? REG_G * indexK / tm * REG_CapeDepthE : 0.0;
+}
+
+// the deep-convection moisture factor M(r) = min(1, P_d(r) / P_full) (RegimeDiagnosis.DeepMoisture; Bretherton et al. 2004 pp. 1519, 1521)
+float RegDeepMoisture(float r) { return min(1.0, exp(REG_DeepRhSlope * (r - REG_DeepRhOnset)) / REG_DeepRainFullMmDay); }
+
+// ---------------------------------------------------------------- the trigger over the unresolved spread (P21D; RegimeDiagnosis.DeepDrive)
+// 5-point Gauss-Legendre (A&S 1964 Table 25.4; RegimeReference.GlX / GlW)
+static const float REG_GlX[5] = { -0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640 };
+static const float REG_GlW[5] = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
+
+// the normal tail Q(x), x >= 0: Hart 1968 algorithm 5666 (RegimeDiagnosis.NormTail: the same function)
+float RegNormTail(float xAbs)
+{
+    if (xAbs > 37.0) return 0.0;
+    float e = exp(-0.5 * xAbs * xAbs);
+    if (xAbs < 7.07106781186547)
+    {
+        float n = 3.52624965998911e-02 * xAbs + 0.700383064443688;
+        n = n * xAbs + 6.37396220353165;
+        n = n * xAbs + 33.912866078383;
+        n = n * xAbs + 112.079291497871;
+        n = n * xAbs + 221.213596169931;
+        n = n * xAbs + 220.206867912376;
+        float d = 8.83883476483184e-02 * xAbs + 1.75566716318264;
+        d = d * xAbs + 16.064177579207;
+        d = d * xAbs + 86.7807322029461;
+        d = d * xAbs + 296.564248779674;
+        d = d * xAbs + 637.333633378831;
+        d = d * xAbs + 793.826512519948;
+        d = d * xAbs + 440.413735824752;
+        return e * n / d;
+    }
+    float b = xAbs + 0.65;
+    b = xAbs + 4.0 / b;
+    b = xAbs + 3.0 / b;
+    b = xAbs + 2.0 / b;
+    b = xAbs + 1.0 / b;
+    return e / b / 2.506628274631;
+}
+
+float RegNormCdf(float x) { return x > 0.0 ? 1.0 - RegNormTail(x) : RegNormTail(-x); }
+
+// Phi(b) - Phi(a), a <= b, from the far-side tails (RegimeDiagnosis.NormBetween)
+float RegNormBetween(float a, float b)
+{
+    if (a >= 0.0) return RegNormTail(a) - RegNormTail(b);
+    if (b <= 0.0) return RegNormTail(-b) - RegNormTail(-a);
+    return 1.0 - RegNormTail(-a) - RegNormTail(b);
+}
+
+float RegNormPdf(float x) { return 0.39894228 * exp(-0.5 * x * x); }
+
+// E[smoothstep(0, c, Y)], Y ~ N(m, s^2) (RegimeDiagnosis.ExpectedSmooth: the same closed form and guards)
+float RegExpectedSmooth(float m, float s, float c)
+{
+    if (!(s >= 1e-6 * c)) return RegSmooth(0.0, c, m);
+    float al = -m / s, be = (c - m) / s;
+    if (al > 8.0) return 0.0;
+    if (be < -8.0) return 1.0;
+    float pa = RegNormPdf(al), pb = RegNormPdf(be), z = RegNormBetween(al, be);
+    float m2 = (m * m + s * s) * z + s * (m * pa - (c + m) * pb);
+    float m3 = (m * m * m + 3.0 * m * s * s) * z + s * ((m * m + 2.0 * s * s) * pa - (c * c + c * m + m * m + 2.0 * s * s) * pb);
+    return saturate(3.0 * m2 / (c * c) - 2.0 * m3 / (c * c * c) + (be >= 0.0 ? RegNormTail(be) : 1.0 - RegNormTail(-be)));
+}
+
+// THE FREE DEEP-CONVECTION DRIVE (RegimeDiagnosis.DeepDrive): the law's expected value over the trigger's unresolved spread (RdfTriggerSpread);
+// conditional: the drive given the trigger (the Cb top)
+float RegDeepDrive(float excessJ, float capePerJ, float r, float lat, float water, out float conditional)
+{
+    float oh, sh, orr, sr, rho;
+    RdfTriggerSpread(lat, water, oh, sh, orr, sr, rho);
+    if (!(sh > 0.0) && !(sr > 0.0))
+    {
+        float x = excessJ + oh;
+        float d0 = RegSmooth(0.0, REG_CapeDeepJ, x > 0.0 ? capePerJ * x : 0.0) * RegDeepMoisture(saturate(r + orr));
+        conditional = x > 0.0 ? d0 : 0.0;
+        return d0;
+    }
+    rho = clamp(rho, -REG_TrigRhoMax, REG_TrigRhoMax);
+    float sc = sh * sqrt(1.0 - rho * rho), sum = 0.0, trig = 0.0, mass = 0.0;
+    // the r integral: composite 5-point Gauss-Legendre on [-TrigZMax, TrigZMax], split at 0 and at M's cap (RegimeDiagnosis.DeepDrive)
+    float rc = REG_DeepRhOnset + log(REG_DeepRainFullMmDay) / REG_DeepRhSlope - r - orr;
+    float zc = sr > 0.0 ? clamp(rc / sr, -REG_TrigZMax, REG_TrigZMax) : (rc >= 0.0 ? REG_TrigZMax : -REG_TrigZMax);
+    float b1 = min(0.0, zc), b2 = max(0.0, zc);
+    [loop] for (int seg = 0; seg < 3; seg++)
+    {
+        float lo = seg == 0 ? -REG_TrigZMax : (seg == 1 ? b1 : b2), hi = seg == 0 ? b1 : (seg == 1 ? b2 : REG_TrigZMax);
+        float h = 0.5 * (hi - lo), mid = 0.5 * (hi + lo);
+        if (!(h > 0.0)) continue;
+        [unroll] for (int i = 0; i < 5; i++)
+        {
+            float z = mid + h * REG_GlX[i];
+            float wz = h * REG_GlW[i] * RegNormPdf(z);
+            float mu = excessJ + oh + rho * sh * z;
+            mass += wz;
+            sum += wz * RegExpectedSmooth(capePerJ * mu, capePerJ * sc, REG_CapeDeepJ) * RegDeepMoisture(saturate(r + orr + sr * z));
+            trig += wz * (sc > 0.0 ? RegNormCdf(mu / sc) : (mu > 0.0 ? 1.0 : 0.0));
+        }
+    }
+    float d = sum / mass, p = trig / mass;
+    conditional = p > 0.0 ? saturate(d / p) : 0.0;
+    return d;
 }
 
 float RegWetBulb(float tK, float pHpa, float rh)
@@ -864,8 +973,6 @@ float RegColumnRh(float lat, float tAnomK, float warmFront, float hE, float z0, 
     return sum > 0.0 ? (saturate(rh.x) * s0 + saturate(rh.y) * s1 + saturate(rh.z) * s2) / sum : 0.0;
 }
 
-// the deep-convection moisture factor M(r) = min(1, P_d(r) / P_full) (RegimeDiagnosis.DeepMoisture; Bretherton et al. 2004 pp. 1519, 1521)
-float RegDeepMoisture(float r) { return min(1.0, exp(REG_DeepRhSlope * (r - REG_DeepRhOnset)) / REG_DeepRainFullMmDay); }
 
 float RegLcl(float lat, float z0E, float t0K, float q)
 {
@@ -975,13 +1082,14 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float decoupled = bl.decoupled;
     float rhSfc = RegBlSurfaceRh(bl);
     float eis = RegEis(lat, hE, t0, rhSfc, tAnom, warmFront);
-    float bIndex, cape;
-    RegConvective(lat, hE, t0, rhSfc, tAnom, warmFront, bIndex, cape);
+    float bIndex, cape, excessJ, capePerJ;
+    RegConvective(lat, hE, t0, rhSfc, tAnom, warmFront, bIndex, cape, excessJ, capePerJ);
     float stable = RegSmooth(REG_StableLoK, REG_StableHiK, eis);
     float wetLow = RegSmooth(REG_BlMoistLo, REG_BlMoistHi, rhSfc);
     // the deep-convection moisture trigger on the column RH of the three RDF levels at their arrival heights (D-P21C-5 (A))
     float ziArr = RdfZiE(lat, water);
-    float moistMid = RegDeepMoisture(RegColumnRh(lat, tAnom, warmFront, hE, RdfArrivalZ(0, hE, ziArr), RdfArrivalZ(1, hE, ziArr), RdfArrivalZ(2, hE, ziArr), rh));
+    float rCol = RegColumnRh(lat, tAnom, warmFront, hE, RdfArrivalZ(0, hE, ziArr), RdfArrivalZ(1, hE, ziArr), RdfArrivalZ(2, hE, ziArr), rh);
+    float moistMid = RegDeepMoisture(rCol);
 
     // ---- 2. level fractions (P21C): low on the boundary-layer column (P21C-A2)
     // at h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1; RegimeDiagnosis)
@@ -992,11 +1100,16 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float fH = RegFraction(saturate(rh.z), RdfCoverB(lat, 2));
 
     // ---- 3. genera
-    // the free deep drive; an I11 force sets its own deep-convective state (dForce.zw; RegimeDiagnosis)
-    float deep = RegSmooth(0.0, REG_CapeDeepJ, cape) * moistMid * (1.0 - dForce.w) + dForce.z;
+    // the free deep drive over the trigger's spread (P21D); an I11 force sets its own deep-convective state (dForce.zw; RegimeDiagnosis);
+    // the Cb top reads the conditional drive
+    float deepCond;
+    float deepFree = RegDeepDrive(excessJ, capePerJ, rCol, lat, water, deepCond);
+    float deep = deepFree * (1.0 - dForce.w) + dForce.z;
+    float deepTop = deepCond * (1.0 - dForce.w) + dForce.z;
     float wOrg = max(0.0, (s.wMcsMid + s.wTcMid) / wf);
     float cbOrg = REG_CbOrgMax * RegSmooth(0.0, REG_WOrgE, wOrg);
-    float cbFree = REG_CbFreeMax * deep * (1.0 - stable);
+    // (P21D: (1 - S(EIS)) removed from the deep drive)
+    float cbFree = REG_CbFreeMax * deep;
     float cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
     float ns = min(fM, fL) * RegSmooth(0.0, REG_WNsE, wM);
     float asA = (fM - ns) * RegSmooth(0.0, REG_WSheetE, wM);
@@ -1035,7 +1148,7 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     baseE[REG_Cu] = hE + RegLerp(REG_CuBaseLand, REG_CuBaseOcean, water);
     topE[REG_Cu] = baseE[REG_Cu] + REG_CuDepthMinE + REG_CuDepthSpanE * RegSmooth(-REG_ShallowSpanK, REG_ShallowSpanK, bIndex);
     baseE[REG_Cb] = hE + RegLerp(REG_CbBaseLand, REG_CbBaseOcean, water);
-    topE[REG_Cb] = min(RDF_TropopauseE, max(baseE[REG_Cb] + 1000.0, REG_CbTopMinE + REG_CbTopSpanE * max(deep, cbOrg / REG_CbOrgMax)));
+    topE[REG_Cb] = min(RDF_TropopauseE, max(baseE[REG_Cb] + 1000.0, REG_CbTopMinE + REG_CbTopSpanE * max(deepTop, cbOrg / REG_CbOrgMax)));
     baseE[REG_Ns] = hE + REG_NsBaseE;
     topE[REG_Ns] = max(REG_NsTopE, baseE[REG_Ns] + 2000.0);
     RegSetLayer(baseE, topE, REG_Ac, REG_AcBaseE, REG_AcTopE, clear);

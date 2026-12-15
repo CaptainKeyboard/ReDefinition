@@ -58,7 +58,11 @@ namespace ReDefinition.Atmospheres.Regime
         // ---- stability (EIS, Wood & Bretherton 2006, J. Climate 19, Eq. 4 p. 6428: EIS = LTS - Gamma_m^850 (z700 - LCL), Gamma_m^850 at the
         // mean of T0 and T700) [SRC]. (P21C removed the per-texel floor CF = 0.14 + 0.060 EIS: a fit to regional seasonal means of stratiform
         // cloud "Cumulus clouds are not included" (p. 6430), applied per texel over all water it overrode the coupling split.)
-        // the stability weight S = smoothstep(StableLoK, StableHiK, EIS) for Sc / St and the suppression of convection [CLAUDE]
+        // the stability weight S = smoothstep(StableLoK, StableHiK, EIS) for Sc / St and the low cloud's form [CLAUDE]. (P21D, D-P21D-1..3: S
+        // no longer gates the free deep drive: EIS is a predictor of marine low-cloud amount (Wood and Bretherton 2006), not a convection
+        // gate; the parcel test and M(r) carry the stability and the free troposphere's dryness. NAMED INCONSISTENCY that remains: EIS takes
+        // T700 from the equator's column below WtgLoDeg (the WTG blend below), the parcel test (RegimeDiagnosis.Convective) the LOCAL
+        // column at 5 km; the removal does not reconcile the two columns.)
         internal const double StableLoK = 2.0, StableHiK = 8.0;
         // the St share of the low stratiform cloud: StShareMax x smoothstep(StLoK, StHiK, EIS) [CLAUDE; EWH11 ocean St 13 / Sc 22]
         internal const double StShareMax = 0.4, StLoK = 2.0, StHiK = 8.0;
@@ -72,7 +76,7 @@ namespace ReDefinition.Atmospheres.Regime
         // CAPE-equivalent = g (dT / T_m) x CapeDepthE, dT the surface parcel's excess over the saturated environment at the mid level after
         // the moist-adiabatic factor [CLAUDE: a one-layer estimate, named "equivalent"]
         internal const double CapeDepthE = 5000.0;
-        // deep convection: drive smoothstep(0, CapeDeepJ, CAPE) [CLAUDE] x the moisture factor M(r) on the column relative humidity
+        // deep convection: the law smoothstep(0, CapeDeepJ, CAPE) x the moisture factor M(r) on the column relative humidity
         // r = W / W* (RegimeDiagnosis.ColumnRh), PROPORTIONAL to the source's own quantity, the mean daily rain of a column at r:
         //   M = min(1, P_d(r) / P_full), P_d = exp[a_d (r - r_d)] mm/day.
         // [SRC] Bretherton, Peters and Back 2004, J. Climate 17, 1517-1528: eq. (1) p. 1519, a_d = 15.6, r_d = 0.603 (bin-mean daily
@@ -81,11 +85,38 @@ namespace ReDefinition.Atmospheres.Regime
         // column of a heavily precipitating day is a FULL-DENSITY deep-convective column (D = 1 = ObjectsPerDomain) [CLAUDE: that
         // identification]. M = 1 from r = r_d + ln(8) / a_d = 0.736.
         // [CLAUDE] the law is applied beyond its fit: over land, at every latitude, and on the RDF / template column RH of this body. In cold
-        // 50-70 deg columns the template's column RH gives M ~ 0.75 (P21C-R7-CHECK (a)); that is harmless only because CAPE is ~0 there (the
-        // CAPE factor and 1 - S(EIS) hold the drive at 0), not because the law fits cold columns.
+        // 50-70 deg columns the template's column RH gives M ~ 0.75 (P21C-R7-CHECK (a)); there the CAPE factor of the trigger's spread
+        // (below) decides, not the fit of the law to cold columns.
         // (D-P21C-5 (A) / D-P21C-7: replaces the unsourced smoothstep(0.3, 0.8, RH_mid) and then the [CLAUDE] mapping P_d / (P_d + 1 mm/day),
         // which saturated: 1 399 of 1 902 alive cells at drive > 0.75, P21C-R6-CHECK 1.)
-        internal const double CapeDeepJ = 1500.0, DeepRhSlope = 15.6, DeepRhOnset = 0.603, DeepRainFullMmDay = 8.0;
+        // THE CAPE RAMP's END (P21D, P21D-DESIGN-CHECK F1; fixed before the first T0 probe): [SRC] Westermayer, Groenemeijer, Pistotnik,
+        // Sausen and Faust 2017, Meteorol. Z. 26, 59-70, section 3.2 p. 62 and Fig. 4a p. 63: the relative frequency of lightning in
+        // ERA-Interim environments over Europe (EUCLID 2008-2013) "increases with increasing CAPE, however only up to ~800 J kg-1. Between
+        // 800 J kg-1 and 2800 J kg-1 fL is approximately constant at ~0.2"; abstract p. 59 / conclusion 1 p. 67: "CAPE of 200-400 J kg-1 is
+        // sufficient". CapeDeepJ = 800 J/kg: the CAPE at which the trigger law saturates [the smoothstep's shape between 0 and 800 is
+        // CLAUDE's; the source's CAPE is a 50-hPa-above-ground parcel's, ours the one-layer equivalent above, named]. (Former value 1 500
+        // [CLAUDE].)
+        internal const double CapeDeepJ = 800.0, DeepRhSlope = 15.6, DeepRhOnset = 0.603, DeepRainFullMmDay = 8.0;
+        // THE TRIGGER OVER THE UNRESOLVED SPREAD (P21D, D-P21D-1..3): the free deep drive is the EXPECTED VALUE of the law above over a
+        // bivariate Gaussian of the surface parcel's moist-static-energy excess Delta h and the column RH r about the generator's own column,
+        // with class offsets, spreads and correlation from NCEP/NCAR R1 minus the generator's resolved part (ClimateTable.TriggerOceanDerived;
+        // RegimeDiagnosis.DeepDrive). [SRC concept] statistical (Gaussian) cloud schemes: the share of a box where a variable exceeds its
+        // threshold from the mean over the sd (Sommeria and Deardorff 1977; Mellor 1977: NOT read here, as commonly cited) [CLAUDE: applied to
+        // the trigger, the bivariate form]. The Delta h integral in closed form (Gaussian partial moments, derived here; P21DTriggerTests
+        // checks it against quadrature). THE r INTEGRAL: composite 5-point Gauss-Legendre [SRC: Abramowitz and Stegun 1964, Table 25.4, n = 5]
+        // over the standard normal variable of r on [-TrigZMax, TrigZMax], split at 0 and at the kink of M(r) (its cap at r = DeepRhOnset +
+        // ln(DeepRainFullMmDay) / DeepRhSlope), renormalised to the rule's own Gaussian mass. (Deviation from P21D-DESIGN.md 3.2's 5-node
+        // Gauss-Hermite, measured before T0: against a 2-D quadrature over 400-600 random inputs the Gauss-Hermite rule erred by up to 0.10
+        // in D (5 nodes; 0.023 with 20), because M's cap is a kink; the split rule by <= 9.3e-4, inside the design's own 2e-3 bar T4 (b).)
+        // [CLAUDE: TrigZMax 4, the Gaussian mass beyond it 6.3e-5]
+        internal static readonly double[] GlX = { -0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640 };
+        internal static readonly double[] GlW = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
+        internal const double TrigZMax = 4.0;
+        // THE PRE-REJECTION'S QUADRATURE FACTOR (WeatherCellList.MayDrive): the rule above can overshoot the exact trigger probability
+        // P(Delta h' > 0) = Phi(mu / Sh) of a parcel; measured over mean -40..6 sd, |Rho| <= 0.96 and every kink position: at most a factor
+        // 1.27 (P21D build log). The bound takes 2 [CLAUDE: the next integer above the measured worst case]; the table's Rho is clamped to
+        // +-TrigRhoMax, the range of that measurement.
+        internal const double TrigBoundFactor = 2.0, TrigRhoMax = 0.95;
         // the cumulus top's span by the buoyancy index K (CuDepthSpanE x smoothstep(-ShallowSpanK, ShallowSpanK, index)) and the low level's
         // wetness smoothstep(BlMoistLo, BlMoistHi, RH_low) of the drizzle rate [CLAUDE]. (P21C: the cumulus AMOUNT is the decoupled share of
         // the closure's low cloud; the former drive CuMax x smoothstep(-ShallowSpanK, 0, index) x (1 - S) x wetness is gone.)
@@ -106,7 +137,9 @@ namespace ReDefinition.Atmospheres.Regime
         internal const double NsBaseE = 900.0, NsTopE = 6000.0;
         internal const double AcBaseE = 3300.0, AcTopE = 3900.0, AsBaseE = 3500.0, AsTopE = 5800.0;
         internal const double CcBaseE = 7000.0, CcTopE = 7500.0, CsBaseE = 7000.0, CsTopE = 9500.0, CiBaseE = 8000.0, CiTopE = 9800.0;
-        // Cb top: CbTopMinE + CbTopSpanE x the deep drive, at most the tropopause (RdfReference.TropopauseE) [CLAUDE]
+        // Cb top: CbTopMinE + CbTopSpanE x the CONDITIONAL deep drive (the law's expected value given that the parcel is triggered, P21D
+        // fix F5: a triggered storm is a full storm, its top does not shrink with the trigger's probability), at most the tropopause
+        // (RdfReference.TropopauseE) [CLAUDE]
         internal const double CbTopMinE = 6000.0, CbTopSpanE = 5000.0;
         // mid / high layers keep this clearance above the effective ground [CLAUDE; RdfReference.LevelGroundClearE]
         internal const double GroundClearE = 1000.0;

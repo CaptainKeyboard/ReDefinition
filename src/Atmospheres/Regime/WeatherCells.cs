@@ -40,8 +40,8 @@ namespace ReDefinition.Atmospheres.Regime
     //     count (by hash) at the full-drive parent rate over the whole sphere, each at a uniform place (equal area) and birth time;
     //   - acceptance p = Q(lambda) / lambda_max with lambda / lambda_max = D, the SKELETON-LEVEL deep drive at the parent from the snapshot at
     //     the bucket's start (the snapshot the worker builds for that raster anyway), Q = quantisation to 1/1024 (P2-v4 4.0 point 4);
-    //   - D = the regime diagnosis' own free-convection law (RegimeDiagnosis: smoothstep(0, CapeDeepJ, CAPE) x DeepMoisture(column RH)
-    //     x (1 - S(EIS)); D-P21C-5 (A)) evaluated on skeleton-level inputs only: the reference column with the skeleton's thermal
+    //   - D = the regime diagnosis' own free-convection drive (RegimeDiagnosis.DeepDrive: the expected value of smoothstep(0, CapeDeepJ,
+    //     CAPE) x DeepMoisture(column RH) over the trigger's unresolved spread, P21D) evaluated on skeleton-level inputs only: the reference column with the skeleton's thermal
     //     anomaly and warm-front nose, and the CLIMATOLOGICAL humidity (RdfReference.ClimateRh with the skeleton's w) modified by the moisture
     //     template's drying aloft (DryMid). It NEVER reads the trajectory humidity, so the list is the same in the full classes and the warp
     //     tier (R38) by construction: one law, the same inputs, no rate class anywhere in it;
@@ -138,8 +138,28 @@ namespace ReDefinition.Atmospheres.Regime
         // THE SKELETON-LEVEL DEEP DRIVE D in [0, 1] at a place from a snapshot (see the header)
         internal double Drive(SkeletonSnapshot snap, double latRad, double lonRad)
         {
+            double conditional;
+            return Drive(snap, latRad, lonRad, out conditional);
+        }
+
+        // ... and the conditional drive (the drive given that the parcel is triggered: the cell's top, P21D fix F5)
+        internal double Drive(SkeletonSnapshot snap, double latRad, double lonRad, out double conditional)
+        {
+            double r;
+            RegimeDiagnosis.DeepInput di;
+            TriggerInputs(snap, latRad, lonRad, out di, out r);
+            return RegimeDiagnosis.DeepDrive(di, r, Climate.Spread(latRad, WaterAt(latRad, lonRad)), out conditional);
+        }
+
+        private ClimateTable Climate { get { return body.Climate ?? ClimateTable.Reference; } }
+
+        private double WaterAt(double latRad, double lonRad) { return Math.Max(0.0, Math.Min(1.0, body.WaterAt(latRad, lonRad))); }
+
+        // THE TRIGGER'S SKELETON-LEVEL INPUTS at a place (the parcel's excess and the column RH; P21DSpreadExplore measures their spread)
+        internal void TriggerInputs(SkeletonSnapshot snap, double latRad, double lonRad, out RegimeDiagnosis.DeepInput di, out double r)
+        {
             sk.Sample(snap, latRad, lonRad, scratch);
-            double water = Math.Max(0.0, Math.Min(1.0, body.WaterAt(latRad, lonRad)));
+            double water = WaterAt(latRad, lonRad);
             double hE = Math.Max(0.0, body.HEffAt(latRad, lonRad) * body.Sv);
             double wf = body.WFactor > 0.0 ? body.WFactor : 1.0;
             BodyWeather c = body.RequiredWeather;
@@ -149,24 +169,28 @@ namespace ReDefinition.Atmospheres.Regime
             double rhHigh = SkeletonMoisture.High(c, body.Climate, latRad, hE, water, scratch.W[2] / wf, scratch.DryHigh);
             double tAnom = scratch.TAnomK, warm = Math.Max(0.0, Math.Min(1.0, scratch.WarmFront));
             double t0 = RegimeDiagnosis.ColumnT(c, latRad, hE, tAnom, warm);
-            double eis = RegimeDiagnosis.Eis(c, latRad, hE, t0, rhLow, tAnom, warm);
             double bIndex, cape;
-            RegimeDiagnosis.Convective(c, latRad, hE, t0, rhLow, tAnom, warm, out bIndex, out cape);
+            RegimeDiagnosis.Convective(c, latRad, hE, t0, rhLow, tAnom, warm, out bIndex, out cape, out di);
             // the moisture trigger on the column RH of the template's three levels at the template's heights (SkeletonMoisture)
-            double r = RegimeDiagnosis.ColumnRh(c, latRad, tAnom, warm, hE, hE + RdfReference.LevelRefM(0),
+            r = RegimeDiagnosis.ColumnRh(c, latRad, tAnom, warm, hE, hE + RdfReference.LevelRefM(0),
                 Math.Max(RdfReference.LevelRefM(1), hE + RdfReference.LevelGroundClearE), Math.Max(RdfReference.LevelRefM(2), hE + RdfReference.LevelGroundClearE),
                 rhLow, rhMid, rhHigh);
-            return RegimeDiagnosis.Smooth(0.0, RegimeReference.CapeDeepJ, cape) * RegimeDiagnosis.DeepMoisture(r)
-                   * (1.0 - RegimeDiagnosis.Smooth(RegimeReference.StableLoK, RegimeReference.StableHiK, eis));
         }
 
         // THE EXACT PRE-REJECTION (P21, D-P21-1 item 3; P2-v4 4.0 point 4 "hierarchical rejection: buckets whose regional lambda_max is 0
-        // (subsidence, no instability) are skipped"): a candidate can have D > 0 only if its CAPE can be > 0. An UPPER BOUND of the
-        // diagnosis' buoyancy index from the cyclone templates alone (no full skeleton sample: no highs, TCs, MCS, balanced winds, Ekman,
-        // orography, mass balance): the thermal anomaly and the warm-front nearness exactly as Drive takes them (CycloneTemplates.Evaluate,
-        // their only source), the low RH at its clamp RhClimMax (Drive's rhLow is ClimateRh, clamped; the surface parcel's moist static
-        // energy grows with RH). The true index is <= this bound; bound <= 0 means CAPE 0, D 0, q 0: the candidate is rejected exactly as
-        // Drive would reject it (the list is unchanged bit for bit). No constant of its own. Returns false: D is 0.
+        // (subsidence, no instability) are skipped"). An UPPER BOUND of the parcel's moist-static-energy excess from the cyclone templates
+        // alone (no full skeleton sample: no highs, TCs, MCS, balanced winds, Ekman, orography, mass balance): the thermal anomaly and the
+        // warm-front nearness exactly as Drive takes them (CycloneTemplates.Evaluate, their only source), the low RH at its clamp RhClimMax
+        // (Drive's rhLow is ClimateRh, clamped; the excess grows with RH). P21D: the drive is an expected value over the trigger's spread, so
+        // the bound is RegimeDiagnosis.DeepDriveBound at that excess (ES <= P(trigger), M <= 1); a candidate whose bound lies below one
+        // quantum can only get q = floor(D x Quantum) / Quantum = 0 and is rejected exactly as Drive would reject it (the list is unchanged bit
+        // for bit). The bound is taken 1e-6 below the quantum: both sides carry the A&S 7.1.26 CDF (|error| <= 1.5e-7) (P21D-DESIGN-CHECK
+        // F7). Returns false: q is 0.
+        internal const double BoundMargin = 1e-6;
+
+        // P21D T5 only: every candidate evaluated (the list must equal the pre-rejected one bit for bit)
+        internal bool EvaluateEveryCandidate;
+
         internal bool MayDrive(SkeletonSnapshot snap, double latRad, double lonRad)
         {
             // Skeleton.Sample's own sin / cos, so the in-reach test is the same bits
@@ -185,8 +209,9 @@ namespace ReDefinition.Atmospheres.Regime
             BodyWeather c = body.RequiredWeather;
             double t0 = RegimeDiagnosis.ColumnT(c, latRad, hE, tAnom, warm);
             double index, cape;
-            RegimeDiagnosis.Convective(c, latRad, hE, t0, RdfReference.RhClimMax, tAnom, warm, out index, out cape);
-            return index > 0.0;
+            RegimeDiagnosis.DeepInput di;
+            RegimeDiagnosis.Convective(c, latRad, hE, t0, RdfReference.RhClimMax, tAnom, warm, out index, out cape, out di);
+            return RegimeDiagnosis.DeepDriveBound(di.ExcessJ, Climate.Spread(latRad, WaterAt(latRad, lonRad))) >= 1.0 / Quantum - BoundMargin;
         }
 
         // a Poisson count of mean `mean`, counter-based and exact for any mean: the arrivals of a unit-rate process with exponential gaps
@@ -222,10 +247,10 @@ namespace ReDefinition.Atmospheres.Regime
                 double z = 2.0 * Hash.Draw(hp, 0) - 1.0, lon = Math.PI * (2.0 * Hash.Draw(hp, 1) - 1.0);
                 double lat = Math.Asin(z);
                 double tp = b * BucketS + BucketS * Hash.Draw(hp, 2);
-                double d = 0.0;
-                if (MayDrive(snap, lat, lon))
+                double d = 0.0, dTop = 0.0;
+                if (EvaluateEveryCandidate || MayDrive(snap, lat, lon))
                 {
-                    d = Drive(snap, lat, lon);
+                    d = Drive(snap, lat, lon, out dTop);
                     DrivesEvaluated++;
                 }
                 else DrivesSkipped++;
@@ -248,7 +273,8 @@ namespace ReDefinition.Atmospheres.Regime
                     double life = (LifeMinE + (LifeMaxE - LifeMinE) * Hash.Draw(hc, 2)) / stc;
                     double birth = tp + body.BodyTime(ClusterSpanE) * Hash.Draw(hc, 3);
                     double core = body.BodyLength(CoreRadiusE);
-                    double top = (RegimeReference.CbTopMinE + RegimeReference.CbTopSpanE * d) / body.Sv;
+                    // the top from the conditional drive (a triggered storm is a full storm; P21D fix F5)
+                    double top = (RegimeReference.CbTopMinE + RegimeReference.CbTopSpanE * dTop) / body.Sv;
                     double w = CellUpdraftE * body.St / body.Sv;
                     double depth = AnvilDepthShare * RdfReference.TropopauseE / body.Sv;
                     tmp.Add(new WeatherCell

@@ -156,7 +156,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     double lat = Math.Asin(2.0 * rng.NextDouble() - 1.0), lon = Math.PI * (2.0 * rng.NextDouble() - 1.0);
                     if (cl.MayDrive(snap, lat, lon)) continue;
                     skipped++;
-                    Assert.AreEqual(0.0, cl.Drive(snap, lat, lon), "a skipped candidate has no drive");
+                    // P21D: the drive is an expected value; a skipped candidate's quantised drive is 0 (q = floor(D x Quantum) / Quantum)
+                    Assert.AreEqual(0.0, Math.Floor(cl.Drive(snap, lat, lon) * WeatherCellList.Quantum), "a skipped candidate has no quantised drive");
                 }
             }
             Console.WriteLine("skipped " + skipped + " of " + n);

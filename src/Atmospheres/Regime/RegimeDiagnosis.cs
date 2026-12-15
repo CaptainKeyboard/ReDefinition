@@ -158,6 +158,14 @@ namespace ReDefinition.Atmospheres.Regime
         internal static void Convective(BodyWeather w, double latRad, double z0E, double t0K, double rhLow, double tAnomK, double warmFront,
             out double indexK, out double cape)
         {
+            DeepInput di;
+            Convective(w, latRad, z0E, t0K, rhLow, tAnomK, warmFront, out indexK, out cape, out di);
+        }
+
+        // ... and the trigger's input (P21D): the moist-static-energy excess and the factors that turn an excess into the CAPE-equivalent
+        internal static void Convective(BodyWeather w, double latRad, double z0E, double t0K, double rhLow, double tAnomK, double warmFront,
+            out double indexK, out double cape, out DeepInput di)
+        {
             CompositionTable a = w.Composition;
             double lv = a.Condensable.LatentHeatJKg;
             double zm = RdfReference.LevelRefM(1);
@@ -167,8 +175,150 @@ namespace ReDefinition.Atmospheres.Regime
             double qm = Qs(w, tm, pm);
             double hm = a.Cp * tm + a.G * zm + lv * qm;
             double moist = 1.0 + lv * lv * qm * a.Condensable.Epsilon / (a.Cp * a.Rd * tm * tm);
+            di = new DeepInput { ExcessJ = hb - hm, CpMoist = a.Cp * moist, TmK = tm, G = a.G };
             indexK = (hb - hm) / (a.Cp * moist);
-            cape = indexK > 0.0 ? a.G * indexK / tm * R.CapeDepthE : 0.0;
+            cape = di.Cape(hb - hm);
+        }
+
+        // THE TRIGGER'S INPUT: the surface parcel's moist-static-energy excess over the saturated mid level (J/kg) and the factors of the
+        // CAPE-equivalent (Convective: cape = g (excess / (c_p m)) / T_m x CapeDepthE for a positive excess)
+        internal struct DeepInput
+        {
+            internal double ExcessJ, CpMoist, TmK, G;
+
+            // the CAPE-equivalent (J/kg) of an excess, Convective's operations in Convective's order
+            internal double Cape(double excessJ)
+            {
+                double indexK = excessJ / CpMoist;
+                return indexK > 0.0 ? G * indexK / TmK * R.CapeDepthE : 0.0;
+            }
+
+            // dCAPE / d(excess) above 0
+            internal double CapePerJ { get { return G / (CpMoist * TmK) * R.CapeDepthE; } }
+        }
+
+        // ---------------------------------------------------------------- the trigger over the unresolved spread (P21D)
+
+        // THE NORMAL TAIL Q(x) = 1 - Phi(x) for x >= 0: Hart et al. 1968 (Computer Approximations) algorithm 5666 as given by West 2005
+        // ("Better approximations to cumulative normal functions", Wilmott; NOT read here [CLAUDE until read]: VERIFIED in P21DTriggerTests
+        // against quadrature to 1e-12). exp(-x^2 / 2) times a rational function: RELATIVE accuracy in the tail, which the partial moments
+        // below need (P21D build: A&S 7.1.26's absolute error 1.5e-7, multiplied by (m / c)^3 in the closed form, erred by 1.3e-4). The HLSL
+        // twin RegNormTail is the same function.
+        internal static double NormTail(double xAbs)
+        {
+            if (xAbs > 37.0) return 0.0;
+            double e = Math.Exp(-0.5 * xAbs * xAbs);
+            if (xAbs < 7.07106781186547)
+            {
+                double n = 3.52624965998911e-02 * xAbs + 0.700383064443688;
+                n = n * xAbs + 6.37396220353165;
+                n = n * xAbs + 33.912866078383;
+                n = n * xAbs + 112.079291497871;
+                n = n * xAbs + 221.213596169931;
+                n = n * xAbs + 220.206867912376;
+                double d = 8.83883476483184e-02 * xAbs + 1.75566716318264;
+                d = d * xAbs + 16.064177579207;
+                d = d * xAbs + 86.7807322029461;
+                d = d * xAbs + 296.564248779674;
+                d = d * xAbs + 637.333633378831;
+                d = d * xAbs + 793.826512519948;
+                d = d * xAbs + 440.413735824752;
+                return e * n / d;
+            }
+            double b = xAbs + 0.65;
+            b = xAbs + 4.0 / b;
+            b = xAbs + 3.0 / b;
+            b = xAbs + 2.0 / b;
+            b = xAbs + 1.0 / b;
+            return e / b / 2.506628274631;
+        }
+
+        // the standard normal CDF Phi(x)
+        internal static double NormCdf(double x) { return x > 0.0 ? 1.0 - NormTail(x) : NormTail(-x); }
+
+        // Phi(b) - Phi(a), a <= b, from the tails on the far side (no cancellation of two values near 1)
+        internal static double NormBetween(double a, double b)
+        {
+            if (a >= 0.0) return NormTail(a) - NormTail(b);
+            if (b <= 0.0) return NormTail(-b) - NormTail(-a);
+            return 1.0 - NormTail(-a) - NormTail(b);
+        }
+
+        internal static double NormPdf(double x) { return 0.3989422804014327 * Math.Exp(-0.5 * x * x); }
+
+        // E[smoothstep(0, c, Y)], Y ~ N(m, s^2), in closed form: the Gaussian partial moments on [0, c] (alpha = -m / s, beta = (c - m) / s,
+        // Z = Phi(beta) - Phi(alpha)):
+        //   M2 = (m^2 + s^2) Z + s [m phi(alpha) - (c + m) phi(beta)]
+        //   M3 = (m^3 + 3 m s^2) Z + s [(m^2 + 2 s^2) phi(alpha) - (c^2 + c m + m^2 + 2 s^2) phi(beta)]
+        //   E = 3 M2 / c^2 - 2 M3 / c^3 + (1 - Phi(beta))
+        // Guards: s < 1e-6 c -> the law at m; Y beyond 8 sd below 0 -> 0 (alpha > 8); beyond 8 sd above c -> 1 (beta < -8). (The design text
+        // P21D-DESIGN.md 3.2 had the two guards swapped; corrected here.)
+        internal static double ExpectedSmooth(double m, double s, double c)
+        {
+            if (!(s >= 1e-6 * c)) return Smooth(0.0, c, m);
+            double al = -m / s, be = (c - m) / s;
+            if (al > 8.0) return 0.0;
+            if (be < -8.0) return 1.0;
+            double pa = NormPdf(al), pb = NormPdf(be), z = NormBetween(al, be);
+            double m2 = (m * m + s * s) * z + s * (m * pa - (c + m) * pb);
+            double m3 = (m * m * m + 3.0 * m * s * s) * z + s * ((m * m + 2.0 * s * s) * pa - (c * c + c * m + m * m + 2.0 * s * s) * pb);
+            return Clamp01(3.0 * m2 / (c * c) - 2.0 * m3 / (c * c * c) + (be >= 0.0 ? NormTail(be) : 1.0 - NormTail(-be)));
+        }
+
+        // THE FREE DEEP-CONVECTION DRIVE (P21D): D = E[smoothstep(0, CapeDeepJ, CAPE(Delta h')) M(r')] over (Delta h', r') = (excess + o_h +
+        // e_h, r + o_r + e_r), (e_h, e_r) a bivariate Gaussian with sds (Sh, Sr) and correlation Rho (ClimateTable.Spread). Conditioned on the
+        // r variable z, Delta h' is Gaussian with mean mu(z) = excess + o_h + Rho Sh z and sd s_c = Sh sqrt(1 - Rho^2); the CAPE-equivalent is
+        // linear in it above 0, so E[smoothstep | z] = ES(k mu(z), k s_c, CapeDeepJ) in closed form. The z integral of phi(z) ES(z) M(r + o_r +
+        // Sr z): composite 5-point Gauss-Legendre on [-TrigZMax, TrigZMax] in three pieces split at 0 and at M's cap (RegimeReference),
+        // divided by the rule's own Gaussian mass (a constant integrates exactly).
+        // conditional: the drive given that the parcel is triggered, D / P(Delta h' > 0) on the same nodes (the Cb top, fix F5; 0 when
+        // nothing triggers). With every spread 0 the drive is the unspread law at excess + o_h and r + o_r (an explicit branch: with zero
+        // offsets too it is P21C's law bit for bit, P21DTriggerTests).
+        internal static double DeepDrive(DeepInput di, double r, ClimateTable.TriggerSpread s, out double conditional)
+        {
+            if (!(s.Sh > 0.0) && !(s.Sr > 0.0))
+            {
+                double x = di.ExcessJ + s.Oh;
+                double d0 = Smooth(0.0, R.CapeDeepJ, di.Cape(x)) * DeepMoisture(Clamp01(r + s.Or));
+                conditional = x > 0.0 ? d0 : 0.0;
+                return d0;
+            }
+            double k = di.CapePerJ;
+            double rho = Math.Max(-R.TrigRhoMax, Math.Min(R.TrigRhoMax, s.Rho));
+            double sc = s.Sh * Math.Sqrt(1.0 - rho * rho);
+            double rc =R.DeepRhOnset + Math.Log(R.DeepRainFullMmDay) / R.DeepRhSlope - r - s.Or;
+            double zc = s.Sr > 0.0 ? Math.Max(-R.TrigZMax, Math.Min(R.TrigZMax, rc / s.Sr)) : (rc >= 0.0 ? R.TrigZMax : -R.TrigZMax);
+            double b1 = Math.Min(0.0, zc), b2 = Math.Max(0.0, zc);
+            double sum = 0.0, trig = 0.0, mass = 0.0;
+            for (int seg = 0; seg < 3; seg++)
+            {
+                double lo = seg == 0 ? -R.TrigZMax : (seg == 1 ? b1 : b2), hi = seg == 0 ? b1 : (seg == 1 ? b2 : R.TrigZMax);
+                double h = 0.5 * (hi - lo), mid = 0.5 * (hi + lo);
+                if (!(h > 0.0)) continue;
+                for (int i = 0; i < 5; i++)
+                {
+                    double z = mid + h * R.GlX[i];
+                    double wz = h * R.GlW[i] * NormPdf(z);
+                    double mu = di.ExcessJ + s.Oh + rho * s.Sh * z;
+                    mass += wz;
+                    sum += wz * ExpectedSmooth(k * mu, k * sc, R.CapeDeepJ) * DeepMoisture(Clamp01(r + s.Or + s.Sr * z));
+                    trig += wz * (sc > 0.0 ? NormCdf(mu / sc) : (mu > 0.0 ? 1.0 : 0.0));
+                }
+            }
+            double d = sum / mass, p = trig / mass;
+            conditional = p > 0.0 ? Clamp01(d / p) : 0.0;
+            return d;
+        }
+
+        // THE UPPER BOUND of DeepDrive over every r and every excess <= excessMaxJ (WeatherCellList.MayDrive): ES <= P(Delta h' > 0 | z) and
+        // M <= 1 node by node, so D <= the rule's quadrature of P(Delta h' > 0), which exceeds the exact marginal Phi(mu / Sh) by at most the
+        // measured factor 1.27 (RegimeReference.TrigBoundFactor 2); Phi is monotone in the excess. The unspread case: 1 where the excess can
+        // be > 0.
+        internal static double DeepDriveBound(double excessMaxJ, ClimateTable.TriggerSpread s)
+        {
+            double mu = excessMaxJ + s.Oh;
+            if (!(s.Sh > 0.0)) return mu > 0.0 ? 1.0 : 0.0;
+            return R.TrigBoundFactor * NormCdf(mu / s.Sh);
         }
 
         // the wet-bulb temperature (K) at T, p, RH (isobaric: cp (T - Tw) = Lv (q_s(Tw) - q); bisection, 30 steps)
@@ -407,13 +557,16 @@ namespace ReDefinition.Atmospheres.Regime
             double rhSfc = bl.SurfaceRh;
             double eis = Eis(c, lat, hE, t0, rhSfc, tAnom, warmFront);
             double bIndex, cape;
-            Convective(c, lat, hE, t0, rhSfc, tAnom, warmFront, out bIndex, out cape);
+            DeepInput di;
+            Convective(c, lat, hE, t0, rhSfc, tAnom, warmFront, out bIndex, out cape, out di);
             double stable = Smooth(R.StableLoK, R.StableHiK, eis);
             double wetLow = Smooth(R.BlMoistLo, R.BlMoistHi, rhSfc);
             // the deep-convection moisture trigger on the column RH of the three RDF levels at their arrival heights (D-P21C-5 (A))
-            double ziArr = (x.Climate ?? ClimateTable.Reference).ZiE(lat, water);
-            double moistMid = DeepMoisture(ColumnRh(c, lat, tAnom, warmFront, hE, RdfReference.ArrivalHeightE(0, hE, ziArr),
-                RdfReference.ArrivalHeightE(1, hE, ziArr), RdfReference.ArrivalHeightE(2, hE, ziArr), x.RhLow, x.RhMid, x.RhHigh));
+            ClimateTable ct = x.Climate ?? ClimateTable.Reference;
+            double ziArr = ct.ZiE(lat, water);
+            double rCol = ColumnRh(c, lat, tAnom, warmFront, hE, RdfReference.ArrivalHeightE(0, hE, ziArr),
+                RdfReference.ArrivalHeightE(1, hE, ziArr), RdfReference.ArrivalHeightE(2, hE, ziArr), x.RhLow, x.RhMid, x.RhHigh);
+            double moistMid = DeepMoisture(rCol);
 
             // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low on the boundary-layer column
             // evaluated at the low level's height h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1: continuous in z_i;
@@ -421,18 +574,22 @@ namespace ReDefinition.Atmospheres.Regime
             // THE CALIBRATED THRESHOLD per height class and band (D-P21C-4; ClimateTable.CoverB). (P21C-A2 round 3's EDMF updraft mode is
             // removed: a_u2 0.002-0.015 per band changed the low class by +0.00-0.01, below the probe's noise, and after the calibration the
             // threshold carries the low class.)
-            ClimateTable ct = x.Climate ?? ClimateTable.Reference;
             double fL = Fraction(bl.Ratio(Math.Min(hE + RdfReference.LevelRefM(0), bl.ZiE - 1.0)), ct.CoverB(lat, 0));
             // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
             double fM = Fraction(Clamp01(x.RhMid), ct.CoverB(lat, 1));
             double fH = Fraction(Clamp01(x.RhHigh), ct.CoverB(lat, 2));
 
             // ---- 3. genera
-            // the free deep drive; an I11 force sets its own deep-convective state (I11Force.ForcedDeep)
-            double deep = Smooth(0.0, R.CapeDeepJ, cape) * moistMid * (1.0 - x.ForcedDeepWeight) + x.ForcedDeep;
+            // the free deep drive: the law's expected value over the unresolved spread (P21D, DeepDrive); an I11 force sets its own
+            // deep-convective state (I11Force.ForcedDeep). The Cb top reads the conditional drive (fix F5), forced the same way.
+            double deepCond;
+            double deepFree = DeepDrive(di, rCol, ct.Spread(lat, water), out deepCond);
+            double deep = deepFree * (1.0 - x.ForcedDeepWeight) + x.ForcedDeep;
+            double deepTop = deepCond * (1.0 - x.ForcedDeepWeight) + x.ForcedDeep;
             double wOrg = Math.Max(0.0, (s.WMcs[1] + s.WTc[1]) / wf);
             double cbOrg = R.CbOrgMax * Smooth(0.0, R.WOrgE, wOrg);
-            double cbFree = R.CbFreeMax * deep * (1.0 - stable);
+            // (P21D: the former factor (1 - S(EIS)) is removed from the deep drive; S keeps the low cloud's form below)
+            double cbFree = R.CbFreeMax * deep;
             double cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
 
             double ns = Math.Min(fM, fL) * Smooth(0.0, R.WNsE, wM);
@@ -480,7 +637,7 @@ namespace ReDefinition.Atmospheres.Regime
             baseE[Cu] = hE + Lerp(R.CuBaseLand, R.CuBaseOcean, water);
             topE[Cu] = baseE[Cu] + R.CuDepthMinE + R.CuDepthSpanE * Smooth(-R.ShallowSpanK, R.ShallowSpanK, bIndex);
             baseE[Cb] = hE + Lerp(R.CbBaseLand, R.CbBaseOcean, water);
-            topE[Cb] = Math.Min(RdfReference.TropopauseE, Math.Max(baseE[Cb] + 1000.0, R.CbTopMinE + R.CbTopSpanE * Math.Max(deep, cbOrg / R.CbOrgMax)));
+            topE[Cb] = Math.Min(RdfReference.TropopauseE, Math.Max(baseE[Cb] + 1000.0, R.CbTopMinE + R.CbTopSpanE * Math.Max(deepTop, cbOrg / R.CbOrgMax)));
             baseE[Ns] = hE + R.NsBaseE;
             topE[Ns] = Math.Max(R.NsTopE, baseE[Ns] + 2000.0);
             SetLayer(baseE, topE, Ac, R.AcBaseE, R.AcTopE, clear);
