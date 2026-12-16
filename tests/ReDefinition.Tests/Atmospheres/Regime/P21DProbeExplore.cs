@@ -18,7 +18,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     //    (deviation about the 2.5-degree latitude row's class mean, per hemisphere; class offset = row class mean - row mean): subtracted from
     //    NCEP R1's (ClimateTable.TriggerOceanDerived). Log: P21D/skeleton_spread.txt.
     //  - TheT0Probe: the CPU pre-probe of the alive deep cells per band against the WWLLN MAM+SON thunder-hour shares (test data only,
-    //    P21DBandShareTests.WwllnMamSon), UT count, effective cells (N / MuOffspring), the quantum-floor share per band.
+    //    P21DBandShareTests.Target), UT count, effective cells (N / MuOffspring), the quantum-floor share per band.
     [TestClass]
     public class P21DProbeExplore
     {
@@ -113,7 +113,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             Skel s0 = P19RdfTests.Kerbin();
             var sw = Stopwatch.StartNew();
             P21DBandShareTests.Result res = P21DBandShareTests.Count(s0, n, true);
-            Console.WriteLine(P21DBandShareTests.Report(res, sw.Elapsed.TotalSeconds));
+            var target = new P21DBandShareTests.Target(P21DBandShareTests.LandFraction(s0.Body));
+            Console.WriteLine(P21DBandShareTests.Report(res, sw.Elapsed.TotalSeconds, target));
         }
     }
 }

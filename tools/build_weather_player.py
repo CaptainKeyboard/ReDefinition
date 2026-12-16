@@ -202,11 +202,15 @@ def build_with_frozen(unity, keep):
 
 def build(unity):
     """Build the player with Unity in batch mode and put the proxy beside it; exits with the log's errors if it fails."""
+    # Unity 2019 Package Manager expects this Windows alias even in a filtered environment.
+    env = os.environ.copy()
+    if os.name == 'nt' and 'PROGRAMDATA' in env:
+        env.setdefault('ALLUSERSPROFILE', env['PROGRAMDATA'])
     exe = os.path.join(OUTPUT, 'WeatherPlayer.exe')
     log = os.path.join(OUTPUT, 'build.log')
     os.makedirs(OUTPUT, exist_ok=True)
     result = subprocess.run([unity, '-batchmode', '-quit', '-projectPath', PROJECT, '-executeMethod',
-                             'ReDefinition.WeatherPlayer.BuildWeatherPlayer.Build', '-output', exe, '-logFile', log])
+                             'ReDefinition.WeatherPlayer.BuildWeatherPlayer.Build', '-output', exe, '-logFile', log], env=env)
     text = open(log, encoding='utf-8', errors='replace').read() if os.path.exists(log) else ''
     if result.returncode != 0 or 'WeatherPlayer: built' not in text:
         errors = [line for line in text.splitlines() if 'error' in line.lower()]

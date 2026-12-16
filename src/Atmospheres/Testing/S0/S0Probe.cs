@@ -296,6 +296,7 @@ namespace ReDefinition.Atmospheres
 
         private IEnumerable<ProbeWait> HostBuild(S0View view, string p)
         {
+            poseTimings.Clear();
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             double t0 = Elapsed;
             S0HostSwitch.Set(true);
@@ -636,9 +637,29 @@ namespace ReDefinition.Atmospheres
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Emit(p + "field_i1_alpha", S0FieldHost.FieldI1Alpha);
             // S0 P20 R4: the march's work rows at this pose (after the timed window: the work kernel's frame is not in it)
+            var timing = new PoseTiming
+            {
+                Prefix = p, Start = list[0].Start, End = list[list.Count - 1].End,
+                WorkStart = Time.frameCount
+            };
             foreach (ProbeWait w in WorkRows(p)) yield return w;
+            timing.PictureStart = Time.frameCount;
             foreach (ProbeWait w in Picture(p, "on")) yield return w;
+            timing.PictureEnd = Time.frameCount;
+            poseTimings.Add(timing);
         }
+
+        // D-FPS-3 diagnostics only. Keep the end of each measured window,
+        // the GPU work readback and the screenshot on the apply timeline.
+        // Emit after all poses so logging never lands on a measured frame.
+        private struct PoseTiming
+        {
+            internal string Prefix;
+            internal double Start, End;
+            internal int WorkStart, PictureStart, PictureEnd;
+        }
+
+        private readonly List<PoseTiming> poseTimings = new List<PoseTiming>(8);
 
         // S0 P20 R4 (FIELD-I1-R4 task 1): one frame's work rows of the march at the placed pose, measured on the GPU (FieldHostRenderer's
         // MarchWork, FieldWorkRows): <p>work.samples_per_px, cloudy_per_px, clear_per_px, taps_per_px,
@@ -792,6 +813,9 @@ namespace ReDefinition.Atmospheres
                 Row(q + "cell", r.Cell);
                 Emit(q + "time_s", r.TimeS);
                 Emit(q + "ut", r.Ut);
+                Emit(q + "frame", r.Frame);
+                Emit(q + "before_ms", r.BeforeMs);
+                Emit(q + "cpu_ms", r.CpuMs);
                 Emit(q + "ms", r.Ms);
                 Emit(q + "after_ms", r.AfterMs);
                 Emit(q + "bar_ms", r.BarMs);
@@ -818,6 +842,14 @@ namespace ReDefinition.Atmospheres
             Row(p + "generator_status_after_off", S0FieldHost.GeneratorStatus ?? "");
             // expected "off": the input ended with the host and the stub is back in the CPU field
             Row(p + "field_input_after_off", S0FieldHost.FieldInput ?? "");
+            foreach (PoseTiming t in poseTimings)
+            {
+                Emit(t.Prefix + "window_start_s", t.Start);
+                Emit(t.Prefix + "window_end_s", t.End);
+                Emit(t.Prefix + "work_start_frame", t.WorkStart);
+                Emit(t.Prefix + "picture_start_frame", t.PictureStart);
+                Emit(t.Prefix + "picture_end_frame", t.PictureEnd);
+            }
         }
 
         // The 2 ms dummy calibrated by the proxy's timestamps (G0Probe.CalibrateDummy's method).

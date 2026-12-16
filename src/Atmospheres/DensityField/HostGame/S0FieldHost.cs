@@ -318,7 +318,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
                     if (feed.Source == WeatherStateSource.Generator)
                     {
-                        ApplyLog.Applied(StopwatchSeconds(), weatherUt);
+                        ApplyLog.Applied(StopwatchSeconds(), weatherUt, Time.unscaledDeltaTime * 1000.0, feed.LastApplyMs, Time.frameCount);
                         FieldI1ApplyCpuMsMax = Max(FieldI1ApplyCpuMsMax, feed.LastApplyMs);
                         prevApplied = true;
                     }

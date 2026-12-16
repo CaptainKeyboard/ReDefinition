@@ -28,7 +28,15 @@ if ($Output) { $arguments += @('-output', $Output) }
 $quoted = ($arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
 # Wait for Unity itself only. Start-Process -Wait also waits for every descendant, and Unity leaves its C# compiler server (VBCSCompiler.exe) behind, which idles
 # for about ten minutes before it exits: every series run stood that long between the build and the game's start (seen 2026-11-19, 20:52 to 21:02).
-$process = Start-Process -FilePath $Unity -ArgumentList $quoted -PassThru
+# Unity 2019 Package Manager expects both Windows names for ProgramData.
+# Supply the missing alias to the child in a filtered environment.
+$previousProfile = $env:ALLUSERSPROFILE
+try {
+    if (-not $previousProfile -and $env:ProgramData) { $env:ALLUSERSPROFILE = $env:ProgramData }
+    $process = Start-Process -FilePath $Unity -ArgumentList $quoted -PassThru -WindowStyle Hidden
+} finally {
+    $env:ALLUSERSPROFILE = $previousProfile
+}
 # Reading the handle keeps the exit code readable after the process has ended (without it ExitCode is empty in Windows PowerShell).
 $null = $process.Handle
 $process.WaitForExit()

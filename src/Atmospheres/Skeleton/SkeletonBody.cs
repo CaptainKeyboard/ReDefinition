@@ -1,6 +1,7 @@
 using System;
 using AtmoSim.Core;
 using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.Moisture;
 
 namespace ReDefinition.Atmospheres.Skeleton
 {
@@ -47,7 +48,7 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         // THE CLIMATOLOGICAL HUMIDITY TABLES (P21C: the RDF start value and the boundary layer's surface RH), keyed by the reference
         // quantities; the reference tables until D-MOD-1 keys them per body
-        internal ReDefinition.Atmospheres.Moisture.ClimateTable Climate { get { return ReDefinition.Atmospheres.Moisture.ClimateTable.Reference; } }
+        internal readonly ClimateTable Climate;
 
         // derived (body units)
         internal readonly double Sh, Sv, St;
@@ -78,6 +79,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             // G3: a body the generator refuses (no table for its composition yet) never gets a skeleton for the RDF / regime
             if (weather != null && weather.Refusal != null) throw new NotSupportedException("the generator refuses this body: " + weather.Refusal);
             Weather = weather;
+            Climate = weather == null ? ClimateTable.Reference : new ClimateTable(() => new DeepClimate(this));
             Sheet = sheet;
             RadiusM = radiusM;
             ObliquityRad = obliquityRad;

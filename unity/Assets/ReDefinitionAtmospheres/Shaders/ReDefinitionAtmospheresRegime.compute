@@ -43,11 +43,13 @@ void RegimeI1(uint3 id : SV_DispatchThreadID)
     float lat = ll.x, lon = ll.y;
     float3 pv = float3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat));
     SkelRegimeOut s = SkelRegime(0, pv, lat, lon, false);
-    float3 rh = saturate(_RegRh[t].xyz);
+    float3 naturalRh = saturate(_RegRh[t].xyz);
+    float3 rh = naturalRh;
     // the I11 forced regimes active at the keyframe UT (I11Force.Apply)
     float4 dForce = float4(0.0, 0.0, 0.0, 0.0);
-    RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s, dForce);
-    RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, dForce, s, RDF_B(2), RDF_B(5),
+    float2 weights;
+    RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s, dForce, weights);
+    RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, naturalRh, dForce, weights, s, RDF_B(2), RDF_B(5),
         RDF_B(4), RdfSteering(lat), _RegParams.x);
     RegStore(_RegI1, t, r);
 }
@@ -80,10 +82,12 @@ void WarpTierI1(uint3 id : SV_DispatchThreadID)
     float sv = RDF_B(2);
     float wf = RDF_B(5) > 0.0 ? RDF_B(5) : 1.0;
     float hE = max(0.0, heff * sv);
-    float3 rh = WarpTemplateRh(lat, hE, water, s.w[0] / wf, s.w[1] / wf, s.w[2] / wf, s.dryMid, s.dryHigh);
+    float3 naturalRh = WarpTemplateRh(lat, hE, water, s.w[0] / wf, s.w[1] / wf, s.w[2] / wf, s.dryMid, s.dryHigh);
+    float3 rh = naturalRh;
     float4 dForce = float4(0.0, 0.0, 0.0, 0.0);
-    RegApplyForces(pv, RDF_B(0), wf, rh, s, dForce);
-    RegRecord r = RegDiagnose(lat, water, heff, rh, dForce, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x);
+    float2 weights;
+    RegApplyForces(pv, RDF_B(0), wf, rh, s, dForce, weights);
+    RegRecord r = RegDiagnose(lat, water, heff, rh, naturalRh, dForce, weights, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x);
     RegStore(_WarpI1, t, r);
 }
 

@@ -16,12 +16,14 @@ namespace ReDefinition.Atmospheres.Regime
             SkeletonBody b = sk.Body;
             sk.Sample(snap, latRad, lonRad, scratch);
             double dValue = 0.0, dWeight = 0.0, eValue = 0.0, eWeight = 0.0;
-            I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch, ref dValue, ref dWeight, ref eValue, ref eWeight);
+            I11Force.Blend blend = I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch,
+                ref dValue, ref dWeight, ref eValue, ref eWeight);
             double ue, un;
             sk.Catalogue.Steering.AtLatitude(latRad, out ue, out un);
             var x = new RegimeInput
             {
                 LatRad = latRad, LonRad = lonRad, Water = b.WaterAt(latRad, lonRad), HEffBodyM = b.HEffAt(latRad, lonRad),
+                ForceBlend = blend,
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
                 SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = b.RequiredWeather,
                 ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, ForcedDeep = eValue, ForcedDeepWeight = eWeight, Climate = climate ?? b.Climate,
