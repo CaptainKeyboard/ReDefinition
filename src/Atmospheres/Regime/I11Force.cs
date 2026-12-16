@@ -7,10 +7,9 @@ namespace ReDefinition.Atmospheres.Regime
     // THE FORCED REGIMES OF I11 (S0-PLAN P20 Out "I11-Force on the generator"; P2-v4 6 I11 "I11-Force(body, centre, radius, UT0, UT1 or open,
     // kind, intensity) ... wind, w, rain, cells and cover stay consistent"; P9-v4 3.9 T6 "forced Ns + Sc regime (radius 200 km) east of KSC;
     // a single-genus cumulus regime ... FAILS IF the regime's cover is missed by > 5 % absolute").
-    // ONE PRINCIPLE: a forced regime is a forced STATE OF THE DIAGNOSIS' INPUTS (the RH per level and the w per level) inside the force's
-    // radius, blended to the natural state by a smooth radial weight; everything in I1 (amounts, heights, tau, precipitation, type, fog,
-    // cover) then comes from the ONE diagnosis, so the forced weather is consistent by construction and nothing is painted. The intensity
-    // is the requested total cover: the regime's input line P(x) = Dry + x (Wet - Dry), x in [0, 1], is solved by bisection so the
+    // Inside the radius the smooth radial weight blends RH, w and the forced decoupling state. The same weight mixes the
+    // diagnosed level fractions and the free deep state before the common genus split and overlap (D-P21D-6/8).
+    // The intensity is the requested total cover. The input line P(x) = Dry + x (Wet - Dry), x in [0, 1], is solved by bisection so the
     // diagnosis gives that cover at the force centre (total cover rises with x). A cover beyond the regime's reach (x = 1) is NOT forced
     // past the diagnosis: the force is Reachable false and reports the cover it reaches (a single-genus regime can be limited by the
     // diagnosis' own rules, e.g. Cu only where the boundary layer is decoupled).
@@ -153,12 +152,21 @@ namespace ReDefinition.Atmospheres.Regime
             Apply(forces, body, latRad, lonRad, ut, ref rhL, ref rhM, ref rhH, s, ref dValue, ref dWeight, ref ev, ref ew);
         }
 
+        // The individual weights are needed for the non-linear closure at each endpoint (MaxForces = 2).
+        internal struct Blend
+        {
+            internal double NaturalLow, NaturalMid, NaturalHigh;
+            internal I11Force[] Forces;
+            internal double Weight0, Weight1;
+        }
+
         // the same with the forced deep-convective state (deepValue, deepWeight): the diagnosis' deep drive becomes deep (1 - deepWeight) +
         // deepValue (ForcedDeep)
-        internal static void Apply(I11Force[] forces, SkeletonBody body, double latRad, double lonRad, double ut, ref double rhL, ref double rhM,
+        internal static Blend Apply(I11Force[] forces, SkeletonBody body, double latRad, double lonRad, double ut, ref double rhL, ref double rhM,
             ref double rhH, SkeletonSample s, ref double dValue, ref double dWeight, ref double deepValue, ref double deepWeight)
         {
-            if (forces == null) return;
+            if (forces == null) return default(Blend);
+            var blend = new Blend { NaturalLow = rhL, NaturalMid = rhM, NaturalHigh = rhH, Forces = forces };
             double wf = body.WFactor > 0.0 ? body.WFactor : 1.0;
             for (int k = 0; k < forces.Length && k < MaxForces; k++)
             {
@@ -166,6 +174,8 @@ namespace ReDefinition.Atmospheres.Regime
                 if (f == null || !f.Active(ut)) continue;
                 double g = f.Weight(latRad, lonRad, body.RadiusM);
                 if (!(g > 0.0)) continue;
+                if (k == 0) blend.Weight0 = g;
+                else blend.Weight1 = g;
                 rhL += (f.RhLow - rhL) * g;
                 rhM += (f.RhMid - rhM) * g;
                 rhH += (f.RhHigh - rhH) * g;
@@ -177,6 +187,7 @@ namespace ReDefinition.Atmospheres.Regime
                 deepValue = deepValue * (1.0 - g) + f.ForcedDeep * g;
                 deepWeight = 1.0 - (1.0 - deepWeight) * (1.0 - g);
             }
+            return blend;
         }
     }
 }

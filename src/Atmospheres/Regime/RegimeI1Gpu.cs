@@ -115,6 +115,17 @@ namespace ReDefinition.Atmospheres.Regime
         // the I11 forced regimes (test overrides; null in a player's game): those active at the keyframe UT enter every slice (_RegForce)
         internal I11Force[] Forces;
         private static readonly int IdForce = Shader.PropertyToID("_RegForce");
+        internal static readonly int IdDeepClimate = Shader.PropertyToID("_RegDeepClimate");
+        private readonly System.Threading.Tasks.Task<DeepClimate> preparation;
+        private readonly Vector4[] deepClimate = new Vector4[ClimateTable.Bands];
+        private bool climatePacked;
+
+        internal static void PackDeepClimate(DeepClimate climate, Vector4[] packed)
+        {
+            if (climate != null)
+                for (int i = 0; i < packed.Length; i++)
+                    packed[i] = new Vector4((float)climate.Offset[i], (float)climate.Ocean[i], (float)climate.Land[i], 1f);
+        }
         private readonly Vector4[] forceV = new Vector4[4 * I11Force.MaxForces];
 
         private void FillForces(double keyUt)
@@ -145,6 +156,7 @@ namespace ReDefinition.Atmospheres.Regime
             kernel = cs.FindKernel("RegimeI1");
             Sequence = new RegimeSliceSequence(L0Cube.Count, slices);
             parameters = new Vector4(lvBodyM, 0f, 0f, 0f);
+            preparation = b.Climate.PrepareConvection();
             slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
             latLon = new ComputeBuffer(L0Cube.Count, 8);
             latLon.SetData(RdfKeyframeGpu.ArrivalTable());
@@ -209,6 +221,12 @@ namespace ReDefinition.Atmospheres.Regime
         // ONE SLICE of the keyframe Sequence names, reading the RDF keyframe RH rh (RdfGridGpu.KeyframeRh of the same buffer). False: complete.
         internal bool Step(ComputeBuffer rh)
         {
+            if (!climatePacked)
+            {
+                if (preparation != null && !preparation.IsCompleted) return false;
+                if (preparation != null) PackDeepClimate(preparation.GetAwaiter().GetResult(), deepClimate);
+                climatePacked = true;
+            }
             int first, count;
             if (!Sequence.PackUploaded || !Sequence.Next(out first, out count)) return false;
             cb.Clear();
@@ -219,6 +237,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeVectorParam(cs, IdParams, parameters);
             FillForces(Sequence.KeyUt);
             cb.SetComputeVectorArrayParam(cs, IdForce, forceV);
+            cb.SetComputeVectorArrayParam(cs, IdDeepClimate, deepClimate);
             dispatchParams[0] = first;
             dispatchParams[1] = count;
             dispatchParams[2] = 0;

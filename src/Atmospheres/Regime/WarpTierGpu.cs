@@ -33,6 +33,10 @@ namespace ReDefinition.Atmospheres.Regime
             IdColumnLat = Shader.PropertyToID("_RdfColumnLat"), IdColumnCells = Shader.PropertyToID("_RdfColumnCells"),
             IdColumnGrid = Shader.PropertyToID("_RdfColumnGrid"), IdColumnEnds = Shader.PropertyToID("_RdfColumnEnds");
         private readonly Vector4[] dynVec, compVec;
+        private readonly System.Threading.Tasks.Task<DeepClimate> preparation;
+        private readonly Vector4[] deepClimate = new Vector4[ClimateTable.Bands];
+        private bool climatePacked;
+        internal bool ClimateReady => preparation == null || preparation.IsCompleted;
         private ComputeBuffer column, columnAxes, columnCells;
         private readonly int columnLat, columnZ;
         private readonly float columnTop;
@@ -77,6 +81,7 @@ namespace ReDefinition.Atmospheres.Regime
             GridN = gridN;
             Texels = WarpTierGrid.Count(gridN);
             parameters = new Vector4(lvBodyM, 0f, 0f, 0f);
+            preparation = b.Climate.PrepareConvection();
             slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
             heads = new ComputeBuffer(RdfPackLayout.TemplateCap, 16);
             latLon = new ComputeBuffer(Texels, 8);
@@ -161,6 +166,11 @@ namespace ReDefinition.Atmospheres.Regime
         internal bool Dispatch(int first, int count)
         {
             if (double.IsNaN(Ut) || count <= 0 || first < 0 || first + count > Texels) return false;
+            if (!climatePacked)
+            {
+                if (preparation != null) RegimeI1Gpu.PackDeepClimate(preparation.GetAwaiter().GetResult(), deepClimate);
+                climatePacked = true;
+            }
             cb.Clear();
             if (BeforeDispatch != null) BeforeDispatch(cb);
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
@@ -177,6 +187,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeVectorParam(cs, IdParams, parameters);
             FillForces(Ut);
             cb.SetComputeVectorArrayParam(cs, IdForce, forceV);
+            cb.SetComputeVectorArrayParam(cs, RegimeI1Gpu.IdDeepClimate, deepClimate);
             dispatchParams[0] = first;
             dispatchParams[1] = count;
             cb.SetComputeIntParams(cs, IdDispatch, dispatchParams);
@@ -278,6 +289,7 @@ namespace ReDefinition.Atmospheres.Regime
             int b = Plan.Building;
             if (b >= 0 && uploaded)
             {
+                if (!Gpu.ClimateReady) return;
                 // (1) one GPU slice of the state being built
                 int first = (int)((long)Gpu.Texels * sliceDone / Slices), count = (int)((long)Gpu.Texels * (sliceDone + 1) / Slices) - first;
                 Gpu.Target = b;

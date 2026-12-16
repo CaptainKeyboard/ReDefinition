@@ -29,10 +29,80 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     [TestClass]
     public class P21DBandShareTests
     {
-        // MAM+SON (the equinox form for Kerbin, obliquity 0): the target; MAM and SON alone: the target's uncertainty (reported, never a bar)
-        internal static readonly double[] WwllnMamSon = { 0.454, 0.231, 0.154, 0.115, 0.037, 0.0067, 0.0011, 0.0, 0.0 };
-        internal static readonly double[] WwllnMam = { 0.4993, 0.1758, 0.1486, 0.1254, 0.0416, 0.0080, 0.0013, 0.0, 0.0 };
-        internal static readonly double[] WwllnSon = { 0.4104, 0.2854, 0.1601, 0.1049, 0.0328, 0.0055, 0.0009, 0.0, 0.0 };
+        // D-P21D-6. Mean hours per season, tools/p21d_earth_closure.py --target-only.
+        // Nearest NCEP-R1 mask at each WWLLN pixel. The 2.5 degree mask mixes coastlines.
+        private static readonly double[] MamOcean = { 10.37860393, 3.545409556, 3.803775251, 3.076822716, .874369609, .065625559, .009124803, .001780534, .000080349 };
+        private static readonly double[] MamLand = { 39.40276927, 14.54615779, 9.484336342, 10.97660123, 4.99793963, 1.444074592, .243796594, .002184107, 0 };
+        private static readonly double[] SonOcean = { 6.988183961, 7.362517151, 4.115994628, 3.547805994, 1.089136108, .116486188, .035020067, .005201819, .001127015 };
+        private static readonly double[] SonLand = { 39.17344252, 19.40324963, 10.64980017, 6.857562313, 2.992419715, .844983589, .140259508, .000591714, 0 };
+
+        internal sealed class Target
+        {
+            internal readonly double[] Mam, Son, Combined;
+
+            internal Target(double[] land)
+            {
+                var spring = new double[9];
+                var autumn = new double[9];
+                for (int b = 0; b < 9; b++)
+                {
+                    double area = Edge(b + 1) - Edge(b);
+                    spring[b] = area * (MamOcean[b] * (1 - land[b]) + MamLand[b] * land[b]);
+                    autumn[b] = area * (SonOcean[b] * (1 - land[b]) + SonLand[b] * land[b]);
+                }
+                Combined = Shares(spring.Zip(autumn, (x, y) => x + y).ToArray());
+                Mam = Shares(spring);
+                Son = Shares(autumn);
+            }
+
+            private static double[] Shares(double[] hours)
+            {
+                double total = hours.Sum();
+                return hours.Select(x => x / total).ToArray();
+            }
+        }
+
+        private static double Edge(int band) { return Math.Sin(band * Math.PI / 18); }
+
+        // Equal-area midpoints within each hemisphere and band, using the generator's own water mask.
+        internal static double[] LandFraction(SkeletonBody body, int rows = 40)
+        {
+            var land = new double[9];
+            int columns = 36 * rows;
+            for (int b = 0; b < 9; b++)
+            {
+                for (int j = 0; j < rows; j++)
+                {
+                    double lat = Math.Asin(Edge(b) + (Edge(b + 1) - Edge(b)) * (j + .5) / rows);
+                    for (int i = 0; i < columns; i++)
+                    {
+                        double lon = Math.PI * (2 * (i + .5) / columns - 1);
+                        land[b] += 2 - body.WaterAt(lat, lon) - body.WaterAt(-lat, lon);
+                    }
+                }
+                land[b] /= 2 * rows * columns;
+            }
+            return land;
+        }
+
+        [TestMethod]
+        public void TheEarthMaskRecoversTheUnsplitThunderHours()
+        {
+            var earth = new Target(new[] { .224836117, .235803157, .303916572, .264197738, .269086441, .292371312, .399578544, .470673704, .488710112 });
+            double[] expected = { .45430021, .23123974, .15444090, .11503886, .03713982, .00670650, .00111423, .00001897, .00000079 };
+            for (int i = 0; i < 9; i++) Assert.AreEqual(expected[i], earth.Combined[i], 1e-8);
+        }
+
+        [TestMethod]
+        public void TheBodyLandFractionsConverge()
+        {
+            var body = P19RdfTests.Kerbin().Body;
+            var land = LandFraction(body);
+            var fine = LandFraction(body, 80);
+            Console.WriteLine("Land fractions " + string.Join(", ", land.Select(x => F(x, "0.000000"))));
+            Console.WriteLine("Target shares " + string.Join(", ", new Target(land).Combined.Select(x => F(x, "0.000000"))));
+            for (int i = 0; i < 9; i++) Assert.AreEqual(fine[i], land[i], .001);
+        }
         internal const int BarBands = 7;
         internal const double BarRel = 0.30, MinEffective = 100.0, SpacingS = 7200.0;
 
@@ -51,10 +121,10 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             internal long Evaluated, Skipped;
         }
 
-        // the UT count for >= MinEffective effective cells at the 60-70 band's sourced share, at the sourced mean count (1 050 Earth, scaled)
-        internal static int UtsNeeded(WeatherCellList cl)
+        // The smallest tested share determines the sample size at the sourced mean count (1 050 Earth, scaled).
+        internal static int UtsNeeded(WeatherCellList cl, Target target)
         {
-            double perUt = cl.SourcedCount(WeatherCellList.GlobalCellsMeanE) * WwllnMamSon[6];
+            double perUt = cl.SourcedCount(WeatherCellList.GlobalCellsMeanE) * target.Combined.Take(BarBands).Min();
             return (int)Math.Ceiling(MinEffective * WeatherCellList.MuOffspring / perUt);
         }
 
@@ -134,7 +204,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             hi = s[(int)(0.95 * reps) - 1];
         }
 
-        internal static string Report(Result r, double seconds)
+        internal static string Report(Result r, double seconds, Target target)
         {
             var sb = new StringBuilder();
             sb.AppendLine("P21D band shares: " + r.Uts + " UTs " + F(SpacingS, "0") + " s apart, " + F(seconds, "0") + " s; alive deep cells min " + r.MinAlive + ", mean "
@@ -144,10 +214,10 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             {
                 double share = r.Total > 0 ? (double)r.Band[b] / r.Total : 0.0, lo, hi;
                 Interval(r, b, out lo, out hi);
-                double src = WwllnMamSon[b];
+                double src = target.Combined[b];
                 sb.AppendLine((10 * b) + "-" + (10 * b + 10) + " | " + r.Band[b] + " | " + F(r.Band[b] / WeatherCellList.MuOffspring, "0.0") + " | " + F(share) + " | "
-                              + F(lo) + " .. " + F(hi) + " | " + F(src) + " | " + (src > 0.0 ? F(share / src, "0.000") : "-") + " | " + F(WwllnMam[b]) + " .. "
-                              + F(WwllnSon[b]) + " | " + r.Floor[b] + " / " + r.Positive[b]);
+                              + F(lo) + " .. " + F(hi) + " | " + F(src) + " | " + (src > 0.0 ? F(share / src, "0.000") : "-") + " | " + F(target.Mam[b]) + " .. "
+                              + F(target.Son[b]) + " | " + r.Floor[b] + " / " + r.Positive[b]);
             }
             double sd = r.SumD.Sum(), sq = r.SumQ.Sum();
             if (sd > 0.0)
@@ -156,20 +226,21 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             return sb.ToString();
         }
 
-        // T1: the bar (D-P21D-1), on UtsNeeded UTs (>= 100 effective cells at the 60-70 band's sourced share)
+        // T1: D-P21D-1, D-P21D-6. At least 100 expected effective cells in every tested band.
         [TestMethod]
         public void TheDeepCellSharePerBandMatchesTheThunderHourShare()
         {
             Skel s0 = P19RdfTests.Kerbin();
-            int n = UtsNeeded(new WeatherCellList(new Skel(s0.Body)));
+            var target = new Target(LandFraction(s0.Body));
+            int n = UtsNeeded(new WeatherCellList(new Skel(s0.Body)), target);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             Result r = Count(s0, n, false);
-            Console.WriteLine(Report(r, sw.Elapsed.TotalSeconds));
+            Console.WriteLine(Report(r, sw.Elapsed.TotalSeconds, target));
             Assert.AreEqual(0, r.Overflow, "no overflow");
             for (int b = 0; b < BarBands; b++)
             {
                 double share = (double)r.Band[b] / r.Total;
-                Assert.IsTrue(Math.Abs(share / WwllnMamSon[b] - 1.0) <= BarRel, "band " + (10 * b) + "-" + (10 * b + 10) + ": share " + F(share) + " vs WWLLN " + F(WwllnMamSon[b]));
+                Assert.IsTrue(Math.Abs(share / target.Combined[b] - 1.0) <= BarRel, "band " + (10 * b) + "-" + (10 * b + 10) + ": share " + F(share) + " vs WWLLN " + F(target.Combined[b]));
             }
         }
     }

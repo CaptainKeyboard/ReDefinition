@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 
 namespace ReDefinition.Atmospheres.Moisture
 {
@@ -100,31 +101,60 @@ namespace ReDefinition.Atmospheres.Moisture
         // climatology (the seasonal march removed) plus the point's stationary offset from its latitude row's class mean, per hemisphere and
         // season, then folded (the hemispheric mean difference removed); 2.5-degree grid (no mesoscale variance: an under-estimate, named).
         // [CLAUDE] MINUS THE GENERATOR'S OWN PART (P21D-DESIGN-CHECK F3 / F4): Sh^2 = max(0, Sh_R1^2 - Sh_gen^2), Sr likewise; Oh = Oh_R1 -
-        // Oh_gen, Or likewise, the generator's class offsets and sds measured on its own skeleton-level trigger inputs (P21DSpreadExplore, log
-        // P21D/skeleton_spread.txt; the model already separates land and sea in its RH tables, so only the difference it does not carry is
-        // added); Rho from R1's total, not from the residual (named). The Gaussian form is CLAUDE's (warm-sector tails are skewed). MAM+SON is
+        // Oh_gen, Or likewise. P21DProbeExplore.TheGeneratorsOwnTriggerSpread measures these offsets and standard deviations on Kerbin
+        // (P21D/skeleton_spread.txt), including within-class terrain differences. Where resolved variance exceeds the R1 estimate, zero
+        // extra variance leaves that excess intact. Rho uses the total R1 correlation. The Gaussian approximation misses skew. MAM+SON is
         // the equinox form (P2 R17) for every body in S0 (per-season tables: seasons backlog).
         internal static readonly double[] TriggerOceanDerived =
         {
-            -7041.3, -6209.5, -2341.3, 278.8, 1272.2, 2501.1, 2469.0, 2251.9, -608.1,
-            2215.8, 5181.9, 6913.4, 6179.8, 6184.0, 6004.8, 7158.5, 8396.3, 6877.5,
-            -0.0284, -0.0522, -0.0462, -0.0452, -0.0195, -0.0152, -0.0202, 0.0212, 0.0411,
-            0.0897, 0.1013, 0.1277, 0.1573, 0.1788, 0.1802, 0.2179, 0.2558, 0.2540,
-            0.3982, 0.5383, 0.5967, 0.4882, 0.3630, 0.2959, 0.4799, 0.5277, 0.5412,
+            -5451.3, -5214.7, -2408.4, -347.7, 711.8, 1875.1, 2215.6, 3260.6, 599.5,
+            2421.3, 5554.0, 6809.4, 6086.7, 6173.0, 6020.0, 7430.7, 8296.0, 6752.9,
+            -0.0268, -0.0493, -0.0448, -0.0469, -0.0200, -0.0170, -0.0134, 0.0182, 0.0370,
+            0.0901, 0.1051, 0.1315, 0.1610, 0.1801, 0.1805, 0.2263, 0.2561, 0.2503,
+            0.4090, 0.5475, 0.5917, 0.4670, 0.3488, 0.3078, 0.5013, 0.5230, 0.5489,
         };
 
         internal static readonly double[] TriggerLandDerived =
         {
-            8456.2, 4373.5, 98.8, -2000.2, -2143.1, -3683.9, -3562.8, -535.5, 630.4,
-            0.0, 4554.3, 9333.5, 7601.2, 6849.3, 5566.2, 3974.2, 2622.2, 6087.4,
-            0.0499, 0.0234, 0.0114, 0.0156, -0.0014, 0.0065, 0.0276, -0.0546, -0.0426,
-            0.0765, 0.0988, 0.1629, 0.1761, 0.1784, 0.1819, 0.2215, 0.3529, 0.3727,
-            0.3433, 0.6295, 0.6093, 0.4378, 0.3860, 0.3205, 0.3569, 0.3057, 0.3056,
+            6458.3, 2946.5, 421.3, -981.4, -1437.0, -3052.1, -3187.9, -2335.6, -627.2,
+            0.0, 5911.3, 9009.3, 7760.5, 7741.2, 7278.5, 6644.1, 7082.5, 7211.2,
+            0.0448, 0.0155, 0.0105, 0.0215, 0.0018, 0.0109, 0.0179, -0.0497, -0.0388,
+            0.0778, 0.1096, 0.1660, 0.1893, 0.1803, 0.1801, 0.2358, 0.3608, 0.3727,
+            0.3634, 0.6347, 0.5507, 0.3745, 0.3512, 0.3075, 0.3980, 0.4869, 0.5142,
         };
 
         internal struct TriggerSpread
         {
             internal double Oh, Sh, Or, Sr, Rho;
+            internal bool HasClimateRate;
+            internal double ClimateRate;
+        }
+
+        private readonly Lazy<DeepClimate> deep;
+        private readonly Lazy<Task<DeepClimate>> preparation;
+        internal DeepClimate Convection => deep?.Value;
+        internal Task<DeepClimate> PrepareConvection() => preparation?.Value;
+
+        internal ClimateTable(Func<DeepClimate> createDeep) : this(CoverBDerived)
+        {
+            deep = new Lazy<DeepClimate>(createDeep);
+            // Both GPU hosts request this same body-only calculation. The
+            // worker owns its skeleton and never touches Unity resources.
+            preparation = new Lazy<Task<DeepClimate>>(() => Task.Run(() => deep.Value));
+        }
+
+        // The raw spread remains available for setup and the bivariate
+        // reference tests. Both the drive and its rejection bound use this one.
+        internal TriggerSpread DeepSpread(double latRad, double water)
+        {
+            var s = Spread(latRad, water);
+            var c = Convection;
+            if (c == null) return s;
+            BandW b = BandWeights(latRad);
+            s.Oh += DeepClimate.Interpolate(c.Offset, b);
+            s.HasClimateRate = true;
+            s.ClimateRate = c.Conditional(b, Math.Max(0, Math.Min(1, water)));
+            return s;
         }
 
         // the trigger's spread at a latitude over a surface of water share `water`

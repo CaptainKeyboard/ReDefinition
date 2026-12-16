@@ -32,15 +32,71 @@ namespace ReDefinition.WeatherPlayer
     //    against OverlapRule.ColumnCoverRef: i1.g4.share_above_0_01 (<= 0.001), .mean (<= 0.001), .max.
     // 4. I11-FORCE ON THE GPU (P9 T6): T6's Ns + Sc regime (radius 200 km, 250 km east of KSC, cover 0.8) on the next new keyframe:
     //    i1.force.reachable, i1.force.keyframe_ready, i1.force.mean_cover over the core texels, i1.force.cover_miss_abs (<= 0.05).
+    // 5. P21D-2: replay that key with overlapping Ns + Sc and Cu in both orders on RDF and W. Check partial weights
+    //    separately for isolated edges, two edges and a core under an edge, using the same count form as row 2.
     // -mode scene -scene p20b-i1-parity [-terrainDir <folder>] [-i1Ut u] [-i1Texels n]. Table p20b-i1-parity.txt.
     [WeatherScene("p20b-i1-parity")]
     public sealed class P20bI1ParityScene : WeatherSceneBase
     {
         private const double KerbinRadius = 600000.0, KerbinSiderealDay = 21549.425, KerbinYear = 9203544.6;
         private const ulong Seed = 0x5EEDUL;
-        private const int MarkStart = 119, MarkEnd = 120;
+        private const int MarkStart = 119, MarkLoad = 118;
+        private const int MarkSplit = 4000, LoadParts = 100;
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern bool QueryPerformanceCounter(out long value);
+
+        private static long Stamp(bool detailed)
+        {
+            if (!detailed) return System.Diagnostics.Stopwatch.GetTimestamp();
+            long qpc;
+            if (!QueryPerformanceCounter(out qpc)) throw new InvalidOperationException("No QPC timestamp");
+            return qpc;
+        }
         private const double DispatchBarMs = 0.5, GuardMs = 500.0;
         private static readonly string[] Names = { "Ci", "Cc", "Cs", "Ac", "As", "Ns", "Sc", "St", "Cu", "Cb" };
+
+        // D-P20-3, as in RdfGridGatesScene. The frame load follows the dispatch end timestamp.
+        private sealed class FrameLoad : IDisposable
+        {
+            private readonly CommandBuffer commands;
+            private readonly RenderTexture a, b;
+            private readonly int previousQueueDepth;
+
+            internal FrameLoad(int blits)
+            {
+                if (blits <= 0) return;
+                commands = new CommandBuffer { name = "I1 parity frame load" };
+                a = RenderTexture.GetTemporary(1920, 1080, 0, RenderTextureFormat.ARGBHalf);
+                b = RenderTexture.GetTemporary(1920, 1080, 0, RenderTextureFormat.ARGBHalf);
+                commands.SetRenderTarget(a);
+                commands.ClearRenderTarget(false, true, Color.black);
+                bool detailed = Arg("-i1SplitLoad", 0) == 1;
+                if (detailed && blits != 2 * LoadParts) throw new InvalidOperationException("Expected 200 load blits");
+                for (int i = 0; i < blits; i++)
+                {
+                    commands.Blit(i % 2 == 0 ? a : b, i % 2 == 0 ? b : a);
+                    if (detailed && i % 2 == 1 && i + 1 < blits) WeatherGpuTimer.Mark(commands, MarkSplit + i / 2);
+                }
+                WeatherGpuTimer.Mark(commands, MarkLoad);
+                // The profiler exposes only the latest completed frame. Limit
+                // render-ahead while collecting the loaded timing sequence.
+                previousQueueDepth = QualitySettings.maxQueuedFrames;
+                QualitySettings.maxQueuedFrames = 1;
+            }
+
+            internal void Submit()
+            {
+                if (commands != null) Graphics.ExecuteCommandBuffer(commands);
+            }
+
+            public void Dispose()
+            {
+                if (commands != null) QualitySettings.maxQueuedFrames = previousQueueDepth;
+                if (commands != null) commands.Release();
+                if (a != null) RenderTexture.ReleaseTemporary(a);
+                if (b != null) RenderTexture.ReleaseTemporary(b);
+            }
+        }
 
         private static string Fs(double v, string f = "0.000") { return double.IsNaN(v) ? "-" : v.ToString(f, CultureInfo.InvariantCulture); }
 
@@ -100,28 +156,54 @@ namespace ReDefinition.WeatherPlayer
             double ut0 = Math.Floor(u0 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
             int n = Math.Max(64, Arg("-i1Texels", 4096));
             var table = new List<string>();
-            var segments = new float[64];
+            table.Add("frequency " + System.Diagnostics.Stopwatch.Frequency);
+            var segments = new float[4096];
+            int endMarker = 120;
+            int blits = Math.Max(0, Arg("-i1GpuLoadBlits", 0));
+            bool detailed = Arg("-i1SplitLoad", 0) == 1;
+            Sink.Info("i1.gpu.load_parts", detailed ? LoadParts : 1);
+            Sink.Info("i1.gpu.load_blits", blits);
             bool timer = WeatherGpuTimer.Start();
             Sink.Info("i1.gpu_timer_available", timer ? 1 : 0);
 
+            var coldWatch = System.Diagnostics.Stopwatch.StartNew();
+            var endOfFrame = new WaitForEndOfFrame();
             using (var host = new GeneratorI1Host(rdfCs, regCs, body, lv))
             {
                 Sink.Info("i1.vram_mb", host.VramMb);
                 Sink.Info("i1.regime_slices", host.Regime.Sequence.Slices);
                 host.Rdf.BeforeDispatch = (cb, s) => WeatherGpuTimer.Mark(cb, MarkStart);
-                host.Rdf.AfterDispatch = (cb, s) => WeatherGpuTimer.Mark(cb, MarkEnd);
+                host.Rdf.AfterDispatch = (cb, s) => WeatherGpuTimer.Mark(cb, endMarker);
                 host.Regime.BeforeDispatch = cb => WeatherGpuTimer.Mark(cb, MarkStart);
-                host.Regime.AfterDispatch = cb => WeatherGpuTimer.Mark(cb, MarkEnd);
+                host.Regime.AfterDispatch = cb => WeatherGpuTimer.Mark(cb, endMarker);
                 double dispatchMax = 0.0;
                 bool guard = false;
+                using (var load = new FrameLoad(blits))
                 foreach (string phase in new[] { "cold", "steady" })
                 {
+                    var loadMs = new List<double>();
                     var ms = new[] { new List<double>(), new List<double>() };
                     var lost = new int[2];
                     var t = new TimeRecord { WeatherUt = ut0 + (phase == "cold" ? 1.0 : 1.0 + RateClasses.LatticeSeconds), RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
                     int readyBefore = host.KeyframesReady;
                     int frames = 0;
-                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    var watch = phase == "cold" ? coldWatch : System.Diagnostics.Stopwatch.StartNew();
+                    // D-P20-3 saw 20 slow raster dispatches on an idle GPU.
+                    // Model an already rendering game with 20 background frames,
+                    // counted in cold time. Climate setup is running, but raster
+                    // prefetch and all measured dispatches still follow.
+                    if (phase == "cold" && blits > 0)
+                    {
+                        const int backgroundFrames = 20;
+                        for (int i = 0; i < backgroundFrames; i++)
+                        {
+                            frames++;
+                            load.Submit();
+                            yield return null;
+                        }
+                        Sink.Info("i1.cold.background_frames", backgroundFrames);
+                        Sink.Info("i1.cold.queue_depth", QualitySettings.maxQueuedFrames);
+                    }
                     while (watch.Elapsed.TotalMinutes < 30.0)
                     {
                         int a, b;
@@ -130,7 +212,10 @@ namespace ReDefinition.WeatherPlayer
                         if (phase == "cold" ? host.KeyframesReady >= 3 : host.KeyframesReady > readyBefore)
                             if (host.TryBracket(t.WeatherUt, out a, out b, out alpha)) break;
                         frames++;
+                        int observedFinished = host.Rdf.Sequencer.Finished;
+                        long submitted = Stamp(detailed);
                         host.Frame(t);
+                        load.Submit();
                         int kind = host.LastDispatch - 1;
                         if (kind < 0 || !timer)
                         {
@@ -138,19 +223,71 @@ namespace ReDefinition.WeatherPlayer
                             continue;
                         }
                         bool got = false;
+                        // Never accept a delayed result for the preceding dispatch.
+                        int slotEnd = endMarker++ - WeatherGpuTimer.SlabStart;
+                        if (slotEnd >= MarkSplit - WeatherGpuTimer.SlabStart) throw new InvalidOperationException("I1 marker capacity exceeded");
+                        int reads = 0;
+                        int frameNumber = -1;
+                        float before = -1, after = -1, elapsed = -1;
                         for (int f = 0; f < 12 && !got; f++)
                         {
-                            yield return null;
+                            reads++;
+                            if (f > 0) load.Submit();
                             float tot;
                             int num;
-                            if (!WeatherGpuTimer.Read(segments, out tot, out num)) continue;
-                            float sg = segments[MarkEnd - WeatherGpuTimer.SlabStart];
+                            // Poll both sides of Present, still at most 12 frames.
+                            // Always resume at the next Update before issuing work.
+                            yield return endOfFrame;
+                            bool found = WeatherGpuTimer.Read(segments, out tot, out num) && segments[slotEnd] >= 0f;
+                            yield return null;
+                            if (!found && !WeatherGpuTimer.Read(segments, out tot, out num)) continue;
+                            float sg = segments[slotEnd];
                             if (sg < 0f) continue;
+                            float background = segments[MarkLoad - WeatherGpuTimer.SlabStart];
+                            if (!(segments[MarkStart - WeatherGpuTimer.SlabStart] >= 0f) ||
+                                (blits > 0 && !(background >= 0f)) || float.IsNaN(sg) || float.IsInfinity(sg))
+                                throw new InvalidOperationException("Incomplete GPU interval");
+                            if (detailed)
+                            {
+                                if (!(background >= 0f) || float.IsInfinity(background))
+                                    throw new InvalidOperationException("Missing final load marker");
+                                for (int k = 0; k < LoadParts - 1; k++)
+                                {
+                                    float part = segments[MarkSplit + k - WeatherGpuTimer.SlabStart];
+                                    if (!(part >= 0f) || float.IsInfinity(part))
+                                        throw new InvalidOperationException("Missing load marker");
+                                    background += part;
+                                }
+                            }
+                            frameNumber = num;
+                            before = segments[MarkStart - WeatherGpuTimer.SlabStart];
+                            after = background;
+                            elapsed = tot;
+                            if (background >= 0f) loadMs.Add(background);
                             ms[kind].Add(sg);
                             dispatchMax = Math.Max(dispatchMax, sg);
                             got = true;
                         }
+                        long received = Stamp(detailed);
+                        if (got && detailed)
+                        {
+                            var parts = new System.Text.StringBuilder("split " + (endMarker - 1));
+                            for (int k = 0; k < LoadParts; k++)
+                            {
+                                int id = k == LoadParts - 1 ? MarkLoad : MarkSplit + k;
+                                parts.Append(" ").Append(Fs(segments[id - WeatherGpuTimer.SlabStart], "0.000000"));
+                            }
+                            table.Add(parts.ToString());
+                        }
                         if (!got) lost[kind]++;
+                        RdfGridStep step = host.Rdf.LastStep;
+                        // The CPU's last async observation bounds active work. It may lag the GPU list.
+                        table.Add("profile " + (endMarker - 1) + " " + submitted + " " + received + " " +
+                            frameNumber + " " + Fs(before, "0.000000") + " " + Fs(after, "0.000000") + " " +
+                            Fs(elapsed, "0.000000") + " " + step.Budget + " " + observedFinished);
+                        table.Add("dispatch " + phase + " " + (endMarker - 1) + " " +
+                            (kind == 0 ? step.Kind + " " + step.RasterIndex + " " + step.First + " " + step.Count : "Regime - - -") +
+                            " " + reads + " " + (got ? Fs(ms[kind].Last(), "0.000000") : "lost"));
                         if (dispatchMax > GuardMs)
                         {
                             guard = true;
@@ -158,6 +295,11 @@ namespace ReDefinition.WeatherPlayer
                         }
                     }
                     Sink.Flag("i1." + phase + ".guard_ok", !guard);
+                    if (blits > 0)
+                    {
+                        Sink.Info("i1." + phase + ".load_median_ms", Median(loadMs));
+                        Sink.Flag("i1." + phase + ".load_measured", loadMs.Count == ms[0].Count + ms[1].Count && loadMs.Count > 0);
+                    }
                     Sink.Info("i1." + phase + ".frames", frames);
                     Sink.Info("i1." + phase + "_s", watch.Elapsed.TotalSeconds);
                     Sink.Info("i1." + phase + ".keyframes_ready", host.KeyframesReady - readyBefore);
@@ -354,6 +496,62 @@ namespace ReDefinition.WeatherPlayer
                         Sink.Info("i1.force.mean_cover", mc);
                         Sink.AtMost("i1.force.cover_miss_abs", Math.Abs(mc - force.Cover), 0.05);
                         table.Add("I11-Force Ns+Sc: requested 0.8, solved x " + Fs(force.X, "0.0000") + "; GPU core mean cover " + Fs(mc, "0.0000") + " over " + coreCover.Count + " texels");
+
+                        // The host no longer advances. Reuse its last I1 buffer and leave its RDF inputs untouched.
+                        host.Rdf.KeyframeRh(fbuf).GetData(rh);
+                        var forcedSnap = sk.At(keyF);
+                        var cu = new I11Force
+                        {
+                            Kind = I11RegimeKind.CumulusAlone, LatRad = force.LatRad, LonRad = force.LonRad + 120000.0 / KerbinRadius,
+                            RadiusM = force.RadiusM, Ut0 = keyF, Cover = 0.3,
+                        };
+                        cu.Solve(sk, forcedSnap, lv);
+                        // The Cu-only diagnosis may saturate below the request. Check the solver and actual cover.
+                        var single = new I1Record();
+                        RegimeTexel.Diagnose(sk, forcedSnap, cu.LatRad, cu.LonRad, 0.5, 0.4, 0.3,
+                            new SkeletonSample(), single, lv, null, new[] { cu });
+                        Sink.Info("i1.force.cu_reachable", cu.Reachable ? 1 : 0);
+                        Sink.Info("i1.force.cu_reached", cu.ReachedCover);
+                        Sink.Flag("i1.force.cu_solution", Math.Abs(single["total_cover"] - cu.ReachedCover) <= 1e-6 &&
+                            (cu.Reachable ? Math.Abs(cu.ReachedCover - cu.Cover) <= 1e-3 : cu.X == 1 && cu.ReachedCover < cu.Cover));
+                        // P9 T6 checks I2 statistics over the core. Report the solver's point deficit separately.
+                        Sink.Info("i1.force.cu_miss_abs", Math.Abs(cu.ReachedCover - cu.Cover));
+                        Sink.Flag("i1.force.cu_only", single.Amount[RegimeDiagnosis.Cu] > 0 &&
+                            Enumerable.Range(0, 10).All(g => g == RegimeDiagnosis.Cu || single.Amount[g] == 0));
+                        var warpBuilder = new WarpTierBuilder(new Skeleton(body));
+                        var frame = new WarpTierFrame();
+                        warpBuilder.Build(keyF, frame);
+                        double catMs;
+                        var warpSnap = warpBuilder.Snapshot(keyF, out catMs);
+                        var slot = new float[RdfPackLayout.SlotFloats];
+                        bool fits = RdfPack.PackSnapshot(body, forcedSnap, slot, 0) && frame.Fits;
+                        Sink.Flag("i1.force.packs_fit", fits);
+                        if (fits)
+                        using (var warp = new WarpTierGpu(regCs, body, lv, tables: host.Rdf))
+                        {
+                            warp.Upload(frame);
+                            foreach (var pair in new[] { new[] { force, cu }, new[] { cu, force } })
+                            {
+                                string order = pair[0] == force ? "ns_cu" : "cu_ns";
+                                host.Forces = warp.Forces = pair;
+                                host.Regime.Sequence.Reset();
+                                host.Regime.Sequence.Begin(keyF, fbuf);
+                                host.Regime.UploadPack(slot);
+                                while (host.Regime.Step(host.Rdf.KeyframeRh(fbuf))) yield return null;
+                                Sink.Flag("i1.force.rdf." + order + ".complete", host.Regime.Sequence.Complete);
+                                host.I1(fbuf).GetData(words);
+                                Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
+                                ForceParity("i1.force.rdf." + order, sk, forcedSnap, pair, lv, ll, rh, bytes, table);
+
+                                bool sent = warp.Dispatch(0, warp.Texels);
+                                Sink.Flag("i1.force.w." + order + ".complete", sent);
+                                if (!sent) continue;
+                                yield return null;
+                                warp.I1.GetData(words);
+                                Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
+                                ForceParity("i1.force.w." + order, sk, warpSnap, pair, lv, ll, null, bytes, table);
+                            }
+                        }
                     }
                     host.Forces = null;
 
@@ -391,6 +589,58 @@ namespace ReDefinition.WeatherPlayer
             Directory.CreateDirectory(Output);
             File.AppendAllText(Path.Combine(Output, "p20b-i1-parity.txt"), string.Join(Environment.NewLine, table.ToArray()) + Environment.NewLine);
             Sink.Flag("i1.completed", true);
+        }
+
+        private void ForceParity(string prefix, Skeleton sk, SkeletonSnapshot snap, I11Force[] pair, float lv,
+            float[] ll, Vector4[] rh, byte[] gpu, List<string> table)
+        {
+            var groups = new[] { "edge", "overlap", "core_edge", "core" };
+            var cuCore = new List<double>();
+            double foreignMax = 0;
+            var errors = new List<double>[groups.Length, 11];
+            for (int j = 0; j < groups.Length; j++)
+                for (int k = 0; k < 11; k++) errors[j, k] = new List<double>();
+            var scratch = new SkeletonSample();
+            var packed = new byte[I1Layout.StrideBytes];
+            for (int tx = 0; tx < L0Cube.Count; tx++)
+            {
+                double lat = ll[2 * tx], lon = ll[2 * tx + 1];
+                double a = pair[0].Weight(lat, lon, KerbinRadius), b = pair[1].Weight(lat, lon, KerbinRadius);
+                if (a == 0 && b == 0) continue;
+                int group = b == 1 || (a == 1 && b == 0) ? 3 : a == 1 ? 2 : a > 0 && b > 0 ? 1 : 0;
+                var rec = new I1Record();
+                if (rh == null)
+                    WarpTierTexel.Diagnose(sk, snap, lat, lon, scratch, rec, lv, pair);
+                else
+                    RegimeTexel.Diagnose(sk, snap, lat, lon, Clamp01(rh[tx].x), Clamp01(rh[tx].y), Clamp01(rh[tx].z),
+                        scratch, rec, lv, forces: pair);
+                I1Layout.Pack(rec, packed, 0);
+                var cpu = I1Layout.Unpack(packed, 0);
+                var actual = I1Layout.Unpack(gpu, tx * I1Layout.StrideBytes);
+                if (b == 1 && pair[1].Kind == I11RegimeKind.CumulusAlone)
+                {
+                    cuCore.Add(actual["total_cover"]);
+                    for (int k = 0; k < 10; k++)
+                        if (k != RegimeDiagnosis.Cu) foreignMax = Math.Max(foreignMax, actual.Amount[k]);
+                }
+                for (int k = 0; k < 10; k++) errors[group, k].Add(Math.Abs(actual.Amount[k] - cpu.Amount[k]));
+                errors[group, 10].Add(Math.Abs(actual["total_cover"] - cpu["total_cover"]));
+            }
+            if (pair[1].Kind == I11RegimeKind.CumulusAlone)
+            {
+                Sink.Info(prefix + ".cu_core_texels", cuCore.Count);
+                double mean = cuCore.Count > 0 ? cuCore.Average() : double.NaN;
+                Sink.Info(prefix + ".cu_core_mean", mean);
+                Sink.AtMost(prefix + ".cu_core_miss_abs", Math.Abs(mean - pair[1].Cover), 0.05);
+                Sink.AtMost(prefix + ".cu_foreign_max", foreignMax, 0);
+            }
+            for (int j = 0; j < groups.Length; j++)
+            {
+                string key = prefix + "." + groups[j] + ".";
+                Sink.Flag(key + "sampled", errors[j, 10].Count > 0);
+                for (int k = 0; k < 11; k++)
+                    CountForm(key + (k < 10 ? Names[k] : "total_cover"), errors[j, k], true, table);
+            }
         }
 
         // a ComputeBuffer released at the end of a using block

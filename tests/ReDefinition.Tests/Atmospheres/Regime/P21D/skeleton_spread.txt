@@ -1,23 +1,21 @@
 # P21DProbeExplore.TheGeneratorsOwnTriggerSpread: Kerbin skeleton-level trigger inputs (WeatherCellList.TriggerInputs), 96 UTs
 # (P19RdfTests.KeyUts(96, 77)), 3 000 equal-area points per UT (seed 2121); deviation about the 2.5-deg row's class mean; class
-# water > 0.5 = ocean; columns |lat| bands 0-10 .. 80-90; run 2026-12-15 at the P21D build (CapeDeepJ 800, the inputs do not depend on it)
+# water > 0.5 = ocean; columns |lat| bands 0-10 .. 80-90; run 2026-12-15 with the comparison level 5000 m above ground (P21D-2)
 # samples ocean/land: 25618/24210; 23889/24636; 24146/21241; 23144/18282; 20756/14531; 16179/12558; 12334/8801; 3558/9523; 0/4594
-Ocean Oh: 6615.8, 6896.5, 4447.8, 774.8, -1034.7, -2093.3, -2037.8, -2646.2, 0.0
-Ocean Sh: 4633.2, 4257.4, 3429.1, 2534.9, 1735.6, 1249.5, 840.0, 735.4, 0.0
+Ocean Oh: 5162.5, 6143.7, 4416.5, 1283.5, -385.5, -1313.1, -1396.4, -1772.7, 0.0
+Ocean Sh: 4617.9, 4254.1, 3427.6, 2535.3, 1735.5, 1248.8, 839.4, 735.3, 0.0
 Ocean Or: 0.0200, 0.0635, 0.0799, 0.0718, 0.0407, 0.0268, 0.0237, 0.0390, 0.0000
 Ocean Sr: 0.0381, 0.0483, 0.0529, 0.0608, 0.0700, 0.0641, 0.0551, 0.0368, 0.0000
-Land Oh: -7000.6, -6687.4, -5056.1, -980.9, 1477.9, 2696.9, 2855.8, 988.7, 0.0
-Land Sh: 10566.3, 7287.4, 4474.6, 3504.5, 4417.3, 5915.7, 6728.1, 6914.9, 1431.0
+Land Oh: -5462.7, -5957.4, -5020.5, -1624.9, 550.7, 1691.8, 1956.9, 662.3, 0.0
+Land Sh: 9005.1, 6995.7, 4437.4, 2693.0, 2534.5, 3527.4, 4087.8, 4322.6, 1061.7
 Land Or: -0.0212, -0.0616, -0.0908, -0.0909, -0.0581, -0.0345, -0.0333, -0.0146, 0.0000
 Land Sr: 0.0811, 0.1095, 0.0938, 0.0967, 0.1119, 0.1045, 0.0763, 0.0520, 0.0281
-# the generator's zonal mean of the trigger inputs per band (all surfaces), the P21D cause table's Kerbin row; same run definition,
-# re-run 2026-12-15 at 8a7c0d49 (P21D-CHECK D3), the lines above reproduced identically
-# band 0-10: mean Delta h 22646 J/kg, mean r 0.655, share Delta h > 0 0.9456
-# band 10-20: mean Delta h 3743 J/kg, mean r 0.520, share Delta h > 0 0.6581
-# band 20-30: mean Delta h -6918 J/kg, mean r 0.459, share Delta h > 0 0.1513
-# band 30-40: mean Delta h -13863 J/kg, mean r 0.520, share Delta h > 0 0.0017
-# band 40-50: mean Delta h -21771 J/kg, mean r 0.656, share Delta h > 0 0.0007
-# band 50-60: mean Delta h -25921 J/kg, mean r 0.742, share Delta h > 0 0.0005
-# band 60-70: mean Delta h -29170 J/kg, mean r 0.737, share Delta h > 0 0.0012
-# band 70-80: mean Delta h -32817 J/kg, mean r 0.642, share Delta h > 0 0.0002
-# band 80-90: mean Delta h -40268 J/kg, mean r 0.534, share Delta h > 0 0.0000
+# band 0-10: mean Delta h 24126 J/kg, mean r 0.655, share Delta h > 0 0.9764
+# band 10-20: mean Delta h 4509 J/kg, mean r 0.520, share Delta h > 0 0.6895
+# band 20-30: mean Delta h -6883 J/kg, mean r 0.459, share Delta h > 0 0.1525
+# band 30-40: mean Delta h -14371 J/kg, mean r 0.520, share Delta h > 0 0.0014
+# band 40-50: mean Delta h -22509 J/kg, mean r 0.656, share Delta h > 0 0.0000
+# band 50-60: mean Delta h -26794 J/kg, mean r 0.742, share Delta h > 0 0.0000
+# band 60-70: mean Delta h -29958 J/kg, mean r 0.737, share Delta h > 0 0.0000
+# band 70-80: mean Delta h -33903 J/kg, mean r 0.642, share Delta h > 0 0.0000
+# band 80-90: mean Delta h -40514 J/kg, mean r 0.534, share Delta h > 0 0.0000

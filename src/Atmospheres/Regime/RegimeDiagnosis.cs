@@ -25,6 +25,7 @@ namespace ReDefinition.Atmospheres.Regime
         internal double ForcedDecoupled, ForcedDecoupledWeight;
         // the I11 forces' deep-convective state (I11Force.ForcedDeep): deep = deep_n (1 - weight) + value
         internal double ForcedDeep, ForcedDeepWeight;
+        internal I11Force.Blend ForceBlend;
         // the body's climatological tables (SkeletonBody.Climate; null: the reference tables)
         internal ClimateTable Climate;
         // the body's I6 generator record (D-MOD-1: column G2, condensable and air G3; SkeletonBody.RequiredWeather)
@@ -168,7 +169,8 @@ namespace ReDefinition.Atmospheres.Regime
         {
             CompositionTable a = w.Composition;
             double lv = a.Condensable.LatentHeatJKg;
-            double zm = RdfReference.LevelRefM(1);
+            // The comparison spans the same depth as the CAPE integral, including over high terrain.
+            double zm = z0E + R.CapeDepthE;
             double p0 = PressureHpa(w, latRad, z0E), pm = PressureHpa(w, latRad, zm);
             double tm = ColumnT(w, latRad, zm, tAnomK, warmFront);
             double hb = a.Cp * t0K + a.G * z0E + lv * Clamp01(rhLow) * Qs(w, t0K, p0);
@@ -265,7 +267,8 @@ namespace ReDefinition.Atmospheres.Regime
             return Clamp01(3.0 * m2 / (c * c) - 2.0 * m3 / (c * c * c) + (be >= 0.0 ? NormTail(be) : 1.0 - NormTail(-be)));
         }
 
-        // THE FREE DEEP-CONVECTION DRIVE (P21D): D = E[smoothstep(0, CapeDeepJ, CAPE(Delta h')) M(r')] over (Delta h', r') = (excess + o_h +
+        // P21D-2 bodies use the probability of positive excess times a conditional rate from DeepClimate.
+        // The unbound P21D reference uses D = E[smoothstep(0, CapeDeepJ, CAPE(Delta h')) M(r')] over (Delta h', r') = (excess + o_h +
         // e_h, r + o_r + e_r), (e_h, e_r) a bivariate Gaussian with sds (Sh, Sr) and correlation Rho (ClimateTable.Spread). Conditioned on the
         // r variable z, Delta h' is Gaussian with mean mu(z) = excess + o_h + Rho Sh z and sd s_c = Sh sqrt(1 - Rho^2); the CAPE-equivalent is
         // linear in it above 0, so E[smoothstep | z] = ES(k mu(z), k s_c, CapeDeepJ) in closed form. The z integral of phi(z) ES(z) M(r + o_r +
@@ -276,6 +279,15 @@ namespace ReDefinition.Atmospheres.Regime
         // offsets too it is P21C's law bit for bit, P21DTriggerTests).
         internal static double DeepDrive(DeepInput di, double r, ClimateTable.TriggerSpread s, out double conditional)
         {
+            // P21D-2: MAM and SON column humidity and condensate transport set
+            // the conditional rate. Current positive excess gates occurrence.
+            if (s.HasClimateRate)
+            {
+                double mean = di.ExcessJ + s.Oh;
+                double probability = s.Sh > 0 ? NormCdf(mean / s.Sh) : mean > 0 ? 1 : 0;
+                conditional = probability > 0 ? s.ClimateRate : 0;
+                return probability * conditional;
+            }
             if (!(s.Sh > 0.0) && !(s.Sr > 0.0))
             {
                 double x = di.ExcessJ + s.Oh;
@@ -310,7 +322,8 @@ namespace ReDefinition.Atmospheres.Regime
             return d;
         }
 
-        // THE UPPER BOUND of DeepDrive over every r and every excess <= excessMaxJ (WeatherCellList.MayDrive): ES <= P(Delta h' > 0 | z) and
+        // P21D-2 climate rates lie in [0,1], so the marginal probability alone bounds the drive.
+        // Retain the more conservative bound shared with the reference. There ES <= P(Delta h' > 0 | z) and
         // M <= 1 node by node, so D <= the rule's quadrature of P(Delta h' > 0), which exceeds the exact marginal Phi(mu / Sh) by at most the
         // measured factor 1.27 (RegimeReference.TrigBoundFactor 2); Phi is monotone in the excess. The unspread case: 1 where the excess can
         // be > 0.
@@ -564,8 +577,8 @@ namespace ReDefinition.Atmospheres.Regime
             // the deep-convection moisture trigger on the column RH of the three RDF levels at their arrival heights (D-P21C-5 (A))
             ClimateTable ct = x.Climate ?? ClimateTable.Reference;
             double ziArr = ct.ZiE(lat, water);
-            double rCol = ColumnRh(c, lat, tAnom, warmFront, hE, RdfReference.ArrivalHeightE(0, hE, ziArr),
-                RdfReference.ArrivalHeightE(1, hE, ziArr), RdfReference.ArrivalHeightE(2, hE, ziArr), x.RhLow, x.RhMid, x.RhHigh);
+            double z1 = RdfReference.ArrivalHeightE(1, hE, ziArr), z2 = RdfReference.ArrivalHeightE(2, hE, ziArr);
+            double rCol = ColumnRh(c, lat, tAnom, warmFront, hE, bl.Z0E, z1, z2, x.RhLow, x.RhMid, x.RhHigh);
             double moistMid = DeepMoisture(rCol);
 
             // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low on the boundary-layer column
@@ -574,16 +587,52 @@ namespace ReDefinition.Atmospheres.Regime
             // THE CALIBRATED THRESHOLD per height class and band (D-P21C-4; ClimateTable.CoverB). (P21C-A2 round 3's EDMF updraft mode is
             // removed: a_u2 0.002-0.015 per band changed the low class by +0.00-0.01, below the probe's noise, and after the calibration the
             // threshold carries the low class.)
-            double fL = Fraction(bl.Ratio(Math.Min(hE + RdfReference.LevelRefM(0), bl.ZiE - 1.0)), ct.CoverB(lat, 0));
+            double zLow = Math.Min(hE + RdfReference.LevelRefM(0), bl.ZiE - 1.0);
+            double bL = ct.CoverB(lat, 0), bM = ct.CoverB(lat, 1), bH = ct.CoverB(lat, 2);
+            I11Force.Blend blend = x.ForceBlend;
+            // The last active force determines whether this is a mixture. A full core followed by a partial
+            // second force is still a mixture even though the combined forced weight is one.
+            double lastWeight = blend.Weight1 > 0.0 ? blend.Weight1 : blend.Weight0;
+            bool ramp = lastWeight > 0.0 && lastWeight < 1.0;
+            BlColumn natural = ramp ? Bl(c, ct, lat, hE, water, t0, tAnom, warmFront, blend.NaturalLow, blend.NaturalMid, wind0E, 0.0, 0.0) : bl;
+            double fL = Fraction(natural.Ratio(zLow), bL);
             // the RDF's RH is q / q_s,mix already (one saturation reference, P21C-A2 F2)
-            double fM = Fraction(Clamp01(x.RhMid), ct.CoverB(lat, 1));
-            double fH = Fraction(Clamp01(x.RhHigh), ct.CoverB(lat, 2));
+            // Only CumulusAlone sets D=1. Its premultiplied value is its share after both forces.
+            // The dry upper levels of this endpoint have zero cloud, including the closure's tanh tails.
+            double cuShare = x.ForcedDecoupled;
+            bool cuCore = !ramp && cuShare == 1.0;
+            double fM = cuCore ? 0.0 : Fraction(Clamp01(ramp ? blend.NaturalMid : x.RhMid), bM);
+            double fH = cuCore ? 0.0 : Fraction(Clamp01(ramp ? blend.NaturalHigh : x.RhHigh), bH);
+            // I11 mixes the area fractions diagnosed on the endpoint columns (D-P21D-8). The nonlinear closure on
+            // the mean RH alone would turn a smooth ramp into a sharp edge near the threshold.
+            if (ramp)
+            {
+                for (int k = 0; k < I11Force.MaxForces; k++)
+                {
+                    double g = k == 0 ? blend.Weight0 : blend.Weight1;
+                    if (!(g > 0.0)) continue;
+                    I11Force f = blend.Forces[k];
+                    BlColumn forced = Bl(c, ct, lat, hE, water, t0, tAnom, warmFront, f.RhLow, f.RhMid, wind0E, f.ForcedDecoupled, 1.0);
+                    fL = Lerp(fL, Fraction(forced.Ratio(zLow), bL), g);
+                    bool cuOnly = f.Kind == I11RegimeKind.CumulusAlone;
+                    fM = Lerp(fM, cuOnly ? 0.0 : Fraction(Clamp01(f.RhMid), bM), g);
+                    fH = Lerp(fH, cuOnly ? 0.0 : Fraction(Clamp01(f.RhHigh), bH), g);
+                }
+            }
 
             // ---- 3. genera
             // the free deep drive: the law's expected value over the unresolved spread (P21D, DeepDrive); an I11 force sets its own
             // deep-convective state (I11Force.ForcedDeep). The Cb top reads the conditional drive (fix F5), forced the same way.
+            // D-P21D-6: mix states. The free component uses both surface and column RH before the force.
+            // The shallow index, reported CAPE and in-cloud rain rate still use the local blended column.
+            if (x.ForcedDeepWeight > 0.0 && x.ForcedDeepWeight < 1.0)
+            {
+                double indexNatural, capeNatural;
+                Convective(c, lat, hE, t0, natural.SurfaceRh, tAnom, warmFront, out indexNatural, out capeNatural, out di);
+                rCol = ColumnRh(c, lat, tAnom, warmFront, hE, bl.Z0E, z1, z2, blend.NaturalLow, blend.NaturalMid, blend.NaturalHigh);
+            }
             double deepCond;
-            double deepFree = DeepDrive(di, rCol, ct.Spread(lat, water), out deepCond);
+            double deepFree = DeepDrive(di, rCol, ct.DeepSpread(lat, water), out deepCond);
             double deep = deepFree * (1.0 - x.ForcedDeepWeight) + x.ForcedDeep;
             double deepTop = deepCond * (1.0 - x.ForcedDeepWeight) + x.ForcedDeep;
             double wOrg = Math.Max(0.0, (s.WMcs[1] + s.WTc[1]) / wf);
@@ -591,6 +640,13 @@ namespace ReDefinition.Atmospheres.Regime
             // (P21D: the former factor (1 - S(EIS)) is removed from the deep drive; S keeps the low cloud's form below)
             double cbFree = R.CbFreeMax * deep;
             double cb = 1.0 - (1.0 - cbFree) * (1.0 - cbOrg);
+            if (cuShare > 0.0)
+            {
+                // Mix endpoint unions. Free Cb already carries the natural weight, so its overlap
+                // uses the original organised share. NsSc retains organised Cb, Cu alone excludes it.
+                cb = cbOrg * (1.0 - cuShare) + cbFree * (1.0 - cbOrg);
+                cbOrg *= 1.0 - cuShare;
+            }
 
             double ns = Math.Min(fM, fL) * Smooth(0.0, R.WNsE, wM);
             double asA = (fM - ns) * Smooth(0.0, R.WSheetE, wM);

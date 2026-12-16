@@ -12,6 +12,23 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         private const double Floor = 1000.0 / 48.0;
 
         [TestMethod]
+        public void NeighbourAndCpuDiagnosticsDoNotChangeTheTwoFrameRule()
+        {
+            var log = new S0ApplyLog();
+            log.Applied(1, 200, 30, .7, 42);
+            log.FrameLength(18);
+            log.FrameLength(19);
+            var r = log.Records[0];
+            Assert.AreEqual(42, r.Frame);
+            Assert.AreEqual(30.0, r.BeforeMs);
+            Assert.AreEqual(.7, r.CpuMs);
+            Assert.AreEqual(18.0, r.Ms);
+            Assert.AreEqual(19.0, r.AfterMs);
+            Assert.IsTrue(r.Judged);
+            Assert.AreEqual(0, log.OverBar);
+        }
+
+        [TestMethod]
         public void EachApplyGetsItsFramesThePoseAndTheBar()
         {
             var log = new S0ApplyLog();

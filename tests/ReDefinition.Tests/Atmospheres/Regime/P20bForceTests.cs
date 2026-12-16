@@ -10,6 +10,7 @@ using ReDefinition.Atmospheres.Skeleton;
 using ReDefinition.Atmospheres.WeatherState;
 using ReDefinition.Tests.Atmospheres.MoistureTests;
 using Skel = ReDefinition.Atmospheres.Skeleton.Skeleton;
+using G = ReDefinition.Atmospheres.Regime.RegimeDiagnosis;
 
 namespace ReDefinition.Tests.Atmospheres.RegimeTests
 {
@@ -20,6 +21,231 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         private const double KscLatDeg = -0.0972, KscLonDeg = -74.5577;
 
         private static double Lv(Skel s) { return CoverUnion.DecorrelationLengthM(s.Body.Sheet); }
+
+        [TestMethod]
+        public void CumulusAloneReplacesOrganisedConvectionAcrossTheCore()
+        {
+            Skel sk = P19RdfTests.Kerbin();
+            var snap = sk.At(12447600.0);
+            double lv = Lv(sk);
+            var cu = new I11Force
+            {
+                Kind = I11RegimeKind.CumulusAlone, RadiusM = 200000, Ut0 = snap.Ut, Cover = 0.3,
+                LatRad = KscLatDeg * Math.PI / 180, LonRad = KscLonDeg * Math.PI / 180 + 370000 / sk.Body.RadiusM
+            };
+            cu.Solve(sk, snap, lv);
+            var forces = new[] { cu };
+            var sample = new SkeletonSample();
+            var rec = new I1Record();
+            int count = 0, storms = 0;
+            double cover = 0;
+            for (int i = 0; i < L0Cube.Count; i++)
+            {
+                double la, lo;
+                L0Cube.LatLon(i, out la, out lo);
+                double lat = (float)(la * Math.PI / 180), lon = (float)(lo * Math.PI / 180);
+                if (cu.Weight(lat, lon, sk.Body.RadiusM) != 1) continue;
+                RegimeTexel.Diagnose(sk, snap, lat, lon, .5, .4, .3, sample, rec, lv, null, forces);
+                count++;
+                cover += rec["total_cover"];
+                for (int g = 0; g < 10; g++)
+                    if (g != G.Cu) Assert.AreEqual(0f, rec.Amount[g], "Non-Cu genus " + g + " at " + i);
+                Assert.AreEqual(0f, rec["organisation"]);
+                Assert.AreEqual(0f, rec["cirrus_origin"]);
+                if (!(sample.WMcs[1] + sample.WTc[1] > 0)) continue;
+                RegimeTexel.Diagnose(sk, snap, lat, lon, .5, .4, .3, sample, rec, lv);
+                if (rec.Amount[G.Cb] < .6f) continue;
+                storms++;
+                if (storms != 1) continue;
+                // Both force orders at a naturally stormy point, with partial weights.
+                var ns = new I11Force { Kind = I11RegimeKind.NsSc, LatRad = lat, LonRad = lon,
+                    RadiusM = 200000, Ut0 = snap.Ut, Cover = .8 };
+                ns.Solve(sk, snap, lv);
+                double oldLat = cu.LatRad, oldLon = cu.LonRad;
+                cu.LatRad = lat;
+                cu.LonRad = lon + 160000 / sk.Body.RadiusM;
+                double h = cu.Weight(lat, lon, sk.Body.RadiusM);
+                foreach (bool warp in new[] { false, true })
+                {
+                    double Cb(I11Force[] pair)
+                    {
+                        if (warp) WarpTierTexel.Diagnose(sk, snap, lat, lon, sample, rec, lv, pair);
+                        else RegimeTexel.Diagnose(sk, snap, lat, lon, .5, .4, .3, sample, rec, lv, null, pair);
+                        return rec.Amount[G.Cb];
+                    }
+                    double natural = Cb(null);
+                    ns.LonRad = lon;
+                    double organised = Cb(new[] { ns });
+                    Assert.IsTrue(organised > .5);
+                    ns.LonRad = lon - 150000 / sk.Body.RadiusM;
+                    double g = ns.Weight(lat, lon, sk.Body.RadiusM);
+                    Assert.IsTrue(g > 0 && g < 1 && h > 0 && h < 1);
+                    Assert.AreEqual((natural * (1-g) + organised * g) * (1-h), Cb(new[] { ns, cu }), 1e-7);
+                    Assert.AreEqual(natural * (1-h) * (1-g) + organised * g, Cb(new[] { cu, ns }), 1e-7);
+                }
+                cu.LatRad = oldLat;
+                cu.LonRad = oldLon;
+            }
+            Assert.IsTrue(count > 0 && storms > 0);
+            Assert.AreEqual(cu.Cover, cover / count, .05, "I2 core mean");
+        }
+
+
+        // Recover the three fractions from the genus split. Cb suppresses Cu and adds anvil Ci, so recover
+        // the low amount before Cu suppression and use the uncontaminated Cc share for the high level.
+        private static double[] States(I1Record record)
+        {
+            float[] a = record.Amount;
+            return new[]
+            {
+                a[G.Ns] + a[G.Sc] + a[G.St] + a[G.Cu] / (1.0 - a[G.Cb]),
+                (double)a[G.Ns] + a[G.As] + a[G.Ac],
+                a[G.Cs] + a[G.Cc] / RegimeReference.CcShare,
+                (double)a[G.Cb],
+            };
+        }
+
+        [TestMethod]
+        public void OverlappingRegimesMixEachLevelInForceOrder()
+        {
+            Skel sk = P19RdfTests.Kerbin();
+            SkeletonSnapshot snap = sk.At(P19RdfTests.KeyUts(1, 61)[0]);
+            double lv = Lv(sk), lat = KscLatDeg * Math.PI / 180.0, lon = KscLonDeg * Math.PI / 180.0 + 250000.0 / sk.Body.RadiusM;
+            var ns = new I11Force { Kind = I11RegimeKind.NsSc, LatRad = lat, LonRad = lon, RadiusM = 200000.0, Ut0 = snap.Ut, Cover = 0.8 };
+            var cu = new I11Force { Kind = I11RegimeKind.CumulusAlone, LatRad = lat, LonRad = lon, RadiusM = 200000.0, Ut0 = snap.Ut, Cover = 0.3 };
+            ns.Solve(sk, snap, lv);
+            cu.Solve(sk, snap, lv);
+            var scratch = new SkeletonSample();
+            foreach (bool warp in new[] { false, true })
+            {
+                I1Record Sample(I11Force[] forces)
+                {
+                    var rec = new I1Record();
+                    if (warp) WarpTierTexel.Diagnose(sk, snap, lat, lon, scratch, rec, lv, forces);
+                    else
+                    {
+                        var rate = new double[I1Layout.Genera];
+                        RegimeTexel.Diagnose(sk, snap, lat, lon, 0.7, 0.8, 0.95, scratch, rec, lv, rate, forces);
+                        double totalRate = rate.Select((v, i) => v * rec.Amount[i]).Sum();
+                        Assert.AreEqual(totalRate, rec["precip_rate"], 1e-6 * Math.Max(1.0, totalRate));
+                        double conv = rate[G.Cb] * rec.Amount[G.Cb] + rate[G.Cu] * rec.Amount[G.Cu];
+                        Assert.AreEqual(conv, totalRate * rec["convective_fraction"], 1e-6 * Math.Max(1.0, totalRate));
+                    }
+                    double cover = OverlapRule.ColumnCoverRef(rec.Amount.Select(v => (double)v).ToArray(),
+                        rec.BaseM.Select(v => (double)v).ToArray(), rec.TopM.Select(v => (double)v).ToArray(), lv);
+                    Assert.AreEqual(cover, rec["total_cover"], 1e-7);
+                    Assert.AreEqual(rec["precip_rate"] > 0 ? 1.0 : 0.0, rec["rain_fraction"] + rec["snow_fraction"] + rec["sleet_fraction"], 1e-6);
+                    return rec;
+                }
+
+                I1Record natural = Sample(null);
+                ns.LonRad = cu.LonRad = lon;
+                double[] n = States(natural), a = States(Sample(new[] { ns })), b = States(Sample(new[] { cu }));
+                foreach (double offset in new[] { 0.0, 130000.0, 210000.0 })
+                {
+                    ns.LonRad = lon + offset / sk.Body.RadiusM;
+                    cu.LonRad = lon - 165000.0 / sk.Body.RadiusM;
+                    double g = ns.Weight(lat, lon, sk.Body.RadiusM), h = cu.Weight(lat, lon, sk.Body.RadiusM);
+                    double[] forward = States(Sample(new[] { ns, cu })), reverse = States(Sample(new[] { cu, ns }));
+                    for (int i = 0; i < n.Length; i++)
+                    {
+                        Assert.AreEqual((n[i] * (1 - g) + a[i] * g) * (1 - h) + b[i] * h, forward[i], 5e-7, "NsSc then Cu, level " + i);
+                        Assert.AreEqual((n[i] * (1 - h) + b[i] * h) * (1 - g) + a[i] * g, reverse[i], 5e-7, "Cu then NsSc, level " + i);
+                    }
+                }
+                I1Record outside = Sample(new[] { null, ns });
+                CollectionAssert.AreEqual(natural.Amount, outside.Amount);
+                CollectionAssert.AreEqual(natural.Halves, outside.Halves);
+                CollectionAssert.AreEqual(natural.Bytes, outside.Bytes);
+            }
+        }
+
+        // D-P21D-6. At fixed location and UT the organised Cb share is independent of the NsSc force. The total Cb amount
+        // must therefore interpolate between the unforced and fully forced diagnoses, even for overlapping ramps.
+        [TestMethod]
+        public void DeepConvectionBlendsStatesAcrossTheForceEdge()
+        {
+            Skel sk = P19RdfTests.Kerbin();
+            SkeletonSnapshot snap = sk.At(P19RdfTests.KeyUts(1, 61)[0]);
+            double lv = Lv(sk), lat = KscLatDeg * Math.PI / 180.0;
+            double centre = KscLonDeg * Math.PI / 180.0 + 250000.0 / sk.Body.RadiusM;
+            var f = new I11Force { Kind = I11RegimeKind.NsSc, LatRad = lat, LonRad = centre, RadiusM = 200000.0, Ut0 = snap.Ut, Cover = 0.8 };
+            f.Solve(sk, snap, lv);
+            var scratch = new SkeletonSample();
+            var rec = new I1Record();
+            foreach (bool warp in new[] { false, true })
+            {
+                for (int i = 1; i < 10; i++)
+                {
+                    double lon = centre + f.RadiusM * (I11Force.EdgeShare + (1.0 - I11Force.EdgeShare) * i / 10.0) / sk.Body.RadiusM;
+                    double g = f.Weight(lat, lon, sk.Body.RadiusM);
+                    Func<I11Force[], double> cb = forces =>
+                    {
+                        if (warp) WarpTierTexel.Diagnose(sk, snap, lat, lon, scratch, rec, lv, forces);
+                        else RegimeTexel.Diagnose(sk, snap, lat, lon, 0.5, 0.4, 0.3, scratch, rec, lv, null, forces);
+                        return rec.Amount[RegimeDiagnosis.Cb];
+                    };
+                    double natural = cb(null);
+                    f.LonRad = lon;
+                    double core = cb(new[] { f });
+                    f.LonRad = centre;
+                    double mixed = natural * (1.0 - g) + core * g;
+                    Assert.AreEqual(mixed, cb(new[] { f }), 1e-7, "one ramp, warp=" + warp + ", g=" + g);
+                    Assert.AreEqual(mixed * (1.0 - g) + core * g, cb(new[] { f, f }), 1e-7, "two ramps, warp=" + warp + ", g=" + g);
+                }
+            }
+        }
+
+        // Isolate the radial response from a natural storm boundary. At each end of
+        // each step, evaluate both weights on the same column with the same solution.
+        // The separate spatial T6 test below includes changes in the natural field.
+        [TestMethod]
+        public void AdjacentForceWeightsStaySmoothOnTheSameWeatherColumn()
+        {
+            var sk = P19RdfTests.Kerbin();
+            var snap = sk.At(P19RdfTests.KeyUts(1, 61)[0]);
+            double radius = sk.Body.RadiusM, step = sk.Body.GridL0TexelM, lv = Lv(sk);
+            double lat0 = KscLatDeg * Math.PI / 180, lon0 = KscLonDeg * Math.PI / 180 + 250000 / radius;
+            var force = new I11Force
+            {
+                Kind = I11RegimeKind.NsSc, LatRad = lat0, LonRad = lon0, RadiusM = 200000, Ut0 = snap.Ut, Cover = .8
+            };
+            force.Solve(sk, snap, lv);
+            Assert.IsTrue(force.Reachable);
+            var forces = new[] { force };
+            var sample = new SkeletonSample();
+            var record = new I1Record();
+            double start = I11Force.EdgeShare * force.RadiusM;
+            foreach (var rh in new[] { new[] { .5, .4, .3 }, new[] { .3, .2, .1 }, new[] { .85, .7, .5 } })
+            {
+                double worst = 0;
+                int pairs = 0;
+                for (int ray = 0; ray < 32; ++ray)
+                {
+                    double bearing = 2 * Math.PI * ray / 32;
+                    for (double d = start; d <= force.RadiusM + step; d += step)
+                    for (int end = 0; end < 2; ++end)
+                    {
+                        double arc = (d - end * step) / radius;
+                        double lat = Math.Asin(Math.Sin(lat0) * Math.Cos(arc) + Math.Cos(lat0) * Math.Sin(arc) * Math.Cos(bearing));
+                        double lon = lon0 + Math.Atan2(Math.Sin(bearing) * Math.Sin(arc) * Math.Cos(lat0),
+                            Math.Cos(arc) - Math.Sin(lat0) * Math.Sin(lat));
+                        double CoverAt(double distance)
+                        {
+                            // Offset along the local meridian to reproduce the exact great-circle distance.
+                            force.LatRad = lat - distance / radius;
+                            force.LonRad = lon;
+                            RegimeTexel.Diagnose(sk, snap, lat, lon, rh[0], rh[1], rh[2], sample, record, lv, null, forces);
+                            return record["total_cover"];
+                        }
+                        worst = Math.Max(worst, Math.Abs(CoverAt(d) - CoverAt(d - step)));
+                        ++pairs;
+                    }
+                }
+                Console.WriteLine(FormattableString.Invariant($"Low RH {rh[0]}, {pairs} fixed-column pairs, largest step {worst:F6}"));
+                Assert.IsTrue(worst > 0 && worst <= .10, "T6 radial response for a single grid-L0 step");
+            }
+        }
 
         // T6's forced Ns + Sc regime (radius 200 km, 250 km east of KSC) at a requested cover of 0.8: the solved inputs give that cover at the
         // centre; the generator's I1 over the force's core (weight 1) has a mean total cover within 5 % absolute of it (P9 T6 bar), with both

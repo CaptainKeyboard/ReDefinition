@@ -23,6 +23,98 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     [TestClass]
     public class P21DTriggerTests
     {
+        [TestMethod]
+        public void ConvectionIsSharedWithinEachBodyAndHandlesAbsentSurfaceClasses()
+        {
+            var home = P19RdfTests.Kerbin().Body;
+            foreach (bool ocean in new[] { false, true })
+            {
+                var body = new SkeletonBody(home.Sheet, home.RadiusM, home.ObliquityRad, home.YearS,
+                    home.Seed, oceanWithoutRaster: ocean, weather: home.RequiredWeather);
+                var task = body.Climate.PrepareConvection();
+                Assert.AreSame(task, body.Climate.PrepareConvection());
+                var climate = task.GetAwaiter().GetResult();
+                Assert.AreSame(climate, body.Climate.Convection);
+                Assert.AreNotSame(home.Climate.Convection, climate);
+                Assert.IsTrue((ocean ? climate.Land : climate.Ocean).All(x => x == 0));
+                Assert.IsTrue((ocean ? climate.Ocean : climate.Land).Any(x => x > 0));
+                foreach (double x in climate.Offset) Assert.IsTrue(!double.IsNaN(x) && !double.IsInfinity(x));
+            }
+        }
+
+        [TestMethod]
+        public void TheClimateDriveIsBoundedAndContinuousAcrossBands()
+        {
+            var climate = P19RdfTests.Kerbin().Body.Climate;
+            Assert.IsNotNull(climate.Convection);
+            Assert.AreSame(climate.Convection, climate.Convection);
+            foreach (double water in new[] { 0.0, .35, 1.0 })
+            for (int j = 0; j <= 180; j++)
+            {
+                double lat = (j - 90) * Math.PI / 180;
+                var s = climate.DeepSpread(lat, water);
+                var mirror = climate.DeepSpread(-lat, water);
+                Assert.IsTrue(s.HasClimateRate);
+                Assert.AreEqual(s.ClimateRate, mirror.ClimateRate);
+                Assert.AreEqual(s.Oh, mirror.Oh);
+                Assert.IsTrue(s.ClimateRate >= 0 && s.ClimateRate <= 1);
+                if (j % 5 == 0 && j > 0 && j < 180)
+                {
+                    var left = climate.DeepSpread(lat - 1e-10, water);
+                    var right = climate.DeepSpread(lat + 1e-10, water);
+                    Assert.AreEqual(left.ClimateRate, right.ClimateRate, 1e-8);
+                    Assert.AreEqual(left.Oh, right.Oh, 1e-4);
+                }
+                foreach (double z in new[] { -5.0, -1.0, 0.0, 1.0, 5.0 })
+                {
+                    var di = new RegimeDiagnosis.DeepInput { ExcessJ = z * s.Sh - s.Oh };
+                    double drive = RegimeDiagnosis.DeepDrive(di, .5, s, out double conditional);
+                    double probability = s.Sh > 0 ? RegimeDiagnosis.NormCdf(z) : 0;
+                    Assert.AreEqual(probability * s.ClimateRate, drive, 1e-12);
+                    Assert.AreEqual(probability > 0 ? s.ClimateRate : 0, conditional);
+                    Assert.IsTrue(drive <= RegimeDiagnosis.DeepDriveBound(di.ExcessJ, s) + 1e-12);
+                }
+            }
+        }
+
+        [TestMethod]
+        public void ClimateTranslationPreservesTheTableAtNodesAndFadesToZero()
+        {
+            const int nh = DeepResponseData.EnergySteps, nr = DeepResponseData.HumiditySteps;
+            int next = 0;
+            for (int row = 0; row < 2 * ClimateTable.Bands; row++)
+            for (int i = -1; i <= nh; i++)
+            for (int j = -1; j <= nr; j++)
+            {
+                double h = DeepResponseData.Climate[2 * row] + 2500 * (i - nh / 2);
+                double r = DeepResponseData.Climate[2 * row + 1] + .05 * (j - nr / 2);
+                double expected = 0;
+                if (i >= 0 && i < nh && j >= 0 && j < nr && next < DeepResponseData.Indices.Length &&
+                    DeepResponseData.Indices[next] == (row * nh + i) * nr + j)
+                    expected = DeepResponseData.Response[next++];
+                Assert.AreEqual(expected, DeepClimate.Demand(row, h, r), 1e-12);
+            }
+            Assert.AreEqual(DeepResponseData.Response.Length, next);
+        }
+
+        [TestMethod]
+        public void TheComparisonLevelFollowsTheSurfaceOverHighTerrain()
+        {
+            var weather = P19RdfTests.Kerbin().Body.RequiredWeather;
+            var a = weather.Composition;
+            foreach (double h in new[] { 0.0, 3200.0, 5200.0 })
+            {
+                const double lat = 1.1;
+                double t0 = RegimeDiagnosis.ColumnT(weather, lat, h, 0, 0);
+                RegimeDiagnosis.Convective(weather, lat, h, t0, 0, 0, 0, out _, out _, out var di);
+                double tm = RegimeDiagnosis.ColumnT(weather, lat, h + 5000, 0, 0);
+                double pm = RegimeDiagnosis.PressureHpa(weather, lat, h + 5000);
+                double qm = RegimeDiagnosis.Qs(weather, tm, pm);
+                Assert.AreEqual(tm, di.TmK);
+                Assert.AreEqual(a.Cp * (t0 - tm) - a.G * 5000 - a.Condensable.LatentHeatJKg * qm, di.ExcessJ, 1e-8);
+            }
+        }
+
         private static double Quad(Func<double, double> f, double a, double b, int n)
         {
             double h = (b - a) / (n - 1), s = 0.0;

@@ -25,6 +25,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal sealed class Record
         {
             internal double TimeS, Ut;
+            internal double BeforeMs, CpuMs;
+            internal int Frame;
             internal double Ms = double.NaN, AfterMs = double.NaN;
             internal string Cell = Outside;
             internal double BarMs = FloorMs;
@@ -57,7 +59,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // A frame applied a change at Stopwatch time timeS (weather UT ut); its length comes with the next FrameLength.
-        internal void Applied(double timeS, double ut)
+        internal void Applied(double timeS, double ut, double beforeMs = double.NaN, double cpuMs = double.NaN, int frame = -1)
         {
             Applies++;
             if (records.Count >= MaxRecords)
@@ -66,7 +68,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 awaitingMs = null;
                 return;
             }
-            var r = new Record { TimeS = timeS, Ut = ut };
+            var r = new Record { TimeS = timeS, Ut = ut, BeforeMs = beforeMs, CpuMs = cpuMs, Frame = frame };
             records.Add(r);
             awaitingMs = r;
         }
