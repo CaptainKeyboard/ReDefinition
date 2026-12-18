@@ -604,7 +604,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private PositionRow Position()
         {
             var r = new PositionRow();
-            Vessel v = FlightGlobals.ActiveVessel;
+            Vessel v = GameGlobals.ActiveVessel;
             if (feed == null || chart == null || v == null || home == null) return r;
             BodyFrame body = BodyFrame.FromSurfacePoints(D(home.position), D(home.GetWorldSurfacePosition(0.0, 0.0, 0.0)),
                 D(home.GetWorldSurfacePosition(0.0, 90.0, 0.0)), D(home.GetWorldSurfacePosition(90.0, 0.0, 0.0)));
@@ -1180,7 +1180,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void TrackVelocity(HostPose pose)
         {
-            Vessel v = FlightGlobals.ActiveVessel;
+            Vessel v = GameGlobals.ActiveVessel;
             if (v == null) return;
             Double3 p = pose.Body.Point(D(v.GetWorldPos3D()));
             double dt = pose.RenderUt - trackUt;
