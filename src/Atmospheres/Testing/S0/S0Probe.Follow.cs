@@ -322,27 +322,39 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "reanchored", moved);
                 // GF2 (D-GF-2 revised) THE CROSS-FADE: the "mid" picture at about half the fade (its part done at the picture), the "after"
                 // picture once the fade has ended; the picture frames are left out of the fade's frame ms (their screenshot cost)
+                // GF2-BATCH-CODE-CHECK fix 3: THE FADE UNDER CAMERA MOTION: during the fade the camera backs away from the pod
+                // (S0Follow.FadeMoveDistanceM, linear in the fade's progress: a translation the reprojection must follow at the old
+                // picture's own distance); the mid picture at about half the fade; afterwards the camera returns for the "after" picture
                 bool mid = false;
                 if (moved)
                 {
-                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.FadeProgress >= 0.5 || !S0FieldHost.FadeActive, FieldHostRenderer.FadeSeconds + 1.0)) yield return w;
-                    mid = S0FieldHost.FadeActive;
-                    Emit(p + "fade.mid_found", mid);
-                    if (mid)
+                    double d0 = S0Views.CameraDistanceM, d1 = S0Follow.FadeMoveDistanceM, movedM = 0.0;
+                    double end = Time.realtimeSinceStartup + FieldHostRenderer.FadeSeconds + 2.0;
+                    while (S0FieldHost.FadeActive && Time.realtimeSinceStartup < end)
                     {
-                        S0FieldHost.FadeMeasurePause = true;
-                        try
+                        movedM = (d1 - d0) * S0FieldHost.FadeProgress;
+                        world.SetCameraDistance(d0 + movedM);
+                        if (!mid && S0FieldHost.FadeProgress >= 0.5)
                         {
-                            Emit(p + "fade.mid_progress", S0FieldHost.FadeProgress);
-                            foreach (ProbeWait w in Picture(p, "mid")) yield return w;
+                            mid = true;
+                            S0FieldHost.FadeMeasurePause = true;
+                            try
+                            {
+                                Emit(p + "fade.mid_progress", S0FieldHost.FadeProgress);
+                                foreach (ProbeWait w in Picture(p, "mid")) yield return w;
+                            }
+                            finally
+                            {
+                                S0FieldHost.FadeMeasurePause = false;
+                            }
                         }
-                        finally
-                        {
-                            S0FieldHost.FadeMeasurePause = false;
-                        }
+                        else yield return ProbeWait.Frames(1);
                     }
-                    foreach (ProbeWait w in scenes.WaitFor(() => !S0FieldHost.FadeActive, FieldHostRenderer.FadeSeconds + 2.0)) yield return w;
-                    Emit(p + "fade.ended", scenes.Waited);
+                    Emit(p + "fade.mid_found", mid);
+                    Emit(p + "fade.ended", !S0FieldHost.FadeActive);
+                    Emit(p + "fade.camera_moved_m", movedM);
+                    world.SetCameraDistance(d0);
+                    yield return ProbeWait.Seconds(1.0);
                 }
                 yield return ProbeWait.Frames(3);
                 Emit(p + "reanchors", S0FieldHost.ChartReanchors);

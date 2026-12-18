@@ -135,14 +135,20 @@ namespace ReDefinition.Atmospheres
         internal const double WarpSeconds = 8.0;
         // the re-anchor cell: past ReanchorShare x R by this much (beta 0.258 on Kerbin)
         internal const double ReanchorExtraM = 5000.0;
+        // [CLAUDE] the re-anchor cell's camera motion during the fade (GF2-BATCH-CODE-CHECK fix 3): from S0Views.CameraDistanceM back to
+        // this distance from the pod (2.7 km of translation over the 1.5 s fade, ~1.8 km/s)
+        internal const double FadeMoveDistanceM = 3000.0;
 
         // [CLAUDE] GF2's V6 terminator poses (global-feed DESIGN 4 GF2 Done "V6 terminator at 20 and 300 km"): the sun this far below the
         // nadir's horizon (deg) so that the terminator crosses the frame looking toward the sun: at 20 km, 28 deg down, the frame's centre
         // ray meets the layer ~38 km ahead (+3.6 deg of sun on Kerbin: -0.4 there), its lower edge ~13 km (-2.8), the horizon ~155 km
         // (+10.8); at 300 km, 60 deg down, the centre ray meets the ground 18.6 deg of arc ahead (+1.6 there), the lower edge near the nadir
         // (-17), the visible horizon 48 deg of arc away (+31, lit). On another body the same angles give another split (the rows say where the sun stands).
-        internal const double TerminatorNearAltitudeM = 20000.0, TerminatorNearSunDeg = 4.0;
-        internal const double TerminatorFarAltitudeM = 300000.0, TerminatorFarSunDeg = 17.0, TerminatorFarPitchDeg = 60.0;
+        // GF2 fix (planet shadow, FieldSunVisible): a cloud top at h stays lit until the sun is dip(h) below its horizontal (Kerbin, 2.5 km:
+        // 5.2 deg), so the CLOUD terminator lies that much further into the night: the depths add it (20 km: 3.6 + 5.2 ~ 9 deg; 300 km:
+        // 18.6 + 5.2 ~ 24 deg), keeping lit and unlit cloud on either side of the frame's centre.
+        internal const double TerminatorNearAltitudeM = 20000.0, TerminatorNearSunDeg = 9.0;
+        internal const double TerminatorFarAltitudeM = 300000.0, TerminatorFarSunDeg = 24.0, TerminatorFarPitchDeg = 60.0;
 
         // The place at angular distance `distanceDeg` from the subsolar point (lat, lon deg) along the subsolar point's local east (its
         // great circle), and the heading there toward the sun (deg clockwise from north). Body frame as PlaceFrame's (z the north pole).
@@ -375,9 +381,15 @@ namespace ReDefinition.Atmospheres
         // 512 km from the anchored nadir, lies about there)
         internal const double V8AltitudeM = 5000000.0, V8PitchDeg = 89.0, RimAltitudeM = 300000.0, RimPitchDeg = 30.0, RimHeadingDeg = 90.0;
 
-        internal static double CompareSeconds(int states)
+        // a state with the coarse level waits up to CoarseWaitSeconds for a full cube on the GPU: k20b keeps the cube built with every build
+        // (S0FieldHost.CoarseBuild), so only its 12-frame upload is left (the first cell of the start waits for a build as well, inside the
+        // bound); the plan counts 1 s per cell
+        internal const double CoarseWaitSeconds = 15.0, CoarsePlanSeconds = 1.0;
+
+        internal static double CompareSeconds(string[] states)
         {
-            return PlaceSeconds + ViewSettleSeconds + states * (SwitchSettleSeconds + CompareFrames / 48.0 + PictureSeconds);
+            double s = PlaceSeconds + ViewSettleSeconds + states.Length * (SwitchSettleSeconds + CompareFrames / 48.0 + PictureSeconds);
+            return Array.Exists(states, x => x.StartsWith("coarse", StringComparison.Ordinal)) ? s + CoarsePlanSeconds : s;
         }
 
         // R3: the far views whose rays the region's sphere cuts today (DESIGN 5 R3: limb, orbit_slant, V5)
@@ -407,26 +419,27 @@ namespace ReDefinition.Atmospheres
 
         private static void AddCompare(List<S0Cell> list, string suffix)
         {
-            // R3 + GF3: today's draw, the shell-wide bound alone, the coarse far level (over the whole shell)
-            string[] states = { "off", "wide", "coarse" };
+            // R3 + GF3: today's draw, the shell-wide bound alone, the coarse far level (over the whole shell), and the budget gate at that
+            // worst geometry (GF2-BATCH-CODE-CHECK fix 1, DESIGN-CHECK F11): the coarse level with the stubs
+            string[] states = { "off", "wide", "coarse", "coarse_stubs" };
             foreach (string id in WideViews)
-                list.Add(Compare("r3." + id + suffix, id, "R3/GF3", states));
-            string[] gf3 = { "off", "coarse" };
-            S0Cell v8 = Compare("gf3.v8_5000km" + suffix, null, "GF3", gf3);
+                list.Add(Compare("r3." + id + suffix, id, "R3/GF3/BUDGET", states));
+            S0Cell v8 = Compare("gf3.v8_5000km" + suffix, null, "GF3/BUDGET", new[] { "off", "coarse", "coarse_stubs" });
             Placed(v8, V8AltitudeM, V8PitchDeg, 0.0);
             list.Add(v8);
-            S0Cell rim = Compare("gf3.rim_300km" + suffix, null, "GF3", gf3);
+            S0Cell rim = Compare("gf3.rim_300km" + suffix, null, "GF3", new[] { "off", "coarse" });
             Placed(rim, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
             list.Add(rim);
-            // the budget gate (D-INTEG-1 (1)): every S0 pose with and without the stubs of the planned per-step work
+            // the budget gate (D-INTEG-1 (1)) at the other S0 poses (the far ones are in the r3 cells' coarse_stubs state): with and without
+            // the stubs of the planned per-step work
             string[] stubs = { "off", "stubs" };
             foreach (string id in S0Views.PoseIds)
-                list.Add(Compare("bg." + id + suffix, id, "BUDGET", stubs));
+                if (Array.IndexOf(WideViews, id) < 0) list.Add(Compare("bg." + id + suffix, id, "BUDGET", stubs));
         }
 
         private static S0Cell Compare(string id, string view, string owner, string[] states)
         {
-            S0Cell c = Cell(id, S0CellKind.SwitchCompare, view, owner, CompareSeconds(states.Length),
+            S0Cell c = Cell(id, S0CellKind.SwitchCompare, view, owner, CompareSeconds(states),
                 "place + settle + per state (" + string.Join(", ", states) + ") a switch settle, " + CompareFrames + " frames at >= 48 fps and a picture");
             c.States = states;
             return c;

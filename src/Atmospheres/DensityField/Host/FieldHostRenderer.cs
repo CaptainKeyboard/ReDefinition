@@ -566,8 +566,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             coarseVersion = version;
             coarseCube = cube;
             coarseStep = 0;
+            // GF2/GF3 fix (k20 20261218-235535: two apply frames 21.4 / 21.5 ms over the 20 ms bar): never upload in the frame whose weather
+            // swap brought the new cube
+            coarseHold = true;
             if (cube == null) coarseReady = false;
         }
+
+        private bool coarseHold;
 
         internal bool CoarseReady { get { return coarseReady; } }
         internal int CoarseUploads { get; private set; }
@@ -622,7 +627,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void CoarseFrame()
         {
             if (coarseMapTex == null) return;
-            if (coarseCube != null && coarseUploaded != coarseVersion)
+            // the upload only while the level is drawn (off: no cost in the product's frames), never in the swap frame
+            bool hold = coarseHold;
+            coarseHold = false;
+            if (CoarseOn && !hold && coarseCube != null && coarseUploaded != coarseVersion)
             {
                 const int faces = I1Input.FieldCoarseCube.Faces, texels = I1Input.FieldCoarseCube.TexelsPerFace;
                 int s = coarseStep;
@@ -1199,10 +1207,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // sun term is 0 below THAT sample's horizon and the sky ambient follows THAT sample's sun elevation (FieldLight.SkyGate: 0 below
         // -5.7 deg, 1 above +5.7 deg), so the colour and the ambient go up undimmed (before GF2 one gate at the place for the whole field).
         // _FsSunColour.w (the display exposure) stays 1.
-        private void SetSun(float e, float n, float u)
+        // GF2 fix (k20 20261218-235535): _FsSunPlace.y the sine of the star's angular radius (the disc's limb crossing, FieldSunVisible)
+        private void SetSun(float e, float n, float u, float sinRadius)
         {
             SetCs("_FsSun", new Vector4(e, n, u, 1f));
-            SetCs("_FsSunPlace", new Vector4(1f, 0f, 0f, 0f));
+            SetCs("_FsSunPlace", new Vector4(1f, sinRadius, 0f, 0f));
             SetCs("_FsSunColour", SunColour);
             SetCs("_FsAmbient", Ambient);
         }
@@ -1237,7 +1246,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (tap != null) tap(CompositeStage.Before, cmd, this);
             if (SceneOverride != null) cmd.Blit(SceneOverride, BuiltinRenderTextureType.CameraTarget);
             Upload(f, cam);
-            SetSun(f.SunEast, f.SunNorth, f.SunUp);
+            SetSun(f.SunEast, f.SunNorth, f.SunUp, f.SunSinRadius);
             // GF3: one slice of a new coarse cube, the far level's switch
             CoarseFrame();
             // P17: the map's live switch (a change re-lays the light volume in the new frame)

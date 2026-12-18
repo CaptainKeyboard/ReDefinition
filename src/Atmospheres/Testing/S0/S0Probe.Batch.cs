@@ -20,8 +20,8 @@ namespace ReDefinition.Atmospheres
         private static void ApplyState(string state)
         {
             S0FieldHost.WideBound = state == "wide";
-            S0FieldHost.CoarseLevel = state == "coarse";
-            FieldHostRenderer.BudgetStubs = state == "stubs";
+            S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs";
+            FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
@@ -44,6 +44,8 @@ namespace ReDefinition.Atmospheres
                 yield break;
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            // the product's path: no coarse cube (the compare cells switch its builds on again)
+            S0FieldHost.CoarseBuild = false;
             TimeWarp.Modes mode = tw.Mode;
             try
             {
@@ -109,12 +111,13 @@ namespace ReDefinition.Atmospheres
                 Row(p + "state", "skipped: the host never drew (host.build)");
                 yield break;
             }
-            // the budget gate compares March with MarchStub: both states on the plain March kernel (no lane-compacted frames)
-            bool budget = cell.Id.StartsWith("bg.", System.StringComparison.Ordinal);
+            // every state of a compare cell on the plain March kernel (the stubs' MarchStub is a plain march; no lane-compacted frames mix in)
             int lanes = FieldHostRenderer.LaneSetting;
             try
             {
-                if (budget) FieldHostRenderer.LaneSetting = (int)FieldHostRenderer.LaneMode.Off;
+                FieldHostRenderer.LaneSetting = (int)FieldHostRenderer.LaneMode.Off;
+                // k20b keeps the coarse cube built with every build (S0FieldHost.CoarseBuild; the level itself only in its states)
+                S0FieldHost.CoarseBuild = true;
                 ApplyState("off");
                 foreach (ProbeWait w in SwitchClouds(true)) yield return w;
                 if (view != null)
@@ -144,10 +147,10 @@ namespace ReDefinition.Atmospheres
                     string q = p + s + ".";
                     ApplyState(s);
                     yield return ProbeWait.Seconds(S0Cells.SwitchSettleSeconds);
-                    if (s == "coarse")
+                    if (s.StartsWith("coarse", System.StringComparison.Ordinal))
                     {
                         // GF3: a full cube on the GPU (built with the generator's builds, uploaded over 12 frames)
-                        foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.CoarseReady, 5.0)) yield return w;
+                        foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.CoarseReady, S0Cells.CoarseWaitSeconds)) yield return w;
                         Emit(q + "coarse_ready", S0FieldHost.CoarseReady);
                         Emit(q + "rim_diff_mean", S0FieldHost.CoarseRimDifference);
                         Emit(q + "coarse_build_s", S0FieldHost.CoarseBuildSeconds);
@@ -166,7 +169,7 @@ namespace ReDefinition.Atmospheres
             finally
             {
                 ApplyState("off");
-                if (budget) FieldHostRenderer.LaneSetting = lanes;
+                FieldHostRenderer.LaneSetting = lanes;
             }
         }
     }

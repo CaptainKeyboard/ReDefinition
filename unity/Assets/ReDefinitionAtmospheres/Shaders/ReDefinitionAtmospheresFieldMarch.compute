@@ -246,11 +246,13 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
             {
                 float dOld = _FsHistDist.Load(int3(clamp((int2)floor(uv * size), 0, size - 1), 0));
                 bool cloudOld = dOld < 0.5 * MARCH_FAR;
-                if (!cloudNow && cloudOld)
+                // the old picture at ITS OWN distance (code check fix 3: also where the new march has cloud at another distance)
+                if (cloudOld)
                 {
                     float2 uvOld = FsProject(d * dOld - shift + _FsPrevDelta.xyz, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
                     if (all(uvOld >= 0.0) && all(uvOld <= 1.0)) uv = uvOld;
-                    dcOut = dOld;
+                    // the stored d_c follows the picture the pixel mostly shows (an unmarched pixel keeps the old one)
+                    if (!cloudNow || !marched || _FsTemporal.w < 0.5) dcOut = dOld;
                 }
                 float4 h = FsHistory(uv, size);
                 outv = marched ? lerp(h, cur, saturate(_FsTemporal.w)) : h;

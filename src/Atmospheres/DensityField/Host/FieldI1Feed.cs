@@ -159,6 +159,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF1: a target chart other than the one shown asks for a move build (shown on the generator only: from the stub the next build
             // is a fresh one anyway)
             bool move = Target != null && !ReferenceEquals(Target, Applied) && Core.Shown == FieldI1Shown.Generator;
+            // GF3 fix (code check 6): the coarse level only while it is wanted; a wanted level without a cube asks for a build at once (as
+            // a move: no O3 wait), a level no longer wanted drops its cube
+            if (!BuildCoarse && Coarse != null)
+            {
+                Coarse = null;
+                CoarseVersion++;
+            }
+            if (BuildCoarse && Coarse == null && Core.Shown == FieldI1Shown.Generator && !Applied.Stub) move = true;
             FieldI1Step s = Core.Decide(bracket, bracket ? plan.KeyUt(a) : 0, bracket ? plan.KeyUt(b) : 0, weatherUt, realNow, !Idle, why, move, out ka, out kb);
             Step(s, ka, kb, weatherUt);
         }
@@ -247,12 +255,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             applyPending = false;
             if (jobKind == FieldI1Step.RestoreStub) return ApplyStub();
             if (jobKind != FieldI1Step.BuildGenerator || built == null) return false;
-            // D-OPT-1 THE SMOOTHNESS ROW: an apply in the same chart and rect is the field's only step between frames; its size is the mean
-            // |change| of the two covers over the map (every 16th texel per axis)
-            if (ReferenceEquals(jobChart, Applied) && scratch.OriginXM == field.Map.OriginXM && scratch.OriginYM == field.Map.OriginYM)
+            // D-OPT-1 THE SMOOTHNESS ROW (code check fix 2: chart-free): an apply is the field's only step between frames; its size is the
+            // mean |change| of the two covers at the SAME BODY POINTS (the new map's every 32nd texel per axis, the old map read where that
+            // point lies in the old chart), so moves and re-anchors count as well; NaN (not counted) when under a quarter of the points lie
+            // in the old map
+            if (Core.Shown == FieldI1Shown.Generator && jobChart != null && Applied != null && !Applied.Stub)
             {
-                LastApplyJump = MeanCoverChange(field.Map.Rgba, scratch.Rgba, field.Map.Nx, field.Map.Ny, 16);
-                ApplyJumps++;
+                // every 32nd texel: 1 024 points, ~0.1 ms of the apply frame's main thread
+                double jump = MeanCoverChangeOnBody(field.Map, Applied.Place, scratch, jobChart.Place, 32);
+                if (!double.IsNaN(jump))
+                {
+                    LastApplyJump = jump;
+                    ApplyJumps++;
+                }
             }
             Buffer.BlockCopy(scratch.Rgba, 0, field.Map.Rgba, 0, scratch.Rgba.Length);
             // GF1: the field's map takes the build's rect with its bytes (the warp bytes were rolled in the scratch)
@@ -287,18 +302,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal double LastApplyJump { get; private set; } = double.NaN;
         internal int ApplyJumps { get; private set; }
 
-        internal static double MeanCoverChange(byte[] before, byte[] after, int nx, int ny, int stride)
+        internal static double MeanCoverChangeOnBody(FieldWeatherMap before, CloudRender.PlaceFrame beforePlace, FieldWeatherMap after,
+            CloudRender.PlaceFrame afterPlace, int stride)
         {
             double sum = 0.0;
-            int n = 0;
-            for (int j = 0; j < ny; j += stride)
-            for (int i = 0; i < nx; i += stride)
+            int n = 0, all = 0;
+            var s = new float[4];
+            double bx1 = before.OriginXM + before.Nx * before.TexelM, by1 = before.OriginYM + before.Ny * before.TexelM;
+            for (int j = 0; j < after.Ny; j += stride)
+            for (int i = 0; i < after.Nx; i += stride)
             {
-                int k = (j * nx + i) * 4;
-                sum += (Math.Abs(after[k] - before[k]) + Math.Abs(after[k + 1] - before[k + 1])) / (2.0 * 255.0);
+                all++;
+                double x = after.OriginXM + (i + 0.5) * after.TexelM, y = after.OriginYM + (j + 0.5) * after.TexelM;
+                double bx, by;
+                beforePlace.ChartOf(afterPlace.Inverse(x, y), out bx, out by);
+                if (!(bx >= before.OriginXM && bx < bx1 && by >= before.OriginYM && by < by1)) continue;
+                before.Sample((float)bx, (float)by, s);
+                int k = (j * after.Nx + i) * 4;
+                sum += (Math.Abs(after.Rgba[k] / 255.0 - s[0]) + Math.Abs(after.Rgba[k + 1] / 255.0 - s[1])) / 2.0;
                 n++;
             }
-            return n > 0 ? sum / n : double.NaN;
+            return n > 0 && n * 4 >= all ? sum / n : double.NaN;
         }
 
         private bool ApplyStub()

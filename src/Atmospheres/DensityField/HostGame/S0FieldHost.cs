@@ -474,6 +474,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 MeasureApplyFrames();
                 MeasureMoveFrames();
                 MeasureFadeFrames();
+                feed.BuildCoarse = CoarseLevel || CoarseBuild;
                 double weatherUt = TimeService.Running ? TimeService.Current.WeatherUt : double.NaN;
                 GeneratorI1Host g = TimeService.Running ? generator : null;
                 // GF1: the chart the next build is made in
@@ -557,8 +558,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             TerrainRaster raster = TerrainRasterModule.HomeState != null ? TerrainRasterModule.HomeState.Raster : null;
             FieldI1Reader.Ground ground = raster != null && raster.Heights != null && raster.HEff != null ? new FieldI1Reader.Ground(raster.Heights, raster.HEff, raster.Ocean, stub.Sheet.Sv) : null;
             feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet), ground);
-            // GF3: the coarse far level is built with every generator build (the switch CoarseLevel only decides whether it is drawn)
-            feed.BuildCoarse = true;
+            // GF3: the coarse far level is built only while the switch CoarseLevel is on (RunFeed keeps it in step; code check 6)
+            feed.BuildCoarse = CoarseLevel || CoarseBuild;
             SayInput(feed.Status);
         }
 
@@ -646,6 +647,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // (WideBound implied); its rows: whether a full cube is on the GPU, the last applied build's mean |chart - cube| in the rim (Done
         // < 2/255) and the cube's build seconds on the worker
         internal static volatile bool CoarseLevel;
+        // the test DLL's k20b: the cube built with every build while the level is off too (no 15 s wait per switched-on state; its upload
+        // still waits for the level); off by default (the product's k20 pays no cube)
+        internal static volatile bool CoarseBuild;
         internal static bool CoarseReady { get; private set; }
         internal static double CoarseRimDifference { get; private set; } = double.NaN;
         internal static double CoarseBuildSeconds { get; private set; } = double.NaN;
@@ -1235,6 +1239,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     UpWorld = D(t.up),
                     RightWorld = D(t.right),
                     SunWorld = D(star.position),
+                    SunRadiusM = star.Radius,
                     Body = BodyFrame.FromSurfacePoints(D(bodyWorld), D(home.GetWorldSurfacePosition(0.0, 0.0, 0.0)),
                         D(home.GetWorldSurfacePosition(0.0, 90.0, 0.0)), D(home.GetWorldSurfacePosition(90.0, 0.0, 0.0))),
                     FovYDeg = cam.fieldOfView,

@@ -144,6 +144,61 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             }
         }
 
+        // GF2 fix (k20 20261218-235535 V6 pictures: one straight hard seam; GF2-BATCH-CODE-CHECK fix 4): the sun's visibility is the planet's
+        // shadow seen from the sample's own height, softened over the star's disc. (1) It is the exact ray-sphere shadow for a point sun;
+        // (2) clouds at 2 / 8 km stay lit until 4.7 / 9.3 deg below their horizontal on Kerbin; (3) along the V6 20 km pose's centre line the
+        // set-in is soft (over 2 alpha of arc, ~23 km for Kerbol) and lies at a different place for every cloud height (no one line);
+        // (4) the frame holds lit and unlit cloud.
+        [TestMethod]
+        public void TheSunSetsAtThePlanetsShadowOverTheStarsDisc()
+        {
+            const float R = 600000f;
+            var rnd = new Random(11);
+            for (int k = 0; k < 2000; k++)
+            {
+                float h = (float)(rnd.NextDouble() * 20000.0), sz = (float)(rnd.NextDouble() * 0.4 - 0.3);
+                // a point at (0, 0, R + h), the sun (sqrt(1 - sz^2), 0, sz): the ray meets the sphere when its closest approach < R in front
+                double cx = Math.Sqrt(1.0 - sz * sz), r = R + h, tc = -r * sz;
+                bool shadow = tc > 0.0 && r * r - tc * tc < (double)R * R;
+                float v = FieldLight.SunVisible(sz, h, R, 0f);
+                Assert.AreEqual(shadow ? 0f : 1f, v, "h " + h + " sz " + sz + " (cx " + cx + ")");
+            }
+            foreach (double[] hd in new[] { new[] { 2000.0, 4.7 }, new[] { 8000.0, 9.3 } })
+            {
+                double dip = Math.Acos(R / (R + hd[0])) * 180.0 / Math.PI;
+                Assert.AreEqual(hd[1], dip, 0.05, "dip at " + hd[0] + " m");
+                Assert.AreEqual(1f, FieldLight.SunVisible((float)Math.Sin(-(dip - 0.5) * Math.PI / 180.0), (float)hd[0], R, 0f));
+                Assert.AreEqual(0f, FieldLight.SunVisible((float)Math.Sin(-(dip + 0.5) * Math.PI / 180.0), (float)hd[0], R, 0f));
+            }
+            // the V6 20 km pose: the camera's nadir S0Follow.TerminatorNearSunDeg past the terminator, looking toward the sun; along the
+            // centre line the sun's elevation at ground distance d is -depth + d / R; Kerbol's disc from Kerbin: 261 600 km at 13 599 840 km
+            float sinA = (float)(261600.0 / 13599840.0);
+            double depth = S0Follow.TerminatorNearSunDeg;
+            double[] heights = { 1000.0, 2500.0, 4000.0 };
+            var setIn = new double[heights.Length];
+            for (int q = 0; q < heights.Length; q++)
+            {
+                double first = double.NaN, last = double.NaN;
+                for (double d = 0.0; d <= 200000.0; d += 100.0)
+                {
+                    float sz = (float)Math.Sin((-depth + d / R * 180.0 / Math.PI) * Math.PI / 180.0);
+                    float v = FieldLight.SunVisible(sz, (float)heights[q], R, sinA);
+                    if (v > 0f && double.IsNaN(first)) first = d;
+                    if (v >= 1f && double.IsNaN(last)) last = d;
+                }
+                setIn[q] = 0.5 * (first + last);
+                Console.WriteLine("V6 20 km, cloud at " + heights[q] + " m: the sun sets in from " + (first / 1000.0).ToString("0.0") + " to "
+                                  + (last / 1000.0).ToString("0.0") + " km ahead (old gate: a step at " + (depth / 180.0 * Math.PI * R / 1000.0).ToString("0.0") + " km)");
+                Assert.IsTrue(last - first > 20000.0, "soft over the disc: " + (last - first) + " m");
+                // the frame's lower edge (58 deg down: 12.5 km ahead) unlit, its horizon (~155 km) lit
+                Assert.IsTrue(first > 12500.0 && last < 155000.0, "lit and unlit cloud in the frame at " + heights[q] + " m");
+            }
+            Assert.IsTrue(setIn[0] - setIn[2] > 30000.0, "the set-in moves with the cloud's height (" + setIn[0] + " vs " + setIn[2] + " m): no one line");
+            // the sky gate has no kink at its ends (smoothstep)
+            Assert.AreEqual(0.0, FieldLight.SkyGate(-0.0999f), 1e-6);
+            Assert.AreEqual(1.0, FieldLight.SkyGate(0.0999f), 1e-6);
+        }
+
         [TestMethod]
         public void K20KeepsItsMarginWithTheGf2Cells()
         {

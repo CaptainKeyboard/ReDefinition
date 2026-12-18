@@ -57,7 +57,7 @@
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.overcast.wait_s", "max": 45, "note": "GF1 CODE-CHECK fix 6: the planet-wide force's solve and cold bracket within the 45 s wait (FieldI1WaitSeconds 60 - 15)"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.overcast.force_solve_s", "note": "record: the force's solve on the pool thread"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.reanchors", "max": 0, "note": "a track-aligned frame needs no cross-track re-anchor on a 60 s leg (run 12-18: 1, the pole was ~77 deg off the track)"},
-    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.move_frame_ms_max", "note": "record (required): the frames that applied a chart move at 4x, against leg.frame_p99_ordinary_ms and 1 000 / 48 ms"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.move_frame_ms_max", "note": "record (required): the frames that applied a chart move at 4x, against leg.frame_p99_ordinary_ms and 1 000 / 50 ms (D-FPS-8)"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.frames_nadir_outside", "note": "record (0 expected at 4x)"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.warp.share_outside", "note": "record (D-GF-1 F10 warp row)"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.warp.moves", "note": "record"}

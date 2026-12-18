@@ -407,7 +407,7 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     float wF = MarchFootprint(t);
     // the tap: FS12 (1) point g_lightTapI of FieldTapCount(ln) at p + l FieldTapOffset, at the pixel footprint w_F, step 0 (twin
     // FieldLight.SunTau's tap points)
-    if (tap) p += FieldLightDir(p.xy) * FieldTapOffset(g_lightLn, g_lightTapI, FieldTapCount(g_lightLn));
+    if (tap) p += FieldLightDir(p) * FieldTapOffset(g_lightLn, g_lightTapI, FieldTapCount(g_lightLn));
     float3 v = tap ? float3(0.0, 0.0, 1.0) : FieldLocalDir(d);
     float keepLv = g_fsLv;
     float clearM;

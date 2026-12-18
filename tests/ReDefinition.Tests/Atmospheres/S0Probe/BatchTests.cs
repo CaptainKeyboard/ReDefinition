@@ -53,7 +53,18 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 else Assert.IsTrue(ids.Contains(c.Id + S0Cells.OvercastSuffix), c.Id + " has its overcast twin");
             }
             Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind);
-            foreach (string id in S0Views.PoseIds) Assert.IsTrue(ids.Contains("bg." + id) && ids.Contains("bg." + id + S0Cells.OvercastSuffix), "budget gate at " + id);
+            // the budget gate at every pose: the far ones at the worst geometry (coarse_stubs in the r3 cells, code check fix 1), the rest bg
+            foreach (string id in S0Views.PoseIds)
+            {
+                bool far = Array.IndexOf(S0Cells.WideViews, id) >= 0;
+                foreach (string s in new[] { "", S0Cells.OvercastSuffix })
+                {
+                    if (far) Assert.IsTrue(Array.IndexOf(cells.Find(x => x.Id == "r3." + id + s).States, "coarse_stubs") >= 0, "worst-geometry gate at " + id + s);
+                    else Assert.IsTrue(ids.Contains("bg." + id + s), "budget gate at " + id + s);
+                }
+            }
+            foreach (string s in new[] { "", S0Cells.OvercastSuffix })
+                Assert.IsTrue(Array.IndexOf(cells.Find(x => x.Id == "gf3.v8_5000km" + s).States, "coarse_stubs") >= 0, "V8 at the worst geometry" + s);
             Assert.AreEqual(1, cells.FindAll(x => x.Kind == S0CellKind.WarpPass).Count, "one warp pass");
             Assert.IsTrue(cells.FindIndex(x => x.Kind == S0CellKind.WarpPass) < force, "the warp pass on the natural weather");
             double planned = S0Cells.PlannedTotal(cells), hard = S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds;

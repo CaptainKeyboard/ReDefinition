@@ -110,10 +110,24 @@ namespace ReDefinition.Atmospheres.DensityField
         }
 
         // The sky's gate per place (twin FieldSkyGate; the host's stand-in SkyFactor before GF2): 0 below -5.7 deg sun elevation (sin -0.1),
-        // 1 above +5.7 deg, linear in sin(elevation) between, so the clouds do not glow at night.
+        // 1 above +5.7 deg, a smoothstep in sin(elevation) between (no kink), so the clouds do not glow at night.
         internal static float SkyGate(float sunUp)
         {
-            return Math.Max(0f, Math.Min(1f, (sunUp + 0.1f) / 0.2f));
+            float x = Math.Max(0f, Math.Min(1f, (sunUp + 0.1f) / 0.2f));
+            return x * x * (3f - 2f * x);
+        }
+
+        // GF2 fix THE SUN'S VISIBILITY AT A SAMPLE (twin CloudFieldLight.cginc FieldSunVisible; k20 20261218-235535 and GF2-BATCH-CODE-CHECK
+        // fix 4): the planet's shadow, not the sample's horizontal plane. The sun's centre stays above the limb seen from height h over the
+        // sphere of radius r while sunUp > -sin(dip), sin(dip) = sqrt(1 - (r / (r + h))^2); the star's disc of angular radius alpha
+        // (sinAlpha: the game's star radius / its distance) sets in linearly over sunUp + sin(dip) in [-sin alpha, +sin alpha]; sinAlpha 0: a
+        // step.
+        internal static float SunVisible(float sunUp, float hM, float radiusM, float sinAlpha)
+        {
+            float k = radiusM / (radiusM + Math.Max(hM, 0f));
+            float e = sunUp + (float)Math.Sqrt(Math.Max(0f, Math.Min(1f, 1f - k * k)));
+            if (!(sinAlpha > 0f)) return e > 0f ? 1f : 0f;
+            return Math.Max(0f, Math.Min(1f, e / (2f * sinAlpha) + 0.5f));
         }
 
         // The path from z along l to zTop (up) or to zBase (down), at least 0.

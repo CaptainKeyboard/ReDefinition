@@ -25,7 +25,8 @@
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.mid_progress", "note": "record: the fade's part done at the mid picture"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.ended", "equals": 1, "note": "the fade ended before the after picture"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.frames", "min": 1, "note": "fade frames measured (the apply frame and the picture frames left out)"},
-    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.frame_ms_max", "note": "record (required): the fade's longest frame, against 1 000 / 48 ms"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.frame_ms_max", "note": "record (required): the fade's longest frame, against 1 000 / 50 ms (D-FPS-8)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.camera_moved_m", "min": 1000, "note": "the fade under camera motion (code check fix 3): the camera backed away during the fade"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.frame_ms_mean", "max": 20.0, "note": "50 fps over the fade's frames (D-FPS-8)"}
   ]
 }

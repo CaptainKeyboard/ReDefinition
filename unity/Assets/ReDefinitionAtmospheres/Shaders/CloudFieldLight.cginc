@@ -131,28 +131,47 @@ float3 FieldToLocal(FieldPlaceAt f, float3 s)
 // The sun at chart point xy in its local frame (the place frame's components when the sun per place is off).
 float3 FieldSunAt(float2 xy)
 {
+    float3 s = _FsSun.xyz;
     [branch]
-    if (_FsSunPlace.x < 0.5) return _FsSun.xyz;
-    return FieldToLocal(FieldPlaceOf(xy), _FsSun.xyz);
+    if (_FsSunPlace.x > 0.5) s = FieldToLocal(FieldPlaceOf(xy), _FsSun.xyz);
+    return s;
 }
 
 // GF2 the sky's gate per place (twin FieldLight.SkyGate; the host's stand-in SkyFactor before GF2): 0 below -5.7 deg sun elevation, 1
-// above +5.7 deg, linear in sin(elevation) between; 1 when the sun per place is off (the player's scenes keep their ambient as set).
+// above +5.7 deg, a smoothstep in sin(elevation) between (GF2 fix: the linear ramp's kinks drew straight edges along the iso-elevation
+// lines, k20 20261218-235535 gf2.v6_300km); 1 when the sun per place is off (the player's scenes keep their ambient as set).
 float FieldSkyGate(float sunUp)
 {
-    return _FsSunPlace.x < 0.5 ? 1.0 : saturate((sunUp + 0.1) / 0.2);
+    return _FsSunPlace.x < 0.5 ? 1.0 : smoothstep(-0.1, 0.1, sunUp);
 }
 
-// The light direction at chart point xy (twin FieldLight.Direction of FieldLight.SunAt): the sun above the point's horizon, else straight
-// up; and its mu0 (twin FieldLight.Mu0).
-float3 FieldLightDirOf(float3 s)
+// GF2 fix THE SUN'S VISIBILITY AT A SAMPLE (twin FieldLight.SunVisible; k20 20261218-235535: the gate "sun above the sample's own
+// horizontal plane" cut the sunlight in one step along a straight line across the field). A sample at height h above the sphere of
+// radius R sees the sun's centre while sun_up > -sin(dip), sin(dip) = sqrt(1 - (R / (R + h))^2) (the planet's shadow; cloud tops at
+// 2.5 km on Kerbin: 5.2 deg below their horizontal), and the star's disc of angular radius alpha (sin alpha = _FsSunPlace.y, the game's
+// star radius / its distance; Kerbol from Kerbin 1.1 deg) sets in over +-alpha: the visible share, linear in sun_up + sin(dip) over
+// 2 sin(alpha). One sun for the field (_FsSunPlace.x 0): the old gate sun_up > 0.
+float FieldSunVisible(float sunUp, float h)
 {
-    return s.z > 0.0 ? s : float3(0.0, 0.0, 1.0);
+    if (_FsSunPlace.x < 0.5) return sunUp > 0.0 ? 1.0 : 0.0;
+    float k = _MarchPlaceLat.z / (_MarchPlaceLat.z + max(h, 0.0));
+    float e = sunUp + sqrt(saturate(1.0 - k * k));
+    return _FsSunPlace.y > 0.0 ? saturate(e / (2.0 * _FsSunPlace.y) + 0.5) : (e > 0.0 ? 1.0 : 0.0);
 }
 
-float3 FieldLightDir(float2 xy)
+// The light direction at a sample (twin FieldLight.LightDirection): the sun while any of it is visible, never steeper than the mu0 floor
+// below the horizontal (a sun under the sample's horizontal but above the planet's limb lights it at grazing incidence: the slab's paths
+// stay the upward ones the light volume stores), else straight up (no sun; the sky's vertical depths); its mu0 (twin FieldLight.Mu0).
+float3 FieldLightDirOf(float3 s, float vis)
 {
-    return FieldLightDirOf(FieldSunAt(xy));
+    if (!(vis > 0.0)) return float3(0.0, 0.0, 1.0);
+    return (_FsSunPlace.x < 0.5 || s.z >= _FsLightPath.w) ? s : normalize(float3(s.xy, _FsLightPath.w));
+}
+
+float3 FieldLightDir(float3 p)
+{
+    float3 s = FieldSunAt(p.xy);
+    return FieldLightDirOf(s, FieldSunVisible(s.z, p.z));
 }
 
 float FieldLightMu0(float3 l)
@@ -195,7 +214,7 @@ float FieldLvFillFoot(int c, float2 xy)
 // 549 / 2 194 km would put the terminator up to 26 / 105 deg off)
 float3 FieldLvFillTau(float3 p, float vox)
 {
-    float3 l = FieldLightDir(p.xy);
+    float3 l = FieldLightDir(p);
     float pu = FieldLightPathUp(p, l), pd = FieldLightPathDown(p, l);
     float step = min(vox, FS_LV_FILL_SLICES * (_FsLvZ.y - _FsLvZ.x) / _FsLvGrid.w / FieldLightMu0(l));
     int cap = clamp((int)(_FsLvFill.z + 0.5), 1, FS_LV_FILL_TAPS_MAX);
@@ -438,14 +457,15 @@ float3 FieldLightJAt(float3 p, float3 v, float wF, float ln, float tauN, out flo
         s = FieldToLocal(f, _FsSun.xyz);
         m = -FieldToLocal(f, v).z;
     }
-    float3 l = FieldLightDirOf(s);
+    float vis = FieldSunVisible(s.z, p.z);
+    float3 l = FieldLightDirOf(s, vis);
     float mu0 = FieldLightMu0(l);
     tauS = FieldSunTau(p, wF, l, ln, tauN, tauC);
     float t = tauS * mu0, T = max(tauC * mu0, t);
     float g = _FsPhase.x;
     float sun = 0.0;
-    if (s.z > 0.0)
-        sun = FieldHG(dot(v, _FsSun.xyz), g) * exp(-tauS) + FieldEddington(FieldStreamsSun(t, T, mu0, g), m, g);
+    if (vis > 0.0)
+        sun = vis * (FieldHG(dot(v, _FsSun.xyz), g) * exp(-tauS) + FieldEddington(FieldStreamsSun(t, T, mu0, g), m, g));
     float sky = FS_PI * FieldEddington(FieldStreamsSky(t, T, g), m, g) * FieldSkyGate(s.z);
     return _FsSunColour.rgb * sun + _FsAmbient.rgb * sky;
 }
@@ -492,7 +512,7 @@ bool FieldLightPrepare(float ts, float3 d, float b)
         return false;
     }
     g_lightMode = 2;
-    float ln = FieldNearLength(g_fsSiteP, wF, FieldLightDir(g_fsSiteP.xy));
+    float ln = FieldNearLength(g_fsSiteP, wF, FieldLightDir(g_fsSiteP));
     g_lightLn = ln;
     return ln > 0.0;
 }
@@ -543,7 +563,7 @@ void FieldLightWeight(CoverageSample x, float dl, float T)
 // entry-point call site, outside the march kernels; the same points and law as the march's light phase).
 float FieldNearTapAt(float3 p, float wF, out float tauN)
 {
-    float3 l = FieldLightDir(p.xy);
+    float3 l = FieldLightDir(p);
     float ln = FieldNearLength(p, wF, l);
     float clr;
     tauN = 0.0;
