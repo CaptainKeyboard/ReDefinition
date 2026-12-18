@@ -40,11 +40,21 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private readonly DensityFieldSlice field;
         private readonly FieldVerticalMap terrain;
         private readonly byte[] stubRgba;
+        private readonly float stubX0, stubY0;
         private readonly FieldWeatherMap scratch;
-        private readonly double lat0Deg, lon0Deg, radiusM;
         private readonly float lvM;
         private readonly int threads;
         internal readonly FieldI1FeedCore Core = new FieldI1FeedCore();
+
+        // GF1 FOLLOW (D-GF-1): the stub's chart (P03's geographic frame about the place the feed was made for, the map's rect as built), the
+        // chart the field shows (Applied: the stub's, or the last applied build's), the chart the next build is made in (Target, set by the
+        // game host every frame from FieldChart.Next; null = the chart shown, so the player's scenes build about the stub's place as
+        // before) and P11's rasters for the builds in a moved chart (null: the terrain map, which then only serves the stub's rect).
+        internal readonly FieldChart StubChart;
+        internal FieldChart Applied { get; private set; }
+        internal FieldChart Target;
+        private readonly FieldI1Reader.Ground ground;
+        private FieldChart jobChart;
 
         // the readback in flight
         private readonly byte[] raw = new byte[I1Layout.KeyframeBytes()];
@@ -71,18 +81,43 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal FieldI1Reader.Result LastBuild { get; private set; }
         internal string LastError { get; private set; }
 
-        internal FieldI1Feed(DensityFieldSlice field, double lat0Deg, double lon0Deg, double radiusM, float lvM)
+        internal FieldI1Feed(DensityFieldSlice field, double lat0Deg, double lon0Deg, double radiusM, float lvM, FieldI1Reader.Ground ground = null)
         {
             if (field == null) throw new ArgumentNullException("field");
             this.field = field;
             terrain = field.Vertical;
             stubRgba = (byte[])field.Map.Rgba.Clone();
+            stubX0 = field.Map.OriginXM;
+            stubY0 = field.Map.OriginYM;
             scratch = field.Map.Copy();
-            this.lat0Deg = lat0Deg;
-            this.lon0Deg = lon0Deg;
-            this.radiusM = radiusM;
             this.lvM = lvM;
+            this.ground = ground;
             threads = Math.Max(1, Environment.ProcessorCount / 2);
+            StubChart = FieldChart.OfStub(new CloudRender.PlaceFrame(lat0Deg, lon0Deg, radiusM), field.Map);
+            Applied = StubChart;
+        }
+
+        // GF1 rows: builds that moved the chart, and the last move's kind
+        internal int ChartMoves { get; private set; }
+
+        // GF1 (D-GF-1 F5) THE POSITION CHECK: the field's map at a chart point against the O3 blend of the shown bracket at that point's
+        // latitude / longitude as the game reports them (independent of the chart's inverse). False without a shown generator bracket.
+        internal bool PositionCheck(double latDeg, double lonDeg, double chartX, double chartY, out double mapCu, out double mapSc, out double i1Cu, out double i1Sc)
+        {
+            mapCu = mapSc = i1Cu = i1Sc = double.NaN;
+            if (Core.Shown != FieldI1Shown.Generator) return false;
+            FieldI1Keyframe a = Core.Find(Core.ShownKeyA), b = Core.Find(Core.ShownKeyB);
+            if (a == null || b == null || !(b.Ut > a.Ut)) return false;
+            double alpha = Core.ShownAlpha, dk = b.Ut - a.Ut;
+            var s = new float[4];
+            FieldI1Reader.Blend(a, b, alpha, alpha * dk, (1.0 - alpha) * dk, latDeg, lonDeg, Applied.Place.RadiusM, s);
+            i1Cu = Math.Max(0f, Math.Min(1f, s[0]));
+            i1Sc = Math.Max(0f, Math.Min(1f, s[1]));
+            var m = new float[4];
+            field.Map.Sample((float)chartX, (float)chartY, m);
+            mapCu = m[0];
+            mapSc = m[1];
+            return true;
         }
 
         internal WeatherStateSource Source { get { return Core.Shown == FieldI1Shown.Generator ? WeatherStateSource.Generator : WeatherStateSource.PaintedStub; } }
@@ -121,7 +156,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             double alpha;
             bool bracket = gen.TryBracket(weatherUt, out a, out b, out alpha);
             string why = bracket ? "" : FieldI1FeedCore.NoBracketReason(gen.KeyframesReady, gen.KeyPackOverflows);
-            FieldI1Step s = Core.Decide(bracket, bracket ? plan.KeyUt(a) : 0, bracket ? plan.KeyUt(b) : 0, weatherUt, realNow, !Idle, why, out ka, out kb);
+            // GF1: a target chart other than the one shown asks for a move build (shown on the generator only: from the stub the next build
+            // is a fresh one anyway)
+            bool move = Target != null && !ReferenceEquals(Target, Applied) && Core.Shown == FieldI1Shown.Generator;
+            FieldI1Step s = Core.Decide(bracket, bracket ? plan.KeyUt(a) : 0, bracket ? plan.KeyUt(b) : 0, weatherUt, realNow, !Idle, why, move, out ka, out kb);
             Step(s, ka, kb, weatherUt);
         }
 
@@ -144,9 +182,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // while a build runs)
             int slot = pool[0] != null && ReferenceEquals(pool[0], field.Vertical) ? 1 : 0;
             buffers.Into = pool[slot];
+            // GF1: the build's chart (the target, else the chart shown; the stub's chart when the field shows the stub and no target is set)
+            FieldChart chart = Target ?? Applied;
+            jobChart = chart;
             Start(FieldI1Step.BuildGenerator, () =>
             {
-                built = FieldI1Reader.Build(scratch, terrain, field.Types, field.GroundM, lat0Deg, lon0Deg, radiusM, a, b, weatherUt, lvM, threads, buffers);
+                // the scratch's rect onto the chart's (its warp bytes roll with it; F3)
+                if (scratch.OriginXM != (float)chart.RectX0 || scratch.OriginYM != (float)chart.RectY0) scratch.MoveOrigin((float)chart.RectX0, (float)chart.RectY0);
+                // the stub's chart keeps the bind's terrain map (its own rect; bit for bit as before GF1); an anchor chart samples P11's rasters
+                // per texel (the terrain map then gives only its blend depth), without rasters flat ground
+                FieldVerticalMap t = chart.Stub || ground != null ? terrain : null;
+                built = FieldI1Reader.Build(scratch, t, chart.Stub ? null : ground, field.Types, field.GroundM, chart.Place, a, b, weatherUt, lvM, threads, buffers);
                 pool[slot] = built.Vertical;
             });
         }
@@ -180,10 +226,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (jobKind == FieldI1Step.RestoreStub) return ApplyStub();
             if (jobKind != FieldI1Step.BuildGenerator || built == null) return false;
             Buffer.BlockCopy(scratch.Rgba, 0, field.Map.Rgba, 0, scratch.Rgba.Length);
+            // GF1: the field's map takes the build's rect with its bytes (the warp bytes were rolled in the scratch)
+            field.Map.OriginXM = scratch.OriginXM;
+            field.Map.OriginYM = scratch.OriginYM;
             // S0 P20 R3: the frame's covers are now the field's map (the same bytes; the GPU's _FsMap), not the scratch the next build rewrites
             built.Vertical.RebindCovers(field.Map);
             field.Vertical = built.Vertical;
             LastBuild = built;
+            if (jobChart != null && !ReferenceEquals(jobChart, Applied))
+            {
+                if (jobChart.Move != FieldChartMove.Reset || !Applied.Stub) ChartMoves++;
+                Applied = jobChart;
+            }
             Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha);
             built = null;
             return true;
@@ -257,7 +311,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void RestoreStub()
         {
             FieldI1Reader.RestoreStub(field.Map, stubRgba);
+            // GF1 (R9): the stub is painted about its own place: its rect and chart come back with it, and the scratch starts from them
+            field.Map.OriginXM = stubX0;
+            field.Map.OriginYM = stubY0;
+            if (jobDone)
+            {
+                Buffer.BlockCopy(stubRgba, 0, scratch.Rgba, 0, stubRgba.Length);
+                scratch.OriginXM = stubX0;
+                scratch.OriginYM = stubY0;
+            }
             field.Vertical = terrain;
+            Applied = StubChart;
             Core.AppliedStub();
         }
 

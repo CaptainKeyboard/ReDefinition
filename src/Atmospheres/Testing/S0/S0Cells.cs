@@ -49,8 +49,104 @@ namespace ReDefinition.Atmospheres
         // over the field), waits until the field reads the forced I1 or the wait ends; rows of the force and the field's input, a picture
         // (S0Probe.OvercastForce)
         OvercastForce,
+        // GF1 FOLLOW (DECISIONS D-GF-1): the pod at a test place (S0Follow.Places), the wait until the field's chart is anchored there on the
+        // generator's I1, the position row (map at the vessel vs the O3 blend at its KSP lat / lon), a short segment window and a picture
+        // (S0Probe.Follow.cs)
+        FollowPlace,
+        // GF1 FOLLOW: the pod on a real ~80 km circular orbit (FlightGlobals.SetShipOrbit), a timed leg with the chart's moves (counts,
+        // move-frame ms, 1 % low, apply hitches), before / after pictures around a move, and a rails-warp row (frames with the nadir
+        // outside the map's rect)
+        FollowOrbit,
+        // GF1 (CODE-CHECK fix 2): one cross-track re-anchor in game: the pod held at StubPlace, then moved ReanchorShare x R + 5 km north
+        // with the follow held (the "before" picture in the old chart), the hold released (the re-anchor, its beta and move-frame ms), the
+        // "after" picture at the same pose and their difference picture (R1)
+        FollowReanchor,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
+    }
+
+    // GF1 FOLLOW (DECISIONS D-GF-1; DESIGN.md 4 GF1 Done (1)): the test places of the k20 start's follow cells, and the overcast force's
+    // places (one force over all of them, solved once: D-GF-1 F6).
+    internal static class S0Follow
+    {
+        internal struct Place
+        {
+            internal string Id;
+            internal double LatitudeDeg, LongitudeDeg;
+        }
+
+        // StubPlace; the equator 90 deg east of the launch pad; 70 N and 89.5 N on the pad's meridian
+        internal static Place[] Places
+        {
+            get
+            {
+                return new[]
+                {
+                    new Place { Id = "stub", LatitudeDeg = Sites.StubPlace.LatitudeDeg, LongitudeDeg = Sites.StubPlace.LongitudeDeg },
+                    new Place { Id = "eq90e", LatitudeDeg = 0.0, LongitudeDeg = Sites.StubPlace.PadLongitudeDeg + 90.0 },
+                    new Place { Id = "n70", LatitudeDeg = 70.0, LongitudeDeg = Sites.StubPlace.PadLongitudeDeg },
+                    new Place { Id = "n89_5", LatitudeDeg = 89.5, LongitudeDeg = Sites.StubPlace.PadLongitudeDeg },
+                };
+            }
+        }
+
+        // the overcast force's places (lat, lon pairs; StubPlace first: the force's centre, as k20's overcast poses had it)
+        internal static double[] ForcePlaces()
+        {
+            Place[] p = Places;
+            var a = new double[2 * p.Length];
+            for (int i = 0; i < p.Length; i++)
+            {
+                a[2 * i] = p[i].LatitudeDeg;
+                a[2 * i + 1] = p[i].LongitudeDeg;
+            }
+            return a;
+        }
+
+        internal static Place ById(string id)
+        {
+            foreach (Place p in Places)
+                if (p.Id == id) return p;
+            throw new ArgumentException("unknown GF1 place " + id);
+        }
+
+        // [CLAUDE] the place cells' view: flight_20km's camera geometry (20 km, looking 28 deg down) moved to the place, heading east
+        internal const double ViewAltitudeM = 20000.0, ViewPitchDeg = -28.0, ViewHeadingDeg = 90.0;
+        // [CLAUDE] the place cells' segment window (frames; the 8 standard poses keep SegmentFrames) and the wait for the anchor
+        internal const int PlaceFrames = 300;
+        internal const double AnchorWaitSeconds = 40.0;
+        // [CLAUDE] the orbit leg (D-GF-1 F7 asks ~300 s at 1x, ~650 km; that does not fit the k20 hard end with the standard cells, see
+        // S0Cells.K20): altitude, inclination, the timed window at KSP's physics warp LegWarp (natural motion, Krakensbane on; ~8 km/s of
+        // ground track, ~480 km, ~3-4 moves of 128 km), the before / after picture part, the rails-warp row's rate (x) and window
+        internal const double OrbitAltitudeM = 80000.0, OrbitInclinationDeg = 30.0, LegSeconds = 60.0;
+        // the picture part's bounded waits: the approach to 12 km before the window's edge at the leg's warp (128 km at ~8 km/s), the last
+        // 8 km at 1x, the move's build and apply
+        internal const double ApproachSeconds = 16.0, EdgeSeconds = 6.0, MoveWaitSeconds = 8.0;
+        internal const float LegWarp = 4f, WarpRate = 50f;
+        internal const double WarpSeconds = 8.0;
+        // the re-anchor cell: past ReanchorShare x R by this much (beta 0.258 on Kerbin)
+        internal const double ReanchorExtraM = 5000.0;
+
+        // The cell list's cell-prefix filter (-s0Cells a,b,...: only the cells whose id starts with one of the prefixes, the scene, host and
+        // field cells always kept; null or empty: every cell).
+        internal const string CellsSwitch = "-s0Cells";
+
+        internal static List<S0Cell> Filter(List<S0Cell> cells, string prefixes)
+        {
+            if (string.IsNullOrEmpty(prefixes)) return cells;
+            string[] keep = prefixes.Split(',');
+            var list = new List<S0Cell>();
+            foreach (S0Cell c in cells)
+            {
+                bool always = c.Kind == S0CellKind.Scene || c.Kind == S0CellKind.HostBuild || c.Kind == S0CellKind.HostOffCheck
+                              || c.Kind == S0CellKind.FieldI1Wait || c.Kind == S0CellKind.OvercastForce || c.Kind == S0CellKind.DummyCalibrate;
+                bool named = false;
+                foreach (string k in keep)
+                    if (k.Trim().Length > 0 && c.Id.StartsWith(k.Trim(), StringComparison.Ordinal)) named = true;
+                if (always || named) list.Add(c);
+            }
+            return list;
+        }
     }
 
     // One cell of a start (P9-v4 WP5 "runner in ONE start ... sidecar per cell"): what it is, at which view, who builds it, what it is for,
@@ -165,7 +261,8 @@ namespace ReDefinition.Atmospheres
         // orbit_slant and limb far; flight_20km, flight_3km, low_above, ground_up, near_side near) with one segment window and a picture
         // each, then the same poses again under the forced overcast deck (below), the host off at the end. Purpose Record: the views are
         // the S0 poses over StubPlace; their weather is the generator's natural I1, then its I1 under the test force (no acceptance cell).
-        internal const double FieldI1WaitSeconds = 180.0;
+        // GF1: 180 -> 60 s (the k20 start's time, S0Cells.K20's note)
+        internal const double FieldI1WaitSeconds = 60.0;
 
         // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the second pass of the same poses in the same start, the place under a full
         // overcast deck (field.overcast: the generator's I11-Force NsSc over the field); its pose cells are "pose.<id>" + OvercastSuffix, so
@@ -184,11 +281,38 @@ namespace ReDefinition.Atmospheres
                     "the generator's cold bracket (3 keyframes at one dispatch per frame) + 2 readbacks of 24 frames + one build (own estimate, a bound)"),
             };
             AddPoses(list, "");
+            AddFollowPlaces(list, "");
+            // GF1 (k20 run 12-18): the orbit leg on the NATURAL weather, before the overcast force (it ran last, under the force)
+            list.Add(Cell("gf1.reanchor", S0CellKind.FollowReanchor, null, "GF1", FollowReanchorSeconds,
+                "two placements (~9 s each) + settle 2 s + two pictures + the move's build and apply (~4 s) + the difference picture (own estimate)"));
+            list.Add(Cell("gf1.orbit", S0CellKind.FollowOrbit, null, "GF1", FollowOrbitSeconds,
+                "the bound: orbit set + 6 s + warp ramp <= 4 s + the timed leg " + S0Follow.LegSeconds + " s at " + S0Follow.LegWarp + "x + approach <= "
+                + S0Follow.ApproachSeconds + " s + edge at 1x <= " + S0Follow.EdgeSeconds + " s + move <= " + S0Follow.MoveWaitSeconds
+                + " s + two pictures + the warp row (ramps <= 5 s + " + S0Follow.WarpSeconds + " s) + 2 s"));
             list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
                 "the force's solve on a pool thread + the generator's cold bracket again (its plan reset) + readbacks + one build (as field.i1_wait, a bound)"));
             AddPoses(list, OvercastSuffix);
+            AddFollowPlaces(list, OvercastSuffix);
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
+        }
+
+        // GF1 THE K20 TIME (S0Clock: scenario hard end 17 min less the 15 s tail = 1 005 s; cells start only when their planned seconds fit,
+        // and the planned total must fit: P08ProbeTests). The k20 start of 2026-12-18 19:15 ran its 22 cells in about 500 s of scenario
+        // (field.i1_wait 21.3 s and field.overcast 27.2 s of 180 s planned each, poses 19-26 s of 32.8). GF1 adds 8 place cells (place ~6 s,
+        // the anchor build and its staged apply, PlaceFrames frames, a picture; planned FollowPlaceSeconds) and the orbit leg
+        // (FollowOrbitSeconds). To fit, the two weather waits' bound FieldI1WaitSeconds goes from 180 to 60 s (their wait 45 s: 2.1x and
+        // 1.7x the measured; the run of 12-18 21:34 waited 10.8 and 17.4 s). CODE-CHECK fix 6 (>= 30 s margin): the place cells measured
+        // 9.2-10.6 s in that run (300 frames, anchor wait 0 s), planned 12 s; the orbit cell at its bound (120 s; measured 98 s); the
+        // re-anchor cell 34 s. Planned total 968 s, 37 s before the 1 005 s. The orbit leg runs after the fair places, on the natural weather.
+        // -s0Cells (S0Follow.CellsSwitch) runs a subset.
+        internal const double FollowPlaceSeconds = 12.0, FollowOrbitSeconds = 120.0, FollowReanchorSeconds = 34.0;
+
+        private static void AddFollowPlaces(List<S0Cell> list, string suffix)
+        {
+            foreach (S0Follow.Place pl in S0Follow.Places)
+                list.Add(Cell("gf1." + pl.Id + suffix, S0CellKind.FollowPlace, null, "GF1", FollowPlaceSeconds,
+                    "place + hold (<= 9 s) + the anchor build and its staged apply + " + S0Follow.PlaceFrames + " frames + a picture (own estimate)"));
         }
 
         private static void AddPoses(List<S0Cell> list, string suffix)

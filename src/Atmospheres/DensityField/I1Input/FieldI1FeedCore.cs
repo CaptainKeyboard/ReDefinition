@@ -145,6 +145,17 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
         internal FieldI1Step Decide(bool bracket, double utA, double utB, double weatherUt, double realNow, bool busy, string why,
             out FieldI1Keyframe a, out FieldI1Keyframe b)
         {
+            return Decide(bracket, utA, utB, weatherUt, realNow, busy, why, false, out a, out b);
+        }
+
+        // GF1 (D-GF-1 F10): move: the field's chart must follow the camera (FieldChart.Next differs from the chart shown). A move build takes
+        // priority over the O3 weight's: it starts as soon as nothing runs, without MinRebuildRealS (the worker's one job at a time and the
+        // apply's staging bound it), and only over a bracket (never on the stub fallback, R9).
+        internal int MoveBuilds { get; private set; }
+
+        internal FieldI1Step Decide(bool bracket, double utA, double utB, double weatherUt, double realNow, bool busy, string why, bool move,
+            out FieldI1Keyframe a, out FieldI1Keyframe b)
+        {
             a = b = null;
             if (bracket)
             {
@@ -165,8 +176,9 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             if (buildFailed && realNow - lastBuildReal < MinRebuildRealS) return FieldI1Step.None;
             bool fresh = Shown != FieldI1Shown.Generator || utA != ShownKeyA || utB != ShownKeyB;
             bool moved = Math.Abs(alpha - ShownAlpha) >= BlendStep && realNow - lastBuildReal >= MinRebuildRealS;
-            if (fresh || moved)
+            if (fresh || moved || move)
             {
+                if (move && !fresh && !moved) MoveBuilds++;
                 lastBuildReal = realNow;
                 buildFailed = false;
                 return FieldI1Step.BuildGenerator;

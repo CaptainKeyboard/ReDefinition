@@ -35,7 +35,10 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
         internal const int ChH = 2, ChD = 3;
 
         internal readonly int Nx, Ny;
-        internal readonly float TexelM, OriginXM, OriginYM;
+        internal readonly float TexelM;
+        // GF1: the rect follows the weather map's (MoveOrigin, only on a map nobody reads while the feed rewrites it)
+        internal float OriginXM { get; private set; }
+        internal float OriginYM { get; private set; }
         // RGBA halves per texel, row-major, x fastest (the GPU's texels)
         internal readonly ushort[] Half;
         // the same values decoded (the twin's reads)
@@ -69,6 +72,20 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
         internal bool SameGrid(FieldWeatherMap grid)
         {
             return grid != null && Nx == grid.Nx && Ny == grid.Ny && TexelM == grid.TexelM && OriginXM == grid.OriginXM && OriginYM == grid.OriginYM;
+        }
+
+        // GF1: the same texels and size as the weather map (the rect may lie elsewhere): Rewrite may reuse it after MoveTo.
+        internal bool SameSize(FieldWeatherMap grid)
+        {
+            return grid != null && Nx == grid.Nx && Ny == grid.Ny && TexelM == grid.TexelM;
+        }
+
+        // GF1: the rect onto the weather map's (the values are rewritten by the caller; FieldI1Reader.Build).
+        internal void MoveTo(FieldWeatherMap grid)
+        {
+            if (!SameSize(grid)) throw new ArgumentException("the vertical map has another size than the weather map", "grid");
+            OriginXM = grid.OriginXM;
+            OriginYM = grid.OriginYM;
         }
 
         // S0 P20 M1 (FIELD-I1-CHECK deviation 10): the map's values, blend depth and note anew IN PLACE (the arrays are kept; the result equals

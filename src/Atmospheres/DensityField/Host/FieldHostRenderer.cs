@@ -372,6 +372,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         internal bool Bound { get { return field != null; } }
+
+        // GF1 (D-GF-1 F4) THE CHART MOVED (main thread, in the frame whose weather swap applied the moved map): the place of the new chart
+        // (the wind's cloud shift, the lays) and the light volumes' windows moved by the chart's shift (p_new = p_old - (dx, dy)).
+        // related false (a reset, the stub <-> an anchor; GF1 CODE-CHECK fix 4): the drawn volume belongs to another chart and is dropped;
+        // nothing is drawn until the new lay is complete (FieldHostPlan: laid false).
+        internal void SetChart(PlaceFrame newPlace, float dx, float dy, bool related = true)
+        {
+            place = newPlace;
+            if (!related)
+            {
+                lay.Reset();
+                return;
+            }
+            lay.Shift(dx, dy);
+            lay.RequestRelay();
+        }
+
+        internal PlaceFrame Place { get { return place; } }
         internal bool Laid { get { return lay.Laid; } }
         internal int Relays { get { return lay.Relays; } }
 
@@ -733,6 +751,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
+            // GF1: the map's rect follows the camera (FieldI1Feed sets the field map's origin with its bytes)
+            FieldWeatherMap m = field.Map;
+            cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
             // the switch's state with the new map (a field that gained or lost its vertical map switches here)
             bool on = VerticalMapOn && field.Vertical != null;
             if (on && vertApplied)
@@ -981,11 +1002,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // The per-band cloud shifts of the reprojection over dtS game seconds (FieldScene.SetCloudShift).
+        // GF1: the wind in the chart's axes (the field's advection turn, DensityFieldSlice.AdvectCos / AdvectSin; identity on the stub's chart).
         private void SetCloudShift(double dtS)
         {
             FieldType cu = field.Types[0], sc = field.Types[1];
-            Double3 cuS = place.East * (cu.WindEastMs * dtS) + place.North * (cu.WindNorthMs * dtS);
-            Double3 scS = place.East * (sc.WindEastMs * dtS) + place.North * (sc.WindNorthMs * dtS);
+            double c = field.AdvectCos, s = field.AdvectSin;
+            Double3 cuS = place.East * ((c * cu.WindEastMs + s * cu.WindNorthMs) * dtS) + place.North * ((-s * cu.WindEastMs + c * cu.WindNorthMs) * dtS);
+            Double3 scS = place.East * ((c * sc.WindEastMs + s * sc.WindNorthMs) * dtS) + place.North * ((-s * sc.WindEastMs + c * sc.WindNorthMs) * dtS);
             SetCs("_FsCloudShift", new Vector4((float)cuS.X, (float)cuS.Y, (float)cuS.Z, 0f));
             SetCs("_FsCloudShiftSc", new Vector4((float)scS.X, (float)scS.Y, (float)scS.Z, 0f));
         }

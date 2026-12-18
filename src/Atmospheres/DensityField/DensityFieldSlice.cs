@@ -2816,9 +2816,13 @@ namespace ReDefinition.Atmospheres.DensityField
         // the empty-field measurement (the GPU's _FsMeasure.y = 1)
         internal bool MeasureEmpty;
 
+        // GF1: the radius of the body the field is drawn on (the GPU's _MarchPlaceLat.z); the host sets its body's, the player and the tests
+        // keep the home body's (StubPlace.HomeRadiusM, the stub's)
+        internal double BodyRadiusM = StubPlace.HomeRadiusM;
+
         internal float EmptyExitEps(float px, float py)
         {
-            return ((float)Math.Sqrt(px * px + py * py) + EmptyClearMaxM) / (float)StubPlace.HomeRadiusM + EmptyExitScaleTol;
+            return ((float)Math.Sqrt(px * px + py * py) + EmptyClearMaxM) / (float)BodyRadiusM + EmptyExitScaleTol;
         }
 
         internal float EmptyCellExitM(float px, float py, float vx, float vy)
@@ -2877,15 +2881,50 @@ namespace ReDefinition.Atmospheres.DensityField
         {
             bool ok = AdvectFinite(ut);
             foreach (FieldType t in Types)
-                ok &= AdvectFinite(t.WindEastMs * ut) && AdvectFinite(t.WindNorthMs * ut);
+            {
+                double de, dn;
+                ChartDisplacement(t, ut, out de, out dn);
+                ok &= AdvectFinite(de) && AdvectFinite(dn);
+            }
             if (!ok)
             {
                 RejectAdvection(what);
                 return false;
             }
             foreach (FieldType t in Types)
-                ReducePhases(t, t.WindEastMs * ut, t.WindNorthMs * ut);
+            {
+                double de, dn;
+                ChartDisplacement(t, ut, out de, out dn);
+                ReducePhases(t, de, dn);
+            }
             return true;
+        }
+
+        // GF1 THE CHART'S ADVECTION (D-GF-1 F1 / F4; FieldChart): the band displacement in the chart's axes, D = R(chart) wind x UT + offset
+        // per type. The host's follow sets the turn (the chart's axes against the geography at the anchor: x = c east + s north,
+        // y = -s east + c north) and the offsets (the noise kept on the body at every chart move, the wind's turn kept continuous). Default:
+        // no turn, no offset (D = wind x UT, bit for bit as before).
+        internal double AdvectCos = 1.0, AdvectSin;
+        internal double[] AdvectOffsetX, AdvectOffsetY;
+
+        internal void ChartDisplacement(FieldType t, double ut, out double de, out double dn)
+        {
+            double we = t.WindEastMs * ut, wn = t.WindNorthMs * ut;
+            if (AdvectSin == 0.0 && AdvectCos == 1.0)
+            {
+                de = we;
+                dn = wn;
+            }
+            else
+            {
+                de = AdvectCos * we + AdvectSin * wn;
+                dn = -AdvectSin * we + AdvectCos * wn;
+            }
+            if (AdvectOffsetX != null && t.Index < AdvectOffsetX.Length)
+            {
+                de += AdvectOffsetX[t.Index];
+                dn += AdvectOffsetY[t.Index];
+            }
         }
 
         private bool warpStillWarned;

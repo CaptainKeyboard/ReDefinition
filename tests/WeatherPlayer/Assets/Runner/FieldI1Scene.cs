@@ -261,6 +261,16 @@ namespace ReDefinition.WeatherPlayer
                     table.AddRange(ApplyLines);
                 }
 
+                // ---- GF1 THE ANCHOR CELL (-fiAnchor lat,lon,heading; DECISIONS D-GF-1 "one player parity cell with an off-KSC anchor"): the
+                // feed's next build in a rotated anchor chart, the frame core and the renderer switched with it, the field's realised cover
+                // (CPU twin) against the reader's I1 S0 cover over the anchor's rect, and a nadir picture over the anchor
+                string anchorArg = WeatherPass.Argument("-fiAnchor");
+                if (!string.IsNullOrEmpty(anchorArg))
+                {
+                    IEnumerator ac = AnchorCell(anchorArg, feed, host, t, renderer, core, field, stub.HEffM, renderUt, weatherUt, table);
+                    while (ac.MoveNext()) yield return ac.Current;
+                }
+
                 // ---- a cut: the bracket goes, the stub comes back with its status (staged: StageSteps frames before it applies; a
                 // build still running finishes first)
                 host.Reset();
@@ -275,6 +285,14 @@ namespace ReDefinition.WeatherPlayer
                 }
                 Sink.Flag("fi.cut.falls_back", back && feed.Status.StartsWith("stub fallback", StringComparison.Ordinal));
                 table.Add("after a cut: " + feed.Status);
+                // GF1: the stub's chart back with the stub (after an anchor cell; a no-op without one)
+                if (!string.IsNullOrEmpty(anchorArg))
+                {
+                    core.SetChart(place, FieldHostFrame.RegionOf(field, place, stub.HEffM));
+                    renderer.SetChart(place, 0f, 0f, false);
+                }
+                field.AdvectCos = 1.0;
+                field.AdvectSin = 0.0;
                 yield return View(renderer, core, place, S0Views.V5StubNadir, sv, renderUt, "field-i1-" + S0Views.V5StubNadir + "-after-cut.png");
                 feed.Dispose();
             }
@@ -294,7 +312,113 @@ namespace ReDefinition.WeatherPlayer
         // One view: the pose, the lay and FrameSettle frames still, the picture.
         private IEnumerator View(FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, string id, double sv, double renderUt, string png)
         {
-            MarchCamera pose = S0Views.Camera(id, core.Region.TopM, sv);
+            return ViewPose(renderer, core, place, S0Views.Camera(id, core.Region.TopM, sv), id, renderUt, png);
+        }
+
+        // GF1 THE ANCHOR CELL (-fiAnchor lat,lon[,heading deg]; default heading 60): the anchor frame of a track leaving (lat, lon) at the
+        // heading (P = up x v), the feed's next build in it (FieldI1Feed.Target), applied; the frame core, the renderer and the field's
+        // wind turn follow (as S0FieldHost.FollowChart); rows fi.anchor.*: applied, frames, the I1 S0 cover of the rect (the reader's
+        // bands, area-weighted) against the field's realised cover on its CPU twin over the rect; a nadir picture 100 km over the anchor.
+        private IEnumerator AnchorCell(string arg, FieldI1Feed feed, GeneratorI1Host host, TimeRecord t, FieldHostRenderer renderer, FieldHostFrame core,
+            DensityFieldSlice field, float hEffM, double renderUt, double weatherUt, List<string> table)
+        {
+            string[] parts = arg.Split(',');
+            double lat = 70.0, lon = -74.6, heading = 60.0, v;
+            if (parts.Length > 0 && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) lat = v;
+            if (parts.Length > 1 && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) lon = v;
+            if (parts.Length > 2 && double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) heading = v;
+            double r = S0FieldQueryCostScene.HomeRadiusM;
+            var g = new PlaceFrame(lat, lon, r);
+            double h = heading * Math.PI / 180.0;
+            Double3 vel = (g.North * Math.Cos(h) + g.East * Math.Sin(h)) * 2200.0;
+            FieldChart target = FieldChart.Anchor(g.Up, vel, r, field.Map, feed.Applied);
+            feed.Target = target;
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            int frames = 0;
+            while (!ReferenceEquals(feed.Applied, target) && w.Elapsed.TotalSeconds < 60.0)
+            {
+                host.Frame(t);
+                feed.Frame(host, weatherUt, Time.realtimeSinceStartup, null);
+                feed.ApplyFrame(renderer);
+                frames++;
+                yield return null;
+            }
+            bool applied = ReferenceEquals(feed.Applied, target);
+            Sink.Flag("fi.anchor.applied", applied);
+            Sink.Info("fi.anchor.frames", frames);
+            if (!applied)
+            {
+                table.Add("anchor cell: not applied within 60 s (" + feed.Status + ")");
+                feed.Target = null;
+                yield break;
+            }
+            float ground = feed.LastBuild != null && !double.IsNaN(feed.LastBuild.HEffMinM) ? (float)feed.LastBuild.HEffMinM : hEffM;
+            core.SetChart(target.Place, FieldHostFrame.RegionOf(field, target.Place, ground));
+            renderer.SetChart(target.Place, 0f, 0f, false);
+            field.AdvectCos = target.WindCos;
+            field.AdvectSin = target.WindSin;
+            renderer.SetTime(renderUt);
+            FieldI1Reader.Result res = feed.LastBuild;
+            double i1 = 0.0, wsum = 0.0;
+            foreach (FieldI1Band band in res.Bands)
+            {
+                if (band.Samples == 0) continue;
+                i1 += band.Weight * band.I1S0;
+                wsum += band.Weight;
+            }
+            i1 = wsum > 0.0 ? i1 / wsum : double.NaN;
+            double cpu = RealisedCoverRect(field, r, (int)Math.Max(50, ArgD("-fiColumns", 600)), new System.Random(2021));
+            Sink.Info("fi.anchor.lat", lat);
+            Sink.Info("fi.anchor.lon", lon);
+            Sink.Info("fi.anchor.heading", heading);
+            Sink.Info("fi.anchor.i1_s0", i1);
+            Sink.Info("fi.anchor.field_cpu", cpu);
+            Sink.Info("fi.anchor.field_minus_s0", cpu - i1);
+            table.Add("anchor cell at lat " + Fs(lat) + " lon " + Fs(lon) + " heading " + Fs(heading, "0") + ": applied after " + frames + " frames; I1 S0 over the rect "
+                      + Fs(i1) + ", field realised (CPU twin) " + Fs(cpu) + " (field - S0 " + Fs(cpu - i1) + "; P3-v4 2.4 bar 0.02 abs, judged in T5 / P22)");
+            var pose = new MarchCamera(target.Place.Up * (r + 100000.0), target.Place.Up * -1.0, target.Place.North, S0MarchPoses.FovYDeg, S0MarchPoses.Width, S0MarchPoses.Height);
+            yield return ViewPose(renderer, core, target.Place, pose, "anchor_nadir", renderUt, "field-i1-anchor-nadir.png");
+            feed.Target = null;
+        }
+
+        // The field's realised projected cover over the whole map rect on the CPU twin (as RealisedCover; the anchor chart's area weight
+        // cos(y / R)).
+        private static double RealisedCoverRect(DensityFieldSlice f, double r, int columns, System.Random rng)
+        {
+            FieldVerticalMap vm = f.Vertical;
+            Atmospheres.DensityField.Stub.FieldWeatherMap m = f.Map;
+            var s4 = new float[4];
+            double hit = 0.0, wsum = 0.0;
+            float clear;
+            for (int c = 0; c < columns; c++)
+            {
+                float x = (float)(m.OriginXM + rng.NextDouble() * m.Nx * m.TexelM), y = (float)(m.OriginYM + rng.NextDouble() * m.Ny * m.TexelM);
+                double w = Math.Cos(y / r);
+                float zLo = float.MaxValue, zHi = float.MinValue;
+                if (vm != null) vm.Sample(x, y, s4);
+                foreach (FieldType t in f.Types)
+                {
+                    float lo = t.BaseM - 20f, hi = t.TopM + 20f;
+                    if (vm != null)
+                    {
+                        lo = TerrainTransform.Forward(lo + s4[t.Index], s4[FieldVerticalMap.ChH], s4[FieldVerticalMap.ChD], vm.BlendDepthM);
+                        hi = TerrainTransform.Forward(hi + s4[t.Index], s4[FieldVerticalMap.ChH], s4[FieldVerticalMap.ChD], vm.BlendDepthM);
+                    }
+                    zLo = Math.Min(zLo, lo);
+                    zHi = Math.Max(zHi, hi);
+                }
+                bool covered = false;
+                for (float z = zLo; z <= zHi && !covered; z += 10f)
+                    covered = f.Sample(x, y, z, 2f, 0f, 0f, 0f, 1f, 0f, out clear).CVol > 0.5f;
+                wsum += w;
+                if (covered) hit += w;
+            }
+            return wsum > 0.0 ? hit / wsum : double.NaN;
+        }
+
+        // One view at a given pose (GF1: the anchor cell's nadir over its anchor).
+        private IEnumerator ViewPose(FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, MarchCamera pose, string id, double renderUt, string png)
+        {
             core.Reset();
             int drawn = 0, queued = 0, firstQ = -1, lastQ = -1;
             int frames = FieldHostRenderer.LayFrames + FrameSettle;

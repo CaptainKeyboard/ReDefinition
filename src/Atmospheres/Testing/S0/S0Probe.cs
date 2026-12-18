@@ -79,7 +79,8 @@ namespace ReDefinition.Atmospheres
             start = StartId ?? "k1";
             world = new KspT09World();
             scenes = new G0Scenes("S0.", world, Emit, Emit, EmitText, Say);
-            cells = S0Cells.ForStart(start);
+            // GF1: -s0Cells a,b keeps only the cells whose id starts with a prefix (the scene, host and weather cells always)
+            cells = S0Follow.Filter(S0Cells.ForStart(start), CommandLine.After(Args(), S0Follow.CellsSwitch, true));
             // P11: the rasters wait for the menu cell, which measures the menu's frame time without and with them
             TerrainRasterModule.Hold = true;
             return CellScenario();
@@ -215,6 +216,9 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.VerticalOnOff: return VerticalOnOff(view, p);
                 case S0CellKind.FieldI1Wait: return FieldI1Wait(view, p);
                 case S0CellKind.OvercastForce: return OvercastForce(view, p);
+                case S0CellKind.FollowPlace: return FollowPlace(cell, p);
+                case S0CellKind.FollowOrbit: return FollowOrbit(p);
+                case S0CellKind.FollowReanchor: return FollowReanchor(p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -625,6 +629,10 @@ namespace ReDefinition.Atmospheres
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
             Emit(p + "host_draws", scenes.Waited);
+            // GF1: a pose whose camera left the chart's window waits for its move build and apply, so no move lands in the window
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
+            Emit(p + "chart_settled", scenes.Waited);
+            Row(p + "chart", S0FieldHost.ChartKind ?? "");
             var list = new List<G0Window>();
             foreach (ProbeWait w in SegmentWindow(list)) yield return w;
             Segments(p, list);
@@ -734,6 +742,8 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             double t0 = Elapsed;
+            // GF1 (D-GF-1 F6): one force over every test place, solved once, never re-centred (StubPlace its centre)
+            S0FieldHost.OvercastPlaces = S0Follow.ForcePlaces();
             S0FieldHost.ForceOvercast = true;
             foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && S0FieldHost.WeatherSource == WeatherStateSource.Generator,
                          S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
@@ -746,6 +756,9 @@ namespace ReDefinition.Atmospheres
             Emit(p + "force_reached_cover", S0FieldHost.OvercastReachedCover);
             Emit(p + "force_x", S0FieldHost.OvercastX);
             Emit(p + "force_radius_m", S0FieldHost.OvercastRadiusM);
+            // GF1 (CODE-CHECK fix 6): the force's solve and the wait against its bound
+            Emit(p + "force_solve_s", S0FieldHost.OvercastSolveSeconds);
+            Emit(p + "wait_bound_s", S0Cells.FieldI1WaitSeconds - 15.0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
