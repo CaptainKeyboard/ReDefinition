@@ -223,6 +223,55 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind, "the host off last");
         }
 
+        // K20 FIXED-OVERCAST (D-INTEGRATION-1 (1)): the fair pass of every S0 pose, then field.overcast, then the same poses again with the
+        // suffix (separate rows), the same per-pose sizing, the host off last; the planned bound fits the scenario's hard end.
+        [TestMethod]
+        public void K20RunsEveryPoseTwiceTheSecondPassAfterTheOvercastForce()
+        {
+            List<S0Cell> cells = S0Cells.ForStart("k20");
+            var ids = new HashSet<string>();
+            foreach (S0Cell c in cells) Assert.IsTrue(ids.Add(c.Id), "unique " + c.Id);
+            int wait = cells.FindIndex(c => c.Kind == S0CellKind.FieldI1Wait);
+            int force = cells.FindIndex(c => c.Kind == S0CellKind.OvercastForce);
+            Assert.AreEqual("field.overcast", cells[force].Id);
+            Assert.AreEqual(S0Views.V5StubNadir, cells[force].ViewId);
+            foreach (string id in S0Views.PoseIds)
+            {
+                int fair = cells.FindIndex(c => c.Id == "pose." + id);
+                int over = cells.FindIndex(c => c.Id == "pose." + id + S0Cells.OvercastSuffix);
+                Assert.IsTrue(wait < fair && fair < force && force < over, id + ": fair pass, force, overcast pass");
+                Assert.AreEqual(S0CellKind.PoseSegments, cells[over].Kind);
+                Assert.AreEqual(id, cells[over].ViewId, "the same pose");
+                Assert.AreEqual(cells[fair].PlannedSeconds, cells[over].PlannedSeconds, 1e-12, "the same settle and window");
+            }
+            Assert.AreEqual(1, cells.FindAll(c => c.Kind == S0CellKind.OvercastForce).Count);
+            Assert.AreEqual(2 * S0Views.PoseIds.Length, cells.FindAll(c => c.Kind == S0CellKind.PoseSegments).Count);
+            Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind, "the host off last");
+            Assert.IsTrue(S0Cells.PlannedTotal(cells) <= S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds,
+                "planned " + S0Cells.PlannedTotal(cells) + " s within the hard end");
+        }
+
+        // The overcast force: NsSc, cover 1, active from UT 0 open-ended, centred on the field's place, its weight-1 core past the map's
+        // farthest corner (the whole map forced at weight 1).
+        [TestMethod]
+        public void TheOvercastForceCoversTheWholeFieldMapAtWeightOne()
+        {
+            var map = ReDefinition.Atmospheres.DensityField.Stub.FieldWeatherMap.Build(64, 16000f);
+            ReDefinition.Atmospheres.Regime.I11Force f = S0FieldHost.OvercastDeck(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, map);
+            Assert.AreEqual(ReDefinition.Atmospheres.Regime.I11RegimeKind.NsSc, f.Kind);
+            Assert.AreEqual(1.0, f.Cover);
+            Assert.IsTrue(f.Active(0.0) && f.Active(1e9), "active from UT 0, open-ended");
+            double corner = 0.0;
+            foreach (double x in new[] { (double)map.OriginXM, map.OriginXM + (double)map.Nx * map.TexelM })
+                foreach (double y in new[] { (double)map.OriginYM, map.OriginYM + (double)map.Ny * map.TexelM })
+                    corner = Math.Max(corner, Math.Sqrt(x * x + y * y));
+            Assert.IsTrue(corner > 400000.0, "the test map spans the game's 1 024 km");
+            double r = corner / StubPlace.HomeRadiusM;
+            double lat = StubPlace.LatitudeDeg * Math.PI / 180.0 + r;
+            Assert.AreEqual(1.0, f.Weight(lat, StubPlace.LongitudeDeg * Math.PI / 180.0, StubPlace.HomeRadiusM), 1e-12, "weight 1 at the corner's distance");
+            Assert.AreEqual(corner + S0FieldHost.OvercastMarginM, ReDefinition.Atmospheres.Regime.I11Force.EdgeShare * f.RadiusM, 1e-6);
+        }
+
         // --- the stub label and RequireGenerator --------------------------------------------------------------------------------------------
 
         [TestMethod]

@@ -214,6 +214,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.OnOff: return OnOff(view, p);
                 case S0CellKind.VerticalOnOff: return VerticalOnOff(view, p);
                 case S0CellKind.FieldI1Wait: return FieldI1Wait(view, p);
+                case S0CellKind.OvercastForce: return OvercastForce(view, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -635,6 +636,8 @@ namespace ReDefinition.Atmospheres
             // S0 P20: what the field shows in this picture (the generator's I1 or the stub fallback, with its reason)
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
+            // K20 FIXED-OVERCAST: whether the weather in this window is the natural I1 or the forced deck
+            Row(p + "overcast_force", S0FieldHost.OvercastStatus ?? "");
             Emit(p + "field_i1_alpha", S0FieldHost.FieldI1Alpha);
             // S0 P20 R4: the march's work rows at this pose (after the timed window: the work kernel's frame is not in it)
             var timing = new PoseTiming
@@ -715,6 +718,46 @@ namespace ReDefinition.Atmospheres
             for (int i = 0; i < bands.Length; i++) Row(p + "band" + i.ToString(CultureInfo.InvariantCulture), bands[i]);
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in Picture(p, scenes.Waited ? "generator" : "stub_fallback")) yield return w;
+        }
+
+        // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast), the wait until it is
+        // applied and the field reads the forced I1 (the feed starts anew with the force, so a generator source after it is forced;
+        // bounded as field.i1_wait), the force's rows (status, reachable, the cover reached at the centre, x, radius), the field input's
+        // rows (map means, bands) and a picture. The force stays on for the overcast poses; host.off_check and the scenario's end remove it.
+        private IEnumerable<ProbeWait> OvercastForce(S0View view, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            double t0 = Elapsed;
+            S0FieldHost.ForceOvercast = true;
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && S0FieldHost.WeatherSource == WeatherStateSource.Generator,
+                         S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
+            bool reached = scenes.Waited;
+            Emit(p + "reached", reached);
+            Emit(p + "wait_s", Elapsed - t0);
+            Row(p + "force_status", S0FieldHost.OvercastStatus ?? "");
+            Emit(p + "force_applied", S0FieldHost.OvercastApplied);
+            Emit(p + "force_reachable", S0FieldHost.OvercastReachable);
+            Emit(p + "force_reached_cover", S0FieldHost.OvercastReachedCover);
+            Emit(p + "force_x", S0FieldHost.OvercastX);
+            Emit(p + "force_radius_m", S0FieldHost.OvercastRadiusM);
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
+            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
+            Emit(p + "builds", S0FieldHost.FieldI1Builds);
+            Emit(p + "map_mean_cu", S0FieldHost.FieldI1MeanCu);
+            Emit(p + "map_mean_sc", S0FieldHost.FieldI1MeanSc);
+            Emit(p + "base_below_shell_texels", S0FieldHost.FieldI1BaseBelowShell);
+            string[] bands = S0FieldHost.FieldI1Bands ?? new string[0];
+            for (int i = 0; i < bands.Length; i++) Row(p + "band" + i.ToString(CultureInfo.InvariantCulture), bands[i]);
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            foreach (ProbeWait w in Picture(p, reached ? "overcast" : "not_forced")) yield return w;
         }
 
         // S0 P20 M1 (FIELD-I1-CHECK M1; memory fps-48-always-ours): rows of the windows' frame-time tail (S0FrameTail: frame_p99_ms,
@@ -834,8 +877,11 @@ namespace ReDefinition.Atmospheres
             Emit(p + "field_i1_stage_cpu_ms_max", S0FieldHost.FieldI1StageCpuMsMax);
             Emit(p + "field_i1_apply_cpu_ms_max", S0FieldHost.FieldI1ApplyCpuMsMax);
             Emit(p + "field_i1_one_frame_applies", S0FieldHost.FieldI1OneFrameApplies);
+            // K20 FIXED-OVERCAST: the request off, the host off releases the generator and its force
+            S0FieldHost.ForceOvercast = false;
             S0HostSwitch.Set(false);
             yield return ProbeWait.Frames(5);
+            Emit(p + "overcast_applied_after_off", S0FieldHost.OvercastApplied);
             Emit(p + "buffer_attached", S0FieldHost.BufferAttached);
             Emit(p + "passes", S0FieldHost.LastPasses != null ? S0FieldHost.LastPasses.Length : -1);
             Row(p + "host_status", S0FieldHost.Status ?? "");
@@ -1018,6 +1064,7 @@ namespace ReDefinition.Atmospheres
             try
             {
                 TerrainRasterModule.Hold = false;
+                S0FieldHost.ForceOvercast = false;
                 S0HostSwitch.Set(false);
                 FieldHostRenderer.SegmentMark = null;
                 if (TimeWarp.fetch != null && TimeWarp.CurrentRateIndex != 0) TimeWarp.SetRate(0, true, false);
