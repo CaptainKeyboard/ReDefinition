@@ -7,6 +7,7 @@ using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.DensityField.I1Input;
 using ReDefinition.Atmospheres.DensityField.Stub;
+using ReDefinition.Atmospheres.DensityField.Terrain;
 using ReDefinition.Atmospheres.FieldQuery;
 using ReDefinition.Atmospheres.Sites;
 using ReDefinition.Atmospheres.WeatherState;
@@ -114,8 +115,9 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         {
             foreach (double r in new[] { Kerbin, Big })
             {
-                double beta = FieldChart.ReanchorShare;
-                string line = "R " + F(r / 1000.0, "0") + " km, re-anchor beta " + F(beta, "0.00") + " (" + F(r * beta / 1000.0, "0") + " km):";
+                // the angle the follow rule realises: the nadir's |y| just past ReanchorShare x R, rounded to whole texels (+1 km)
+                double beta = (FieldChart.ReanchorShare * r + 1000.0) / r;
+                string line = "R " + F(r / 1000.0, "0") + " km, re-anchor beta " + F(beta, "0.0000") + " (" + F(r * beta / 1000.0, "0") + " km):";
                 foreach (double d in new[] { 1000.0, 10000.0, 50000.0, 100000.0, 200000.0 })
                 {
                     double res = FieldChart.ReanchorResidualM(r, beta, d);
@@ -214,15 +216,21 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.AreEqual(0.0, c2.ShiftX);
             Assert.AreEqual(0.0, c2.ShiftY);
             // farther across than ReanchorShare x R from the anchor: a re-anchor about the east axis, the rect centred again
-            Assert.AreSame(c2, c2.Next(c2.Place.Inverse(0.0, 230000.0), v, grid), "within the scrolled window");
-            FieldChart c3 = c2.Next(c2.Place.Inverse(0.0, 260000.0), v, grid);
+            Assert.AreSame(c2, c2.Next(c2.Place.Inverse(0.0, 140000.0), v, grid), "within the scrolled window and ReanchorShare x R");
+            // the nadir past ReanchorShare x R (150 km): a re-anchor by the nadir's own y (whole texels) even inside the window, so beta
+            // stays at the share (CODE-CHECK fix 1: not a 256 km lattice point, beta 0.43)
+            FieldChart c3 = c2.Next(c2.Place.Inverse(0.0, 150600.0), v, grid);
             Assert.AreEqual(FieldChartMove.Reanchor, c3.Move);
-            Assert.AreEqual(256000.0, c3.ShiftY, 1e-9);
+            Assert.AreEqual(151000.0, c3.ShiftY, 1e-9);
             Assert.AreEqual(-512000.0, c3.RectY0);
+            Assert.IsTrue(c3.ShiftY / Kerbin < FieldChart.ReanchorShare + 0.002, "beta " + c3.ShiftY / Kerbin);
             double rx, ry;
-            c3.Place.ChartOf(c2.Place.Inverse(0.0, 260000.0), out rx, out ry);
-            Assert.AreEqual(260000.0 - 256000.0, ry, 1e-3, "the nadir in the re-anchored chart (exact on the chart's meridian)");
+            c3.Place.ChartOf(c2.Place.Inverse(0.0, 150600.0), out rx, out ry);
+            Assert.AreEqual(150600.0 - 151000.0, ry, 1e-3, "the nadir in the re-anchored chart (exact on the chart's meridian)");
             Assert.AreEqual(0.0, rx, 1e-3);
+            // from a centred rect too (the window's edge 128 km lies below the share)
+            Assert.AreEqual(FieldChartMove.Scroll, c0.Next(c0.Place.Inverse(0.0, 140000.0), v, grid).Move);
+            Assert.AreEqual(FieldChartMove.Reanchor, c0.Next(c0.Place.Inverse(0.0, -150700.0), v, grid).Move);
             // a jump beyond half the map: a new anchor at the nadir
             FieldChart c4 = c3.Next(Dir(0.0, 15.4), v, grid);
             Assert.AreEqual(FieldChartMove.Reset, c4.Move);
@@ -353,6 +361,26 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.AreEqual(60.0, heading, 3.0, "north lies 60 deg to the left of a track heading 60 deg east of north");
             int i0 = (int)Math.Floor((nx - map.OriginXM) / map.TexelM), j0 = (int)Math.Floor((ny - map.OriginYM) / map.TexelM);
             Assert.AreEqual(255, map.Rgba[(j0 * map.Nx + i0) * 4], "the map holds the north disc at its chart point");
+            Assert.IsTrue(double.IsNaN(res.HEffMinM), "no rasters, no h_eff rows");
+            // CODE-CHECK fix 5: on P11's rasters the build takes h_eff, Delta, its blend depth (at the rect's centre) and the region's ground
+            // (the lowest h_eff) from the rasters, not from the stub
+            var heights = new float[L0Cube.Count];
+            var hEff = new float[L0Cube.Count];
+            for (int i = 0; i < L0Cube.Count; i++)
+            {
+                heights[i] = 900f;
+                hEff[i] = 700f;
+            }
+            var ground = new FieldI1Reader.Ground(heights, hEff, true, 3.5);
+            FieldWeatherMap map2 = FieldWeatherMap.Build(64, 16000f);
+            FieldI1Reader.Result g = FieldI1Reader.Build(map2, null, ground, types, 0f, place, a, b, 900.0, 191f);
+            Assert.AreEqual(700.0, g.HEffMinM, 0.01);
+            Assert.AreEqual(700.0, g.HEffCentreM, 0.01);
+            Assert.AreEqual(FieldVerticalMap.StubBlendDepthM(types, 700f, 3.5), g.Vertical.BlendDepthM, 1e-3f);
+            var s4 = new float[4];
+            g.Vertical.Sample(1000f, -2000f, s4);
+            Assert.AreEqual(700f, s4[FieldVerticalMap.ChH], 0.5f);
+            Assert.AreEqual(200f, s4[FieldVerticalMap.ChD], 0.5f);
         }
 
         // the distance from (x0, y0) along (dx, dy) where the map's Cu falls below half

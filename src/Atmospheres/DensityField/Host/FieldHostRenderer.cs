@@ -375,9 +375,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // GF1 (D-GF-1 F4) THE CHART MOVED (main thread, in the frame whose weather swap applied the moved map): the place of the new chart
         // (the wind's cloud shift, the lays) and the light volumes' windows moved by the chart's shift (p_new = p_old - (dx, dy)).
-        internal void SetChart(PlaceFrame newPlace, float dx, float dy)
+        // related false (a reset, the stub <-> an anchor; GF1 CODE-CHECK fix 4): the drawn volume belongs to another chart and is dropped;
+        // nothing is drawn until the new lay is complete (FieldHostPlan: laid false).
+        internal void SetChart(PlaceFrame newPlace, float dx, float dy, bool related = true)
         {
             place = newPlace;
+            if (!related)
+            {
+                lay.Reset();
+                return;
+            }
             lay.Shift(dx, dy);
             lay.RequestRelay();
         }

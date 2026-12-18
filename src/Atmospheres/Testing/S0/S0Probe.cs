@@ -218,6 +218,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.OvercastForce: return OvercastForce(view, p);
                 case S0CellKind.FollowPlace: return FollowPlace(cell, p);
                 case S0CellKind.FollowOrbit: return FollowOrbit(p);
+                case S0CellKind.FollowReanchor: return FollowReanchor(p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -755,6 +756,9 @@ namespace ReDefinition.Atmospheres
             Emit(p + "force_reached_cover", S0FieldHost.OvercastReachedCover);
             Emit(p + "force_x", S0FieldHost.OvercastX);
             Emit(p + "force_radius_m", S0FieldHost.OvercastRadiusM);
+            // GF1 (CODE-CHECK fix 6): the force's solve and the wait against its bound
+            Emit(p + "force_solve_s", S0FieldHost.OvercastSolveSeconds);
+            Emit(p + "wait_bound_s", S0Cells.FieldI1WaitSeconds - 15.0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");

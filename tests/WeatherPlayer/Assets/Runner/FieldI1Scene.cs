@@ -286,8 +286,11 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Flag("fi.cut.falls_back", back && feed.Status.StartsWith("stub fallback", StringComparison.Ordinal));
                 table.Add("after a cut: " + feed.Status);
                 // GF1: the stub's chart back with the stub (after an anchor cell; a no-op without one)
-                core.SetChart(place, FieldHostFrame.RegionOf(field, place, stub.HEffM));
-                renderer.SetChart(place, 0f, 0f);
+                if (!string.IsNullOrEmpty(anchorArg))
+                {
+                    core.SetChart(place, FieldHostFrame.RegionOf(field, place, stub.HEffM));
+                    renderer.SetChart(place, 0f, 0f, false);
+                }
                 field.AdvectCos = 1.0;
                 field.AdvectSin = 0.0;
                 yield return View(renderer, core, place, S0Views.V5StubNadir, sv, renderUt, "field-i1-" + S0Views.V5StubNadir + "-after-cut.png");
@@ -349,8 +352,9 @@ namespace ReDefinition.WeatherPlayer
                 feed.Target = null;
                 yield break;
             }
-            core.SetChart(target.Place, FieldHostFrame.RegionOf(field, target.Place, hEffM));
-            renderer.SetChart(target.Place, 0f, 0f);
+            float ground = feed.LastBuild != null && !double.IsNaN(feed.LastBuild.HEffMinM) ? (float)feed.LastBuild.HEffMinM : hEffM;
+            core.SetChart(target.Place, FieldHostFrame.RegionOf(field, target.Place, ground));
+            renderer.SetChart(target.Place, 0f, 0f, false);
             field.AdvectCos = target.WindCos;
             field.AdvectSin = target.WindSin;
             renderer.SetTime(renderUt);

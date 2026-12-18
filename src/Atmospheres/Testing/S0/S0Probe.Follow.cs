@@ -221,15 +221,16 @@ namespace ReDefinition.Atmospheres
                 Row(p + "leg.field_input", S0FieldHost.FieldInput ?? "");
                 Emit(p + "leg.start_radius_km", start.magnitude / 1000.0);
 
-                // ---- pictures just before and just after a move (outside the timed window), the move itself at 1x: the leg's 4x physics
-                // warp holds frames up to its p99 34 ms, so a move applied under it lands over the 1 000 / 48 ms bar outside a window (k20 run
-                // 12-18: apply 46, 22.6 ms, the picture part's re-anchor at 4x)
+                // ---- pictures just before and just after a move (outside the timed window), that move at 1x. The moves under the leg's 4x
+                // physics warp stay measured above (leg.move_frame_ms_max against the leg's frame_p99_ordinary_ms: 4x holds ordinary frames up
+                // to ~34 ms); a move applied at 4x outside a window met the 1 000 / 48 ms bar (k20 run 12-18: apply 46, 22.6 ms)
                 double edge = (FieldChart.ScrollHalfTexels - 4.0) * 1000.0, approach = (FieldChart.ScrollHalfTexels - 12.0) * 1000.0;
                 foreach (ProbeWait w in scenes.WaitFor(() => Math.Max(Math.Abs(S0FieldHost.CameraChartDx), Math.Abs(S0FieldHost.CameraChartDy)) > approach,
-                             S0Follow.PicturePartSeconds)) yield return w;
+                             S0Follow.ApproachSeconds)) yield return w;
                 TimeWarp.SetRate(0, true, false);
+                S0FieldHost.ResetChartRows();
                 foreach (ProbeWait w in scenes.WaitFor(() => Math.Max(Math.Abs(S0FieldHost.CameraChartDx), Math.Abs(S0FieldHost.CameraChartDy)) > edge,
-                             S0Follow.PicturePartSeconds)) yield return w;
+                             S0Follow.EdgeSeconds)) yield return w;
                 bool near = scenes.Waited;
                 Emit(p + "move.before_found", near);
                 if (near)
@@ -237,11 +238,13 @@ namespace ReDefinition.Atmospheres
                     int moves0 = S0FieldHost.ChartMoves + S0FieldHost.ChartResets;
                     foreach (ProbeWait w in Picture(p + "move.", "before")) yield return w;
                     foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartMoves + S0FieldHost.ChartResets > moves0,
-                                 S0Follow.PicturePartSeconds)) yield return w;
+                                 S0Follow.MoveWaitSeconds)) yield return w;
                     Emit(p + "move.after_found", scenes.Waited);
                     if (scenes.Waited)
                     {
                         foreach (ProbeWait w in Picture(p + "move.", "after")) yield return w;
+                        Emit(p + "move.frame_ms_1x", S0FieldHost.MoveFrameMsMax);
+                        Emit(p + "move.after_frame_ms_1x", S0FieldHost.MoveAfterFrameMsMax);
                     }
                 }
 
@@ -275,6 +278,108 @@ namespace ReDefinition.Atmospheres
                 }
             }
             yield return ProbeWait.Seconds(1.0);
+        }
+
+        // GF1 (CODE-CHECK fix 2) THE RE-ANCHOR IN GAME: a track-aligned orbit leg does not re-anchor, so one cross-track re-anchor is made
+        // here. The pod held at StubPlace (the chart anchored at rest: P = north, cross-track = north), then with the follow held
+        // (S0FieldHost.FollowHold) placed ReanchorShare x R + ReanchorExtraM north at the same view: the "before" picture shows the old
+        // chart; the hold released, the re-anchor (beta, the move frame's ms) and the "after" picture at the same pose; their difference
+        // picture and mean |difference| (R1: the residual d (1 / cos(beta) - 1) along x, ~3 % of the distance from the anchor).
+        private IEnumerable<ProbeWait> FollowReanchor(string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            S0Follow.Place place = S0Follow.ById("stub");
+            double radius = GameGlobals.HomeBody != null ? GameGlobals.HomeBody.Radius : StubPlace.HomeRadiusM;
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            try
+            {
+                foreach (ProbeWait w in scenes.Place("gf1_reanchor_a", place.LatitudeDeg, place.LongitudeDeg, S0Follow.ViewAltitudeM, false,
+                             S0Views.CameraDistanceM, -S0Follow.ViewPitchDeg, S0Follow.ViewHeadingDeg)) yield return w;
+                foreach (ProbeWait w in scenes.WaitFor(() => Anchored(place, radius), S0Follow.AnchorWaitSeconds)) yield return w;
+                Emit(p + "anchored", scenes.Waited);
+                S0FieldHost.FollowHold = true;
+                double dy = FieldChart.ReanchorShare * radius + S0Follow.ReanchorExtraM;
+                double lat2 = place.LatitudeDeg + dy / radius * 180.0 / Math.PI;
+                foreach (ProbeWait w in scenes.Place("gf1_reanchor_b", lat2, place.LongitudeDeg, S0Follow.ViewAltitudeM, false,
+                             S0Views.CameraDistanceM, -S0Follow.ViewPitchDeg, S0Follow.ViewHeadingDeg)) yield return w;
+                Emit(p + "camera_chart_dy_km", S0FieldHost.CameraChartDy / 1000.0);
+                MarkDraws();
+                yield return ProbeWait.Seconds(2.0);
+                foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+                int re0 = S0FieldHost.ChartReanchors;
+                foreach (ProbeWait w in Picture(p, "before")) yield return w;
+                S0FieldHost.ResetChartRows();
+                S0FieldHost.FollowHold = false;
+                foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartReanchors > 0 && S0FieldHost.ChartSettled, 15.0)) yield return w;
+                bool moved = scenes.Waited;
+                Emit(p + "reanchored", moved);
+                yield return ProbeWait.Seconds(1.0);
+                Emit(p + "reanchors", S0FieldHost.ChartReanchors);
+                Emit(p + "shift_y_km", S0FieldHost.ChartLastShiftY / 1000.0);
+                Emit(p + "beta", S0FieldHost.ChartLastShiftY / radius);
+                Emit(p + "move_frame_ms", S0FieldHost.MoveFrameMsMax);
+                Emit(p + "move_after_frame_ms", S0FieldHost.MoveAfterFrameMsMax);
+                Emit(p + "camera_chart_dy_after_km", S0FieldHost.CameraChartDy / 1000.0);
+                if (!moved) yield break;
+                foreach (ProbeWait w in Picture(p, "after")) yield return w;
+                foreach (ProbeWait w in DiffPicture(p, "before", "after")) yield return w;
+            }
+            finally
+            {
+                S0FieldHost.FollowHold = false;
+            }
+        }
+
+        // The difference of two pictures of the cell (|a - b| x 4 per channel) as <cell>-diff.png, and the mean |difference| over the pixels
+        // (mean of r, g, b in [0, 1]) as <p>diff_mean; the pictures are read back from their files once ScreenCapture wrote them.
+        private IEnumerable<ProbeWait> DiffPicture(string p, string a, string b)
+        {
+            string stem = start + "-" + p.Substring("S0.cell.".Length).TrimEnd('.');
+            string pa = System.IO.Path.Combine(Folder(), stem + "-" + a + ".png"), pb = System.IO.Path.Combine(Folder(), stem + "-" + b + ".png");
+            foreach (ProbeWait w in scenes.WaitFor(() => System.IO.File.Exists(pa) && System.IO.File.Exists(pb), 5.0)) yield return w;
+            yield return ProbeWait.Frames(5);
+            if (!scenes.Waited)
+            {
+                Row(p + "diff_state", "not made: the pictures were not written");
+                yield break;
+            }
+            var ta = new Texture2D(2, 2);
+            var tb = new Texture2D(2, 2);
+            try
+            {
+                if (!ta.LoadImage(System.IO.File.ReadAllBytes(pa)) || !tb.LoadImage(System.IO.File.ReadAllBytes(pb)) || ta.width != tb.width || ta.height != tb.height)
+                {
+                    Row(p + "diff_state", "not made: the pictures did not load or differ in size");
+                    yield break;
+                }
+                Color32[] ca = ta.GetPixels32(), cb = tb.GetPixels32();
+                var cd = new Color32[ca.Length];
+                double sum = 0.0;
+                for (int i = 0; i < ca.Length; i++)
+                {
+                    int dr = Math.Abs(ca[i].r - cb[i].r), dg = Math.Abs(ca[i].g - cb[i].g), db = Math.Abs(ca[i].b - cb[i].b);
+                    sum += (dr + dg + db) / (3.0 * 255.0);
+                    cd[i] = new Color32((byte)Math.Min(255, 4 * dr), (byte)Math.Min(255, 4 * dg), (byte)Math.Min(255, 4 * db), 255);
+                }
+                var td = new Texture2D(ta.width, ta.height, TextureFormat.RGBA32, false);
+                td.SetPixels32(cd);
+                td.Apply(false);
+                string name = stem + "-diff.png";
+                System.IO.File.WriteAllBytes(System.IO.Path.Combine(Folder(), name), td.EncodeToPNG());
+                UnityEngine.Object.Destroy(td);
+                cellPictures.Add(name);
+                Row(p + "picture.diff", name);
+                Emit(p + "diff_mean", ca.Length > 0 ? sum / ca.Length : double.NaN);
+            }
+            finally
+            {
+                UnityEngine.Object.Destroy(ta);
+                UnityEngine.Object.Destroy(tb);
+            }
         }
 
         // the index of the rate in KSP's table nearest to `rate` from below (0 = 1x)

@@ -142,6 +142,9 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             // cut that cloud's underside there (a row, never clamped)
             internal int BaseBelowShellTexels;
             internal double Seconds;
+            // GF1 (CODE-CHECK fix 5): a build on P11's rasters: the lowest h_eff of its texels (the region's ground) and the h_eff at the
+            // rect's centre (its blend depth); NaN without rasters
+            internal double HEffMinM = double.NaN, HEffCentreM = double.NaN;
         }
 
         // M1 (FIELD-I1-CHECK, deviation 10): what a build may reuse instead of allocating. Values: the vertical map's value scratch (one map's
@@ -167,13 +170,17 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
         // GF1 THE GROUND PER BUILD (D-GF-1; DESIGN 4 GF1 "per-build terrain from L0 raster"): P11's rasters on the L0 cube, h_real (the sea
         // surface 0 on an ocean body's sea texels, FieldVerticalMap.FromTerrain's rule) and h_eff; a build that moves the map's rect samples
         // them at its own texels (h_eff, Delta = h_real - h_eff) instead of copying the bind's terrain map.
+        // GF1 CODE-CHECK fix 5: the build's blend depth H_b is the stub's rule (P2-v4 4.T: BL depth above the local effective ground + 1 km
+        // Earth-eq / s_v) on the h_eff of the rasters at the rect's centre (not the stub's), with the body's s_v.
         internal sealed class Ground
         {
             internal readonly float[] RealGround, HEff;
+            internal readonly double Sv;
 
-            internal Ground(float[] heights, float[] hEff, bool ocean)
+            internal Ground(float[] heights, float[] hEff, bool ocean, double sv = double.NaN)
             {
                 if (heights == null || hEff == null) throw new ArgumentNullException(heights == null ? "heights" : "hEff");
+                Sv = double.IsNaN(sv) ? BodyWeather.DefaultSv : sv;
                 HEff = hEff;
                 RealGround = heights;
                 if (!ocean) return;
@@ -202,6 +209,15 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             double dtA = alpha * dk, dtB = (1.0 - alpha) * dk;
             int nx = map.Nx, ny = map.Ny;
             float hb = terrain != null ? terrain.BlendDepthM : FieldVerticalMap.StubBlendDepthM(types, groundM, BodyWeather.DefaultSv);
+            double heCentre = double.NaN;
+            if (ground != null)
+            {
+                double clat, clon;
+                place.LatLon(map.OriginXM + 0.5 * nx * map.TexelM, map.OriginYM + 0.5 * ny * map.TexelM, out clat, out clon);
+                heCentre = L0CubeSampler.Bilinear(ground.HEff, clat, clon);
+                hb = FieldVerticalMap.StubBlendDepthM(types, (float)heCentre, ground.Sv);
+            }
+            double heMin = double.PositiveInfinity;
             float[] vals = buffers != null && buffers.Values != null && buffers.Values.Length == nx * ny * FieldVerticalMap.Channels
                 ? buffers.Values : FieldVerticalMap.NewValues(map);
             if (buffers != null) buffers.Values = vals;
@@ -214,7 +230,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             {
                 double y = map.OriginYM + (j + 0.5) * map.TexelM;
                 int belowRow = 0;
-                double rowCu = 0.0, rowSc = 0.0;
+                double rowCu = 0.0, rowSc = 0.0, rowHeMin = double.PositiveInfinity;
                 var s = new float[4];
                 for (int i = 0; i < nx; i++)
                 {
@@ -236,6 +252,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
                         double he = L0CubeSampler.Bilinear(ground.HEff, lat, lon), hr = L0CubeSampler.Bilinear(ground.RealGround, lat, lon);
                         vals[v + FieldVerticalMap.ChH] = (float)he;
                         vals[v + FieldVerticalMap.ChD] = (float)(hr - he);
+                        rowHeMin = Math.Min(rowHeMin, he);
                     }
                     else
                     {
@@ -249,6 +266,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
                     below += belowRow;
                     sumCu += rowCu;
                     sumSc += rowSc;
+                    heMin = Math.Min(heMin, rowHeMin);
                 }
             };
             ForRows(ny, maxThreads, row);
@@ -269,6 +287,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             {
                 Vertical = vm, Alpha = alpha, KeyUtA = a.Ut, KeyUtB = b.Ut, WeatherUt = weatherUt, MeanCu = sumCu / (nx * (double)ny),
                 MeanSc = sumSc / (nx * (double)ny), BaseBelowShellTexels = below,
+                HEffMinM = ground != null ? heMin : double.NaN, HEffCentreM = heCentre,
             };
             r.Bands = Bands(map, a, b, alpha, dtA, dtB, place, lvM);
             r.Seconds = watch.Elapsed.TotalSeconds;

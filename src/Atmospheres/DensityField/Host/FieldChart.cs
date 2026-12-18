@@ -167,12 +167,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             double reset = ResetM(grid);
             if (Math.Abs(x - cx) > reset || Math.Abs(y - cy) > reset) return Anchor(nadir, velocity, Place.RadiusM, grid, this);
             double t = grid.TexelM, win = ScrollHalfTexels * t;
+            // GF1 CODE-CHECK fix 1: the re-anchor is decided on the nadir's own |y| (every frame, not only when the window is left), so it
+            // turns by beta = |y| / R just past ReanchorShare (x distortion <= 1 / cos(beta) - 1 = 3.2 % at 0.25), never by a lattice point
+            // beyond it (a 256 km re-anchor from a 128 km scroll was beta 0.43, 9.8 %)
+            if (Math.Abs(y) > ReanchorShare * Place.RadiusM) return Moved(x, y, grid);
             if (Math.Abs(x - cx) <= win && Math.Abs(y - cy) <= win) return this;
             return Moved(x, y, grid);
         }
 
-        // The move to the nadir's chart point (x, y): the frame shifted along x by the nadir's whole texels, the rect's y to the lattice point
-        // nearest the nadir, or a re-anchor about the east axis beyond ReanchorShare x R.
+        // The move to the nadir's chart point (x, y): the frame shifted along x by the nadir's whole texels; beyond ReanchorShare x R in y a
+        // re-anchor about the east axis by the nadir's whole texels of y, else the rect's y to the lattice point nearest the nadir (|y| <=
+        // ReanchorShare x R there, so that point is at most 128 km on Kerbin).
         internal FieldChart Moved(double x, double y, FieldWeatherMap grid)
         {
             double r = Place.RadiusM, t = grid.TexelM, lattice = LatticeTexels * t;
@@ -182,8 +187,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             PlaceFrame p = xs != 0.0 ? Place.TurnedAboutPole(xs / r) : Place;
             FieldChartMove move = FieldChartMove.Scroll;
             double shiftY = 0.0, y0 = ys - halfY;
-            if (Math.Abs(ys) > ReanchorShare * r)
+            if (Math.Abs(y) > ReanchorShare * r)
             {
+                ys = Math.Round(y / t) * t;
                 p = p.TurnedAboutEast(ys / r);
                 move = FieldChartMove.Reanchor;
                 shiftY = ys;

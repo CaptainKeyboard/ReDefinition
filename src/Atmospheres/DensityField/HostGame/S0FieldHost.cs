@@ -236,6 +236,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // GF1: the test DLL's places for the overcast force (lat, lon pairs, the first the force's centre); null: the chart's anchor at the
         // request. Read once when the force is solved.
         internal static volatile double[] OvercastPlaces;
+        // GF1 (CODE-CHECK fix 6): the force's solve on the pool thread, seconds of real time (NaN before)
+        internal static double OvercastSolveSeconds { get; private set; } = double.NaN;
+        private double overcastSolveStart;
 
         // One frame of the request (main thread, generator running): the solve runs on a pool thread with its own Skeleton of the
         // generator's body (the sole-owner rule: the generator's skeletons are never touched here), then the force is applied.
@@ -247,6 +250,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (!overcastSolve.IsCompleted) return;
                 System.Threading.Tasks.Task<I11Force> t = overcastSolve;
                 overcastSolve = null;
+                OvercastSolveSeconds = StopwatchSeconds() - overcastSolveStart;
                 if (t.IsFaulted || t.IsCanceled || t.Result == null)
                 {
                     Exception e = t.Exception != null ? t.Exception.GetBaseException() : null;
@@ -295,6 +299,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             SkeletonBody body = generatorBody;
             float lv = generatorLv;
             double ut = TimeService.Current.WeatherUt;
+            overcastSolveStart = StopwatchSeconds();
             overcastSolve = System.Threading.Tasks.Task.Run(() =>
             {
                 var sk = new ReDefinition.Atmospheres.Skeleton.Skeleton(body);
@@ -464,7 +469,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
                 FollowChart();
                 ChartMoveBuilds = feed.Core.MoveBuilds;
-                ChartSettled = feed.Core.Shown != FieldI1Shown.Generator || (feed.Target == null || ReferenceEquals(feed.Target, feed.Applied)) && !renderer.Staging;
+                ChartSettled = feed.Core.Shown != FieldI1Shown.Generator || (feed.Target == null || ReferenceEquals(feed.Target, feed.Applied)) && !renderer.Staging && renderer.Laid;
                 if (step == FieldI1Feed.ApplyStep.Staged)
                 {
                     FieldI1StageCpuMsMax = Max(FieldI1StageCpuMsMax, renderer.LastStageStepMs);
@@ -528,7 +533,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             publishedBuild = null;
             TerrainRaster raster = TerrainRasterModule.HomeState != null ? TerrainRasterModule.HomeState.Raster : null;
-            FieldI1Reader.Ground ground = raster != null && raster.Heights != null && raster.HEff != null ? new FieldI1Reader.Ground(raster.Heights, raster.HEff, raster.Ocean) : null;
+            FieldI1Reader.Ground ground = raster != null && raster.Heights != null && raster.HEff != null ? new FieldI1Reader.Ground(raster.Heights, raster.HEff, raster.Ocean, stub.Sheet.Sv) : null;
             feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet), ground);
             SayInput(feed.Status);
         }
@@ -560,6 +565,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // moves (not resets); a move may count in more than one of shifts / scrolls / re-anchors
         internal static int ChartMoves { get; private set; }
         internal static int ChartMoveBuilds { get; private set; }
+        // GF1 TEST SWITCH (S0Probe's gf1.reanchor cell; off by default, never set by the host): the chart shown is kept as the target (no
+        // move), so a picture at a new pose shows the old chart; off, the move follows
+        internal static volatile bool FollowHold;
+        // the last applied move's shift (m; 0 for a reset)
+        internal static double ChartLastShiftX { get; private set; }
+        internal static double ChartLastShiftY { get; private set; }
         // no move pending: the chart shown is the target (or the stub is shown) and no weather change is staging
         internal static bool ChartSettled { get; private set; } = true;
         // frames drawn with the nadir outside the map's rect (the warp row; D-GF-1 F10) and all frames counted for it
@@ -612,7 +623,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
             FieldChart next = FieldChart.OfStub(place, field.Map);
             frameCore.SetChart(place, FieldHostFrame.RegionOf(field, place, stub.HEffM));
-            renderer.SetChart(place, 0f, 0f);
+            renderer.SetChart(place, 0f, 0f, false);
             Advect(chart, next, false, Planetarium.GetUniversalTime());
             chart = next;
             ChartKind = "stub (P03's place, the painted fallback)";
@@ -649,6 +660,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldChart next = chartResetWanted ? FieldChart.Anchor(lastNadir, lastVelocity, home.Radius, field.Map, shown) : shown.Next(lastNadir, lastVelocity, field.Map);
             // a new anchor waits for the track velocity after a jump (its pole is the track's), unless the stub is shown
             if (next.Move == FieldChartMove.Reset && !ReferenceEquals(next, shown) && !shown.Stub && trackSamples < FieldChart.MinTrackSamples) next = shown;
+            // the test DLL's hold (the re-anchor cell's "before" picture in the old chart at the new pose)
+            if (FollowHold && !shown.Stub) next = shown;
             feed.Target = next;
         }
 
@@ -660,8 +673,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (ReferenceEquals(next, chart)) return;
             FieldChart prev = chart;
             bool related = prev != null && !prev.Stub && !next.Stub && next.Move != FieldChartMove.Reset;
-            frameCore.SetChart(next.Place, FieldHostFrame.RegionOf(field, next.Place, stub.HEffM));
-            renderer.SetChart(next.Place, related ? (float)next.ShiftX : 0f, related ? (float)next.ShiftY : 0f);
+            // the region's ground: the stub's h_eff on the stub's chart, the build's lowest h_eff from P11's rasters on an anchor chart
+            // (CODE-CHECK fix 5; the shell's bottom never rises above the lowest ground of the rect)
+            FieldI1Reader.Result built = feed.LastBuild;
+            float ground = !next.Stub && built != null && !double.IsNaN(built.HEffMinM) ? (float)built.HEffMinM : stub.HEffM;
+            frameCore.SetChart(next.Place, FieldHostFrame.RegionOf(field, next.Place, ground));
+            // a reset or a stub <-> anchor switch drops the old chart's light volume until the new lay is complete (CODE-CHECK fix 4)
+            renderer.SetChart(next.Place, related ? (float)next.ShiftX : 0f, related ? (float)next.ShiftY : 0f, related);
             Advect(prev, next, related, Planetarium.GetUniversalTime());
             chart = next;
             // a move counts once in ChartMoves and in each part it has (k20 GF1 run 12-18: a move with an x shift and a y part counted only
@@ -682,6 +700,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
             }
             if (related) prevMove = true;
+            ChartLastShiftX = related ? next.ShiftX : 0.0;
+            ChartLastShiftY = related ? next.ShiftY : 0.0;
             double lat, lon;
             next.AnchorLatLon(out lat, out lon);
             ChartAnchorLatDeg = lat;
