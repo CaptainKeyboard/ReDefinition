@@ -9,7 +9,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
     [TestClass]
     public class S0ApplyLogTests
     {
-        private const double Floor = 1000.0 / 48.0;
+        // D-FPS-8: the 50 fps floor (was 48)
+        private const double Floor = 1000.0 / 50.0;
 
         [TestMethod]
         public void NeighbourAndCpuDiagnosticsDoNotChangeTheTwoFrameRule()

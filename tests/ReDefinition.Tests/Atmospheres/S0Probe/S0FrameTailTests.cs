@@ -40,7 +40,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(0, none.Frames);
             Assert.IsTrue(double.IsNaN(none.P99Ms) && double.IsNaN(none.BuildFrameMsMax));
             Assert.IsTrue(double.IsNaN(none.OrdinaryP99Ms));
-            Assert.AreEqual(1000.0 / 48.0, none.ApplyBarMs, "no ordinary frames: the floor");
+            Assert.AreEqual(1000.0 / 50.0, none.ApplyBarMs, "no ordinary frames: the floor (D-FPS-8: 50 fps)");
         }
 
         // D-FPS-3 ADDENDUM: the ordinary p99 leaves out the applied frame, the frame after it and the staging frames, so the bar does not
@@ -76,9 +76,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             // 965 ordinary frames, nearest rank 0.99 (G0UnitTable.Quantile) -> index floor(0.99 x 965) = 955: the slowest 8 (23 ms) sit at
             // 957..964
             Assert.AreEqual(16.0, tail.OrdinaryP99Ms);
-            Assert.AreEqual(1000.0 / 48.0, tail.ApplyBarMs, "max(20.83, 16)");
+            Assert.AreEqual(1000.0 / 50.0, tail.ApplyBarMs, "max(20, 16)");
             Assert.AreEqual(1, tail.BuildFrames);
-            Assert.AreEqual(1, tail.BuildFramesOverBar, "the applied frame 22 ms and its after frame 24 ms both exceed 20.83");
+            Assert.AreEqual(1, tail.BuildFramesOverBar, "the applied frame 22 ms and its after frame 24 ms both exceed 20");
             // the same apply in a pose whose ordinary p99 is above both frames passes: 30 ordinary frames of 25 ms make p99 25 ms
             for (int i = 0; i < 30; i++) ms[100 + 3 * i] = 25.0;
             S0FrameTail slow = S0FrameTail.Of(new List<double[]> { start }, new List<double[]> { ms }, applies, stages);
