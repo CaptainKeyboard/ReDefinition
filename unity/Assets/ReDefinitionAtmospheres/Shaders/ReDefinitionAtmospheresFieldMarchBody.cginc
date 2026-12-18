@@ -99,6 +99,10 @@ void MarchWrite(uint2 px, MarchOut o)
 #endif
     float a = o.colour.a;
     float3 c = o.colour.rgb;
+#if defined(MARCH_BUDGET_STUB)
+    // the budget gate's stubs enter at weight _FsStub.w (0: measured, not seen; CloudDensityField.cginc FieldBudgetStub)
+    c += _FsStub.w * (g_stubAcc.rgb + g_stubAcc.www);
+#endif
     if (_FsStrip.z < 0.5)
     {
         // STAND-IN display conversion: premultiplied a x encode(L / a x exposure), encode = x^(1/2.2) (the Gamma ARGBHalf target)

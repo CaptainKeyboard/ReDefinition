@@ -42,7 +42,49 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private readonly ComputeShader cs;
         private readonly Material comp;
-        private readonly int kMarch, kAccum, kFill, kWork, kQueue, kLaneClear, kLaneCount;
+        private readonly int kMarch, kAccum, kFill, kWork, kQueue, kLaneClear, kLaneCount, kStub;
+
+        // D-INTEG-1 (1) THE BUDGET GATE (D-BATCH-1): the kernel with the stubs of the planned per-step work (ReDefinitionAtmospheresFieldMarch
+        // .compute MarchStub; CloudDensityField.cginc FieldBudgetStub) dispatched INSTEAD of March / MarchQueue while BudgetStubs is set (the
+        // S0 test DLL's switch, off by default); its stand-in inputs (an AP volume of P6-v4's 64 x 36 x 64 x two RGBA16F, a medium texture on
+        // the weather map's grid, a 64 x 8 J_cont class table) are made at the first switched-on frame. AP slices over SceneDepthMaxM.
+        internal const string StubKernel = "MarchStub";
+        internal const int StubApW = 64, StubApH = 36, StubApSlices = 64;
+        internal static volatile bool BudgetStubs;
+        private bool stubBound;
+        internal bool CanStub { get { return kStub >= 0; } }
+
+        private Texture3D StubAp(string name)
+        {
+            var t = new Texture3D(StubApW, StubApH, StubApSlices, TextureFormat.RGBAHalf, false) { name = name, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            var px = new Color[StubApW * StubApH * StubApSlices];
+            for (int i = 0; i < px.Length; i++) px[i] = new Color(0.01f, 0.02f, 0.03f, 0.9f);
+            t.SetPixels(px);
+            t.Apply(false, true);
+            owned.Add(t);
+            return t;
+        }
+
+        private Texture2D StubTexture(string name, int w, int h, Color c)
+        {
+            var t = new Texture2D(w, h, TextureFormat.RGBAHalf, false, true) { name = name, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            var px = new Color[w * h];
+            for (int i = 0; i < px.Length; i++) px[i] = c;
+            t.SetPixels(px);
+            t.Apply(false, true);
+            owned.Add(t);
+            return t;
+        }
+
+        private void BindStubs()
+        {
+            if (stubBound || kStub < 0 || field == null) return;
+            stubBound = true;
+            cs.SetTexture(kStub, "_FsStubAp0", StubAp("S0 stub AP 0"));
+            cs.SetTexture(kStub, "_FsStubAp1", StubAp("S0 stub AP 1"));
+            cs.SetTexture(kStub, "_FsStubMedia", StubTexture("S0 stub medium", field.Map.Nx, field.Map.Ny, new Color(1e-5f, 1000f, 1e-6f, 0.5f)));
+            cs.SetTexture(kStub, "_FsStubJ", StubTexture("S0 stub J_cont", 64, 8, new Color(0.5f, 0.5f, 0.5f, 1f)));
+        }
         private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
         private readonly List<RenderTexture> targets = new List<RenderTexture>();
         private RenderTexture merged, cloud, stats, steps, accumA, accumB, distA, distB, reject;
@@ -259,6 +301,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             kAccum = cs.FindKernel("Accumulate");
             kFill = cs.FindKernel("LightFill");
             kWork = cs.HasKernel(WorkKernel) ? cs.FindKernel(WorkKernel) : -1;
+            kStub = cs.HasKernel(StubKernel) ? cs.FindKernel(StubKernel) : -1;
             bool lanes = cs.HasKernel(QueueKernel) && cs.HasKernel(LaneClearKernel) && cs.HasKernel(LaneCountKernel);
             kQueue = lanes ? cs.FindKernel(QueueKernel) : -1;
             kLaneClear = lanes ? cs.FindKernel(LaneClearKernel) : -1;
@@ -280,6 +323,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 var l = new List<int> { kMarch };
                 if (kQueue >= 0) l.Add(kQueue);
                 if (kWork >= 0) l.Add(kWork);
+                if (kStub >= 0) l.Add(kStub);
                 return l.ToArray();
             }
         }
@@ -550,6 +594,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             coarseUploaded = -1;
             coarseStep = 0;
             cs.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, g));
+        }
+
+        // GF3: 1 x 1 x 1 stand-ins of the coarse level's arrays and the level off, for a scene that binds the product compute itself (the
+        // weather player's FieldScene): a kernel with an unbound texture would be dropped.
+        internal static void BindCoarseStandIns(ComputeShader shader, int[] kernels, List<UnityEngine.Object> keep)
+        {
+            var map = new Texture2DArray(1, 1, 1, TextureFormat.RGBA32, false, true) { name = "coarse map stand-in" };
+            var vert = new Texture2DArray(1, 1, 1, TextureFormat.RGBAHalf, false, true) { name = "coarse vertical stand-in" };
+            map.Apply(false, true);
+            vert.Apply(false, true);
+            if (keep != null)
+            {
+                keep.Add(map);
+                keep.Add(vert);
+            }
+            foreach (int k in kernels)
+            {
+                if (k < 0) continue;
+                shader.SetTexture(k, "_FsCoarseMap", map);
+                shader.SetTexture(k, "_FsCoarseVert", vert);
+            }
+            shader.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
         }
 
         // One slice of the pending cube per frame (map slices 0..5, then the vertical slices), and the shader's switch.
@@ -1249,7 +1315,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // bound at its last own frame (the lay schedule swaps the drawn volume between the two)
             cmd.SetComputeTextureParam(cs, kMarch, "_FsLv", volumes[lay.DrawVolume]);
             if (kQueue >= 0) cmd.SetComputeTextureParam(cs, kQueue, "_FsLv", volumes[lay.DrawVolume]);
-            if (queue) cmd.DispatchCompute(cs, kQueue, (width / f.Cell + QueueTile - 1) / QueueTile, (height / f.Cell + QueueTile - 1) / QueueTile, 1);
+            // the budget gate's kernel instead of the march while its switch is on (measurement only)
+            bool stub = BudgetStubs && kStub >= 0;
+            if (stub) BindStubs();
+            SetCs("_FsStub", new Vector4(stub ? 1f : 0f, SceneDepthMaxM, StubApSlices, 0f));
+            if (stub)
+            {
+                queue = false;
+                cmd.SetComputeTextureParam(cs, kStub, "_FsLv", volumes[lay.DrawVolume]);
+                cmd.DispatchCompute(cs, kStub, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
+            }
+            else if (queue) cmd.DispatchCompute(cs, kQueue, (width / f.Cell + QueueTile - 1) / QueueTile, (height / f.Cell + QueueTile - 1) / QueueTile, 1);
             else cmd.DispatchCompute(cs, kMarch, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             if (kLaneCount >= 0) cmd.DispatchCompute(cs, kLaneCount, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             Mark(SegMarch);
@@ -1513,6 +1589,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetTexture(kMarch, "_MarchColour", cloud);
             cs.SetTexture(kMarch, "_MarchStats", stats);
             cs.SetTexture(kMarch, "_MarchSteps", steps);
+            // the budget gate's kernel: the same targets
+            if (kStub >= 0)
+            {
+                cs.SetTexture(kStub, "_MarchDistance", merged);
+                cs.SetTexture(kStub, "_MarchColour", cloud);
+                cs.SetTexture(kStub, "_MarchStats", stats);
+                cs.SetTexture(kStub, "_MarchSteps", steps);
+            }
             // S0 P20 L4-2 the lane-compacted march: the same targets
             if (kQueue >= 0)
             {

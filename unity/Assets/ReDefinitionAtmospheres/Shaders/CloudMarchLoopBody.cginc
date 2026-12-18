@@ -137,6 +137,10 @@
         float h = MarchAltitude(ts, b);
         float mBefore = L.m;
         MarchApply(L, x, any, ts, h, dl, d, b, cosZ);
+#ifdef MARCH_STUB_STEP
+        // the budget gate's stubs of the planned per-step work (CloudDensityField.cginc FieldBudgetStub; off: one uniform branch)
+        MARCH_STUB_STEP(ts, dl, CoverageMarchExpectedTransmittance(L.s), d);
+#endif
         if (phase == MARCH_PHASE_CAP)
         {
             t += dl;

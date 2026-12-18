@@ -359,7 +359,9 @@ namespace ReDefinition.Atmospheres
         // margin): the scenes, the host and the generator's I1 as in k20, then per weather pass (natural, then under the overcast force) the
         // switch-compare cells, the host off at the end. Each compare cell: place + settle + per state a switch settle, CompareFrames frames
         // (bounded at 48 fps) and a picture.
-        internal const int CompareFrames = 240;
+        // 200 frames (>= 4.2 s at 48 fps): the 6 R3/GF3 cells, 4 GF3 pose cells and 16 budget-gate cells and the warp pass fit k20b's hard
+        // end with >= 30 s of margin
+        internal const int CompareFrames = 200;
 
         // [CLAUDE] GF3's poses (DESIGN 4 GF3 Done): V8, the whole planet from 5 000 km (nadir over StubPlace; the camera's pitch 89 deg, KSP's
         // free camera clamps at the vertical), and the chart's rim from 300 km (over StubPlace, 30 deg down to the east: the rect's east edge,
@@ -406,6 +408,10 @@ namespace ReDefinition.Atmospheres
             S0Cell rim = Compare("gf3.rim_300km" + suffix, null, "GF3", gf3);
             Placed(rim, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
             list.Add(rim);
+            // the budget gate (D-INTEG-1 (1)): every S0 pose with and without the stubs of the planned per-step work
+            string[] stubs = { "off", "stubs" };
+            foreach (string id in S0Views.PoseIds)
+                list.Add(Compare("bg." + id + suffix, id, "BUDGET", stubs));
         }
 
         private static S0Cell Compare(string id, string view, string owner, string[] states)

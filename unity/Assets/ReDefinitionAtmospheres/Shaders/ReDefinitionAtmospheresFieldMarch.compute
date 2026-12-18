@@ -49,8 +49,17 @@
 #pragma kernel MarchQueue MARCH_LANE_ITERS
 #pragma kernel LaneClear
 #pragma kernel LaneCount
+#pragma kernel MarchStub MARCH_BUDGET_STUB
 
 #include "ReDefinitionAtmospheresFieldMarchBody.cginc"
+
+// D-INTEG-1 (1) THE BUDGET GATE'S KERNEL: March with the stubs of the planned per-step work (CloudDensityField.cginc FieldBudgetStub);
+// dispatched by the host instead of March while the test DLL's switch is on (FieldHostRenderer.BudgetStubs); measured, never shown.
+[numthreads(8, 8, 1)]
+void MarchStub(uint3 id : SV_DispatchThreadID)
+{
+    MarchBody(id);
+}
 
 // S0 P20 R4 MarchWork: March with the work counters (MARCH_WORK_COUNT, the light's FS_LIGHT_COUNT): the same samples, _MarchSteps /
 // _MarchStats get the work rows (ReDefinitionAtmospheresFieldMarchBody.cginc MarchBody; FieldWorkRows); not timed, dispatched on request into

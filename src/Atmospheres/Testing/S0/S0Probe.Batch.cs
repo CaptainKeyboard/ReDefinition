@@ -10,6 +10,8 @@ namespace ReDefinition.Atmospheres
     //   wide  R3: the march bound widened to the whole shell (S0FieldHost.WideBound)
     //   coarse  GF3: the coarse far level drawn over the whole shell (S0FieldHost.CoarseLevel); rows coarse_ready, rim_diff_mean
     //         (Done < 2/255), the cube's and the chart's build seconds
+    //   stubs  the budget gate (D-INTEG-1 (1)): MarchStub with the planned per-step work's stubs (FieldHostRenderer.BudgetStubs); the
+    //         bg.* cells run both states on the plain March kernel
     // A cell without a view places the pod itself (S0Cell.PlaceLat ...: GF3's V8 at 5 000 km and the 300 km rim pose).
     // Every switch is off again at the cell's end.
     internal sealed partial class S0Probe
@@ -18,6 +20,7 @@ namespace ReDefinition.Atmospheres
         {
             S0FieldHost.WideBound = state == "wide";
             S0FieldHost.CoarseLevel = state == "coarse";
+            FieldHostRenderer.BudgetStubs = state == "stubs";
         }
 
         private IEnumerable<ProbeWait> SwitchCompare(S0Cell cell, S0View view, string p)
@@ -27,8 +30,12 @@ namespace ReDefinition.Atmospheres
                 Row(p + "state", "skipped: the host never drew (host.build)");
                 yield break;
             }
+            // the budget gate compares March with MarchStub: both states on the plain March kernel (no lane-compacted frames)
+            bool budget = cell.Id.StartsWith("bg.", System.StringComparison.Ordinal);
+            int lanes = FieldHostRenderer.LaneSetting;
             try
             {
+                if (budget) FieldHostRenderer.LaneSetting = (int)FieldHostRenderer.LaneMode.Off;
                 ApplyState("off");
                 foreach (ProbeWait w in SwitchClouds(true)) yield return w;
                 if (view != null)
@@ -80,6 +87,7 @@ namespace ReDefinition.Atmospheres
             finally
             {
                 ApplyState("off");
+                if (budget) FieldHostRenderer.LaneSetting = lanes;
             }
         }
     }

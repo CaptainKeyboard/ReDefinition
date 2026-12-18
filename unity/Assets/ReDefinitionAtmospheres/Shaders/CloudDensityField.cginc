@@ -431,8 +431,58 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
 // was computed, J, the weights), the light phase's mode, tap length, tap index and summed depth, and the tap jitter (MARCH_TAP_XI sets it
 // again for a ray with a segment). The statics written before every read within a query (the dome's base, chord, union share, stages)
 // need none.
+// ---------------------------------------------------------------- THE BUDGET GATE'S STUBS (DECISIONS D-INTEG-1 (1), D-BATCH-1)
+//
+// MEASUREMENT ONLY, in its own kernel MarchStub (define MARCH_BUDGET_STUB; the product kernels compile none of it, so their registers stay;
+// _FsStub.x 1, the S0 test DLL's switch, off by default): the cost of the planned P23-P38 work INSIDE the march loop, as
+// the planners place it, without its look (the sums enter the colour times _FsStub.w = 0, so the compiler keeps the work and the
+// picture stays the same):
+//   MEDIA TERM per step (P5-v4 C22: Step()'s continuous-media term with k_fog, k_precip, w_ext, w_insc, J_fog): every applied sample reads
+//     a weather-map-grid medium texture (k_fog, H_fog, k_precip, class) at its chart point and a per-class J_cont table, and integrates
+//     the extinction and the in-scatter over the step;
+//   AERIAL PERSPECTIVE per AP slice crossed while the ray has opacity (P6-v4 R26 fetch rule; volume 64 x 36 x 64 x two RGBA16F, slices
+//     over _FsStub.y m): two fetches at the ray's screen point and the slice.
+float4 _FsStub;                          // x 1 = on, y the AP volume's depth range (m), z AP slices, w the weight into the colour (0)
+static float4 g_stubAcc = 0.0;
+static float g_stubSlice = -1.0;
+#if defined(MARCH_BUDGET_STUB)
+Texture3D<float4> _FsStubAp0;
+Texture3D<float4> _FsStubAp1;
+Texture2D<float4> _FsStubMedia;
+Texture2D<float4> _FsStubJ;
+
+void FieldBudgetStub(float ts, float dl, float T, float3 d)
+{
+    [branch]
+    if (_FsStub.x < 0.5) return;
+    float3 p = g_fsSiteP;
+    float4 md = _FsStubMedia.SampleLevel(fs_linear_clamp_sampler, (p.xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    float k = md.x * exp(-max(p.z, 0.0) / max(md.y, 1.0)) + md.z;
+    float tau = k * dl;
+    float4 j = _FsStubJ.SampleLevel(fs_linear_clamp_sampler, float2(saturate(p.z * 5e-5), md.w), 0);
+    g_stubAcc += float4(j.rgb * (1.0 - exp(-tau)) * T, tau);
+    [branch]
+    if (T < 0.999)
+    {
+        float slice = floor(saturate(ts / max(_FsStub.y, 1.0)) * _FsStub.z);
+        if (slice != g_stubSlice)
+        {
+            g_stubSlice = slice;
+            float f = dot(d, _MarchCamFwd.xyz);
+            float2 uv = float2(dot(d, _MarchCamRight.xyz) / max(f * _MarchCamRight.w, 1e-6), dot(d, _MarchCamUp.xyz) / max(f * _MarchCamUp.w, 1e-6)) * 0.5 + 0.5;
+            float3 w = float3(uv, (slice + 0.5) / max(_FsStub.z, 1.0));
+            g_stubAcc += _FsStubAp0.SampleLevel(fs_linear_clamp_sampler, w, 0) * T + _FsStubAp1.SampleLevel(fs_linear_clamp_sampler, w, 0);
+        }
+    }
+}
+
+#define MARCH_STUB_STEP(ts, dl, T, d) FieldBudgetStub(ts, dl, T, d)
+#endif
+
 void FieldRayReset()
 {
+    g_stubAcc = 0.0;
+    g_stubSlice = -1.0;
     g_fsClear = 0.0;
     g_fsLv = 0.0;
     g_fsSiteP = 0.0;

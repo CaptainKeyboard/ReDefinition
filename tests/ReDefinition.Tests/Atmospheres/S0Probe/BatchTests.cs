@@ -53,6 +53,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 else Assert.IsTrue(ids.Contains(c.Id + S0Cells.OvercastSuffix), c.Id + " has its overcast twin");
             }
             Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind);
+            foreach (string id in S0Views.PoseIds) Assert.IsTrue(ids.Contains("bg." + id) && ids.Contains("bg." + id + S0Cells.OvercastSuffix), "budget gate at " + id);
             double planned = S0Cells.PlannedTotal(cells), hard = S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds;
             Console.WriteLine("k20b planned " + planned.ToString("0.0") + " s of " + hard + " s");
             Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
