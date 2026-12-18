@@ -127,17 +127,30 @@ namespace ReDefinition.Atmospheres.CloudRender
         internal double FovYRad { get { return 2.0 * Math.Atan(TanY); } }
     }
 
-    // The stub place's frame in the body frame (P03 StubPlace): P0 on the sphere of radius R, unit east, north, up.
+    // The chart's place frame in the body frame: P0 on the sphere of radius R, unit east, north, up. Two kinds:
+    //   GEOGRAPHIC (P03 StubPlace; PlaceFrame(lat, lon, R)): Meridian = the equator point of the place's meridian, Pole = the body's north
+    //     pole, the chart equirectangular about the place's latitude (x = R cos(lat0) dlon, y = R (lat - lat0)).
+    //   ANCHOR (GLOBAL FEED GF1, D-GF-1; PlaceFrame(anchorUp, pole, R)): a rotated frame whose equator runs through the anchor A: Meridian
+    //     = Up = A, Pole = P (unit(r x v) of the ground track at the anchor, D-GF-1 F1), East = P x A, LatitudeRad 0; the chart is the
+    //     same formula with lat0 = 0 (x = R atan2(p.E, p.A), y = R atan2(p.P, sqrt(p.A^2 + p.E^2))), so the shader reads either kind
+    //     unchanged (_MarchPlaceA / _MarchPlaceP, _MarchPlaceLat = (0, R, R)). A rotation of the frame about P by theta is an EXACT shift
+    //     x' = x - R theta of every body point (the along-track move).
     internal sealed class PlaceFrame
     {
         internal readonly double RadiusM, LatitudeRad;
         internal readonly Double3 P0, East, North, Up;
-        // The chart's axes: Meridian = the equator point of the place's meridian (lat 0, lon of the place), Pole = the body's north pole.
+        // The chart's axes: Meridian = the chart's lon-0 equator point, Pole = the chart's pole.
         internal readonly Double3 Meridian, Pole;
+        // the geographic kind's place (degrees as given; NaN for an anchor frame)
+        internal readonly double LatitudeDeg = double.NaN, LongitudeDeg = double.NaN;
+
+        internal bool Geographic { get { return !double.IsNaN(LatitudeDeg); } }
 
         internal PlaceFrame(double latDeg, double lonDeg, double radiusM)
         {
             RadiusM = radiusM;
+            LatitudeDeg = latDeg;
+            LongitudeDeg = lonDeg;
             Up = Direction(latDeg, lonDeg);
             double lon = lonDeg * Math.PI / 180.0, lat = latDeg * Math.PI / 180.0;
             LatitudeRad = lat;
@@ -146,6 +159,80 @@ namespace ReDefinition.Atmospheres.CloudRender
             Meridian = new Double3(Math.Cos(lon), Math.Sin(lon), 0.0);
             Pole = new Double3(0.0, 0.0, 1.0);
             P0 = Up * radiusM;
+        }
+
+        // GF1 THE ANCHOR FRAME: anchorUp the anchor's unit up, pole any vector with a component across it (made orthonormal to the up).
+        internal PlaceFrame(Double3 anchorUp, Double3 pole, double radiusM)
+        {
+            RadiusM = radiusM;
+            Double3 a = anchorUp.Normalized;
+            Double3 p = (pole - a * Double3.Dot(pole, a)).Normalized;
+            Up = a;
+            Meridian = a;
+            Pole = p;
+            North = p;
+            East = Double3.Cross(p, a).Normalized;
+            LatitudeRad = 0.0;
+            P0 = a * radiusM;
+        }
+
+        // GF1 THE CHART'S INVERSE: the unit direction of chart point (x, y). Geographic: lat = lat0 + y / R, lon = lon0 + x / (R cos lat0)
+        // (the reader's formula, bit for bit); anchor: dir = cos(y/R) (cos(x/R) A + sin(x/R) E) + sin(y/R) P (DESIGN 2.2).
+        internal Double3 Inverse(double x, double y)
+        {
+            if (Geographic)
+            {
+                double lat, lon;
+                LatLon(x, y, out lat, out lon);
+                return Direction(lat, lon);
+            }
+            double u = x / RadiusM, v = y / RadiusM, cv = Math.Cos(v);
+            return Meridian * (cv * Math.Cos(u)) + East * (cv * Math.Sin(u)) + Pole * Math.Sin(v);
+        }
+
+        // The body latitude / longitude (deg, longitude in [-180, 180)) of chart point (x, y).
+        internal void LatLon(double x, double y, out double latDeg, out double lonDeg)
+        {
+            if (Geographic)
+            {
+                latDeg = LatitudeDeg + y / RadiusM * 180.0 / Math.PI;
+                lonDeg = LongitudeDeg + x / (RadiusM * Math.Cos(LatitudeDeg * Math.PI / 180.0)) * 180.0 / Math.PI;
+                lonDeg = (lonDeg + 540.0) % 360.0 - 180.0;
+                return;
+            }
+            LatLonOf(Inverse(x, y), out latDeg, out lonDeg);
+        }
+
+        // The latitude / longitude (deg) of a body-frame direction (+Z the north pole, +X lat 0 / lon 0).
+        internal static void LatLonOf(Double3 d, out double latDeg, out double lonDeg)
+        {
+            double r = d.Length;
+            latDeg = Math.Asin(Math.Max(-1.0, Math.Min(1.0, d.Z / r))) * 180.0 / Math.PI;
+            lonDeg = Math.Atan2(d.Y, d.X) * 180.0 / Math.PI;
+            if (lonDeg >= 180.0) lonDeg -= 360.0;
+        }
+
+        // The chart point of a body direction (or point; its length is ignored): Chart's x, y.
+        internal void ChartOf(Double3 p, out double x, out double y)
+        {
+            double z;
+            Chart(p.Normalized * RadiusM, out x, out y, out z);
+        }
+
+        // GF1: this anchor frame turned about its pole by theta (rad): the exact along-track move (every body point's x drops by R theta).
+        internal PlaceFrame TurnedAboutPole(double theta)
+        {
+            Double3 a = Meridian * Math.Cos(theta) + East * Math.Sin(theta);
+            return new PlaceFrame(a, Pole, RadiusM);
+        }
+
+        // GF1: this anchor frame turned about its east axis by beta (rad): the anchor moves by R beta along the chart's y (the cross-track
+        // re-anchor; the chart of a body point then moves by R beta in y up to a residual of ~ d (1 / cos(beta) - 1) at distance d, R1).
+        internal PlaceFrame TurnedAboutEast(double beta)
+        {
+            Double3 a = Meridian * Math.Cos(beta) + Pole * Math.Sin(beta);
+            Double3 p = Pole * Math.Cos(beta) - Meridian * Math.Sin(beta);
+            return new PlaceFrame(a, p, RadiusM);
         }
 
         internal static Double3 Direction(double latDeg, double lonDeg)

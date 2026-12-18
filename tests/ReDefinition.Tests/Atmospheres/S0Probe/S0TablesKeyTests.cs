@@ -133,5 +133,19 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(trace.Exists(l => l.StartsWith(typeof(GenusRecord).FullName + ".BaseM ", StringComparison.Ordinal)), "the stub's records");
             Assert.IsTrue(trace.Exists(l => l.StartsWith(typeof(StubI1).FullName + ".Seed ", StringComparison.Ordinal)), "the stub's constants");
         }
+
+        // GF1 (D-GF-1; DESIGN-CHECK R8 "key-hash unit before GF1 lands"): the tables key of the game's K1 inputs, pinned on atmo/s0 831afb05
+        // (before GF1). GF1 keeps StubPlace in the key (the stub is still painted there) and adds no static to the key's namespaces, so the
+        // key and with it the cached tables stay as they were.
+        private const ulong KeyBeforeGf1 = 0xd4981ae625719206UL;
+
+        [TestMethod]
+        public void TheTablesKeyIsTheOneBeforeTheFollowWork()
+        {
+            ulong definition;
+            ulong key = KeyOf(Game(GameSurfaceK), out definition);
+            Console.WriteLine("tables key of the game's K1 inputs: " + key.ToString("x16") + " (definition " + definition.ToString("x16") + ")");
+            Assert.AreEqual(KeyBeforeGf1.ToString("x16"), key.ToString("x16"), "the tables key before GF1");
+        }
     }
 }

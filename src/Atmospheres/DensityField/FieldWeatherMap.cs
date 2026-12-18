@@ -26,7 +26,9 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
         internal const uint Seed = 0x46533157u; // "FS1W"
 
         internal readonly int Nx, Ny;
-        internal readonly float TexelM, OriginXM, OriginYM;
+        internal readonly float TexelM;
+        // GF1 (D-GF-1 F3): the map's rect in the chart follows the camera; MoveOrigin changes it (whole texels) and rolls the warp channels
+        internal float OriginXM, OriginYM;
         internal readonly byte[] Rgba;   // row-major, x fastest
 
         private FieldWeatherMap(int nx, int ny, float texelM, float x0, float y0, byte[] rgba)
@@ -101,6 +103,44 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
         internal FieldWeatherMap Copy()
         {
             return new FieldWeatherMap(Nx, Ny, TexelM, OriginXM, OriginYM, (byte[])Rgba.Clone());
+        }
+
+        // GF1 THE RECT MOVES (D-GF-1 F3): the map's origin to (x0, y0), a whole number of texels away. The warp channels (B, A; periodic
+        // with the map's size, read with the repeat sampler relative to the origin) are rolled by the same texels, so the warp at every
+        // chart point stays the same; R and G are left as they are (the reader rewrites them for the new rect).
+        internal void MoveOrigin(float x0, float y0)
+        {
+            double fi = (x0 - (double)OriginXM) / TexelM, fj = (y0 - (double)OriginYM) / TexelM;
+            int di = (int)Math.Round(fi), dj = (int)Math.Round(fj);
+            if (Math.Abs(fi - di) > 1e-3 || Math.Abs(fj - dj) > 1e-3)
+                throw new ArgumentException("the map's rect moves by whole texels only (" + fi + ", " + fj + ")");
+            RollWarp(Rgba, Nx, Ny, di, dj);
+            OriginXM = x0;
+            OriginYM = y0;
+        }
+
+        // The warp bytes (B, A) rolled cyclically: the new texel (i, j) takes the old texel (i + di, j + dj) (mod the map's size).
+        internal static void RollWarp(byte[] rgba, int nx, int ny, int di, int dj)
+        {
+            di = ((di % nx) + nx) % nx;
+            dj = ((dj % ny) + ny) % ny;
+            if (di == 0 && dj == 0) return;
+            var old = new byte[nx * ny * 2];
+            for (int k = 0; k < nx * ny; k++)
+            {
+                old[2 * k] = rgba[4 * k + 2];
+                old[2 * k + 1] = rgba[4 * k + 3];
+            }
+            for (int j = 0; j < ny; j++)
+            {
+                int sj = (j + dj) % ny;
+                for (int i = 0; i < nx; i++)
+                {
+                    int s = sj * nx + (i + di) % nx, k = j * nx + i;
+                    rgba[4 * k + 2] = old[2 * s];
+                    rgba[4 * k + 3] = old[2 * s + 1];
+                }
+            }
         }
 
         // The painted values at a point (before byte storage).

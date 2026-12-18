@@ -210,16 +210,32 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // reaching past the map's farthest corner by OvercastMarginM, active from UT 0, open-ended (not yet solved).
         internal static I11Force OvercastDeck(double latDeg, double lonDeg, Stub.FieldWeatherMap map)
         {
+            return OvercastDeck(latDeg, lonDeg, map, null, StubPlace.HomeRadiusM);
+        }
+
+        // GF1 (D-GF-1 F6) ONE FORCE FOR EVERY TEST PLACE, solved once per start and never re-centred: the core reaches past a map centred at
+        // each place (lat, lon pairs in places; great-circle distance on a sphere of radiusM from the centre) by the map's corner and
+        // OvercastMarginM. One force (I11Force.MaxForces is 2): its core covers the places' maps at weight 1.
+        internal static I11Force OvercastDeck(double latDeg, double lonDeg, Stub.FieldWeatherMap map, double[] places, double radiusM)
+        {
             double reach = 0.0;
-            foreach (double x in new[] { (double)map.OriginXM, map.OriginXM + (double)map.Nx * map.TexelM })
-                foreach (double y in new[] { (double)map.OriginYM, map.OriginYM + (double)map.Ny * map.TexelM })
+            foreach (double x in new[] { -0.5 * map.Nx * map.TexelM, 0.5 * map.Nx * map.TexelM })
+                foreach (double y in new[] { -0.5 * map.Ny * map.TexelM, 0.5 * map.Ny * map.TexelM })
                     reach = Math.Max(reach, Math.Sqrt(x * x + y * y));
+            double far = 0.0;
+            if (places != null)
+                for (int i = 0; i + 1 < places.Length; i += 2)
+                    far = Math.Max(far, StubPlace.DistanceBetweenM(latDeg, lonDeg, places[i], places[i + 1], radiusM));
             return new I11Force
             {
                 Kind = I11RegimeKind.NsSc, LatRad = latDeg * Math.PI / 180.0, LonRad = lonDeg * Math.PI / 180.0,
-                RadiusM = (reach + OvercastMarginM) / I11Force.EdgeShare, Ut0 = 0.0, Ut1 = double.NaN, Cover = OvercastCover,
+                RadiusM = (far + reach + OvercastMarginM) / I11Force.EdgeShare, Ut0 = 0.0, Ut1 = double.NaN, Cover = OvercastCover,
             };
         }
+
+        // GF1: the test DLL's places for the overcast force (lat, lon pairs, the first the force's centre); null: the chart's anchor at the
+        // request. Read once when the force is solved.
+        internal static volatile double[] OvercastPlaces;
 
         // One frame of the request (main thread, generator running): the solve runs on a pool thread with its own Skeleton of the
         // generator's body (the sole-owner rule: the generator's skeletons are never touched here), then the force is applied.
@@ -266,7 +282,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 return;
             }
             if (overcastFailed || generatorBody == null || field == null) return;
-            I11Force force = OvercastDeck(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, field.Map);
+            double[] places = OvercastPlaces;
+            double clat, clon;
+            if (places != null && places.Length >= 2)
+            {
+                clat = places[0];
+                clon = places[1];
+            }
+            else if (chart != null) chart.AnchorLatLon(out clat, out clon);
+            else return;
+            I11Force force = OvercastDeck(clat, clon, field.Map, places, home.Radius);
             SkeletonBody body = generatorBody;
             float lv = generatorLv;
             double ut = TimeService.Current.WeatherUt;
@@ -428,11 +453,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             try
             {
                 MeasureApplyFrames();
+                MeasureMoveFrames();
                 double weatherUt = TimeService.Running ? TimeService.Current.WeatherUt : double.NaN;
                 GeneratorI1Host g = TimeService.Running ? generator : null;
+                // GF1: the chart the next build is made in
+                TargetChart();
                 feed.Frame(g, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
+                // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
+                FollowChart();
+                ChartMoveBuilds = feed.Core.MoveBuilds;
+                ChartSettled = feed.Core.Shown != FieldI1Shown.Generator || (feed.Target == null || ReferenceEquals(feed.Target, feed.Applied)) && !renderer.Staging;
                 if (step == FieldI1Feed.ApplyStep.Staged)
                 {
                     FieldI1StageCpuMsMax = Max(FieldI1StageCpuMsMax, renderer.LastStageStepMs);
@@ -455,6 +487,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 AtmospheresLog.Say("S0 field host: the field's I1 input stopped: " + e.GetType().Name + ": " + e.Message);
                 StopFeed(true);
                 FieldInput = "stub fallback: the I1 input stopped (" + e.GetType().Name + ": " + e.Message + ")";
+                StubChart();
                 return;
             }
             PublishFeed();
@@ -489,11 +522,191 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private int carriedBuilds, carriedFallbacks, carriedReadbacks, carriedDecodeErrors, carriedBuildErrors;
 
         // the field's I1 input over the bound field, starting on the stub
+        // GF1: the stub's place is the painted fallback's own (R9, named deviation: the stub is painted about StubPlace); the generator's
+        // builds follow the camera (FieldChart), on P11's rasters sampled per build
         private void NewFeed()
         {
             publishedBuild = null;
-            feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet));
+            TerrainRaster raster = TerrainRasterModule.HomeState != null ? TerrainRasterModule.HomeState.Raster : null;
+            FieldI1Reader.Ground ground = raster != null && raster.Heights != null && raster.HEff != null ? new FieldI1Reader.Ground(raster.Heights, raster.HEff, raster.Ocean) : null;
+            feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet), ground);
             SayInput(feed.Status);
+        }
+
+        // ---------------------------------------------------------------- GF1 FOLLOW (DECISIONS D-GF-1; FieldChart)
+        //
+        // THE FIELD FOLLOWS THE CAMERA over the generator's global I1 on the home body: every frame the camera's nadir and the active vessel's
+        // surface velocity (Camera 00's pre-cull) give the feed its target chart (FieldChart.Next of the chart shown); a target other than the
+        // one shown asks for a move build (FieldI1FeedCore: before the O3 builds), and the frame that applies it switches everything that
+        // holds chart metres at once (F4): the frame core's place and region (history forgotten), the renderer's place and the light volumes'
+        // windows (shifted), the map's rect (_FsMapRect with the swap) and the field's advection (the wind turned into the chart's axes, the
+        // noise kept on the body: the offsets below). Leaving the flight scene (a scene switch, a quickload) resets the anchor at the next
+        // nadir. The stub fallback shows the stub's own chart (R9).
+        private FieldChart chart;
+        private Double3 lastNadir, lastVelocity;
+        private bool haveNadir, chartResetWanted;
+        private double[] advOffX, advOffY;
+        private bool prevMove;
+        internal static string ChartKind { get; private set; } = "off";
+        internal static double ChartAnchorLatDeg { get; private set; } = double.NaN;
+        internal static double ChartAnchorLonDeg { get; private set; } = double.NaN;
+        // the camera's nadir in the chart against the rect's centre (m; the last frame)
+        internal static double CameraChartDx { get; private set; } = double.NaN;
+        internal static double CameraChartDy { get; private set; } = double.NaN;
+        internal static int ChartShifts { get; private set; }
+        internal static int ChartScrolls { get; private set; }
+        internal static int ChartReanchors { get; private set; }
+        internal static int ChartResets { get; private set; }
+        internal static int ChartMoveBuilds { get; private set; }
+        // no move pending: the chart shown is the target (or the stub is shown) and no weather change is staging
+        internal static bool ChartSettled { get; private set; } = true;
+        // frames drawn with the nadir outside the map's rect (the warp row; D-GF-1 F10) and all frames counted for it
+        internal static long FramesNadirOutside { get; private set; }
+        internal static long FramesNadirCounted { get; private set; }
+        // the frames that applied a chart move: count, longest, and the frame after (ms)
+        internal static int MoveFramesMeasured { get; private set; }
+        internal static double MoveFrameMsMax { get; private set; } = double.NaN;
+        internal static double MoveAfterFrameMsMax { get; private set; } = double.NaN;
+        private bool prevMoveAfter;
+
+        // The rows' counters back to zero (the probe's cells take differences or reset them).
+        internal static void ResetChartRows()
+        {
+            ChartShifts = ChartScrolls = ChartReanchors = ChartResets = 0;
+            FramesNadirOutside = FramesNadirCounted = 0;
+            MoveFramesMeasured = 0;
+            MoveFrameMsMax = MoveAfterFrameMsMax = double.NaN;
+        }
+
+        // GF1 (D-GF-1 F5) THE POSITION ROW: the field's map at the active vessel's chart point against the O3 blend at the vessel's latitude /
+        // longitude as KSP reports them (main thread; false without a shown generator bracket or a vessel).
+        internal static Func<PositionRow> PositionProbe;
+
+        internal struct PositionRow
+        {
+            internal bool Valid;
+            internal double LatDeg, LonDeg, ChartX, ChartY, MapCu, MapSc, I1Cu, I1Sc;
+        }
+
+        private PositionRow Position()
+        {
+            var r = new PositionRow();
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (feed == null || chart == null || v == null || home == null) return r;
+            BodyFrame body = BodyFrame.FromSurfacePoints(D(home.position), D(home.GetWorldSurfacePosition(0.0, 0.0, 0.0)),
+                D(home.GetWorldSurfacePosition(0.0, 90.0, 0.0)), D(home.GetWorldSurfacePosition(90.0, 0.0, 0.0)));
+            Double3 p = body.Point(D(v.GetWorldPos3D()));
+            chart.Place.ChartOf(p, out r.ChartX, out r.ChartY);
+            r.LatDeg = v.latitude;
+            r.LonDeg = v.longitude;
+            r.Valid = feed.PositionCheck(r.LatDeg, r.LonDeg, r.ChartX, r.ChartY, out r.MapCu, out r.MapSc, out r.I1Cu, out r.I1Sc);
+            return r;
+        }
+
+        // the stub's chart back without a feed (the field's map holds the stub: StopFeed(true))
+        private void StubChart()
+        {
+            if (field == null || frameCore == null || renderer == null || chart == null || chart.Stub) return;
+            PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
+            FieldChart next = FieldChart.OfStub(place, field.Map);
+            frameCore.SetChart(place, FieldHostFrame.RegionOf(field, place, stub.HEffM));
+            renderer.SetChart(place, 0f, 0f);
+            Advect(chart, next, false, Planetarium.GetUniversalTime());
+            chart = next;
+            ChartKind = "stub (P03's place, the painted fallback)";
+            chart.AnchorLatLon(out double lat, out double lon);
+            ChartAnchorLatDeg = lat;
+            ChartAnchorLonDeg = lon;
+        }
+
+        // the chart-move frames' lengths, read one frame later (as MeasureApplyFrames)
+        private void MeasureMoveFrames()
+        {
+            if (!prevMove && !prevMoveAfter) return;
+            double ms = Time.unscaledDeltaTime * 1000.0;
+            if (prevMove)
+            {
+                MoveFramesMeasured++;
+                MoveFrameMsMax = Max(MoveFrameMsMax, ms);
+            }
+            if (prevMoveAfter) MoveAfterFrameMsMax = Max(MoveAfterFrameMsMax, ms);
+            prevMoveAfter = prevMove;
+            prevMove = false;
+        }
+
+        // the feed's target from the last nadir (RunFeed, before the feed's frame)
+        private void TargetChart()
+        {
+            if (feed == null || field == null) return;
+            if (!haveNadir)
+            {
+                feed.Target = null;
+                return;
+            }
+            FieldChart shown = feed.Applied;
+            feed.Target = chartResetWanted ? FieldChart.Anchor(lastNadir, lastVelocity, home.Radius, field.Map, shown) : shown.Next(lastNadir, lastVelocity, field.Map);
+        }
+
+        // the frame that applied a build in another chart: everything in chart metres switches now (F4)
+        private void FollowChart()
+        {
+            if (feed == null || field == null || frameCore == null || renderer == null) return;
+            FieldChart next = feed.Applied;
+            if (ReferenceEquals(next, chart)) return;
+            FieldChart prev = chart;
+            bool related = prev != null && !prev.Stub && !next.Stub && next.Move != FieldChartMove.Reset;
+            frameCore.SetChart(next.Place, FieldHostFrame.RegionOf(field, next.Place, stub.HEffM));
+            renderer.SetChart(next.Place, related ? (float)next.ShiftX : 0f, related ? (float)next.ShiftY : 0f);
+            Advect(prev, next, related, Planetarium.GetUniversalTime());
+            chart = next;
+            switch (next.Stub ? FieldChartMove.None : next.Move)
+            {
+                case FieldChartMove.Shift: ChartShifts++; break;
+                case FieldChartMove.Scroll: ChartScrolls++; break;
+                case FieldChartMove.Reanchor: ChartReanchors++; break;
+                case FieldChartMove.Reset: ChartResets++; chartResetWanted = false; break;
+            }
+            if (related) prevMove = true;
+            double lat, lon;
+            next.AnchorLatLon(out lat, out lon);
+            ChartAnchorLatDeg = lat;
+            ChartAnchorLonDeg = lon;
+            ChartKind = next.Stub ? "stub (P03's place, the painted fallback)" : "anchor";
+            AtmospheresLog.Say("S0 field host: chart " + (next.Stub ? "stub" : next.Move.ToString().ToLowerInvariant()) + " -> anchor lat "
+                               + lat.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " lon " + lon.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
+                               + ", rect y0 " + (next.RectY0 / 1000.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " km, shift "
+                               + (next.ShiftX / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " / " + (next.ShiftY / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " km");
+        }
+
+        // THE FIELD'S ADVECTION IN THE NEW CHART (F1 / F4): the wind turned into the new chart's axes, and per type an offset that keeps the
+        // band displacement at this UT where the move puts it (D_new = D_old - Shift: the noise stays on the body; exact for a shift, R1's
+        // residual for a re-anchor). A reset or the stub's chart starts at D = turned wind x UT.
+        private void Advect(FieldChart prev, FieldChart next, bool related, double ut)
+        {
+            int n = field.Types.Length;
+            if (advOffX == null || advOffX.Length != n)
+            {
+                advOffX = new double[n];
+                advOffY = new double[n];
+            }
+            var nx = new double[n];
+            var ny = new double[n];
+            for (int t = 0; t < n; t++)
+            {
+                if (!related) continue;
+                double de, dn, oe, on;
+                field.ChartDisplacement(field.Types[t], ut, out de, out dn);
+                double we = field.Types[t].WindEastMs * ut, wn = field.Types[t].WindNorthMs * ut;
+                next.WindToChart(we, wn, out oe, out on);
+                nx[t] = de - next.ShiftX - oe;
+                ny[t] = dn - next.ShiftY - on;
+            }
+            advOffX = nx;
+            advOffY = ny;
+            field.AdvectCos = next.Stub ? 1.0 : next.WindCos;
+            field.AdvectSin = next.Stub ? 0.0 : next.WindSin;
+            field.AdvectOffsetX = next.Stub ? null : advOffX;
+            field.AdvectOffsetY = next.Stub ? null : advOffY;
         }
 
         // restore: put the stub back into the CPU field (and the renderer, while it is bound)
@@ -594,6 +807,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             if (!HighLogic.LoadedSceneIsFlight || FlightGlobals.fetch == null)
             {
+                // GF1 (D-GF-1): a scene switch or a quickload resets the anchor at the next nadir (never the old frame)
+                haveNadir = false;
+                chartResetWanted = true;
                 if (renderer != null) renderer.Detach();
                 Say("on, waiting for the flight scene");
                 return;
@@ -745,7 +961,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 Fail("the bundle's shaders: " + error);
                 return;
             }
+            // GF1: the bind draws the field as built, in the stub's chart (P03's place, R9); the generator's builds then follow the camera
             PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
+            field.BodyRadiusM = home.Radius;
+            field.AdvectCos = 1.0;
+            field.AdvectSin = 0.0;
+            field.AdvectOffsetX = field.AdvectOffsetY = null;
+            chart = FieldChart.OfStub(place, field.Map);
+            ChartKind = "stub (P03's place, the painted fallback)";
+            ChartAnchorLatDeg = place.LatitudeDeg;
+            ChartAnchorLonDeg = place.LongitudeDeg;
+            prevMove = prevMoveAfter = false;
+            PositionProbe = Position;
             try
             {
                 renderer.Bind(field, place, noise, ceiling);
@@ -837,6 +1064,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     RenderUt = Planetarium.GetUniversalTime(),
                 };
                 HostFrame f = frameCore.Step(pose);
+                NadirOf(pose, f);
                 Action<HostPose, HostFrame> tap = PoseTap;
                 if (tap != null) tap(pose, f);
                 LastRightAgreement = f.RightAgreement;
@@ -868,6 +1096,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 AtmospheresLog.Say("S0 field host: a frame failed (" + frameFailures + " in a row): " + e.GetType().Name + ": " + e.Message);
                 if (frameFailures >= FrameFailureLimit) Fail("a frame failed " + frameFailures + " times in a row: " + e.GetType().Name + ": " + e.Message);
             }
+        }
+
+        // GF1: the camera's nadir and the active vessel's surface velocity in the body frame (the next frame's target chart) and the nadir's
+        // place in the chart shown (rows; the warp row's frames outside the rect).
+        private void NadirOf(HostPose pose, HostFrame f)
+        {
+            Double3 cam = f.Camera.Position;
+            if (!(cam.Length > 0.0)) return;
+            lastNadir = cam.Normalized;
+            Vessel v = FlightGlobals.ActiveVessel;
+            lastVelocity = v != null ? pose.Body.Direction(D(v.srf_velocity)) : new Double3(0.0, 0.0, 0.0);
+            haveNadir = true;
+            if (chart == null || field == null) return;
+            double x, y, cx, cy;
+            chart.Place.ChartOf(lastNadir, out x, out y);
+            chart.Centre(field.Map, out cx, out cy);
+            CameraChartDx = x - cx;
+            CameraChartDy = y - cy;
+            if (chart.Stub) return;
+            FramesNadirCounted++;
+            double half = FieldChart.ResetM(field.Map);
+            if (Double3.Dot(lastNadir, chart.Place.Up) <= 0.0 || Math.Abs(x - cx) > half || Math.Abs(y - cy) > half) FramesNadirOutside++;
         }
 
         // CLEAN-1 THE RENDERER GATE (R31 "never both drawn"; CloudGates.S0FieldMayDraw): the field draws only while the product switches

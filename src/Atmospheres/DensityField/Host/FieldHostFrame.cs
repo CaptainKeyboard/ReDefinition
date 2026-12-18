@@ -1,5 +1,6 @@
 using System;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.Stub;
 using ReDefinition.Atmospheres.Sites;
 
 namespace ReDefinition.Atmospheres.DensityField.Host
@@ -108,8 +109,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // FieldScene's temporal weight under motion (_FsTemporalMotion): 0.5 over 0.5 .. 1 px / frame.
         internal const float MotionWeight = 0.5f, MotionPx = 0.5f;
 
-        private readonly PlaceFrame place;
-        private readonly OccupiedRegion region;
+        private PlaceFrame place;
+        private OccupiedRegion region;
         private readonly MarchSettings settings;
         private readonly float lvM;
         private MarchCamera prevCam;
@@ -130,6 +131,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal MarchSettings Settings { get { return settings; } }
         internal float OverlapM { get { return lvM; } }
         internal long FrameIndex { get { return frame; } }
+
+        // GF1 (D-GF-1 F4): the chart moved: the place and the region of the new chart from this frame on, and the history forgotten (the
+        // previous frame's constants hold the old chart's axes; the reprojection is not proven chart-free).
+        internal void SetChart(PlaceFrame newPlace, OccupiedRegion newRegion)
+        {
+            place = newPlace;
+            region = newRegion;
+            Reset();
+        }
 
         // Forgets the previous frame (a camera cut, the host switched on): the next frame starts a fresh history.
         internal void Reset()
@@ -178,14 +188,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // FieldScene.Region: the occupied region of the stub field (the types' [base, top], a sphere over the map's half diagonal about the
         // stub place at mid height, the stub's ground).
+        // GF1: about the map's rect centre in the place's chart (the stub's rect: the place itself, bit for bit as before).
         internal static OccupiedRegion RegionOf(DensityFieldSlice field, PlaceFrame place, float hEffM)
         {
             FieldType cu = field.Types[0], sc = field.Types[1];
             double bottom = Math.Min(cu.BaseM, sc.BaseM), top = Math.Max(cu.TopM, sc.TopM);
-            double radius = Math.Sqrt(2.0) * 0.5 * field.Map.Nx * field.Map.TexelM;
+            FieldWeatherMap m = field.Map;
+            double radius = Math.Sqrt(2.0) * 0.5 * m.Nx * m.TexelM;
+            double cx = m.OriginXM + 0.5 * m.Nx * m.TexelM, cy = m.OriginYM + 0.5 * m.Ny * m.TexelM;
+            Double3 up = cx == 0.0 && cy == 0.0 ? place.Up : place.Inverse(cx, cy);
             // S0 P17 (P17-CHECK C1): the region stays the flat layer's with a vertical map too; the march extends a ray's segment only over
             // lifted tiles (FieldVerticalMap.Lift, CloudDensityField.cginc FieldShellLift), so sea views march as before
-            return new OccupiedRegion(bottom, top, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)), radius, hEffM);
+            return new OccupiedRegion(bottom, top, up * (place.RadiusM + 0.5 * (bottom + top)), radius, hEffM);
         }
 
         // The stub place's frame on a body of this radius (the stub is painted about StubPlace on the home body).
@@ -327,6 +341,36 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void RequestRelay()
         {
             relayAsked = true;
+        }
+
+        // GF1 (D-GF-1 F4): the chart moved by (dx, dy) (every body point's chart position p_new = p_old - (dx, dy)): the lays' windows,
+        // centres and camera points move with it in the same frame, so every voxel keeps its body point (exact for a shift; the re-lay the
+        // weather change asks for follows, the drawn volume stays drawn until it is complete).
+        internal void Shift(float dx, float dy)
+        {
+            if (dx == 0f && dy == 0f) return;
+            for (int c = 0; c < FieldLightVolume.Cascades; c++)
+            {
+                DrawOrigins[4 * c] -= dx;
+                DrawOrigins[4 * c + 1] -= dy;
+                FillOrigins[4 * c] -= dx;
+                FillOrigins[4 * c + 1] -= dy;
+            }
+            foreach (FieldLightVolume v in new[] { drawLay, fillLay })
+            {
+                if (v == null) continue;
+                for (int c = 0; c < FieldLightVolume.Cascades; c++)
+                {
+                    v.OriginX[c] -= dx;
+                    v.OriginY[c] -= dy;
+                }
+                v.CameraX -= dx;
+                v.CameraY -= dy;
+            }
+            drawCx -= dx;
+            drawCy -= dy;
+            fillCx -= dx;
+            fillCy -= dy;
         }
 
         // Plans this frame's fill and draw for the camera, the field's z range and the sun (place frame).

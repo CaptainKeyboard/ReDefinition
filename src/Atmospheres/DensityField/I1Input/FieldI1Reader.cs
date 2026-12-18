@@ -161,7 +161,37 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
         internal static Result Build(FieldWeatherMap map, FieldVerticalMap terrain, FieldType[] types, float groundM, double lat0Deg, double lon0Deg,
             double radiusM, FieldI1Keyframe a, FieldI1Keyframe b, double weatherUt, float lvM, int maxThreads = 0, Buffers buffers = null)
         {
+            return Build(map, terrain, null, types, groundM, new CloudRender.PlaceFrame(lat0Deg, lon0Deg, radiusM), a, b, weatherUt, lvM, maxThreads, buffers);
+        }
+
+        // GF1 THE GROUND PER BUILD (D-GF-1; DESIGN 4 GF1 "per-build terrain from L0 raster"): P11's rasters on the L0 cube, h_real (the sea
+        // surface 0 on an ocean body's sea texels, FieldVerticalMap.FromTerrain's rule) and h_eff; a build that moves the map's rect samples
+        // them at its own texels (h_eff, Delta = h_real - h_eff) instead of copying the bind's terrain map.
+        internal sealed class Ground
+        {
+            internal readonly float[] RealGround, HEff;
+
+            internal Ground(float[] heights, float[] hEff, bool ocean)
+            {
+                if (heights == null || hEff == null) throw new ArgumentNullException(heights == null ? "heights" : "hEff");
+                HEff = hEff;
+                RealGround = heights;
+                if (!ocean) return;
+                RealGround = new float[heights.Length];
+                for (int i = 0; i < heights.Length; i++) RealGround[i] = Math.Max(heights[i], 0f);
+            }
+        }
+
+        // GF1: the build in any chart (place: the chart's frame, geographic or anchor; PlaceFrame.LatLon is the chart's inverse). ground: the
+        // rasters sampled per texel (null: the terrain map's values, which must then lie on the map's rect, or flat ground without one).
+        internal static Result Build(FieldWeatherMap map, FieldVerticalMap terrain, Ground ground, FieldType[] types, float groundM, CloudRender.PlaceFrame place,
+            FieldI1Keyframe a, FieldI1Keyframe b, double weatherUt, float lvM, int maxThreads = 0, Buffers buffers = null)
+        {
             if (map == null) throw new ArgumentNullException("map");
+            if (place == null) throw new ArgumentNullException("place");
+            if (ground == null && terrain != null && !terrain.SameGrid(map))
+                throw new ArgumentException("the terrain map lies on another rect than the weather map and no rasters are given", "terrain");
+            double radiusM = place.RadiusM;
             if (types == null || types.Length < 2) throw new ArgumentException("the S0 field has two types (Cu, Sc)", "types");
             if (a == null || b == null) throw new ArgumentNullException(a == null ? "a" : "b");
             if (!(b.Ut > a.Ut)) throw new ArgumentException("the bracket's second keyframe must follow the first");
@@ -176,7 +206,6 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
                 ? buffers.Values : FieldVerticalMap.NewValues(map);
             if (buffers != null) buffers.Values = vals;
             float baseCu = types[0].BaseM, baseSc = types[1].BaseM, shellBottom = Math.Min(baseCu, baseSc);
-            double cosLat0 = Math.Cos(lat0Deg * Math.PI / 180.0);
             byte[] rgba = map.Rgba;
             int below = 0;
             double sumCu = 0.0, sumSc = 0.0;
@@ -184,14 +213,14 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             Action<int> row = j =>
             {
                 double y = map.OriginYM + (j + 0.5) * map.TexelM;
-                double lat = lat0Deg + y / radiusM * 180.0 / Math.PI;
                 int belowRow = 0;
                 double rowCu = 0.0, rowSc = 0.0;
                 var s = new float[4];
                 for (int i = 0; i < nx; i++)
                 {
                     double x = map.OriginXM + (i + 0.5) * map.TexelM;
-                    double lon = Wrap(lon0Deg + x / (radiusM * cosLat0) * 180.0 / Math.PI);
+                    double lat, lon;
+                    place.LatLon(x, y, out lat, out lon);
                     Blend(a, b, alpha, dtA, dtB, lat, lon, radiusM, s);
                     float cu = Clamp01(s[0]), sc = Clamp01(s[1]);
                     int k = (j * nx + i) * 4;
@@ -202,8 +231,17 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
                     int v = (j * nx + i) * FieldVerticalMap.Channels;
                     vals[v] = s[2] - baseCu;
                     vals[v + 1] = s[3] - baseSc;
-                    vals[v + FieldVerticalMap.ChH] = terrain != null ? terrain.Value(i, j, FieldVerticalMap.ChH) : groundM;
-                    vals[v + FieldVerticalMap.ChD] = terrain != null ? terrain.Value(i, j, FieldVerticalMap.ChD) : 0f;
+                    if (ground != null)
+                    {
+                        double he = L0CubeSampler.Bilinear(ground.HEff, lat, lon), hr = L0CubeSampler.Bilinear(ground.RealGround, lat, lon);
+                        vals[v + FieldVerticalMap.ChH] = (float)he;
+                        vals[v + FieldVerticalMap.ChD] = (float)(hr - he);
+                    }
+                    else
+                    {
+                        vals[v + FieldVerticalMap.ChH] = terrain != null ? terrain.Value(i, j, FieldVerticalMap.ChH) : groundM;
+                        vals[v + FieldVerticalMap.ChD] = terrain != null ? terrain.Value(i, j, FieldVerticalMap.ChD) : 0f;
+                    }
                     if ((rgba[k] > 0 && s[2] < shellBottom) || (rgba[k + 1] > 0 && s[3] < shellBottom)) belowRow++;
                 }
                 lock (gate)
@@ -215,12 +253,13 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             };
             ForRows(ny, maxThreads, row);
             string note = "generator I1 (bases of Cu and the deck Sc + St + Ns, O3 blend a " + alpha.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + ")"
-                          + (terrain != null ? " on " + terrain.Note : " on flat ground");
+                          + (ground != null ? " on P11's rasters sampled per texel" : terrain != null ? " on " + terrain.Note : " on flat ground");
             FieldVerticalMap vm = buffers != null ? buffers.Into : null;
             // S0 P20 R3: the light volume's frame weighted by this build's covers (the map's R, G written above); a reused map is pointed at
-            // them before its rewrite, which recomputes the frame's spreads
-            if (vm != null && vm.SameGrid(map))
+            // them before its rewrite, which recomputes the frame's spreads. GF1: a reused map of the same size takes the map's rect first.
+            if (vm != null && vm.SameSize(map))
             {
+                vm.MoveTo(map);
                 vm.RebindCovers(map);
                 vm.Rewrite(vals, hb, note);
             }
@@ -231,7 +270,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
                 Vertical = vm, Alpha = alpha, KeyUtA = a.Ut, KeyUtB = b.Ut, WeatherUt = weatherUt, MeanCu = sumCu / (nx * (double)ny),
                 MeanSc = sumSc / (nx * (double)ny), BaseBelowShellTexels = below,
             };
-            r.Bands = Bands(map, a, b, alpha, dtA, dtB, lat0Deg, lon0Deg, radiusM, lvM);
+            r.Bands = Bands(map, a, b, alpha, dtA, dtB, place, lvM);
             r.Seconds = watch.Elapsed.TotalSeconds;
             return r;
         }
@@ -286,23 +325,32 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
         internal static FieldI1Band[] Bands(FieldWeatherMap map, FieldI1Keyframe a, FieldI1Keyframe b, double alpha, double dtA, double dtB,
             double lat0Deg, double lon0Deg, double radiusM, float lvM)
         {
+            return Bands(map, a, b, alpha, dtA, dtB, new CloudRender.PlaceFrame(lat0Deg, lon0Deg, radiusM), lvM);
+        }
+
+        // GF1: in any chart. The band weight: equal chart steps are equal arcs along the chart's meridians (y) and cos(y / R) arcs along its
+        // parallels (x); the geographic chart's cos(lat0) is the same for every texel, so cos(lat) x that weight is the area weight there
+        // (the rows as before); an anchor chart's area weight is cos(y / R).
+        internal static FieldI1Band[] Bands(FieldWeatherMap map, FieldI1Keyframe a, FieldI1Keyframe b, double alpha, double dtA, double dtB,
+            CloudRender.PlaceFrame place, float lvM)
+        {
             var bands = new FieldI1Band[180 / BandDeg];
             for (int k = 0; k < bands.Length; k++) bands[k].LatLoDeg = -90 + k * BandDeg;
-            double cosLat0 = Math.Cos(lat0Deg * Math.PI / 180.0);
+            double radiusM = place.RadiusM;
             var amount = new float[I1Layout.Genera];
             var baseM = new float[I1Layout.Genera];
             var topM = new float[I1Layout.Genera];
             for (int j = RowStride / 2; j < map.Ny; j += RowStride)
             {
                 double y = map.OriginYM + (j + 0.5) * map.TexelM;
-                double lat = lat0Deg + y / radiusM * 180.0 / Math.PI;
-                if (lat < -90.0 || lat >= 90.0) continue;
-                int band = Math.Min(bands.Length - 1, (int)Math.Floor((lat + 90.0) / BandDeg));
-                double w = Math.Cos(lat * Math.PI / 180.0);
                 for (int i = RowStride / 2; i < map.Nx; i += RowStride)
                 {
                     double x = map.OriginXM + (i + 0.5) * map.TexelM;
-                    double lon = Wrap(lon0Deg + x / (radiusM * cosLat0) * 180.0 / Math.PI);
+                    double lat, lon;
+                    place.LatLon(x, y, out lat, out lon);
+                    if (lat < -90.0 || lat >= 90.0) continue;
+                    int band = Math.Min(bands.Length - 1, (int)Math.Floor((lat + 90.0) / BandDeg));
+                    double w = place.Geographic ? Math.Cos(lat * Math.PI / 180.0) : Math.Cos(y / radiusM);
                     double total, s0, cu, sc;
                     BlendRows(a, b, alpha, dtA, dtB, lat, lon, radiusM, lvM, amount, baseM, topM, out total, out s0, out cu, out sc);
                     int k = (j * map.Nx + i) * 4;
