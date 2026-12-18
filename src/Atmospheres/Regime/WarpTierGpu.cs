@@ -326,8 +326,9 @@ namespace ReDefinition.Atmospheres.Regime
                 uploaded = true;
                 sliceDone = 0;
                 LastCpuMs = f.TotalMs;
-                CellOverflow = f.CellOverflow;
-                if (f.CellOverflow > 0) CellOverflowFrames++;
+                // the list's entries beyond its capacity and the tile items beyond theirs (either refuses the state's cell upload)
+                CellOverflow = f.CellOverflow + f.CellPack.ItemOverflow;
+                if (CellOverflow > 0) CellOverflowFrames++;
                 rotating.Clear();
                 rotating.AddRange(f.Rotating);
                 worker.Recycle(f);

@@ -225,6 +225,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var p = new CellSteeringPack();
             p.Build(list, sk.Body, L0Cube.N, ut);
             Assert.IsTrue(p.Count > 100 && p.Fits);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int r = 0; r < 5; r++) p.BuildIndex();
+            Console.WriteLine("tile index of " + p.Count + " cells: " + F(sw.Elapsed.TotalMilliseconds / 5.0, "0.00") + " ms");
             int touched = 0, bad = 0;
             Parallel.For(0, L0Cube.Count, () => 0, (t, st, local) =>
             {
@@ -258,6 +261,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 };
             var p = new CellSteeringPack();
             p.Build(cells, cells.Length, 0, 600000.0, L0Cube.N, 0.0);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int r = 0; r < 5; r++) p.BuildIndex();
+            Console.WriteLine("tile index of " + p.Count + " cells: " + F(sw.Elapsed.TotalMilliseconds / 5.0, "0.00") + " ms, " + p.Items + " items");
             Assert.IsTrue(p.Fits, "a full list fits");
             Assert.AreEqual(cells.Length, p.Count);
             p.Build(cells, cells.Length, 5, 600000.0, L0Cube.N, 0.0);

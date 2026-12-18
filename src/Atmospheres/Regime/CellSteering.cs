@@ -101,8 +101,11 @@ namespace ReDefinition.Atmospheres.Regime
                 double reach = Cells[o + 5] + TexelRadiusM;
                 double reachAngle = 2.0 * Math.Asin(Math.Min(1.0, reach / (2.0 * BodyRadiusM))) + CellSteering.TileMargin;
                 double cr = Math.Cos(reachAngle), sr = Math.Sin(reachAngle);
-                for (int t = 0; t < Tiles; t++)
+                // the candidates: the neighbourhood of the cell's own tile (complete while the reach stays within NeighbourReach), else all
+                int[] cand = reachAngle <= CellSteering.NeighbourReach ? CellSteering.Neighbours[CellSteering.TileOfDirection(x, y, z)] : CellSteering.AllTiles;
+                for (int ci = 0; ci < cand.Length; ci++)
                 {
+                    int t = cand[ci];
                     // cos(tile radius + reach angle); every sum stays far below pi (tiles <= 0.1 rad, reach << the body)
                     double cosAng = CellSteering.TileCos[t] * cr - CellSteering.TileSin[t] * sr;
                     if (x * CellSteering.TileCentre[3 * t] + y * CellSteering.TileCentre[3 * t + 1] + z * CellSteering.TileCentre[3 * t + 2] < cosAng)
@@ -188,6 +191,39 @@ namespace ReDefinition.Atmospheres.Regime
                         TileCos[t] = Math.Cos(r);
                         TileSin[t] = Math.Sin(r);
                     }
+            // THE NEIGHBOURHOODS: a tile u can hold a cell of tile t only if angle(c_t, c_u) <= R_t + R_u + the reach (triangle
+            // inequality through the cell); listed for reaches up to NeighbourReach (+ the margin for the cell's float position)
+            const int all = CellSteeringPack.Tiles;
+            var list = new System.Collections.Generic.List<int>();
+            for (int t = 0; t < all; t++)
+            {
+                list.Clear();
+                for (int u = 0; u < all; u++)
+                {
+                    double dot = TileCentre[3 * t] * TileCentre[3 * u] + TileCentre[3 * t + 1] * TileCentre[3 * u + 1] + TileCentre[3 * t + 2] * TileCentre[3 * u + 2];
+                    if (Math.Acos(Math.Max(-1.0, Math.Min(1.0, dot))) <= TileRadius[t] + TileRadius[u] + NeighbourReach + TileMargin) list.Add(u);
+                }
+                Neighbours[t] = list.ToArray();
+            }
+            for (int t = 0; t < all; t++) AllTiles[t] = t;
+        }
+
+        // [CLAUDE: numerical] the largest reach angle (rad) the neighbourhoods serve: 0.05 rad (30 km on Kerbin, 320 km on an Earth-sized
+        // body; a cell's reach is ~4 km body on Kerbin, 0.007 rad); a larger reach falls back to every tile
+        internal const double NeighbourReach = 0.05;
+        internal static readonly int[][] Neighbours = new int[CellSteeringPack.Tiles][];
+        internal static readonly int[] AllTiles = new int[CellSteeringPack.Tiles];
+
+        // the tile holding a unit direction of the kernels' frame (the L0 cube's face and equal-angle coordinates, L0CubeSampler.Locate)
+        internal static int TileOfDirection(double x, double y, double z)
+        {
+            int face;
+            double gx, gy;
+            L0CubeSampler.Locate(x, z, y, out face, out gx, out gy);
+            const int n = CellSteeringPack.FaceTiles;
+            int col = Math.Max(0, Math.Min(n - 1, (int)Math.Floor((gx + 0.5) * n / L0Cube.N)));
+            int row = Math.Max(0, Math.Min(n - 1, (int)Math.Floor((gy + 0.5) * n / L0Cube.N)));
+            return (face * n + row) * n + col;
         }
 
         // the unit direction in the kernels' frame of equal-angle face coordinates (u along the face's E1 / col, v along E2 / row) of the L0
