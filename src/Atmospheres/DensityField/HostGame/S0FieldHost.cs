@@ -616,6 +616,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double SunElevationCameraDeg { get; private set; } = double.NaN;
         internal static readonly double[] SunElevationCornerDeg = { double.NaN, double.NaN, double.NaN, double.NaN };
         internal static double SunTwinErrorDegMax { get; private set; } = double.NaN;
+        // R3 PROBE SWITCH (global-feed DESIGN 5 R3, D-BATCH-1; off by default, never set by the host): the march bound widened to the whole
+        // atmosphere shell (FieldHostFrame.WideBound), to measure the shell-wide cost on today's chart before GF3
+        internal static volatile bool WideBound;
+
         // the star the field is lit by (GameGlobals.StarOf of the home body; D-LIGHT-SRC-1)
         internal static string StarName { get; private set; } = "";
         private CelestialBody lastStar;
@@ -1209,6 +1213,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     DisplayHeight = Screen.height,
                     RenderUt = Planetarium.GetUniversalTime(),
                 };
+                // R3 (D-BATCH-1): the test DLL's shell-wide bound switch
+                frameCore.WideBound = WideBound;
                 HostFrame f = frameCore.Step(pose);
                 NadirOf(pose, f);
                 Action<HostPose, HostFrame> tap = PoseTap;

@@ -126,6 +126,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             this.lvM = lvM;
         }
 
+        // R3 (global-feed DESIGN 5 R3; D-BATCH-1): the march bound widened to the whole atmosphere shell (MarchConstants.WidenToShell), a
+        // measurement switch on today's chart (beyond it the map's edge texels are clamped); GF3's coarse level draws there for real
+        internal bool WideBound;
+
         internal PlaceFrame Place { get { return place; } }
         internal OccupiedRegion Region { get { return region; } }
         internal MarchSettings Settings { get { return settings; } }
@@ -256,6 +260,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             o.JitterX = Halton(o.Slice + 1, 2) - 0.5f;
             o.JitterY = Halton(o.Slice + 1, 3) - 0.5f;
             o.Constants = MarchConstants.Build(cam, p.DisplayHeight, place, region, settings, lvM, o.Slice);
+            if (WideBound) o.Constants.WidenToShell(cam.Position);
             o.HistoryValid = prevK != null;
             o.Previous = prevK ?? o.Constants;
             o.Delta = prevCam != null ? cam.Position - prevCam.Position : new Double3(0.0, 0.0, 0.0);

@@ -354,6 +354,14 @@ namespace ReDefinition.Atmospheres.CloudRender
             return k;
         }
 
+        // R3 / GF3 (global-feed DESIGN 2.4 "_MarchBounds = whole shell"): the bound sphere widened to the whole shell, the body's centre
+        // (-o from the camera) with the shell top's radius: every ray is then clipped by the shell's spheres only (the region's sphere
+        // about the chart no longer cuts the far cloud).
+        internal void WidenToShell(Double3 o)
+        {
+            Set(Bounds, new Double3(-o.X, -o.Y, -o.Z), ShellR[0]);
+        }
+
         private static void Set(float[] a, float x, float y, float z, float w)
         {
             a[0] = x;

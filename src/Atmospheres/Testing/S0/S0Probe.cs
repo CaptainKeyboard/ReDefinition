@@ -220,6 +220,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.FollowOrbit: return FollowOrbit(p);
                 case S0CellKind.FollowReanchor: return FollowReanchor(p);
                 case S0CellKind.FollowTerminator: return FollowTerminator(cell, p);
+                case S0CellKind.SwitchCompare: return SwitchCompare(cell, view, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);

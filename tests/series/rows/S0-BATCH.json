@@ -1,0 +1,24 @@
+{
+  "$schema": "../schema.json",
+  "package": "BATCH",
+  "rows": [
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb.off.fps", "min": 48, "note": "R3 base state: 48 fps floor"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb.off.seg.total_ms", "note": "record: the field's GPU total, today's bound"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb.wide.seg.total_ms", "note": "record (R3): the field's GPU total with the march bound over the whole shell"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb.wide.fps", "note": "record (R3 measurement state, not a product state)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant.off.fps", "min": 48, "note": "R3 base state: 48 fps floor"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant.off.seg.total_ms", "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant.wide.seg.total_ms", "note": "record (R3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant.wide.fps", "note": "record (R3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir.off.fps", "min": 48, "note": "R3 base state: 48 fps floor"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir.off.seg.total_ms", "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir.wide.seg.total_ms", "note": "record (R3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir.wide.fps", "note": "record (R3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb_overcast.off.fps", "min": 48, "note": "R3 base state under the overcast force: 48 fps floor"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb_overcast.wide.seg.total_ms", "note": "record (R3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant_overcast.off.fps", "min": 48, "note": "48 fps floor"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant_overcast.wide.seg.total_ms", "note": "record (R3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir_overcast.off.fps", "min": 48, "note": "48 fps floor"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir_overcast.wide.seg.total_ms", "note": "record (R3)"}
+  ]
+}

@@ -47,6 +47,14 @@
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
     },
     {
+      "id": "k20b",
+      "description": "D-BATCH-1 THE SECOND K20 START (k20 keeps its cells and its margin): the scenes, the S0 field host and field.i1_wait as in k20, then per weather pass (natural, then under field.overcast's force) the switch-compare cells (S0Cells.K20b, S0Probe.SwitchCompare): one placed pose, per probe-switch state a settle, one segment window of S0Cells.CompareFrames frames and a picture. R3: r3.<limb|orbit_slant|V5_stub_nadir>[_overcast] states off / wide (the march bound widened to the whole shell). Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
+      "configuration": "Release",
+      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
+                     "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
+    },
+    {
       "id": "k5",
       "description": "K5 WARP (S0-PLAN 5), P15's PART so far: the Space Center and the flight with the held pod, then I12's line fit (RenderUt on a least-squares line in Time.time, largest residual <= 2 % of the mean per-frame increment in every 1 s real-time window) at physics 1x and 4x in the flight and at rails 1x, 1 000x and 100 000x in the tracking station (last), the classes per rate (R0, R0, R0, R2, W), zero cuts over each ramp, the W -> R0 prefetch lead on the way down and exactly one TimeJump cut when the UT is put back. P16 and P21 add their K5 cells (A6/A9 subsets, warp levers) and the start's dummy spread before the tracking-station cell; the k1 rows without a start key are then to be tagged k1 by whoever bundles K5. About 1.8 min of scenario for P15's cells",
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],

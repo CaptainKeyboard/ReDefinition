@@ -65,6 +65,9 @@ namespace ReDefinition.Atmospheres
         // GF2 SUN PER PLACE: a V6 terminator pose (20 or 300 km, looking toward the sun beyond the terminator): the sun elevation at the
         // camera and the map rect's 4 corners, a short segment window and a picture (S0Probe.FollowTerminator)
         FollowTerminator,
+        // D-BATCH-1 (R3, GF3, budget gate): one placed pose, a segment window per probe-switch state (S0Cell.States: "off" first) and a
+        // picture per state, all in one cell (S0Probe.SwitchCompare)
+        SwitchCompare,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -187,6 +190,8 @@ namespace ReDefinition.Atmospheres
         internal S0Purpose Purpose;
         internal double PlannedSeconds;
         internal string PlanSource;
+        // SwitchCompare: the probe-switch states measured in turn ("off", "wide", ...)
+        internal string[] States;
 
         internal bool Built
         {
@@ -261,6 +266,7 @@ namespace ReDefinition.Atmospheres
         {
             if (start == "k17") return K17();
             if (start == "k20") return K20();
+            if (start == "k20b") return K20b();
             return start == "k5" ? K5() : K1();
         }
 
@@ -346,6 +352,51 @@ namespace ReDefinition.Atmospheres
         // (its 45 s wait row). Planned total 969.3 s, 35.7 s before the 1 005 s.
         internal const double FollowPlaceSeconds = 12.0, FollowOrbitSeconds = 120.0, FollowReanchorSeconds = 26.0, FollowTerminatorSeconds = 12.0;
         internal const double FieldI1FirstWaitSeconds = 45.0;
+
+        // THE SECOND K20 START (D-BATCH-1: R3, GF3 and the budget gate measured in one start beside k20, which keeps its cells and its
+        // margin): the scenes, the host and the generator's I1 as in k20, then per weather pass (natural, then under the overcast force) the
+        // switch-compare cells, the host off at the end. Each compare cell: place + settle + per state a switch settle, CompareFrames frames
+        // (bounded at 48 fps) and a picture.
+        internal const int CompareFrames = 300;
+
+        internal static double CompareSeconds(int states)
+        {
+            return PlaceSeconds + ViewSettleSeconds + states * (SwitchSettleSeconds + CompareFrames / 48.0 + PictureSeconds);
+        }
+
+        // R3: the far views whose rays the region's sphere cuts today (DESIGN 5 R3: limb, orbit_slant, V5)
+        internal static readonly string[] WideViews = { "limb", "orbit_slant", S0Views.V5StubNadir };
+
+        internal static List<S0Cell> K20b()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
+                    "the generator's cold bracket + readbacks + one build (as k20)"),
+            };
+            AddCompare(list, "");
+            list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
+                "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"));
+            AddCompare(list, OvercastSuffix);
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
+            return list;
+        }
+
+        private static void AddCompare(List<S0Cell> list, string suffix)
+        {
+            string[] states = { "off", "wide" };
+            foreach (string id in WideViews)
+            {
+                S0Cell c = Cell("r3." + id + suffix, S0CellKind.SwitchCompare, id, "R3", CompareSeconds(states.Length),
+                    "place + settle + per state (" + string.Join(", ", states) + ") a switch settle, " + CompareFrames + " frames at >= 48 fps and a picture");
+                c.States = states;
+                list.Add(c);
+            }
+        }
 
         private static void AddFollowPlaces(List<S0Cell> list, string suffix)
         {
