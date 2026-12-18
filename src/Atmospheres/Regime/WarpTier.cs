@@ -152,6 +152,8 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         internal readonly int GridN;
+        // build only the cell list and its pack (the full classes' key cells, GeneratorI1Host): no slot or head-spiral pack
+        internal bool CellsOnly;
 
         internal WeatherCellList CellList { get { return cells; } }
         // balanced lattice snapshots built so far
@@ -224,8 +226,13 @@ namespace ReDefinition.Atmospheres.Regime
             SkeletonSnapshot snap = Snapshot(ut, out catMs);
             double t2 = w.Elapsed.TotalMilliseconds;
             double t1 = catMs;
-            f.Fits = RdfPack.PackSnapshot(sk.Body, snap, f.Slot, 0);
-            RdfPack.PackTierHeads(snap, f.Heads);
+            // the key cell worker (GeneratorI1Host, CellsOnly) needs no GPU slot and no head spirals (the RDF host packs the key's own slot)
+            if (!CellsOnly)
+            {
+                f.Fits = RdfPack.PackSnapshot(sk.Body, snap, f.Slot, 0);
+                RdfPack.PackTierHeads(snap, f.Heads);
+            }
+            else f.Fits = true;
             double t3 = w.Elapsed.TotalMilliseconds;
             int before = cells.BucketsBuilt;
             cells.At(ut, snap);
@@ -503,6 +510,8 @@ namespace ReDefinition.Atmospheres.Regime
         // the per-frame mode's lattice prefetch (round 2); the strided states of WarpTierPlan (D-P21-4) switch it off: they must not build the
         // lattice points between two states
         internal bool Prefetching = true;
+        // frames with the cell list and pack only (WarpTierBuilder.CellsOnly; the full classes' key cells)
+        internal bool CellsOnly { get { return builder.CellsOnly; } set { builder.CellsOnly = value; } }
         // the CPU ms of the last built frame or state (the stride rule's input)
         internal double LastBuildMs { get { lock (gate) return lastBuildMs; } }
         private double lastBuildMs = double.NaN;

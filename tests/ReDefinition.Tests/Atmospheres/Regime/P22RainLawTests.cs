@@ -384,6 +384,59 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             Console.WriteLine(on + " texels on living cells checked, " + far + " far texels bit-identical");
         }
 
+        // D-P22-R2-4: a forced regime suppresses the steered cells by its weight (forced I11 regimes carry no free deep convection,
+        // D-P21C-8): in a full force's core a texel on a living cell is bit for bit the texel without cells, in the RDF and W twins; the
+        // HLSL twin scales by dForce.w the same way
+        [TestMethod]
+        public void AFullForceSuppressesTheCells()
+        {
+            Skel sk = P19RdfTests.Kerbin();
+            SkeletonBody b = sk.Body;
+            double ut = P19RdfTests.KeyUts(1, 2211)[0];
+            SkeletonSnapshot snap = sk.At(ut);
+            WeatherCellList list = ListAt(sk, ut);
+            var p = new CellSteeringPack();
+            p.Build(list, b, L0Cube.N, ut);
+            double lv = CoverUnion.DecorrelationLengthM(b.Sheet);
+            var sc = new SkeletonSample();
+            int n = 0;
+            for (int i = 0; i < list.Count && n < 6; i++)
+            {
+                WeatherCell c = list.Cells[i];
+                if (c.Kind != WeatherCellKind.DeepCell || !(c.Stage > 0.5)) continue;
+                n++;
+                foreach (I11RegimeKind kind in new[] { I11RegimeKind.CumulusAlone, I11RegimeKind.NsSc })
+                {
+                    var f = new I11Force { Kind = kind, LatRad = c.LatRad, LonRad = c.LonRad, RadiusM = 200000.0, Ut0 = ut, Cover = 0.3 };
+                    f.Solve(sk, snap, lv);
+                    var forces = new[] { f };
+                    var with = new I1Record();
+                    var without = new I1Record();
+                    RegimeTexel.Diagnose(sk, snap, c.LatRad, c.LonRad, 0.8, 0.6, 0.5, sc, with, lv, null, forces, null, p);
+                    RegimeTexel.Diagnose(sk, snap, c.LatRad, c.LonRad, 0.8, 0.6, 0.5, sc, without, lv, null, forces);
+                    AssertSameBytes(without, with, "RDF " + kind);
+                    WarpTierTexel.Diagnose(sk, snap, c.LatRad, c.LonRad, sc, with, lv, forces, p);
+                    WarpTierTexel.Diagnose(sk, snap, c.LatRad, c.LonRad, sc, without, lv, forces);
+                    AssertSameBytes(without, with, "W " + kind);
+                    if (kind == I11RegimeKind.CumulusAlone)
+                        for (int g = 0; g < 10; g++)
+                            if (g != RegimeDiagnosis.Cu) Assert.AreEqual(0f, with.Amount[g], "only Cu in the full Cu core, genus " + g);
+                }
+            }
+            Assert.IsTrue(n > 0);
+            string inc = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "I1Regime.cginc"));
+            StringAssert.Contains(inc, "float cellW = 1.0 - dForce.w;");
+        }
+
+        private static void AssertSameBytes(I1Record a, I1Record b, string what)
+        {
+            var ba = new byte[I1Layout.StrideBytes];
+            var bb = new byte[I1Layout.StrideBytes];
+            I1Layout.Pack(a, ba, 0);
+            I1Layout.Pack(b, bb, 0);
+            CollectionAssert.AreEqual(ba, bb, what);
+        }
+
         // THE HLSL TWIN of the gather (I1Regime.cginc RegGatherCells, ReDefinitionAtmospheresRegime.compute): the tile constants, the tile
         // formula and both kernels reading the gather; the float operations of the twin (emulated here in float, the kernels' order) agree
         // with the double C# twin to the count form's bar on texels under cells

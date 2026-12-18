@@ -66,7 +66,7 @@ namespace ReDefinition.Atmospheres.Regime
                 // the regime pass in Dispose)
                 Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf);
                 cellWorker = new WarpTierWorker(new Skeleton.Skeleton(body), ReDefinition.Atmospheres.BodyParameters.L0Cube.N, "ReDefinition key cells")
-                    { Prefetching = false };
+                    { Prefetching = false, CellsOnly = true };
             }
             catch
             {

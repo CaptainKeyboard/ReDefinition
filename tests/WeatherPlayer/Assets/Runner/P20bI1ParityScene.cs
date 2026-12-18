@@ -544,6 +544,13 @@ namespace ReDefinition.WeatherPlayer
                         var warpSnap = warpBuilder.Snapshot(keyF, out catMs);
                         var slot = new float[RdfPackLayout.SlotFloats];
                         bool fits = RdfPack.PackSnapshot(body, forcedSnap, slot, 0) && frame.Fits;
+                        // the force key's alive cells (P22 round 2): the RDF pass gets them uploaded, both twins read them (the W frame's pack
+                        // is the same list at the tier grid)
+                        var forceCellList = new WeatherCellList(sk);
+                        forceCellList.At(keyF, forcedSnap);
+                        var forceCells = new CellSteeringPack();
+                        forceCells.Build(forceCellList, body, L0Cube.N, keyF);
+                        fits &= forceCells.Fits && frame.CellPack.Fits;
                         Sink.Flag("i1.force.packs_fit", fits);
                         if (fits)
                         using (var warp = new WarpTierGpu(regCs, body, lv, tables: host.Rdf))
@@ -555,12 +562,13 @@ namespace ReDefinition.WeatherPlayer
                                 host.Forces = warp.Forces = pair;
                                 host.Regime.Sequence.Reset();
                                 host.Regime.Sequence.Begin(keyF, fbuf);
+                                host.Regime.UploadCells(forceCells);
                                 host.Regime.UploadPack(slot);
                                 while (host.Regime.Step(host.Rdf.KeyframeRh(fbuf))) yield return null;
                                 Sink.Flag("i1.force.rdf." + order + ".complete", host.Regime.Sequence.Complete);
                                 host.I1(fbuf).GetData(words);
                                 Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
-                                ForceParity("i1.force.rdf." + order, sk, forcedSnap, pair, lv, ll, rh, bytes, table);
+                                ForceParity("i1.force.rdf." + order, sk, forcedSnap, pair, lv, ll, rh, bytes, table, forceCells);
 
                                 bool sent = warp.Dispatch(0, warp.Texels);
                                 Sink.Flag("i1.force.w." + order + ".complete", sent);
@@ -568,7 +576,7 @@ namespace ReDefinition.WeatherPlayer
                                 yield return null;
                                 warp.I1.GetData(words);
                                 Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
-                                ForceParity("i1.force.w." + order, sk, warpSnap, pair, lv, ll, null, bytes, table);
+                                ForceParity("i1.force.w." + order, sk, warpSnap, pair, lv, ll, null, bytes, table, frame.CellPack);
                             }
                         }
                     }
@@ -611,7 +619,7 @@ namespace ReDefinition.WeatherPlayer
         }
 
         private void ForceParity(string prefix, Skeleton sk, SkeletonSnapshot snap, I11Force[] pair, float lv,
-            float[] ll, Vector4[] rh, byte[] gpu, List<string> table)
+            float[] ll, Vector4[] rh, byte[] gpu, List<string> table, CellSteeringPack cells)
         {
             var groups = new[] { "edge", "overlap", "core_edge", "core" };
             var cuCore = new List<double>();
@@ -629,10 +637,10 @@ namespace ReDefinition.WeatherPlayer
                 int group = b == 1 || (a == 1 && b == 0) ? 3 : a == 1 ? 2 : a > 0 && b > 0 ? 1 : 0;
                 var rec = new I1Record();
                 if (rh == null)
-                    WarpTierTexel.Diagnose(sk, snap, lat, lon, scratch, rec, lv, pair);
+                    WarpTierTexel.Diagnose(sk, snap, lat, lon, scratch, rec, lv, pair, cells);
                 else
                     RegimeTexel.Diagnose(sk, snap, lat, lon, Clamp01(rh[tx].x), Clamp01(rh[tx].y), Clamp01(rh[tx].z),
-                        scratch, rec, lv, forces: pair);
+                        scratch, rec, lv, forces: pair, cells: cells);
                 I1Layout.Pack(rec, packed, 0);
                 var cpu = I1Layout.Unpack(packed, 0);
                 var actual = I1Layout.Unpack(gpu, tx * I1Layout.StrideBytes);

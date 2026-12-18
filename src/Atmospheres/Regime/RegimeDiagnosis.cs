@@ -586,6 +586,15 @@ namespace ReDefinition.Atmospheres.Regime
             double wL = s.W[0] / wf, wM = s.W[1] / wf, wH = s.W[2] / wf;
             double tAnom = s.TAnomK, warmFront = Clamp01(s.WarmFront);
             BodyWeather c = x.Weather;
+            // THE STEERED CELLS UNDER A FORCED REGIME (D-P22-R2-4; as D-P21C-8: forced I11 regimes carry no free deep convection): the
+            // cells' contribution times (1 - the forced deep weight); at weight 1 no cell steers (top included)
+            CellSteer cells = x.Cells;
+            double cellW = 1.0 - x.ForcedDeepWeight;
+            cells.Core *= cellW;
+            cells.ConvMmH *= cellW;
+            cells.StratMmH *= cellW;
+            cells.RainArea *= cellW;
+            if (!(cellW > 0.0)) cells.TopM = 0.0;
             if (c == null || c.Column == null) throw new ArgumentException("the regime input has no body record with a column (BodyWeather)", "x");
 
             // ---- 1. the column; the boundary layer (P21C-A2 F1); the surface air's RH from it feeds EIS, the convective index, the drizzle
@@ -676,7 +685,7 @@ namespace ReDefinition.Atmospheres.Regime
                 cbOrg *= 1.0 - cuShare;
             }
             // OPTION A' (P22 round 2, D-P22-R2-1): the Cb amount floored at the steered cells' core share (rain under cloud in the one field)
-            cb = Math.Max(cb, Clamp01(x.Cells.Core));
+            cb = Math.Max(cb, Clamp01(cells.Core));
 
             double ns = Math.Min(fM, fL) * Smooth(0.0, R.WNsE, wM);
             double asA = (fM - ns) * Smooth(0.0, R.WSheetE, wM);
@@ -725,7 +734,7 @@ namespace ReDefinition.Atmospheres.Regime
             baseE[Cb] = hE + Lerp(R.CbBaseLand, R.CbBaseOcean, water);
             // the Cb top: at least the top of a steered cell whose core reaches the texel (P22 round 2)
             topE[Cb] = Math.Min(RdfReference.TropopauseE, Math.Max(Math.Max(baseE[Cb] + 1000.0, R.CbTopMinE + R.CbTopSpanE * Math.Max(deepTop, cbOrg / R.CbOrgMax)),
-                x.Cells.TopM * x.Sv));
+                cells.TopM * x.Sv));
             baseE[Ns] = hE + R.NsBaseE;
             topE[Ns] = Math.Max(R.NsTopE, baseE[Ns] + 2000.0);
             SetLayer(baseE, topE, Ac, R.AcBaseE, R.AcTopE, clear);
@@ -771,10 +780,10 @@ namespace ReDefinition.Atmospheres.Regime
                 inCloudRate[Sc] = amount[Sc] > 0f ? rDr : 0.0;
                 inCloudRate[St] = amount[St] > 0f ? rDr : 0.0;
                 rain.CbShare = cbOrg;
-                rain.CellArea = Clamp01(x.Cells.RainArea);
+                rain.CellArea = Clamp01(cells.RainArea);
             }
-            double pStrat = rNs * amount[Ns] + x.Cells.StratMmH;
-            double pConv = cbOrg * rCb + x.Cells.ConvMmH + pCu;
+            double pStrat = rNs * amount[Ns] + cells.StratMmH;
+            double pConv = cbOrg * rCb + cells.ConvMmH + pCu;
             double pDriz = (amount[Sc] + amount[St]) * rDr;
             double rate = pStrat + pConv + pDriz;
             double rainF = 0.0, snowF = 0.0, sleetF = 0.0;

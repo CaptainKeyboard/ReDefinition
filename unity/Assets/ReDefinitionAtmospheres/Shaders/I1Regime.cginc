@@ -1170,6 +1170,12 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float sv, float wFactor, float speedFactor, float2 up, float lvBodyM, RegCellSteer cells)
 {
     RegRecord o;
+    // the steered cells under a forced regime (D-P22-R2-4; RegimeDiagnosis): times (1 - the forced deep weight), no top at weight 1
+    float cellW = 1.0 - dForce.w;
+    cells.core *= cellW;
+    cells.convMmH *= cellW;
+    cells.stratMmH *= cellW;
+    if (!(cellW > 0.0)) cells.topM = 0.0;
     float water = saturate(water0);
     float hE = max(0.0, hEffBodyM * sv);
     float wf = wFactor > 0.0 ? wFactor : 1.0;
