@@ -347,6 +347,24 @@ namespace ReDefinition.WeatherPlayer
                     var texels = new int[n];
                     for (int i = 0; i < n; i++) texels[i] = rng.Next(L0Cube.Count);
                     SkeletonSnapshot snap = sk.At(keyUt);
+                    // P22 round 2: the keyframe's alive cell list (pure in (body, seed, UT): the same bits as the host's cell worker) for the
+                    // CPU twin; the first texels sit on alive deep cells ("cell within reach" rows)
+                    var cellList = new WeatherCellList(sk);
+                    cellList.At(keyUt, snap);
+                    var keyCells = new CellSteeringPack();
+                    keyCells.Build(cellList, body, L0Cube.N, keyUt);
+                    Sink.Info("i1.cells.alive_deep", keyCells.Count);
+                    Sink.Info("i1.cells.list_overflow", keyCells.ListOverflow + keyCells.ItemOverflow);
+                    Sink.Info("i1.cells.key_waits", host.KeyCellWaits);
+                    Sink.Info("i1.cells.key_overflows", host.KeyCellOverflows);
+                    int onCells = 0;
+                    for (int ci = 0; ci < cellList.Count && onCells < n / 4; ci++)
+                    {
+                        WeatherCell wc = cellList.Cells[ci];
+                        if (wc.Kind != WeatherCellKind.DeepCell || !(wc.Stage > 0.3)) continue;
+                        texels[onCells++] = L0Cube.TexelAt(wc.LatRad * 180.0 / Math.PI, wc.LonRad * 180.0 / Math.PI);
+                    }
+                    Sink.Info("i1.cells.parity_texels_on_cells", onCells);
                     var refQ = new I1Record[n];
                     var refD = new I1Record[n];
                     Parallel.For(0, n, () => new SkeletonSample(), (i, st, sc) =>
@@ -354,7 +372,8 @@ namespace ReDefinition.WeatherPlayer
                         int tx = texels[i];
                         Vector4 r = rh[tx];
                         var rec = new I1Record();
-                        RegimeTexel.Diagnose(sk, snap, ll[2 * tx], ll[2 * tx + 1], Clamp01(r.x), Clamp01(r.y), Clamp01(r.z), sc, rec, lv);
+                        RegimeTexel.Diagnose(sk, snap, ll[2 * tx], ll[2 * tx + 1], Clamp01(r.x), Clamp01(r.y), Clamp01(r.z), sc, rec, lv,
+                            cells: keyCells);
                         var tmp = new byte[I1Layout.StrideBytes];
                         I1Layout.Pack(rec, tmp, 0);
                         refQ[i] = I1Layout.Unpack(tmp, 0);
@@ -525,6 +544,13 @@ namespace ReDefinition.WeatherPlayer
                         var warpSnap = warpBuilder.Snapshot(keyF, out catMs);
                         var slot = new float[RdfPackLayout.SlotFloats];
                         bool fits = RdfPack.PackSnapshot(body, forcedSnap, slot, 0) && frame.Fits;
+                        // the force key's alive cells (P22 round 2): the RDF pass gets them uploaded, both twins read them (the W frame's pack
+                        // is the same list at the tier grid)
+                        var forceCellList = new WeatherCellList(sk);
+                        forceCellList.At(keyF, forcedSnap);
+                        var forceCells = new CellSteeringPack();
+                        forceCells.Build(forceCellList, body, L0Cube.N, keyF);
+                        fits &= forceCells.Fits && frame.CellPack.Fits;
                         Sink.Flag("i1.force.packs_fit", fits);
                         if (fits)
                         using (var warp = new WarpTierGpu(regCs, body, lv, tables: host.Rdf))
@@ -536,12 +562,13 @@ namespace ReDefinition.WeatherPlayer
                                 host.Forces = warp.Forces = pair;
                                 host.Regime.Sequence.Reset();
                                 host.Regime.Sequence.Begin(keyF, fbuf);
+                                host.Regime.UploadCells(forceCells);
                                 host.Regime.UploadPack(slot);
                                 while (host.Regime.Step(host.Rdf.KeyframeRh(fbuf))) yield return null;
                                 Sink.Flag("i1.force.rdf." + order + ".complete", host.Regime.Sequence.Complete);
                                 host.I1(fbuf).GetData(words);
                                 Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
-                                ForceParity("i1.force.rdf." + order, sk, forcedSnap, pair, lv, ll, rh, bytes, table);
+                                ForceParity("i1.force.rdf." + order, sk, forcedSnap, pair, lv, ll, rh, bytes, table, forceCells);
 
                                 bool sent = warp.Dispatch(0, warp.Texels);
                                 Sink.Flag("i1.force.w." + order + ".complete", sent);
@@ -549,7 +576,7 @@ namespace ReDefinition.WeatherPlayer
                                 yield return null;
                                 warp.I1.GetData(words);
                                 Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
-                                ForceParity("i1.force.w." + order, sk, warpSnap, pair, lv, ll, null, bytes, table);
+                                ForceParity("i1.force.w." + order, sk, warpSnap, pair, lv, ll, null, bytes, table, frame.CellPack);
                             }
                         }
                     }
@@ -592,7 +619,7 @@ namespace ReDefinition.WeatherPlayer
         }
 
         private void ForceParity(string prefix, Skeleton sk, SkeletonSnapshot snap, I11Force[] pair, float lv,
-            float[] ll, Vector4[] rh, byte[] gpu, List<string> table)
+            float[] ll, Vector4[] rh, byte[] gpu, List<string> table, CellSteeringPack cells)
         {
             var groups = new[] { "edge", "overlap", "core_edge", "core" };
             var cuCore = new List<double>();
@@ -610,10 +637,10 @@ namespace ReDefinition.WeatherPlayer
                 int group = b == 1 || (a == 1 && b == 0) ? 3 : a == 1 ? 2 : a > 0 && b > 0 ? 1 : 0;
                 var rec = new I1Record();
                 if (rh == null)
-                    WarpTierTexel.Diagnose(sk, snap, lat, lon, scratch, rec, lv, pair);
+                    WarpTierTexel.Diagnose(sk, snap, lat, lon, scratch, rec, lv, pair, cells);
                 else
                     RegimeTexel.Diagnose(sk, snap, lat, lon, Clamp01(rh[tx].x), Clamp01(rh[tx].y), Clamp01(rh[tx].z),
-                        scratch, rec, lv, forces: pair);
+                        scratch, rec, lv, forces: pair, cells: cells);
                 I1Layout.Pack(rec, packed, 0);
                 var cpu = I1Layout.Unpack(packed, 0);
                 var actual = I1Layout.Unpack(gpu, tx * I1Layout.StrideBytes);

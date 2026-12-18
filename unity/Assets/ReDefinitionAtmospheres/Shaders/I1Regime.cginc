@@ -72,10 +72,13 @@
 #define REG_CbTopSpanE 5000.0
 #define REG_GroundClearE 1000.0
 #define REG_BlDepthDefaultE 1000.0
-#define REG_EffStrat 0.5
-#define REG_AirDensity0 1.0
-#define REG_CbRainMmH 10.0
-#define REG_CuShowerMmH 2.0
+#define REG_ConvRainLandMmH 10.2
+#define REG_ConvRainOceanMmH 5.8
+#define REG_StratRainMmH 1.8
+#define REG_StratAreaShare 0.73
+#define REG_CuRainEffOcean 0.35
+#define REG_CuRainEffLand 0.0
+#define REG_NsAscentK 0.05335
 #define REG_DrizzleMmH 0.03
 #define REG_BgSnowPa 5.6
 #define REG_BgRainPa 13.2
@@ -1009,6 +1012,8 @@ float RegLcl(float lat, float z0E, float t0K, float q)
 struct RegBlColumn
 {
     float lat, hE, t0K, tAnomK, warmFront, ziE, zLclE, qBl, qFt, alphaQ, decoupled;
+    // the bulk latent heat flux (W/m2; RegimeDiagnosis.BlColumn.Lhf: E = lhf / L_v, the Cu rain law)
+    float lhf;
 };
 
 float RegBlQ(RegBlColumn c, float zE)
@@ -1042,9 +1047,89 @@ RegBlColumn RegBl(float lat, float hE, float water, float t0K, float tAnomK, flo
     c.zLclE = RegLcl(lat, hE, t0K, c.qBl);
     float p0 = RegPressure(lat, hE);
     float lhf = p0 * 100.0 / (REG_Rd * t0K) * REG_Lv * REG_BulkCe * windE * max(0.0, REG_SeaQsFactor * RegQsRef(t0K, p0) - c.qBl);
+    c.lhf = lhf;
     c.decoupled = RegSmooth(REG_LhfCoupledW, REG_LhfDecoupledW, lhf) * (1.0 - dForce.y) + dForce.x;
     c.alphaQ = REG_AlphaQCoupled + (REG_AlphaQDecoupled - REG_AlphaQCoupled) * c.decoupled;
     return c;
+}
+
+// ---------------------------------------------------------------- the steered deep cells (P22 round 2; twin CellSteering / CellSteeringPack)
+// _RegCells: per cell two float4: (x, y, z unit vector in the kernels' frame, stage), (core radius, raining radius (body m), the core's
+// conditional rate (mm/h), top (body m above sea level)). _RegCellIndex: [t] (t <= 1 536) the start of tile t's items relative to 1 537,
+// then the items (cell numbers, list order). _RegCellParams: x the body's radius (m), y the grid's largest texel equal-area radius (m, at
+// a face centre), z the grid's texels per face edge. An empty index (all starts 0) steers nothing.
+StructuredBuffer<float4> _RegCells;
+StructuredBuffer<uint> _RegCellIndex;
+float4 _RegCellParams;
+// (not REG_: these are CellSteeringPack's, P22RainLawTests compares them)
+#define REGCELL_TILES 1536
+#define REGCELL_FACE_TILES 16
+
+struct RegCellSteer
+{
+    float core, convMmH, stratMmH, topM;
+};
+
+// the tile of texel t of the cube at n^2 per face (CellSteering.TileOfTexel; integers only)
+uint RegCellTile(uint t, uint n)
+{
+    uint nn = n * n;
+    uint face = t / nn, rest = t - face * nn;
+    uint row = rest / n, col = rest - row * n;
+    uint tr = (2u * REGCELL_FACE_TILES * row + REGCELL_FACE_TILES) / (2u * n), tc = (2u * REGCELL_FACE_TILES * col + REGCELL_FACE_TILES) / (2u * n);
+    return (face * REGCELL_FACE_TILES + tr) * REGCELL_FACE_TILES + tc;
+}
+
+// the arc cosine as RdfAtan2 (the shader lint's only arc function)
+float RegAcos(float x)
+{
+    float c = clamp(x, -1.0, 1.0);
+    return RdfAtan2(sqrt(max(0.0, 1.0 - c * c)), c);
+}
+
+// CellSteering.LensShare: the share of the texel's equal-area disc (radius a) covered by a disc r at chord distance d
+float RegLensShare(float r, float a, float d)
+{
+    if (!(r > 0.0) || d >= r + a) return 0.0;
+    if (d <= abs(r - a))
+    {
+        float m = min(r, a);
+        return m * m / (a * a);
+    }
+    float x1 = (d * d + r * r - a * a) / (2.0 * d * r);
+    float x2 = (d * d + a * a - r * r) / (2.0 * d * a);
+    float k = sqrt(max(0.0, (-d + r + a) * (d + r - a) * (d - r + a) * (d + r + a)));
+    float area = r * r * RegAcos(x1) + a * a * RegAcos(x2) - 0.5 * k;
+    return saturate(area / (RDF_PI * a * a));
+}
+
+// THE GATHER (CellSteering.GatherTile): the items of the texel's tile in list order, fixed order, no atomics
+RegCellSteer RegGatherCells(float3 pv, uint tile)
+{
+    RegCellSteer s;
+    s.core = 0.0;
+    s.convMmH = 0.0;
+    s.stratMmH = 0.0;
+    s.topM = 0.0;
+    uint i0 = _RegCellIndex[tile], i1 = _RegCellIndex[tile + 1u];
+    // the texel's local equal-area radius (CellSteering.TexelRadiusAt: the equal-angle cube's area element m + |x y z|^2 / m^3)
+    float3 q = abs(pv);
+    float m = max(q.x, max(q.y, q.z)), sxyz = q.x * q.y * q.z;
+    float bodyR = _RegCellParams.x, a = _RegCellParams.y * sqrt(m + sxyz * sxyz / (m * m * m));
+    [loop] for (uint i = i0; i < i1; i++)
+    {
+        uint k = _RegCellIndex[REGCELL_TILES + 1u + i];
+        float4 c = _RegCells[2u * k], e = _RegCells[2u * k + 1u];
+        float d = bodyR * length(pv - c.xyz);
+        if (d >= e.y + a) continue;
+        float fc = RegLensShare(e.x, a, d), fs = RegLensShare(e.y, a, d);
+        float ring = max(0.0, fs - fc);
+        s.core += c.w * fc;
+        s.convMmH += c.w * fc * e.z;
+        s.stratMmH += c.w * ring * REG_StratRainMmH;
+        if (fc > 0.0 && e.w > s.topM) s.topM = e.w;
+    }
+    return s;
 }
 
 // ---------------------------------------------------------------- the diagnosis (RegimeDiagnosis.Diagnose)
@@ -1082,9 +1167,15 @@ void RegTauLandOcean(int g, out float land, out float ocean)
 // inputs: the place, the surface (water share, h_eff body m), the RDF RH per level, the skeleton sample, the body's s_v /
 // w factor / speed factor, the pattern velocity, the overlap rule's decorrelation length (body m)
 RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float3 naturalRh, float4 dForce, float2 weights, SkelRegimeOut s,
-    float sv, float wFactor, float speedFactor, float2 up, float lvBodyM)
+    float sv, float wFactor, float speedFactor, float2 up, float lvBodyM, RegCellSteer cells)
 {
     RegRecord o;
+    // the steered cells under a forced regime (D-P22-R2-4; RegimeDiagnosis): times (1 - the forced deep weight), no top at weight 1
+    float cellW = 1.0 - dForce.w;
+    cells.core *= cellW;
+    cells.convMmH *= cellW;
+    cells.stratMmH *= cellW;
+    if (!(cellW > 0.0)) cells.topM = 0.0;
     float water = saturate(water0);
     float hE = max(0.0, hEffBodyM * sv);
     float wf = wFactor > 0.0 ? wFactor : 1.0;
@@ -1107,7 +1198,6 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float ziArr = RdfZiE(lat, water);
     float z0 = RdfArrivalZ(0, hE, ziArr), z1 = RdfArrivalZ(1, hE, ziArr), z2 = RdfArrivalZ(2, hE, ziArr);
     float rCol = RegColumnRh(lat, tAnom, warmFront, hE, z0, z1, z2, rh);
-    float moistMid = RegDeepMoisture(rCol);
 
     // ---- 2. level fractions (P21C): low on the boundary-layer column (P21C-A2)
     // at h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1; RegimeDiagnosis)
@@ -1165,6 +1255,8 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
         cb = cbOrg * (1.0 - dForce.x) + cbFree * (1.0 - cbOrg);
         cbOrg *= 1.0 - dForce.x;
     }
+    // option A' (P22 round 2): the Cb amount floored at the steered cells' core share
+    cb = max(cb, saturate(cells.core));
     float ns = min(fM, fL) * RegSmooth(0.0, REG_WNsE, wM);
     float asA = (fM - ns) * RegSmooth(0.0, REG_WSheetE, wM);
     float ac = max(0.0, fM - ns - asA);
@@ -1202,7 +1294,8 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     baseE[REG_Cu] = hE + RegLerp(REG_CuBaseLand, REG_CuBaseOcean, water);
     topE[REG_Cu] = baseE[REG_Cu] + REG_CuDepthMinE + REG_CuDepthSpanE * RegSmooth(-REG_ShallowSpanK, REG_ShallowSpanK, bIndex);
     baseE[REG_Cb] = hE + RegLerp(REG_CbBaseLand, REG_CbBaseOcean, water);
-    topE[REG_Cb] = min(RDF_TropopauseE, max(baseE[REG_Cb] + 1000.0, REG_CbTopMinE + REG_CbTopSpanE * max(deepTop, cbOrg / REG_CbOrgMax)));
+    topE[REG_Cb] = min(RDF_TropopauseE, max(max(baseE[REG_Cb] + 1000.0, REG_CbTopMinE + REG_CbTopSpanE * max(deepTop, cbOrg / REG_CbOrgMax)),
+        cells.topM * sv));
     baseE[REG_Ns] = hE + REG_NsBaseE;
     topE[REG_Ns] = max(REG_NsTopE, baseE[REG_Ns] + 2000.0);
     RegSetLayer(baseE, topE, REG_Ac, REG_AcBaseE, REG_AcTopE, clear);
@@ -1220,13 +1313,19 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     }
     float total = I1ColumnCover(o.amount, o.baseM, o.topM, lvBodyM);
 
-    // ---- 5. precipitation (mm/h, real)
+    // ---- 5. precipitation (mm/h, real; P22 round 2, RegimeDiagnosis)
     float pNs = RegPressure(lat, baseE[REG_Ns]), pNt = RegPressure(lat, topE[REG_Ns]);
     float dq = max(0.0, RegQs(RegColumnT(lat, baseE[REG_Ns], tAnom, warmFront), pNs) - RegQs(RegColumnT(lat, topE[REG_Ns], tAnom, warmFront), pNt));
-    float rNs = REG_EffStrat * REG_AirDensity0 * dq * max(0.0, wM) * 3600.0;
-    float rCb = REG_CbRainMmH * moistMid, rCu = REG_CuShowerMmH * deep, rDr = REG_DrizzleMmH * wetLow;
-    float pStrat = rNs * o.amount[REG_Ns];
-    float pConv = o.amount[REG_Cb] * rCb + o.amount[REG_Cu] * rCu;
+    float zNm = 0.5 * (baseE[REG_Ns] + topE[REG_Ns]);
+    float rhoNs = RegPressure(lat, zNm) * 100.0 / (REG_Rd * RegColumnT(lat, zNm, tAnom, warmFront));
+    float rNs = REG_NsAscentK * rhoNs * dq * 3600.0;
+    float rCb = RegLerp(REG_ConvRainLandMmH, REG_ConvRainOceanMmH, water);
+    float evapMmH = bl.lhf / REG_Lv * 3600.0;
+    float lowCloud = o.amount[REG_Cu] + o.amount[REG_Sc] + o.amount[REG_St];
+    float pCu = RegLerp(REG_CuRainEffLand, REG_CuRainEffOcean, water) * evapMmH * (lowCloud > 0.0 ? o.amount[REG_Cu] / lowCloud : 0.0);
+    float rDr = REG_DrizzleMmH * wetLow;
+    float pStrat = rNs * o.amount[REG_Ns] + cells.stratMmH;
+    float pConv = cbOrg * rCb + cells.convMmH + pCu;
     float pDriz = (o.amount[REG_Sc] + o.amount[REG_St]) * rDr;
     float rate = pStrat + pConv + pDriz;
     float rainF = 0.0, snowF = 0.0, sleetF = 0.0;

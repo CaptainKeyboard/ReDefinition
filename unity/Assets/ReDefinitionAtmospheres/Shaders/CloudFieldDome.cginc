@@ -886,7 +886,8 @@ float FieldDomeShare(int type, float cover, float2 q, float z, float w, float st
             float hvU = zu >= zcF ? (sU > 0.0 ? min((zu - zcF) / sU, 1.0) : 1.0) : (sL > 0.0 ? min((zcF - zu) / sL, 1.0) : 1.0);
             float insetU = _FsFootBand.x * d0.x * (rC * (1.0 - sqrt(1.0 - hvU * hvU)) - dispH);
             uFar = FsPhi((gf - insetU - gw) / sr);
-            cFar = 0.5 * s * (hi - lo) / (2.0 * hS);
+            // Rounded slab endpoints can span more than 2 hS: the span is limited at its source (twin DensityFieldSlice.FarShare).
+            cFar = 0.5 * s * min(hi - lo, 2.0 * hS) / (2.0 * hS);
         }
         if (!(beta < 1.0)) d = cFar - 0.5;
     }

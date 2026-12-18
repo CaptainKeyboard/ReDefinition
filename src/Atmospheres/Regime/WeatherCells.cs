@@ -30,7 +30,9 @@ namespace ReDefinition.Atmospheres.Regime
         internal WeatherCellKind Kind;
         internal double BirthUt, LifeS, Stage;
         internal double AnchorLatRad, AnchorLonRad, LatRad, LonRad;
-        internal double RadiusM, AnvilRadiusM, TopM, WUp, RainMmH, Drive;
+        // a deep cell (P22 round 2): RadiusM the raining disc (convective core + stratiform ring), CoreRadiusM the convective core, RainMmH the
+        // core's conditional rate (the anchor's surface); the ring rains at RegimeReference.StratRainMmH. Systems: RadiusM their extent.
+        internal double RadiusM, CoreRadiusM, AnvilRadiusM, TopM, WUp, RainMmH, Drive;
     }
 
     // THE CELL AND SYSTEM LIST (S0-PLAN P20 Out "weather-cell list"; P2-v4 4.0 point 4; P10-v4 2.2 "the cell and system list is identical in
@@ -83,10 +85,20 @@ namespace ReDefinition.Atmospheres.Regime
         internal const double ObjectsPerDomain = 30.0, DomainSideE = 1112000.0;
         // [CLAUDE] cluster: offspring per parent (mean), offset sigma (reference m), birth span (reference s); judged by T1-7's Iorg (P22)
         internal const double MuOffspring = 8.0, ClusterSigmaE = 100000.0, ClusterSpanE = 3600.0;
-        // [CLAUDE] the steered core radius of a cell (reference m; P2-v4 6: at least one grid-L2 texel) and the anvil's outflow law
-        // R = r sqrt(1 + w tau / d) taken over from the old generator (PRE-P18-OLD-WEATHER-CHECK "Anvil discs": the formula kept, its
-        // depth d = 0.18 troposphere NOT sourced) with tau = the cell's life
-        internal const double CoreRadiusE = 5000.0, AnvilDepthShare = 0.18, CellUpdraftE = 5.0;
+        // THE RAINING AREA OF ONE CELL BY CLOSURE (P22 round 2, D-P22-R2-1 F3; DESIGN.md rev 2 F3): the alive raining area of the SC class of
+        // precipitation features (ETH > 4.5 km, FMD < 100 km: free, unorganised deep convection) [SRC: Nesbitt, Cifelli and Rutledge 2005,
+        // 32nd Conf. Radar Meteor., preprint 5R.1, Table 3 (v6 TRMM PF database 1998-2000; SC ocean 3 101e3 features x 205 km2, land 1 600e3
+        // x 170 km2); the final paper (Mon. Wea. Rev. 134, 2702-2721, 2006) table is UNCONFIRMED]: summed feature area / 478 domain snapshots
+        // of 37S-37N (PR swath 215 km x 40 030 km x 15.57 orbits/day x 1 096 days / the domain's area; derived) = 1.90e6 km2, divided by the
+        // model's mean alive cells in 37S-37N (1 216 of 1 272, measured, DESIGN.md rev 2 F1/F3) = 1 560 km2 Earth-eq per cell (radius
+        // 22.3 km): the radius is the closure's result, not chosen. The cells carry the SC class only; MCS and LM area belong to the organised
+        // path (skeleton MCS / squall / TC ascent -> organised Cb rain, and Ns), so only Kind == DeepCell steers. EARTH-INTERIM: Earth's
+        // feature census and Earth's cell count; exit = the body's own deep raining area from its climate. Body area = the reference area /
+        // s_h^2. The convective core is the non-stratiform share (1 - RegimeReference.StratAreaShare) of it.
+        internal const double CellRainAreaE = 1.56e9;
+        // the anvil's outflow law R = r sqrt(1 + w tau / d) taken over from the old generator (PRE-P18-OLD-WEATHER-CHECK "Anvil discs": the
+        // formula kept, its depth d = 0.18 troposphere NOT sourced) with r = the cell's core and tau = the cell's life [CLAUDE]
+        internal const double AnvilDepthShare = 0.18, CellUpdraftE = 5.0;
         private const ulong SaltParent = 0xCE11CE11UL, SaltChild = 0xC411D0A5UL;
 
         private readonly Skeleton.Skeleton sk;
@@ -134,6 +146,10 @@ namespace ReDefinition.Atmospheres.Regime
                 return alive / life / MuOffspring;
             }
         }
+
+        // a deep cell's raining disc and convective core radius (body m): CellRainAreaE and its non-stratiform share, by s_h
+        internal double RainRadiusBodyM { get { return body.BodyLength(Math.Sqrt(CellRainAreaE / Math.PI)); } }
+        internal double CoreRadiusBodyM { get { return body.BodyLength(Math.Sqrt(CellRainAreaE * (1.0 - RegimeReference.StratAreaShare) / Math.PI)); } }
 
         // THE SKELETON-LEVEL DEEP DRIVE D in [0, 1] at a place from a snapshot (see the header)
         internal double Drive(SkeletonSnapshot snap, double latRad, double lonRad)
@@ -272,17 +288,21 @@ namespace ReDefinition.Atmospheres.Regime
                     Sphere.ToLatLon(pc, out latC, out lonC);
                     double life = (LifeMinE + (LifeMaxE - LifeMinE) * Hash.Draw(hc, 2)) / stc;
                     double birth = tp + body.BodyTime(ClusterSpanE) * Hash.Draw(hc, 3);
-                    double core = body.BodyLength(CoreRadiusE);
+                    double core = CoreRadiusBodyM, rain = RainRadiusBodyM;
                     // the top from the conditional drive (a triggered storm is a full storm; P21D fix F5)
                     double top = (RegimeReference.CbTopMinE + RegimeReference.CbTopSpanE * dTop) / body.Sv;
                     double w = CellUpdraftE * body.St / body.Sv;
                     double depth = AnvilDepthShare * RdfReference.TropopauseE / body.Sv;
+                    double anchorLat = latC * Math.PI / 180.0, anchorLon = lonC * Math.PI / 180.0;
+                    // the core's conditional rate by the anchor's surface (Schumacher and Houze 2003 Table 1; linear in the water share)
+                    double water = WaterAt(anchorLat, anchorLon);
                     tmp.Add(new WeatherCell
                     {
                         Id = (long)(Hash.Mix(hc) >> 1), ParentId = parentId, Kind = WeatherCellKind.DeepCell, BirthUt = birth, LifeS = life,
-                        AnchorLatRad = latC * Math.PI / 180.0, AnchorLonRad = lonC * Math.PI / 180.0, RadiusM = core,
+                        AnchorLatRad = anchorLat, AnchorLonRad = anchorLon, RadiusM = rain, CoreRadiusM = core,
                         AnvilRadiusM = core * Math.Sqrt(1.0 + w * life / depth), TopM = top, WUp = w,
-                        RainMmH = RegimeReference.CbRainMmH, Drive = d,
+                        RainMmH = RegimeReference.ConvRainLandMmH + (RegimeReference.ConvRainOceanMmH - RegimeReference.ConvRainLandMmH) * water,
+                        Drive = d,
                     });
                 }
             }

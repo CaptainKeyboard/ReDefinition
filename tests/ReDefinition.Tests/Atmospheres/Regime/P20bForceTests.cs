@@ -124,11 +124,13 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     if (warp) WarpTierTexel.Diagnose(sk, snap, lat, lon, scratch, rec, lv, forces);
                     else
                     {
-                        var rate = new double[I1Layout.Genera];
-                        RegimeTexel.Diagnose(sk, snap, lat, lon, 0.7, 0.8, 0.95, scratch, rec, lv, rate, forces);
-                        double totalRate = rate.Select((v, i) => v * rec.Amount[i]).Sum();
+                        var rain = new RainParts();
+                        RegimeTexel.Diagnose(sk, snap, lat, lon, 0.7, 0.8, 0.95, scratch, rec, lv, rain, forces);
+                        double[] rate = rain.InCloudRate;
+                        // P22 round 2: the Cb rate is the organised share's (rain.CbShare); free Cb does not rain, no cells here
+                        double totalRate = rate.Select((v, i) => v * (i == G.Cb ? rain.CbShare : rec.Amount[i])).Sum();
                         Assert.AreEqual(totalRate, rec["precip_rate"], 1e-6 * Math.Max(1.0, totalRate));
-                        double conv = rate[G.Cb] * rec.Amount[G.Cb] + rate[G.Cu] * rec.Amount[G.Cu];
+                        double conv = rate[G.Cb] * rain.CbShare + rate[G.Cu] * rec.Amount[G.Cu];
                         Assert.AreEqual(conv, totalRate * rec["convective_fraction"], 1e-6 * Math.Max(1.0, totalRate));
                     }
                     double cover = OverlapRule.ColumnCoverRef(rec.Amount.Select(v => (double)v).ToArray(),

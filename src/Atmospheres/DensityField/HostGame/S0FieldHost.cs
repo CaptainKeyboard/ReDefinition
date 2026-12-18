@@ -142,6 +142,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
                     var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
                     generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet));
+                    generatorBody = body;
+                    generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
                     SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
                 }
                 catch (Exception e)
@@ -154,6 +156,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (!TimeService.Running) return;
             try
             {
+                StepOvercast();
                 generator.Frame(TimeService.Current);
                 if (generator.LastDispatch != 0) GeneratorDispatches++;
                 if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
@@ -173,6 +176,129 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (generator != null) generator.Dispose();
             generator = null;
+            generatorBody = null;
+            // the forced deck goes with the generator (a solve still running is dropped; the request stays the probe's)
+            overcastSolve = null;
+            overcastFailed = false;
+            if (OvercastApplied) SayOvercast("off (the generator was released)");
+            OvercastApplied = false;
+        }
+
+        // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the test DLL's request (S0Probe's field.overcast cell) for a full overcast deck
+        // over the field, so that the 48 fps gate also sees heavy cloud: the generator's I11-Force (I11Force, the WeatherPlayer scenes' NsSc
+        // regime, P20bI1ParityScene) centred on StubPlace, its weight-1 core covering the field's whole map, the requested cover 1 (beyond
+        // the regime's reach the force holds x = 1 and reports the cover it reaches), active from UT 0, open-ended. OFF BY DEFAULT, no
+        // player setting; the host never sets it itself. Applied: the generator's forces are set and its plan is reset, so every keyframe
+        // is rebuilt forced at the same UTs, and the field's input starts anew (a new FieldI1Feed: nothing read before the force is kept).
+        // Removed: the request off does the same with no force; switching the host off releases the generator and with it the force.
+        internal static volatile bool ForceOvercast;
+        internal const double OvercastCover = 1.0;
+        // [CLAUDE] beyond the map's farthest corner: the advection shift of a keyframe step and the map's plane-to-sphere distortion
+        internal const double OvercastMarginM = 100000.0;
+        internal static string OvercastStatus { get; private set; } = "off";
+        internal static bool OvercastApplied { get; private set; }
+        internal static bool OvercastReachable { get; private set; }
+        internal static double OvercastReachedCover { get; private set; } = double.NaN;
+        internal static double OvercastX { get; private set; } = double.NaN;
+        internal static double OvercastRadiusM { get; private set; } = double.NaN;
+        private System.Threading.Tasks.Task<I11Force> overcastSolve;
+        private bool overcastFailed;
+        private SkeletonBody generatorBody;
+        private float generatorLv;
+
+        // The overcast force over a field map centred at (latDeg, lonDeg): NsSc, cover OvercastCover, the weight-1 core (EdgeShare x radius)
+        // reaching past the map's farthest corner by OvercastMarginM, active from UT 0, open-ended (not yet solved).
+        internal static I11Force OvercastDeck(double latDeg, double lonDeg, Stub.FieldWeatherMap map)
+        {
+            double reach = 0.0;
+            foreach (double x in new[] { (double)map.OriginXM, map.OriginXM + (double)map.Nx * map.TexelM })
+                foreach (double y in new[] { (double)map.OriginYM, map.OriginYM + (double)map.Ny * map.TexelM })
+                    reach = Math.Max(reach, Math.Sqrt(x * x + y * y));
+            return new I11Force
+            {
+                Kind = I11RegimeKind.NsSc, LatRad = latDeg * Math.PI / 180.0, LonRad = lonDeg * Math.PI / 180.0,
+                RadiusM = (reach + OvercastMarginM) / I11Force.EdgeShare, Ut0 = 0.0, Ut1 = double.NaN, Cover = OvercastCover,
+            };
+        }
+
+        // One frame of the request (main thread, generator running): the solve runs on a pool thread with its own Skeleton of the
+        // generator's body (the sole-owner rule: the generator's skeletons are never touched here), then the force is applied.
+        private void StepOvercast()
+        {
+            bool want = ForceOvercast;
+            if (overcastSolve != null)
+            {
+                if (!overcastSolve.IsCompleted) return;
+                System.Threading.Tasks.Task<I11Force> t = overcastSolve;
+                overcastSolve = null;
+                if (t.IsFaulted || t.IsCanceled || t.Result == null)
+                {
+                    Exception e = t.Exception != null ? t.Exception.GetBaseException() : null;
+                    overcastFailed = true;
+                    SayOvercast("FAILED: the solve " + (e != null ? e.GetType().Name + ": " + e.Message : "gave nothing"));
+                    return;
+                }
+                if (!want)
+                {
+                    SayOvercast("off (solved, not applied)");
+                    return;
+                }
+                I11Force f = t.Result;
+                OvercastReachable = f.Reachable;
+                OvercastReachedCover = f.ReachedCover;
+                OvercastX = f.X;
+                OvercastRadiusM = f.RadiusM;
+                ApplyForces(new[] { f });
+                OvercastApplied = true;
+                SayOvercast("applied: NsSc over the field, radius " + f.RadiusM.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m, cover "
+                            + f.Cover.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " requested, "
+                            + f.ReachedCover.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " reached at the centre (x "
+                            + f.X.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture) + (f.Reachable ? "" : ", beyond the regime's reach") + ")");
+                return;
+            }
+            if (!want) overcastFailed = false;
+            if (want == OvercastApplied) return;
+            if (!want)
+            {
+                ApplyForces(null);
+                OvercastApplied = false;
+                SayOvercast("off (removed)");
+                return;
+            }
+            if (overcastFailed || generatorBody == null || field == null) return;
+            I11Force force = OvercastDeck(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, field.Map);
+            SkeletonBody body = generatorBody;
+            float lv = generatorLv;
+            double ut = TimeService.Current.WeatherUt;
+            overcastSolve = System.Threading.Tasks.Task.Run(() =>
+            {
+                var sk = new ReDefinition.Atmospheres.Skeleton.Skeleton(body);
+                force.Solve(sk, sk.At(ut), lv);
+                return force;
+            });
+            SayOvercast("solving");
+        }
+
+        // The generator's forces set (null: the natural weather) and every keyframe rebuilt; the field's input starts anew on the stub.
+        private void ApplyForces(I11Force[] forces)
+        {
+            generator.Forces = forces;
+            generator.Reset();
+            if (feed == null) return;
+            carriedBuilds += feed.Core.Builds;
+            carriedFallbacks += feed.Core.Fallbacks;
+            carriedReadbacks += feed.Readbacks;
+            carriedDecodeErrors += feed.Core.DecodeErrors;
+            carriedBuildErrors += feed.Core.BuildErrors;
+            StopFeed(true);
+            NewFeed();
+        }
+
+        private static void SayOvercast(string status)
+        {
+            if (status == OvercastStatus) return;
+            OvercastStatus = status;
+            AtmospheresLog.Say("S0 field host: overcast force " + status);
         }
 
         // S0 P20 THE FIELD READS THE GENERATOR'S I1 (D-P20-3 item (1); FieldI1Feed, FieldI1Reader): once bound, the field's weather map (Cu
@@ -341,12 +467,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (feed == null) return;
             WeatherSource = feed.Source;
             SayInput(feed.Status);
-            FieldI1Builds = feed.Core.Builds;
-            FieldI1Fallbacks = feed.Core.Fallbacks;
-            FieldI1Readbacks = feed.Readbacks;
+            // the counters over the bind, across the feeds the overcast force started anew (ApplyForces)
+            FieldI1Builds = carriedBuilds + feed.Core.Builds;
+            FieldI1Fallbacks = carriedFallbacks + feed.Core.Fallbacks;
+            FieldI1Readbacks = carriedReadbacks + feed.Readbacks;
             FieldI1Alpha = feed.Core.ShownAlpha;
-            FieldI1DecodeErrors = feed.Core.DecodeErrors;
-            FieldI1BuildErrors = feed.Core.BuildErrors;
+            FieldI1DecodeErrors = carriedDecodeErrors + feed.Core.DecodeErrors;
+            FieldI1BuildErrors = carriedBuildErrors + feed.Core.BuildErrors;
             FieldI1Reader.Result b = feed.LastBuild;
             // M1: the build's rows once per build (BandLines makes strings: not every frame)
             if (b == null || ReferenceEquals(b, publishedBuild)) return;
@@ -356,6 +483,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldI1MeanCu = b.MeanCu;
             FieldI1MeanSc = b.MeanSc;
             FieldI1Bands = FieldI1Reader.BandLines(b.Bands);
+        }
+
+        // the counters of the feeds the overcast force replaced since the bind (ApplyForces)
+        private int carriedBuilds, carriedFallbacks, carriedReadbacks, carriedDecodeErrors, carriedBuildErrors;
+
+        // the field's I1 input over the bound field, starting on the stub
+        private void NewFeed()
+        {
+            publishedBuild = null;
+            feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet));
+            SayInput(feed.Status);
         }
 
         // restore: put the stub back into the CPU field (and the renderer, while it is bound)
@@ -632,9 +770,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 ResetApplyRows();
                 prevApplied = prevAfter = prevStaged = false;
-                publishedBuild = null;
-                feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet));
-                SayInput(feed.Status);
+                carriedBuilds = carriedFallbacks = carriedReadbacks = carriedDecodeErrors = carriedBuildErrors = 0;
+                NewFeed();
             }
             else SayInput("stub (FieldReadsGenerator off)");
             phase = Phase.Running;

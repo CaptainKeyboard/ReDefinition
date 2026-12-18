@@ -45,6 +45,10 @@ namespace ReDefinition.Atmospheres
         // S0 P20: the host drawing, waits until the field's weather input is the generator's I1 (S0FieldHost.FieldInput, WeatherSource
         // Generator) or the wait ends; rows of the input, the generator and the reader's 10-degree bands (S0Probe.FieldI1Wait)
         FieldI1Wait,
+        // K20 FIXED-OVERCAST (D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast: the generator's I11-Force, NsSc
+        // over the field), waits until the field reads the forced I1 or the wait ends; rows of the force and the field's input, a picture
+        // (S0Probe.OvercastForce)
+        OvercastForce,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -159,9 +163,14 @@ namespace ReDefinition.Atmospheres
         // THE P20 CELL LIST (D-P20-3 item (1): "then a K start with pictures near and far"; owner 12-13 "in-game result first"): the scenes
         // and the host as in K1, the wait for the generator's I1 to reach the field, then every S0 view (S0Views.PoseIds: V5 nadir,
         // orbit_slant and limb far; flight_20km, flight_3km, low_above, ground_up, near_side near) with one segment window and a picture
-        // each, the host off at the end. Purpose Record: the views are the S0 poses over StubPlace; their weather is the generator's
-        // natural I1 (no I11-Force, no acceptance cell).
+        // each, then the same poses again under the forced overcast deck (below), the host off at the end. Purpose Record: the views are
+        // the S0 poses over StubPlace; their weather is the generator's natural I1, then its I1 under the test force (no acceptance cell).
         internal const double FieldI1WaitSeconds = 180.0;
+
+        // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the second pass of the same poses in the same start, the place under a full
+        // overcast deck (field.overcast: the generator's I11-Force NsSc over the field); its pose cells are "pose.<id>" + OvercastSuffix, so
+        // both passes are separate rows (S0.cell.pose.<id>.fps and S0.cell.pose.<id>_overcast.fps), the same settle and window.
+        internal const string OvercastSuffix = "_overcast";
 
         internal static List<S0Cell> K20()
         {
@@ -174,11 +183,19 @@ namespace ReDefinition.Atmospheres
                 Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
                     "the generator's cold bracket (3 keyframes at one dispatch per frame) + 2 readbacks of 24 frames + one build (own estimate, a bound)"),
             };
-            foreach (string id in S0Views.PoseIds)
-                list.Add(Cell("pose." + id, S0CellKind.PoseSegments, id, "P20", PlaceSeconds + ViewSettleSeconds + SegmentSecondsAt(48.0) + PictureSeconds,
-                    "place + settle + 1 000 frames at >= 48 fps + a picture"));
+            AddPoses(list, "");
+            list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
+                "the force's solve on a pool thread + the generator's cold bracket again (its plan reset) + readbacks + one build (as field.i1_wait, a bound)"));
+            AddPoses(list, OvercastSuffix);
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
+        }
+
+        private static void AddPoses(List<S0Cell> list, string suffix)
+        {
+            foreach (string id in S0Views.PoseIds)
+                list.Add(Cell("pose." + id + suffix, S0CellKind.PoseSegments, id, "P20", PlaceSeconds + ViewSettleSeconds + SegmentSecondsAt(48.0) + PictureSeconds,
+                    "place + settle + 1 000 frames at >= 48 fps + a picture"));
         }
 
         // THE K5 CELL LIST, P15's PART (S0-PLAN 5 K5 "I12 line fit"; P15 done "K5 rows: line-fit residual <= 2 % per 1 s window at 1x, 4x,

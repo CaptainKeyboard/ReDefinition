@@ -159,10 +159,10 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                     rdfF.Add(rhf[i * 3 + m]);
                 }
                 var r = new I1Record();
-                var rate = new double[10];
-                RegimeTexel.Diagnose(s, ks, lat, lon, rh[i * 3], rh[i * 3 + 1], rh[i * 3 + 2], sc, r, lv, rate);
+                var rain = new RainParts();
+                RegimeTexel.Diagnose(s, ks, lat, lon, rh[i * 3], rh[i * 3 + 1], rh[i * 3 + 2], sc, r, lv, rain);
                 AddRecord(reg, r);
-                foreach (double v in rate) reg.Add(v);
+                foreach (double v in rain.InCloudRate) reg.Add(v);
             }
             return new Dictionary<string, string>
             {

@@ -121,7 +121,10 @@ namespace ReDefinition.Atmospheres.Regime
         // wetness smoothstep(BlMoistLo, BlMoistHi, RH_low) of the drizzle rate [CLAUDE]. (P21C: the cumulus AMOUNT is the decoupled share of
         // the closure's low cloud; the former drive CuMax x smoothstep(-ShallowSpanK, 0, index) x (1 - S) x wetness is gone.)
         internal const double ShallowSpanK = 12.0, BlMoistLo = 0.5, BlMoistHi = 0.9;
-        // Cb amounts at full drive [CLAUDE; EWH11 Cb 4 / 6 % land / ocean]
+        // Cb amounts at full drive [CLAUDE; EWH11 Cb 4 / 6 % land / ocean]. P22 round 2 (option A', D-P22-R2-1): the free Cb AMOUNT stays
+        // CbFreeMax x the deep drive, floored at the steered cells' core share where a cell is (CellSteering); free Cb no longer rains (the
+        // steered cells carry the free deep rain). D-P20-3 (2)'s Cb amount part stays open; exit = a like-for-like Cb comparator (EWH11 sky
+        // cover vs model area), then the cells steer the Cb amount.
         internal const double CbFreeMax = 0.20, CbOrgMax = 0.70;
         // organised deep convection from the skeleton's MCS / squall / TC ascent at the mid level: full at WOrgE m/s ref [CLAUDE]
         internal const double WOrgE = 0.05;
@@ -163,11 +166,31 @@ namespace ReDefinition.Atmospheres.Regime
             }
         }
 
-        // ---- precipitation (mm/h, real, unscaled: C9)
-        // stratiform: EffStrat x rho0 x dq_s(Ns base -> top) x w_mid+ x 3 600 x Ns [CLAUDE: efficiency; the condensation is textbook]
-        internal const double EffStrat = 0.5, AirDensity0 = 1.0;
-        // in-cloud convective rates: Cb CbRainMmH x the mid-level moisture; Cu congestus CuShowerMmH x the deep drive [CLAUDE]
-        internal const double CbRainMmH = 10.0, CuShowerMmH = 2.0;
+        // ---- precipitation (mm/h, real, unscaled: C9) (P22 round 2, D-P22-R2-1 / D-P22-R2-2; design .local/work/s0/p22-round2/DESIGN.md
+        // rev 3 with the checks DESIGN-CHECK.md F1-F9 and DESIGN-CHECK-REV3.md R1-R8)
+        // THE CONDITIONAL RAIN RATES of tropical precipitation [SRC: Schumacher and Houze 2003, J. Climate 16, 1739-1756, Table 1 p. 1747,
+        // TRMM PR 20N-20S 1998-2000]: convective land 10.2, ocean 5.8 mm/h; stratiform 1.8 mm/h (land = ocean); stratiform share of the
+        // raining area 73 % (all; 75 land, 72 ocean). EARTH-INTERIM (D-REVIEW-1 (2)(b)): Earth's tropical values applied on every body and at
+        // every latitude without moisture scaling; exit = scaling by the body's column moisture. Readers: the steered deep cells (core at the
+        // convective rate of the anchor's surface, the stratiform ring at StratRainMmH, the ring's share of the raining area StratAreaShare),
+        // the organised Cb (the convective rate of the texel's surface), and the ONE closure of NsAscentK below (its target).
+        internal const double ConvRainLandMmH = 10.2, ConvRainOceanMmH = 5.8, StratRainMmH = 1.8, StratAreaShare = 0.73;
+        // THE CUMULUS RAIN LAW: P_Cu = eps x E x the cumuliform share of the low cloud (Cu / (Cu + Sc + St)), E the regime's own bulk
+        // evaporation (RegimeDiagnosis.Bl's latent heat flux / L_v). eps over water 0.35 [SRC value: Snodgrass, Di Girolamo and Rauber 2009,
+        // J. Appl. Meteor. Climatol. 48, 464-483, abstract: 31-39 % of the wintertime ocean-surface latent heat flux returned as rain within
+        // the trade-wind layer near Barbuda; CLAUDE application to every Cu-topped texel, Earth-interim]; over land 0 [CLAUDE: no source -> no
+        // term; exit = a sourced land efficiency plus a soil-moisture limit in the bulk flux, RegimeDiagnosis.Bl, whose land E assumes a wet
+        // surface]. Linear in the water share.
+        internal const double CuRainEffOcean = 0.35, CuRainEffLand = 0.0;
+        // THE Ns RAIN LAW (P2-v4 R21 kept, "rate = efficiency x condensation"; D-P22-R2-2): occurrence = the Ns share (WMO International
+        // Cloud Atlas 2.3.6.1 nimbostratus: "more or less continuously falling rain or snow, which, in most cases, reaches the ground");
+        // in-cloud rate r_Ns = NsAscentK x rho x dq_s(Ns base -> Ns top) x 3 600 mm/h on the body's own column (rho the air density at the Ns
+        // layer's middle height). NsAscentK (m/s) stands for R21's efficiency x w_mid: CLOSED ONCE so that Earth's tropical column (NCEP/NCAR
+        // R1 MAM+SON 2013-2022, 20S-20N ocean; tools/p22_ns_closure.py, tests/.../Regime/P22/ns_closure_derivation.md) gives StratRainMmH
+        // (P22RainLawTests recomputes it). EARTH-INTERIM, the only bridged input of R21: the skeleton's frontal ascent at L0 is ~30x too weak
+        // (R17 / WP5); exit = NsAscentK -> efficiency x w_mid once R17 / WP5 sources the frontal ascent; that exit re-validates the T1-4 Ns
+        // amount (WNsE) and the T1-3 occurrence. (Replaces EffStrat 0.5 [CLAUDE] x rho0 1.0 x w_mid.)
+        internal const double NsAscentK = 0.05335;
         // drizzle from Sc / St: DrizzleMmH x the low-level wetness (below P14's 0.2 mm/h rain threshold by construction) [CLAUDE]
         internal const double DrizzleMmH = 0.03;
 

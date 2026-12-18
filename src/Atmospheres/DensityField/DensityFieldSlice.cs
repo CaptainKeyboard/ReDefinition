@@ -2169,7 +2169,8 @@ namespace ReDefinition.Atmospheres.DensityField
             float s = SectionShare(gf, gw, sr, gm, mid - half, zc, sU, sL, rimM, disp)
                       + SectionShare(gf, gw, sr, gm, mid + half, zc, sU, sL, rimM, disp);
             cUnion = SectionShare(gf, gw, sr, gm, Math.Max(lo, Math.Min(hi, zc)), zc, sU, sL, rimM, disp);
-            return 0.5f * s * (hi - lo) / (2f * h);
+            // Rounding z +/- h can make the clipped span slightly wider than the full slab (D-FARBAND-231): the span is limited at its source.
+            return 0.5f * s * Math.Min(hi - lo, 2f * h) / (2f * h);
         }
 
         // FS8 (3) THE SLAB'S CHORD for the march's within-step projection c_i = 1 - (1 - c)^(1 + delta / L) (CoverageMarch.ProjectedCover):
