@@ -86,9 +86,21 @@ namespace ReDefinition.Tests.Atmospheres.A02
 
         private static readonly List<string> Warnings = new List<string>();
 
+        // Register writes an information line; the engine's log call cannot run outside the game. Until 2026-12-18 these tests relied on
+        // T09HoldTests having replaced the line sink earlier in the same test process (found when the suite was sharded).
+        private Action<string> savedSay;
+
+        [TestCleanup]
+        public void RestoreLog()
+        {
+            AtmospheresLog.SayLine = savedSay;
+        }
+
         [TestInitialize]
         public void Reset()
         {
+            savedSay = AtmospheresLog.SayLine;
+            AtmospheresLog.SayLine = line => { };
             FakeHooks.Added.Clear();
             FakeHooks.OverlayAdded.Clear();
             FakeHooks.ThrowOnRegister = false;
