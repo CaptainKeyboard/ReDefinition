@@ -191,6 +191,9 @@ namespace ReDefinition.Atmospheres
                 TimeWarp.SetRate(legIdx, true, false);
                 foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 4.0)) yield return w;
                 Emit(p + "leg.warp", TimeWarp.CurrentRate);
+                // the orbit set is a jump: the chart re-anchored on the track (a reset) if the old one ran across it
+                Emit(p + "realigns_total", S0FieldHost.ChartRealigns);
+                Row(p + "chart_at_leg_start", S0FieldHost.ChartKind + " anchor lat " + N(S0FieldHost.ChartAnchorLatDeg, "0.000") + " lon " + N(S0FieldHost.ChartAnchorLonDeg, "0.000"));
                 S0FieldHost.ResetChartRows();
                 int builds0 = S0FieldHost.ChartMoveBuilds;
                 Vector3d start = v.GetWorldPos3D() - body.position;

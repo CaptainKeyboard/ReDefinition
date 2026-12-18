@@ -657,9 +657,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 return;
             }
             FieldChart shown = feed.Applied;
+            // after a jump (teleport, orbit set, quickload nearby) with the track known again: a chart the track runs across is anchored
+            // anew on the track (a reset, not a chain of cross-track re-anchors)
+            if (jumpPending && trackSamples >= FieldChart.MinTrackSamples && !FollowHold)
+            {
+                jumpPending = false;
+                if (!shown.Stub && shown.TrackMisaligned(lastNadir, lastVelocity))
+                {
+                    chartResetWanted = true;
+                    ChartRealigns++;
+                }
+            }
             FieldChart next = chartResetWanted ? FieldChart.Anchor(lastNadir, lastVelocity, home.Radius, field.Map, shown) : shown.Next(lastNadir, lastVelocity, field.Map);
             // a new anchor waits for the track velocity after a jump (its pole is the track's), unless the stub is shown
             if (next.Move == FieldChartMove.Reset && !ReferenceEquals(next, shown) && !shown.Stub && trackSamples < FieldChart.MinTrackSamples) next = shown;
+            // no move either while the track after a jump is unknown (the jump may need a new anchor rather than a move)
+            if (jumpPending && !FollowHold && !shown.Stub && trackSamples < FieldChart.MinTrackSamples) next = shown;
             // the test DLL's hold (the re-anchor cell's "before" picture in the old chart at the new pose)
             if (FollowHold && !shown.Stub) next = shown;
             feed.Target = next;
@@ -1161,6 +1174,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private Double3 trackPos;
         private double trackUt = double.NaN;
         private int trackSamples;
+        // a jump happened; once the track is known again the chart is checked against it (FieldChart.TrackMisaligned)
+        private bool jumpPending;
+        internal static int ChartRealigns { get; private set; }
 
         private void TrackVelocity(HostPose pose)
         {
@@ -1182,6 +1198,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (vel.Length > FieldChart.MaxTrackSpeedMs)
             {
                 trackSamples = 0;
+                jumpPending = true;
                 return;
             }
             lastVelocity = vel;

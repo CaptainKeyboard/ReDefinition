@@ -50,6 +50,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // MaxTrackSpeedMs is a jump (teleport, quickload); a new anchor waits for MinTrackSamples good samples after a jump
         internal const double TrackBaselineS = 0.25, MaxTrackSpeedMs = 10000.0;
         internal const int MinTrackSamples = 2;
+        // [CLAUDE] after a jump the chart is re-anchored on the new track when the vessel moves faster than AlignSpeedMs with a track
+        // component along the chart's pole above AlignSin (sin 20 deg) at the nadir (k20 run 12-18 22:19: the orbit insertion 155 km from
+        // the re-anchor cell's at-rest chart (P north) kept that chart, the track ran 30 deg across it and the leg re-anchored once; a
+        // track-aligned frame drifts ~0.08 across on Kerbin)
+        internal const double AlignSpeedMs = 100.0, AlignSin = 0.342;
 
         internal readonly PlaceFrame Place;
         // the map's origin in the chart (m)
@@ -206,6 +211,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 s = WindSin;
             }
             return new FieldChart(p, -halfX, y0, NoiseX + xs, NoiseY + shiftY, move, xs, shiftY, c, s, false);
+        }
+
+        // Whether a track at the nadir (unit direction) with the body-frame velocity runs across this chart: faster than AlignSpeedMs and
+        // its horizontal direction's component along the chart's pole (projected at the nadir) above AlignSin. The stub's chart: false.
+        internal bool TrackMisaligned(Double3 nadir, Double3 velocity)
+        {
+            if (Stub) return false;
+            Double3 n = nadir.Normalized;
+            Double3 vh = velocity - n * Double3.Dot(velocity, n);
+            if (vh.Length < AlignSpeedMs) return false;
+            Double3 pt = Place.Pole - n * Double3.Dot(Place.Pole, n);
+            if (pt.Length < 1e-9) return true;
+            return Math.Abs(Double3.Dot(vh.Normalized, pt.Normalized)) > AlignSin;
         }
 
         // The anchor's latitude / longitude (deg; the chart's (0, 0)).

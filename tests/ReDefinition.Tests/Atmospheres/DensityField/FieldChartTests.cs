@@ -242,6 +242,15 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             FieldChart stub = FieldChart.OfStub(new PlaceFrame(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, Kerbin), grid);
             Assert.IsTrue(stub.Stub);
             Assert.AreEqual(FieldChartMove.Reset, stub.Next(Dir(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg), v, grid).Move);
+            // after a jump: a track across the chart needs a new anchor (k20 22:19: an at-rest chart, P north, and a 30 deg orbit's track
+            // heading 60 deg at the node: 0.5 along the pole); the chart's own track and a slow vessel do not
+            FieldChart atRest = FieldChart.Anchor(a, new Double3(0, 0, 0), Kerbin, grid, null);
+            double h2 = 60.0 * Math.PI / 180.0;
+            Double3 orbitV = (g.North * Math.Cos(h2) + g.East * Math.Sin(h2)) * 2100.0;
+            Assert.IsTrue(atRest.TrackMisaligned(a, orbitV), "a 60 deg heading across a north-pole chart");
+            Assert.IsFalse(c0.TrackMisaligned(a, v), "the chart's own track");
+            Assert.IsFalse(atRest.TrackMisaligned(a, orbitV * (50.0 / 2100.0)), "below AlignSpeedMs");
+            Assert.IsFalse(atRest.TrackMisaligned(a, g.East * 2100.0), "due east on a north-pole chart");
             // at rest the pole is the local north; at the exact pole the body's x axis
             Assert.AreEqual(1.0, Double3.Dot(FieldChart.TrackPole(a, new Double3(0, 0, 0)), g.North), 1e-12);
             Double3 np = FieldChart.TrackPole(new Double3(0, 0, 1), new Double3(0, 0, 0));
