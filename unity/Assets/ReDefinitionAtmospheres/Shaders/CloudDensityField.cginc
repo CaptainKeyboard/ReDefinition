@@ -79,11 +79,90 @@ float3 FieldLocalDir(float3 d)
     return float3(dot(d, _MarchPlaceE.xyz), dot(d, _MarchPlaceN.xyz), dot(d, _MarchPlaceU.xyz));
 }
 
+// GF3 THE COARSE FAR LEVEL (global-feed DESIGN 2.4; twin src/Atmospheres/DensityField/I1Input/FieldCoarseCube.cs): the same blended I1
+// on a cube of 6 equal-angle faces in the body frame, each face with a 1-texel gutter evaluated at its own direction (F9), so one bilinear
+// read is seamless. The chart is read inside its rect less a rim of _FsCoarse.y m, the cube outside, linearly blended in the rim
+// (FieldCoarseWeight); _FsCoarse.x 0: the chart alone (the clamped edge texels beyond it, as before GF3). The game host only; the CPU
+// field twin (DensityFieldSlice) has no far level.
+Texture2DArray<float4> _FsCoarseMap;     // RGBA8: Cu, deck, 128, 128
+Texture2DArray<float4> _FsCoarseVert;    // RGBAHalf: delta_0, delta_1, h_eff, Delta
+float4 _FsCoarse;                        // x 1 = on, y the rim (m), z N (face texels), w G = N + 2
+
+// the cube's weight at chart point xy: 0 inside the rect less the rim, 1 outside the rect, linear in the distance to the rect's edge
+float FieldCoarseWeight(float2 xy)
+{
+    float2 size = 1.0 / _FsMapRect.zw;
+    float2 lo = xy - _FsMapRect.xy, hi = _FsMapRect.xy + size - xy;
+    float edge = min(min(lo.x, hi.x), min(lo.y, hi.y));
+    return saturate(1.0 - edge / max(_FsCoarse.y, 1.0));
+}
+
+// The body-frame direction of chart point xy (the chart's inverse: longitude x / (R cos lat0), latitude lat0 + y / R in the chart's
+// own frame; twin PlaceFrame.Inverse).
+float3 FieldChartDir(float2 xy)
+{
+    float sl, cl, sp, cp;
+    sincos(xy.x / max(_MarchPlaceLat.y, 1.0), sl, cl);
+    sincos(_MarchPlaceLat.x + xy.y / max(_MarchPlaceLat.z, 1.0), sp, cp);
+    return cp * (cl * _MarchPlaceA.xyz + sl * _MarchPlaceE.xyz) + sp * _MarchPlaceP.xyz;
+}
+
+// The cube's texture coordinates (u, v over the G texels, the slice) of a body-frame direction (twin FieldCoarseCube.Uv).
+float3 FieldCoarseUvw(float3 d)
+{
+    float3 ad = abs(d);
+    float face, dn;
+    float2 ab;
+    if (ad.x >= ad.y && ad.x >= ad.z)
+    {
+        face = d.x >= 0.0 ? 0.0 : 1.0;
+        dn = ad.x;
+        ab = d.x >= 0.0 ? float2(d.y, d.z) : float2(-d.y, d.z);
+    }
+    else if (ad.y >= ad.z)
+    {
+        face = d.y >= 0.0 ? 2.0 : 3.0;
+        dn = ad.y;
+        ab = d.y >= 0.0 ? float2(-d.x, d.z) : float2(d.x, d.z);
+    }
+    else
+    {
+        face = d.z >= 0.0 ? 4.0 : 5.0;
+        dn = ad.z;
+        ab = d.z >= 0.0 ? float2(d.y, -d.x) : float2(d.y, d.x);
+    }
+    float2 u = atan(ab / max(dn, 1e-6)) * (4.0 / FS_PI);
+    return float3(((u + 1.0) * 0.5 * _FsCoarse.z + 1.0) / _FsCoarse.w, face);
+}
+
 // The map read: one hardware bilinear read; the twin emulates the hardware's 8-bit filter weights for parity
-// (DensityFieldSlice.SetFilterEmulation(8)).
+// (DensityFieldSlice.SetFilterEmulation(8)). GF3: blended into the coarse level outside the chart.
 float4 FieldMap(float2 xy)
 {
-    return _FsMap.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    float4 m = _FsMap.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    [branch]
+    if (_FsCoarse.x > 0.5)
+    {
+        float wc = FieldCoarseWeight(xy);
+        [branch]
+        if (wc > 0.0) m = lerp(m, _FsCoarseMap.SampleLevel(fs_linear_clamp_sampler, FieldCoarseUvw(FieldChartDir(xy)), 0), wc);
+    }
+    return m;
+}
+
+// GF3 (D-GF-1 F9) THE NOISE'S FOOTPRINT BEYOND THE CHART: the chart's x is compressed by cos(lat) / cos(lat0) away from its equator
+// (the noise is read in chart metres), so where the coarse level draws the footprint grows by that Jacobian (weighted by the cube's
+// weight: inside the chart as before).
+float FieldCoarseFoot(float2 xy, float w)
+{
+    [branch]
+    if (_FsCoarse.x > 0.5)
+    {
+        float wc = FieldCoarseWeight(xy);
+        float j = _MarchPlaceLat.y / max(_MarchPlaceLat.z * cos(_MarchPlaceLat.x + xy.y / max(_MarchPlaceLat.z, 1.0)), 1e-3 * _MarchPlaceLat.z);
+        w *= lerp(1.0, max(j, 1.0), wc);
+    }
+    return w;
 }
 
 // S0 P17 THE VERTICAL MAP (twin src/Atmospheres/DensityField/FieldVerticalMap.cs; S0-PLAN P17): on the weather map's grid (_FsMapRect),
@@ -97,7 +176,17 @@ float4 FieldVert(float2 xy)
     float4 v = float4(0.0, 0.0, _FqVertical.y, 0.0);
     [branch]
     if (_FsVertInfo.x > 0.5)
+    {
         v = _FsVert.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+        // GF3: blended into the coarse level's vertical channels outside the chart
+        [branch]
+        if (_FsCoarse.x > 0.5)
+        {
+            float wc = FieldCoarseWeight(xy);
+            [branch]
+            if (wc > 0.0) v = lerp(v, _FsCoarseVert.SampleLevel(fs_linear_clamp_sampler, FieldCoarseUvw(FieldChartDir(xy)), 0), wc);
+        }
+    }
     return v;
 }
 

@@ -931,6 +931,8 @@ float FieldMapCellExit(float2 xy, float2 u)
 float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWanted, out float clearM)
 {
     clearM = 0.0;
+    // GF3 (F9): the footprint's chart Jacobian beyond the chart
+    wF = FieldCoarseFoot(p.xy, wF);
     float4 m = FieldMap(p.xy);
     float keep = _FsMeasure.y > 0.5 ? 0.0 : 1.0;
     m.xy *= keep;
@@ -956,6 +958,14 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         boundLo = float2(min(min(cu.x, cu.y), min(cu.z, cu.w)), min(min(sc.x, sc.y), min(sc.z, sc.w))) * keep;
         float2 fr = g - i0;
         edge = _FsMapInfo.x * min(min(fr.x, 1.0 - fr.x), min(fr.y, 1.0 - fr.y));
+        // GF3: where the coarse level draws, the chart's gathered texels say nothing about the cell: no empty-cell skip there (the
+        // bounds open; the slab distances below still skip above and below the layers)
+        [branch]
+        if (_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0)
+        {
+            bound = float2(1.0, 1.0) * keep;
+            boundLo = 0.0;
+        }
     }
     // FS10 (3) EARLY-OUT: no genus in the cell (every gathered cover 0): both genus loops run no iteration (no cloud; the clear distance
     // below is the ray's exit from the cell (FS11 (d)), anyBound false); twin DensityFieldSlice.SampleDome's early return
@@ -1047,11 +1057,21 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                          max(max(r2.x, r2.y), max(r2.z, r2.w)), max(max(r3.x, r3.y), max(r3.z, r3.w)));
             float4 e0 = r0 - r2, e1 = r1 - r2;
             vDh = float2(min(min(e0.x, e0.y), min(e0.z, e0.w)), min(min(e1.x, e1.y), min(e1.z, e1.w)));
+            // GF3: where the coarse level draws, the chart's gathered texels are not the cell's: the sample's own (blended) vertical
+            // channels stand for the cell (the clear distance stays capped by _FsClear.y and the chart cell's edge)
+            [branch]
+            if (_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0)
+            {
+                vLo = vm;
+                vHi = vm;
+                vDh = float2(vm.x - vm.z, vm.y - vm.z);
+            }
         }
         // S0 P20 (exact): the lifted cell step below reads topMax only above the flat shell top with a lift on; elsewhere the types' material
         // tops are not needed, and once one type's slab holds the sample (clear 0) the other types cannot change the result (the minimum
         // of values >= 0 stays 0)
-        bool liftCell = vertOn && _FsLiftInfo.w > 0.0 && p.z > _MarchShellR.x - _MarchShellR.z;
+        // GF3: not where the coarse level draws (the lift tiles are the chart's)
+        bool liftCell = vertOn && _FsLiftInfo.w > 0.0 && p.z > _MarchShellR.x - _MarchShellR.z && !(_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0);
         [loop]
         for (int ct = 0; ct < nTypes; ct++)
         {

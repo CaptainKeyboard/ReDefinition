@@ -19,6 +19,25 @@
     {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant_overcast.off.fps", "min": 48, "note": "48 fps floor"},
     {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant_overcast.wide.seg.total_ms", "note": "record (R3)"},
     {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir_overcast.off.fps", "min": 48, "note": "48 fps floor"},
-    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir_overcast.wide.seg.total_ms", "note": "record (R3)"}
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir_overcast.wide.seg.total_ms", "note": "record (R3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb.coarse.fps", "min": 48, "note": "GF3 Done: limb with the coarse far level >= 48 fps"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb.coarse.coarse_ready", "equals": 1, "note": "GF3: a full cube on the GPU"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb.coarse.seg.total_ms", "note": "record (GF3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant.coarse.fps", "min": 48, "note": "GF3 Done: orbit_slant >= 48 fps"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant.coarse.seg.total_ms", "note": "record (GF3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir.coarse.fps", "min": 48, "note": "GF3 Done: V5 >= 48 fps"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir.coarse.seg.total_ms", "note": "record (GF3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.limb_overcast.coarse.fps", "min": 48, "note": "GF3 Done under the overcast force"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.orbit_slant_overcast.coarse.fps", "min": 48, "note": "GF3 Done under the overcast force"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.r3.V5_stub_nadir_overcast.coarse.fps", "min": 48, "note": "GF3 Done under the overcast force"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.v8_5000km.coarse.fps", "min": 48, "note": "GF3 Done: V8 at 5 000 km >= 48 fps"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.v8_5000km.coarse.coarse_ready", "equals": 1, "note": "GF3: a full cube on the GPU"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.v8_5000km.coarse.seg.total_ms", "note": "record (GF3)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.v8_5000km.coarse.coarse_build_s", "note": "record: the cube's build on the worker"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.v8_5000km_overcast.coarse.fps", "min": 48, "note": "GF3 Done under the overcast force"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.rim_300km.coarse.rim_diff_mean", "max": 0.00784, "note": "GF3 Done: mean |chart - cube| in the 32 km rim < 2/255"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.rim_300km.coarse.fps", "min": 48, "note": "48 fps floor"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.rim_300km_overcast.coarse.rim_diff_mean", "max": 0.00784, "note": "GF3 Done under the overcast force"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.gf3.rim_300km_overcast.coarse.fps", "min": 48, "note": "48 fps floor"}
   ]
 }

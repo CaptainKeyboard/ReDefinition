@@ -194,8 +194,30 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 FieldVerticalMap t = chart.Stub || ground != null ? terrain : null;
                 built = FieldI1Reader.Build(scratch, t, chart.Stub ? null : ground, field.Types, field.GroundM, chart.Place, a, b, weatherUt, lvM, threads, buffers);
                 pool[slot] = built.Vertical;
+                // GF3: the coarse far level from the same bracket and UT (the back cube; the front one is the renderer's until TakeApply)
+                coarseBackValid = false;
+                if (BuildCoarse && !chart.Stub)
+                {
+                    coarseBack.Build(a, b, weatherUt, chart.Place.RadiusM, field.Types, field.GroundM, ground, threads);
+                    coarseBackRim = coarseBack.RimDifference(scratch, chart.Place, CoarseRimM);
+                    coarseBackValid = true;
+                }
             });
         }
+
+        // GF3 THE COARSE FAR LEVEL (FieldCoarseCube; DESIGN 2.4): built with every generator build in an anchor chart while BuildCoarse is
+        // set (the game host: always; the player's scenes: never), double-buffered (the worker writes the back cube, TakeApply swaps), the
+        // renderer uploads the front one (Coarse, CoarseVersion). CoarseRimM: the rim inside the chart's edge over which the chart blends
+        // into the cube (DESIGN 2.4: 32 km); CoarseRimDifference: the last applied build's mean |chart - cube| there (GF3 Done < 2/255).
+        internal const float CoarseRimM = 32000f;
+        internal volatile bool BuildCoarse;
+        private FieldCoarseCube coarseFront = new FieldCoarseCube(), coarseBack = new FieldCoarseCube();
+        private bool coarseBackValid;
+        private double coarseBackRim = double.NaN;
+        internal FieldCoarseCube Coarse { get; private set; }
+        internal int CoarseVersion { get; private set; }
+        internal double CoarseRimDifference { get; private set; } = double.NaN;
+        internal double CoarseBuildSeconds { get { return Coarse != null ? Coarse.Seconds : double.NaN; } }
 
         private bool applyPending;
 
@@ -233,6 +255,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             built.Vertical.RebindCovers(field.Map);
             field.Vertical = built.Vertical;
             LastBuild = built;
+            // GF3: the build's coarse cube becomes the front one in the same frame as its chart
+            if (coarseBackValid)
+            {
+                FieldCoarseCube c = coarseFront;
+                coarseFront = coarseBack;
+                coarseBack = c;
+                coarseBackValid = false;
+                Coarse = coarseFront;
+                CoarseVersion++;
+                CoarseRimDifference = coarseBackRim;
+            }
             if (jobChart != null && !ReferenceEquals(jobChart, Applied))
             {
                 if (jobChart.Move != FieldChartMove.Reset || !Applied.Stub) ChartMoves++;
@@ -311,6 +344,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void RestoreStub()
         {
             FieldI1Reader.RestoreStub(field.Map, stubRgba);
+            // GF3: the stub has no far level (the coarse cube is the generator's)
+            if (Coarse != null)
+            {
+                Coarse = null;
+                CoarseVersion++;
+            }
             // GF1 (R9): the stub is painted about its own place: its rect and chart come back with it, and the scratch starts from them
             field.Map.OriginXM = stubX0;
             field.Map.OriginYM = stubY0;

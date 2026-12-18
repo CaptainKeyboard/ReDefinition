@@ -190,8 +190,10 @@ namespace ReDefinition.Atmospheres
         internal S0Purpose Purpose;
         internal double PlannedSeconds;
         internal string PlanSource;
-        // SwitchCompare: the probe-switch states measured in turn ("off", "wide", ...)
+        // SwitchCompare: the probe-switch states measured in turn ("off", "wide", ...), and a placement of its own when ViewId is null (pod
+        // latitude / longitude, altitude m, camera pitch deg down, heading deg)
         internal string[] States;
+        internal double PlaceLat = double.NaN, PlaceLon, PlaceAltM, PlacePitchDeg, PlaceHeadingDeg;
 
         internal bool Built
         {
@@ -357,7 +359,12 @@ namespace ReDefinition.Atmospheres
         // margin): the scenes, the host and the generator's I1 as in k20, then per weather pass (natural, then under the overcast force) the
         // switch-compare cells, the host off at the end. Each compare cell: place + settle + per state a switch settle, CompareFrames frames
         // (bounded at 48 fps) and a picture.
-        internal const int CompareFrames = 300;
+        internal const int CompareFrames = 240;
+
+        // [CLAUDE] GF3's poses (DESIGN 4 GF3 Done): V8, the whole planet from 5 000 km (nadir over StubPlace; the camera's pitch 89 deg, KSP's
+        // free camera clamps at the vertical), and the chart's rim from 300 km (over StubPlace, 30 deg down to the east: the rect's east edge,
+        // 512 km from the anchored nadir, lies about there)
+        internal const double V8AltitudeM = 5000000.0, V8PitchDeg = 89.0, RimAltitudeM = 300000.0, RimPitchDeg = 30.0, RimHeadingDeg = 90.0;
 
         internal static double CompareSeconds(int states)
         {
@@ -388,14 +395,34 @@ namespace ReDefinition.Atmospheres
 
         private static void AddCompare(List<S0Cell> list, string suffix)
         {
-            string[] states = { "off", "wide" };
+            // R3 + GF3: today's draw, the shell-wide bound alone, the coarse far level (over the whole shell)
+            string[] states = { "off", "wide", "coarse" };
             foreach (string id in WideViews)
-            {
-                S0Cell c = Cell("r3." + id + suffix, S0CellKind.SwitchCompare, id, "R3", CompareSeconds(states.Length),
-                    "place + settle + per state (" + string.Join(", ", states) + ") a switch settle, " + CompareFrames + " frames at >= 48 fps and a picture");
-                c.States = states;
-                list.Add(c);
-            }
+                list.Add(Compare("r3." + id + suffix, id, "R3/GF3", states));
+            string[] gf3 = { "off", "coarse" };
+            S0Cell v8 = Compare("gf3.v8_5000km" + suffix, null, "GF3", gf3);
+            Placed(v8, V8AltitudeM, V8PitchDeg, 0.0);
+            list.Add(v8);
+            S0Cell rim = Compare("gf3.rim_300km" + suffix, null, "GF3", gf3);
+            Placed(rim, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            list.Add(rim);
+        }
+
+        private static S0Cell Compare(string id, string view, string owner, string[] states)
+        {
+            S0Cell c = Cell(id, S0CellKind.SwitchCompare, view, owner, CompareSeconds(states.Length),
+                "place + settle + per state (" + string.Join(", ", states) + ") a switch settle, " + CompareFrames + " frames at >= 48 fps and a picture");
+            c.States = states;
+            return c;
+        }
+
+        private static void Placed(S0Cell c, double altM, double pitchDeg, double headingDeg)
+        {
+            c.PlaceLat = Sites.StubPlace.LatitudeDeg;
+            c.PlaceLon = Sites.StubPlace.LongitudeDeg;
+            c.PlaceAltM = altM;
+            c.PlacePitchDeg = pitchDeg;
+            c.PlaceHeadingDeg = headingDeg;
         }
 
         private static void AddFollowPlaces(List<S0Cell> list, string suffix)

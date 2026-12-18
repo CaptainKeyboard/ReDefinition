@@ -536,6 +536,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             TerrainRaster raster = TerrainRasterModule.HomeState != null ? TerrainRasterModule.HomeState.Raster : null;
             FieldI1Reader.Ground ground = raster != null && raster.Heights != null && raster.HEff != null ? new FieldI1Reader.Ground(raster.Heights, raster.HEff, raster.Ocean, stub.Sheet.Sv) : null;
             feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet), ground);
+            // GF3: the coarse far level is built with every generator build (the switch CoarseLevel only decides whether it is drawn)
+            feed.BuildCoarse = true;
             SayInput(feed.Status);
         }
 
@@ -619,6 +621,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // R3 PROBE SWITCH (global-feed DESIGN 5 R3, D-BATCH-1; off by default, never set by the host): the march bound widened to the whole
         // atmosphere shell (FieldHostFrame.WideBound), to measure the shell-wide cost on today's chart before GF3
         internal static volatile bool WideBound;
+        // GF3 PROBE SWITCH (DESIGN 4 GF3; off by default): the coarse far level drawn (FieldHostRenderer.CoarseOn) over the whole shell
+        // (WideBound implied); its rows: whether a full cube is on the GPU, the last applied build's mean |chart - cube| in the rim (Done
+        // < 2/255) and the cube's build seconds on the worker
+        internal static volatile bool CoarseLevel;
+        internal static bool CoarseReady { get; private set; }
+        internal static double CoarseRimDifference { get; private set; } = double.NaN;
+        internal static double CoarseBuildSeconds { get; private set; } = double.NaN;
 
         // the star the field is lit by (GameGlobals.StarOf of the home body; D-LIGHT-SRC-1)
         internal static string StarName { get; private set; } = "";
@@ -1213,8 +1222,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     DisplayHeight = Screen.height,
                     RenderUt = Planetarium.GetUniversalTime(),
                 };
-                // R3 (D-BATCH-1): the test DLL's shell-wide bound switch
-                frameCore.WideBound = WideBound;
+                // R3 (D-BATCH-1): the test DLL's shell-wide bound switch; GF3: the coarse far level draws over the whole shell
+                frameCore.WideBound = WideBound || CoarseLevel;
+                renderer.CoarseOn = CoarseLevel;
+                if (feed != null) renderer.SetCoarse(feed.Coarse, feed.CoarseVersion);
+                else renderer.SetCoarse(null, -2);
+                CoarseReady = renderer.CoarseReady;
+                CoarseRimDifference = feed != null ? feed.CoarseRimDifference : double.NaN;
+                CoarseBuildSeconds = feed != null ? feed.CoarseBuildSeconds : double.NaN;
                 HostFrame f = frameCore.Step(pose);
                 NadirOf(pose, f);
                 Action<HostPose, HostFrame> tap = PoseTap;

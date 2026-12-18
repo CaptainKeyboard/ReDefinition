@@ -470,6 +470,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
+            BindCoarse();
             // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
             vertApplied = !(VerticalMapOn && f.Vertical != null);
             ApplyVerticalSwitch();
@@ -498,6 +499,88 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
             cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
             BindLight(f);
+        }
+
+        // ---------------------------------------------------------------- GF3 THE COARSE FAR LEVEL (DESIGN 2.4; I1Input.FieldCoarseCube)
+        //
+        // Two Texture2DArrays of 6 slices of G^2 texels (the cube's faces with their gutters): RGBA8 covers, RGBAHalf vertical channels,
+        // bilinear, clamped. A new cube (the feed's front cube after an applied build) is uploaded ONE SLICE PER FRAME (a staging texture's
+        // upload, then a GPU copy into the slice: 12 frames, 266 / 532 KB each), so no frame uploads the whole 4.8 MB; until the first full
+        // upload the level is off (_FsCoarse.x 0). Between two cubes the slices of the old and the new cube may mix for those frames (both
+        // valid far levels of neighbouring builds). CoarseOn (the host: S0FieldHost.CoarseLevel) switches the shader's branch.
+        internal bool CoarseOn;
+        private Texture2DArray coarseMapTex, coarseVertTex;
+        private Texture2D coarseMapStage, coarseVertStage;
+        private I1Input.FieldCoarseCube coarseCube;
+        private int coarseVersion = -1, coarseUploaded = -1, coarseStep;
+        private bool coarseReady;
+
+        // the feed's front cube and its version (null: no far level)
+        internal void SetCoarse(I1Input.FieldCoarseCube cube, int version)
+        {
+            if (version == coarseVersion) return;
+            coarseVersion = version;
+            coarseCube = cube;
+            coarseStep = 0;
+            if (cube == null) coarseReady = false;
+        }
+
+        internal bool CoarseReady { get { return coarseReady; } }
+        internal int CoarseUploads { get; private set; }
+
+        private void BindCoarse()
+        {
+            const int g = I1Input.FieldCoarseCube.G;
+            coarseMapTex = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBA32, false, true)
+                { name = "S0 field coarse map", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            coarseVertTex = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBAHalf, false, true)
+                { name = "S0 field coarse vertical", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            coarseMapStage = new Texture2D(g, g, TextureFormat.RGBA32, false, true) { name = "S0 field coarse map stage" };
+            coarseVertStage = new Texture2D(g, g, TextureFormat.RGBAHalf, false, true) { name = "S0 field coarse vertical stage" };
+            owned.Add(coarseMapTex);
+            owned.Add(coarseVertTex);
+            owned.Add(coarseMapStage);
+            owned.Add(coarseVertStage);
+            foreach (int kern in MapKernels)
+            {
+                cs.SetTexture(kern, "_FsCoarseMap", coarseMapTex);
+                cs.SetTexture(kern, "_FsCoarseVert", coarseVertTex);
+            }
+            coarseReady = false;
+            coarseUploaded = -1;
+            coarseStep = 0;
+            cs.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, g));
+        }
+
+        // One slice of the pending cube per frame (map slices 0..5, then the vertical slices), and the shader's switch.
+        private void CoarseFrame()
+        {
+            if (coarseMapTex == null) return;
+            if (coarseCube != null && coarseUploaded != coarseVersion)
+            {
+                const int faces = I1Input.FieldCoarseCube.Faces, texels = I1Input.FieldCoarseCube.TexelsPerFace;
+                int s = coarseStep;
+                if (s < faces)
+                {
+                    coarseMapStage.SetPixelData(coarseCube.Map, 0, s * texels * 4);
+                    coarseMapStage.Apply(false, false);
+                    Graphics.CopyTexture(coarseMapStage, 0, 0, coarseMapTex, s, 0);
+                }
+                else
+                {
+                    coarseVertStage.SetPixelData(coarseCube.Vert, 0, (s - faces) * texels * 4);
+                    coarseVertStage.Apply(false, false);
+                    Graphics.CopyTexture(coarseVertStage, 0, 0, coarseVertTex, s - faces, 0);
+                }
+                coarseStep++;
+                if (coarseStep >= 2 * faces)
+                {
+                    coarseUploaded = coarseVersion;
+                    coarseReady = true;
+                    CoarseUploads++;
+                }
+            }
+            SetCs("_FsCoarse", new Vector4(CoarseOn && coarseReady ? 1f : 0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
         }
 
         // S0 P17 THE VERTICAL MAP'S TEXTURE (twin Terrain.FieldVerticalMap; CloudDensityField.cginc _FsVert): RGBAHalf on the weather map's
@@ -1089,6 +1172,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (SceneOverride != null) cmd.Blit(SceneOverride, BuiltinRenderTextureType.CameraTarget);
             Upload(f, cam);
             SetSun(f.SunEast, f.SunNorth, f.SunUp);
+            // GF3: one slice of a new coarse cube, the far level's switch
+            CoarseFrame();
             // P17: the map's live switch (a change re-lays the light volume in the new frame)
             ApplyVerticalSwitch();
             // the light volumes' work of this frame (a re-lay fills the other volume; the drawn one stays drawn)
