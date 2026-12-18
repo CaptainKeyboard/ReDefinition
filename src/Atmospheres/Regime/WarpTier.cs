@@ -47,7 +47,7 @@ namespace ReDefinition.Atmospheres.Regime
     internal static class WarpTierTexel
     {
         internal static void Diagnose(Skeleton.Skeleton sk, SkeletonSnapshot snap, double latRad, double lonRad, SkeletonSample scratch, I1Record o,
-            double lvBodyM, I11Force[] forces = null)
+            double lvBodyM, I11Force[] forces = null, CellSteeringPack cells = null)
         {
             SkeletonBody b = sk.Body;
             sk.Sample(snap, latRad, lonRad, scratch, true);
@@ -70,6 +70,8 @@ namespace ReDefinition.Atmospheres.Regime
                 RhLow = rhLow, RhMid = rhMid, RhHigh = rhHigh, Skeleton = scratch, Sv = b.Sv, St = b.St, WFactor = b.WFactor,
                 SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = bw,
                 ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, ForcedDeep = eValue, ForcedDeepWeight = eWeight, Climate = b.Climate,
+                // the state's alive cell list (the same list as the full classes' at that UT, R38; WarpTierFrame.CellPack)
+                Cells = CellSteering.Gather(cells, latRad, lonRad),
             };
             RegimeDiagnosis.Diagnose(ref x, o);
         }
@@ -111,6 +113,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal readonly float[] Heads = new float[RdfPack.TierHeadFloats];
         internal bool Fits;
         internal int Cells, CellOverflow, Systems;
+        // the alive deep cells packed for the GPU gather and the C# twin (P22 round 2), at the builder's grid
+        internal readonly CellSteeringPack CellPack = new CellSteeringPack();
         // the cyclones and TCs alive at Ut (Advect.Frames; SkeletonSystem.Entity)
         internal readonly List<WeatherEntity> Rotating = new List<WeatherEntity>();
         // CPU ms: the catalogue (SkeletonCatalogue.At), its mass balance (Skeleton.Balance), the GPU pack, the cell and system list
@@ -139,11 +143,15 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly List<long> forget = new List<long>();
         private double latticeMs;
 
-        internal WarpTierBuilder(Skeleton.Skeleton skeleton)
+        // gridN: the texel grid the cell pack's tile index serves (WarpTierGrid n, or L0Cube.N for the full classes' keyframes)
+        internal WarpTierBuilder(Skeleton.Skeleton skeleton, int gridN = WarpTierGrid.DefaultN)
         {
             sk = skeleton ?? throw new ArgumentNullException("skeleton");
             cells = new WeatherCellList(sk, LatticeSnapshot);
+            GridN = gridN;
         }
+
+        internal readonly int GridN;
 
         internal WeatherCellList CellList { get { return cells; } }
         // balanced lattice snapshots built so far
@@ -221,6 +229,7 @@ namespace ReDefinition.Atmospheres.Regime
             double t3 = w.Elapsed.TotalMilliseconds;
             int before = cells.BucketsBuilt;
             cells.At(ut, snap);
+            f.CellPack.Build(cells, sk.Body, GridN, ut);
             cells.Forget(ut);
             ForgetLattice(ut);
             double t4 = w.Elapsed.TotalMilliseconds;
@@ -422,11 +431,12 @@ namespace ReDefinition.Atmospheres.Regime
         private WarpTierFrame ready;
         private Exception failure;
 
-        internal WarpTierWorker(Skeleton.Skeleton sk)
+        // gridN: the texel grid of the frames' cell packs (WarpTierBuilder)
+        internal WarpTierWorker(Skeleton.Skeleton sk, int gridN = WarpTierGrid.DefaultN, string name = "ReDefinition warp tier")
         {
             skeleton = sk ?? throw new ArgumentNullException("sk");
-            builder = new WarpTierBuilder(sk);
-            thread = new Thread(Run) { IsBackground = true, Name = "ReDefinition warp tier" };
+            builder = new WarpTierBuilder(sk, gridN);
+            thread = new Thread(Run) { IsBackground = true, Name = name };
             sk.ClaimOwner(thread);
             thread.Start();
         }

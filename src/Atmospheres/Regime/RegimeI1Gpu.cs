@@ -15,7 +15,7 @@ namespace ReDefinition.Atmospheres.Regime
         internal readonly int Slices, Texels;
         private double keyUt = double.NaN;
         private int buffer = -1, done;
-        private bool packUploaded;
+        private bool packUploaded, cellsUploaded;
 
         internal RegimeSliceSequence(int texels, int slices)
         {
@@ -27,6 +27,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal double KeyUt { get { return keyUt; } }
         internal int Buffer { get { return buffer; } }
         internal bool PackUploaded { get { return packUploaded; } }
+        // the keyframe's packed alive cell list is uploaded (P22 round 2; GeneratorI1Host)
+        internal bool CellsUploaded { get { return cellsUploaded; } }
         internal bool Complete { get { return buffer >= 0 && done >= Slices; } }
 
         internal void Reset()
@@ -35,6 +37,7 @@ namespace ReDefinition.Atmospheres.Regime
             buffer = -1;
             done = 0;
             packUploaded = false;
+            cellsUploaded = false;
         }
 
         // the keyframe to write (a different one restarts the pass)
@@ -45,9 +48,12 @@ namespace ReDefinition.Atmospheres.Regime
             buffer = buf;
             done = 0;
             packUploaded = false;
+            cellsUploaded = false;
         }
 
         internal void PackSent() { packUploaded = true; }
+
+        internal void CellsSent() { cellsUploaded = true; }
 
         // the next slice's texel range (false: complete)
         internal bool Next(out int first, out int count)
@@ -60,6 +66,73 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         internal void Dispatched() { if (done < Slices) done++; }
+    }
+
+    // THE CELL BUFFERS OF A REGIME KERNEL (P22 round 2; I1Regime.cginc RegGatherCells): _RegCells (two float4 per cell, CellSteeringPack.Cells
+    // up to WeatherCellList.Capacity), _RegCellIndex (CellSteeringPack.Index) and _RegCellParams (the body's radius, the grid's texel radius,
+    // the grid's texels per face edge). Empty (no cell steers) until the first Upload. Upload: only a pack that fits (never a cut list).
+    internal sealed class CellSteeringGpu : IDisposable
+    {
+        internal static readonly int IdCells = Shader.PropertyToID("_RegCells"), IdIndex = Shader.PropertyToID("_RegCellIndex"),
+            IdParams = Shader.PropertyToID("_RegCellParams");
+
+        private ComputeBuffer cells, index;
+        private readonly Vector4[] cellV = new Vector4[2 * CellSteeringPack.CellCapacity];
+        private Vector4 parameters;
+        internal readonly int GridN;
+
+        internal CellSteeringGpu(double bodyRadiusM, int gridN)
+        {
+            GridN = gridN;
+            cells = new ComputeBuffer(cellV.Length, 16);
+            index = new ComputeBuffer(CellSteeringPack.IndexLength, 4);
+            cells.SetData(cellV);
+            index.SetData(new uint[CellSteeringPack.IndexLength]);
+            parameters = new Vector4((float)bodyRadiusM, (float)CellSteering.TexelRadiusM(bodyRadiusM, gridN), gridN, 0f);
+        }
+
+        // the cells of the last upload
+        internal int Count { get; private set; }
+        internal double Ut { get; private set; } = double.NaN;
+
+        internal void Upload(CellSteeringPack p)
+        {
+            if (!p.Fits) throw new InvalidOperationException("a cell pack beyond the capacity is never uploaded (the keyframe is refused)");
+            if (p.GridN != GridN) throw new ArgumentException("the cell pack's tile index serves another grid", "p");
+            float[] c = p.Cells;
+            for (int i = 0; i < 2 * p.Count; i++) cellV[i] = new Vector4(c[4 * i], c[4 * i + 1], c[4 * i + 2], c[4 * i + 3]);
+            if (p.Count > 0) cells.SetData(cellV, 0, 0, 2 * p.Count);
+            index.SetData(p.Index, 0, 0, CellSteeringPack.Tiles + 1 + p.Items);
+            parameters = new Vector4((float)p.BodyRadiusM, (float)p.TexelRadiusM, p.GridN, 0f);
+            Count = p.Count;
+            Ut = p.Ut;
+        }
+
+        // no cell steers (an empty index)
+        internal void Clear(double ut)
+        {
+            index.SetData(EmptyStarts, 0, 0, EmptyStarts.Length);
+            Count = 0;
+            Ut = ut;
+        }
+
+        private static readonly uint[] EmptyStarts = new uint[CellSteeringPack.Tiles + 1];
+
+        internal void Bind(CommandBuffer cb, ComputeShader cs, int kernel)
+        {
+            cb.SetComputeBufferParam(cs, kernel, IdCells, cells);
+            cb.SetComputeBufferParam(cs, kernel, IdIndex, index);
+            cb.SetComputeVectorParam(cs, IdParams, parameters);
+        }
+
+        internal long Bytes { get { return (long)cells.count * cells.stride + (long)index.count * index.stride; } }
+
+        public void Dispose()
+        {
+            if (cells != null) cells.Release();
+            if (index != null) index.Release();
+            cells = index = null;
+        }
     }
 
     // THE GPU HOST OF THE REGIME PASS (S0 P20b; D-P20-1; ReDefinitionAtmospheresRegime.compute): the I1 keyframe buffers (RdfKeyframePlan.Held
@@ -190,6 +263,17 @@ namespace ReDefinition.Atmospheres.Regime
             columnTop = (float)b.Column.TopE;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
                 i1[k] = new ComputeBuffer((int)(I1Layout.KeyframeBytes() / 4), 4, ComputeBufferType.Raw);
+            Cells = new CellSteeringGpu(b.RadiusM, L0Cube.N);
+        }
+
+        // the keyframe's steered deep cells (P22 round 2; empty until UploadCells)
+        internal readonly CellSteeringGpu Cells;
+
+        // the keyframe's packed alive cell list (GeneratorI1Host: only a pack that fits; the keyframe is refused otherwise)
+        internal void UploadCells(CellSteeringPack p)
+        {
+            Cells.Upload(p);
+            Sequence.CellsSent();
         }
 
         // the I1 keyframe of a buffer (ByteAddressBuffer, I1Record.cginc's layout)
@@ -200,7 +284,7 @@ namespace ReDefinition.Atmospheres.Regime
             get
             {
                 // the shared tables count with the RDF host (once)
-                long n = (long)slot.count * slot.stride + (long)latLon.count * latLon.stride;
+                long n = (long)slot.count * slot.stride + (long)latLon.count * latLon.stride + Cells.Bytes;
                 if (ownsTables)
                     n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
@@ -257,6 +341,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
             cb.SetComputeBufferParam(cs, kernel, IdRh, rh);
             cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Sequence.Buffer]);
+            Cells.Bind(cb, cs, kernel);
             cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
             if (AfterDispatch != null) AfterDispatch(cb);
             Graphics.ExecuteCommandBuffer(cb);
@@ -309,6 +394,7 @@ namespace ReDefinition.Atmospheres.Regime
             for (int k = 0; k < i1.Length; k++)
                 if (i1[k] != null) i1[k].Release();
             slot = latLon = water = heff = column = columnAxes = columnCells = null;
+            Cells.Dispose();
             cb.Release();
         }
     }

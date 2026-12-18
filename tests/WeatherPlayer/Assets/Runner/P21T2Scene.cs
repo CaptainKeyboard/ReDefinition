@@ -490,7 +490,9 @@ namespace ReDefinition.WeatherPlayer
                         {
                             int tx = texels[i];
                             var rec = new I1Record();
-                            WarpTierTexel.Diagnose(sk, snap, ll[2 * tx], ll[2 * tx + 1], sc, rec, lv);
+                            // P22 round 2: the frame's alive cells, as uploaded (WarpTierGpu.Upload; none if the pack did not fit)
+                            WarpTierTexel.Diagnose(sk, snap, ll[2 * tx], ll[2 * tx + 1], sc, rec, lv, null,
+                                lastFrame.CellPack.Fits && lastFrame.CellPack.GridN == gp.GridN ? lastFrame.CellPack : null);
                             var tmp = new byte[I1Layout.StrideBytes];
                             I1Layout.Pack(rec, tmp, 0);
                             refQ[i] = I1Layout.Unpack(tmp, 0);

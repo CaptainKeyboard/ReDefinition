@@ -33,7 +33,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             internal int[] Texel;
             internal double[] Dbl, Flt, Half; // RH per (key x PerKey + i) x 3 + level
             internal I1Record[] RecDbl, RecFlt, RecHalf;
-            internal double[][] RateDbl; // in-cloud rates per genus of RecDbl
+            internal RainParts[] RateDbl; // the rain breakdown (in-cloud rates per genus) of RecDbl
         }
 
         private static Fixture fixture;
@@ -57,7 +57,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 f.RecDbl = new I1Record[n];
                 f.RecFlt = new I1Record[n];
                 f.RecHalf = new I1Record[n];
-                f.RateDbl = new double[n][];
+                f.RateDbl = new RainParts[n];
                 var rng = new Random(2020);
                 for (int i = 0; i < n; i++) f.Texel[i] = rng.Next(L0Cube.Count);
                 for (int k = 0; k < KeyCount; k++)
@@ -91,7 +91,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                         f.RecDbl[i] = new I1Record();
                         f.RecFlt[i] = new I1Record();
                         f.RecHalf[i] = new I1Record();
-                        f.RateDbl[i] = new double[10];
+                        f.RateDbl[i] = new RainParts();
                         RegimeTexel.Diagnose(s, snap, lat, lon, f.Dbl[i * 3], f.Dbl[i * 3 + 1], f.Dbl[i * 3 + 2], scratch, f.RecDbl[i], lv, f.RateDbl[i]);
                         RegimeTexel.Diagnose(s, snap, lat, lon, f.Flt[i * 3], f.Flt[i * 3 + 1], f.Flt[i * 3 + 2], scratch, f.RecFlt[i], lv);
                         RegimeTexel.Diagnose(s, snap, lat, lon, f.Half[i * 3], f.Half[i * 3 + 1], f.Half[i * 3 + 2], scratch, f.RecHalf[i], lv);

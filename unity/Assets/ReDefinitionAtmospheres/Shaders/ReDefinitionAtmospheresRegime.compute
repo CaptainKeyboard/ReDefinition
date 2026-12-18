@@ -4,7 +4,9 @@
 //   RegimeI1   item = grid-L0 texel _RegDispatch.x + i (i < _RegDispatch.y): the skeleton sampled EXACTLY at the texel centre from the packed
 //              keyframe snapshot in _RdfSlots slot 0 (with its TCs; D-REAL-1: not from the 64^2 rasters), the RDF arrival RH of the keyframe
 //              (RdfGridGpu's output, x low / y mid / z high), P11's raster, the climatological steering as u_p; the diagnosis; the I1 record
-//              (I1Layout, 120 B stride) to _RegI1. Total cover by the shared column rule I1ColumnCover (D-P20-2 (2); gate G4).
+//              (I1Layout, 120 B stride) to _RegI1. Total cover by the shared column rule I1ColumnCover (D-P20-2 (2); gate G4). The
+//              keyframe's alive deep cells steer the texel (P22 round 2): RegGatherCells over the items of the texel's 16 x 16 tile
+//              (_RegCells / _RegCellIndex, CellSteeringPack); the warp tier the same with its state's list at its grid (_RegCellParams.z).
 //   RegimeColumnCover  item i < _RegDispatch.y: I1ColumnCover of the 30 floats _RegColumnIn[30 i ..] (amount[10], base[10], top[10], body m)
 //              with the decorrelation length _RegParams.x -> _RegColumnOut[i]. The column rule's GPU parity row (gate G4, D-P20-2 (3)) feeds it
 //              the double reference's amounts and heights, so only the HLSL rule itself is compared.
@@ -50,7 +52,7 @@ void RegimeI1(uint3 id : SV_DispatchThreadID)
     float2 weights;
     RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s, dForce, weights);
     RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, naturalRh, dForce, weights, s, RDF_B(2), RDF_B(5),
-        RDF_B(4), RdfSteering(lat), _RegParams.x);
+        RDF_B(4), RdfSteering(lat), _RegParams.x, RegGatherCells(pv, RegCellTile(t, RDF_CUBE_N)));
     RegStore(_RegI1, t, r);
 }
 
@@ -87,7 +89,8 @@ void WarpTierI1(uint3 id : SV_DispatchThreadID)
     float4 dForce = float4(0.0, 0.0, 0.0, 0.0);
     float2 weights;
     RegApplyForces(pv, RDF_B(0), wf, rh, s, dForce, weights);
-    RegRecord r = RegDiagnose(lat, water, heff, rh, naturalRh, dForce, weights, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x);
+    RegRecord r = RegDiagnose(lat, water, heff, rh, naturalRh, dForce, weights, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x,
+        RegGatherCells(pv, RegCellTile(t, (uint)_RegCellParams.z)));
     RegStore(_WarpI1, t, r);
 }
 

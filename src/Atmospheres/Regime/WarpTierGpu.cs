@@ -115,7 +115,11 @@ namespace ReDefinition.Atmospheres.Regime
             columnGrid = RdfGridGpu.ColumnGrid(b);
             columnEnds = RdfGridGpu.ColumnEnds(b);
             for (int k = 0; k < buffers; k++) i1[k] = new ComputeBuffer((int)((long)Texels * I1Layout.StrideBytes / 4), 4, ComputeBufferType.Raw);
+            Cells = new CellSteeringGpu(b.RadiusM, gridN);
         }
+
+        // the uploaded state's steered deep cells (P22 round 2; WarpTierFrame.CellPack at the tier grid)
+        internal readonly CellSteeringGpu Cells;
 
         internal ComputeBuffer I1 { get { return i1[Target]; } }
         internal ComputeBuffer I1Of(int buffer) { return i1[buffer]; }
@@ -125,7 +129,7 @@ namespace ReDefinition.Atmospheres.Regime
             get
             {
                 // the shared tables count with the RDF host (once)
-                long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length;
+                long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length + Cells.Bytes;
                 if (ownsTables)
                     n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
@@ -142,6 +146,9 @@ namespace ReDefinition.Atmospheres.Regime
             float[] h = f.Heads;
             for (int i = 0; i < headV.Length; i++) headV[i] = new Vector4(h[4 * i], h[4 * i + 1], h[4 * i + 2], h[4 * i + 3]);
             heads.SetData(headV);
+            // the state's alive cells (a list beyond the capacity steers nothing and is counted: WarpTierHost.CellOverflowFrames)
+            if (f.CellPack.Fits && f.CellPack.GridN == GridN) Cells.Upload(f.CellPack);
+            else Cells.Clear(f.Ut);
             Ut = f.Ut;
         }
 
@@ -197,6 +204,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
             cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Target]);
+            Cells.Bind(cb, cs, kernel);
             cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
             if (AfterDispatch != null) AfterDispatch(cb);
             Graphics.ExecuteCommandBuffer(cb);
@@ -211,6 +219,7 @@ namespace ReDefinition.Atmospheres.Regime
             for (int k = 0; k < i1.Length; k++)
                 if (i1[k] != null) i1[k].Release();
             slot = heads = latLon = water = heff = column = columnAxes = columnCells = null;
+            Cells.Dispose();
             cb.Release();
         }
     }
@@ -257,7 +266,7 @@ namespace ReDefinition.Atmospheres.Regime
             Slices = Math.Max(1, slices);
             Plan = new WarpTierPlan(Slices);
             workerSkeleton = new Skeleton.Skeleton(body);
-            worker = new WarpTierWorker(workerSkeleton) { Prefetching = false };
+            worker = new WarpTierWorker(workerSkeleton, gridN) { Prefetching = false };
             try
             {
                 Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null);

@@ -347,6 +347,24 @@ namespace ReDefinition.WeatherPlayer
                     var texels = new int[n];
                     for (int i = 0; i < n; i++) texels[i] = rng.Next(L0Cube.Count);
                     SkeletonSnapshot snap = sk.At(keyUt);
+                    // P22 round 2: the keyframe's alive cell list (pure in (body, seed, UT): the same bits as the host's cell worker) for the
+                    // CPU twin; the first texels sit on alive deep cells ("cell within reach" rows)
+                    var cellList = new WeatherCellList(sk);
+                    cellList.At(keyUt, snap);
+                    var keyCells = new CellSteeringPack();
+                    keyCells.Build(cellList, body, L0Cube.N, keyUt);
+                    Sink.Info("i1.cells.alive_deep", keyCells.Count);
+                    Sink.Info("i1.cells.list_overflow", keyCells.ListOverflow + keyCells.ItemOverflow);
+                    Sink.Info("i1.cells.key_waits", host.KeyCellWaits);
+                    Sink.Info("i1.cells.key_overflows", host.KeyCellOverflows);
+                    int onCells = 0;
+                    for (int ci = 0; ci < cellList.Count && onCells < n / 4; ci++)
+                    {
+                        WeatherCell wc = cellList.Cells[ci];
+                        if (wc.Kind != WeatherCellKind.DeepCell || !(wc.Stage > 0.3)) continue;
+                        texels[onCells++] = L0Cube.TexelAt(wc.LatRad * 180.0 / Math.PI, wc.LonRad * 180.0 / Math.PI);
+                    }
+                    Sink.Info("i1.cells.parity_texels_on_cells", onCells);
                     var refQ = new I1Record[n];
                     var refD = new I1Record[n];
                     Parallel.For(0, n, () => new SkeletonSample(), (i, st, sc) =>
@@ -354,7 +372,8 @@ namespace ReDefinition.WeatherPlayer
                         int tx = texels[i];
                         Vector4 r = rh[tx];
                         var rec = new I1Record();
-                        RegimeTexel.Diagnose(sk, snap, ll[2 * tx], ll[2 * tx + 1], Clamp01(r.x), Clamp01(r.y), Clamp01(r.z), sc, rec, lv);
+                        RegimeTexel.Diagnose(sk, snap, ll[2 * tx], ll[2 * tx + 1], Clamp01(r.x), Clamp01(r.y), Clamp01(r.z), sc, rec, lv,
+                            cells: keyCells);
                         var tmp = new byte[I1Layout.StrideBytes];
                         I1Layout.Pack(rec, tmp, 0);
                         refQ[i] = I1Layout.Unpack(tmp, 0);

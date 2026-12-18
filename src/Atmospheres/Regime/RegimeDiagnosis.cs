@@ -30,6 +30,17 @@ namespace ReDefinition.Atmospheres.Regime
         internal ClimateTable Climate;
         // the body's I6 generator record (D-MOD-1: column G2, condensable and air G3; SkeletonBody.RequiredWeather)
         internal BodyWeather Weather;
+        // the steered deep cells at the texel (CellSteering.Gather of the keyframe's alive list; zeros without cells)
+        internal CellSteer Cells;
+    }
+
+    // THE RAIN BREAKDOWN of one texel (the raining area's inputs, P20a R2 F3): the in-cloud rate per genus (Cb: the ORGANISED share's, the
+    // only Cb share that rains besides the steered cells), the raining Cb share (organised) and the steered cells' raining area at
+    // CellSteering.RainThresholdMmH.
+    internal sealed class RainParts
+    {
+        internal readonly double[] InCloudRate = new double[I1Layout.Genera];
+        internal double CbShare, CellArea;
     }
 
     // THE REGIME DIAGNOSIS (S0-PLAN P20 Out "10 genera amount / base / top / tau_E, precipitation with rain / snow fraction, fog"; P2-v4 4.0
@@ -49,8 +60,10 @@ namespace ReDefinition.Atmospheres.Regime
     //     low -> Cb (free convection by CAPE and mid moisture; organised by the skeleton's MCS / squall / TC ascent); the low closure's rest
     //     -> Cu (decoupled share D) / St / Sc (coupled share, St by EIS).
     //  4. heights (EWH11 bases for the low genera), tau_E (HRW01 means), total cover by the shared overlap rule (OverlapRule).
-    //  5. precipitation: stratiform condensation of the Ns ascent + Cb / Cu congestus in-cloud rates + Sc / St drizzle; type by Bourgouin's
-    //     area method on the column; convective fraction.
+    //  5. precipitation (P22 round 2, D-P22-R2-1/-2): Ns (its whole share rains; R21's condensation with the ascent closed on Earth) +
+    //     organised Cb (Schumacher and Houze 2003's convective rate) + the steered deep cells (cores and stratiform rings; free Cb does not
+    //     rain) + Cu (Snodgrass et al. 2009's share of the evaporation, over water) + Sc / St drizzle; type by Bourgouin's area method on
+    //     the column; convective fraction.
     //  6. fog (advection, frontal, radiation), regime scalars.
     internal static class RegimeDiagnosis
     {
@@ -488,6 +501,8 @@ namespace ReDefinition.Atmospheres.Regime
         {
             internal BodyWeather W;
             internal double LatRad, HE, T0K, TAnomK, WarmFront, ZiE, Z0E, ZLclE, QBl, QFt, AlphaQ, Decoupled;
+            // the bulk latent heat flux (W/m2) of the coupling criterion; E = Lhf / L_v is the regime's own evaporation (the Cu rain law)
+            internal double Lhf;
 
             // q_t (kg/kg) at zE (reference m above sea level)
             internal double Q(double zE)
@@ -527,6 +542,7 @@ namespace ReDefinition.Atmospheres.Regime
             double p0 = PressureHpa(w, latRad, hE);
             double lhf = p0 * 100.0 / (w.Composition.Rd * t0K) * w.Condensable.LatentHeatJKg * R.BulkCe * windE
                          * Math.Max(0.0, R.SeaQsFactor * QsRef(w, t0K, p0) - c.QBl);
+            c.Lhf = lhf;
             c.Decoupled = Smooth(R.LhfCoupledW, R.LhfDecoupledW, lhf) * (1.0 - forcedDWeight) + forcedD;
             c.AlphaQ = R.AlphaQCoupled + (R.AlphaQDecoupled - R.AlphaQCoupled) * c.Decoupled;
             return c;
@@ -538,17 +554,30 @@ namespace ReDefinition.Atmospheres.Regime
         // threshold): the union of the shares of the genera whose IN-CLOUD rate reaches the threshold. Within a level the shares are
         // disjoint (added), across the stratiform level, Cu and Cb independent (random): 1 - (1 - Cb)(1 - Cu)(1 - (Ns + Sc + St)), each term
         // only where its in-cloud rate >= threshold. NOT the texel mean rate (round 1 counted a texel with 3 % Cb at 10 mm/h as wholly
-        // raining).
-        internal static double RainArea(float[] amount, double[] inCloudRate, double thresholdMmH)
+        // raining). P22 round 2: the Cb term is the raining (organised) Cb share cbShare, and the steered cells' raining area (cores and
+        // stratiform rings at CellSteering.RainThresholdMmH; independent of the genera, random) joins the union.
+        internal static double RainArea(float[] amount, double[] inCloudRate, double thresholdMmH, double cbShare, double cellArea)
         {
             double strat = 0.0;
             foreach (int g in new[] { Ns, Sc, St })
                 if (inCloudRate[g] >= thresholdMmH) strat += amount[g];
-            double cb = inCloudRate[Cb] >= thresholdMmH ? amount[Cb] : 0.0, cu = inCloudRate[Cu] >= thresholdMmH ? amount[Cu] : 0.0;
-            return 1.0 - (1.0 - Clamp01(cb)) * (1.0 - Clamp01(cu)) * (1.0 - Clamp01(strat));
+            double cb = inCloudRate[Cb] >= thresholdMmH ? cbShare : 0.0, cu = inCloudRate[Cu] >= thresholdMmH ? amount[Cu] : 0.0;
+            return 1.0 - (1.0 - Clamp01(cb)) * (1.0 - Clamp01(cu)) * (1.0 - Clamp01(strat)) * (1.0 - Clamp01(cellArea));
         }
 
-        internal static void Diagnose(ref RegimeInput x, I1Record o, double[] inCloudRate = null)
+        // ... with every Cb share raining at inCloudRate[Cb] and no cells
+        internal static double RainArea(float[] amount, double[] inCloudRate, double thresholdMmH)
+        {
+            return RainArea(amount, inCloudRate, thresholdMmH, amount[Cb], 0.0);
+        }
+
+        // ... of a diagnosed texel (the cells' area is counted at CellSteering.RainThresholdMmH)
+        internal static double RainArea(float[] amount, RainParts p, double thresholdMmH)
+        {
+            return RainArea(amount, p.InCloudRate, thresholdMmH, p.CbShare, p.CellArea);
+        }
+
+        internal static void Diagnose(ref RegimeInput x, I1Record o, RainParts rain = null)
         {
             SkeletonSample s = x.Skeleton;
             double lat = x.LatRad, water = Clamp01(x.Water);
@@ -579,7 +608,6 @@ namespace ReDefinition.Atmospheres.Regime
             double ziArr = ct.ZiE(lat, water);
             double z1 = RdfReference.ArrivalHeightE(1, hE, ziArr), z2 = RdfReference.ArrivalHeightE(2, hE, ziArr);
             double rCol = ColumnRh(c, lat, tAnom, warmFront, hE, bl.Z0E, z1, z2, x.RhLow, x.RhMid, x.RhHigh);
-            double moistMid = DeepMoisture(rCol);
 
             // ---- 2. level fractions (P21C): ONE closure on the box ratio q_t / q_s,ref; low on the boundary-layer column
             // evaluated at the low level's height h + 1 km, or at the BL top where the layer is shallower (P21C-A2 fix 1: continuous in z_i;
@@ -647,6 +675,8 @@ namespace ReDefinition.Atmospheres.Regime
                 cb = cbOrg * (1.0 - cuShare) + cbFree * (1.0 - cbOrg);
                 cbOrg *= 1.0 - cuShare;
             }
+            // OPTION A' (P22 round 2, D-P22-R2-1): the Cb amount floored at the steered cells' core share (rain under cloud in the one field)
+            cb = Math.Max(cb, Clamp01(x.Cells.Core));
 
             double ns = Math.Min(fM, fL) * Smooth(0.0, R.WNsE, wM);
             double asA = (fM - ns) * Smooth(0.0, R.WSheetE, wM);
@@ -693,7 +723,9 @@ namespace ReDefinition.Atmospheres.Regime
             baseE[Cu] = hE + Lerp(R.CuBaseLand, R.CuBaseOcean, water);
             topE[Cu] = baseE[Cu] + R.CuDepthMinE + R.CuDepthSpanE * Smooth(-R.ShallowSpanK, R.ShallowSpanK, bIndex);
             baseE[Cb] = hE + Lerp(R.CbBaseLand, R.CbBaseOcean, water);
-            topE[Cb] = Math.Min(RdfReference.TropopauseE, Math.Max(baseE[Cb] + 1000.0, R.CbTopMinE + R.CbTopSpanE * Math.Max(deepTop, cbOrg / R.CbOrgMax)));
+            // the Cb top: at least the top of a steered cell whose core reaches the texel (P22 round 2)
+            topE[Cb] = Math.Min(RdfReference.TropopauseE, Math.Max(Math.Max(baseE[Cb] + 1000.0, R.CbTopMinE + R.CbTopSpanE * Math.Max(deepTop, cbOrg / R.CbOrgMax)),
+                x.Cells.TopM * x.Sv));
             baseE[Ns] = hE + R.NsBaseE;
             topE[Ns] = Math.Max(R.NsTopE, baseE[Ns] + 2000.0);
             SetLayer(baseE, topE, Ac, R.AcBaseE, R.AcTopE, clear);
@@ -720,23 +752,29 @@ namespace ReDefinition.Atmospheres.Regime
             }
             double total = OverlapRule.ColumnCoverRef(am, bb, tb, x.LvBodyM);
 
-            // ---- 5. precipitation (mm/h, real)
-            double pNs = PressureHpa(c, lat, baseE[Ns]), pNt = PressureHpa(c, lat, topE[Ns]);
-            double dq = Math.Max(0.0, Qs(c, ColumnT(c, lat, baseE[Ns], tAnom, warmFront), pNs) - Qs(c, ColumnT(c, lat, topE[Ns], tAnom, warmFront), pNt));
-            // in-cloud rates per genus (mm/h inside the genus' share; the texel mean is the amount-weighted sum)
-            double rNs = R.EffStrat * R.AirDensity0 * dq * Math.Max(0.0, wM) * 3600.0;
-            double rCb = R.CbRainMmH * moistMid, rCu = R.CuShowerMmH * deep, rDr = R.DrizzleMmH * wetLow;
-            if (inCloudRate != null)
+            // ---- 5. precipitation (mm/h, real; P22 round 2, RegimeReference "precipitation")
+            // Ns: R21's condensation of the body's own column, the ascent bridged by NsAscentK; the whole Ns share rains (WMO)
+            // in-cloud rates per genus (mm/h inside the raining share)
+            double rNs = NsRainMmH(c, lat, baseE[Ns], topE[Ns], tAnom, warmFront);
+            // organised Cb: Schumacher and Houze 2003's convective rate of the texel's surface; free Cb does not rain (the steered cells do)
+            double rCb = ConvRainMmH(water);
+            // Cu (texel mean): eps x E x the cumuliform share of the low cloud
+            double pCu = CuRainMmH(water, bl.Lhf, c.Condensable.LatentHeatJKg, amount[Cu], amount[Sc], amount[St]);
+            double rCu = amount[Cu] > 0f ? pCu / amount[Cu] : 0.0, rDr = R.DrizzleMmH * wetLow;
+            if (rain != null)
             {
+                double[] inCloudRate = rain.InCloudRate;
                 Array.Clear(inCloudRate, 0, inCloudRate.Length);
                 inCloudRate[Ns] = amount[Ns] > 0f ? rNs : 0.0;
-                inCloudRate[Cb] = amount[Cb] > 0f ? rCb : 0.0;
-                inCloudRate[Cu] = amount[Cu] > 0f ? rCu : 0.0;
+                inCloudRate[Cb] = cbOrg > 0.0 ? rCb : 0.0;
+                inCloudRate[Cu] = rCu;
                 inCloudRate[Sc] = amount[Sc] > 0f ? rDr : 0.0;
                 inCloudRate[St] = amount[St] > 0f ? rDr : 0.0;
+                rain.CbShare = cbOrg;
+                rain.CellArea = Clamp01(x.Cells.RainArea);
             }
-            double pStrat = rNs * amount[Ns];
-            double pConv = amount[Cb] * rCb + amount[Cu] * rCu;
+            double pStrat = rNs * amount[Ns] + x.Cells.StratMmH;
+            double pConv = cbOrg * rCb + x.Cells.ConvMmH + pCu;
             double pDriz = (amount[Sc] + amount[St]) * rDr;
             double rate = pStrat + pConv + pDriz;
             double rainF = 0.0, snowF = 0.0, sleetF = 0.0;
@@ -786,6 +824,30 @@ namespace ReDefinition.Atmospheres.Regime
             o["organisation"] = cb > 1e-9 ? (float)Clamp01(cbOrg / cb) : 0f;
             o["cirrus_origin"] = ci > 1e-9 ? (float)Clamp01(anvil / ci) : 0f;
             o["deformation_axis"] = (float)Clamp01(x.DeformationAxis);
+        }
+
+        // ---------------------------------------------------------------- the rain laws (P22 round 2; RegimeReference "precipitation")
+
+        // THE Ns IN-CLOUD RATE (mm/h): R21's condensation of the body's own column between the Ns base and top (reference m above sea
+        // level), r = NsAscentK x rho(the layer's middle) x (q_s(base) - q_s(top))+ x 3 600 (kg m-2 s-1 = mm/s)
+        internal static double NsRainMmH(BodyWeather c, double latRad, double baseE, double topE, double tAnomK, double warmFront)
+        {
+            double pNs = PressureHpa(c, latRad, baseE), pNt = PressureHpa(c, latRad, topE);
+            double dq = Math.Max(0.0, Qs(c, ColumnT(c, latRad, baseE, tAnomK, warmFront), pNs) - Qs(c, ColumnT(c, latRad, topE, tAnomK, warmFront), pNt));
+            double zNm = 0.5 * (baseE + topE);
+            double rho = PressureHpa(c, latRad, zNm) * 100.0 / (c.Composition.Rd * ColumnT(c, latRad, zNm, tAnomK, warmFront));
+            return R.NsAscentK * rho * dq * 3600.0;
+        }
+
+        // THE CONVECTIVE CONDITIONAL RATE (mm/h) of a surface with water share `water` (Schumacher and Houze 2003 Table 1, linear in water)
+        internal static double ConvRainMmH(double water) { return Lerp(R.ConvRainLandMmH, R.ConvRainOceanMmH, Clamp01(water)); }
+
+        // THE Cu RAIN (texel mean, mm/h): eps(water) x E x Cu / (Cu + Sc + St), E = lhf / L_v x 3 600 (the regime's bulk evaporation)
+        internal static double CuRainMmH(double water, double lhfW, double latentHeatJKg, float cu, float sc, float st)
+        {
+            double evapMmH = lhfW / latentHeatJKg * 3600.0;
+            double lowCloud = (double)cu + sc + st;
+            return Lerp(R.CuRainEffLand, R.CuRainEffOcean, Clamp01(water)) * evapMmH * (lowCloud > 0.0 ? cu / lowCloud : 0.0);
         }
 
         private static void SetLayer(double[] b, double[] t, int g, double baseE, double topE, double clear)

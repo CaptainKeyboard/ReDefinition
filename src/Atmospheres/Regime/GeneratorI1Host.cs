@@ -31,6 +31,20 @@ namespace ReDefinition.Atmospheres.Regime
         internal int KeyframesReady { get; private set; }
         internal int KeyPackWaits { get; private set; }
         internal int KeyPackOverflows { get; private set; }
+        // THE CELL ROWS (P22 round 2, D-P20-3 (2) "an overflow row"): frames that waited for the keyframe's alive cell list, and the
+        // keyframes REFUSED because their list (cells and systems) exceeded WeatherCellList.Capacity or its tile index exceeded
+        // CellSteeringPack.ItemCapacity (never a cut list; the plan holds the last ready bracket, as for KeyPackFits)
+        internal int KeyCellWaits { get; private set; }
+        internal int KeyCellOverflows { get; private set; }
+        // the alive deep cells of the last refused keyframe's list (its overflow and item overflow), information
+        internal int LastCellOverflow { get; private set; }
+
+        // the keyframe's alive cell list (P22 round 2; P2-v4 4.0 point 4: identical in every class): built off the main thread by a worker
+        // that owns its own Skeleton of the body (the sole-owner rule), a frame per key UT (WarpTierBuilder: the snapshot at the key UT, the
+        // list WeatherCellList.At, its pack at grid L0)
+        private readonly WarpTierWorker cellWorker;
+        private WarpTierFrame cellFrame;
+        private double cellRequested = double.NaN, cellRefusedUt = double.NaN;
         internal int SnapshotsBuilt { get { return worker.Built; } }
         internal int PackOverflows { get { return Rdf.PackOverflows; } }
         // the last frame's dispatch: 0 none, 1 RDF, 2 regime
@@ -51,13 +65,39 @@ namespace ReDefinition.Atmospheres.Regime
                 // CLEAN-1: the regime pass reads the RDF host's upload of the body's tables (one copy; the RDF host releases them, after
                 // the regime pass in Dispose)
                 Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf);
+                cellWorker = new WarpTierWorker(new Skeleton.Skeleton(body), ReDefinition.Atmospheres.BodyParameters.L0Cube.N, "ReDefinition key cells")
+                    { Prefetching = false };
             }
             catch
             {
+                if (Regime != null) Regime.Dispose();
                 if (Rdf != null) Rdf.Dispose();
                 worker.Dispose();
                 throw;
             }
+        }
+
+        // the alive cell list of the keyframe at keyUt is in cellFrame (true), or asked for (false)
+        private bool KeyCellsReady(double keyUt)
+        {
+            if (cellFrame != null && cellFrame.Ut == keyUt) return true;
+            WarpTierFrame f;
+            while (cellWorker.TryTake(out f))
+            {
+                if (f.Ut == keyUt)
+                {
+                    if (cellFrame != null) cellWorker.Recycle(cellFrame);
+                    cellFrame = f;
+                }
+                else cellWorker.Recycle(f);
+            }
+            if (cellFrame != null && cellFrame.Ut == keyUt) return true;
+            if (!(cellRequested == keyUt))
+            {
+                cellWorker.Request(keyUt);
+                cellRequested = keyUt;
+            }
+            return false;
         }
 
         internal double VramMb { get { return Rdf.VramMb + Regime.VramMb; } }
@@ -75,6 +115,8 @@ namespace ReDefinition.Atmospheres.Regime
             Plan.Reset();
             Rdf.Reset();
             Regime.Sequence.Reset();
+            cellWorker.Clear();
+            cellRequested = double.NaN;
         }
 
         // ONE FRAME from I12's record
@@ -88,6 +130,12 @@ namespace ReDefinition.Atmospheres.Regime
             }
             RdfSliceWork w = Plan.Update(t);
             if (!w.Any) return;
+            // the keyframe's alive cell list, asked for ahead of the regime pass (built on the cell worker while the RDF runs)
+            if (!(cellRequested == w.KeyUt) && !(cellFrame != null && cellFrame.Ut == w.KeyUt))
+            {
+                cellWorker.Request(w.KeyUt);
+                cellRequested = w.KeyUt;
+            }
             Rdf.Prefetch(w.KeyUt, PrefetchAhead);
             int n = Plan.Level < 0 ? 0 : Plan.Level;
             Rdf.Prefetch(w.KeyUt + RateClasses.KeyframeStep(n), 1);
@@ -100,6 +148,27 @@ namespace ReDefinition.Atmospheres.Regime
             if (!rdfDone) return;
             // the regime pass of this keyframe
             Regime.Sequence.Begin(w.KeyUt, w.Buffer);
+            if (!Regime.Sequence.CellsUploaded)
+            {
+                if (!KeyCellsReady(w.KeyUt))
+                {
+                    KeyCellWaits++;
+                    return;
+                }
+                CellSteeringPack cells = cellFrame.CellPack;
+                if (!cells.Fits)
+                {
+                    // never a cut list: the keyframe is not made Ready (counted once per keyframe)
+                    if (!(cellRefusedUt == w.KeyUt))
+                    {
+                        KeyCellOverflows++;
+                        LastCellOverflow = cells.ListOverflow + cells.ItemOverflow;
+                        cellRefusedUt = w.KeyUt;
+                    }
+                    return;
+                }
+                Regime.UploadCells(cells);
+            }
             if (!Regime.Sequence.PackUploaded)
             {
                 if (!Rdf.Core.KeyPackReady(w.KeyUt))
@@ -133,6 +202,7 @@ namespace ReDefinition.Atmospheres.Regime
             Regime.Dispose();
             Rdf.Dispose();
             worker.Dispose();
+            cellWorker.Dispose();
         }
     }
 }
