@@ -45,6 +45,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal const double ReanchorShare = 0.25;
         // [CLAUDE] the least horizontal speed that defines a track (below: the local north)
         internal const double MinTrackSpeedMs = 1.0;
+        // [CLAUDE] the host's track velocity from the vessel's body-frame positions (k20 GF1 run 12-18: KSP's srf_velocity right after
+        // SetShipOrbit gave a pole ~77 deg off the track): positions at least TrackBaselineS of game time apart, a speed above
+        // MaxTrackSpeedMs is a jump (teleport, quickload); a new anchor waits for MinTrackSamples good samples after a jump
+        internal const double TrackBaselineS = 0.25, MaxTrackSpeedMs = 10000.0;
+        internal const int MinTrackSamples = 2;
 
         internal readonly PlaceFrame Place;
         // the map's origin in the chart (m)

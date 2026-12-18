@@ -557,6 +557,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int ChartScrolls { get; private set; }
         internal static int ChartReanchors { get; private set; }
         internal static int ChartResets { get; private set; }
+        // moves (not resets); a move may count in more than one of shifts / scrolls / re-anchors
+        internal static int ChartMoves { get; private set; }
         internal static int ChartMoveBuilds { get; private set; }
         // no move pending: the chart shown is the target (or the stub is shown) and no weather change is staging
         internal static bool ChartSettled { get; private set; } = true;
@@ -572,7 +574,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // The rows' counters back to zero (the probe's cells take differences or reset them).
         internal static void ResetChartRows()
         {
-            ChartShifts = ChartScrolls = ChartReanchors = ChartResets = 0;
+            ChartShifts = ChartScrolls = ChartReanchors = ChartResets = ChartMoves = 0;
             FramesNadirOutside = FramesNadirCounted = 0;
             MoveFramesMeasured = 0;
             MoveFrameMsMax = MoveAfterFrameMsMax = double.NaN;
@@ -644,7 +646,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 return;
             }
             FieldChart shown = feed.Applied;
-            feed.Target = chartResetWanted ? FieldChart.Anchor(lastNadir, lastVelocity, home.Radius, field.Map, shown) : shown.Next(lastNadir, lastVelocity, field.Map);
+            FieldChart next = chartResetWanted ? FieldChart.Anchor(lastNadir, lastVelocity, home.Radius, field.Map, shown) : shown.Next(lastNadir, lastVelocity, field.Map);
+            // a new anchor waits for the track velocity after a jump (its pole is the track's), unless the stub is shown
+            if (next.Move == FieldChartMove.Reset && !ReferenceEquals(next, shown) && !shown.Stub && trackSamples < FieldChart.MinTrackSamples) next = shown;
+            feed.Target = next;
         }
 
         // the frame that applied a build in another chart: everything in chart metres switches now (F4)
@@ -659,12 +664,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             renderer.SetChart(next.Place, related ? (float)next.ShiftX : 0f, related ? (float)next.ShiftY : 0f);
             Advect(prev, next, related, Planetarium.GetUniversalTime());
             chart = next;
-            switch (next.Stub ? FieldChartMove.None : next.Move)
+            // a move counts once in ChartMoves and in each part it has (k20 GF1 run 12-18: a move with an x shift and a y part counted only
+            // as its y part, so leg.shifts read 0)
+            if (!next.Stub)
             {
-                case FieldChartMove.Shift: ChartShifts++; break;
-                case FieldChartMove.Scroll: ChartScrolls++; break;
-                case FieldChartMove.Reanchor: ChartReanchors++; break;
-                case FieldChartMove.Reset: ChartResets++; chartResetWanted = false; break;
+                if (next.Move == FieldChartMove.Reset)
+                {
+                    ChartResets++;
+                    chartResetWanted = false;
+                }
+                else
+                {
+                    ChartMoves++;
+                    if (next.ShiftX != 0.0) ChartShifts++;
+                    if (next.Move == FieldChartMove.Scroll) ChartScrolls++;
+                    if (next.Move == FieldChartMove.Reanchor) ChartReanchors++;
+                }
             }
             if (related) prevMove = true;
             double lat, lon;
@@ -810,6 +825,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF1 (D-GF-1): a scene switch or a quickload resets the anchor at the next nadir (never the old frame)
                 haveNadir = false;
                 chartResetWanted = true;
+                trackUt = double.NaN;
                 if (renderer != null) renderer.Detach();
                 Say("on, waiting for the flight scene");
                 return;
@@ -1105,8 +1121,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Double3 cam = f.Camera.Position;
             if (!(cam.Length > 0.0)) return;
             lastNadir = cam.Normalized;
-            Vessel v = FlightGlobals.ActiveVessel;
-            lastVelocity = v != null ? pose.Body.Direction(D(v.srf_velocity)) : new Double3(0.0, 0.0, 0.0);
+            TrackVelocity(pose);
             haveNadir = true;
             if (chart == null || field == null) return;
             double x, y, cx, cy;
@@ -1118,6 +1133,39 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FramesNadirCounted++;
             double half = FieldChart.ResetM(field.Map);
             if (Double3.Dot(lastNadir, chart.Place.Up) <= 0.0 || Math.Abs(x - cx) > half || Math.Abs(y - cy) > half) FramesNadirOutside++;
+        }
+
+        // GF1: the active vessel's surface velocity in the body frame from its body-frame positions over game time (FieldChart.TrackBaselineS
+        // apart); a speed above MaxTrackSpeedMs is a jump and restarts the count of good samples (TargetChart defers a new anchor until
+        // MinTrackSamples). KSP's srf_velocity is not used: right after SetShipOrbit (vessel on rails) it gave a pole ~77 deg off the track.
+        private Double3 trackPos;
+        private double trackUt = double.NaN;
+        private int trackSamples;
+
+        private void TrackVelocity(HostPose pose)
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (v == null) return;
+            Double3 p = pose.Body.Point(D(v.GetWorldPos3D()));
+            double dt = pose.RenderUt - trackUt;
+            if (double.IsNaN(trackUt) || dt < 0.0)
+            {
+                trackPos = p;
+                trackUt = pose.RenderUt;
+                trackSamples = 0;
+                return;
+            }
+            if (dt < FieldChart.TrackBaselineS) return;
+            Double3 vel = (p - trackPos) * (1.0 / dt);
+            trackPos = p;
+            trackUt = pose.RenderUt;
+            if (vel.Length > FieldChart.MaxTrackSpeedMs)
+            {
+                trackSamples = 0;
+                return;
+            }
+            lastVelocity = vel;
+            trackSamples++;
         }
 
         // CLEAN-1 THE RENDERER GATE (R31 "never both drawn"; CloudGates.S0FieldMayDraw): the field draws only while the product switches

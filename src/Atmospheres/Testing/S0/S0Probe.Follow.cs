@@ -151,6 +151,9 @@ namespace ReDefinition.Atmospheres
                 yield break;
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            // the leg's weather (k20 runs it before field.overcast: natural)
+            Row(p + "weather", S0FieldHost.OvercastApplied ? "under the overcast force (" + S0FieldHost.OvercastStatus + ")" : "natural");
+            Emit(p + "overcast_applied", S0FieldHost.OvercastApplied);
             TimeWarp.Modes mode = tw.Mode;
             try
             {
@@ -203,6 +206,7 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "leg.fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
                 FrameTail(p + "leg.", list);
                 Emit(p + "leg.track_km", StubPlace.DistanceBetweenM(startLat, startLon, v.latitude, v.longitude, body.Radius) / 1000.0);
+                Emit(p + "leg.moves", S0FieldHost.ChartMoves);
                 Emit(p + "leg.shifts", S0FieldHost.ChartShifts);
                 Emit(p + "leg.scrolls", S0FieldHost.ChartScrolls);
                 Emit(p + "leg.reanchors", S0FieldHost.ChartReanchors);
@@ -217,17 +221,22 @@ namespace ReDefinition.Atmospheres
                 Row(p + "leg.field_input", S0FieldHost.FieldInput ?? "");
                 Emit(p + "leg.start_radius_km", start.magnitude / 1000.0);
 
-                // ---- pictures just before and just after a move (outside the timed window)
-                double edge = (FieldChart.ScrollHalfTexels - 4.0) * 1000.0;
+                // ---- pictures just before and just after a move (outside the timed window), the move itself at 1x: the leg's 4x physics
+                // warp holds frames up to its p99 34 ms, so a move applied under it lands over the 1 000 / 48 ms bar outside a window (k20 run
+                // 12-18: apply 46, 22.6 ms, the picture part's re-anchor at 4x)
+                double edge = (FieldChart.ScrollHalfTexels - 4.0) * 1000.0, approach = (FieldChart.ScrollHalfTexels - 12.0) * 1000.0;
+                foreach (ProbeWait w in scenes.WaitFor(() => Math.Max(Math.Abs(S0FieldHost.CameraChartDx), Math.Abs(S0FieldHost.CameraChartDy)) > approach,
+                             S0Follow.PicturePartSeconds)) yield return w;
+                TimeWarp.SetRate(0, true, false);
                 foreach (ProbeWait w in scenes.WaitFor(() => Math.Max(Math.Abs(S0FieldHost.CameraChartDx), Math.Abs(S0FieldHost.CameraChartDy)) > edge,
                              S0Follow.PicturePartSeconds)) yield return w;
                 bool near = scenes.Waited;
                 Emit(p + "move.before_found", near);
                 if (near)
                 {
-                    int moves0 = S0FieldHost.ChartShifts + S0FieldHost.ChartScrolls + S0FieldHost.ChartReanchors + S0FieldHost.ChartResets;
+                    int moves0 = S0FieldHost.ChartMoves + S0FieldHost.ChartResets;
                     foreach (ProbeWait w in Picture(p + "move.", "before")) yield return w;
-                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartShifts + S0FieldHost.ChartScrolls + S0FieldHost.ChartReanchors + S0FieldHost.ChartResets > moves0,
+                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartMoves + S0FieldHost.ChartResets > moves0,
                                  S0Follow.PicturePartSeconds)) yield return w;
                     Emit(p + "move.after_found", scenes.Waited);
                     if (scenes.Waited)
@@ -250,7 +259,8 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "warp.frames_counted", S0FieldHost.FramesNadirCounted);
                 Emit(p + "warp.frames_nadir_outside", S0FieldHost.FramesNadirOutside);
                 Emit(p + "warp.share_outside", S0FieldHost.FramesNadirCounted > 0 ? S0FieldHost.FramesNadirOutside / (double)S0FieldHost.FramesNadirCounted : double.NaN);
-                Emit(p + "warp.moves", S0FieldHost.ChartShifts + S0FieldHost.ChartScrolls + S0FieldHost.ChartReanchors + S0FieldHost.ChartResets);
+                Emit(p + "warp.moves", S0FieldHost.ChartMoves);
+                Emit(p + "warp.shifts", S0FieldHost.ChartShifts);
                 Emit(p + "warp.resets", S0FieldHost.ChartResets);
                 Emit(p + "warp.move_builds", S0FieldHost.ChartMoveBuilds - wb0);
                 Emit(p + "warp.move_frame_ms_max", S0FieldHost.MoveFrameMsMax);

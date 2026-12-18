@@ -114,7 +114,7 @@ namespace ReDefinition.Atmospheres
         // [CLAUDE] the orbit leg (D-GF-1 F7 asks ~300 s at 1x, ~650 km; that does not fit the k20 hard end with the standard cells, see
         // S0Cells.K20): altitude, inclination, the timed window at KSP's physics warp LegWarp (natural motion, Krakensbane on; ~8 km/s of
         // ground track, ~480 km, ~3-4 moves of 128 km), the before / after picture part, the rails-warp row's rate (x) and window
-        internal const double OrbitAltitudeM = 80000.0, OrbitInclinationDeg = 30.0, LegSeconds = 60.0, PicturePartSeconds = 15.0;
+        internal const double OrbitAltitudeM = 80000.0, OrbitInclinationDeg = 30.0, LegSeconds = 60.0, PicturePartSeconds = 20.0;
         internal const float LegWarp = 4f, WarpRate = 50f;
         internal const double WarpSeconds = 10.0;
 
@@ -273,13 +273,14 @@ namespace ReDefinition.Atmospheres
             };
             AddPoses(list, "");
             AddFollowPlaces(list, "");
+            // GF1 (k20 run 12-18): the orbit leg on the NATURAL weather, before the overcast force (it ran last, under the force)
+            list.Add(Cell("gf1.orbit", S0CellKind.FollowOrbit, null, "GF1", FollowOrbitSeconds,
+                "orbit set + 5 s settle + the timed leg " + S0Follow.LegSeconds + " s at " + S0Follow.LegWarp + "x physics warp + the picture part <= "
+                + S0Follow.PicturePartSeconds + " s at 1x + the warp row (" + S0Follow.WarpSeconds + " s + ramps) (own estimate)"));
             list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
                 "the force's solve on a pool thread + the generator's cold bracket again (its plan reset) + readbacks + one build (as field.i1_wait, a bound)"));
             AddPoses(list, OvercastSuffix);
             AddFollowPlaces(list, OvercastSuffix);
-            list.Add(Cell("gf1.orbit", S0CellKind.FollowOrbit, null, "GF1", FollowOrbitSeconds,
-                "orbit set + 5 s settle + the timed leg " + S0Follow.LegSeconds + " s at " + S0Follow.LegWarp + "x physics warp + the picture part <= "
-                + S0Follow.PicturePartSeconds + " s + the warp row (" + S0Follow.WarpSeconds + " s + ramps) (own estimate)"));
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
         }
@@ -289,9 +290,9 @@ namespace ReDefinition.Atmospheres
         // (field.i1_wait 21.3 s and field.overcast 27.2 s of 180 s planned each, poses 19-26 s of 32.8). GF1 adds 8 place cells (place ~6 s,
         // the anchor build and its staged apply, PlaceFrames frames, a picture; planned FollowPlaceSeconds) and the orbit leg
         // (FollowOrbitSeconds). To fit, the two weather waits' bound FieldI1WaitSeconds goes from 180 to 60 s (their wait 45 s: 2.1x and
-        // 1.7x the measured). Planned total 986 s; expected actual ~500 + ~270 s. The orbit leg runs last. -s0Cells (S0Follow.CellsSwitch)
+        // 1.7x the measured). Planned total 1 001 s (the orbit cell measured 98 s in the run of 12-18 21:34); expected actual ~500 + ~270 s. The orbit leg runs after the fair places, on the natural weather. -s0Cells (S0Follow.CellsSwitch)
         // runs a subset.
-        internal const double FollowPlaceSeconds = 21.0, FollowOrbitSeconds = 100.0;
+        internal const double FollowPlaceSeconds = 21.0, FollowOrbitSeconds = 115.0;
 
         private static void AddFollowPlaces(List<S0Cell> list, string suffix)
         {
