@@ -7,6 +7,8 @@
 // WHERE: J only at samples with density > 0 (CloudMarchLoop's MarchApply returns before MARCH_J when the query reports no cloud;
 //   Schneider 2017, Nubis, PDF p. 97: "light only at non-zero density"). J is reused within max(_FsLightReuse.x, 2 w_F) along the ray.
 // THE LIGHT DIRECTION l: the sun above the horizon, else straight up (the sun term is then 0); mu0 = max(l.z, _FsLightPath.w).
+//   GF2: PER PLACE (FieldSunAt): the sun, its horizon gate, mu0, the sky's gate and the view's up-cosine at the sample's own chart point;
+//   the light volume laid per column (FieldLvFillTau).
 // ONE ESTIMATOR OVER THE WHOLE VIEW (FieldSunTau; S0-PLAN FS8 (1)): the cascaded light volume read at ONE point q at the level
 //   lambda(q, w_F) (FieldLvLevel: the finest cascade whose window holds q, faded into the next coarser one, never finer than the
 //   footprint); NEAR TAP: FS12 (1) point taps of FieldSample at w_F along the path (1 at c0, FS_TAP_POINTS beyond: FieldTapCount /
@@ -98,10 +100,59 @@ float FieldNearTau(float2 ck, float ln, float beta)
     return (1.0 - b) * c * k * ln - log(max(T, 1e-30));
 }
 
-// The light direction (twin FieldLight.Direction) and its mu0 (twin FieldLight.Mu0).
-float3 FieldLightDir()
+// GF2 THE SUN PER PLACE (global-feed DESIGN 2.3, D-GF-1 F8; twin FieldLight.SunAt / ToLocalAt): _FsSun holds the sun in the chart's
+// place frame (east, north, up at the chart's origin). At chart point xy (longitude x / (R cos lat0) from the chart's meridian, latitude
+// lat0 + y / R in the chart's own frame: CloudMarch.cginc's chart inverted) a direction is turned into THAT point's local frame (the
+// chart's x and y directions there, up there): through the chart's base (A the meridian's equator point, E, P the pole),
+// a_A = cos(lat0) u - sin(lat0) n, a_P = sin(lat0) u + cos(lat0) n, q = cos(lon) a_A + sin(lon) e, then
+// (cos(lon) e - sin(lon) a_A, cos(lat) a_P - sin(lat) q, cos(lat) q + sin(lat) a_P). The identity at the origin; body-generic (R and lat0
+// from _MarchPlaceLat). _FsSunPlace.x 0: every point keeps the place frame's components (one sun for the field).
+struct FieldPlaceAt
 {
-    return _FsSun.z > 0.0 ? _FsSun.xyz : float3(0.0, 0.0, 1.0);
+    float s0, c0, sl, cl, sp, cp;
+};
+
+FieldPlaceAt FieldPlaceOf(float2 xy)
+{
+    FieldPlaceAt f;
+    sincos(_MarchPlaceLat.x, f.s0, f.c0);
+    sincos(xy.x / max(_MarchPlaceLat.y, 1.0), f.sl, f.cl);
+    sincos(_MarchPlaceLat.x + xy.y / max(_MarchPlaceLat.z, 1.0), f.sp, f.cp);
+    return f;
+}
+
+float3 FieldToLocal(FieldPlaceAt f, float3 s)
+{
+    float aA = f.c0 * s.z - f.s0 * s.y, aP = f.s0 * s.z + f.c0 * s.y;
+    float q = f.cl * aA + f.sl * s.x;
+    return float3(f.cl * s.x - f.sl * aA, f.cp * aP - f.sp * q, f.cp * q + f.sp * aP);
+}
+
+// The sun at chart point xy in its local frame (the place frame's components when the sun per place is off).
+float3 FieldSunAt(float2 xy)
+{
+    [branch]
+    if (_FsSunPlace.x < 0.5) return _FsSun.xyz;
+    return FieldToLocal(FieldPlaceOf(xy), _FsSun.xyz);
+}
+
+// GF2 the sky's gate per place (twin FieldLight.SkyGate; the host's stand-in SkyFactor before GF2): 0 below -5.7 deg sun elevation, 1
+// above +5.7 deg, linear in sin(elevation) between; 1 when the sun per place is off (the player's scenes keep their ambient as set).
+float FieldSkyGate(float sunUp)
+{
+    return _FsSunPlace.x < 0.5 ? 1.0 : saturate((sunUp + 0.1) / 0.2);
+}
+
+// The light direction at chart point xy (twin FieldLight.Direction of FieldLight.SunAt): the sun above the point's horizon, else straight
+// up; and its mu0 (twin FieldLight.Mu0).
+float3 FieldLightDirOf(float3 s)
+{
+    return s.z > 0.0 ? s : float3(0.0, 0.0, 1.0);
+}
+
+float3 FieldLightDir(float2 xy)
+{
+    return FieldLightDirOf(FieldSunAt(xy));
 }
 
 float FieldLightMu0(float3 l)
@@ -140,9 +191,11 @@ float FieldLvFillFoot(int c, float2 xy)
     float t = saturate(max(dd.x, dd.y) / (FS_LV_HANDOVER_VOXELS * vox));
     return oc.z * exp2(2.0 * t);
 }
+// GF2 (D-GF-1 F8): the light laid PER COLUMN, l the sun at the voxel's own chart point (not at a cascade's centre: c4 / c5's windows of
+// 549 / 2 194 km would put the terminator up to 26 / 105 deg off)
 float3 FieldLvFillTau(float3 p, float vox)
 {
-    float3 l = FieldLightDir();
+    float3 l = FieldLightDir(p.xy);
     float pu = FieldLightPathUp(p, l), pd = FieldLightPathDown(p, l);
     float step = min(vox, FS_LV_FILL_SLICES * (_FsLvZ.y - _FsLvZ.x) / _FsLvGrid.w / FieldLightMu0(l));
     int cap = clamp((int)(_FsLvFill.z + 0.5), 1, FS_LV_FILL_TAPS_MAX);
@@ -372,17 +425,28 @@ float FieldEddington(float2 f, float m, float g)
 // ---------------------------------------------------------------- J
 
 // J at the chart point p seen along the local view ray v (twin FieldLight.Sources and SunTau); ln, tauN the near taps (FieldSunTau).
+// GF2: the sun, its gate, mu0, the sky's gate and m (the view's up-cosine) at p's own place; cos theta = dot(v, sun) is the same in every
+// frame (both in the place frame).
 float3 FieldLightJAt(float3 p, float3 v, float wF, float ln, float tauN, out float tauS, out float tauC)
 {
-    float3 l = FieldLightDir();
+    float3 s = _FsSun.xyz;
+    float m = -v.z;
+    [branch]
+    if (_FsSunPlace.x > 0.5)
+    {
+        FieldPlaceAt f = FieldPlaceOf(p.xy);
+        s = FieldToLocal(f, _FsSun.xyz);
+        m = -FieldToLocal(f, v).z;
+    }
+    float3 l = FieldLightDirOf(s);
     float mu0 = FieldLightMu0(l);
     tauS = FieldSunTau(p, wF, l, ln, tauN, tauC);
     float t = tauS * mu0, T = max(tauC * mu0, t);
-    float m = -v.z, g = _FsPhase.x;
+    float g = _FsPhase.x;
     float sun = 0.0;
-    if (_FsSun.z > 0.0)
+    if (s.z > 0.0)
         sun = FieldHG(dot(v, _FsSun.xyz), g) * exp(-tauS) + FieldEddington(FieldStreamsSun(t, T, mu0, g), m, g);
-    float sky = FS_PI * FieldEddington(FieldStreamsSky(t, T, g), m, g);
+    float sky = FS_PI * FieldEddington(FieldStreamsSky(t, T, g), m, g) * FieldSkyGate(s.z);
     return _FsSunColour.rgb * sun + _FsAmbient.rgb * sky;
 }
 
@@ -428,7 +492,7 @@ bool FieldLightPrepare(float ts, float3 d, float b)
         return false;
     }
     g_lightMode = 2;
-    float ln = FieldNearLength(g_fsSiteP, wF, FieldLightDir());
+    float ln = FieldNearLength(g_fsSiteP, wF, FieldLightDir(g_fsSiteP.xy));
     g_lightLn = ln;
     return ln > 0.0;
 }
@@ -479,7 +543,7 @@ void FieldLightWeight(CoverageSample x, float dl, float T)
 // entry-point call site, outside the march kernels; the same points and law as the march's light phase).
 float FieldNearTapAt(float3 p, float wF, out float tauN)
 {
-    float3 l = FieldLightDir();
+    float3 l = FieldLightDir(p.xy);
     float ln = FieldNearLength(p, wF, l);
     float clr;
     tauN = 0.0;

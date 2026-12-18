@@ -134,11 +134,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // GF1 (D-GF-1 F4): the chart moved: the place and the region of the new chart from this frame on, and the history forgotten (the
         // previous frame's constants hold the old chart's axes; the reprojection is not proven chart-free).
-        internal void SetChart(PlaceFrame newPlace, OccupiedRegion newRegion)
+        // GF2 keepHistory (the re-anchor's cross-fade, D-GF-2 revised): the previous camera kept. The reprojection reads only the previous
+        // CAMERA of those constants (_FsPrevFwd / Right / Up, Delta: body frame) and this frame's d_c and wind shift (body frame), so it is
+        // chart-free; the chart axes in the previous constants are not read by the accumulate.
+        internal void SetChart(PlaceFrame newPlace, OccupiedRegion newRegion, bool keepHistory = false)
         {
             place = newPlace;
             region = newRegion;
-            Reset();
+            if (!keepHistory) Reset();
         }
 
         // Forgets the previous frame (a camera cut, the host switched on): the next frame starts a fresh history.

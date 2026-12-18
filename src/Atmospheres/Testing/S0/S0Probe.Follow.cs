@@ -320,13 +320,43 @@ namespace ReDefinition.Atmospheres
                 foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartReanchors > 0 && S0FieldHost.ChartSettled, 15.0)) yield return w;
                 bool moved = scenes.Waited;
                 Emit(p + "reanchored", moved);
-                yield return ProbeWait.Seconds(1.0);
+                // GF2 (D-GF-2 revised) THE CROSS-FADE: the "mid" picture at about half the fade (its part done at the picture), the "after"
+                // picture once the fade has ended; the picture frames are left out of the fade's frame ms (their screenshot cost)
+                bool mid = false;
+                if (moved)
+                {
+                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.FadeProgress >= 0.5 || !S0FieldHost.FadeActive, FieldHostRenderer.FadeSeconds + 1.0)) yield return w;
+                    mid = S0FieldHost.FadeActive;
+                    Emit(p + "fade.mid_found", mid);
+                    if (mid)
+                    {
+                        S0FieldHost.FadeMeasurePause = true;
+                        try
+                        {
+                            Emit(p + "fade.mid_progress", S0FieldHost.FadeProgress);
+                            foreach (ProbeWait w in Picture(p, "mid")) yield return w;
+                        }
+                        finally
+                        {
+                            S0FieldHost.FadeMeasurePause = false;
+                        }
+                    }
+                    foreach (ProbeWait w in scenes.WaitFor(() => !S0FieldHost.FadeActive, FieldHostRenderer.FadeSeconds + 2.0)) yield return w;
+                    Emit(p + "fade.ended", scenes.Waited);
+                }
+                yield return ProbeWait.Frames(3);
                 Emit(p + "reanchors", S0FieldHost.ChartReanchors);
                 Emit(p + "shift_y_km", S0FieldHost.ChartLastShiftY / 1000.0);
                 Emit(p + "beta", S0FieldHost.ChartLastShiftY / radius);
                 Emit(p + "move_frame_ms", S0FieldHost.MoveFrameMsMax);
                 Emit(p + "move_after_frame_ms", S0FieldHost.MoveAfterFrameMsMax);
                 Emit(p + "camera_chart_dy_after_km", S0FieldHost.CameraChartDy / 1000.0);
+                Emit(p + "fade.started", S0FieldHost.FadesStarted);
+                Emit(p + "fade.seconds", FieldHostRenderer.FadeSeconds);
+                Emit(p + "fade.frames", S0FieldHost.FadeFramesMeasured);
+                Emit(p + "fade.frames_skipped", S0FieldHost.FadeFramesSkipped);
+                Emit(p + "fade.frame_ms_max", S0FieldHost.FadeFrameMsMax);
+                Emit(p + "fade.frame_ms_mean", S0FieldHost.FadeFrameMsMean);
                 if (!moved) yield break;
                 foreach (ProbeWait w in Picture(p, "after")) yield return w;
                 foreach (ProbeWait w in DiffPicture(p, "before", "after")) yield return w;
@@ -334,7 +364,68 @@ namespace ReDefinition.Atmospheres
             finally
             {
                 S0FieldHost.FollowHold = false;
+                S0FieldHost.FadeMeasurePause = false;
             }
+        }
+
+        // GF2 SUN PER PLACE, V6 TERMINATOR (global-feed DESIGN 4 GF2 Done): the pod placed beyond the terminator, looking toward the sun, so
+        // the frame holds lit and unlit cloud: at S0Follow.TerminatorNearAltitudeM (sun S0Follow.TerminatorNearSunDeg below the nadir's
+        // horizon, looking ViewPitchDeg down) or at S0Follow.TerminatorFarAltitudeM (TerminatorFarSunDeg, TerminatorFarPitchDeg down). The
+        // place is found from the game's sun at the cell's start: along the subsolar point's local east by 90 deg + the wanted depth. Rows:
+        // the sun elevation at the camera's nadir and at the map rect's 4 corners (S0FieldHost.SunRows), the twin's largest difference to
+        // the body frame, the anchor, a short segment window and one picture.
+        private IEnumerable<ProbeWait> FollowTerminator(S0Cell cell, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            // D-LIGHT-SRC-1: the star that lights the home body, as the host takes it (GameGlobals.StarOf)
+            CelestialBody body = GameGlobals.HomeBody, sun = GameGlobals.StarOf(body);
+            if (body == null || sun == null)
+            {
+                Row(p + "state", "not run: no home body or no star lighting it");
+                yield break;
+            }
+            Row(p + "star", sun.bodyName + " (host: " + S0FieldHost.StarName + ")");
+            bool far = cell.Id.StartsWith("gf2.v6_300km", StringComparison.Ordinal);
+            double alt = far ? S0Follow.TerminatorFarAltitudeM : S0Follow.TerminatorNearAltitudeM;
+            double depth = far ? S0Follow.TerminatorFarSunDeg : S0Follow.TerminatorNearSunDeg;
+            double pitch = far ? S0Follow.TerminatorFarPitchDeg : -S0Follow.ViewPitchDeg;
+            double ssLat = body.GetLatitude(sun.position), ssLon = body.GetLongitude(sun.position);
+            double lat, lon, heading;
+            S0Follow.TerminatorPlace(ssLat, ssLon, 90.0 + depth, out lat, out lon, out heading);
+            var place = new S0Follow.Place { Id = far ? "v6_300km" : "v6_20km", LatitudeDeg = lat, LongitudeDeg = lon };
+            Row(p + "place", place.Id + ": lat " + N(lat, "0.000000") + " lon " + N(lon, "0.000000") + ", subsolar lat " + N(ssLat, "0.000") + " lon "
+                             + N(ssLon, "0.000") + ", pod " + N(alt, "0") + " m, look heading " + N(heading, "0.0") + " (toward the sun) pitch " + N(pitch, "0")
+                             + " deg down; weather: " + (S0FieldHost.OvercastApplied ? "under the overcast force" : "natural"));
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            foreach (ProbeWait w in scenes.Place("gf2_" + place.Id, lat, lon, alt, false, S0Views.CameraDistanceM, pitch, heading)) yield return w;
+            double radius = body.Radius;
+            foreach (ProbeWait w in scenes.WaitFor(() => Anchored(place, radius), S0Follow.AnchorWaitSeconds)) yield return w;
+            Emit(p + "anchored", scenes.Waited);
+            ChartRows(p, place, radius);
+            MarkDraws();
+            yield return ProbeWait.Seconds(1.0);
+            foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+            Emit(p + "host_draws", scenes.Waited);
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
+            Emit(p + "chart_settled", scenes.Waited);
+            Emit(p + "sun_elev_camera_deg", S0FieldHost.SunElevationCameraDeg);
+            for (int i = 0; i < 4; i++) Emit(p + "sun_elev_corner" + i.ToString(CultureInfo.InvariantCulture) + "_deg", S0FieldHost.SunElevationCornerDeg[i]);
+            Emit(p + "sun_twin_err_deg_max", S0FieldHost.SunTwinErrorDegMax);
+            Emit(p + "overcast_applied", S0FieldHost.OvercastApplied);
+            var list = new List<G0Window>();
+            foreach (ProbeWait w in SegmentWindow(list, S0Follow.PlaceFrames)) yield return w;
+            Segments(p, list);
+            BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
+            Summary(p + "frame", frame);
+            Emit(p + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+            FrameTail(p, list);
+            Emit(p + "draw_count", S0FieldHost.DrawCount - drawMark);
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            foreach (ProbeWait w in Picture(p, "terminator")) yield return w;
         }
 
         // The difference of two pictures of the cell (|a - b| x 4 per channel) as <cell>-diff.png, and the mean |difference| over the pixels

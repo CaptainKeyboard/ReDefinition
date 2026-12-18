@@ -459,6 +459,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 MeasureApplyFrames();
                 MeasureMoveFrames();
+                MeasureFadeFrames();
                 double weatherUt = TimeService.Running ? TimeService.Current.WeatherUt : double.NaN;
                 GeneratorI1Host g = TimeService.Running ? generator : null;
                 // GF1: the chart the next build is made in
@@ -581,6 +582,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double MoveFrameMsMax { get; private set; } = double.NaN;
         internal static double MoveAfterFrameMsMax { get; private set; } = double.NaN;
         private bool prevMoveAfter;
+        // GF2 the re-anchor cross-fades (D-GF-2 revised): fades started, the frames drawn with a fade weight > 0 (count, longest, mean ms;
+        // measured one frame later, as the move frames), and whether one runs now with its part done
+        internal static int FadesStarted { get; private set; }
+        internal static int FadeFramesMeasured { get; private set; }
+        internal static double FadeFrameMsMax { get; private set; } = double.NaN;
+        internal static double FadeFrameMsMean { get { return FadeFramesMeasured > 0 ? fadeMsSum / FadeFramesMeasured : double.NaN; } }
+        internal static bool FadeActive { get; private set; }
+        internal static double FadeProgress { get; private set; } = 1.0;
+        private static double fadeMsSum;
+        // the fade frames left out of the ms rows: the apply frame (its own row, MoveFrameMsMax) and the frames the test DLL marks as its
+        // picture frames (FadeMeasurePause: the screenshot's own cost)
+        internal static int FadeFramesSkipped { get; private set; }
+        internal static volatile bool FadeMeasurePause;
+        private bool prevFadeFrame, prevFadeSkip;
 
         // The rows' counters back to zero (the probe's cells take differences or reset them).
         internal static void ResetChartRows()
@@ -589,6 +604,65 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FramesNadirOutside = FramesNadirCounted = 0;
             MoveFramesMeasured = 0;
             MoveFrameMsMax = MoveAfterFrameMsMax = double.NaN;
+            FadesStarted = FadeFramesMeasured = FadeFramesSkipped = 0;
+            FadeFrameMsMax = double.NaN;
+            fadeMsSum = 0.0;
+        }
+
+        // GF2 THE SUN PER PLACE'S ROWS (DESIGN 4 GF2 Done: the sun elevation at the camera and the chart's 4 corners): the elevation (deg) at
+        // the camera's nadir and at the map rect's corners (0 the rect's (x0, y0), 1 (x1, y0), 2 (x0, y1), 3 (x1, y1) in the chart's axes)
+        // from the body-frame sun and the chart's inverse, and the largest difference to the shader's formula (FieldLight.ToLocalAt, the
+        // twin of CloudFieldLight.cginc FieldSunAt) at those corners.
+        internal static double SunElevationCameraDeg { get; private set; } = double.NaN;
+        internal static readonly double[] SunElevationCornerDeg = { double.NaN, double.NaN, double.NaN, double.NaN };
+        internal static double SunTwinErrorDegMax { get; private set; } = double.NaN;
+        // the star the field is lit by (GameGlobals.StarOf of the home body; D-LIGHT-SRC-1)
+        internal static string StarName { get; private set; } = "";
+        private CelestialBody lastStar;
+
+        private void SunRows(HostPose pose, HostFrame f)
+        {
+            if (field == null || frameCore == null) return;
+            Double3 s = pose.Body.Direction(pose.SunWorld - pose.Body.Origin).Normalized;
+            Double3 cam = f.Camera.Position;
+            if (!(cam.Length > 0.0)) return;
+            SunElevationCameraDeg = ElevationDeg(s, cam.Normalized);
+            PlaceFrame place = frameCore.Place;
+            Stub.FieldWeatherMap m = field.Map;
+            double x0 = m.OriginXM, y0 = m.OriginYM, x1 = x0 + m.Nx * m.TexelM, y1 = y0 + m.Ny * m.TexelM;
+            float lat0 = (float)place.LatitudeRad, rCos0 = (float)(place.RadiusM * Math.Cos(place.LatitudeRad)), r = (float)place.RadiusM;
+            double err = 0.0;
+            for (int i = 0; i < 4; i++)
+            {
+                double x = (i & 1) == 0 ? x0 : x1, y = (i & 2) == 0 ? y0 : y1;
+                double body = ElevationDeg(s, place.Inverse(x, y));
+                SunElevationCornerDeg[i] = body;
+                float le, ln, lu;
+                FieldLight.ToLocalAt(f.SunEast, f.SunNorth, f.SunUp, lat0, rCos0, r, (float)x, (float)y, out le, out ln, out lu);
+                err = Math.Max(err, Math.Abs(Math.Asin(Math.Max(-1.0, Math.Min(1.0, lu))) * 180.0 / Math.PI - body));
+            }
+            SunTwinErrorDegMax = err;
+        }
+
+        private static double ElevationDeg(Double3 sun, Double3 up)
+        {
+            return Math.Asin(Math.Max(-1.0, Math.Min(1.0, Double3.Dot(sun, up.Normalized)))) * 180.0 / Math.PI;
+        }
+
+        // GF2: the fade frames' lengths, read one frame later (as MeasureMoveFrames)
+        private void MeasureFadeFrames()
+        {
+            if (!prevFadeFrame) return;
+            prevFadeFrame = false;
+            if (prevFadeSkip)
+            {
+                FadeFramesSkipped++;
+                return;
+            }
+            double ms = Time.unscaledDeltaTime * 1000.0;
+            FadeFramesMeasured++;
+            fadeMsSum += ms;
+            FadeFrameMsMax = Max(FadeFrameMsMax, ms);
         }
 
         // GF1 (D-GF-1 F5) THE POSITION ROW: the field's map at the active vessel's chart point against the O3 blend at the vessel's latitude /
@@ -690,9 +764,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // (CODE-CHECK fix 5; the shell's bottom never rises above the lowest ground of the rect)
             FieldI1Reader.Result built = feed.LastBuild;
             float ground = !next.Stub && built != null && !double.IsNaN(built.HEffMinM) ? (float)built.HEffMinM : stub.HEffM;
-            frameCore.SetChart(next.Place, FieldHostFrame.RegionOf(field, next.Place, ground));
+            // GF2 (D-GF-2 revised): a cross-track re-anchor keeps the history and fades the old chart's picture into the new one
+            bool fade = related && next.Move == FieldChartMove.Reanchor;
+            frameCore.SetChart(next.Place, FieldHostFrame.RegionOf(field, next.Place, ground), fade);
             // a reset or a stub <-> anchor switch drops the old chart's light volume until the new lay is complete (CODE-CHECK fix 4)
             renderer.SetChart(next.Place, related ? (float)next.ShiftX : 0f, related ? (float)next.ShiftY : 0f, related);
+            if (fade)
+            {
+                renderer.StartFade();
+                FadesStarted++;
+                FadeActive = true;
+                FadeProgress = 0.0;
+            }
             Advect(prev, next, related, Planetarium.GetUniversalTime());
             chart = next;
             // a move counts once in ChartMoves and in each part it has (k20 GF1 run 12-18: a move with an x shift and a y part counted only
@@ -1097,13 +1180,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 Transform t = cam.transform;
                 Vector3d bodyWorld = home.position;
+                // GF2 (D-LIGHT-SRC-1): the sun is the game's star that lights the home body (GameGlobals.StarOf), not a fixed body
+                CelestialBody star = GameGlobals.StarOf(home);
+                if (star == null)
+                {
+                    LastPasses = renderer.Frame(null, null, false, false);
+                    frameCore.Reset();
+                    return;
+                }
+                if (star != lastStar)
+                {
+                    lastStar = star;
+                    StarName = star.bodyName;
+                    AtmospheresLog.Say("S0 field host: the field is lit by " + star.bodyName + " (the star up " + home.bodyName + "'s chain of reference bodies)");
+                }
                 var pose = new HostPose
                 {
                     CameraWorld = D(t.position),
                     ForwardWorld = D(t.forward),
                     UpWorld = D(t.up),
                     RightWorld = D(t.right),
-                    SunWorld = D(Planetarium.fetch.Sun.position),
+                    SunWorld = D(star.position),
                     Body = BodyFrame.FromSurfacePoints(D(bodyWorld), D(home.GetWorldSurfacePosition(0.0, 0.0, 0.0)),
                         D(home.GetWorldSurfacePosition(0.0, 90.0, 0.0)), D(home.GetWorldSurfacePosition(90.0, 0.0, 0.0))),
                     FovYDeg = cam.fieldOfView,
@@ -1136,6 +1233,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 renderer.SceneDepthMaxM = DepthMaxM(home);
                 LastPasses = renderer.Frame(cam, f, true, true);
                 if (FieldHostPlan.TouchesScreen(LastPasses)) DrawCount++;
+                // GF2: the fade's frame (measured one frame later) and state; the sun per place at the camera and the rect's corners
+                prevFadeFrame = renderer.LastFadeWeight > 0f && FieldHostPlan.TouchesScreen(LastPasses);
+                prevFadeSkip = prevMove || FadeMeasurePause;
+                FadeActive = renderer.Fading;
+                FadeProgress = renderer.FadeProgress;
+                SunRows(pose, f);
                 frameFailures = 0;
             }
             catch (Exception e)

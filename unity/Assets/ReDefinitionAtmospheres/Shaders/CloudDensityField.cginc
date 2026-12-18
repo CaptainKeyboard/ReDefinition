@@ -37,6 +37,8 @@ float4 _FsClear;                     // x cover margin, y cap (m), zw 0
 float4 _FsSun;                       // xyz sun direction in the place's local frame (east, north, up), w 0 = flat J (the flat_light cell)
 float4 _FsSunColour;                 // rgb sun irradiance (E_sun), w exposure of the display conversion
 float4 _FsAmbient;                   // rgb sky radiance at the layer top
+float4 _FsSunPlace;                  // GF2: x 1 = the sun per place (FieldSunAt; the game host), 0 = one sun for the field (the player's
+                                     // frozen scenes and their single-sun CPU twin); yzw 0
 float4 _FsPhase;                     // x HG g
 float4 _FsLightReuse;                // x J reuse distance along the ray (m; 0 = every cloudy sample), y FS18 (1) the weight cutoff (0 = off),
                                      // z 1 = the summed weight (twin FieldCost.LightCutW / LightCutAccum)
@@ -316,7 +318,7 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     float wF = MarchFootprint(t);
     // the tap: FS12 (1) point g_lightTapI of FieldTapCount(ln) at p + l FieldTapOffset, at the pixel footprint w_F, step 0 (twin
     // FieldLight.SunTau's tap points)
-    if (tap) p += FieldLightDir() * FieldTapOffset(g_lightLn, g_lightTapI, FieldTapCount(g_lightLn));
+    if (tap) p += FieldLightDir(p.xy) * FieldTapOffset(g_lightLn, g_lightTapI, FieldTapCount(g_lightLn));
     float3 v = tap ? float3(0.0, 0.0, 1.0) : FieldLocalDir(d);
     float keepLv = g_fsLv;
     float clearM;

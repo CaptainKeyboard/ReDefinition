@@ -219,6 +219,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.FollowPlace: return FollowPlace(cell, p);
                 case S0CellKind.FollowOrbit: return FollowOrbit(p);
                 case S0CellKind.FollowReanchor: return FollowReanchor(p);
+                case S0CellKind.FollowTerminator: return FollowTerminator(cell, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -707,7 +708,8 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             double t0 = Elapsed;
-            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.WeatherSource == WeatherStateSource.Generator, S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
+            // GF2: its own bound (S0Cells.FieldI1FirstWaitSeconds; field.overcast keeps FieldI1WaitSeconds)
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.WeatherSource == WeatherStateSource.Generator, S0Cells.FieldI1FirstWaitSeconds - 15.0)) yield return w;
             Emit(p + "reached", scenes.Waited);
             Emit(p + "wait_s", Elapsed - t0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");

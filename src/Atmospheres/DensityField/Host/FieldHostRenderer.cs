@@ -389,6 +389,37 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             lay.RequestRelay();
         }
 
+        // GF2 THE RE-ANCHOR CROSS-FADE (DECISIONS D-GF-2 revised): a cross-track re-anchor reshuffles the far noise (R1's residual), so the
+        // old chart's picture is not cut but faded into the new chart's over FadeSeconds of real time. No second march: the old picture is
+        // the temporal history (its reprojection is chart-free, FieldHostFrame.SetChart keepHistory), blended in the accumulate without its
+        // clamp and rejection (ReDefinitionAtmospheresFieldMarch.compute, _FsTemporal.w). The cost is bounded to the fade's frames: the
+        // accumulate's fade branch (one more history fetch where the new march sees no cloud).
+        internal const float FadeSeconds = 1.5f;
+        private float fadeStart = float.NaN;
+
+        internal bool Fading { get { return !float.IsNaN(fadeStart); } }
+        // the fade's new-sample weight of the last drawn frame (0 outside a fade)
+        internal float LastFadeWeight { get; private set; }
+
+        // the fade's part done (0 .. 1; 1 outside a fade)
+        internal float FadeProgress { get { return Fading ? Mathf.Clamp01((Time.realtimeSinceStartup - fadeStart) / FadeSeconds) : 1f; } }
+
+        internal void StartFade()
+        {
+            fadeStart = Time.realtimeSinceStartup;
+        }
+
+        // The weight of a marched pixel's new sample at elapsed seconds into the fade (engine-free): a lattice pixel is marched once per
+        // cell^2 frames (du = cell^2 frame / FadeSeconds of the fade), so w = du / (1 - u + du) makes the old share prod(1 - w) fall linearly,
+        // 1 - u, to 0 at the fade's end (w 1 there); at least 1e-3 (> 0 marks the fade's frames).
+        internal static float FadeWeight(double elapsedS, double frameS, int cell)
+        {
+            double u = elapsedS / FadeSeconds;
+            if (!(u < 1.0)) return 1f;
+            double du = cell * cell * Math.Max(frameS, 0.0) / FadeSeconds;
+            return (float)Math.Max(1e-3, Math.Min(1.0, du / (1.0 - Math.Max(u, 0.0) + du)));
+        }
+
         internal PlaceFrame Place { get { return place; } }
         internal bool Laid { get { return lay.Laid; } }
         internal int Relays { get { return lay.Relays; } }
@@ -1014,22 +1045,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // THE SUN AND THE SKY IN THE STAND-IN (P07 review S7; labelled stand-in until P06 / P30 own the light, the night light included):
-        // the sun direction in the place's frame (FieldScene.SetLight, field light on); the sun's irradiance is 0 below the place's
-        // horizon (the march already drops the sun term there; the fill's zenith fallback then carries no sun), and the sky ambient follows
-        // the sun's elevation (SkyFactor: 0 below -5.7 deg, 1 above +5.7 deg, linear in sin(elevation) between), so the clouds do not glow
-        // at night. _FsSunColour.w (the display exposure) stays 1.
-        internal static float SkyFactor(float sunUp)
-        {
-            return Mathf.Clamp01((sunUp + 0.1f) / 0.2f);
-        }
-
+        // the sun direction in the place's frame (FieldScene.SetLight, field light on). GF2 (global-feed DESIGN 2.3): the sun PER PLACE
+        // (_FsSunPlace.x 1; CloudFieldLight.cginc FieldSunAt, twin FieldLight.ToLocalAt): every sample turns it into its own local frame, the
+        // sun term is 0 below THAT sample's horizon and the sky ambient follows THAT sample's sun elevation (FieldLight.SkyGate: 0 below
+        // -5.7 deg, 1 above +5.7 deg), so the colour and the ambient go up undimmed (before GF2 one gate at the place for the whole field).
+        // _FsSunColour.w (the display exposure) stays 1.
         private void SetSun(float e, float n, float u)
         {
             SetCs("_FsSun", new Vector4(e, n, u, 1f));
-            float day = u > 0f ? 1f : 0f;
-            SetCs("_FsSunColour", new Vector4(SunColour.x * day, SunColour.y * day, SunColour.z * day, SunColour.w));
-            float sky = SkyFactor(u);
-            SetCs("_FsAmbient", new Vector4(Ambient.x * sky, Ambient.y * sky, Ambient.z * sky, 0f));
+            SetCs("_FsSunPlace", new Vector4(1f, 0f, 0f, 0f));
+            SetCs("_FsSunColour", SunColour);
+            SetCs("_FsAmbient", Ambient);
         }
 
         private static void Copy(float[] src, Vector4[] dst)
@@ -1096,7 +1122,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (f.Cell != FieldHostFrame.Cell) throw new InvalidOperationException("the march targets' lattice is made for cell " + FieldHostFrame.Cell + ", not " + f.Cell);
             SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 1f, diagnosticTargets ? 0f : 1f));
             SetCs("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
-            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, 0f));
+            // GF2 the re-anchor cross-fade's weight (0 outside a fade; a fade without history ends at once)
+            float fade = 0f;
+            if (Fading)
+            {
+                double elapsed = Time.realtimeSinceStartup - fadeStart;
+                fade = history ? FadeWeight(elapsed, Time.unscaledDeltaTime, f.Cell) : 0f;
+                if (!history || elapsed >= FadeSeconds)
+                {
+                    fadeStart = float.NaN;
+                    fade = 0f;
+                }
+            }
+            LastFadeWeight = fade;
+            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, fade));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
             RenderTexture hist = pingPong ? accumA : accumB, histDist = pingPong ? distA : distB;
             pingPong = !pingPong;

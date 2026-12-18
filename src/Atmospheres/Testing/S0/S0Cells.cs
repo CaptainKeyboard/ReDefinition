@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using ReDefinition.Atmospheres.DensityField.Host;
 
 namespace ReDefinition.Atmospheres
 {
@@ -61,6 +62,9 @@ namespace ReDefinition.Atmospheres
         // with the follow held (the "before" picture in the old chart), the hold released (the re-anchor, its beta and move-frame ms), the
         // "after" picture at the same pose and their difference picture (R1)
         FollowReanchor,
+        // GF2 SUN PER PLACE: a V6 terminator pose (20 or 300 km, looking toward the sun beyond the terminator): the sun elevation at the
+        // camera and the map rect's 4 corners, a short segment window and a picture (S0Probe.FollowTerminator)
+        FollowTerminator,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -126,6 +130,29 @@ namespace ReDefinition.Atmospheres
         internal const double WarpSeconds = 8.0;
         // the re-anchor cell: past ReanchorShare x R by this much (beta 0.258 on Kerbin)
         internal const double ReanchorExtraM = 5000.0;
+
+        // [CLAUDE] GF2's V6 terminator poses (global-feed DESIGN 4 GF2 Done "V6 terminator at 20 and 300 km"): the sun this far below the
+        // nadir's horizon (deg) so that the terminator crosses the frame looking toward the sun: at 20 km, 28 deg down, the frame's centre
+        // ray meets the layer ~38 km ahead (+3.6 deg of sun on Kerbin: -0.4 there), its lower edge ~13 km (-2.8), the horizon ~155 km
+        // (+10.8); at 300 km, 60 deg down, the centre ray meets the ground 18.6 deg of arc ahead (+1.6 there), the lower edge near the nadir
+        // (-17), the visible horizon 48 deg of arc away (+31, lit). On another body the same angles give another split (the rows say where the sun stands).
+        internal const double TerminatorNearAltitudeM = 20000.0, TerminatorNearSunDeg = 4.0;
+        internal const double TerminatorFarAltitudeM = 300000.0, TerminatorFarSunDeg = 17.0, TerminatorFarPitchDeg = 60.0;
+
+        // The place at angular distance `distanceDeg` from the subsolar point (lat, lon deg) along the subsolar point's local east (its
+        // great circle), and the heading there toward the sun (deg clockwise from north). Body frame as PlaceFrame's (z the north pole).
+        internal static void TerminatorPlace(double subLatDeg, double subLonDeg, double distanceDeg, out double latDeg, out double lonDeg, out double headingDeg)
+        {
+            var ss = new CloudRender.PlaceFrame(subLatDeg, subLonDeg, 1.0);
+            double d = distanceDeg * Math.PI / 180.0;
+            CloudRender.Double3 p = ss.Up * Math.Cos(d) + ss.East * Math.Sin(d);
+            CloudRender.PlaceFrame.LatLonOf(p, out latDeg, out lonDeg);
+            // the tangent at p toward the subsolar point (the great circle back)
+            CloudRender.Double3 toward = ss.Up * Math.Sin(d) - ss.East * Math.Cos(d);
+            var here = new CloudRender.PlaceFrame(latDeg, lonDeg, 1.0);
+            headingDeg = Math.Atan2(CloudRender.Double3.Dot(toward, here.East), CloudRender.Double3.Dot(toward, here.North)) * 180.0 / Math.PI;
+            if (headingDeg < 0.0) headingDeg += 360.0;
+        }
 
         // The cell list's cell-prefix filter (-s0Cells a,b,...: only the cells whose id starts with one of the prefixes, the scene, host and
         // field cells always kept; null or empty: every cell).
@@ -277,14 +304,15 @@ namespace ReDefinition.Atmospheres
                 Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
                 Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
                     "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
-                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
                     "the generator's cold bracket (3 keyframes at one dispatch per frame) + 2 readbacks of 24 frames + one build (own estimate, a bound)"),
             };
             AddPoses(list, "");
             AddFollowPlaces(list, "");
             // GF1 (k20 run 12-18): the orbit leg on the NATURAL weather, before the overcast force (it ran last, under the force)
             list.Add(Cell("gf1.reanchor", S0CellKind.FollowReanchor, null, "GF1", FollowReanchorSeconds,
-                "two placements (~9 s each) + settle 2 s + two pictures + the move's build and apply (~4 s) + the difference picture (own estimate)"));
+                "two placements (~9 s each) + settle 2 s + the move's build and apply (~4 s) + GF2's fade (" + FieldHostRenderer.FadeSeconds
+                + " s) with the before / mid / after pictures + the difference picture (k20 12-18 22:36 without the fade: 15.9 s)"));
             list.Add(Cell("gf1.orbit", S0CellKind.FollowOrbit, null, "GF1", FollowOrbitSeconds,
                 "the bound: orbit set + 6 s + warp ramp <= 4 s + the timed leg " + S0Follow.LegSeconds + " s at " + S0Follow.LegWarp + "x + approach <= "
                 + S0Follow.ApproachSeconds + " s + edge at 1x <= " + S0Follow.EdgeSeconds + " s + move <= " + S0Follow.MoveWaitSeconds
@@ -293,6 +321,11 @@ namespace ReDefinition.Atmospheres
                 "the force's solve on a pool thread + the generator's cold bracket again (its plan reset) + readbacks + one build (as field.i1_wait, a bound)"));
             AddPoses(list, OvercastSuffix);
             AddFollowPlaces(list, OvercastSuffix);
+            // GF2: the V6 terminator poses under the overcast force (cloud on both sides of the terminator at any place: the force covers
+            // the planet, k20 12-18: radius 3 525 km)
+            foreach (string id in new[] { "gf2.v6_20km", "gf2.v6_300km" })
+                list.Add(Cell(id, S0CellKind.FollowTerminator, null, "GF2", FollowTerminatorSeconds,
+                    "place + hold (<= 9 s) + the anchor build and its staged apply + " + S0Follow.PlaceFrames + " frames + a picture (as the GF1 place cells, measured 9.2-10.6 s)"));
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
         }
@@ -306,7 +339,13 @@ namespace ReDefinition.Atmospheres
         // 9.2-10.6 s in that run (300 frames, anchor wait 0 s), planned 12 s; the orbit cell at its bound (120 s; measured 98 s); the
         // re-anchor cell 34 s. Planned total 968 s, 37 s before the 1 005 s. The orbit leg runs after the fair places, on the natural weather.
         // -s0Cells (S0Follow.CellsSwitch) runs a subset.
-        internal const double FollowPlaceSeconds = 12.0, FollowOrbitSeconds = 120.0, FollowReanchorSeconds = 34.0;
+        // GF2: two V6 terminator cells (FollowTerminatorSeconds each, as a place cell) and the re-anchor's fade with a mid picture. To keep
+        // >= 30 s of margin: the re-anchor cell at 26 s (measured 15.9 s in the k20 run of 12-18 22:36 without the fade; the fade adds
+        // FadeSeconds + a picture, ~3 s) and field.i1_wait's own bound FieldI1FirstWaitSeconds 45 s (its wait 30 s; the cell measured
+        // 20.9 / 20.9 / 21.0 s in the three k20 runs of 12-18 21:34 / 22:19 / 22:36, of which ~9 s the wait); field.overcast keeps 60 s
+        // (its 45 s wait row). Planned total 969.3 s, 35.7 s before the 1 005 s.
+        internal const double FollowPlaceSeconds = 12.0, FollowOrbitSeconds = 120.0, FollowReanchorSeconds = 26.0, FollowTerminatorSeconds = 12.0;
+        internal const double FieldI1FirstWaitSeconds = 45.0;
 
         private static void AddFollowPlaces(List<S0Cell> list, string suffix)
         {
