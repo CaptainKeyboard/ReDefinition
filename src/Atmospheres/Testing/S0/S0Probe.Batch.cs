@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using ReDefinition.Atmospheres.DensityField.Host;
+using UnityEngine;
 
 namespace ReDefinition.Atmospheres
 {
@@ -21,6 +22,84 @@ namespace ReDefinition.Atmospheres
             S0FieldHost.WideBound = state == "wide";
             S0FieldHost.CoarseLevel = state == "coarse";
             FieldHostRenderer.BudgetStubs = state == "stubs";
+        }
+
+        // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
+        // timeWarpAltitudeLimits, x 1.1), the field drawing; per rails rate (S0Cells.WarpRates) a ramp wait and a WarpWindowSeconds window:
+        // fps, frame tail (1 % low, p99), the generator's worker CPU per frame (its summed ms over the window / the frames), the field's
+        // largest step at its updates (S0FieldHost.ApplyJumpMax: mean |cover change| of a same-chart apply) and the applies counted. Gate:
+        // the 48 fps floor only (rows); the worker ms is recorded.
+        private IEnumerable<ProbeWait> WarpPass(string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            CelestialBody body = GameGlobals.HomeBody;
+            TimeWarp tw = TimeWarp.fetch;
+            if (body == null || tw == null || FlightGlobals.fetch == null || GameGlobals.ActiveVessel == null)
+            {
+                Row(p + "state", "not run: no home body, vessel or TimeWarp");
+                yield break;
+            }
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            TimeWarp.Modes mode = tw.Mode;
+            try
+            {
+                double limit = 0.0;
+                float[] limits = body.timeWarpAltitudeLimits;
+                int top = RateIndex(tw.warpRates, (float)S0Cells.WarpRates[S0Cells.WarpRates.Length - 1]);
+                if (limits != null && top < limits.Length) limit = limits[top];
+                double alt = System.Math.Max(limit * 1.1, body.atmosphereDepth * 1.5);
+                world.StopHold();
+                double ut = Planetarium.GetUniversalTime(), sma = body.Radius + alt;
+                FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, 0.0, 0.0, 0.0, ut);
+                yield return ProbeWait.Seconds(5.0);
+                Emit(p + "orbit_alt_km", alt / 1000.0);
+                world.UseFreeCamera();
+                world.SetCameraDistance(S0Views.CameraDistanceM);
+                world.CameraPitch = (float)(30.0 * System.Math.PI / 180.0);
+                yield return ProbeWait.Seconds(1.0);
+                tw.Mode = TimeWarp.Modes.HIGH;
+                foreach (double rate in S0Cells.WarpRates)
+                {
+                    string q = p + "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ".";
+                    Vessel v = GameGlobals.ActiveVessel;
+                    int idx = System.Math.Min(RateIndex(tw.warpRates, (float)rate), v != null ? tw.GetMaxRateForAltitude(v.altitude, body) : 0);
+                    TimeWarp.SetRate(idx, true, false);
+                    foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 6.0)) yield return w;
+                    Emit(q + "rate", TimeWarp.CurrentRate);
+                    S0FieldHost.ResetApplyJumps();
+                    double w0 = S0FieldHost.GeneratorWorkerMsTotal;
+                    int f0 = Time.frameCount;
+                    var list = new List<G0Window>();
+                    sampler.BeginWindow();
+                    double end = Time.realtimeSinceStartup + S0Cells.WarpWindowSeconds;
+                    while (Time.realtimeSinceStartup < end) yield return ProbeWait.Frames(10);
+                    list.Add(sampler.EndWindow());
+                    int frames = System.Math.Max(1, Time.frameCount - f0);
+                    BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
+                    Summary(q + "frame", frame);
+                    Emit(q + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+                    FrameTail(q, list);
+                    Segments(q, list);
+                    Emit(q + "worker_ms_per_frame", (S0FieldHost.GeneratorWorkerMsTotal - w0) / frames);
+                    Emit(q + "smooth.applies", S0FieldHost.ApplyJumpCount);
+                    Emit(q + "smooth.apply_jump_max", S0FieldHost.ApplyJumpMax);
+                    Row(q + "field_input", S0FieldHost.FieldInput ?? "");
+                    foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture))) yield return w;
+                }
+            }
+            finally
+            {
+                if (TimeWarp.fetch != null)
+                {
+                    TimeWarp.SetRate(0, true, false);
+                    TimeWarp.fetch.Mode = mode;
+                }
+            }
+            yield return ProbeWait.Seconds(1.0);
         }
 
         private IEnumerable<ProbeWait> SwitchCompare(S0Cell cell, S0View view, string p)

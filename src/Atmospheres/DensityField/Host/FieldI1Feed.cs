@@ -247,6 +247,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             applyPending = false;
             if (jobKind == FieldI1Step.RestoreStub) return ApplyStub();
             if (jobKind != FieldI1Step.BuildGenerator || built == null) return false;
+            // D-OPT-1 THE SMOOTHNESS ROW: an apply in the same chart and rect is the field's only step between frames; its size is the mean
+            // |change| of the two covers over the map (every 16th texel per axis)
+            if (ReferenceEquals(jobChart, Applied) && scratch.OriginXM == field.Map.OriginXM && scratch.OriginYM == field.Map.OriginYM)
+            {
+                LastApplyJump = MeanCoverChange(field.Map.Rgba, scratch.Rgba, field.Map.Nx, field.Map.Ny, 16);
+                ApplyJumps++;
+            }
             Buffer.BlockCopy(scratch.Rgba, 0, field.Map.Rgba, 0, scratch.Rgba.Length);
             // GF1: the field's map takes the build's rect with its bytes (the warp bytes were rolled in the scratch)
             field.Map.OriginXM = scratch.OriginXM;
@@ -274,6 +281,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha);
             built = null;
             return true;
+        }
+
+        // D-OPT-1: the last same-chart apply's mean |cover change| (Cu and deck, 0..1) and the count of such applies
+        internal double LastApplyJump { get; private set; } = double.NaN;
+        internal int ApplyJumps { get; private set; }
+
+        internal static double MeanCoverChange(byte[] before, byte[] after, int nx, int ny, int stride)
+        {
+            double sum = 0.0;
+            int n = 0;
+            for (int j = 0; j < ny; j += stride)
+            for (int i = 0; i < nx; i += stride)
+            {
+                int k = (j * nx + i) * 4;
+                sum += (Math.Abs(after[k] - before[k]) + Math.Abs(after[k + 1] - before[k + 1])) / (2.0 * 255.0);
+                n++;
+            }
+            return n > 0 ? sum / n : double.NaN;
         }
 
         private bool ApplyStub()

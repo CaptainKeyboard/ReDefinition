@@ -108,6 +108,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int GeneratorSnapshots { get; private set; }
         internal static int GeneratorPackOverflows { get; private set; }
         internal static int GeneratorDispatches { get; private set; }
+        // D-OPT-1: the generator's worker CPU since its start (ms; snapshot packs + key cell lists), the warp pass's per-frame row
+        internal static double GeneratorWorkerMsTotal { get; private set; }
+        // D-OPT-1 THE SMOOTHNESS ROW: same-chart applies since ResetApplyJumps and the largest mean |cover change| of one (the field's only
+        // step between frames; between applies the map holds still)
+        internal static int ApplyJumpCount { get; private set; }
+        internal static double ApplyJumpMax { get; private set; } = double.NaN;
+        private int lastApplyJumps;
+
+        internal static void ResetApplyJumps()
+        {
+            ApplyJumpCount = 0;
+            ApplyJumpMax = double.NaN;
+        }
 
         private void RunGenerator()
         {
@@ -164,6 +177,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 GeneratorKeyframesReady = generator.KeyframesReady;
                 GeneratorSnapshots = generator.SnapshotsBuilt;
                 GeneratorPackOverflows = generator.PackOverflows;
+                GeneratorWorkerMsTotal = generator.WorkerMsTotal;
             }
             catch (Exception e)
             {
@@ -469,6 +483,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
                 FollowChart();
+                // D-OPT-1: the field's steps at its updates (same-chart applies)
+                if (feed.ApplyJumps != lastApplyJumps)
+                {
+                    lastApplyJumps = feed.ApplyJumps;
+                    ApplyJumpCount++;
+                    ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
+                }
                 ChartMoveBuilds = feed.Core.MoveBuilds;
                 ChartSettled = feed.Core.Shown != FieldI1Shown.Generator || (feed.Target == null || ReferenceEquals(feed.Target, feed.Applied)) && !renderer.Staging && renderer.Laid;
                 if (step == FieldI1Feed.ApplyStep.Staged)

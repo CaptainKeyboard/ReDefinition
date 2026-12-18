@@ -68,6 +68,8 @@ namespace ReDefinition.Atmospheres
         // D-BATCH-1 (R3, GF3, budget gate): one placed pose, a segment window per probe-switch state (S0Cell.States: "off" first) and a
         // picture per state, all in one cell (S0Probe.SwitchCompare)
         SwitchCompare,
+        // D-OPT-1: the time-warp pass (rails 1 000x, 10 000x, 100 000x over the home body, the field drawing; S0Probe.WarpPass)
+        WarpPass,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -363,6 +365,11 @@ namespace ReDefinition.Atmospheres
         // end with >= 30 s of margin
         internal const int CompareFrames = 200;
 
+        // D-OPT-1 the time-warp pass: KSP's rails rates and the window per rate (s, real time)
+        internal static readonly double[] WarpRates = { 1000.0, 10000.0, 100000.0 };
+        internal const double WarpWindowSeconds = 10.0;
+        internal static readonly double WarpPassSeconds = 5.0 + 1.0 + WarpRates.Length * (6.0 + WarpWindowSeconds + 1.0) + 1.0;
+
         // [CLAUDE] GF3's poses (DESIGN 4 GF3 Done): V8, the whole planet from 5 000 km (nadir over StubPlace; the camera's pitch 89 deg, KSP's
         // free camera clamps at the vertical), and the chart's rim from 300 km (over StubPlace, 30 deg down to the east: the rect's east edge,
         // 512 km from the anchored nadir, lies about there)
@@ -388,6 +395,9 @@ namespace ReDefinition.Atmospheres
                     "the generator's cold bracket + readbacks + one build (as k20)"),
             };
             AddCompare(list, "");
+            // D-OPT-1: the time-warp pass on the natural weather
+            list.Add(Cell("warp.pass", S0CellKind.WarpPass, null, "D-OPT-1", WarpPassSeconds,
+                "orbit set + 5 s + 1 s + per rate (" + WarpRates.Length + ") a ramp <= 6 s, a " + WarpWindowSeconds + " s window and a picture (~0.5 s) + 1 s"));
             list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
                 "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"));
             AddCompare(list, OvercastSuffix);

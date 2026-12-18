@@ -46,6 +46,9 @@ namespace ReDefinition.Atmospheres.Regime
         private WarpTierFrame cellFrame;
         private double cellRequested = double.NaN, cellRefusedUt = double.NaN;
         internal int SnapshotsBuilt { get { return worker.Built; } }
+        // D-OPT-1 (k20's warp pass): the worker CPU spent since the start (ms): the snapshot packs and the key cell lists taken
+        private double cellMsTotal;
+        internal double WorkerMsTotal { get { return worker.BuildMsTotal + cellMsTotal; } }
         internal int PackOverflows { get { return Rdf.PackOverflows; } }
         // the last frame's dispatch: 0 none, 1 RDF, 2 regime
         internal int LastDispatch { get; private set; }
@@ -84,6 +87,7 @@ namespace ReDefinition.Atmospheres.Regime
             WarpTierFrame f;
             while (cellWorker.TryTake(out f))
             {
+                cellMsTotal += f.TotalMs;
                 if (f.Ut == keyUt)
                 {
                     if (cellFrame != null) cellWorker.Recycle(cellFrame);

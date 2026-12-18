@@ -86,6 +86,22 @@
     {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.bg.low_above_overcast.stubs.seg.march_ms", "note": "record (budget gate, overcast)"},
     {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.bg.low_above_overcast.stubs.fps", "note": "record (budget gate, overcast)"},
     {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.bg.near_side_overcast.stubs.seg.march_ms", "note": "record (budget gate, overcast)"},
-    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.bg.near_side_overcast.stubs.fps", "note": "record (budget gate, overcast)"}
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.bg.near_side_overcast.stubs.fps", "note": "record (budget gate, overcast)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x1000.fps", "min": 48, "note": "D-OPT-1: fps floor at 1 000x"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x1000.fps_1pct_low", "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x1000.frame_p99_ms", "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x1000.worker_ms_per_frame", "note": "record (D-OPT-1: the generator's worker CPU per frame, not gated)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x1000.smooth.apply_jump_max", "required": false, "note": "record: the field's largest step at an update (mean |cover change|)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x10000.fps", "min": 48, "note": "D-OPT-1: fps floor at 10 000x"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x10000.fps_1pct_low", "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x10000.frame_p99_ms", "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x10000.worker_ms_per_frame", "note": "record (not gated)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x10000.smooth.apply_jump_max", "required": false, "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x100000.fps", "min": 48, "note": "D-OPT-1: fps floor at 100 000x"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x100000.fps_1pct_low", "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x100000.frame_p99_ms", "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x100000.worker_ms_per_frame", "note": "record (not gated)"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x100000.smooth.apply_jump_max", "required": false, "note": "record"},
+    {"series": "K-S0", "section": "P20", "start": "k20b", "metric": "S0.cell.warp.pass.x100000.rate", "min": 99999, "note": "the 100 000x rate reached (orbit above the body's limit)"}
   ]
 }
