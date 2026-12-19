@@ -48,7 +48,19 @@ namespace ReDefinition.Atmospheres.DensityField
         // FS14 phase A: a static field so that the CPU study's candidate (2) (a stronger broad-band threshold modulation) can raise it per
         // process; the product value stays 0.5 (the GPU reads it through the host, FieldScene _FsMod).
         internal static float ModAmp = 0.5f;
-        internal static float ModScale { get { return (float)Math.Sqrt(1.0 + ModAmp * (double)ModAmp); } }
+        // gf-pkg-5 item 2 (k20 20261219-080219 orbit_slant: the far deck a uniform leopard pattern of equal-sized holes; coordinator 12-19
+        // "yes"): THE LARGE MODULATION M, an independent band of ModLargeMinRefM .. ModLargeMaxRefM reference metres (x the meso factor) baked
+        // INTO the same modulation texture, m' = m + ModLargeGain M (m and M each unit variance; no extra read). The 4-40 km band keeps its
+        // variance (the near look), M adds cells and gaps of 40-400 km whose size varies; the threshold's scale takes M's variance so the mean
+        // cover over m' stays the threshold cover: ModScale = sqrt(1 + A^2 (1 + b^2)).
+        // [CLAUDE] b = 1: a 1/f modulation has equal variance per decade, so the second decade (40-400 km) carries the first's (4-40 km);
+        // the sharpening of the local threshold this costs is sqrt(1.5) / sqrt(1.25) - 1 = 9.5 % at every cover (0 at f = 1/2, where
+        // Phi^-1(f) = 0).
+        internal const double ModLargeMinRefM = 40000.0, ModLargeMaxRefM = 400000.0;
+        internal static float ModLargeGain = 1f;
+        // the variance of m' (M only where the modulation texture carries it, ModTextureOn)
+        internal static double ModVarianceTotal { get { return 1.0 + (ModTextureOn ? ModLargeGain * (double)ModLargeGain : 0.0); } }
+        internal static float ModScale { get { return (float)Math.Sqrt(1.0 + ModAmp * (double)ModAmp * ModVarianceTotal); } }
         internal const double LumpLambdaMinRefM = 1000.0, LumpLambdaMaxRefM = 8000.0;
         // The tile period in reference metres (11-19: 102.4 km for the same band, 5.1 x the longest wavelength).
         internal const double PeriodRefM = 102400.0;
@@ -214,7 +226,7 @@ namespace ReDefinition.Atmospheres.DensityField
             var f = new FootprintField(size, (float)period, mips, (float)gmax);
             // FS14 phase F (3) THE SMOOTH MODULATION: with the size channel the modulation m is read untiled from its own texture (no tiling
             // seams: the sharp tiling blend made straight creases and V-corners in m, which the gate's clearing side carried into the cover)
-            if (sizeChannel && ModTextureOn) f.BakeModTexture(modMax, ModLambdaMinM(lMax, mesoFactor), period, seed);
+            if (sizeChannel && ModTextureOn) f.BakeModTexture(modMax, ModLambdaMinM(lMax, mesoFactor), period, seed, mesoFactor);
             f.SizeInA = sizeChannel;
             f.AMean = (float)aMean;            f.SizeFitA = fitA;
             f.SizeFitB = fitB;
@@ -237,19 +249,41 @@ namespace ReDefinition.Atmospheres.DensityField
         // ONCE per query, bilinear-mip, UNTILED at uv = field position / ModPeriodM (C1 between texels, no vertex seams); its lod is the
         // footprint's lod minus ModLodShift (the texel ratio). GPU twin CloudFieldDome.cginc FieldFootRead (_FsModTex, _FsModInfo). The
         // footprint texture's B channel is then unused. Cost: one bilinear fetch of a 2.7 MB texture per dome sample.
-        internal const int ModTexSize = 1024;
+        // gf-pkg-5 item 2 [CLAUDE]: 2048^2 at 20 footprint periods (was 1024^2 at 8): the tile must hold the large band's longest wave
+        // (400 km ref x the meso factor; 37.7 km at s_h 10.6) about 5 times or more (W-v 3.5: tile 293 km = 7.8 waves) while the short end
+        // keeps >= 10 texels per wave (texel 143 m, short end 1.83 km = 12.8 texels); RHalf with mips 11.2 MB (accepted 12-19)
+        internal const int ModTexSize = 2048;
         // MEASUREMENT (phase F (3)): false = the tiled B channel as before (the before maps; the GPU has no twin of it)
         internal static bool ModTextureOn = true;
-        internal const double ModPeriodScale = 8.0;
+        internal const double ModPeriodScale = 20.0;
         internal ushort[][] ModMips;
         internal float ModPeriodM, ModTexelM;
+        // the large band's body wavelengths of the last bake (short, long; null without M)
+        internal double[] ModLargeBandM;
         internal int ModLevels { get { return ModMips == null ? 0 : ModMips.Length; } }
         internal float ModLodShift { get { return (float)(Math.Log(ModTexelM / TexelM) / Math.Log(2.0)); } }
 
-        private void BakeModTexture(double modMaxM, double modMinM, double period, uint seed)
+        // the last modulation bake's inputs (the twin proof rebakes the texture with and without M: GfPkg5ModulationTests)
+        internal double ModBakeMaxM, ModBakeMinM, ModBakePeriodM, ModBakeMeso;
+        internal uint ModBakeSeed;
+
+        internal void BakeModTexture(double modMaxM, double modMinM, double period, uint seed, double mesoFactor)
         {
+            ModBakeMaxM = modMaxM;
+            ModBakeMinM = modMinM;
+            ModBakePeriodM = period;
+            ModBakeMeso = mesoFactor;
+            ModBakeSeed = seed;
             double mp = period * ModPeriodScale;
             double[] m = NormalScores(Gaussian(ModTexSize, Slope, mp / modMaxM, mp / modMinM, seed + 0x5au, 0.0));
+            // gf-pkg-5 item 2: + b M, M the large band (its short end never below m's long end), own seed (independent of m)
+            if (ModLargeGain > 0f)
+            {
+                double lo = Math.Max(ModLargeMinRefM * mesoFactor, modMaxM), hi = Math.Max(ModLargeMaxRefM * mesoFactor, 2.0 * lo);
+                double[] big = NormalScores(Gaussian(ModTexSize, Slope, Math.Max(mp / hi, 1.0), mp / lo, seed + 0x6bu, 0.0));
+                for (int i = 0; i < m.Length; i++) m[i] += ModLargeGain * big[i];
+            }
+            ModLargeBandM = ModLargeGain > 0f ? new[] { Math.Max(ModLargeMinRefM * mesoFactor, modMaxM), Math.Max(ModLargeMaxRefM * mesoFactor, 2.0 * Math.Max(ModLargeMinRefM * mesoFactor, modMaxM)) } : null;
             int levels = 1;
             while ((ModTexSize >> (levels - 1)) > 1) levels++;
             var mips = new ushort[levels][];
