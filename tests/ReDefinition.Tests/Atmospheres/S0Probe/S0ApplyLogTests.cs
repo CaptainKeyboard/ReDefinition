@@ -12,6 +12,105 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         // D-FPS-8: the 50 fps floor (was 48)
         private const double Floor = 1000.0 / 50.0;
 
+        // D-FPS-9 (OWNER 2026-12-19): an apply outside every pose window is judged against max(floor, p99 of the ordinary frames within
+        // +-2 s); ordinary frames at time t with length ms, one every 1/60 s from t0 to t1
+        private static void OrdinaryStretch(S0ApplyLog log, double t0, double t1, double ms)
+        {
+            for (double t = t0; t <= t1; t += 1.0 / 60.0) log.Ordinary(t, ms);
+        }
+
+        [TestMethod]
+        public void AnApplyOutsidePosesInASlowStretchPassesItsWindowBar()
+        {
+            var log = new S0ApplyLog();
+            OrdinaryStretch(log, 8.0, 9.99, 21.0);
+            log.Applied(10.0, 200, 21, .3, 600, " swap");
+            log.FrameLength(20.4);
+            log.FrameLength(20.9);
+            OrdinaryStretch(log, 10.04, 11.9, 21.0);
+            log.ResolveWindows(11.9);
+            Assert.IsFalse(log.Records[0].WindowResolved, "the window's after side is not complete yet");
+            Assert.AreEqual(Floor, log.Records[0].BarMs, "the floor until resolved");
+            OrdinaryStretch(log, 11.92, 12.5, 21.0);
+            log.ResolveWindows(12.5);
+            S0ApplyLog.Record r = log.Records[0];
+            Assert.IsTrue(r.WindowResolved);
+            Assert.AreEqual(S0ApplyLog.Outside, r.Cell);
+            Assert.AreEqual(21.0, r.WindowP99Ms, 1e-9);
+            Assert.AreEqual(21.0, r.BarMs, 1e-9);
+            Assert.AreEqual(S0ApplyLog.BarWindow, r.BarSource);
+            Assert.IsTrue(r.WindowFrames > 200, "both sides' 2 s: " + r.WindowFrames);
+            Assert.IsFalse(r.Over, "20.4 / 20.9 ms under the window's 21 ms");
+            Assert.AreEqual(0, log.OverBar);
+        }
+
+        [TestMethod]
+        public void AnApplyOutsidePosesOverTheFloorInAFastStretchFails()
+        {
+            var log = new S0ApplyLog();
+            OrdinaryStretch(log, 8.0, 9.99, 17.0);
+            log.Applied(10.0, 200, 17, .3, 600, " swap");
+            log.FrameLength(22.0);
+            log.FrameLength(17.2);
+            OrdinaryStretch(log, 10.04, 12.5, 17.0);
+            log.ResolveWindows(12.5);
+            S0ApplyLog.Record r = log.Records[0];
+            Assert.AreEqual(17.0, r.WindowP99Ms, 1e-9);
+            Assert.AreEqual(Floor, r.BarMs, 1e-9);
+            Assert.AreEqual(S0ApplyLog.BarFloor, r.BarSource);
+            Assert.IsTrue(r.Over);
+            Assert.AreEqual(1, log.OverBar);
+        }
+
+        // the ring's frames far from the apply do not count; the end of the run resolves the last applies with the frames there are
+        [TestMethod]
+        public void TheWindowIsTwoSecondsEachSideAndTheEndResolvesTheRest()
+        {
+            var log = new S0ApplyLog();
+            OrdinaryStretch(log, 0.0, 7.9, 40.0);
+            OrdinaryStretch(log, 8.0, 9.99, 17.0);
+            log.Applied(10.0, 200, 17, .3, 600, " swap");
+            log.FrameLength(20.5);
+            log.FrameLength(17.0);
+            OrdinaryStretch(log, 10.04, 11.0, 17.0);
+            log.ResolveWindows(11.0);
+            Assert.IsFalse(log.Records[0].WindowResolved);
+            log.ResolveWindows(11.0, true);
+            S0ApplyLog.Record r = log.Records[0];
+            Assert.IsTrue(r.WindowResolved);
+            Assert.AreEqual(17.0, r.WindowP99Ms, 1e-9, "the 40 ms frames lie more than 2 s before");
+            Assert.IsTrue(r.Over);
+        }
+
+        // inside a pose window the pose's bar holds, before or after the window is resolved
+        [TestMethod]
+        public void InsideAPoseWindowThePoseBarIsUnchanged()
+        {
+            var log = new S0ApplyLog();
+            OrdinaryStretch(log, 8.0, 9.99, 25.0);
+            log.Applied(10.0, 200, 25, .3, 600, " swap");
+            log.FrameLength(20.4);
+            log.FrameLength(20.9);
+            log.Applied(10.5, 201, 25, .3, 630, " swap");
+            log.FrameLength(20.4);
+            log.FrameLength(20.9);
+            Assert.AreEqual(1, log.Attribute(9.0, 10.2, "low_above_overcast", 18.0));
+            OrdinaryStretch(log, 10.6, 13.0, 25.0);
+            log.ResolveWindows(13.0);
+            S0ApplyLog.Record a = log.Records[0], b = log.Records[1];
+            Assert.AreEqual(Floor, a.BarMs, "the pose's bar max(floor, 18)");
+            Assert.AreEqual(S0ApplyLog.BarPose, a.BarSource);
+            Assert.AreEqual(25.0, a.WindowP99Ms, 1e-9, "recorded, not used");
+            Assert.IsTrue(a.Over);
+            Assert.AreEqual(25.0, b.BarMs, 1e-9);
+            Assert.AreEqual(S0ApplyLog.BarWindow, b.BarSource);
+            // attributed after the window was resolved: the pose's bar replaces the window's
+            Assert.AreEqual(1, log.Attribute(10.4, 10.6, "near_side_overcast", 21.73));
+            Assert.AreEqual(21.73, b.BarMs, 1e-9);
+            Assert.AreEqual(S0ApplyLog.BarPose, b.BarSource);
+            Assert.IsFalse(b.Over);
+        }
+
         [TestMethod]
         public void NeighbourAndCpuDiagnosticsDoNotChangeTheTwoFrameRule()
         {

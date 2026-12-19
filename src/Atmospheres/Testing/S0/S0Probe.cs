@@ -875,6 +875,8 @@ namespace ReDefinition.Atmospheres
             // the count over the bar (the merge bar), the applies outside every pose window, the records not judged (a frame not yet
             // measured) and those past the log's capacity
             S0ApplyLog log = S0FieldHost.ApplyLog;
+            // D-FPS-9: the last applies' windows (less than 2 s before now) with the frames there are
+            log.ResolveWindows(G0Sampler.NowSeconds(), true);
             for (int i = 0; i < log.Records.Count; i++)
             {
                 S0ApplyLog.Record r = log.Records[i];
@@ -888,11 +890,16 @@ namespace ReDefinition.Atmospheres
                 Emit(q + "ms", r.Ms);
                 Emit(q + "after_ms", r.AfterMs);
                 Emit(q + "bar_ms", r.BarMs);
+                // D-FPS-9: the bar's source (pose / window / floor) and the window's ordinary p99 and frames (+-2 s)
+                Row(q + "bar_source", r.BarSource);
+                Emit(q + "window_p99_ms", r.WindowP99Ms);
+                Emit(q + "window_frames", r.WindowFrames);
                 Emit(q + "over", r.Over);
                 // GF-PKG-2 item 2: the record in the sidecar too (its frames' work), so an over-bar apply names what ran with it
                 Row(q + "frames", "ms " + r.Ms.ToString("0.00", CultureInfo.InvariantCulture) + " [" + r.Flags.Trim() + "], after "
                                   + r.AfterMs.ToString("0.00", CultureInfo.InvariantCulture) + " [" + r.AfterFlags.Trim() + "], bar "
-                                  + r.BarMs.ToString("0.00", CultureInfo.InvariantCulture) + (r.Over ? ", OVER" : ""));
+                                  + r.BarMs.ToString("0.00", CultureInfo.InvariantCulture) + " (" + r.BarSource + ")" + (r.Over ? ", OVER" : ""));
+                ApplyCostRows(q, r.Frame);
             }
             Emit(p + "field_i1_apply_records", log.Records.Count);
             Emit(p + "field_i1_apply_frames_over_bar", log.OverBar);
@@ -907,6 +914,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "field_i1_stage_cpu_ms_max", S0FieldHost.FieldI1StageCpuMsMax);
             Emit(p + "field_i1_apply_cpu_ms_max", S0FieldHost.FieldI1ApplyCpuMsMax);
             Emit(p + "field_i1_one_frame_applies", S0FieldHost.FieldI1OneFrameApplies);
+            Emit(p + "field_i1_map_flips", S0FieldHost.FieldI1MapFlips);
             // GF-PKG-3 item 2: the frames a ready swap waited for a calm frame (after a game hitch) and for the test DLL's own work
             Emit(p + "field_i1_hitch_hold_frames", S0FieldHost.HitchHoldFrames);
             Emit(p + "field_i1_probe_hold_frames", S0FieldHost.ProbeHoldFrames);
@@ -1170,6 +1178,39 @@ namespace ReDefinition.Atmospheres
             var all = new List<double>();
             foreach (G0Window w in windows) all.AddRange(pick(w));
             return G0Stats.Summarise(all);
+        }
+
+        // APPLY-COST-ANALYSIS (gf-pkg-6, ported from branch apply-cost): the frames around an apply (frame N = the swap's) from the
+        // sampler's ring: per frame k in -3 .. ApplyCostTo "k:frame/main/gpu_span/p2p/fill/march/seg" (ms, "-" where the ring has none),
+        // and as numbers the swap's and the after frame's main-thread and GPU span ms and the longest frame of the 8 before
+        private const int ApplyCostFrom = -8, ApplyCostTo = 3;
+
+        private void ApplyCostRows(string q, int frame)
+        {
+            if (sampler == null || frame <= 0) return;
+            var b = new System.Text.StringBuilder();
+            double max8 = double.NaN;
+            for (int k = ApplyCostFrom; k <= ApplyCostTo; k++)
+            {
+                G0Sampler.FrameRow f = sampler.RowOf(frame + k);
+                if (k < 0 && !double.IsNaN(f.FrameMs)) max8 = double.IsNaN(max8) ? f.FrameMs : Math.Max(max8, f.FrameMs);
+                if (k < -3) continue;
+                b.Append(k.ToString(CultureInfo.InvariantCulture)).Append(':').Append(Ms2(f.FrameMs)).Append('/').Append(Ms2(f.MainMs)).Append('/')
+                    .Append(Ms2(f.GpuSpanMs)).Append('/').Append(Ms2(f.PresentToPresentMs)).Append('/').Append(Ms2(f.LightFillMs)).Append('/')
+                    .Append(Ms2(f.MarchMs)).Append('/').Append(Ms2(f.SegSpanMs)).Append(' ');
+            }
+            Row(q + "around", b.ToString().Trim());
+            G0Sampler.FrameRow n = sampler.RowOf(frame), a = sampler.RowOf(frame + 1);
+            Emit(q + "main_ms", n.MainMs);
+            Emit(q + "after_main_ms", a.MainMs);
+            Emit(q + "gpu_ms", n.GpuSpanMs);
+            Emit(q + "after_gpu_ms", a.GpuSpanMs);
+            Emit(q + "before8_max_ms", max8);
+        }
+
+        private static string Ms2(double v)
+        {
+            return double.IsNaN(v) ? "-" : v.ToString("0.00", CultureInfo.InvariantCulture);
         }
 
         private void Summary(string prefix, BatchSummary s)

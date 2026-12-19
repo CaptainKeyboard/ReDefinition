@@ -177,6 +177,84 @@ namespace ReDefinition.Atmospheres
         private readonly List<G0FrameSample> frames = new List<G0FrameSample>(4096);
         private readonly List<G0GpuSample> gpu = new List<G0GpuSample>(4096);
 
+        // APPLY-COST-ANALYSIS (gf-pkg-6, ported from branch apply-cost): EVERY frame, also outside the recording windows, kept by its Unity
+        // frame number: its length and main-thread time (closed at the next early Update) and, through a frame tag marker (TagBaseId + frame
+        // mod TagSlots, issued right after the frame marker), its GPU span (frame marker to Present), Present-to-Present time and the field's
+        // segments (light fill, march, span). Read by S0Probe for the frames around each field apply. [CLAUDE] 2^17 frames: a k20 ends near
+        // frame 60 000.
+        internal const int TagBaseId = 900200, TagSlots = 64;
+        private const int FrameRing = 1 << 17;
+        private readonly int[] ringCpuNo = new int[FrameRing], ringGpuNo = new int[FrameRing];
+        private readonly float[] ringFrameMs = new float[FrameRing], ringMainMs = new float[FrameRing];
+        private readonly float[] ringSpanMs = new float[FrameRing], ringP2pMs = new float[FrameRing], ringFillMs = new float[FrameRing],
+            ringMarchMs = new float[FrameRing], ringSegMs = new float[FrameRing];
+
+        internal struct FrameRow
+        {
+            internal double FrameMs, MainMs, GpuSpanMs, PresentToPresentMs, LightFillMs, MarchMs, SegSpanMs;
+        }
+
+        // the frame's row (NaN where the ring holds no value for that frame: overwritten, not read, or no proxy)
+        internal FrameRow RowOf(int frame)
+        {
+            var r = new FrameRow
+            {
+                FrameMs = double.NaN, MainMs = double.NaN, GpuSpanMs = double.NaN, PresentToPresentMs = double.NaN, LightFillMs = double.NaN,
+                MarchMs = double.NaN, SegSpanMs = double.NaN
+            };
+            if (frame <= 0) return r;
+            int k = frame & (FrameRing - 1);
+            if (ringCpuNo[k] == frame)
+            {
+                r.FrameMs = ringFrameMs[k];
+                r.MainMs = ringMainMs[k];
+            }
+            if (ringGpuNo[k] == frame)
+            {
+                r.GpuSpanMs = ringSpanMs[k];
+                r.PresentToPresentMs = ringP2pMs[k];
+                r.LightFillMs = ringFillMs[k];
+                r.MarchMs = ringMarchMs[k];
+                r.SegSpanMs = ringSegMs[k];
+            }
+            return r;
+        }
+
+        private void RingCpu(int frame, double frameMs, double mainMs)
+        {
+            if (frame <= 0) return;
+            int k = frame & (FrameRing - 1);
+            ringCpuNo[k] = frame;
+            ringFrameMs[k] = (float)frameMs;
+            ringMainMs[k] = (float)mainMs;
+        }
+
+        // the proxy frame just read: its tag names the Unity frame (the newest frame at or before now with that residue)
+        private void RingGpu(int count, double present, double[] seg, double segSpan)
+        {
+            int tag = -1;
+            for (int i = 0; i < count; i++)
+            {
+                int t = readIds[i] - TagBaseId;
+                if (t >= 0 && t < TagSlots)
+                {
+                    tag = t;
+                    break;
+                }
+            }
+            if (tag < 0) return;
+            int now = Time.frameCount;
+            int frame = now - ((now - tag) & (TagSlots - 1));
+            if (frame <= 0) return;
+            int k = frame & (FrameRing - 1);
+            ringGpuNo[k] = frame;
+            ringSpanMs[k] = (float)Between(count, FrameBeginId, PresentId);
+            ringP2pMs[k] = (float)present;
+            ringFillMs[k] = seg != null ? (float)seg[1] : float.NaN;
+            ringMarchMs[k] = seg != null ? (float)seg[3] : float.NaN;
+            ringSegMs[k] = seg != null ? (float)segSpan : float.NaN;
+        }
+
         private static readonly double TickMs = 1000.0 / Stopwatch.Frequency;
 
         internal static double NowSeconds()
@@ -284,6 +362,8 @@ namespace ReDefinition.Atmospheres
             // Started already in this frame (by Update's fallback, where TimingManager runs after this component).
             if (earlyFrame == Time.frameCount) return;
             long now = Stopwatch.GetTimestamp();
+            // APPLY-COST: the closing frame (earlyFrame) into the ring, recording or not
+            if (frameStart != 0 && endSeen) RingCpu(earlyFrame, (now - frameStart) * TickMs, pendingMain + physicsTicks * TickMs);
             if (frameStart != 0 && endSeen && recording)
             {
                 frames.Add(new G0FrameSample
@@ -304,7 +384,11 @@ namespace ReDefinition.Atmospheres
             pendingCpu = 0.0;
             endSeen = false;
             earlyFrame = Time.frameCount;
-            if (markerFunc != IntPtr.Zero) GL.IssuePluginEvent(markerFunc, FrameBeginId);
+            if (markerFunc != IntPtr.Zero)
+            {
+                GL.IssuePluginEvent(markerFunc, FrameBeginId);
+                GL.IssuePluginEvent(markerFunc, TagBaseId + (Time.frameCount & (TagSlots - 1)));
+            }
             instrTicks += Stopwatch.GetTimestamp() - now;
         }
 
@@ -388,9 +472,12 @@ namespace ReDefinition.Atmospheres
             if (frame == lastProxyFrame || count < 2) return;
             lastProxyFrame = frame;
             GpuFramesRead++;
-            if (!recording) return;
             double present = readIds[count - 1] == PresentId ? readMs[count - 1] : double.NaN;
             double span;
+            double[] seg = SegmentsOf(readIds, readMs, count, out span);
+            // APPLY-COST: every proxy frame into the ring by its Unity frame (recording or not)
+            RingGpu(count, present, seg, span);
+            if (!recording) return;
             gpu.Add(new G0GpuSample
             {
                 Time = NowSeconds(),
@@ -399,7 +486,7 @@ namespace ReDefinition.Atmospheres
                 DummyMs = Between(count, DummyBeginId, DummyEndId),
                 PairMs = Between(count, PairBeginId, PairEndId),
                 BracketMs = Between(count, BracketBeginId, BracketEndId),
-                Segments = SegmentsOf(readIds, readMs, count, out span),
+                Segments = seg,
                 SegmentSpanMs = span
             });
         }

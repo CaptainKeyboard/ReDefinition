@@ -29,7 +29,18 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
         internal readonly float TexelM;
         // GF1 (D-GF-1 F3): the map's rect in the chart follows the camera; MoveOrigin changes it (whole texels) and rolls the warp channels
         internal float OriginXM, OriginYM;
-        internal readonly byte[] Rgba;   // row-major, x fastest
+        // row-major, x fastest. gf-pkg-6 (D-FPS-9 fix 2b): not readonly: the I1 feed flips it with its CPU back map at a swap
+        // (ExchangeBytes); read it anew each time, never keep the array across frames
+        internal byte[] Rgba;
+
+        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 2b): the map's bytes become next (same length); returns the old array (main thread only)
+        internal byte[] ExchangeBytes(byte[] next)
+        {
+            if (next == null || next.Length != Rgba.Length) throw new ArgumentException("the map's bytes (" + (next == null ? "null" : next.Length.ToString()) + ")", "next");
+            byte[] old = Rgba;
+            Rgba = next;
+            return old;
+        }
 
         private FieldWeatherMap(int nx, int ny, float texelM, float x0, float y0, byte[] rgba)
         {

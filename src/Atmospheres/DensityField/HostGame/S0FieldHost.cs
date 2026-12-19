@@ -541,6 +541,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double FieldI1StageCpuMsMax { get; private set; } = double.NaN;
         internal static double FieldI1ApplyCpuMsMax { get; private set; } = double.NaN;
         internal static int FieldI1OneFrameApplies { get; private set; }
+        // gf-pkg-6 fix 2b: the current feed's swaps that flipped the staged CPU map (FieldI1Feed.MapFlips)
+        internal static int FieldI1MapFlips { get; private set; }
         // the kinds of the previous frame whose length is read now (a frame can be both the frame after an applied one and a staging frame)
         private bool prevApplied, prevAfter, prevStaged;
 
@@ -615,6 +617,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (renderer.Fading) b.Append(" fade");
             if (renderer.CoarseBlendBusy) b.Append(" blend");
             if (renderer.Relaying) b.Append(" relay");
+            // APPLY-COST-ANALYSIS: the first lay after a reset (no drawn light volume) and a worker job (a build or a decode) running
+            if (!renderer.Laid) b.Append(" lay");
+            if (feed != null && feed.JobRunning) b.Append(" job");
             if (renderer.CoarseUploadPending) b.Append(" coarse_upload");
             if (GameGlobals.WarpRate > 1f) b.Append(" warp");
             if (Time.frameCount <= ProbeActionUntilFrame) b.Append(" probe");
@@ -623,7 +628,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void MeasureApplyFrames()
         {
-            if (!prevApplied && !prevAfter && !prevStaged) return;
+            // D-FPS-9: every ordinary frame's length into the log's ring (the window bar of the applies outside every pose window), and the
+            // records whose +-2 s have passed get that bar
+            if (!prevApplied && !prevAfter && !prevStaged)
+            {
+                double now = StopwatchSeconds();
+                ApplyLog.Ordinary(now, Time.unscaledDeltaTime * 1000.0);
+                ApplyLog.ResolveWindows(now);
+                return;
+            }
             double ms = Time.unscaledDeltaTime * 1000.0;
             bool over = ms > S0ApplyLog.FloorMs;
             ApplyLog.FrameLength(ms, lastFrameFlags, Time.frameCount - 1 <= ProbeActionUntilFrame);
@@ -653,6 +666,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void RunFeed()
         {
+            FlushHeldLines();
             if (feed == null || renderer == null) return;
             try
             {
@@ -744,6 +758,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 {
                     // GF-PKG-4 item 2: the coarse upload keeps off this frame and the next (S0ApplyLog.UploadHold)
                     lastSwapFrame = Time.frameCount;
+                    logSwapFrame = Time.frameCount;
                     if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
                     if (feed.Source == WeatherStateSource.Generator)
                     {
@@ -772,6 +787,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (feed == null) return;
             WeatherSource = feed.Source;
+            FieldI1MapFlips = feed.MapFlips;
             SayInput(feed.ReadsWarpTier ? feed.Status + " (warp tier W)" : feed.Status);
             // the counters over the bind, across the feeds the overcast force started anew (ApplyForces)
             FieldI1Builds = carriedBuilds + feed.Core.Builds;
@@ -1208,7 +1224,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             ChartAnchorLonDeg = lon;
             ChartKind = next.Stub ? "stub (P03's place, the painted fallback)" : "anchor";
             long tl0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            AtmospheresLog.Say("S0 field host: chart " + (next.Stub ? "stub" : next.Move.ToString().ToLowerInvariant()) + " -> anchor lat "
+            // gf-pkg-6 fix 2c: a chart change is an apply's (TakeApply changed the chart): its line waits for the frame after the swap's two
+            logSwapFrame = Time.frameCount;
+            SayAfterSwap("S0 field host: chart " + (next.Stub ? "stub" : next.Move.ToString().ToLowerInvariant()) + " -> anchor lat "
                                + lat.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " lon " + lon.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
                                + ", rect y0 " + (next.RectY0 / 1000.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " km, shift "
                                + (next.ShiftX / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " / " + (next.ShiftY / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " km");
@@ -1250,6 +1268,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void StopFeed(bool restore)
         {
             if (feed == null) return;
+            FlushHeldLines(true);
             feed.Dispose();
             if (restore && field != null)
             {
@@ -1265,7 +1284,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (status == FieldInput) return;
             FieldInput = status;
-            AtmospheresLog.Say("S0 field host: field input " + status);
+            SayAfterSwap("S0 field host: field input " + status);
+        }
+
+        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 2c): the per-apply log lines (the input's status, the chart line; ~0.1 ms each) are not
+        // written in a swap's two frames (logSwapFrame, set with lastSwapFrame) but held and written from the frame after (FlushHeldLines,
+        // at the start of every RunFeed), in their order
+        private static readonly System.Collections.Generic.List<string> heldLines = new System.Collections.Generic.List<string>();
+        private static int logSwapFrame = int.MinValue / 2;
+
+        private static bool InLogHold { get { return Time.frameCount - logSwapFrame >= 0 && Time.frameCount - logSwapFrame <= 1; } }
+
+        private static void SayAfterSwap(string line)
+        {
+            if (InLogHold || heldLines.Count > 0) heldLines.Add(line);
+            else AtmospheresLog.Say(line);
+        }
+
+        private static void FlushHeldLines(bool always = false)
+        {
+            if (heldLines.Count == 0 || (!always && InLogHold)) return;
+            foreach (string line in heldLines) AtmospheresLog.Say(line);
+            heldLines.Clear();
         }
 
         private static void SayGenerator(string status)

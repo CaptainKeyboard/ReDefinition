@@ -10,7 +10,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // Stopwatch times of the staging frames, so that the pose's ordinary frame-time tail can leave them out (S0FrameTail).
     // THE BAR (D-FPS-3): an apply inside a pose's windows is judged against max(1 000 / 48 ms, that pose's ordinary frame_p99_ms: p99
     // WITHOUT the apply, after and staging frames), set by the probe after the pose's windows (Attribute); an apply outside every pose
-    // window keeps the cell "outside" and the strictest bar, 1 000 / 48 ms. For every apply both frames count (the 2-frame rule): it is
+    // window keeps the cell "outside" and (D-FPS-9, OWNER 2026-12-19) the bar max(1 000 / 50 ms, p99 of the ordinary frames within +-2 s
+    // around it) (Ordinary, ResolveWindows). For every apply both frames count (the 2-frame rule): it is
     // over the bar when the applied frame or the frame after it is longer than the bar. Engine-free.
     internal sealed class S0ApplyLog
     {
@@ -78,6 +79,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             internal double Ms = double.NaN, AfterMs = double.NaN;
             internal string Cell = Outside;
             internal double BarMs = FloorMs;
+            // D-FPS-9: where the bar comes from ("pose": the pose's ordinary p99 or the floor inside a pose window; "window": the ordinary
+            // p99 within +-WindowS around an apply outside every pose window, above the floor; "floor": that p99 at or below the floor, or
+            // not yet resolved) and the window's ordinary p99 and frame count (NaN / 0 until resolved)
+            internal string BarSource = BarFloor;
+            internal double WindowP99Ms = double.NaN;
+            internal int WindowFrames;
+            internal bool WindowResolved;
             // GF-PKG-2 item 2 (k20 20261219-015237: one apply frame 23.1 ms with its main-thread parts < 1 ms): what else ran in the applied
             // frame and in the frame after it (S0FieldHost.FrameFlags: swap, move, fade, blend, relay, coarse upload, picture, warp)
             internal string Flags = "", AfterFlags = "";
@@ -89,20 +97,84 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             internal bool Over { get { return Ms > BarMs || AfterMs > BarMs; } }
         }
 
+        // D-FPS-9 (OWNER 2026-12-19) THE BAR OUTSIDE EVERY POSE WINDOW: max(1 000 / 50 ms, the p99 (nearest rank, as the pose's) of the
+        // ORDINARY frames within +-WindowS around the apply), ordinary as in the pose's p99 (S0FrameTail): neither an applied frame, nor
+        // the frame after one, nor a staging frame. The host passes every ordinary frame's length with its Stopwatch time (Ordinary); a
+        // record's window bar is set once WindowS has passed after it (ResolveWindows), the last ones at the end of the run (final).
+        internal const string BarPose = "pose", BarWindow = "window", BarFloor = "floor";
+        // [SRC owner D-FPS-9] +-2 s
+        internal const double WindowS = 2.0;
+        // [CLAUDE] ordinary frames kept: 8 192 hold the 4 s window up to 2 000 fps
+        internal const int OrdinaryRing = 8192;
+
         private readonly List<Record> records = new List<Record>();
         private readonly double[] stageTimes = new double[StageRing];
         private int stages;
         private Record awaitingMs, awaitingAfter;
+        private readonly double[] ordinaryTimes = new double[OrdinaryRing], ordinaryMs = new double[OrdinaryRing];
+        private int ordinaries, resolvedUpTo;
+        private readonly List<double> windowScratch = new List<double>(1024);
 
         internal IList<Record> Records { get { return records.AsReadOnly(); } }
         internal int Applies { get; private set; }
         internal int Dropped { get; private set; }
         internal int Stages { get { return stages; } }
+        internal int OrdinaryFrames { get { return ordinaries; } }
+
+        // An ordinary frame (not applied, not after an applied one, not staging) of length ms ended at Stopwatch time timeS.
+        internal void Ordinary(double timeS, double ms)
+        {
+            if (double.IsNaN(ms)) return;
+            ordinaryTimes[ordinaries % OrdinaryRing] = timeS;
+            ordinaryMs[ordinaries % OrdinaryRing] = ms;
+            ordinaries++;
+        }
+
+        // D-FPS-9: the records whose window has passed (nowS >= TimeS + WindowS; final: all) get their window p99; an apply outside every
+        // pose window (Cell Outside) takes max(floor, that p99) as its bar. A record attributed to a pose keeps the pose's bar (Attribute
+        // runs before or after this).
+        internal void ResolveWindows(double nowS, bool final = false)
+        {
+            for (; resolvedUpTo < records.Count; resolvedUpTo++)
+            {
+                Record r = records[resolvedUpTo];
+                if (!final && nowS < r.TimeS + WindowS) break;
+                if (!r.WindowResolved) ResolveWindow(r);
+            }
+        }
+
+        private void ResolveWindow(Record r)
+        {
+            windowScratch.Clear();
+            int n = Math.Min(ordinaries, OrdinaryRing);
+            for (int k = ordinaries - n; k < ordinaries; k++)
+            {
+                double t = ordinaryTimes[k % OrdinaryRing];
+                if (t >= r.TimeS - WindowS && t <= r.TimeS + WindowS) windowScratch.Add(ordinaryMs[k % OrdinaryRing]);
+            }
+            r.WindowFrames = windowScratch.Count;
+            r.WindowP99Ms = P99(windowScratch);
+            r.WindowResolved = true;
+            if (r.Cell != Outside) return;
+            r.BarMs = BarOf(r.WindowP99Ms);
+            r.BarSource = r.WindowP99Ms > FloorMs ? BarWindow : BarFloor;
+        }
+
+        // p99 by nearest rank (G0UnitTable.Quantile: sorted[floor(0.99 n)]); NaN for no frames. Sorts the list.
+        internal static double P99(List<double> v)
+        {
+            if (v.Count == 0) return double.NaN;
+            v.Sort();
+            int i = (int)Math.Floor(0.99 * v.Count);
+            return v[Math.Max(0, Math.Min(v.Count - 1, i))];
+        }
 
         internal void Reset()
         {
             records.Clear();
             stages = 0;
+            ordinaries = 0;
+            resolvedUpTo = 0;
             awaitingMs = null;
             awaitingAfter = null;
             Applies = 0;
@@ -187,6 +259,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (r.TimeS < from || r.TimeS > to || r.Cell != Outside) continue;
                 r.Cell = cell;
                 r.BarMs = bar;
+                r.BarSource = BarPose;
                 n++;
             }
             return n;

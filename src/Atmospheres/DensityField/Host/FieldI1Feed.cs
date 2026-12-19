@@ -148,6 +148,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         internal void Frame(GeneratorI1Host gen, WarpTierHost warp, double weatherUt, double realNow, string notRunning)
         {
+            frameNo++;
+            chunkDue = false;
             // a finished decode joins the CPU keyframes
             if (jobDone && decodePending)
             {
@@ -169,7 +171,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 ReadsWarpTier = false;
                 DropRead();
                 Core.Keep(u => false);
-                Step(Core.Decide(false, 0, 0, weatherUt, realNow, !Idle, notRunning ?? "the generator is not running", out ka, out kb), null, null, weatherUt);
+                Step(Core.Decide(false, 0, 0, weatherUt, realNow, !Idle || InSwapWindow, notRunning ?? "the generator is not running", out ka, out kb), null, null, weatherUt);
                 return;
             }
             int a, b;
@@ -223,7 +225,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 CoarseVersion++;
             }
             if (BuildCoarse && Coarse == null && Core.Shown == FieldI1Shown.Generator && !Applied.Stub) move = true;
-            FieldI1Step s = Core.Decide(bracket, bracket ? src.KeyUtOf(a) : 0, bracket ? src.KeyUtOf(b) : 0, weatherUt, realNow, !Idle, why, move, out ka, out kb);
+            FieldI1Step s = Core.Decide(bracket, bracket ? src.KeyUtOf(a) : 0, bracket ? src.KeyUtOf(b) : 0, weatherUt, realNow, !Idle || InSwapWindow, why, move, out ka, out kb);
             Step(s, ka, kb, weatherUt);
         }
 
@@ -252,6 +254,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF-BUGS-1 check F1 / F3: the source the build is made from (a switch while it runs makes it a previous source's build)
             jobSourceSerial = sourceSerial;
             jobFromWarp = ReadsWarpTier;
+            // gf-pkg-6 fix 2a: the chart and cube shown now (only an apply changes them, and none runs while the build is pending)
+            FieldChart shownChart = Applied;
+            FieldCoarseCube shownCube = Coarse;
             Start(FieldI1Step.BuildGenerator, () =>
             {
                 // the scratch's rect onto the chart's (its warp bytes roll with it; F3)
@@ -271,7 +276,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     coarseBackRim = coarseBack.RimDifference(scratch, chart.Place, CoarseRimM);
                     coarseBackValid = true;
                 }
+                JumpRows(shownChart, shownCube, chart);
             });
+        }
+
+        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 2a) THE D-OPT-1 JUMP ROW ON THE WORKER: the old map, chart and cube are constant while the build
+        // is pending, so its three candidates (the chart change, the cube change, a blended apply's swap step) are made at the end of the
+        // build; TakeApply picks among them as before and makes them on the main thread only if the chart or cube shown changed meanwhile
+        private FieldChart jumpChart;
+        private FieldCoarseCube jumpCube;
+        private double jumpOnBody = double.NaN, jumpCubes = double.NaN, jumpSwapStep = double.NaN;
+
+        private void JumpRows(FieldChart shownChart, FieldCoarseCube shownCube, FieldChart chart)
+        {
+            jumpChart = shownChart;
+            jumpCube = shownCube;
+            jumpOnBody = jumpCubes = jumpSwapStep = double.NaN;
+            if (shownChart != null && !shownChart.Stub) jumpOnBody = MeanCoverChangeOnBody(field.Map, shownChart.Place, scratch, chart.Place, 32);
+            if (coarseBackValid && shownCube != null)
+            {
+                jumpCubes = MeanCubeChange(shownCube, coarseBack, 8);
+                jumpSwapStep = shownChart != null && !shownChart.Stub ? shownCube.RimDifference(field.Map, shownChart.Place, (double)field.Map.Nx * field.Map.TexelM, 32) : 0.0;
+            }
         }
 
         // GF3 THE COARSE FAR LEVEL (FieldCoarseCube; DESIGN 2.4): built with every generator build in an anchor chart while BuildCoarse is
@@ -325,30 +351,44 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             bool blended = (jobFromWarp || ShowsWarpTier) && coarseBackValid && Coarse != null && Core.Shown == FieldI1Shown.Generator;
             LastApplyBlended = blended;
             LastSwapStep = double.NaN;
+            // gf-pkg-6 fix 2a: the worker's candidates hold while the chart and cube shown are those of the build's start
+            bool rowsReady = ReferenceEquals(jumpChart, Applied) && ReferenceEquals(jumpCube, Coarse);
             if (blended)
             {
-                LastApplyJump = MeanCubeChange(Coarse, coarseBack, 8);
+                LastApplyJump = rowsReady ? jumpCubes : MeanCubeChange(Coarse, coarseBack, 8);
                 ApplyJumps++;
                 // check F12: the swap frame's own cover step: inside the old chart the old chart's texels give way to the old cube at w 0
                 // (mean of max(|Cu|, |deck|) difference over every 32nd chart texel; 0 for an old stub chart)
-                LastSwapStep = Applied != null && !Applied.Stub ? Coarse.RimDifference(field.Map, Applied.Place, (double)field.Map.Nx * field.Map.TexelM, 32) : 0.0;
+                LastSwapStep = rowsReady ? jumpSwapStep
+                    : Applied != null && !Applied.Stub ? Coarse.RimDifference(field.Map, Applied.Place, (double)field.Map.Nx * field.Map.TexelM, 32) : 0.0;
             }
             else if (Core.Shown == FieldI1Shown.Generator && jobChart != null && Applied != null && !Applied.Stub)
             {
-                // every 32nd texel: 1 024 points, ~0.1 ms of the apply frame's main thread
-                double jump = MeanCoverChangeOnBody(field.Map, Applied.Place, scratch, jobChart.Place, 32);
+                // every 32nd texel: 1 024 points, ~0.1 ms (on the worker since gf-pkg-6, JumpRows)
+                double jump = rowsReady ? jumpOnBody : MeanCoverChangeOnBody(field.Map, Applied.Place, scratch, jobChart.Place, 32);
                 // GF-BUGS-1 item 1: under rails warp the camera's nadir moves thousands of km between two builds (1 000x in an orbit: ~2 200 km
                 // per real second, a build every ~2.3 s), so two charts never overlap and the chart's row stays NaN (k20b warp.pass applies
                 // 0 at every rate); the coarse cubes (old front, new back) cover the whole body at the same directions: their change counts
                 // where the charts cannot be compared
-                if (double.IsNaN(jump) && coarseBackValid && Coarse != null) jump = MeanCubeChange(Coarse, coarseBack, 8);
+                if (double.IsNaN(jump) && coarseBackValid && Coarse != null) jump = rowsReady ? jumpCubes : MeanCubeChange(Coarse, coarseBack, 8);
                 if (!double.IsNaN(jump))
                 {
                     LastApplyJump = jump;
                     ApplyJumps++;
                 }
             }
-            Buffer.BlockCopy(scratch.Rgba, 0, field.Map.Rgba, 0, scratch.Rgba.Length);
+            jumpChart = null;
+            jumpCube = null;
+            // gf-pkg-6 fix 2b: the map's bytes staged into the CPU back map during the staging (StepMapBack) become the field's by a
+            // reference flip; else (not staged: the one-frame path) the copy as before
+            if (mapBack != null && backSerial == pendingSerial)
+            {
+                CopyRows(scratch.Rgba, mapBack, field.Map.Nx * 4, backRows, field.Map.Ny - backRows);
+                mapBack = field.Map.ExchangeBytes(mapBack);
+                MapFlips++;
+            }
+            else Buffer.BlockCopy(scratch.Rgba, 0, field.Map.Rgba, 0, scratch.Rgba.Length);
+            backSerial = -1;
             // GF1: the field's map takes the build's rect with its bytes (the warp bytes were rolled in the scratch)
             field.Map.OriginXM = scratch.OriginXM;
             field.Map.OriginYM = scratch.OriginYM;
@@ -479,12 +519,26 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // GF-PKG-2 item 3: holdSwap (the renderer's W-state blend still runs): a staged change waits, staged, until the blend has ended.
         internal ApplyStep ApplyFrame(FieldHostRenderer renderer, bool stage = true, bool holdSwap = false)
         {
+            ApplyStep step = ApplyFrameCore(renderer, stage, holdSwap);
+            bool applied = step == ApplyStep.Swapped || step == ApplyStep.Updated;
+            if (applied) lastApplyFrameNo = frameNo;
+            // gf-pkg-6 fix 1: the readback piece Frame left to this call goes out now unless this frame applied a change (or is the
+            // frame after one); else it waits for the frame after the swap's two
+            if (chunkDue && !applied && !InSwapWindow) IssueDueChunk();
+            chunkDue = false;
+            return step;
+        }
+
+        private ApplyStep ApplyFrameCore(FieldHostRenderer renderer, bool stage, bool holdSwap)
+        {
             byte[] rgba;
             FieldVerticalMap vm;
             int serial;
             FieldHostRenderer.Stage st = FieldHostRenderer.Stage.Unstageable;
             if (stage && PendingWeather(out rgba, out vm, out serial)) st = renderer.StageWeather(rgba, vm, serial);
             else if (renderer.Staging) renderer.CancelStage();
+            // gf-pkg-6 fix 2b: one slice of the CPU map per staging (or held) frame, so that the swap frame only flips the reference
+            if (st == FieldHostRenderer.Stage.Staging || holdSwap && st == FieldHostRenderer.Stage.Ready) StepMapBack();
             if (st == FieldHostRenderer.Stage.Staging) return ApplyStep.Staged;
             if (holdSwap && st == FieldHostRenderer.Stage.Ready) return ApplyStep.Held;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -498,6 +552,71 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             LastApplyMs = (t2 - t0) * f;
             return st == FieldHostRenderer.Stage.Ready ? ApplyStep.Swapped : ApplyStep.Updated;
         }
+
+        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 2b) THE CPU BACK MAP: the pending build's map bytes (the scratch) are copied into it in
+        // MapBackSlices row slices, one per staging frame (as the renderer's GPU back set; 64 rows = 256 KB at the 1 024^2 grid), and
+        // TakeApply flips it with the field's map (FieldWeatherMap.ExchangeBytes) instead of copying 4 MB in the swap frame. [CLAUDE] 16
+        // slices: the renderer's map slicing, inside the 33 staging frames
+        internal const int MapBackSlices = 16;
+        private byte[] mapBack;
+        private int backSerial = -1, backRows;
+        // the swaps that flipped the staged CPU map (the rest copied in the swap frame)
+        internal int MapFlips { get; private set; }
+
+        private void StepMapBack()
+        {
+            if (jobKind != FieldI1Step.BuildGenerator || built == null || !applyPending) return;
+            FieldWeatherMap m = field.Map;
+            if (mapBack == null || mapBack.Length != m.Rgba.Length) mapBack = new byte[m.Rgba.Length];
+            if (backSerial != pendingSerial)
+            {
+                backSerial = pendingSerial;
+                backRows = 0;
+            }
+            if (backRows >= m.Ny) return;
+            backRows += CopyRows(scratch.Rgba, mapBack, m.Nx * 4, backRows, SliceRows(m.Ny));
+        }
+
+        internal static int SliceRows(int ny)
+        {
+            return (ny + MapBackSlices - 1) / MapBackSlices;
+        }
+
+        // rows [fromRow, fromRow + rows) of rowBytes each from src into dst (clipped to the arrays); returns the rows copied
+        internal static int CopyRows(byte[] src, byte[] dst, int rowBytes, int fromRow, int rows)
+        {
+            int total = Math.Min(src.Length, dst.Length) / rowBytes;
+            int n = Math.Max(0, Math.Min(rows, total - fromRow));
+            if (n > 0) Buffer.BlockCopy(src, fromRow * rowBytes, dst, fromRow * rowBytes, n * rowBytes);
+            return n;
+        }
+
+        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 1) NO WORKER JOB IN A SWAP'S TWO FRAMES: the frame that applied a change (ApplyFrame Swapped /
+        // Updated) and the frame after it start no build, no decode and issue no readback piece (the same two frames as the coarse
+        // upload's hold, S0ApplyLog.UploadHold); they start from the frame after. frameNo counts Frame calls (one per game frame).
+        private int frameNo, lastApplyFrameNo = int.MinValue / 2;
+        private bool chunkDue;
+        private II1KeySource chunkSource;
+
+        internal static bool SwapWindow(int frame, int lastApplyFrame)
+        {
+            return frame - lastApplyFrame >= 0 && frame - lastApplyFrame <= 1;
+        }
+
+        private bool InSwapWindow { get { return SwapWindow(frameNo, lastApplyFrameNo); } }
+
+        // a build is finished and its change is pending: this frame's ApplyFrame may swap it in
+        private bool SwapMayCome { get { return jobDone && applyPending; } }
+
+        private void IssueDueChunk()
+        {
+            if (readBuffer < 0 || readIssued >= ReadbackChunks || chunkSource == null) return;
+            IssueChunk(chunkSource.I1(readBuffer), readIssued);
+            readIssued++;
+        }
+
+        // APPLY-COST (measurement rows, product side flags only): a worker job (a build or a decode) runs now
+        internal bool JobRunning { get { return !jobDone; } }
 
         // The stub's map and the terrain map back into the field (CPU; the caller updates the renderer if it is bound).
         internal void RestoreStub()
@@ -556,11 +675,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 if (readIssued < ReadbackChunks)
                 {
+                    // gf-pkg-6 fix 1: not in a swap's two frames; while a finished build waits to be swapped in, the piece waits for
+                    // this frame's ApplyFrame (issued there when the frame applies nothing)
+                    if (InSwapWindow) return;
+                    if (SwapMayCome)
+                    {
+                        chunkDue = true;
+                        chunkSource = src;
+                        return;
+                    }
                     IssueChunk(src.I1(readBuffer), readIssued);
                     readIssued++;
                     return;
                 }
-                if (readArrived < ReadbackChunks || !Idle) return;
+                if (readArrived < ReadbackChunks || !Idle || InSwapWindow) return;
                 // complete: decode on the worker
                 double ut = readUt;
                 readBuffer = -1;
