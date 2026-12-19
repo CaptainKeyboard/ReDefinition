@@ -161,6 +161,28 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.AreEqual(705f + 300f * (1f - 1205f / 2000f), c.MaxLiftM, 1e-2f, "the terrain band's part");
         }
 
+        // GF-PKG-2 item 3: the W-state blend's weight ramps linearly from 0 to 1 over the blend; with k20b's 1 000x step (.19 of cover in one
+        // apply, 20261219-022205) and a build job of ~2.3 s, the change per frame stays under the .02 bar even at 10 fps (0.1 s frames), and
+        // the bar holds whenever the frame is shorter than .02 / step x the blend length.
+        [TestMethod]
+        public void TheWStateBlendSpreadsAStepOverItsFrames()
+        {
+            Assert.AreEqual(0f, ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BlendWeight(-0.1, 2.3), 0f);
+            Assert.AreEqual(0.5f, ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BlendWeight(1.15, 2.3), 1e-6f);
+            Assert.AreEqual(1f, ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BlendWeight(2.3, 2.3), 0f);
+            Assert.AreEqual(1f, ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BlendWeight(0.0, 0.0), 0f, "no length: no blend");
+            double step = 0.19, worst = 0.0, w = 0.0;
+            for (double t = 0.0; t <= 2.4; t += 0.1)
+            {
+                double wn = ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BlendWeight(t, 2.3);
+                worst = Math.Max(worst, step * (wn - w));
+                w = wn;
+            }
+            Console.WriteLine("W-state blend: largest per-frame change at 10 fps " + worst.ToString("0.0000"));
+            Assert.IsTrue(worst <= 0.02, "per frame " + worst);
+            Assert.AreEqual(1.0, w, 1e-9, "the blend ends at the new state");
+        }
+
         // DESIGN 4 GF3 Done: mean |chart - cube| in the rim < 2/255 for a chart filled from the same field (an anchor chart off the faces'
         // axes, Kerbin)
         [TestMethod]

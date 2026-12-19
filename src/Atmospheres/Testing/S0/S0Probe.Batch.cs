@@ -101,6 +101,11 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "worker_ms_per_frame", (S0FieldHost.GeneratorWorkerMsTotal - w0) / frames);
                     Emit(q + "smooth.applies", S0FieldHost.ApplyJumpCount);
                     Emit(q + "smooth.apply_jump_max", S0FieldHost.ApplyJumpMax);
+                    // GF-PKG-2 item 3: the W-state blend's rows (blended applies, their largest whole step, blends not started, swap waits)
+                    Emit(q + "smooth.blended_applies", S0FieldHost.BlendedApplies);
+                    Emit(q + "smooth.apply_total_max", S0FieldHost.ApplyJumpTotalMax);
+                    Emit(q + "smooth.blend_refused", S0FieldHost.BlendRefused);
+                    Emit(q + "smooth.blend_hold_frames", S0FieldHost.BlendHoldFrames);
                     Row(q + "field_input", S0FieldHost.FieldInput ?? "");
                     // GF-BUGS-1 item 1: the warp tier on the game path (states built since its start, the stride, the field on it)
                     Emit(q + "warp_tier.states", S0FieldHost.WarpTierStates);

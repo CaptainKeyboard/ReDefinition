@@ -112,14 +112,25 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double GeneratorWorkerMsTotal { get; private set; }
         // D-OPT-1 THE SMOOTHNESS ROW: same-chart applies since ResetApplyJumps and the largest mean |cover change| of one (the field's only
         // step between frames; between applies the map holds still)
+        // GF-PKG-2 item 3: ApplyJumpMax is the largest change in ONE FRAME: an unblended apply's whole step, a blended apply's step times
+        // each frame's weight step; beside it the blended applies, their largest whole step (spread over the blend), the blends the renderer
+        // could not start (their whole step counts in ApplyJumpMax) and the frames the swap waited for a running blend
         internal static int ApplyJumpCount { get; private set; }
         internal static double ApplyJumpMax { get; private set; } = double.NaN;
+        internal static int BlendedApplies { get; private set; }
+        internal static double ApplyJumpTotalMax { get; private set; } = double.NaN;
+        internal static int BlendRefused { get; private set; }
+        internal static int BlendHoldFrames { get; private set; }
         private int lastApplyJumps;
 
         internal static void ResetApplyJumps()
         {
             ApplyJumpCount = 0;
             ApplyJumpMax = double.NaN;
+            BlendedApplies = 0;
+            ApplyJumpTotalMax = double.NaN;
+            BlendRefused = 0;
+            BlendHoldFrames = 0;
         }
 
         private void RunGenerator()
@@ -564,7 +575,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 FieldReadsWarpTier = feed.ShowsWarpTier;
                 WarpTierBuildsShown = carriedWarpBuilds + feed.WarpBuildsShown;
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
-                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
+                // GF-PKG-2 item 3: the swap waits while the W-state blend runs
+                bool hold = renderer.CoarseBlendBusy;
+                if (hold) BlendHoldFrames++;
+                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, hold);
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
                 lastFollowLogMs = 0.0;
                 long tf0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -582,8 +596,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 {
                     lastApplyJumps = feed.ApplyJumps;
                     ApplyJumpCount++;
-                    ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
+                    // GF-PKG-2 item 3: a blended apply's step is spread over the blend (counted per frame below); the swap frame itself
+                    // changes nothing of the covers (the blend starts at the old cube)
+                    if (!feed.LastApplyBlended) ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
+                    else
+                    {
+                        BlendedApplies++;
+                        ApplyJumpTotalMax = Max(ApplyJumpTotalMax, feed.LastApplyJump);
+                    }
                 }
+                // the per-frame part of a blend: the cube step times this frame's weight step (the renderer's last CoarseFrame)
+                if (feed.LastApplyBlended && renderer.LastBlendStep > 0f && !double.IsNaN(feed.LastApplyJump))
+                    ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump * renderer.LastBlendStep);
                 ChartMoveBuilds = feed.Core.MoveBuilds;
                 ChartSettled = feed.Core.Shown != FieldI1Shown.Generator || (feed.Target == null || ReferenceEquals(feed.Target, feed.Applied)) && !renderer.Staging && renderer.Laid;
                 if (step == FieldI1Feed.ApplyStep.Staged)
@@ -769,6 +793,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // GF-PKG-2 item 1 (k20b 20261219-022205 V8: realised .14 against the body-wide drawable .46): the state the probe's disc rows read
         // to give the drawable cover over the SAME disc pixels and to split the loss (the cube shown, the last pose's body frame, the chart
         // shown and its rect, the flat march shell's top, the types' tops, the layers' middle height)
+        private int shownCoarseVersion = -1;
         internal static FieldCoarseCube ShownCube { get; private set; }
         internal static double CoarseLiftM { get; private set; } = double.NaN;
         internal static BodyFrame LastBody { get; private set; }
@@ -1410,7 +1435,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // drawn over the whole shell: the off state's stretched blocks in k20b 20261219-005257 v8)
                 frameCore.WideBound = WideBound || CoarseLevel && renderer.CoarseReady;
                 renderer.CoarseOn = CoarseLevel;
-                if (feed != null) renderer.SetCoarse(feed.Coarse, feed.CoarseVersion);
+                if (feed != null)
+                {
+                    // GF-PKG-2 item 3: the W-state blend for a cube the feed marked (its length: the last build job's seconds)
+                    bool blend = feed.BlendVersion == feed.CoarseVersion;
+                    int blendsBefore = renderer.CoarseBlends;
+                    bool fresh = feed.CoarseVersion != shownCoarseVersion;
+                    shownCoarseVersion = feed.CoarseVersion;
+                    renderer.SetCoarse(feed.Coarse, feed.CoarseVersion, blend, feed.LastJobSeconds);
+                    if (fresh && blend && renderer.CoarseBlends == blendsBefore)
+                    {
+                        BlendRefused++;
+                        ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
+                    }
+                }
                 else renderer.SetCoarse(null, -2);
                 CoarseReady = renderer.CoarseReady;
                 CoarseLiftM = renderer.CoarseLiftM;

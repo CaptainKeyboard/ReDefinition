@@ -87,6 +87,16 @@ float3 FieldLocalDir(float3 d)
 Texture2DArray<float4> _FsCoarseMap;     // RGBA8: Cu, deck, 128, 128
 Texture2DArray<float4> _FsCoarseVert;    // RGBAHalf: delta_0, delta_1, h_eff, Delta
 float4 _FsCoarse;                        // x 1 = on, y the rim (m), z N (face texels), w G = N + 2
+// GF-PKG-2 item 3 THE W-STATE BLEND (FieldHostRenderer's coarse section): the cube shown before the last state change and the weight of the
+// current field against it; y 1 = the old cube is drawn: covers and vertical channels are lerp(old cube, current field, x) everywhere
+Texture2DArray<float4> _FsCoarseMapOld;
+Texture2DArray<float4> _FsCoarseVertOld;
+float4 _FsCoarseBlend;                   // x the current field's weight (1: no blend), y 1 = blending
+
+bool FieldCoarseBlending()
+{
+    return _FsCoarse.x > 0.5 && _FsCoarseBlend.y > 0.5 && _FsCoarseBlend.x < 1.0;
+}
 
 // the cube's weight at chart point xy: 0 inside the rect less the rim, 1 outside the rect, linear in the distance to the rect's edge
 float FieldCoarseWeight(float2 xy)
@@ -144,8 +154,15 @@ float4 FieldMap(float2 xy)
     if (_FsCoarse.x > 0.5)
     {
         float wc = FieldCoarseWeight(xy);
+        bool blend = FieldCoarseBlending();
         [branch]
-        if (wc > 0.0) m = lerp(m, _FsCoarseMap.SampleLevel(fs_linear_clamp_sampler, FieldCoarseUvw(FieldChartDir(xy)), 0), wc);
+        if (wc > 0.0 || blend)
+        {
+            float3 uvw = FieldCoarseUvw(FieldChartDir(xy));
+            if (wc > 0.0) m = lerp(m, _FsCoarseMap.SampleLevel(fs_linear_clamp_sampler, uvw, 0), wc);
+            // GF-PKG-2 item 3: the covers from the old cube toward the current field (the warp channels stay the current ones)
+            if (blend) m.xy = lerp(_FsCoarseMapOld.SampleLevel(fs_linear_clamp_sampler, uvw, 0).xy, m.xy, _FsCoarseBlend.x);
+        }
     }
     return m;
 }
@@ -183,8 +200,15 @@ float4 FieldVert(float2 xy)
         if (_FsCoarse.x > 0.5)
         {
             float wc = FieldCoarseWeight(xy);
+            bool blend = FieldCoarseBlending();
             [branch]
-            if (wc > 0.0) v = lerp(v, _FsCoarseVert.SampleLevel(fs_linear_clamp_sampler, FieldCoarseUvw(FieldChartDir(xy)), 0), wc);
+            if (wc > 0.0 || blend)
+            {
+                float3 uvw = FieldCoarseUvw(FieldChartDir(xy));
+                if (wc > 0.0) v = lerp(v, _FsCoarseVert.SampleLevel(fs_linear_clamp_sampler, uvw, 0), wc);
+                // GF-PKG-2 item 3: the W-state blend of the vertical channels
+                if (blend) v = lerp(_FsCoarseVertOld.SampleLevel(fs_linear_clamp_sampler, uvw, 0), v, _FsCoarseBlend.x);
+            }
         }
     }
     return v;
@@ -208,7 +232,7 @@ float FieldLiftAt(float2 xy)
     int2 tc = clamp((int2)floor((xy - _FsMapRect.xy) / _FsLiftInfo.x), int2(0, 0), n - 1);
     float l = _FsLiftInfo.w > 0.0 ? _FsLift.Load(int3(tc, 0)) : 0.0;
     [branch]
-    if (_FsCoarse.x > 0.5 && _FsCoarseLift.x > 0.0 && FieldCoarseWeight(xy) > 0.0) l = max(l, _FsCoarseLift.x);
+    if (_FsCoarse.x > 0.5 && _FsCoarseLift.x > 0.0 && (FieldCoarseWeight(xy) > 0.0 || FieldCoarseBlending())) l = max(l, _FsCoarseLift.x);
     return l;
 }
 

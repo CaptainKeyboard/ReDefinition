@@ -960,8 +960,9 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         edge = _FsMapInfo.x * min(min(fr.x, 1.0 - fr.x), min(fr.y, 1.0 - fr.y));
         // GF3: where the coarse level draws, the chart's gathered texels say nothing about the cell: no empty-cell skip there (the
         // bounds open; the slab distances below still skip above and below the layers)
+        // GF-PKG-2 item 3: also while the W-state blend draws the old cube (the chart's texels are not what is drawn)
         [branch]
-        if (_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0)
+        if (_FsCoarse.x > 0.5 && (FieldCoarseWeight(p.xy) > 0.0 || FieldCoarseBlending()))
         {
             bound = float2(1.0, 1.0) * keep;
             boundLo = 0.0;
@@ -1060,7 +1061,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
             // GF3: where the coarse level draws, the chart's gathered texels are not the cell's: the sample's own (blended) vertical
             // channels stand for the cell (the clear distance stays capped by _FsClear.y and the chart cell's edge)
             [branch]
-            if (_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0)
+            if (_FsCoarse.x > 0.5 && (FieldCoarseWeight(p.xy) > 0.0 || FieldCoarseBlending()))
             {
                 vLo = vm;
                 vHi = vm;
@@ -1071,7 +1072,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         // tops are not needed, and once one type's slab holds the sample (clear 0) the other types cannot change the result (the minimum
         // of values >= 0 stays 0)
         // GF3: not where the coarse level draws (the lift tiles are the chart's)
-        bool liftCell = vertOn && _FsLiftInfo.w > 0.0 && p.z > _MarchShellR.x - _MarchShellR.z && !(_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0);
+        bool liftCell = vertOn && _FsLiftInfo.w > 0.0 && p.z > _MarchShellR.x - _MarchShellR.z && !(_FsCoarse.x > 0.5 && (FieldCoarseWeight(p.xy) > 0.0 || FieldCoarseBlending()));
         [loop]
         for (int ct = 0; ct < nTypes; ct++)
         {

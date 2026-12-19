@@ -320,7 +320,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // mean |change| of the two covers at the SAME BODY POINTS (the new map's every 32nd texel per axis, the old map read where that
             // point lies in the old chart), so moves and re-anchors count as well; NaN (not counted) when under a quarter of the points lie
             // in the old map
-            if (Core.Shown == FieldI1Shown.Generator && jobChart != null && Applied != null && !Applied.Stub)
+            // GF-PKG-2 item 3: a build from or into the warp tier's states is shown through the W-state blend (FieldHostRenderer): its step is
+            // the cube change, spread over the blend's frames (the host's row multiplies it by each frame's weight step)
+            bool blended = (jobFromWarp || ShowsWarpTier) && coarseBackValid && Coarse != null && Core.Shown == FieldI1Shown.Generator;
+            LastApplyBlended = blended;
+            if (blended)
+            {
+                LastApplyJump = MeanCubeChange(Coarse, coarseBack, 8);
+                ApplyJumps++;
+            }
+            else if (Core.Shown == FieldI1Shown.Generator && jobChart != null && Applied != null && !Applied.Stub)
             {
                 // every 32nd texel: 1 024 points, ~0.1 ms of the apply frame's main thread
                 double jump = MeanCoverChangeOnBody(field.Map, Applied.Place, scratch, jobChart.Place, 32);
@@ -353,6 +362,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 Coarse = coarseFront;
                 CoarseVersion++;
                 CoarseRimDifference = coarseBackRim;
+                if (blended) BlendVersion = CoarseVersion;
             }
             if (jobChart != null && !ReferenceEquals(jobChart, Applied))
             {
@@ -370,6 +380,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // D-OPT-1: the last same-chart apply's mean |cover change| (Cu and deck, 0..1) and the count of such applies
         internal double LastApplyJump { get; private set; } = double.NaN;
         internal int ApplyJumps { get; private set; }
+        // GF-PKG-2 item 3: the last apply goes through the W-state blend (its cube's version: BlendVersion), and the last build job's real
+        // seconds on the worker (the blend's length: the next state is about that far away)
+        internal bool LastApplyBlended { get; private set; }
+        internal int BlendVersion { get; private set; } = -1;
+        internal double LastJobSeconds { get; private set; } = double.NaN;
 
         // the mean |cover change| (Cu and deck, 0..1) of two cubes at every stride-th interior face texel (the same directions in both)
         internal static double MeanCubeChange(FieldCoarseCube before, FieldCoarseCube after, int stride)
@@ -454,7 +469,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // back set is drawn from that frame on (SwapWeather; Swapped). A change the renderer cannot stage and a failed job's stub apply
         // at once (TakeApply, UpdateWeather; Updated). stage false: always at once (the player's sync comparison only).
         // The added latency: StageSteps frames (33 at the 1 024^2 grid) before the frame that applies; the O3 blend holds meanwhile.
-        internal ApplyStep ApplyFrame(FieldHostRenderer renderer, bool stage = true)
+        // GF-PKG-2 item 3: holdSwap (the renderer's W-state blend still runs): a staged change waits, staged, until the blend has ended.
+        internal ApplyStep ApplyFrame(FieldHostRenderer renderer, bool stage = true, bool holdSwap = false)
         {
             byte[] rgba;
             FieldVerticalMap vm;
@@ -463,6 +479,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (stage && PendingWeather(out rgba, out vm, out serial)) st = renderer.StageWeather(rgba, vm, serial);
             else if (renderer.Staging) renderer.CancelStage();
             if (st == FieldHostRenderer.Stage.Staging) return ApplyStep.Staged;
+            if (holdSwap && st == FieldHostRenderer.Stage.Ready) return ApplyStep.None;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!TakeApply()) return ApplyStep.None;
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -596,11 +613,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 applyPending = true;
                 pendingSerial++;
             }
+            bool timed = kind == FieldI1Step.BuildGenerator;
             worker = new Thread(() =>
             {
                 try
                 {
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
                     job();
+                    if (timed) LastJobSeconds = watch.Elapsed.TotalSeconds;
                 }
                 catch (Exception e)
                 {
