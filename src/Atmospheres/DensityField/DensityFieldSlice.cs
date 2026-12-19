@@ -1485,15 +1485,27 @@ namespace ReDefinition.Atmospheres.DensityField
         //     ThresholdCalHeights heights over [BaseM, TopM]; per column the smallest threshold cover at which it is covered (bisection, the
         //     test grows with the threshold), the node the f_i-quantile over ThresholdCalColumns columns.
         //   THE NEAR IMAGE: the mean optical alpha of the fine march (FieldColumnUnion.MarchAlpha at ThresholdLevelW0, the march's settings
-        //     with N_max ThresholdCalFineNMax, the level-0 threshold cover) over the first ThresholdCalFarColumns columns, per node.
+        //     with N_max ThresholdCalFineNMax, the level-0 threshold cover) over ThresholdCalNearColumns columns, per node (gf-pkg-7: the
+        //     population mean; one set of ThresholdCalFarColumns scatters ~0.018).
         //   LEVELS k >= 1 (footprint w_k = ThresholdLevelW0 2^k): the MARCH'S OWN OPTICAL ALPHA at w_k (MarchAlpha with `rule`: step allocator
         //     and floors, the slab-mean far share, the body's L_par, k_in, the overlap length, the closed-form re-query, early termination)
-        //     has the near image's mean over the same columns: bisection in the threshold cover (the alpha grows with it). Not the largest
+        //     over the first ThresholdCalFarColumns columns, corrected by their own near image as a control variate (mean(far) - b
+        //     (nearCal - nearPop), b = cov/var in [0, 1]), has the near image's population mean: bisection in the threshold cover (the alpha grows with it). Not the largest
         //     zero-step share over the heights (FS7-CHECK 3f), and not the map cover: the near image's optical alpha is below the map cover
         //     where the bodies are optically thin at their rims (Sc 0.95 -> 0.86), and a far image held at the map cover would be denser
         //     than the near one (and saturate where the bodies' optical ceiling is below f).
         // Nodes non-decreasing in f; 0 and 1 fixed. The same code for every type.
-        internal const int ThresholdCalColumns = 3000, ThresholdCalFarColumns = 1000, ThresholdCalHeights = 24, ThresholdCalSteps = 11, ThresholdCalFarSteps = 9;
+        // gf-pkg-7 THE TARGET'S SAMPLING ERROR (KNOWN-RED TheMarchUnionMeetsTheGeometricCoverAtFarFootprints, CoverIsEqualAcrossFootprintLevels):
+        // the near image of one set of 1000 columns scatters by ~0.018 between independent sets (Cu 0.7: 0.686 .. 0.737 over six sets; the
+        // calibration's own set was the lowest at Cu 0.6 and 0.7, 0.03 under the population's 0.617 / 0.714), and the far march was fitted to
+        // it on the same columns, so every far level inherited that offset (march - optical reference -0.02 .. -0.04 at Cu 0.6 / 0.7 on
+        // independent columns, -0.005 on the calibration's own). Now the NEAR IMAGE is the mean over ThresholdCalNearColumns columns (the far
+        // columns first), and the far fit's mean over its ThresholdCalFarColumns columns is corrected by the CONTROL VARIATE of their own
+        // near image: E[far] ~ mean(far) - b (mean(near) - nearPop), b = cov(far, near) / var(near) over the far columns, clamped to [0, 1]
+        // (b ~ 1 at small footprints, where far and near alpha go column by column; ~0 at kilometres, where the far alpha is nearly the same
+        // in every column and needs no correction).
+        internal const int ThresholdCalColumns = 3000, ThresholdCalFarColumns = 1000, ThresholdCalNearColumns = 8000, ThresholdCalHeights = 24,
+            ThresholdCalSteps = 11, ThresholdCalFarSteps = 9;
         internal const float ThresholdCalFineNMax = 4096f;
 
         internal void CalibrateThreshold(FieldType t, FieldColumnUnion.Rule rule)
@@ -1503,6 +1515,10 @@ namespace ReDefinition.Atmospheres.DensityField
             float[] forcedBefore = ForcedCover;
             var crit = new float[ThresholdCalColumns];
             var nearImage = new double[n];
+            // per node the near image of the far columns (the control variate) and their mean
+            var nearCol = new float[n][];
+            var nearCal = new double[n];
+            var farCol = new float[ThresholdCalFarColumns];
             var fine = new FieldColumnUnion.Rule
             {
                 AlphaMax = rule.AlphaMax, CStep = rule.CStep, MinStepM = rule.MinStepM, ClearFloorM = rule.ClearFloorM, NMax = ThresholdCalFineNMax,
@@ -1523,15 +1539,23 @@ namespace ReDefinition.Atmospheres.DensityField
                             ForcedCover = new float[Types.Length];
                             ForcedCover[t.Index] = i / (float)(n - 1);
                             t.ThresholdCoverOverride = table[i];
-                            double sum = 0;
-                            for (int c = 0; c < ThresholdCalFarColumns; c++)
+                            nearCol[i] = new float[ThresholdCalFarColumns];
+                            double sum = 0, sumCal = 0;
+                            for (int c = 0; c < ThresholdCalNearColumns; c++)
                             {
                                 float x, y;
                                 int used;
                                 CalPoint(t, c, out x, out y);
-                                sum += FieldColumnUnion.MarchAlpha(this, x, y, FieldType.ThresholdLevelW0, fine, out used);
+                                float a = FieldColumnUnion.MarchAlpha(this, x, y, FieldType.ThresholdLevelW0, fine, out used);
+                                sum += a;
+                                if (c < ThresholdCalFarColumns)
+                                {
+                                    nearCol[i][c] = a;
+                                    sumCal += a;
+                                }
                             }
-                            nearImage[i] = sum / ThresholdCalFarColumns;
+                            nearImage[i] = sum / ThresholdCalNearColumns;
+                            nearCal[i] = sumCal / ThresholdCalFarColumns;
                         }
                         UnionLog.Add(t.Name + " near image (fine march alpha at the level-0 threshold) per node: " + string.Join(" ",
                             Array.ConvertAll(nearImage, v => v.ToString("0.0000", CultureInfo.InvariantCulture))));
@@ -1552,15 +1576,14 @@ namespace ReDefinition.Atmospheres.DensityField
                             {
                                 float mid = 0.5f * (lo + hi);
                                 t.ThresholdCoverOverride = mid;
-                                double sum = 0;
                                 for (int c = 0; c < ThresholdCalFarColumns; c++)
                                 {
                                     float x, y;
                                     int used;
                                     CalPoint(t, c, out x, out y);
-                                    sum += FieldColumnUnion.MarchAlpha(this, x, y, wk, rule, out used);
+                                    farCol[c] = FieldColumnUnion.MarchAlpha(this, x, y, wk, rule, out used);
                                 }
-                                if (sum / ThresholdCalFarColumns >= nearImage[i]) hi = mid;
+                                if (ControlledMean(farCol, nearCol[i], nearCal[i], nearImage[i]) >= nearImage[i]) hi = mid;
                                 else lo = mid;
                             }
                             node = 0.5f * (lo + hi);
@@ -1601,6 +1624,25 @@ namespace ReDefinition.Atmospheres.DensityField
                 ForcedCover = forcedBefore;
             }
             t.ThresholdCover = table;
+        }
+
+        // The far columns' mean alpha corrected by their own near image (the control variate, CalibrateThreshold): mean(far) - b (nearCal -
+        // nearPop), b = cov(far, near) / var(near) clamped to [0, 1] (0 where the near image does not vary over the columns).
+        internal static double ControlledMean(float[] far, float[] near, double nearCal, double nearPop)
+        {
+            int m = far.Length;
+            double mf = 0;
+            for (int c = 0; c < m; c++) mf += far[c];
+            mf /= m;
+            double cov = 0, var = 0;
+            for (int c = 0; c < m; c++)
+            {
+                double dn = near[c] - nearCal;
+                cov += (far[c] - mf) * dn;
+                var += dn * dn;
+            }
+            double b = var > 1e-12 ? Math.Max(0.0, Math.Min(1.0, cov / var)) : 0.0;
+            return mf - b * (nearCal - nearPop);
         }
 
         // The calibration's column c of type t: a hashed point over 8 footprint-field periods.

@@ -15,7 +15,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
     [TestClass]
     public class FieldTablesDigestTests
     {
-        private const int PinnedVersion = 2;
+        // 2026-12-19 gf-pkg-7: version 3 (the calibration's method changed; the computed state's digest is the same)
+        private const int PinnedVersion = 3;
         private const ulong PinnedDigest = 0x5e1f4864d25bed71UL;   // pinned 2026-12-13 on the R4 worktree (net48 test runtime)
 
         [TestMethod]

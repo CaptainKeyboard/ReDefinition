@@ -137,7 +137,10 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         // GF1 (D-GF-1; DESIGN-CHECK R8 "key-hash unit before GF1 lands"): the tables key of the game's K1 inputs, pinned on atmo/s0 831afb05
         // (before GF1). GF1 keeps StubPlace in the key (the stub is still painted there) and adds no static to the key's namespaces, so the
         // key and with it the cached tables stay as they were.
-        private const ulong KeyBeforeGf1 = 0xd4981ae625719206UL;
+        // D-GF-11 (gf-pkg-7, 2026-12-19): renewed for TablesVersion 3. The key's only changed inputs are FieldTables.TablesVersion (2 -> 3) and
+        // the new DensityFieldSlice.ThresholdCalNearColumns (8000); the computed-state digest is unchanged (FieldTablesDigestTests). Before:
+        // 0xd4981ae625719206.
+        private const ulong KeyBeforeGf1 = 0x43a5bb63a8eced7dUL;
 
         [TestMethod]
         public void TheTablesKeyIsTheOneBeforeTheFollowWork()

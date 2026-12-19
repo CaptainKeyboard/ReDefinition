@@ -508,6 +508,49 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             }
         }
 
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar): TheVolumeMatchesTheDirectMarch's error per cascade split into (a) the read against the direct
+        // march at the fill's own footprint FillFootM(c) at the point (storage + trilinear), (b) the direct march at FillFootM(c) against the
+        // direct march at the voxel (the handover's footprint against the test's reference footprint), (c) the cover query's march (the
+        // stored triple's) against the extinction query's at the voxel; same points as the test.
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreVolumeErrorSplit()
+        {
+            DensityFieldSlice f = DensityFieldSliceTests.Field;
+            float sx, sy, sz;
+            Sun(out sx, out sy, out sz);
+            FieldLight.Extinction ext = Ext(f, sx, sy, sz);
+            FieldLight.Cover cov = FieldLight.FieldCover(f);
+            FieldLightVolume v = Lay(f, sx, sy, sz);
+            var memo = new Dictionary<long, float[]>();
+            Func<int, int, int, int, float[]> stored = Stored(v, ext, memo);
+            for (int c = 0; c < FieldLightVolume.Cascades; c++)
+            {
+                var r = new Random(29 + c);
+                double sa = 0, sb = 0, sc = 0, st = 0, footSum = 0;
+                float vox = FieldLightVolume.VoxelOf(c), half = 0.45f * FieldLightVolume.GridN * vox;
+                float x0 = Math.Max(3000f - half, -10000f), x1 = Math.Min(3000f + half, 45000f);
+                float y0 = Math.Max(6000f - half, -12000f), y1 = Math.Min(6000f + half, 10000f);
+                const int n = 400;
+                for (int i = 0; i < n; i++)
+                {
+                    float x = U(r, x0, x1), y = U(r, y0, y1), z = U(r, v.ZBaseM, v.ZTopM);
+                    float up, down, du, dd, fu, fd, cu, cd, un;
+                    float foot = v.FillFootM(c, x, y);
+                    footSum += foot;
+                    v.ReadStored(c, x, y, z, stored, out up, out down);
+                    v.DirectTau(ext, x, y, z, vox, out du, out dd);
+                    v.DirectTau(ext, x, y, z, foot, out fu, out fd);
+                    v.DirectTau(cov, x, y, z, vox, out cu, out cd, out un);
+                    st += 0.5 * (Math.Abs(Math.Exp(-up) - Math.Exp(-du)) + Math.Abs(Math.Exp(-down) - Math.Exp(-dd)));
+                    sa += 0.5 * (Math.Abs(Math.Exp(-up) - Math.Exp(-fu)) + Math.Abs(Math.Exp(-down) - Math.Exp(-fd)));
+                    sb += 0.5 * (Math.Abs(Math.Exp(-fu) - Math.Exp(-du)) + Math.Abs(Math.Exp(-fd) - Math.Exp(-dd)));
+                    sc += 0.5 * (Math.Abs(Math.Exp(-cu) - Math.Exp(-du)) + Math.Abs(Math.Exp(-cd) - Math.Exp(-dd)));
+                }
+                Console.WriteLine("cascade " + c + " (voxel " + F(vox) + " m, mean fill footprint " + F(footSum / n) + " m): test error " + F(st / n) + "; (a) read vs direct at the fill footprint "
+                                  + F(sa / n) + "; (b) direct at the fill footprint vs at the voxel " + F(sb / n) + "; (c) cover query vs extinction query " + F(sc / n));
+            }
+        }
+
         // ------------------------------------------------------------------ the cascades: nesting, level, continuity
 
         [TestMethod]
@@ -938,6 +981,79 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                 Console.WriteLine("column mass at (" + reg[0] + ", " + reg[1] + "): fine (1 m, 36 columns per footprint) " + F(fine / 12) + ", footprint 109 m " + F(w109 / 12) +
                                   ", 312.5 m " + F(w312 / 12));
             }
+        }
+
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar): TheFarBrightnessMeetsTheFineReferenceAtOrbit over 128 footprints instead of 16, the far ray
+        // once with the product's light estimator (SunTau, the volume) and once with the fine reference's light (TauReference at the far
+        // sample): ratio ~1 with the fine light = the estimator is the cause; unchanged = the far ray's coverage.
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreFarBrightnessSplit()
+        {
+            DensityFieldSlice f = DensityFieldSliceTests.Field;
+            float sx, sy, sz;
+            Sun(out sx, out sy, out sz);
+            FieldLight.Extinction ext = Ext(f, sx, sy, sz);
+            const float W = 109f;
+            float cosT = -sz;
+            foreach (var reg in new[] { new[] { 12000f, 6000f, 5000f }, new[] { 40000f, -6000f, 9000f } })
+            {
+                FieldLightVolume v = Lay(f, sx, sy, sz, reg[0], reg[1]);
+                var memo = new Dictionary<long, float[]>();
+                Func<int, int, int, int, float[]> stored = Stored(v, ext, memo);
+                var r = new Random(99);
+                double lRef = 0, aRef = 0, lEst = 0, aEst = 0, lFl = 0, aFl = 0;
+                const int fps = 128;
+                for (int i = 0; i < fps; i++)
+                {
+                    float x0 = reg[0] + U(r, -reg[2], reg[2]), y0 = reg[1] + U(r, -reg[2], reg[2]);
+                    double l, a;
+                    for (int a1 = 0; a1 < 6; a1++)
+                    for (int b1 = 0; b1 < 6; b1++)
+                    {
+                        FineRay(f, ext, v, x0 + ((a1 + U(r, 0f, 1f)) / 6f - 0.5f) * W, y0 + ((b1 + U(r, 0f, 1f)) / 6f - 0.5f) * W, cosT, sz, out l, out a);
+                        lRef += l / 36;
+                        aRef += a / 36;
+                    }
+                    FarRay(f, ext, v, stored, x0, y0, W, cosT, sz, out l, out a);
+                    lEst += l;
+                    aEst += a;
+                    FarRayFineLight(f, ext, v, x0, y0, W, cosT, sz, out l, out a);
+                    lFl += l;
+                    aFl += a;
+                }
+                double bRef = lRef / aRef;
+                Console.WriteLine((reg[0] < 20000f ? "cu_high" : "sc_deck") + ", " + fps + " footprints: alpha fine " + F(aRef / fps) + ", far " + F(aEst / fps) + "; L / alpha fine " + F(bRef)
+                                  + ", far (SunTau) " + F(lEst / aEst) + " (x" + F(lEst / aEst / bRef) + "), far with the fine light " + F(lFl / aFl) + " (x" + F(lFl / aFl / bRef) + ")");
+            }
+        }
+
+        // FarRay with the fine reference's light at each far sample (TauReference, 2 m taps at the 1 m footprint, as FineRay).
+        private static void FarRayFineLight(DensityFieldSlice f, FieldLight.Extinction ext, FieldLightVolume v, float x, float y, float w, float cosT, float sunZ,
+            out double L, out double alpha)
+        {
+            const float de = 4f;
+            CoverageMarchState st = CoverageMarchState.Start();
+            bool before = false;
+            float zLast = 0f;
+            for (float z = v.ZTopM - 0.5f * de; z > v.ZBaseM; z -= de)
+            {
+                float clear;
+                CoverageSample s = f.Sample(x, y, z, w, de, 0f, 0f, -1f, 0f, out clear);
+                if (!(s.CVol > 0f)) continue;
+                float alphaO = before ? CoverageMarch.OverlapAlpha(zLast - z, f.LastUnionLvM, 0f, s.LPar) : 1f;
+                float tauS = FieldLight.TauReference(ext, x, y, z, v.LightX, v.LightY, v.LightZ, FieldLight.PathUpM(v.ZTopM, z, v.LightZ), 2f, 1f);
+                float tauC = tauS + FieldLight.TauReference(ext, x, y, z, -v.LightX, -v.LightY, -v.LightZ, FieldLight.PathDownM(v.ZBaseM, z, v.LightZ), 2f, 1f);
+                float sun, sky;
+                FieldLight.Sources(cosT, tauS, tauC, v.LightZ, sunZ, 1f, out sun, out sky);
+                s.Omega0 = 1f;
+                if (!(s.LPar > 0f)) s.LPar = 100f;
+                CoverageMarch.Step(ref st, s, de, alphaO, MarchRgb.Grey(SunE * sun + SkyA * sky), ContinuousMedia.None);
+                before = true;
+                zLast = z;
+                if (CoverageMarch.ExpectedTransmittance(st) < 1e-3f) break;
+            }
+            L = st.L.R;
+            alpha = 1 - CoverageMarch.ExpectedTransmittance(st);
         }
 
         // diagnostics of the far brightness test (reported, no bar)
