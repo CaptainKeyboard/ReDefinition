@@ -671,7 +671,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
                 // GF-PKG-2 item 3: the swap waits while the W-state blend runs
                 // GF-PKG-3 item 2: and while the frame before was a hitch or the test DLL works (S0ApplyLog.HitchHold / ProbeHold, bounded)
-                bool blendHold = renderer.CoarseBlendBusy;
+                // gf-pkg-6 (k20 #42/#57: frames 18.3-18.9 ms, swap ~0.6 ms, a running re-lay 1.2-2 ms per frame -> 20.07-20.39 ms): the
+                // field's work items never stack; the swap also waits while a light re-lay runs (bounded by the re-lay's own length,
+                // GridNz / SlicesPerFrame = 8 frames; a new re-lay does not start in the swap's two frames, FieldHostRenderer)
+                bool blendHold = renderer.CoarseBlendBusy || renderer.Relaying;
                 bool hitchHold = S0ApplyLog.SwapHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
                 bool probeHold = S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, probeHeldRow);
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, blendHold || hitchHold || probeHold);
