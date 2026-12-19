@@ -423,6 +423,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             relayAsked = true;
         }
 
+        // gf-pkg-6: set before Next; true = no NEW re-lay starts this frame (a running one goes on; the first lay after a bind is never held)
+        internal bool HoldStart;
+
         // GF1 (D-GF-1 F4): the chart moved by (dx, dy) (every body point's chart position p_new = p_old - (dx, dy)): the lays' windows,
         // centres and camera points move with it in the same frame, so every voxel keeps its body point (exact for a shift; the re-lay the
         // weather change asks for follows, the drawn volume stays drawn until it is complete).
@@ -457,7 +460,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void Next(MarchCamera cam, PlaceFrame place, float zb, float zt, float sunE, float sunN, float sunU)
         {
             Swapped = false;
-            if (fillLay == null)
+            if (fillLay == null && !(HoldStart && drawLay != null))
             {
                 float cx, cy;
                 FieldLightVolume.LayCentre(cam, place, zt, 0.5f * (zb + zt), out cx, out cy, Vertical);

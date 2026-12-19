@@ -1505,6 +1505,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // P17: the map's live switch (a change re-lays the light volume in the new frame)
             ApplyVerticalSwitch();
             // the light volumes' work of this frame (a re-lay fills the other volume; the drawn one stays drawn)
+            // gf-pkg-6 (k20 apply #43: the frame after a swap+move 20.96 ms with a re-lay starting in it, frames around 17.9 ms): a NEW
+            // re-lay starts under the same calm-frame rule as the cube slice (not in a swap's two frames, not after a hitch, not during the
+            // test DLL's work; bounded by the host's rule), so the swap's two frames stay the swap's
+            lay.HoldStart = CoarseUploadHold;
             lay.Next(f.Camera, place, zBase, zTop, f.SunEast, f.SunNorth, f.SunUp);
             plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid, homeBody, true);
             Mark(SegStart);
