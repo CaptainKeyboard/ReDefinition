@@ -514,6 +514,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldI1StageCpuMsMax = double.NaN;
             FieldI1ApplyCpuMsMax = double.NaN;
             FieldI1OneFrameApplies = 0;
+            HitchHoldFrames = ProbeHoldFrames = 0;
         }
 
         private static double Max(double have, double v)
@@ -530,9 +531,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // GF-PKG-2 item 2: the field's work in a frame besides the apply (written into the apply records; space-separated): swap (the staged
         // set swapped in), update (a one-frame upload), move (a chart move applied), fade (a re-anchor cross-fade drawn), blend (the W-state
         // blend drawn), relay (a light re-lay filling), coarse_upload (a cube slice pending upload), warp (time warp above 1x); "probe" is
-        // added for the frames the test DLL marks as its own work (ProbeActionUntilFrame: pictures)
+        // added for the frames the test DLL marks as its own work (ProbeActionUntilFrame: pictures; GF-PKG-3 item 2: placements and orbit
+        // sets too, and a ready swap waits while it is set, S0ApplyLog.ProbeHold)
         internal static volatile int ProbeActionUntilFrame = int.MinValue;
         private string lastFrameFlags = "";
+        // GF-PKG-3 item 2: the frames a ready swap waited for a calm frame (S0ApplyLog.HitchHold) or for the test DLL's work (ProbeHold),
+        // since the bind; the frames held in a row now
+        internal static int HitchHoldFrames { get; private set; }
+        internal static int ProbeHoldFrames { get; private set; }
+        private int hitchHeldRow, probeHeldRow;
 
         private string FrameFlags(FieldI1Feed.ApplyStep step)
         {
@@ -554,7 +561,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (!prevApplied && !prevAfter && !prevStaged) return;
             double ms = Time.unscaledDeltaTime * 1000.0;
             bool over = ms > S0ApplyLog.FloorMs;
-            ApplyLog.FrameLength(ms, lastFrameFlags + (Time.frameCount - 1 <= ProbeActionUntilFrame ? " probe" : ""));
+            ApplyLog.FrameLength(ms, lastFrameFlags, Time.frameCount - 1 <= ProbeActionUntilFrame);
             if (prevStaged)
             {
                 FieldI1StageFramesMeasured++;
@@ -598,12 +605,31 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 WarpTierBuildsShown = carriedWarpBuilds + feed.WarpBuildsShown;
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
                 // GF-PKG-2 item 3: the swap waits while the W-state blend runs
-                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, renderer.CoarseBlendBusy);
+                // GF-PKG-3 item 2: and while the frame before was a hitch or the test DLL works (S0ApplyLog.HitchHold / ProbeHold, bounded)
+                bool blendHold = renderer.CoarseBlendBusy;
+                bool hitchHold = S0ApplyLog.HitchHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
+                bool probeHold = S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, probeHeldRow);
+                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, blendHold || hitchHold || probeHold);
                 // check F10: only the frames a ready change really waited
                 if (step == FieldI1Feed.ApplyStep.Held)
                 {
-                    BlendHoldFrames++;
+                    if (blendHold) BlendHoldFrames++;
+                    else if (probeHold)
+                    {
+                        ProbeHoldFrames++;
+                        probeHeldRow++;
+                    }
+                    else
+                    {
+                        HitchHoldFrames++;
+                        hitchHeldRow++;
+                    }
                     step = FieldI1Feed.ApplyStep.None;
+                }
+                else
+                {
+                    if (!hitchHold) hitchHeldRow = 0;
+                    if (!probeHold) probeHeldRow = 0;
                 }
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
                 lastFollowLogMs = 0.0;

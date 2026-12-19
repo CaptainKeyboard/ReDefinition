@@ -35,6 +35,10 @@ namespace ReDefinition.Atmospheres
             this.say = say;
         }
 
+        // GF-PKG-3 item 2: told true when a placement starts and false when it ends (S0Probe marks the frames as its own work for the field
+        // host's apply records and swap hold); null: nothing
+        internal Action<bool> Working;
+
         internal KspT09World World
         {
             get { return world; }
@@ -150,17 +154,26 @@ namespace ReDefinition.Atmospheres
                 emitText(prefix + "place." + view + ".error", "no flight");
                 yield break;
             }
-            if (MapViewOpen()) global::MapView.ExitMapView();
-            double altitude = aboveTerrain ? Math.Max(0.0, world.TerrainAltitude(lat, lon)) + height : height;
-            world.PlaceVessel(lat, lon, altitude);
-            world.StartHold();
-            foreach (ProbeWait w in WaitFor(() => world.HoldReached, 30)) yield return w;
-            emitFlag(prefix + "place." + view + ".hold_reached", world.HoldReached);
-            world.UseFreeCamera();
-            world.SetCameraDistance(distance);
-            world.CameraPitch = (float)(pitchDeg * Math.PI / 180.0);
-            world.CameraHeading = (float)(headingDeg * Math.PI / 180.0);
-            yield return ProbeWait.Seconds(4);
+            Action<bool> working = Working;
+            if (working != null) working(true);
+            try
+            {
+                if (MapViewOpen()) global::MapView.ExitMapView();
+                double altitude = aboveTerrain ? Math.Max(0.0, world.TerrainAltitude(lat, lon)) + height : height;
+                world.PlaceVessel(lat, lon, altitude);
+                world.StartHold();
+                foreach (ProbeWait w in WaitFor(() => world.HoldReached, 30)) yield return w;
+                emitFlag(prefix + "place." + view + ".hold_reached", world.HoldReached);
+                world.UseFreeCamera();
+                world.SetCameraDistance(distance);
+                world.CameraPitch = (float)(pitchDeg * Math.PI / 180.0);
+                world.CameraHeading = (float)(headingDeg * Math.PI / 180.0);
+                yield return ProbeWait.Seconds(4);
+            }
+            finally
+            {
+                if (working != null) working(false);
+            }
             T09Pose p = world.ReadPose();
             emitText(prefix + "place." + view + ".pose", "vessel " + Num(p.VesselAsl) + " m ASL (" + Num(p.VesselAgl) + " AGL), camera " + Num(p.CameraAsl) + " m ASL ("
                      + Num(p.CameraAgl) + " AGL), view azimuth " + Num(p.AzimuthDeg) + ", elevation " + Num(p.ElevationDeg) + ", camera " + Num(p.CameraToVesselM) + " m from the vessel");

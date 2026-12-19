@@ -67,8 +67,11 @@ namespace ReDefinition.Atmospheres
                 double alt = System.Math.Max(limit * 1.1, body.atmosphereDepth * 1.5);
                 world.StopHold();
                 double ut = Planetarium.GetUniversalTime(), sma = body.Radius + alt;
+                // GF-PKG-3 item 2: the orbit set's frames are the probe's own work
+                MarkProbeWork(true);
                 FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, 0.0, 0.0, 0.0, ut);
                 yield return ProbeWait.Seconds(5.0);
+                MarkProbeWork(false);
                 Emit(p + "orbit_alt_km", alt / 1000.0);
                 world.UseFreeCamera();
                 world.SetCameraDistance(S0Views.CameraDistanceM);
