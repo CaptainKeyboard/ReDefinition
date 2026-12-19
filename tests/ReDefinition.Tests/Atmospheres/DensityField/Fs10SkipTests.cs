@@ -79,6 +79,127 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             }
         }
 
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar): flight_3km of the test below with the current threshold tables and with the tables of the
+        // file in RD_OLD_TABLES (one line per type, 13 x 16 floats), the rays whose |alpha_on - ref| exceeds |alpha_off - ref| most.
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreLocalCeilingFlight3kmByTables()
+        {
+            DensityFieldSlice f = DensityFieldSliceTests.Field;
+            float[][] now = { f.Types[0].ThresholdCover, f.Types[1].ThresholdCover };
+            string path = Environment.GetEnvironmentVariable("RD_OLD_TABLES");
+            var sets = new List<KeyValuePair<string, float[][]>> { new KeyValuePair<string, float[][]>("new", now) };
+            if (!string.IsNullOrEmpty(path) && System.IO.File.Exists(path))
+            {
+                string[] lines = System.IO.File.ReadAllLines(path);
+                var old = new float[2][];
+                for (int ti = 0; ti < 2; ti++)
+                    old[ti] = Array.ConvertAll(lines[ti].Trim().Split(' '), s => float.Parse(s, CultureInfo.InvariantCulture));
+                sets.Add(new KeyValuePair<string, float[][]>("old", old));
+            }
+            float slope0 = f.ClearFootSlope;
+            bool on0 = f.LocalCeilingOn;
+            var product = new MarchSettings { MinStepM = 1.5f, ClearFloorM = 6f, CapSamples = 8f, NMax = 256f, Requeries = 1f };
+            var fine = new MarchSettings { MinStepM = 0.5f, ClearFloorM = 1f, CapSamples = 8f, NMax = 4096f, Requeries = 1f };
+            PlaceFrame place = S0MarchPoses.Place;
+            double bottom = Math.Min(f.Types[0].BaseM, f.Types[1].BaseM), top = Math.Max(f.Types[0].TopM, f.Types[1].TopM);
+            var region = new OccupiedRegion(bottom, top, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)),
+                Math.Sqrt(2.0) * 0.5 * f.Map.Nx * f.Map.TexelM, f.GroundM);
+            try
+            {
+                foreach (KeyValuePair<string, float[][]> set in sets)
+                {
+                    f.Types[0].ThresholdCover = set.Value[0];
+                    f.Types[1].ThresholdCover = set.Value[1];
+                    MarchCamera cam = FieldSlicePoses.Pose("flight_3km", top);
+                    MarchConstants kp = MarchConstants.Build(cam, S0MarchPoses.DisplayHeight, place, region, product, f.OverlapLengthM, 0);
+                    MarchConstants kf = MarchConstants.Build(cam, S0MarchPoses.DisplayHeight, place, region, fine, f.OverlapLengthM, 0);
+                    var rows = new List<double[]>();
+                    var dOn = new List<double>();
+                    var dOff = new List<double>();
+                    for (int py = 32; py < cam.Height; py += 64)
+                        for (int px = 32; px < cam.Width; px += 64)
+                        {
+                            float xi = (float)((0.5 + 0.6180339887 * px + 0.7548776662 * py) % 1.0);
+                            var cOn = new FieldRayMarch.Counts();
+                            var cOff = new FieldRayMarch.Counts();
+                            var cRef = new FieldRayMarch.Counts();
+                            f.ClearFootSlope = FieldRayMarch.Footprint(kp, 1f);
+                            f.LocalCeilingOn = true;
+                            float on = FieldRayMarch.Pixel(f, cam, place, kp, px, py, xi, new FieldRayMarch.Rule(), cOn);
+                            f.LocalCeilingOn = false;
+                            float off = FieldRayMarch.Pixel(f, cam, place, kp, px, py, xi, new FieldRayMarch.Rule(), cOff);
+                            f.ClearFootSlope = FieldRayMarch.Footprint(kf, 1f);
+                            float rf = FieldRayMarch.Pixel(f, cam, place, kf, px, py, xi, new FieldRayMarch.Rule { Ceiling = false }, cRef);
+                            dOn.Add(Math.Abs(on - rf));
+                            dOff.Add(Math.Abs(off - rf));
+                            rows.Add(new double[] { px, py, on, off, rf, cOn.Samples, cOff.Samples, cOn.SkipSteps, cOff.SkipSteps });
+                        }
+                    Console.WriteLine(set.Key + " tables: p99 on " + F(P99(dOn)) + ", off " + F(P99(dOff)));
+                    rows.Sort((a, b) => (Math.Abs(b[2] - b[4]) - Math.Abs(b[3] - b[4])).CompareTo(Math.Abs(a[2] - a[4]) - Math.Abs(a[3] - a[4])));
+                    for (int i = 0; i < 6 && i < rows.Count; i++)
+                    {
+                        double[] q = rows[i];
+                        Console.WriteLine("  px " + q[0] + " py " + q[1] + ": on " + F(q[2]) + " off " + F(q[3]) + " ref " + F(q[4]) + "; samples on " + q[5] + " off " + q[6] + ", skips on " + q[7]
+                                          + " off " + q[8]);
+                    }
+                    var sOn = new List<double>(dOn);
+                    sOn.Sort();
+                    var sOff = new List<double>(dOff);
+                    sOff.Sort();
+                    var tail = new System.Text.StringBuilder("  largest |on - ref|:");
+                    for (int i = sOn.Count - 1; i >= sOn.Count - 8; i--) tail.Append(" " + F(sOn[i]));
+                    tail.Append("; largest |off - ref|:");
+                    for (int i = sOff.Count - 1; i >= sOff.Count - 8; i--) tail.Append(" " + F(sOff[i]));
+                    Console.WriteLine(tail.ToString() + " (" + sOn.Count + " rays)");
+                }
+            }
+            finally
+            {
+                f.Types[0].ThresholdCover = now[0];
+                f.Types[1].ThresholdCover = now[1];
+                f.ClearFootSlope = slope0;
+                f.LocalCeilingOn = on0;
+            }
+        }
+
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar): the one flight_3km ray (px 96, py 224) whose alpha differs with the local ceiling on / off: the
+        // kept samples of both marches and the skip check (every clear skip's span at 0.5 m).
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreLocalCeilingFlight3kmRay()
+        {
+            DensityFieldSlice f = DensityFieldSliceTests.Field;
+            float slope0 = f.ClearFootSlope;
+            bool on0 = f.LocalCeilingOn;
+            var product = new MarchSettings { MinStepM = 1.5f, ClearFloorM = 6f, CapSamples = 8f, NMax = 256f, Requeries = 1f };
+            PlaceFrame place = S0MarchPoses.Place;
+            double bottom = Math.Min(f.Types[0].BaseM, f.Types[1].BaseM), top = Math.Max(f.Types[0].TopM, f.Types[1].TopM);
+            var region = new OccupiedRegion(bottom, top, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)),
+                Math.Sqrt(2.0) * 0.5 * f.Map.Nx * f.Map.TexelM, f.GroundM);
+            MarchCamera cam = FieldSlicePoses.Pose("flight_3km", top);
+            MarchConstants kp = MarchConstants.Build(cam, S0MarchPoses.DisplayHeight, place, region, product, f.OverlapLengthM, 0);
+            const int px = 96, py = 224;
+            float xi = (float)((0.5 + 0.6180339887 * px + 0.7548776662 * py) % 1.0);
+            try
+            {
+                foreach (bool on in new[] { true, false })
+                {
+                    f.ClearFootSlope = FieldRayMarch.Footprint(kp, 1f);
+                    f.LocalCeilingOn = on;
+                    var c = new FieldRayMarch.Counts();
+                    var rule = new FieldRayMarch.Rule { Log = new List<float[]>(), CheckSkipStepM = 0.5f };
+                    float a = FieldRayMarch.Pixel(f, cam, place, kp, px, py, xi, rule, c);
+                    Console.WriteLine((on ? "ON" : "OFF") + ": alpha " + F(a) + ", skips " + c.SkipSteps + ", skip checks " + c.SkipChecks + ", violations " + c.SkipViolations);
+                    foreach (float[] s in rule.Log)
+                        if (s[2] > 0f || on) Console.WriteLine("  ts " + F(s[0]) + " dl " + F(s[1]) + " c " + F(s[2]));
+                }
+            }
+            finally
+            {
+                f.ClearFootSlope = slope0;
+                f.LocalCeilingOn = on0;
+            }
+        }
+
         [TestMethod]
         public void TheLocalCeilingKeepsTheMarchAgainstAFineStepReference()
         {
