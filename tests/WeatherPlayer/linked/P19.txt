@@ -6,6 +6,7 @@ src/Atmospheres/Skeleton/*.cs
 src/Atmospheres/Advection/*.cs
 src/Atmospheres/TimeBase/TimeRecord.cs
 src/Atmospheres/TimeBase/RateClasses.cs
+src/Atmospheres/TimeBase/WeatherLattice.cs
 src/Atmospheres/Moisture/*.cs
 unity/Assets/ReDefinitionAtmospheres/**/RdfSkeleton.cginc
 unity/Assets/ReDefinitionAtmospheres/**/RdfTraceCommon.cginc
