@@ -14,9 +14,9 @@ namespace ReDefinition.Atmospheres
     // or the frame after it longer than the bar, on the windows' clock). Engine-free.
     internal sealed class S0FrameTail
     {
-        // [SRC owner rule, memory fps-48-always-ours: every view >= 48 fps] the 48 fps floor as a frame time. [CLAUDE] the tail's
+        // [SRC owner rule D-FPS-8 (2026-12-18, was 48): every view >= 50 fps] the 50 fps floor as a frame time. [CLAUDE] the tail's
         // definitions: p99 by nearest rank (as G0UnitTable / the player's ms_p99), the 1 % low as 1 000 / the mean of the slowest 1 %.
-        internal const double FloorMs = 1000.0 / 48.0;
+        internal const double FloorMs = 1000.0 / 50.0;
 
         internal int Frames;
         internal double P99Ms = double.NaN, OnePercentLowFps = double.NaN, MaxMs = double.NaN;

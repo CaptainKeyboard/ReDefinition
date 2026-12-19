@@ -159,6 +159,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF1: a target chart other than the one shown asks for a move build (shown on the generator only: from the stub the next build
             // is a fresh one anyway)
             bool move = Target != null && !ReferenceEquals(Target, Applied) && Core.Shown == FieldI1Shown.Generator;
+            // GF3 fix (code check 6): the coarse level only while it is wanted; a wanted level without a cube asks for a build at once (as
+            // a move: no O3 wait), a level no longer wanted drops its cube
+            if (!BuildCoarse && Coarse != null)
+            {
+                Coarse = null;
+                CoarseVersion++;
+            }
+            if (BuildCoarse && Coarse == null && Core.Shown == FieldI1Shown.Generator && !Applied.Stub) move = true;
             FieldI1Step s = Core.Decide(bracket, bracket ? plan.KeyUt(a) : 0, bracket ? plan.KeyUt(b) : 0, weatherUt, realNow, !Idle, why, move, out ka, out kb);
             Step(s, ka, kb, weatherUt);
         }
@@ -194,8 +202,30 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 FieldVerticalMap t = chart.Stub || ground != null ? terrain : null;
                 built = FieldI1Reader.Build(scratch, t, chart.Stub ? null : ground, field.Types, field.GroundM, chart.Place, a, b, weatherUt, lvM, threads, buffers);
                 pool[slot] = built.Vertical;
+                // GF3: the coarse far level from the same bracket and UT (the back cube; the front one is the renderer's until TakeApply)
+                coarseBackValid = false;
+                if (BuildCoarse && !chart.Stub)
+                {
+                    coarseBack.Build(a, b, weatherUt, chart.Place.RadiusM, field.Types, field.GroundM, ground, threads);
+                    coarseBackRim = coarseBack.RimDifference(scratch, chart.Place, CoarseRimM);
+                    coarseBackValid = true;
+                }
             });
         }
+
+        // GF3 THE COARSE FAR LEVEL (FieldCoarseCube; DESIGN 2.4): built with every generator build in an anchor chart while BuildCoarse is
+        // set (the game host: always; the player's scenes: never), double-buffered (the worker writes the back cube, TakeApply swaps), the
+        // renderer uploads the front one (Coarse, CoarseVersion). CoarseRimM: the rim inside the chart's edge over which the chart blends
+        // into the cube (DESIGN 2.4: 32 km); CoarseRimDifference: the last applied build's mean |chart - cube| there (GF3 Done < 2/255).
+        internal const float CoarseRimM = 32000f;
+        internal volatile bool BuildCoarse;
+        private FieldCoarseCube coarseFront = new FieldCoarseCube(), coarseBack = new FieldCoarseCube();
+        private bool coarseBackValid;
+        private double coarseBackRim = double.NaN;
+        internal FieldCoarseCube Coarse { get; private set; }
+        internal int CoarseVersion { get; private set; }
+        internal double CoarseRimDifference { get; private set; } = double.NaN;
+        internal double CoarseBuildSeconds { get { return Coarse != null ? Coarse.Seconds : double.NaN; } }
 
         private bool applyPending;
 
@@ -225,6 +255,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             applyPending = false;
             if (jobKind == FieldI1Step.RestoreStub) return ApplyStub();
             if (jobKind != FieldI1Step.BuildGenerator || built == null) return false;
+            // D-OPT-1 THE SMOOTHNESS ROW (code check fix 2: chart-free): an apply is the field's only step between frames; its size is the
+            // mean |change| of the two covers at the SAME BODY POINTS (the new map's every 32nd texel per axis, the old map read where that
+            // point lies in the old chart), so moves and re-anchors count as well; NaN (not counted) when under a quarter of the points lie
+            // in the old map
+            if (Core.Shown == FieldI1Shown.Generator && jobChart != null && Applied != null && !Applied.Stub)
+            {
+                // every 32nd texel: 1 024 points, ~0.1 ms of the apply frame's main thread
+                double jump = MeanCoverChangeOnBody(field.Map, Applied.Place, scratch, jobChart.Place, 32);
+                if (!double.IsNaN(jump))
+                {
+                    LastApplyJump = jump;
+                    ApplyJumps++;
+                }
+            }
             Buffer.BlockCopy(scratch.Rgba, 0, field.Map.Rgba, 0, scratch.Rgba.Length);
             // GF1: the field's map takes the build's rect with its bytes (the warp bytes were rolled in the scratch)
             field.Map.OriginXM = scratch.OriginXM;
@@ -233,6 +277,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             built.Vertical.RebindCovers(field.Map);
             field.Vertical = built.Vertical;
             LastBuild = built;
+            // GF3: the build's coarse cube becomes the front one in the same frame as its chart
+            if (coarseBackValid)
+            {
+                FieldCoarseCube c = coarseFront;
+                coarseFront = coarseBack;
+                coarseBack = c;
+                coarseBackValid = false;
+                Coarse = coarseFront;
+                CoarseVersion++;
+                CoarseRimDifference = coarseBackRim;
+            }
             if (jobChart != null && !ReferenceEquals(jobChart, Applied))
             {
                 if (jobChart.Move != FieldChartMove.Reset || !Applied.Stub) ChartMoves++;
@@ -241,6 +296,33 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha);
             built = null;
             return true;
+        }
+
+        // D-OPT-1: the last same-chart apply's mean |cover change| (Cu and deck, 0..1) and the count of such applies
+        internal double LastApplyJump { get; private set; } = double.NaN;
+        internal int ApplyJumps { get; private set; }
+
+        internal static double MeanCoverChangeOnBody(FieldWeatherMap before, CloudRender.PlaceFrame beforePlace, FieldWeatherMap after,
+            CloudRender.PlaceFrame afterPlace, int stride)
+        {
+            double sum = 0.0;
+            int n = 0, all = 0;
+            var s = new float[4];
+            double bx1 = before.OriginXM + before.Nx * before.TexelM, by1 = before.OriginYM + before.Ny * before.TexelM;
+            for (int j = 0; j < after.Ny; j += stride)
+            for (int i = 0; i < after.Nx; i += stride)
+            {
+                all++;
+                double x = after.OriginXM + (i + 0.5) * after.TexelM, y = after.OriginYM + (j + 0.5) * after.TexelM;
+                double bx, by;
+                beforePlace.ChartOf(afterPlace.Inverse(x, y), out bx, out by);
+                if (!(bx >= before.OriginXM && bx < bx1 && by >= before.OriginYM && by < by1)) continue;
+                before.Sample((float)bx, (float)by, s);
+                int k = (j * after.Nx + i) * 4;
+                sum += (Math.Abs(after.Rgba[k] / 255.0 - s[0]) + Math.Abs(after.Rgba[k + 1] / 255.0 - s[1])) / 2.0;
+                n++;
+            }
+            return n > 0 && n * 4 >= all ? sum / n : double.NaN;
         }
 
         private bool ApplyStub()
@@ -311,6 +393,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void RestoreStub()
         {
             FieldI1Reader.RestoreStub(field.Map, stubRgba);
+            // GF3: the stub has no far level (the coarse cube is the generator's)
+            if (Coarse != null)
+            {
+                Coarse = null;
+                CoarseVersion++;
+            }
             // GF1 (R9): the stub is painted about its own place: its rect and chart come back with it, and the scratch starts from them
             field.Map.OriginXM = stubX0;
             field.Map.OriginYM = stubY0;

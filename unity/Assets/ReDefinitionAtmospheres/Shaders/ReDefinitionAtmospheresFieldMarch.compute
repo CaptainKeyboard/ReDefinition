@@ -22,6 +22,7 @@
 //               - marched: lerp(history, new, max(weight, reject)), the new-sample weight ramped up with the reprojection offset of the
 //                 pixel's own cloud point (_FsTemporalMotion.yz); unmarched: lerp(history, fresh, 0.5 reject); no history: fresh.
 //                 No motion-vector rejection (distance only).
+//               - GF2 the re-anchor cross-fade (_FsTemporal.w > 0): no clamp, no rejection, the old chart's history faded out linearly.
 //   Probe       the field at listed chart points (twin parity); _FsProbeDir sets the ray direction and step.
 //   StageDump   the dome N's stages at the probe points (diagnostic).
 //   LightFill   the cascaded light volume's fill (CloudFieldLight.cginc; FieldLightFillBody), dispatch z = slices per frame x cascades.
@@ -48,8 +49,17 @@
 #pragma kernel MarchQueue MARCH_LANE_ITERS
 #pragma kernel LaneClear
 #pragma kernel LaneCount
+#pragma kernel MarchStub MARCH_BUDGET_STUB
 
 #include "ReDefinitionAtmospheresFieldMarchBody.cginc"
+
+// D-INTEG-1 (1) THE BUDGET GATE'S KERNEL: March with the stubs of the planned per-step work (CloudDensityField.cginc FieldBudgetStub);
+// dispatched by the host instead of March while the test DLL's switch is on (FieldHostRenderer.BudgetStubs); measured, never shown.
+[numthreads(8, 8, 1)]
+void MarchStub(uint3 id : SV_DispatchThreadID)
+{
+    MarchBody(id);
+}
 
 // S0 P20 R4 MarchWork: March with the work counters (MARCH_WORK_COUNT, the light's FS_LIGHT_COUNT): the same samples, _MarchSteps /
 // _MarchStats get the work rows (ReDefinitionAtmospheresFieldMarchBody.cginc MarchBody; FieldWorkRows); not timed, dispatched on request into
@@ -208,6 +218,7 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
     }
     float4 outv = fresh;
     float rejected = 0.0;
+    float dcOut = dcNow;
     if (_FsTemporal.y > 0.5 && cnt > 0.0)
     {
         float3 d = MarchRay(float2(px) + 0.5);
@@ -223,7 +234,31 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
         }
         if (cloudNow) uv = FsProject(d * dcNow - shift + _FsPrevDelta.xyz, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
         else uv = FsProject(d, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
-        if (all(uv >= 0.0) && all(uv <= 1.0))
+        // GF2 THE RE-ANCHOR CROSS-FADE (D-GF-2 revised; _FsTemporal.w > 0 in the fade's frames, FieldHostRenderer.FadeWeight): the old
+        // chart's picture (the history: its reprojection is chart-free, body-frame camera and d_c) blended into the new chart's march
+        // without the box clamp and the distance rejection (both would cut the old picture where the new one differs): a marched pixel
+        // takes the new sample at the fade's weight (its old share falls linearly to 0 over the fade), an unmarched one keeps its history;
+        // where the new march sees no cloud the old cloud is reprojected at its own d_c and keeps it as this frame's d_c.
+        [branch]
+        if (_FsTemporal.w > 0.0)
+        {
+            if (all(uv >= 0.0) && all(uv <= 1.0))
+            {
+                float dOld = _FsHistDist.Load(int3(clamp((int2)floor(uv * size), 0, size - 1), 0));
+                bool cloudOld = dOld < 0.5 * MARCH_FAR;
+                // the old picture at ITS OWN distance (code check fix 3: also where the new march has cloud at another distance)
+                if (cloudOld)
+                {
+                    float2 uvOld = FsProject(d * dOld - shift + _FsPrevDelta.xyz, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
+                    if (all(uvOld >= 0.0) && all(uvOld <= 1.0)) uv = uvOld;
+                    // the stored d_c follows the picture the pixel mostly shows (an unmarched pixel keeps the old one)
+                    if (!cloudNow || !marched || _FsTemporal.w < 0.5) dcOut = dOld;
+                }
+                float4 h = FsHistory(uv, size);
+                outv = marched ? lerp(h, cur, saturate(_FsTemporal.w)) : h;
+            }
+        }
+        else if (all(uv >= 0.0) && all(uv <= 1.0))
         {
             // the reprojection offset in px and its ramp from z to 2 z; 0 for a static camera (jitter < 0.5 px). It is the
             // screen motion AT THE CLOUD DISTANCE: uv is the previous-frame position of the pixel's own cloud point d x d_c (moved by the
@@ -246,7 +281,7 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
     // CLEAN-1 (R28): the rejection's flags are a diagnostic (the weather player's logged share), not written under _FsInterleave.w 1
     if (FsDiagnostics()) _FsRejectOut[px] = rejected;
     _FsAccum[px] = outv;
-    _FsAccumDist[px] = dcNow;
+    _FsAccumDist[px] = dcOut;
 }
 
 [numthreads(8, 8, 1)]

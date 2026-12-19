@@ -1,0 +1,32 @@
+{
+  "$schema": "../schema.json",
+  "package": "GF2",
+  "rows": [
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.anchored", "equals": 1, "note": "GF2 V6 terminator at 20 km: the chart anchored at the place on the generator's I1"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.draw_count", "min": 1, "note": "the field drew at the terminator"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.fps", "min": 50, "note": "50 fps floor (D-FPS-8)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.sun_elev_camera_deg", "note": "record: the sun elevation at the camera's nadir (planned -4 deg)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.sun_elev_corner0_deg", "note": "record: the sun elevation at the map rect's corner (x0, y0)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.sun_elev_corner1_deg", "note": "record: corner (x1, y0)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.sun_elev_corner2_deg", "note": "record: corner (x0, y1)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.sun_elev_corner3_deg", "note": "record: corner (x1, y1)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_20km.sun_twin_err_deg_max", "max": 0.01, "note": "the shader's per-place sun formula (twin FieldLight.ToLocalAt) against the body frame at the 4 corners"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.anchored", "equals": 1, "note": "GF2 V6 terminator at 300 km: the chart anchored at the place on the generator's I1"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.draw_count", "min": 1, "note": "the field drew at the terminator"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.fps", "min": 50, "note": "50 fps floor (D-FPS-8)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.sun_elev_camera_deg", "note": "record: the sun elevation at the camera's nadir (planned -17 deg)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.sun_elev_corner0_deg", "note": "record: corner (x0, y0)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.sun_elev_corner1_deg", "note": "record: corner (x1, y0)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.sun_elev_corner2_deg", "note": "record: corner (x0, y1)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.sun_elev_corner3_deg", "note": "record: corner (x1, y1)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf2.v6_300km.sun_twin_err_deg_max", "max": 0.01, "note": "the shader's per-place sun formula against the body frame at the 4 corners"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.started", "equals": 1, "note": "GF2 (D-GF-2 revised): the re-anchor started one cross-fade"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.mid_found", "equals": 1, "note": "the mid picture taken during the fade"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.mid_progress", "note": "record: the fade's part done at the mid picture"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.ended", "equals": 1, "note": "the fade ended before the after picture"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.frames", "min": 1, "note": "fade frames measured (the apply frame and the picture frames left out)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.frame_ms_max", "note": "record (required): the fade's longest frame, against 1 000 / 50 ms (D-FPS-8)"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.camera_moved_m", "min": 1000, "note": "the fade under camera motion (code check fix 3): the camera backed away during the fade"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.reanchor.fade.frame_ms_mean", "max": 20.0, "note": "50 fps over the fade's frames (D-FPS-8)"}
+  ]
+}

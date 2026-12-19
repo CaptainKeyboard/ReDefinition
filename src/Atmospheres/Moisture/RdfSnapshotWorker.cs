@@ -74,6 +74,8 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // snapshots built since the start (the cost row's count)
         internal int Built { get; private set; }
+        // D-OPT-1 (k20's warp pass): the worker threads' summed build milliseconds since the start (the CPU spent on snapshots)
+        internal double BuildMsTotal { get; private set; }
 
         // Asks for the pack of a lattice index (ignored while it is queued, being built or waiting to be taken).
         internal void Request(long latticeIndex)
@@ -188,12 +190,15 @@ namespace ReDefinition.Atmospheres.Moisture
                 try
                 {
                     if (pack == null) pack = new RdfPackedSnapshot();
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     Build(skeleton, li, pack);
+                    double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     lock (gate)
                     {
                         if (pending.Contains(li)) done.Enqueue(pack);
                         else pool.Push(pack);
                         Built++;
+                        BuildMsTotal += ms;
                         building--;
                     }
                 }

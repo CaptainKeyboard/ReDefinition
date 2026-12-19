@@ -42,7 +42,49 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private readonly ComputeShader cs;
         private readonly Material comp;
-        private readonly int kMarch, kAccum, kFill, kWork, kQueue, kLaneClear, kLaneCount;
+        private readonly int kMarch, kAccum, kFill, kWork, kQueue, kLaneClear, kLaneCount, kStub;
+
+        // D-INTEG-1 (1) THE BUDGET GATE (D-BATCH-1): the kernel with the stubs of the planned per-step work (ReDefinitionAtmospheresFieldMarch
+        // .compute MarchStub; CloudDensityField.cginc FieldBudgetStub) dispatched INSTEAD of March / MarchQueue while BudgetStubs is set (the
+        // S0 test DLL's switch, off by default); its stand-in inputs (an AP volume of P6-v4's 64 x 36 x 64 x two RGBA16F, a medium texture on
+        // the weather map's grid, a 64 x 8 J_cont class table) are made at the first switched-on frame. AP slices over SceneDepthMaxM.
+        internal const string StubKernel = "MarchStub";
+        internal const int StubApW = 64, StubApH = 36, StubApSlices = 64;
+        internal static volatile bool BudgetStubs;
+        private bool stubBound;
+        internal bool CanStub { get { return kStub >= 0; } }
+
+        private Texture3D StubAp(string name)
+        {
+            var t = new Texture3D(StubApW, StubApH, StubApSlices, TextureFormat.RGBAHalf, false) { name = name, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            var px = new Color[StubApW * StubApH * StubApSlices];
+            for (int i = 0; i < px.Length; i++) px[i] = new Color(0.01f, 0.02f, 0.03f, 0.9f);
+            t.SetPixels(px);
+            t.Apply(false, true);
+            owned.Add(t);
+            return t;
+        }
+
+        private Texture2D StubTexture(string name, int w, int h, Color c)
+        {
+            var t = new Texture2D(w, h, TextureFormat.RGBAHalf, false, true) { name = name, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            var px = new Color[w * h];
+            for (int i = 0; i < px.Length; i++) px[i] = c;
+            t.SetPixels(px);
+            t.Apply(false, true);
+            owned.Add(t);
+            return t;
+        }
+
+        private void BindStubs()
+        {
+            if (stubBound || kStub < 0 || field == null) return;
+            stubBound = true;
+            cs.SetTexture(kStub, "_FsStubAp0", StubAp("S0 stub AP 0"));
+            cs.SetTexture(kStub, "_FsStubAp1", StubAp("S0 stub AP 1"));
+            cs.SetTexture(kStub, "_FsStubMedia", StubTexture("S0 stub medium", field.Map.Nx, field.Map.Ny, new Color(1e-5f, 1000f, 1e-6f, 0.5f)));
+            cs.SetTexture(kStub, "_FsStubJ", StubTexture("S0 stub J_cont", 64, 8, new Color(0.5f, 0.5f, 0.5f, 1f)));
+        }
         private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
         private readonly List<RenderTexture> targets = new List<RenderTexture>();
         private RenderTexture merged, cloud, stats, steps, accumA, accumB, distA, distB, reject;
@@ -259,6 +301,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             kAccum = cs.FindKernel("Accumulate");
             kFill = cs.FindKernel("LightFill");
             kWork = cs.HasKernel(WorkKernel) ? cs.FindKernel(WorkKernel) : -1;
+            kStub = cs.HasKernel(StubKernel) ? cs.FindKernel(StubKernel) : -1;
             bool lanes = cs.HasKernel(QueueKernel) && cs.HasKernel(LaneClearKernel) && cs.HasKernel(LaneCountKernel);
             kQueue = lanes ? cs.FindKernel(QueueKernel) : -1;
             kLaneClear = lanes ? cs.FindKernel(LaneClearKernel) : -1;
@@ -280,6 +323,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 var l = new List<int> { kMarch };
                 if (kQueue >= 0) l.Add(kQueue);
                 if (kWork >= 0) l.Add(kWork);
+                if (kStub >= 0) l.Add(kStub);
                 return l.ToArray();
             }
         }
@@ -389,6 +433,37 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             lay.RequestRelay();
         }
 
+        // GF2 THE RE-ANCHOR CROSS-FADE (DECISIONS D-GF-2 revised): a cross-track re-anchor reshuffles the far noise (R1's residual), so the
+        // old chart's picture is not cut but faded into the new chart's over FadeSeconds of real time. No second march: the old picture is
+        // the temporal history (its reprojection is chart-free, FieldHostFrame.SetChart keepHistory), blended in the accumulate without its
+        // clamp and rejection (ReDefinitionAtmospheresFieldMarch.compute, _FsTemporal.w). The cost is bounded to the fade's frames: the
+        // accumulate's fade branch (one more history fetch where the new march sees no cloud).
+        internal const float FadeSeconds = 1.5f;
+        private float fadeStart = float.NaN;
+
+        internal bool Fading { get { return !float.IsNaN(fadeStart); } }
+        // the fade's new-sample weight of the last drawn frame (0 outside a fade)
+        internal float LastFadeWeight { get; private set; }
+
+        // the fade's part done (0 .. 1; 1 outside a fade)
+        internal float FadeProgress { get { return Fading ? Mathf.Clamp01((Time.realtimeSinceStartup - fadeStart) / FadeSeconds) : 1f; } }
+
+        internal void StartFade()
+        {
+            fadeStart = Time.realtimeSinceStartup;
+        }
+
+        // The weight of a marched pixel's new sample at elapsed seconds into the fade (engine-free): a lattice pixel is marched once per
+        // cell^2 frames (du = cell^2 frame / FadeSeconds of the fade), so w = du / (1 - u + du) makes the old share prod(1 - w) fall linearly,
+        // 1 - u, to 0 at the fade's end (w 1 there); at least 1e-3 (> 0 marks the fade's frames).
+        internal static float FadeWeight(double elapsedS, double frameS, int cell)
+        {
+            double u = elapsedS / FadeSeconds;
+            if (!(u < 1.0)) return 1f;
+            double du = cell * cell * Math.Max(frameS, 0.0) / FadeSeconds;
+            return (float)Math.Max(1e-3, Math.Min(1.0, du / (1.0 - Math.Max(u, 0.0) + du)));
+        }
+
         internal PlaceFrame Place { get { return place; } }
         internal bool Laid { get { return lay.Laid; } }
         internal int Relays { get { return lay.Relays; } }
@@ -439,6 +514,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
+            BindCoarse();
             // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
             vertApplied = !(VerticalMapOn && f.Vertical != null);
             ApplyVerticalSwitch();
@@ -467,6 +543,118 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
             cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
             BindLight(f);
+        }
+
+        // ---------------------------------------------------------------- GF3 THE COARSE FAR LEVEL (DESIGN 2.4; I1Input.FieldCoarseCube)
+        //
+        // Two Texture2DArrays of 6 slices of G^2 texels (the cube's faces with their gutters): RGBA8 covers, RGBAHalf vertical channels,
+        // bilinear, clamped. A new cube (the feed's front cube after an applied build) is uploaded ONE SLICE PER FRAME (a staging texture's
+        // upload, then a GPU copy into the slice: 12 frames, 266 / 532 KB each), so no frame uploads the whole 4.8 MB; until the first full
+        // upload the level is off (_FsCoarse.x 0). Between two cubes the slices of the old and the new cube may mix for those frames (both
+        // valid far levels of neighbouring builds). CoarseOn (the host: S0FieldHost.CoarseLevel) switches the shader's branch.
+        internal bool CoarseOn;
+        private Texture2DArray coarseMapTex, coarseVertTex;
+        private Texture2D coarseMapStage, coarseVertStage;
+        private I1Input.FieldCoarseCube coarseCube;
+        private int coarseVersion = -1, coarseUploaded = -1, coarseStep;
+        private bool coarseReady;
+
+        // the feed's front cube and its version (null: no far level)
+        internal void SetCoarse(I1Input.FieldCoarseCube cube, int version)
+        {
+            if (version == coarseVersion) return;
+            coarseVersion = version;
+            coarseCube = cube;
+            coarseStep = 0;
+            // GF2/GF3 fix (k20 20261218-235535: two apply frames 21.4 / 21.5 ms over the 20 ms bar): never upload in the frame whose weather
+            // swap brought the new cube
+            coarseHold = true;
+            if (cube == null) coarseReady = false;
+        }
+
+        private bool coarseHold;
+
+        internal bool CoarseReady { get { return coarseReady; } }
+        internal int CoarseUploads { get; private set; }
+
+        private void BindCoarse()
+        {
+            const int g = I1Input.FieldCoarseCube.G;
+            coarseMapTex = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBA32, false, true)
+                { name = "S0 field coarse map", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            coarseVertTex = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBAHalf, false, true)
+                { name = "S0 field coarse vertical", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            coarseMapStage = new Texture2D(g, g, TextureFormat.RGBA32, false, true) { name = "S0 field coarse map stage" };
+            coarseVertStage = new Texture2D(g, g, TextureFormat.RGBAHalf, false, true) { name = "S0 field coarse vertical stage" };
+            owned.Add(coarseMapTex);
+            owned.Add(coarseVertTex);
+            owned.Add(coarseMapStage);
+            owned.Add(coarseVertStage);
+            foreach (int kern in MapKernels)
+            {
+                cs.SetTexture(kern, "_FsCoarseMap", coarseMapTex);
+                cs.SetTexture(kern, "_FsCoarseVert", coarseVertTex);
+            }
+            coarseReady = false;
+            coarseUploaded = -1;
+            coarseStep = 0;
+            cs.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, g));
+        }
+
+        // GF3: 1 x 1 x 1 stand-ins of the coarse level's arrays and the level off, for a scene that binds the product compute itself (the
+        // weather player's FieldScene): a kernel with an unbound texture would be dropped.
+        internal static void BindCoarseStandIns(ComputeShader shader, int[] kernels, List<UnityEngine.Object> keep)
+        {
+            var map = new Texture2DArray(1, 1, 1, TextureFormat.RGBA32, false, true) { name = "coarse map stand-in" };
+            var vert = new Texture2DArray(1, 1, 1, TextureFormat.RGBAHalf, false, true) { name = "coarse vertical stand-in" };
+            map.Apply(false, true);
+            vert.Apply(false, true);
+            if (keep != null)
+            {
+                keep.Add(map);
+                keep.Add(vert);
+            }
+            foreach (int k in kernels)
+            {
+                if (k < 0) continue;
+                shader.SetTexture(k, "_FsCoarseMap", map);
+                shader.SetTexture(k, "_FsCoarseVert", vert);
+            }
+            shader.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
+        }
+
+        // One slice of the pending cube per frame (map slices 0..5, then the vertical slices), and the shader's switch.
+        private void CoarseFrame()
+        {
+            if (coarseMapTex == null) return;
+            // the upload only while the level is drawn (off: no cost in the product's frames), never in the swap frame
+            bool hold = coarseHold;
+            coarseHold = false;
+            if (CoarseOn && !hold && coarseCube != null && coarseUploaded != coarseVersion)
+            {
+                const int faces = I1Input.FieldCoarseCube.Faces, texels = I1Input.FieldCoarseCube.TexelsPerFace;
+                int s = coarseStep;
+                if (s < faces)
+                {
+                    coarseMapStage.SetPixelData(coarseCube.Map, 0, s * texels * 4);
+                    coarseMapStage.Apply(false, false);
+                    Graphics.CopyTexture(coarseMapStage, 0, 0, coarseMapTex, s, 0);
+                }
+                else
+                {
+                    coarseVertStage.SetPixelData(coarseCube.Vert, 0, (s - faces) * texels * 4);
+                    coarseVertStage.Apply(false, false);
+                    Graphics.CopyTexture(coarseVertStage, 0, 0, coarseVertTex, s - faces, 0);
+                }
+                coarseStep++;
+                if (coarseStep >= 2 * faces)
+                {
+                    coarseUploaded = coarseVersion;
+                    coarseReady = true;
+                    CoarseUploads++;
+                }
+            }
+            SetCs("_FsCoarse", new Vector4(CoarseOn && coarseReady ? 1f : 0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
         }
 
         // S0 P17 THE VERTICAL MAP'S TEXTURE (twin Terrain.FieldVerticalMap; CloudDensityField.cginc _FsVert): RGBAHalf on the weather map's
@@ -1014,22 +1202,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // THE SUN AND THE SKY IN THE STAND-IN (P07 review S7; labelled stand-in until P06 / P30 own the light, the night light included):
-        // the sun direction in the place's frame (FieldScene.SetLight, field light on); the sun's irradiance is 0 below the place's
-        // horizon (the march already drops the sun term there; the fill's zenith fallback then carries no sun), and the sky ambient follows
-        // the sun's elevation (SkyFactor: 0 below -5.7 deg, 1 above +5.7 deg, linear in sin(elevation) between), so the clouds do not glow
-        // at night. _FsSunColour.w (the display exposure) stays 1.
-        internal static float SkyFactor(float sunUp)
-        {
-            return Mathf.Clamp01((sunUp + 0.1f) / 0.2f);
-        }
-
-        private void SetSun(float e, float n, float u)
+        // the sun direction in the place's frame (FieldScene.SetLight, field light on). GF2 (global-feed DESIGN 2.3): the sun PER PLACE
+        // (_FsSunPlace.x 1; CloudFieldLight.cginc FieldSunAt, twin FieldLight.ToLocalAt): every sample turns it into its own local frame, the
+        // sun term is 0 below THAT sample's horizon and the sky ambient follows THAT sample's sun elevation (FieldLight.SkyGate: 0 below
+        // -5.7 deg, 1 above +5.7 deg), so the colour and the ambient go up undimmed (before GF2 one gate at the place for the whole field).
+        // _FsSunColour.w (the display exposure) stays 1.
+        // GF2 fix (k20 20261218-235535): _FsSunPlace.y the sine of the star's angular radius (the disc's limb crossing, FieldSunVisible)
+        private void SetSun(float e, float n, float u, float sinRadius)
         {
             SetCs("_FsSun", new Vector4(e, n, u, 1f));
-            float day = u > 0f ? 1f : 0f;
-            SetCs("_FsSunColour", new Vector4(SunColour.x * day, SunColour.y * day, SunColour.z * day, SunColour.w));
-            float sky = SkyFactor(u);
-            SetCs("_FsAmbient", new Vector4(Ambient.x * sky, Ambient.y * sky, Ambient.z * sky, 0f));
+            SetCs("_FsSunPlace", new Vector4(1f, sinRadius, 0f, 0f));
+            SetCs("_FsSunColour", SunColour);
+            SetCs("_FsAmbient", Ambient);
         }
 
         private static void Copy(float[] src, Vector4[] dst)
@@ -1062,7 +1246,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (tap != null) tap(CompositeStage.Before, cmd, this);
             if (SceneOverride != null) cmd.Blit(SceneOverride, BuiltinRenderTextureType.CameraTarget);
             Upload(f, cam);
-            SetSun(f.SunEast, f.SunNorth, f.SunUp);
+            SetSun(f.SunEast, f.SunNorth, f.SunUp, f.SunSinRadius);
+            // GF3: one slice of a new coarse cube, the far level's switch
+            CoarseFrame();
             // P17: the map's live switch (a change re-lays the light volume in the new frame)
             ApplyVerticalSwitch();
             // the light volumes' work of this frame (a re-lay fills the other volume; the drawn one stays drawn)
@@ -1096,7 +1282,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (f.Cell != FieldHostFrame.Cell) throw new InvalidOperationException("the march targets' lattice is made for cell " + FieldHostFrame.Cell + ", not " + f.Cell);
             SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 1f, diagnosticTargets ? 0f : 1f));
             SetCs("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
-            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, 0f));
+            // GF2 the re-anchor cross-fade's weight (0 outside a fade; a fade without history ends at once)
+            float fade = 0f;
+            if (Fading)
+            {
+                double elapsed = Time.realtimeSinceStartup - fadeStart;
+                fade = history ? FadeWeight(elapsed, Time.unscaledDeltaTime, f.Cell) : 0f;
+                if (!history || elapsed >= FadeSeconds)
+                {
+                    fadeStart = float.NaN;
+                    fade = 0f;
+                }
+            }
+            LastFadeWeight = fade;
+            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, fade));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
             RenderTexture hist = pingPong ? accumA : accumB, histDist = pingPong ? distA : distB;
             pingPong = !pingPong;
@@ -1125,7 +1324,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // bound at its last own frame (the lay schedule swaps the drawn volume between the two)
             cmd.SetComputeTextureParam(cs, kMarch, "_FsLv", volumes[lay.DrawVolume]);
             if (kQueue >= 0) cmd.SetComputeTextureParam(cs, kQueue, "_FsLv", volumes[lay.DrawVolume]);
-            if (queue) cmd.DispatchCompute(cs, kQueue, (width / f.Cell + QueueTile - 1) / QueueTile, (height / f.Cell + QueueTile - 1) / QueueTile, 1);
+            // the budget gate's kernel instead of the march while its switch is on (measurement only)
+            bool stub = BudgetStubs && kStub >= 0;
+            if (stub) BindStubs();
+            SetCs("_FsStub", new Vector4(stub ? 1f : 0f, SceneDepthMaxM, StubApSlices, 0f));
+            if (stub)
+            {
+                queue = false;
+                cmd.SetComputeTextureParam(cs, kStub, "_FsLv", volumes[lay.DrawVolume]);
+                cmd.DispatchCompute(cs, kStub, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
+            }
+            else if (queue) cmd.DispatchCompute(cs, kQueue, (width / f.Cell + QueueTile - 1) / QueueTile, (height / f.Cell + QueueTile - 1) / QueueTile, 1);
             else cmd.DispatchCompute(cs, kMarch, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             if (kLaneCount >= 0) cmd.DispatchCompute(cs, kLaneCount, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             Mark(SegMarch);
@@ -1389,6 +1598,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetTexture(kMarch, "_MarchColour", cloud);
             cs.SetTexture(kMarch, "_MarchStats", stats);
             cs.SetTexture(kMarch, "_MarchSteps", steps);
+            // the budget gate's kernel: the same targets
+            if (kStub >= 0)
+            {
+                cs.SetTexture(kStub, "_MarchDistance", merged);
+                cs.SetTexture(kStub, "_MarchColour", cloud);
+                cs.SetTexture(kStub, "_MarchStats", stats);
+                cs.SetTexture(kStub, "_MarchSteps", steps);
+            }
             // S0 P20 L4-2 the lane-compacted march: the same targets
             if (kQueue >= 0)
             {

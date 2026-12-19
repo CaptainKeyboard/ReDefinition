@@ -14,8 +14,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // over the bar when the applied frame or the frame after it is longer than the bar. Engine-free.
     internal sealed class S0ApplyLog
     {
-        // [SRC owner rule, memory fps-48-always-ours] the 48 fps floor as a frame time (the bar outside every pose window)
-        internal const double FloorMs = 1000.0 / 48.0;
+        // [SRC owner rule D-FPS-8 (2026-12-18, was 48)] the 50 fps floor as a frame time (the bar outside every pose window)
+        internal const double FloorMs = 1000.0 / 50.0;
         internal const string Outside = "outside";
         // [CLAUDE] capacity: a k20 applies about 11 changes, one per >= 2 s real; records past the cap are counted (Dropped), not judged
         internal const int MaxRecords = 512;

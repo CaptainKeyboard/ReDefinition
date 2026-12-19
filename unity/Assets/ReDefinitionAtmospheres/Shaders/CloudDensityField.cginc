@@ -37,6 +37,8 @@ float4 _FsClear;                     // x cover margin, y cap (m), zw 0
 float4 _FsSun;                       // xyz sun direction in the place's local frame (east, north, up), w 0 = flat J (the flat_light cell)
 float4 _FsSunColour;                 // rgb sun irradiance (E_sun), w exposure of the display conversion
 float4 _FsAmbient;                   // rgb sky radiance at the layer top
+float4 _FsSunPlace;                  // GF2: x 1 = the sun per place (FieldSunAt; the game host), 0 = one sun for the field (the player's
+                                     // frozen scenes and their single-sun CPU twin); yzw 0
 float4 _FsPhase;                     // x HG g
 float4 _FsLightReuse;                // x J reuse distance along the ray (m; 0 = every cloudy sample), y FS18 (1) the weight cutoff (0 = off),
                                      // z 1 = the summed weight (twin FieldCost.LightCutW / LightCutAccum)
@@ -77,11 +79,90 @@ float3 FieldLocalDir(float3 d)
     return float3(dot(d, _MarchPlaceE.xyz), dot(d, _MarchPlaceN.xyz), dot(d, _MarchPlaceU.xyz));
 }
 
+// GF3 THE COARSE FAR LEVEL (global-feed DESIGN 2.4; twin src/Atmospheres/DensityField/I1Input/FieldCoarseCube.cs): the same blended I1
+// on a cube of 6 equal-angle faces in the body frame, each face with a 1-texel gutter evaluated at its own direction (F9), so one bilinear
+// read is seamless. The chart is read inside its rect less a rim of _FsCoarse.y m, the cube outside, linearly blended in the rim
+// (FieldCoarseWeight); _FsCoarse.x 0: the chart alone (the clamped edge texels beyond it, as before GF3). The game host only; the CPU
+// field twin (DensityFieldSlice) has no far level.
+Texture2DArray<float4> _FsCoarseMap;     // RGBA8: Cu, deck, 128, 128
+Texture2DArray<float4> _FsCoarseVert;    // RGBAHalf: delta_0, delta_1, h_eff, Delta
+float4 _FsCoarse;                        // x 1 = on, y the rim (m), z N (face texels), w G = N + 2
+
+// the cube's weight at chart point xy: 0 inside the rect less the rim, 1 outside the rect, linear in the distance to the rect's edge
+float FieldCoarseWeight(float2 xy)
+{
+    float2 size = 1.0 / _FsMapRect.zw;
+    float2 lo = xy - _FsMapRect.xy, hi = _FsMapRect.xy + size - xy;
+    float edge = min(min(lo.x, hi.x), min(lo.y, hi.y));
+    return saturate(1.0 - edge / max(_FsCoarse.y, 1.0));
+}
+
+// The body-frame direction of chart point xy (the chart's inverse: longitude x / (R cos lat0), latitude lat0 + y / R in the chart's
+// own frame; twin PlaceFrame.Inverse).
+float3 FieldChartDir(float2 xy)
+{
+    float sl, cl, sp, cp;
+    sincos(xy.x / max(_MarchPlaceLat.y, 1.0), sl, cl);
+    sincos(_MarchPlaceLat.x + xy.y / max(_MarchPlaceLat.z, 1.0), sp, cp);
+    return cp * (cl * _MarchPlaceA.xyz + sl * _MarchPlaceE.xyz) + sp * _MarchPlaceP.xyz;
+}
+
+// The cube's texture coordinates (u, v over the G texels, the slice) of a body-frame direction (twin FieldCoarseCube.Uv).
+float3 FieldCoarseUvw(float3 d)
+{
+    float3 ad = abs(d);
+    float face, dn;
+    float2 ab;
+    if (ad.x >= ad.y && ad.x >= ad.z)
+    {
+        face = d.x >= 0.0 ? 0.0 : 1.0;
+        dn = ad.x;
+        ab = d.x >= 0.0 ? float2(d.y, d.z) : float2(-d.y, d.z);
+    }
+    else if (ad.y >= ad.z)
+    {
+        face = d.y >= 0.0 ? 2.0 : 3.0;
+        dn = ad.y;
+        ab = d.y >= 0.0 ? float2(-d.x, d.z) : float2(d.x, d.z);
+    }
+    else
+    {
+        face = d.z >= 0.0 ? 4.0 : 5.0;
+        dn = ad.z;
+        ab = d.z >= 0.0 ? float2(d.y, -d.x) : float2(d.y, d.x);
+    }
+    float2 u = atan(ab / max(dn, 1e-6)) * (4.0 / FS_PI);
+    return float3(((u + 1.0) * 0.5 * _FsCoarse.z + 1.0) / _FsCoarse.w, face);
+}
+
 // The map read: one hardware bilinear read; the twin emulates the hardware's 8-bit filter weights for parity
-// (DensityFieldSlice.SetFilterEmulation(8)).
+// (DensityFieldSlice.SetFilterEmulation(8)). GF3: blended into the coarse level outside the chart.
 float4 FieldMap(float2 xy)
 {
-    return _FsMap.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    float4 m = _FsMap.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    [branch]
+    if (_FsCoarse.x > 0.5)
+    {
+        float wc = FieldCoarseWeight(xy);
+        [branch]
+        if (wc > 0.0) m = lerp(m, _FsCoarseMap.SampleLevel(fs_linear_clamp_sampler, FieldCoarseUvw(FieldChartDir(xy)), 0), wc);
+    }
+    return m;
+}
+
+// GF3 (D-GF-1 F9) THE NOISE'S FOOTPRINT BEYOND THE CHART: the chart's x is compressed by cos(lat) / cos(lat0) away from its equator
+// (the noise is read in chart metres), so where the coarse level draws the footprint grows by that Jacobian (weighted by the cube's
+// weight: inside the chart as before).
+float FieldCoarseFoot(float2 xy, float w)
+{
+    [branch]
+    if (_FsCoarse.x > 0.5)
+    {
+        float wc = FieldCoarseWeight(xy);
+        float j = _MarchPlaceLat.y / max(_MarchPlaceLat.z * cos(_MarchPlaceLat.x + xy.y / max(_MarchPlaceLat.z, 1.0)), 1e-3 * _MarchPlaceLat.z);
+        w *= lerp(1.0, max(j, 1.0), wc);
+    }
+    return w;
 }
 
 // S0 P17 THE VERTICAL MAP (twin src/Atmospheres/DensityField/FieldVerticalMap.cs; S0-PLAN P17): on the weather map's grid (_FsMapRect),
@@ -95,7 +176,17 @@ float4 FieldVert(float2 xy)
     float4 v = float4(0.0, 0.0, _FqVertical.y, 0.0);
     [branch]
     if (_FsVertInfo.x > 0.5)
+    {
         v = _FsVert.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+        // GF3: blended into the coarse level's vertical channels outside the chart
+        [branch]
+        if (_FsCoarse.x > 0.5)
+        {
+            float wc = FieldCoarseWeight(xy);
+            [branch]
+            if (wc > 0.0) v = lerp(v, _FsCoarseVert.SampleLevel(fs_linear_clamp_sampler, FieldCoarseUvw(FieldChartDir(xy)), 0), wc);
+        }
+    }
     return v;
 }
 
@@ -316,7 +407,7 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     float wF = MarchFootprint(t);
     // the tap: FS12 (1) point g_lightTapI of FieldTapCount(ln) at p + l FieldTapOffset, at the pixel footprint w_F, step 0 (twin
     // FieldLight.SunTau's tap points)
-    if (tap) p += FieldLightDir() * FieldTapOffset(g_lightLn, g_lightTapI, FieldTapCount(g_lightLn));
+    if (tap) p += FieldLightDir(p) * FieldTapOffset(g_lightLn, g_lightTapI, FieldTapCount(g_lightLn));
     float3 v = tap ? float3(0.0, 0.0, 1.0) : FieldLocalDir(d);
     float keepLv = g_fsLv;
     float clearM;
@@ -340,8 +431,58 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
 // was computed, J, the weights), the light phase's mode, tap length, tap index and summed depth, and the tap jitter (MARCH_TAP_XI sets it
 // again for a ray with a segment). The statics written before every read within a query (the dome's base, chord, union share, stages)
 // need none.
+// ---------------------------------------------------------------- THE BUDGET GATE'S STUBS (DECISIONS D-INTEG-1 (1), D-BATCH-1)
+//
+// MEASUREMENT ONLY, in its own kernel MarchStub (define MARCH_BUDGET_STUB; the product kernels compile none of it, so their registers stay;
+// _FsStub.x 1, the S0 test DLL's switch, off by default): the cost of the planned P23-P38 work INSIDE the march loop, as
+// the planners place it, without its look (the sums enter the colour times _FsStub.w = 0, so the compiler keeps the work and the
+// picture stays the same):
+//   MEDIA TERM per step (P5-v4 C22: Step()'s continuous-media term with k_fog, k_precip, w_ext, w_insc, J_fog): every applied sample reads
+//     a weather-map-grid medium texture (k_fog, H_fog, k_precip, class) at its chart point and a per-class J_cont table, and integrates
+//     the extinction and the in-scatter over the step;
+//   AERIAL PERSPECTIVE per AP slice crossed while the ray has opacity (P6-v4 R26 fetch rule; volume 64 x 36 x 64 x two RGBA16F, slices
+//     over _FsStub.y m): two fetches at the ray's screen point and the slice.
+float4 _FsStub;                          // x 1 = on, y the AP volume's depth range (m), z AP slices, w the weight into the colour (0)
+static float4 g_stubAcc = 0.0;
+static float g_stubSlice = -1.0;
+#if defined(MARCH_BUDGET_STUB)
+Texture3D<float4> _FsStubAp0;
+Texture3D<float4> _FsStubAp1;
+Texture2D<float4> _FsStubMedia;
+Texture2D<float4> _FsStubJ;
+
+void FieldBudgetStub(float ts, float dl, float T, float3 d)
+{
+    [branch]
+    if (_FsStub.x < 0.5) return;
+    float3 p = g_fsSiteP;
+    float4 md = _FsStubMedia.SampleLevel(fs_linear_clamp_sampler, (p.xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    float k = md.x * exp(-max(p.z, 0.0) / max(md.y, 1.0)) + md.z;
+    float tau = k * dl;
+    float4 j = _FsStubJ.SampleLevel(fs_linear_clamp_sampler, float2(saturate(p.z * 5e-5), md.w), 0);
+    g_stubAcc += float4(j.rgb * (1.0 - exp(-tau)) * T, tau);
+    [branch]
+    if (T < 0.999)
+    {
+        float slice = floor(saturate(ts / max(_FsStub.y, 1.0)) * _FsStub.z);
+        if (slice != g_stubSlice)
+        {
+            g_stubSlice = slice;
+            float f = dot(d, _MarchCamFwd.xyz);
+            float2 uv = float2(dot(d, _MarchCamRight.xyz) / max(f * _MarchCamRight.w, 1e-6), dot(d, _MarchCamUp.xyz) / max(f * _MarchCamUp.w, 1e-6)) * 0.5 + 0.5;
+            float3 w = float3(uv, (slice + 0.5) / max(_FsStub.z, 1.0));
+            g_stubAcc += _FsStubAp0.SampleLevel(fs_linear_clamp_sampler, w, 0) * T + _FsStubAp1.SampleLevel(fs_linear_clamp_sampler, w, 0);
+        }
+    }
+}
+
+#define MARCH_STUB_STEP(ts, dl, T, d) FieldBudgetStub(ts, dl, T, d)
+#endif
+
 void FieldRayReset()
 {
+    g_stubAcc = 0.0;
+    g_stubSlice = -1.0;
     g_fsClear = 0.0;
     g_fsLv = 0.0;
     g_fsSiteP = 0.0;

@@ -48,6 +48,22 @@ namespace ReDefinition.Atmospheres
             get { return Present && FlightGlobals.Bodies != null ? FlightGlobals.GetHomeBody() : null; }
         }
 
+        // GF2 (DECISIONS D-LIGHT-SRC-1: light sources from the game, never constants): the star that lights a body: the first body with
+        // isStar up its chain of reference bodies (a moon -> its planet -> the planet's star; a star added or swapped by another mod is
+        // found the same way), else the chain's root (a system without a flagged star); null without a body. One star per body (the
+        // light-format note P30/P31 designs N light sources).
+        internal static CelestialBody StarOf(CelestialBody body)
+        {
+            CelestialBody b = body;
+            for (int i = 0; i < 16 && b != null; i++)
+            {
+                if (b.isStar) return b;
+                if (b.referenceBody == null || b.referenceBody == b) return b == body ? null : b;
+                b = b.referenceBody;
+            }
+            return null;
+        }
+
         // The sun (body 0), or null.
         internal static CelestialBody Sun
         {

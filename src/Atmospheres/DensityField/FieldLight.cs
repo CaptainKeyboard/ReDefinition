@@ -93,6 +93,43 @@ namespace ReDefinition.Atmospheres.DensityField
             return Math.Max(lz, MinMu);
         }
 
+        // GF2 THE SUN PER PLACE (twin CloudFieldLight.cginc FieldPlaceOf / FieldToLocal / FieldSunAt; global-feed DESIGN 2.3): a direction
+        // (e, n, u) in the chart's place frame turned into the local frame at chart point (x, y) of a chart with latitude lat0 (rad), R cos lat0
+        // and R (the GPU's _MarchPlaceLat): longitude x / (R cos lat0) from the chart's meridian, latitude lat0 + y / R; through the chart's
+        // base a_A = cos(lat0) u - sin(lat0) n, a_P = sin(lat0) u + cos(lat0) n, q = cos(lon) a_A + sin(lon) e. Float like the GPU.
+        internal static void ToLocalAt(float e, float n, float u, float lat0, float rCos0, float r, float x, float y, out float le, out float ln, out float lu)
+        {
+            float s0 = (float)Math.Sin(lat0), c0 = (float)Math.Cos(lat0);
+            double lon = x / Math.Max(rCos0, 1f), lat = lat0 + y / Math.Max(r, 1f);
+            float sl = (float)Math.Sin(lon), cl = (float)Math.Cos(lon), sp = (float)Math.Sin(lat), cp = (float)Math.Cos(lat);
+            float aA = c0 * u - s0 * n, aP = s0 * u + c0 * n;
+            float q = cl * aA + sl * e;
+            le = cl * e - sl * aA;
+            ln = cp * aP - sp * q;
+            lu = cp * q + sp * aP;
+        }
+
+        // The sky's gate per place (twin FieldSkyGate; the host's stand-in SkyFactor before GF2): 0 below -5.7 deg sun elevation (sin -0.1),
+        // 1 above +5.7 deg, a smoothstep in sin(elevation) between (no kink), so the clouds do not glow at night.
+        internal static float SkyGate(float sunUp)
+        {
+            float x = Math.Max(0f, Math.Min(1f, (sunUp + 0.1f) / 0.2f));
+            return x * x * (3f - 2f * x);
+        }
+
+        // GF2 fix THE SUN'S VISIBILITY AT A SAMPLE (twin CloudFieldLight.cginc FieldSunVisible; k20 20261218-235535 and GF2-BATCH-CODE-CHECK
+        // fix 4): the planet's shadow, not the sample's horizontal plane. The sun's centre stays above the limb seen from height h over the
+        // sphere of radius r while sunUp > -sin(dip), sin(dip) = sqrt(1 - (r / (r + h))^2); the star's disc of angular radius alpha
+        // (sinAlpha: the game's star radius / its distance) sets in linearly over sunUp + sin(dip) in [-sin alpha, +sin alpha]; sinAlpha 0: a
+        // step.
+        internal static float SunVisible(float sunUp, float hM, float radiusM, float sinAlpha)
+        {
+            float k = radiusM / (radiusM + Math.Max(hM, 0f));
+            float e = sunUp + (float)Math.Sqrt(Math.Max(0f, Math.Min(1f, 1f - k * k)));
+            if (!(sinAlpha > 0f)) return e > 0f ? 1f : 0f;
+            return Math.Max(0f, Math.Min(1f, e / (2f * sinAlpha) + 0.5f));
+        }
+
         // The path from z along l to zTop (up) or to zBase (down), at least 0.
         internal static float PathUpM(float zTopM, float zM, float lz)
         {

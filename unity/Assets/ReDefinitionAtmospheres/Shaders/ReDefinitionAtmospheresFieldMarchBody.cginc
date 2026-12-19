@@ -22,7 +22,8 @@ Texture2D<float4> _FsHistory;
 Texture2D<float> _FsHistDist;
 RWTexture2D<float4> _FsAccum;
 RWTexture2D<float> _FsAccumDist;
-float4 _FsTemporal;     // x weight of a new sample, y 1 = history valid, z 1 = point history read (control), w 0
+float4 _FsTemporal;     // x weight of a new sample, y 1 = history valid, z 1 = point history read (control), w GF2 the re-anchor
+                        // cross-fade's new-sample weight (0 = no fade; FieldHostRenderer.FadeWeight)
 float4 _FsTemporalMotion;   // x 0, y new-sample weight under motion (0 = _FsTemporal.x always), z the motion (px / frame) from which y applies
                         // (ramp over z .. 2 z), w 0
 RWTexture2D<float> _FsRejectOut;   // 1 where the distance rejection fired this frame (logged share)
@@ -98,6 +99,10 @@ void MarchWrite(uint2 px, MarchOut o)
 #endif
     float a = o.colour.a;
     float3 c = o.colour.rgb;
+#if defined(MARCH_BUDGET_STUB)
+    // the budget gate's stubs enter at weight _FsStub.w (0: measured, not seen; CloudDensityField.cginc FieldBudgetStub)
+    c += _FsStub.w * (g_stubAcc.rgb + g_stubAcc.www);
+#endif
     if (_FsStrip.z < 0.5)
     {
         // STAND-IN display conversion: premultiplied a x encode(L / a x exposure), encode = x^(1/2.2) (the Gamma ARGBHalf target)

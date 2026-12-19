@@ -77,7 +77,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     internal struct HostPose
     {
         internal Double3 CameraWorld, ForwardWorld, UpWorld, RightWorld;
-        internal Double3 SunWorld;          // the sun's world position (Planetarium.fetch.Sun.position)
+        internal Double3 SunWorld;          // the lighting star's world position (GameGlobals.StarOf of the body)
+        internal double SunRadiusM;         // GF2 fix: the star's radius (the game's CelestialBody.Radius; 0 = a point sun)
         internal BodyFrame Body;
         internal double FovYDeg;
         internal int Width, Height;         // the camera's internal pixels (the march's resolution)
@@ -92,6 +93,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal MarchConstants Constants, Previous;
         internal Double3 Delta;             // o - o_prev in the body frame (m)
         internal float SunEast, SunNorth, SunUp;
+        // GF2 fix: sin of the star's angular radius seen from the body (its disc sets in over +-alpha at a sample's limb; 0 = a point)
+        internal float SunSinRadius;
         internal int Slice, Slot, Cell;
         internal float JitterX, JitterY;
         internal bool HistoryValid;
@@ -126,6 +129,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             this.lvM = lvM;
         }
 
+        // R3 (global-feed DESIGN 5 R3; D-BATCH-1): the march bound widened to the whole atmosphere shell (MarchConstants.WidenToShell), a
+        // measurement switch on today's chart (beyond it the map's edge texels are clamped); GF3's coarse level draws there for real
+        internal bool WideBound;
+
         internal PlaceFrame Place { get { return place; } }
         internal OccupiedRegion Region { get { return region; } }
         internal MarchSettings Settings { get { return settings; } }
@@ -134,11 +141,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // GF1 (D-GF-1 F4): the chart moved: the place and the region of the new chart from this frame on, and the history forgotten (the
         // previous frame's constants hold the old chart's axes; the reprojection is not proven chart-free).
-        internal void SetChart(PlaceFrame newPlace, OccupiedRegion newRegion)
+        // GF2 keepHistory (the re-anchor's cross-fade, D-GF-2 revised): the previous camera kept. The reprojection reads only the previous
+        // CAMERA of those constants (_FsPrevFwd / Right / Up, Delta: body frame) and this frame's d_c and wind shift (body frame), so it is
+        // chart-free; the chart axes in the previous constants are not read by the accumulate.
+        internal void SetChart(PlaceFrame newPlace, OccupiedRegion newRegion, bool keepHistory = false)
         {
             place = newPlace;
             region = newRegion;
-            Reset();
+            if (!keepHistory) Reset();
         }
 
         // Forgets the previous frame (a camera cut, the host switched on): the next frame starts a fresh history.
@@ -239,6 +249,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             up = (float)Double3.Dot(s, place.Up);
         }
 
+        // GF2 fix: sin of the star's angular radius from the body's centre (radius / distance, the game's values; 0 without a radius)
+        internal static float SunSinRadius(HostPose p)
+        {
+            double d = (p.SunWorld - p.Body.Origin).Length;
+            return d > p.SunRadiusM && p.SunRadiusM > 0.0 ? (float)(p.SunRadiusM / d) : 0f;
+        }
+
         // The next frame: constants, the previous frame's, the slice / slot / jitter of this frame index (FieldScene TimedCell: slice
         // = i mod STBN slices, slot = SlotOrder[i mod 9], jitter Halton(slice + 1) - 1/2).
         internal HostFrame Step(HostPose p)
@@ -253,11 +270,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             o.JitterX = Halton(o.Slice + 1, 2) - 0.5f;
             o.JitterY = Halton(o.Slice + 1, 3) - 0.5f;
             o.Constants = MarchConstants.Build(cam, p.DisplayHeight, place, region, settings, lvM, o.Slice);
+            if (WideBound) o.Constants.WidenToShell(cam.Position);
             o.HistoryValid = prevK != null;
             o.Previous = prevK ?? o.Constants;
             o.Delta = prevCam != null ? cam.Position - prevCam.Position : new Double3(0.0, 0.0, 0.0);
             o.DtUt = double.IsNaN(prevUt) ? 0.0 : p.RenderUt - prevUt;
             SunLocal(p, out o.SunEast, out o.SunNorth, out o.SunUp);
+            o.SunSinRadius = SunSinRadius(p);
             Double3 right = p.Body.Direction(p.RightWorld);
             o.RightAgreement = Double3.Dot(right.Normalized, cam.Right);
             prevCam = cam;

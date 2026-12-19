@@ -1,0 +1,75 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ReDefinition.Atmospheres;
+using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.Host;
+
+namespace ReDefinition.Tests.Atmospheres.S0Series
+{
+    // D-BATCH-1 (R3, GF3, budget gate), engine-free: the shell-wide bound, the k20b cell list and its plan.
+    [TestClass]
+    public class BatchTests
+    {
+        private const double Kerbin = 600000.0;
+
+        // R3: the widened bound is the shell top's sphere about the body's centre (every shell point inside it; the region's sphere about the
+        // chart left out points 2 000 km away).
+        [TestMethod]
+        public void TheWideBoundHoldsTheWholeShell()
+        {
+            var place = new PlaceFrame(0.0, 0.0, Kerbin);
+            var region = new OccupiedRegion(500.0, 3000.0, place.Up * (Kerbin + 1750.0), Math.Sqrt(2.0) * 512000.0, 0.0);
+            var cam = new MarchCamera(place.Up * (Kerbin + 300000.0), new Double3(0.0, 1.0, 0.0) - place.Up, new Double3(0.0, 0.0, 1.0), 60.0, 1920, 1080);
+            MarchConstants k = MarchConstants.Build(cam, 1080, place, region, FieldHostFrame.ProductSettings(FieldHostFrame.TierMedium), 100f, 0);
+            Double3 far = PlaceFrame.Direction(0.0, 100.0) * (Kerbin + k.ShellTopM);
+            Assert.IsTrue(Inside(k.Bounds, cam.Position, far) > 0.0, "today's region sphere does not hold a point 100 deg away");
+            k.WidenToShell(cam.Position);
+            foreach (double lon in new[] { 0.0, 45.0, 100.0, 180.0 })
+            {
+                Double3 p = PlaceFrame.Direction(30.0, lon) * (Kerbin + k.ShellTopM - 1.0);
+                Assert.IsTrue(Inside(k.Bounds, cam.Position, p) <= 0.0, "shell point at lon " + lon + " inside the widened bound");
+            }
+        }
+
+        // > 0: outside the bound sphere (xyz centre - o, w radius) by that many metres
+        private static double Inside(float[] b, Double3 o, Double3 p)
+        {
+            Double3 c = o + new Double3(b[0], b[1], b[2]);
+            return (p - c).Length - b[3];
+        }
+
+        [TestMethod]
+        public void K20bFitsItsHardEndAndRunsEachCompareCellInBothWeatherPasses()
+        {
+            List<S0Cell> cells = S0Cells.ForStart("k20b");
+            var ids = new HashSet<string>();
+            foreach (S0Cell c in cells) Assert.IsTrue(ids.Add(c.Id), "unique " + c.Id);
+            int force = cells.FindIndex(c => c.Kind == S0CellKind.OvercastForce);
+            foreach (S0Cell c in cells.FindAll(x => x.Kind == S0CellKind.SwitchCompare))
+            {
+                Assert.AreEqual("off", c.States[0], c.Id + ": the base state first");
+                if (c.Id.EndsWith(S0Cells.OvercastSuffix, StringComparison.Ordinal)) Assert.IsTrue(cells.IndexOf(c) > force, c.Id);
+                else Assert.IsTrue(ids.Contains(c.Id + S0Cells.OvercastSuffix), c.Id + " has its overcast twin");
+            }
+            Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind);
+            // the budget gate at every pose: the far ones at the worst geometry (coarse_stubs in the r3 cells, code check fix 1), the rest bg
+            foreach (string id in S0Views.PoseIds)
+            {
+                bool far = Array.IndexOf(S0Cells.WideViews, id) >= 0;
+                foreach (string s in new[] { "", S0Cells.OvercastSuffix })
+                {
+                    if (far) Assert.IsTrue(Array.IndexOf(cells.Find(x => x.Id == "r3." + id + s).States, "coarse_stubs") >= 0, "worst-geometry gate at " + id + s);
+                    else Assert.IsTrue(ids.Contains("bg." + id + s), "budget gate at " + id + s);
+                }
+            }
+            foreach (string s in new[] { "", S0Cells.OvercastSuffix })
+                Assert.IsTrue(Array.IndexOf(cells.Find(x => x.Id == "gf3.v8_5000km" + s).States, "coarse_stubs") >= 0, "V8 at the worst geometry" + s);
+            Assert.AreEqual(1, cells.FindAll(x => x.Kind == S0CellKind.WarpPass).Count, "one warp pass");
+            Assert.IsTrue(cells.FindIndex(x => x.Kind == S0CellKind.WarpPass) < force, "the warp pass on the natural weather");
+            double planned = S0Cells.PlannedTotal(cells), hard = S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds;
+            Console.WriteLine("k20b planned " + planned.ToString("0.0") + " s of " + hard + " s");
+            Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
+        }
+    }
+}
