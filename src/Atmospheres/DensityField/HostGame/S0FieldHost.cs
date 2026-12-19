@@ -1310,10 +1310,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF5 (D-BODY-1): the bound body against the active one (S0BodyBinding: rebind to another body with an atmosphere, keep on an
             // airless one, wait for a running field build)
             bool inFlight = scene == GameScenes.FLIGHT;
-            CelestialBody active = inFlight ? GameGlobals.MainBody : null;
+            // GF-PKG-4 code check F2: the tracking station draws the HOME body (GF-PKG-3 item 4), so there the home body is the one to bind
+            // (a binding left on another body by a flight rebinds home)
+            CelestialBody active = inFlight ? GameGlobals.MainBody : GameGlobals.InTrackingStation ? GameGlobals.HomeBody : null;
             if (phase != Phase.Idle && home != null)
             {
-                S0BodyBinding.Step bs = S0BodyBinding.Next(inFlight, home, active, active != null && active.atmosphere, phase == Phase.Building && !workerDone);
+                S0BodyBinding.Step bs = S0BodyBinding.Next(active != null, home, active, active != null && active.atmosphere, phase == Phase.Building && !workerDone);
                 if (bs == S0BodyBinding.Step.Wait)
                 {
                     Say("on, rebinding to " + active.bodyName + " once the running field build of " + home.bodyName + " ends");
@@ -1718,8 +1720,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     if (!swapHeld && S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, uploadProbeRow)) uploadProbeRow++;
                     else if (!swapHeld) uploadHitchRow++;
                 }
-                else
+                else if (!renderer.CoarseUploadPending)
                 {
+                    // GF-PKG-4 code check F1: the holds are bounded PER CUBE, not per slice (reset only once the whole cube is up): with
+                    // every frame over the floor a per-slice reset made 12 slices x 30 frames, past the blend's busy time
                     uploadHitchRow = 0;
                     uploadProbeRow = 0;
                 }

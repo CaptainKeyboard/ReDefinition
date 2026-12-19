@@ -100,8 +100,11 @@ namespace ReDefinition.Atmospheres
                     string q = p + "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ".";
                     Vessel v = GameGlobals.ActiveVessel;
                     int idx = System.Math.Min(RateIndex(tw.warpRates, (float)rate), v != null ? tw.GetMaxRateForAltitude(v.altitude, body) : 0);
+                    // GF-PKG-4 code check F5: the rate set is the probe's own work (lead mark, cleared once the rate is reached)
+                    foreach (ProbeWait w in BeginProbeWork()) yield return w;
                     TimeWarp.SetRate(idx, true, false);
                     foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 6.0)) yield return w;
+                    MarkProbeWork(false);
                     Emit(q + "rate", TimeWarp.CurrentRate);
                     S0FieldHost.ResetApplyJumps();
                     double w0 = S0FieldHost.GeneratorWorkerMsTotal;
@@ -428,6 +431,8 @@ namespace ReDefinition.Atmospheres
                     {
                         moves0 = S0FieldHost.ChartMoves;
                         applies0 = S0FieldHost.FieldI1Applies;
+                        // GF-PKG-4 code check F5: map entry and exit are the probe's own work (lead mark, cleared after the switch time)
+                        foreach (ProbeWait w in BeginProbeWork()) yield return w;
                         MapView.EnterMapView();
                         // GF-PKG-3 item 3 (k20b 20261219-035147: the map picture showed the night side, screen opacity .0024): the map camera
                         // on the star's side of its target, looking at it (AimMapAtLitSide), once the map view has its camera and again after
@@ -436,8 +441,13 @@ namespace ReDefinition.Atmospheres
                         yield return ProbeWait.Frames(2);
                         AimMapAtLitSide();
                     }
-                    else if (k == 2) MapView.ExitMapView();
+                    else if (k == 2)
+                    {
+                        foreach (ProbeWait w in BeginProbeWork()) yield return w;
+                        MapView.ExitMapView();
+                    }
                     yield return ProbeWait.Seconds(S0Cells.MapViewSwitchSeconds);
+                    if (k >= 1) MarkProbeWork(false);
                     if (k == 1) Emit(q + "picture_sun_elevation_deg", MapSunElevationDeg());
                     Emit(q + "map_frame", S0FieldHost.MapFrame ? 1.0 : 0.0);
                     var list = new List<G0Window>();

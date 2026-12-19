@@ -9,7 +9,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     //     build runs on the worker the rebind WAITS for it (a worker is never abandoned mid-build);
     //   - an active body WITHOUT an atmosphere: KEEP the binding (nothing is drawn there: the host draws only while the active body is the
     //     bound one), so a trip to an airless moon and back costs no rebuild;
-    //   - the tracking station: KEEP (no vessel, no SOI).
+    //   - the tracking station: the host passes the HOME body as the active one (GF-PKG-4 code check F2: the station draws the home body),
+    //     so a binding a flight left on another body rebinds home.
     // A bound body whose weather the generator refuses (BodyWeather: no dynamics table, a refused composition, the GPU slot ring) draws
     // nothing (S0FieldHost's BodyOff), never the painted stub.
     internal static class S0BodyBinding

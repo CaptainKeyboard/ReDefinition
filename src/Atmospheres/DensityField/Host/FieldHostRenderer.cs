@@ -697,6 +697,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 float l = Math.Max(chartLiftM, 0f);
                 if (CoarseOn && coarseReady) l = Math.Max(l, coarseLift);
                 if (CoarseOn && blendOld) l = Math.Max(l, coarseLiftOld);
+                // GF-PKG-4 code check F3: a pending cube's lift counts already (its last slice may upload in this frame's CoarseFrame)
+                if (CoarseUploadPending) l = Math.Max(l, coarseCube.MaxLiftM);
                 return l;
             }
         }

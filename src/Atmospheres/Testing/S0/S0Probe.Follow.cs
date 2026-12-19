@@ -199,8 +199,11 @@ namespace ReDefinition.Atmospheres
                 // ---- the timed leg at physics warp (natural motion, Krakensbane on)
                 tw.Mode = TimeWarp.Modes.LOW;
                 int legIdx = RateIndex(tw.physicsWarpRates, S0Follow.LegWarp);
+                // GF-PKG-4 code check F5: the warp sets are the probe's own work (lead mark, cleared once the rate is reached)
+                foreach (ProbeWait w in BeginProbeWork()) yield return w;
                 TimeWarp.SetRate(legIdx, true, false);
                 foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 4.0)) yield return w;
+                MarkProbeWork(false);
                 Emit(p + "leg.warp", TimeWarp.CurrentRate);
                 // the orbit set is a jump: the chart re-anchored on the track (a reset) if the old one ran across it
                 Emit(p + "realigns_total", S0FieldHost.ChartRealigns);
@@ -269,8 +272,10 @@ namespace ReDefinition.Atmospheres
                 yield return ProbeWait.Seconds(1.0);
                 tw.Mode = TimeWarp.Modes.HIGH;
                 int warpIdx = Math.Min(RateIndex(tw.warpRates, S0Follow.WarpRate), tw.GetMaxRateForAltitude(v.altitude, body));
+                foreach (ProbeWait w in BeginProbeWork()) yield return w;
                 TimeWarp.SetRate(warpIdx, true, false);
                 foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 4.0)) yield return w;
+                MarkProbeWork(false);
                 Emit(p + "warp.rate", TimeWarp.CurrentRate);
                 S0FieldHost.ResetChartRows();
                 int wb0 = S0FieldHost.ChartMoveBuilds;
