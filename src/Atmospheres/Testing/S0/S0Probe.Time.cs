@@ -131,7 +131,10 @@ namespace ReDefinition.Atmospheres
             var sw = new TimeSamples();
             long cutsSwitch = TimeService.Current.CutCounter;
             TimeService.FrameTap = sw.Add;
+            // GF-PKG-4 code check F5: the tracking station load is the probe's own work (lead mark, cleared after the load)
+            foreach (ProbeWait w in BeginProbeWork()) yield return w;
             foreach (ProbeWait w in scenes.ToScene(GameScenes.TRACKSTATION)) yield return w;
+            MarkProbeWork(false);
             TimeService.FrameTap = null;
             Emit(p + "switch.cuts", TimeService.Current.CutCounter - cutsSwitch);
             Emit(p + "switch.scene_loaded_cuts", Count(sw.Cuts, CutReason.SceneLoaded));

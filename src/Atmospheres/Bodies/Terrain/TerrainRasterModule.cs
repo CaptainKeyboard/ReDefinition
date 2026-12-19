@@ -88,6 +88,23 @@ namespace ReDefinition.Atmospheres
             get { return bodies.Count > 0 && bodies[0].Home ? bodies[0] : null; }
         }
 
+        // GF5 (D-BODY-1 multi-planet): the listed raster of a body (home first, then every body with a PQS and an atmosphere), null when the
+        // body is not listed (no PQS, no atmosphere, or the list not made yet)
+        internal static BodyRaster StateOf(CelestialBody body)
+        {
+            if (body == null) return null;
+            foreach (BodyRaster b in bodies)
+                if (ReferenceEquals(b.Body, body)) return b;
+            return null;
+        }
+
+        // D10's gate for any listed body: its raster and h_eff exist
+        internal static bool ReadyOf(CelestialBody body)
+        {
+            BodyRaster b = StateOf(body);
+            return b != null && b.Stage == Stage.Ready;
+        }
+
         // D10's gate for the home body: its raster and h_eff exist.
         internal static bool HomeReady
         {

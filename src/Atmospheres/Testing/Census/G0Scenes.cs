@@ -38,6 +38,8 @@ namespace ReDefinition.Atmospheres
         // GF-PKG-3 item 2: told true when a placement starts and false when it ends (S0Probe marks the frames as its own work for the field
         // host's apply records and swap hold); null: nothing
         internal Action<bool> Working;
+        // GF-PKG-4 item 2: frames between Working(true) and the placement's first action (S0Probe: S0ApplyLog.ProbeLeadFrames)
+        internal int WorkingLeadFrames;
 
         internal KspT09World World
         {
@@ -158,6 +160,8 @@ namespace ReDefinition.Atmospheres
             if (working != null) working(true);
             try
             {
+                // GF-PKG-4 item 2: the mark's lead before the first action (WorkingLeadFrames; 0 without a mark)
+                if (working != null && WorkingLeadFrames > 0) yield return ProbeWait.Frames(WorkingLeadFrames);
                 if (MapViewOpen()) global::MapView.ExitMapView();
                 double altitude = aboveTerrain ? Math.Max(0.0, world.TerrainAltitude(lat, lon)) + height : height;
                 world.PlaceVessel(lat, lon, altitude);

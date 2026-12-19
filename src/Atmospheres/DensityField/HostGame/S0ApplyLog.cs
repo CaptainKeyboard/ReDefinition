@@ -45,6 +45,21 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return frame <= probeUntilFrame && heldFrames < ProbeHoldMaxFrames;
         }
 
+        // GF-PKG-4 item 2 (k20 20261219-055010 #37: the probe's placement began in the frame after a swap, 108 ms): the test DLL sets its
+        // work mark this many frames BEFORE its first action (S0Probe.BeginProbeWork, G0Scenes.WorkingLeadFrames): a swap of the frame before
+        // the mark has its frame after it free of the action, and a swap or a cube slice that becomes ready meanwhile is held by ProbeHold
+        internal const int ProbeLeadFrames = 2;
+
+        // GF-PKG-4 item 2 (k20 20261219-055010 #52: a cube slice uploaded in the frame after a swap, that frame 23.5 ms) THE COARSE UPLOAD'S
+        // OWN CALM FRAME: a pending cube slice is not uploaded in a frame with a swap (a staged set swapped in, a one-frame update, a chart
+        // move) nor in the frame after it (the swap's two frames of the 2-frame rule stay the swap's), and, as the swap, not while the frame
+        // before was over the floor (bounded by HitchHoldMaxFrames in a row) or the test DLL marks its own work (bounded by ProbeHoldMaxFrames)
+        internal static bool UploadHold(int frame, int lastSwapFrame, double previousFrameMs, int hitchHeldFrames, int probeUntilFrame, int probeHeldFrames)
+        {
+            if (frame - lastSwapFrame >= 0 && frame - lastSwapFrame <= 1) return true;
+            return HitchHold(previousFrameMs, hitchHeldFrames) || ProbeHold(frame, probeUntilFrame, probeHeldFrames);
+        }
+
         internal sealed class Record
         {
             internal double TimeS, Ut;

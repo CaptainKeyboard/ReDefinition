@@ -383,11 +383,14 @@ namespace ReDefinition.Atmospheres
         internal const double WarpWindowSeconds = 10.0;
         // GF-PKG-2 check F8: per rate a wait for a mid-blend frame (the blend lasts >= 2 s, BlendLength) and its picture
         internal const double MidBlendWaitSeconds = 3.0;
-        // [CLAUDE] GF-PKG-3 item 3: the warp pictures from the lit side (S0Probe.AimAtLitSide): the camera LitSideRadii body radii from the
-        // body's centre toward its star (3: 1 200 km above the subsolar point on Kerbin, the disc ~40 deg wide), and a settle there for the
-        // reconstruction's history (about 36 frames to converge after the camera's jump)
-        internal const double LitSideRadii = 3.0, WarpAimSettleSeconds = 1.5;
-        internal static readonly double WarpPassSeconds = 5.0 + 1.0 + WarpRates.Length * (6.0 + WarpWindowSeconds + 1.0 + WarpAimSettleSeconds + MidBlendWaitSeconds + PictureSeconds) + 1.0;
+        // [CLAUDE] GF-PKG-3 item 3: the warp pictures from the lit side: the camera LitSideRadii body radii from the body's centre toward
+        // its star (3: 1 200 km above the subsolar point on Kerbin, the disc ~40 deg wide), and a settle there for the reconstruction's
+        // history (about 36 frames to converge after the camera's jump). GF-PKG-4 item 3: from the map view (S0Probe.WarpPass): the entry's
+        // frames (the probe's lead, the camera's target and distance: 6 frames) run inside the settle, the exit's 4 frames are
+        // WarpMapSwitchSeconds per rate (at >= 50 fps)
+        internal const double LitSideRadii = 3.0, WarpAimSettleSeconds = 1.5, WarpMapSwitchSeconds = 0.1;
+        internal static readonly double WarpPassSeconds = 5.0 + 1.0 + WarpRates.Length * (6.0 + WarpWindowSeconds + 1.0 + WarpAimSettleSeconds + MidBlendWaitSeconds + PictureSeconds
+                                                                                         + WarpMapSwitchSeconds) + 1.0;
 
         // [CLAUDE] GF3's poses (DESIGN 4 GF3 Done): V8, the whole planet from 5 000 km (nadir over StubPlace; the camera's pitch 89 deg, KSP's
         // free camera clamps at the vertical), and the chart's rim from 300 km (over StubPlace, 30 deg down to the east: the rect's east edge,

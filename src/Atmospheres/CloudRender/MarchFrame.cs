@@ -357,9 +357,14 @@ namespace ReDefinition.Atmospheres.CloudRender
         // R3 / GF3 (global-feed DESIGN 2.4 "_MarchBounds = whole shell"): the bound sphere widened to the whole shell, the body's centre
         // (-o from the camera) with the shell top's radius: every ray is then clipped by the shell's spheres only (the region's sphere
         // about the chart no longer cuts the far cloud).
-        internal void WidenToShell(Double3 o)
+        // GF-PKG-4 item 1 (V8's far cover loss, third round): the radius is the LIFTED shell's top, the flat top + liftM (the largest lift of
+        // the chart's tiles and of the far level, CloudDensityField.cginc FieldLiftMax): with the flat top's radius the bound cut every
+        // segment FieldShellLift extends over lifted tiles at the flat top (lo = the flat top's entry), i.e. all cloud the vertical map
+        // raises above the flat layer (terrain under it, raised bases) was never marched in any view with the shell-wide bound (the game
+        // host adds its float margin, FieldHostFrame.WideBoundMarginM; no static here: this namespace's statics are in the tables' key)
+        internal void WidenToShell(Double3 o, double liftM = 0.0)
         {
-            Set(Bounds, new Double3(-o.X, -o.Y, -o.Z), ShellR[0]);
+            Set(Bounds, new Double3(-o.X, -o.Y, -o.Z), ShellR[0] + Math.Max(liftM, 0.0));
         }
 
         private static void Set(float[] a, float x, float y, float z, float w)

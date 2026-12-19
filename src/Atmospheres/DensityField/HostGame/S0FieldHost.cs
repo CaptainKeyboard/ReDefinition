@@ -75,7 +75,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // N2: this many failed frames in a row switch the host to Failed; switching it off and on again retries from the start.
         internal const int FrameFailureLimit = 5;
 
-        private enum Phase { Idle, Thermal, Terrain, Building, Binding, Running, Failed }
+        // GF5: BodyOff = the bound body's weather is refused by the generator (S0BodyBinding): nothing is built or drawn there
+        private enum Phase { Idle, Thermal, Terrain, Building, Binding, Running, Failed, BodyOff }
 
         private Phase phase = Phase.Idle;
         private float[] ceiling;
@@ -83,7 +84,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private bool mirrorWarned, wasEnabled;
         private ThermalProbe.Session thermal;
         private SurfaceTemperatureProfile surfaceProfile;
-        private CelestialBody home;
+        // THE BOUND BODY (named home since S0; GF5: the active body with an atmosphere, S0BodyBinding), and the body a rebind asks for
+        private CelestialBody home, pendingBody;
+        // GF-PKG-4 item 1: the lift the shell-wide bound added above the flat top in the last frame (m; NaN without the shell-wide bound)
+        internal static double WideBoundLiftM { get; private set; } = double.NaN;
+        // GF5 rows: the bound body's name and the rebinds since the game started
+        internal static string BoundBody { get; private set; } = "";
+        internal static int BodyRebinds { get; private set; }
         private Thread worker;
         private volatile bool workerDone;
         private string workerError;
@@ -147,16 +154,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     SayGenerator("not started: " + (rdf == null ? e1 : e2));
                     return;
                 }
-                TerrainRaster raster = TerrainRasterModule.HomeState != null ? TerrainRasterModule.HomeState.Raster : null;
+                // GF5: the bound body's raster
+                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                TerrainRaster raster = listed != null ? listed.Raster : null;
                 double year = home.orbit != null ? home.orbit.period : 0.0;
                 try
                 {
                     // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
-                    BodyWeather weather = BodyWeather.Resolve(new GeneratorFacts
-                    {
-                        RadiusM = home.Radius, SiderealDayS = home.rotationPeriod, SurfacePressureKpa = home.atmospherePressureSeaLevel,
-                        HasSolidSurface = home.hasSolidSurface, HasOcean = home.ocean, Surface = surfaceProfile,
-                    });
+                    BodyWeather weather = BodyWeather.Resolve(Facts());
                     // G3 (composition / dynamics) and D-MOD-2 (the GPU slot ring): refused by name, the status row says why
                     if (weather.Refusal != null || weather.GpuRefusal != null)
                     {
@@ -261,6 +266,56 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (status == WarpTierStatus) return;
             WarpTierStatus = status;
             AtmospheresLog.Say("S0 field host: warp tier " + status);
+        }
+
+        // the bound body's generator facts (D-MOD-1 G2; GF5: whichever body is bound)
+        private GeneratorFacts Facts()
+        {
+            return new GeneratorFacts
+            {
+                RadiusM = home.Radius, SiderealDayS = home.rotationPeriod, SurfacePressureKpa = home.atmospherePressureSeaLevel,
+                HasSolidSurface = home.hasSolidSurface, HasOcean = home.ocean, Surface = surfaceProfile,
+            };
+        }
+
+        // GF5: why the generator refuses the bound body's weather (BodyWeather's refusal or its GPU refusal), null when it accepts it
+        private string WeatherRefusal()
+        {
+            BodyWeather w = BodyWeather.Resolve(Facts());
+            return w.Refusal ?? w.GpuRefusal;
+        }
+
+        // GF5 THE REBIND (S0BodyBinding): everything of the bound body released (the renderer's GPU side, the generator with its warp tier,
+        // the feed, the CPU field and its build state), the chart's anchor reset at the next nadir, and the build started anew for the
+        // next body from Idle (thermal probe, its raster gate, the field's tables keyed by its facts, its own generator)
+        private void Rebind(CelestialBody next)
+        {
+            AtmospheresLog.Say("S0 field host: the active body is " + next.bodyName + " (bound: " + home.bodyName + "): rebinding (GF5)");
+            Unhook();
+            StopFeed(false);
+            if (generator != null) SayGenerator("off (rebinding to " + next.bodyName + ")");
+            StopGenerator();
+            generatorTried = false;
+            if (renderer != null) renderer.Dispose();
+            renderer = null;
+            AccumulatedColour = null;
+            MarchColourLattice = MarchStatsLattice = null;
+            LastPasses = new string[0];
+            field = null;
+            stub = null;
+            ceiling = null;
+            noise = null;
+            thermal = null;
+            surfaceProfile = null;
+            frameCore = null;
+            haveNadir = false;
+            chartResetWanted = true;
+            trackUt = double.NaN;
+            Running = false;
+            pendingBody = next;
+            BodyRebinds++;
+            phase = Phase.Idle;
+            Say("on, rebinding to " + next.bodyName);
         }
 
         private void StopGenerator()
@@ -515,6 +570,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldI1ApplyCpuMsMax = double.NaN;
             FieldI1OneFrameApplies = 0;
             HitchHoldFrames = ProbeHoldFrames = 0;
+            CoarseUploadHoldFrames = 0;
         }
 
         private static double Max(double have, double v)
@@ -540,6 +596,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int HitchHoldFrames { get; private set; }
         internal static int ProbeHoldFrames { get; private set; }
         private int hitchHeldRow, probeHeldRow;
+        // GF-PKG-4 item 2: the frame of the last swap (a staged set, a one-frame update, a chart move), the frames a pending cube slice waited
+        // for its own calm frame (S0ApplyLog.UploadHold) since the bind, and the hitch / probe holds of it in a row now
+        private int lastSwapFrame = int.MinValue / 2;
+        internal static int CoarseUploadHoldFrames { get; private set; }
+        private int uploadHitchRow, uploadProbeRow;
         // GF-PKG-3 item 4: the scene of the last tick (a change resets the chart's anchor, as leaving the flight did)
         private GameScenes lastScene = GameScenes.LOADING;
 
@@ -641,6 +702,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF-BUGS-1 item 2: the move frame's main-thread parts (the apply, the follow without and with its log line)
                 if (prevMove && !moveBefore)
                 {
+                    // GF-PKG-4 item 2: a chart move's frame is a swap frame for the coarse upload
+                    lastSwapFrame = Time.frameCount;
                     MoveApplyCpuMsMax = Max(MoveApplyCpuMsMax, feed.LastApplyMs);
                     MoveFollowMsMax = Max(MoveFollowMsMax, (System.Diagnostics.Stopwatch.GetTimestamp() - tf0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency - lastFollowLogMs);
                     MoveLogMsMax = Max(MoveLogMsMax, lastFollowLogMs);
@@ -674,6 +737,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 else if (step != FieldI1Feed.ApplyStep.None)
                 {
+                    // GF-PKG-4 item 2: the coarse upload keeps off this frame and the next (S0ApplyLog.UploadHold)
+                    lastSwapFrame = Time.frameCount;
                     if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
                     if (feed.Source == WeatherStateSource.Generator)
                     {
@@ -730,7 +795,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void NewFeed()
         {
             publishedBuild = null;
-            TerrainRaster raster = TerrainRasterModule.HomeState != null ? TerrainRasterModule.HomeState.Raster : null;
+            // GF5: the bound body's raster
+            TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+            TerrainRaster raster = listed != null ? listed.Raster : null;
             FieldI1Reader.Ground ground = raster != null && raster.Heights != null && raster.HEff != null ? new FieldI1Reader.Ground(raster.Heights, raster.HEff, raster.Ocean, stub.Sheet.Sv) : null;
             feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet), ground);
             // GF3: the coarse far level is built only while the switch CoarseLevel is on (RunFeed keeps it in step; code check 6)
@@ -1240,18 +1307,41 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 Say("on, waiting for the flight scene or the tracking station");
                 return;
             }
+            // GF5 (D-BODY-1): the bound body against the active one (S0BodyBinding: rebind to another body with an atmosphere, keep on an
+            // airless one, wait for a running field build)
+            bool inFlight = scene == GameScenes.FLIGHT;
+            // GF-PKG-4 code check F2: the tracking station draws the HOME body (GF-PKG-3 item 4), so there the home body is the one to bind
+            // (a binding left on another body by a flight rebinds home)
+            CelestialBody active = inFlight ? GameGlobals.MainBody : GameGlobals.InTrackingStation ? GameGlobals.HomeBody : null;
+            if (phase != Phase.Idle && home != null)
+            {
+                S0BodyBinding.Step bs = S0BodyBinding.Next(active != null, home, active, active != null && active.atmosphere, phase == Phase.Building && !workerDone);
+                if (bs == S0BodyBinding.Step.Wait)
+                {
+                    Say("on, rebinding to " + active.bodyName + " once the running field build of " + home.bodyName + " ends");
+                    return;
+                }
+                if (bs == S0BodyBinding.Step.Rebind)
+                {
+                    Rebind(active);
+                    return;
+                }
+            }
             switch (phase)
             {
                 case Phase.Idle:
-                    home = GameGlobals.HomeBody;
+                    // GF5: the body a rebind named, else the active body with an atmosphere, else the home body
+                    home = pendingBody ?? (CelestialBody)S0BodyBinding.FirstBody(inFlight, active, active != null && active.atmosphere, GameGlobals.HomeBody);
+                    pendingBody = null;
                     if (home == null)
                     {
-                        Say("on, no home body");
+                        Say("on, no body to bind");
                         return;
                     }
+                    BoundBody = home.bodyName;
                     thermal = new ThermalProbe.Session(home, SurfaceTemperatureFill.DailyMeanLayout());
                     phase = Phase.Thermal;
-                    Say("on, asking the game's thermal code");
+                    Say("on, asking the game's thermal code (" + home.bodyName + ")");
                     break;
                 case Phase.Thermal:
                     if (!thermal.Run(2.0)) return;
@@ -1261,24 +1351,38 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         return;
                     }
                     surfaceProfile = SurfaceTemperatureFill.FromSamples(thermal.Result);
+                    // GF5: a body other than the home body whose weather the generator refuses draws nothing (never the painted stub)
+                    if (home != GameGlobals.HomeBody)
+                    {
+                        string refused = WeatherRefusal();
+                        if (refused != null)
+                        {
+                            phase = Phase.BodyOff;
+                            Say("on, no weather on " + home.bodyName + ": " + refused);
+                            return;
+                        }
+                    }
                     phase = Phase.Terrain;
                     break;
+                case Phase.BodyOff:
+                    return;
                 case Phase.Terrain:
                     // S0 P11, D10 gate: no weather of the home body before its terrain raster (and h_eff) exists; its raster hash enters the
                     // definition hash and through it the tables' key (D-TABLES-1)
                     // D-MOD-1 G5: a body WITHOUT a surface has no raster and never gets one; "absent is valid" (P2-v4 C9), so the gate passes it
                     // without a raster (TerrainGate) instead of waiting forever (audit K13)
-                    TerrainRasterModule.BodyRaster t = TerrainRasterModule.HomeState;
-                    TerrainGateState gate = TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean), TerrainRasterModule.HomeReady,
+                    // GF5: the bound body's raster (TerrainRasterModule lists the home body and every body with a PQS and an atmosphere)
+                    TerrainRasterModule.BodyRaster t = TerrainRasterModule.StateOf(home);
+                    TerrainGateState gate = TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean), TerrainRasterModule.ReadyOf(home),
                         t != null && t.Stage == TerrainRasterModule.Stage.Failed);
                     if (gate == TerrainGateState.Fail)
                     {
-                        Fail("the home body's terrain raster failed (" + t.Note + "): no weather (D10 gate)");
+                        Fail(home.bodyName + "'s terrain raster failed (" + t.Note + "): no weather (D10 gate)");
                         return;
                     }
                     if (gate == TerrainGateState.Wait)
                     {
-                        Say("on, waiting for the home body's terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")");
+                        Say("on, waiting for " + home.bodyName + "'s terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")");
                         return;
                     }
                     if (gate == TerrainGateState.GoWithoutSurface) StartWorker(surfaceProfile, 0UL, null);
@@ -1426,6 +1530,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // check F4: no probe mark carried into a new bind
                 ProbeActionUntilFrame = int.MinValue;
                 hitchHeldRow = probeHeldRow = 0;
+                uploadHitchRow = uploadProbeRow = 0;
+                lastSwapFrame = int.MinValue / 2;
                 carriedBuilds = carriedFallbacks = carriedReadbacks = carriedDecodeErrors = carriedBuildErrors = carriedWarpBuilds = 0;
                 NewFeed();
             }
@@ -1481,7 +1587,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 // GF-PKG-3 item 4: in the tracking station (no vessel, no SOI) the home body is drawn whatever the camera targets
                 bool ts = GameGlobals.InTrackingStation;
-                CelestialBody active = ts ? home : FlightGlobals.currentMainBody;
+                CelestialBody active = ts ? home : GameGlobals.MainBody;
                 // check F6: the tracking station has its own switch (the map view's does not turn it off)
                 bool homeBody = active != null && active == home && (ts ? TrackingStationOn : mapMode ? MapViewOn : true);
                 MapFrame = mapMode && homeBody;
@@ -1570,6 +1676,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 TypeTopM[0] = field.Types[0].TopM;
                 TypeTopM[1] = field.Types[1].TopM;
                 LayerMidM = 0.5 * (Math.Min(field.Types[0].BaseM, field.Types[1].BaseM) + FlatTopM);
+                // GF-PKG-4 item 1: the shell-wide bound reaches the lifted top (the largest lift the shader draws), not the flat top
+                frameCore.WideLiftM = renderer.LiftMaxM;
+                WideBoundLiftM = frameCore.WideBound ? renderer.LiftMaxM : double.NaN;
                 HostFrame f = frameCore.Step(pose);
                 // GF4 (DESIGN 2.4 "the chart keeps following the active vessel's nadir"; check F4): in the map view the chart follows the
                 // active vessel's nadir (its body-frame position), not the map camera's
@@ -1600,7 +1709,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF4: in the map view every depth of the map camera counts (its planet is the scaled body)
                 renderer.SceneDepthMaxM = DepthMaxM(home);
                 if (mapMode) renderer.SceneDepthMaxM = 0f;
+                // GF-PKG-4 item 2: a pending cube slice waits for its own calm frame (bounded as the swap's hold)
+                renderer.CoarseUploadHold = S0ApplyLog.UploadHold(Time.frameCount, lastSwapFrame, Time.unscaledDeltaTime * 1000.0, uploadHitchRow,
+                    ProbeActionUntilFrame, uploadProbeRow);
                 LastPasses = renderer.Frame(cam, f, true, true);
+                if (renderer.CoarseUploadHeld)
+                {
+                    CoarseUploadHoldFrames++;
+                    bool swapHeld = Time.frameCount - lastSwapFrame <= 1;
+                    if (!swapHeld && S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, uploadProbeRow)) uploadProbeRow++;
+                    else if (!swapHeld) uploadHitchRow++;
+                }
+                else if (!renderer.CoarseUploadPending)
+                {
+                    // GF-PKG-4 code check F1: the holds are bounded PER CUBE, not per slice (reset only once the whole cube is up): with
+                    // every frame over the floor a per-slice reset made 12 slices x 30 frames, past the blend's busy time
+                    uploadHitchRow = 0;
+                    uploadProbeRow = 0;
+                }
                 if (FieldHostPlan.TouchesScreen(LastPasses))
                 {
                     DrawCount++;

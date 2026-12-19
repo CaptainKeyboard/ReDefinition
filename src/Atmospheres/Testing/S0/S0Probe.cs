@@ -81,6 +81,8 @@ namespace ReDefinition.Atmospheres
             scenes = new G0Scenes("S0.", world, Emit, Emit, EmitText, Say);
             // GF-PKG-3 item 2: a placement's frames are the probe's own work (the apply records' mark, the host's swap hold)
             scenes.Working = MarkProbeWork;
+            // GF-PKG-4 item 2: the mark set ahead of the placement's first action
+            scenes.WorkingLeadFrames = S0ApplyLog.ProbeLeadFrames;
             // GF1: -s0Cells a,b keeps only the cells whose id starts with a prefix (the scene, host and weather cells always)
             cells = S0Follow.Filter(S0Cells.ForStart(start), CommandLine.After(Args(), S0Follow.CellsSwitch, true));
             // P11: the rasters wait for the menu cell, which measures the menu's frame time without and with them
@@ -905,6 +907,11 @@ namespace ReDefinition.Atmospheres
             // GF-PKG-3 item 2: the frames a ready swap waited for a calm frame (after a game hitch) and for the test DLL's own work
             Emit(p + "field_i1_hitch_hold_frames", S0FieldHost.HitchHoldFrames);
             Emit(p + "field_i1_probe_hold_frames", S0FieldHost.ProbeHoldFrames);
+            // GF-PKG-4 item 2: the frames a pending cube slice waited for its own calm frame (swap and after-swap frames, hitches, probe work)
+            Emit(p + "field_coarse_upload_hold_frames", S0FieldHost.CoarseUploadHoldFrames);
+            // GF5: the bound body and the rebinds of the start (a k20 stays on the home body: 0)
+            Row(p + "bound_body", S0FieldHost.BoundBody ?? "");
+            Emit(p + "body_rebinds", S0FieldHost.BodyRebinds);
             // K20 FIXED-OVERCAST: the request off, the host off releases the generator and its force
             S0FieldHost.ForceOvercast = false;
             S0HostSwitch.Set(false);
@@ -1035,6 +1042,15 @@ namespace ReDefinition.Atmospheres
         internal static void MarkProbeWork(bool on)
         {
             S0FieldHost.ProbeActionUntilFrame = on ? int.MaxValue : Time.frameCount + 2;
+        }
+
+        // GF-PKG-4 item 2 (k20 20261219-055010 #37: the probe's work began in the frame after a swap, 108 ms): the mark set, then
+        // S0ApplyLog.ProbeLeadFrames frames before the first action (a swap of the frame before the mark keeps its frame after it free of the
+        // action; whatever becomes ready meanwhile is held)
+        internal static IEnumerable<ProbeWait> BeginProbeWork()
+        {
+            MarkProbeWork(true);
+            yield return ProbeWait.Frames(S0ApplyLog.ProbeLeadFrames);
         }
 
         // The screen as the player sees it, UI hidden, at the end of a frame (KSP's own screenshot path); the folder capped at 10 GB.

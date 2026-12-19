@@ -61,6 +61,24 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsFalse(S0ApplyLog.ProbeHold(100, int.MinValue, 0));
         }
 
+        // GF-PKG-4 item 2: a pending cube slice keeps off the swap's frame and the frame after it (k20 20261219-055010 #52), waits like the
+        // swap after a hitch and while the probe works (both bounded), and goes in on a calm frame; the probe's lead is >= 2 frames, so a
+        // swap of the frame before the mark has its frame after it free of the action
+        [TestMethod]
+        public void TheCoarseUploadGetsItsOwnCalmFrame()
+        {
+            const int swap = 500;
+            Assert.IsTrue(S0ApplyLog.UploadHold(swap, swap, 16.0, 0, int.MinValue, 0), "the swap frame");
+            Assert.IsTrue(S0ApplyLog.UploadHold(swap + 1, swap, 16.0, 0, int.MinValue, 0), "the frame after the swap");
+            Assert.IsFalse(S0ApplyLog.UploadHold(swap + 2, swap, 16.0, 0, int.MinValue, 0), "a calm frame after them");
+            Assert.IsTrue(S0ApplyLog.UploadHold(swap + 2, swap, 23.5, 0, int.MinValue, 0), "after a hitch");
+            Assert.IsFalse(S0ApplyLog.UploadHold(swap + 2, swap, 23.5, S0ApplyLog.HitchHoldMaxFrames, int.MinValue, 0), "the hitch hold is bounded");
+            Assert.IsTrue(S0ApplyLog.UploadHold(swap + 2, swap, 16.0, 0, int.MaxValue, 0), "while the probe works");
+            Assert.IsFalse(S0ApplyLog.UploadHold(swap + 2, swap, 16.0, 0, int.MaxValue, S0ApplyLog.ProbeHoldMaxFrames), "the probe hold is bounded");
+            Assert.IsFalse(S0ApplyLog.UploadHold(10, int.MinValue / 2, 16.0, 0, int.MinValue, 0), "no swap yet");
+            Assert.IsTrue(S0ApplyLog.ProbeLeadFrames >= 2);
+        }
+
         // GF-PKG-2 item 2: the applied frame keeps its own flags, the frame after it the flags its length came with; the rule is unchanged
         [TestMethod]
         public void TheFlagsOfBothFramesStayWithTheRecord()
