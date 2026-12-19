@@ -83,6 +83,12 @@ namespace ReDefinition.Atmospheres
             get { return ScaledSpace.ScaleFactor; }
         }
 
+        // The time warp's current rate (1 without a TimeWarp object).
+        internal static float WarpRate
+        {
+            get { return TimeWarp.fetch != null ? TimeWarp.CurrentRate : 1f; }
+        }
+
         // The sun (body 0), or null.
         internal static CelestialBody Sun
         {

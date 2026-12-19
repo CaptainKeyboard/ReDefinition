@@ -576,6 +576,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private double blendStart = double.NaN, blendSeconds = 1.0;
         private float blendW = 1f, coarseLiftOld;
         internal float LastBlendStep { get; private set; }
+        // check F8: the last frame's blend weight while a blend is drawn (NaN otherwise; the warp pass's mid-blend picture)
+        internal float BlendWeightNow { get { return blendOld && !blendWaitUpload ? blendW : float.NaN; } }
         internal int CoarseBlends { get; private set; }
 
         // the feed's front cube and its version (null: no far level)
@@ -650,6 +652,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetTexture(kern, "_FsCoarseMapOld", coarseMapOld);
                 cs.SetTexture(kern, "_FsCoarseVertOld", coarseVertOld);
             }
+        }
+
+        // GF-PKG-2 check F9 THE BLEND'S LENGTH: the last build job's seconds, but never under the feed's least time between two builds
+        // (FieldI1FeedCore.MinRebuildRealS: the next state is at least that far away) nor under D7's least blend ([SRC D7 ">= 0.5 s blend
+        // when warp stops"]); a NaN job (none timed yet) counts 0.
+        internal const double MinBlendSeconds = 0.5;
+
+        internal static double BlendLength(double jobSeconds)
+        {
+            double job = double.IsNaN(jobSeconds) ? 0.0 : jobSeconds;
+            return Math.Max(job, Math.Max(I1Input.FieldI1FeedCore.MinRebuildRealS, MinBlendSeconds));
         }
 
         // The blend's weight at elapsed real seconds of a blend of length seconds (engine-free; 0 before, 1 from the end on).
@@ -1647,7 +1660,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             DepthPlanes.FromProjection(p.m22, p.m23, out near, out far);
             // GF4: the map view's camera draws scaled space: its planes x the scale (DepthScale) give the eye depth in metres; the reversed-Z
             // depth of an eye depth scaled with both planes is the same value, so pass 1 writes the cloud depth in the camera's own units
-            SetComp("_Depth00Range", new Vector4(near * DepthScale, far * DepthScale, 0f, SceneDepthMaxM));
+            near *= DepthScale;
+            far *= DepthScale;
+            SetComp("_Depth00Range", new Vector4(near, far, 0f, SceneDepthMaxM));
             SetComp("_DepthScaledRange", new Vector4(1f, 2f, (float)MarchCamera.ScaledSpaceFactor, 0f));
         }
 

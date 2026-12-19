@@ -177,24 +177,33 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
         // GF-PKG-2 item 1 THE FAR LEVEL'S LIFT (D-GF-3's recorded defect "GF3 lift tiles stop at the chart edge: terrain-lifted cloud beyond
         // the chart is cut"): the march shell is the flat layer's, extended only through the chart's lift tiles (FieldVerticalMap.PrepareLift);
         // beyond the chart nothing extended it, so every cloud whose base offset delta_t (or the terrain band) raises its top above the flat
-        // shell was cut there. The cube's largest lift by the SAME material-top bound as PrepareLift (per texel instead of per cell: the
-        // texel's own values bound its bilinear neighbourhood's maximum only through the max over all texels, which this is): the shader
-        // takes it as the lift of every point the cube draws (CloudDensityField.cginc FieldLiftAt; _FsCoarseLift.x). 0: no cloud raised.
+        // shell was cut there. The cube's largest lift by the SAME material-top bound and the SAME cell rule as PrepareLift (check F5): per
+        // bilinear cell of a face (its 2 x 2 texels, the gutter included, so every point the hardware reads lies in one cell) delta_max,
+        // min(delta_t - h_eff) and Delta_max over the cell's corners bound the material top anywhere in it (a per-texel triple does not:
+        // the bilinear product Delta b_top between two texels can exceed both texel values); the largest over all cells is the lift the
+        // shader takes for every point the cube draws (CloudDensityField.cginc FieldLiftAt; _FsCoarseLift.x). 0: no cloud raised.
         internal float MaxLiftM;
 
         internal void PrepareLift(FieldType[] types, float blendDepthM)
         {
             float h = Math.Max(blendDepthM, TerrainTransform.MinBlendDepthM), max = 0f;
-            int n = Faces * TexelsPerFace;
-            for (int p = 0; p < n; p++)
+            for (int f = 0; f < Faces; f++)
+            for (int j = 0; j < G - 1; j++)
+            for (int i = 0; i < G - 1; i++)
             {
-                int k = p * 4;
-                float he = VertF[k + 2], dl = VertF[k + 3];
                 for (int t = 0; t < 2 && t < types.Length; t++)
                 {
-                    float dt = VertF[k + t], hi = types[t].TopM + 0.5f * types[t].BandM;
-                    float bTop = Math.Max(0f, 1f - (hi + dt - he) / h);
-                    float shift = dt + Math.Max(0f, dl) * bTop;
+                    float hi = types[t].TopM + 0.5f * types[t].BandM, dMax = float.MinValue, dhMin = float.MaxValue, dlMax = float.MinValue;
+                    for (int q = 0; q < 4; q++)
+                    {
+                        int k = ((f * G + j + (q >> 1)) * G + i + (q & 1)) * 4;
+                        float dt = VertF[k + t];
+                        dMax = Math.Max(dMax, dt);
+                        dhMin = Math.Min(dhMin, dt - VertF[k + 2]);
+                        dlMax = Math.Max(dlMax, VertF[k + 3]);
+                    }
+                    float bTop = Math.Max(0f, 1f - (hi + dhMin) / h);
+                    float shift = dMax + Math.Max(0f, dlMax) * bTop;
                     if (shift > 0f) max = Math.Max(max, (hi - types[t].TopM) + shift);
                 }
             }

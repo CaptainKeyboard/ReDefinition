@@ -115,6 +115,12 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "warp_tier.builds_shown", S0FieldHost.WarpTierBuildsShown - shown0);
                     Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
                     foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture))) yield return w;
+                    // GF-PKG-2 check F8 (the W-state blend is a cross-fade of covers, D7 "never the average"; recorded deviation): one picture
+                    // at mid-blend (weight .4-.6, waited for at most MidBlendWaitSeconds) to look for ghosting or a cloud-amount dip
+                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.CoarseBlendWeight >= 0.4 && S0FieldHost.CoarseBlendWeight <= 0.6,
+                                 S0Cells.MidBlendWaitSeconds)) yield return w;
+                    Emit(q + "smooth.midblend_w", S0FieldHost.CoarseBlendWeight);
+                    foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "_midblend")) yield return w;
                 }
             }
             finally

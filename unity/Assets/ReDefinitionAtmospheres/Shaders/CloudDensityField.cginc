@@ -206,8 +206,9 @@ float4 FieldVert(float2 xy)
             {
                 float3 uvw = FieldCoarseUvw(FieldChartDir(xy));
                 if (wc > 0.0) v = lerp(v, _FsCoarseVert.SampleLevel(fs_linear_clamp_sampler, uvw, 0), wc);
-                // GF-PKG-2 item 3: the W-state blend of the vertical channels
-                if (blend) v = lerp(_FsCoarseVertOld.SampleLevel(fs_linear_clamp_sampler, uvw, 0), v, _FsCoarseBlend.x);
+                // GF-PKG-2 item 3: the W-state blend of the weather's vertical channels only (check F2: delta_0, delta_1; h_eff and Delta
+                // are terrain, the same in both states, and keep the chart's own texels)
+                if (blend) v.xy = lerp(_FsCoarseVertOld.SampleLevel(fs_linear_clamp_sampler, uvw, 0).xy, v.xy, _FsCoarseBlend.x);
             }
         }
     }

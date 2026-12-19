@@ -324,10 +324,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // the cube change, spread over the blend's frames (the host's row multiplies it by each frame's weight step)
             bool blended = (jobFromWarp || ShowsWarpTier) && coarseBackValid && Coarse != null && Core.Shown == FieldI1Shown.Generator;
             LastApplyBlended = blended;
+            LastSwapStep = double.NaN;
             if (blended)
             {
                 LastApplyJump = MeanCubeChange(Coarse, coarseBack, 8);
                 ApplyJumps++;
+                // check F12: the swap frame's own cover step: inside the old chart the old chart's texels give way to the old cube at w 0
+                // (mean of max(|Cu|, |deck|) difference over every 32nd chart texel; 0 for an old stub chart)
+                LastSwapStep = Applied != null && !Applied.Stub ? Coarse.RimDifference(field.Map, Applied.Place, (double)field.Map.Nx * field.Map.TexelM, 32) : 0.0;
             }
             else if (Core.Shown == FieldI1Shown.Generator && jobChart != null && Applied != null && !Applied.Stub)
             {
@@ -385,6 +389,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal bool LastApplyBlended { get; private set; }
         internal int BlendVersion { get; private set; } = -1;
         internal double LastJobSeconds { get; private set; } = double.NaN;
+        // check F12: a blended apply's swap-frame cover step (the old chart's detail against the old cube; NaN for an unblended apply)
+        internal double LastSwapStep { get; private set; } = double.NaN;
 
         // the mean |cover change| (Cu and deck, 0..1) of two cubes at every stride-th interior face texel (the same directions in both)
         internal static double MeanCubeChange(FieldCoarseCube before, FieldCoarseCube after, int stride)
@@ -457,7 +463,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // What one ApplyFrame did.
-        internal enum ApplyStep { None, Staged, Swapped, Updated }
+        // Held (GF-PKG-2 check F10): a staged change is ready and waits for the renderer's W-state blend (nothing applied)
+        internal enum ApplyStep { None, Staged, Swapped, Updated, Held }
 
         // APPLY HITCH (FIELD-I1 merge row field_i1_apply_frames_over_bar, D-FPS-3): main-thread milliseconds of the last frame that applied a change
         // (TakeApply, then SwapWeather or UpdateWeather) and of its TakeApply alone (the CPU field's 4 MB map copy).
@@ -479,7 +486,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (stage && PendingWeather(out rgba, out vm, out serial)) st = renderer.StageWeather(rgba, vm, serial);
             else if (renderer.Staging) renderer.CancelStage();
             if (st == FieldHostRenderer.Stage.Staging) return ApplyStep.Staged;
-            if (holdSwap && st == FieldHostRenderer.Stage.Ready) return ApplyStep.None;
+            if (holdSwap && st == FieldHostRenderer.Stage.Ready) return ApplyStep.Held;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!TakeApply()) return ApplyStep.None;
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();

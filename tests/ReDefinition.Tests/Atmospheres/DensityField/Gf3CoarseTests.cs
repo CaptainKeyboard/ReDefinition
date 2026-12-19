@@ -181,6 +181,10 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Console.WriteLine("W-state blend: largest per-frame change at 10 fps " + worst.ToString("0.0000"));
             Assert.IsTrue(worst <= 0.02, "per frame " + worst);
             Assert.AreEqual(1.0, w, 1e-9, "the blend ends at the new state");
+            // check F9: the blend's length is the job's, never under the feed's least build interval (2 s) nor D7's 0.5 s
+            Assert.AreEqual(2.3, ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BlendLength(2.3), 1e-12);
+            Assert.AreEqual(FieldI1FeedCore.MinRebuildRealS, ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BlendLength(0.4), 1e-12);
+            Assert.AreEqual(FieldI1FeedCore.MinRebuildRealS, ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BlendLength(double.NaN), 1e-12);
         }
 
         // DESIGN 4 GF3 Done: mean |chart - cube| in the rim < 2/255 for a chart filled from the same field (an anchor chart off the faces'

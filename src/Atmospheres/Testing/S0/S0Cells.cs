@@ -378,7 +378,9 @@ namespace ReDefinition.Atmospheres
         // D-OPT-1 the time-warp pass: KSP's rails rates and the window per rate (s, real time)
         internal static readonly double[] WarpRates = { 1000.0, 10000.0, 100000.0 };
         internal const double WarpWindowSeconds = 10.0;
-        internal static readonly double WarpPassSeconds = 5.0 + 1.0 + WarpRates.Length * (6.0 + WarpWindowSeconds + 1.0) + 1.0;
+        // GF-PKG-2 check F8: per rate a wait for a mid-blend frame (the blend lasts >= 2 s, BlendLength) and its picture
+        internal const double MidBlendWaitSeconds = 3.0;
+        internal static readonly double WarpPassSeconds = 5.0 + 1.0 + WarpRates.Length * (6.0 + WarpWindowSeconds + 1.0 + MidBlendWaitSeconds + PictureSeconds) + 1.0;
 
         // [CLAUDE] GF3's poses (DESIGN 4 GF3 Done): V8, the whole planet from 5 000 km (nadir over StubPlace; the camera's pitch 89 deg, KSP's
         // free camera clamps at the vertical), and the chart's rim from 300 km (over StubPlace, 30 deg down to the east: the rect's east edge,

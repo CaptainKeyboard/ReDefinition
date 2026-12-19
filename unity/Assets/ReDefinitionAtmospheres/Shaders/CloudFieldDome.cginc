@@ -960,12 +960,31 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         edge = _FsMapInfo.x * min(min(fr.x, 1.0 - fr.x), min(fr.y, 1.0 - fr.y));
         // GF3: where the coarse level draws, the chart's gathered texels say nothing about the cell: no empty-cell skip there (the
         // bounds open; the slab distances below still skip above and below the layers)
-        // GF-PKG-2 item 3: also while the W-state blend draws the old cube (the chart's texels are not what is drawn)
         [branch]
-        if (_FsCoarse.x > 0.5 && (FieldCoarseWeight(p.xy) > 0.0 || FieldCoarseBlending()))
+        if (_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0)
         {
             bound = float2(1.0, 1.0) * keep;
             boundLo = 0.0;
+        }
+        else if (FieldCoarseBlending())
+        {
+            // GF-PKG-2 item 3 (check F3): inside the chart while the W-state blend draws lerp(old cube, chart, w), the cell's bound is the
+            // larger of the chart's gathered texels and the old cube's texels whose bilinear footprints reach the cell (a chart cell is
+            // smaller than a cube texel: the union of its four corners' 2 x 2 footprints, each corner on its own face), so the empty-cell
+            // skip stays
+            float2 c0 = _FsMapRect.xy + (i0 + 0.5) * _FsMapInfo.x, c1 = c0 + _FsMapInfo.x;
+            float2 oHi = 0.0, oLo = 1.0;
+            [unroll]
+            for (int k = 0; k < 4; k++)
+            {
+                float3 uvw = FieldCoarseUvw(FieldChartDir(float2((k & 1) != 0 ? c1.x : c0.x, (k & 2) != 0 ? c1.y : c0.y)));
+                float4 ocu = _FsCoarseMapOld.GatherRed(fs_point_clamp_sampler, uvw);
+                float4 osc = _FsCoarseMapOld.GatherGreen(fs_point_clamp_sampler, uvw);
+                oHi = max(oHi, float2(max(max(ocu.x, ocu.y), max(ocu.z, ocu.w)), max(max(osc.x, osc.y), max(osc.z, osc.w))));
+                oLo = min(oLo, float2(min(min(ocu.x, ocu.y), min(ocu.z, ocu.w)), min(min(osc.x, osc.y), min(osc.z, osc.w))));
+            }
+            bound = max(bound, oHi * keep);
+            boundLo = min(boundLo, oLo * keep);
         }
     }
     // FS10 (3) EARLY-OUT: no genus in the cell (every gathered cover 0): both genus loops run no iteration (no cloud; the clear distance
@@ -1071,8 +1090,10 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         // S0 P20 (exact): the lifted cell step below reads topMax only above the flat shell top with a lift on; elsewhere the types' material
         // tops are not needed, and once one type's slab holds the sample (clear 0) the other types cannot change the result (the minimum
         // of values >= 0 stays 0)
-        // GF3: not where the coarse level draws (the lift tiles are the chart's)
-        bool liftCell = vertOn && _FsLiftInfo.w > 0.0 && p.z > _MarchShellR.x - _MarchShellR.z && !(_FsCoarse.x > 0.5 && (FieldCoarseWeight(p.xy) > 0.0 || FieldCoarseBlending()));
+        // GF-PKG-2 check F1: also where the coarse level or the W-state blend draws, on the sample's own (blended) vertical channels (vLo =
+        // vHi = vm above, GF3's point rule), whenever any lift exists (the chart's tiles or the far level's): without it topMax stayed
+        // -1e30 there and the lifted-cell step below skipped up to a chart cell's edge distance through raised cloud
+        bool liftCell = vertOn && FieldLiftMax() > 0.0 && p.z > _MarchShellR.x - _MarchShellR.z;
         [loop]
         for (int ct = 0; ct < nTypes; ct++)
         {
@@ -1124,7 +1145,8 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 clearM = max(clearM, min(min(p.z - top, 0.5 * _FsLiftInfo.x), FS_EMPTY_CLEAR_MAX_M));
             // above the cell's material (twin DensityFieldSlice.SampleDome's lifted cell step), a ball: the height above the cell's highest
             // material top (no dome ceiling, the band at the footprint after FS_EMPTY_CLEAR_MAX_M) and the distance to the cell's nearest edge
-            if (anyBound && p.z > shellTop && p.z > topMax)
+            // GF-PKG-2 check F1: only with a material top found (a type with bound 0 everywhere leaves -1e30: no step from it)
+            if (anyBound && topMax > -1e29 && p.z > shellTop && p.z > topMax)
             {
                 float rc = min(min(p.z - topMax, edge), FS_EMPTY_CLEAR_MAX_M);
                 if (rc > _FsClear.y) clearM = max(clearM, rc);
