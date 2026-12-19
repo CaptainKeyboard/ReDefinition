@@ -916,6 +916,73 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
         }
 
+        // GF5 (GF-PKG-4 code check F7, the leak row home -> other body -> home): the renderer's GPU resources now, counted from their sizes
+        // and formats (Unity's driver counter reads 0 in KSP's release player, G0Memory): every owned texture (maps, cube, back set, light
+        // volumes, noise and tables), every screen target, each with all its mip levels and slices, and the lane gate's buffer
+        internal int GpuObjects
+        {
+            get
+            {
+                int n = laneBuf != null ? 1 : 0;
+                foreach (UnityEngine.Object o in owned)
+                    if (o is Texture) n++;
+                foreach (RenderTexture t in targets)
+                    if (t != null) n++;
+                return n;
+            }
+        }
+
+        internal long GpuBytes
+        {
+            get
+            {
+                long b = laneBuf != null ? (long)laneBuf.count * laneBuf.stride : 0;
+                foreach (UnityEngine.Object o in owned)
+                {
+                    var t = o as Texture;
+                    if (t != null) b += TextureBytes(t);
+                }
+                foreach (RenderTexture t in targets)
+                    if (t != null) b += TextureBytes(t);
+                return b;
+            }
+        }
+
+        // a texture's bytes over its mip levels (array slices and 3D depth included; a 3D level halves its depth, an array keeps it)
+        internal static long TextureBytes(Texture t)
+        {
+            if (t == null) return 0;
+            long block = UnityEngine.Experimental.Rendering.GraphicsFormatUtility.GetBlockSize(t.graphicsFormat);
+            int depth = 1;
+            bool volume = false;
+            var a = t as Texture2DArray;
+            var v = t as Texture3D;
+            var r = t as RenderTexture;
+            if (a != null) depth = a.depth;
+            else if (v != null)
+            {
+                depth = v.depth;
+                volume = true;
+            }
+            else if (r != null && r.dimension != UnityEngine.Rendering.TextureDimension.Tex2D)
+            {
+                depth = r.volumeDepth;
+                volume = r.dimension == UnityEngine.Rendering.TextureDimension.Tex3D;
+            }
+            return LevelBytes(t.width, t.height, depth, volume, Math.Max(1, t.mipmapCount), block);
+        }
+
+        // the bytes of a w x h x d texture's first `levels` mip levels at `block` bytes per texel (volume: the depth halves per level too)
+        internal static long LevelBytes(int w, int h, int d, bool volume, int levels, long block)
+        {
+            long b = 0;
+            for (int k = 0; k < levels; k++)
+            {
+                b += (long)Math.Max(1, w >> k) * Math.Max(1, h >> k) * (volume ? Math.Max(1, d >> k) : Math.Max(1, d)) * block;
+            }
+            return b;
+        }
+
         // CLEAN-1 the screen targets' bytes on the GPU now (the march, accumulation, distance and flag targets and, while held, the work
         // kernel's; not the light volumes)
         internal long TargetBytes

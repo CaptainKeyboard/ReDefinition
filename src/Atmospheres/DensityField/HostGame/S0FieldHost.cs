@@ -298,6 +298,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             generatorTried = false;
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            FieldGpuObjects = 0;
+            FieldGpuBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
             LastPasses = new string[0];
@@ -932,6 +934,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static volatile bool TrackingStationOn = true;
         internal static FieldCoarseCube ShownCube { get; private set; }
         internal static double CoarseLiftM { get; private set; } = double.NaN;
+        // GF5 (GF-PKG-4 code check F7): the renderer's GPU resources at the last drawn frame (FieldHostRenderer.GpuObjects / GpuBytes; 0 after
+        // a release until the next body's renderer draws)
+        internal static int FieldGpuObjects { get; private set; }
+        internal static long FieldGpuBytes { get; private set; }
         // GF-PKG-2 check F8: the W-state blend's weight of the last drawn frame (NaN: no blend drawn)
         internal static double CoarseBlendWeight { get; private set; } = double.NaN;
         internal static BodyFrame LastBody { get; private set; }
@@ -1653,6 +1659,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 else renderer.SetCoarse(null, -2);
                 CoarseReady = renderer.CoarseReady;
                 CoarseLiftM = renderer.CoarseLiftM;
+                // GF5: the renderer's GPU resources (about 40 textures; sizes only, no GPU work)
+                FieldGpuObjects = renderer.GpuObjects;
+                FieldGpuBytes = renderer.GpuBytes;
                 CoarseBlendWeight = renderer.BlendWeightNow;
                 CoarseRimDifference = feed != null ? feed.CoarseRimDifference : double.NaN;
                 CoarseBuildSeconds = feed != null ? feed.CoarseBuildSeconds : double.NaN;

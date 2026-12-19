@@ -22,10 +22,13 @@ namespace ReDefinition.Atmospheres
         // GF-PKG-3 item 1 (diagnosis of V8's far cover loss): coarse_diag = the coarse level with the march's diagnostic outputs (the disc
         // rows read the march's own lattice samples before the reconstruction and its stats); coarse_fine = the same with the fine step rule
         // (FieldHostFrame.FineSteps)
+        // gf-pkg-5 item 1 (the time test of V8's realised cover): coarse_t<k> = the product's coarse state again, k states later (the same
+        // switches as "coarse"; its own rows and picture)
         private static void ApplyState(string state)
         {
             S0FieldHost.WideBound = state == "wide";
-            S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine";
+            S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine"
+                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal);
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
             FieldHostRenderer.DiagnosticOutputs = state == "coarse_diag" || state == "coarse_fine";
             FieldHostFrame.FineSteps = state == "coarse_fine";

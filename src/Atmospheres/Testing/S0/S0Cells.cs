@@ -77,6 +77,11 @@ namespace ReDefinition.Atmospheres
         // GF-PKG-3 item 4 (GF4 rest, DESIGN 2.4 TS): the tracking station loaded from the flight, the planetarium camera on the home body
         // from its lit side; a window (fps, field segments), the screen's cloud opacity and a picture (S0Probe.TrackingStationCell)
         TrackingStation,
+        // GF5 IN GAME (GF-PKG-4 code check F7; global-feed DESIGN 4 GF5 Done): the pod set on an orbit of another atmospheric body
+        // (SetShipOrbit), the wait for the host's rebind and its first draw there (first-visit tables included), a window, the screen's cloud
+        // opacity and a picture; the pod set back over the home body and the wait for the rebind home; bound_body, body_rebinds and the
+        // field's GPU resources at home, there and home again (S0Probe.BodyRebindCell)
+        BodyRebind,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -284,6 +289,7 @@ namespace ReDefinition.Atmospheres
             if (start == "k17") return K17();
             if (start == "k20") return K20();
             if (start == "k20b") return K20b();
+            if (start == "k20c") return K20c();
             return start == "k5" ? K5() : K1();
         }
 
@@ -451,6 +457,41 @@ namespace ReDefinition.Atmospheres
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
         }
+
+        // THE THIRD K20 START (gf-pkg-5 item 3, GF-PKG-4 code check F7: k20b is full at about 975 of 1 005 s): GF5 in game. The scenes, the
+        // host and the generator's I1 at home as in k20, then gf5.rebind (home -> another atmospheric body -> home), the host off at the end.
+        internal static List<S0Cell> K20c()
+        {
+            // gf-pkg-5 item 1 THE TIME TEST of V8's realised cover (k20b 20261219-083238: the same product march with the same cube, chart and
+            // lift realised .169 / .275 / .332 in the states coarse / coarse_stubs / coarse_diag 3 s apart, rising with the time since the
+            // placement, in the overcast pass too: .269 / .345 / .497): the product's coarse state five times in a row (off first, the
+            // compare cell's rule), each with the disc rows and a picture
+            S0Cell v8 = Compare("gf3.v8_5000km_time", null, "GF3", new[] { "off", "coarse", "coarse_t1", "coarse_t2", "coarse_t3", "coarse_t4" });
+            Placed(v8, V8AltitudeM, V8PitchDeg, 0.0);
+            return new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
+                    "the generator's cold bracket + readbacks + one build (as k20)"),
+                v8,
+                Cell("gf5.rebind", S0CellKind.BodyRebind, null, "GF5", RebindSeconds,
+                    "home rows + orbit set + the rebind's wait (<= " + RebindWaitSeconds + " s: first-visit tables about 255 s, the build, the generator's I1) + "
+                    + "a settle, " + CompareFrames + " frames, the screen opacity and a picture + the orbit set home and its wait (<= " + ReturnWaitSeconds + " s)"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
+        }
+
+        // [CLAUDE] GF5's cell: the waits for the other body's first draw (the first visit calibrates its field tables, about 255 s; then the
+        // terrain, the build and the generator's cold bracket) and for the home body's again (tables warm), the orbit's altitude over the other
+        // body in its atmosphere depths (the disc's near part in view from the free camera, 30 deg down) and the bodies tried in order (the
+        // first atmospheric one that is not the home body if none of them exists)
+        internal const double RebindWaitSeconds = 360.0, ReturnWaitSeconds = 150.0, RebindAltitudeAtmospheres = 3.0;
+        internal static readonly string[] RebindBodies = { "Laythe", "Duna", "Eve" };
+        internal static readonly double RebindSeconds = 5.0 + 5.0 + RebindWaitSeconds + ViewSettleSeconds + CompareFrames / 48.0 + 1.0 + PictureSeconds
+                                                         + 5.0 + ReturnWaitSeconds + ViewSettleSeconds + 2.0;
 
         // [CLAUDE] GF-PKG-3 item 4: the tracking station cell's plan, and the planetarium camera's distance from the home body's centre in
         // body radii (the whole disc in view, about 33 deg wide)

@@ -157,5 +157,33 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Console.WriteLine("k20b planned " + planned.ToString("0.0") + " s of " + hard + " s");
             Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
         }
+
+        // gf-pkg-5 item 3 (GF-PKG-4 code check F7): GF5 in game in its own start k20c: the host built and on the generator's I1 at home first,
+        // then the rebind cell (its wait budgets the first visit's tables), the off check last, inside the hard end with >= 30 s margin
+        [TestMethod]
+        public void K20cRunsTheRebindCellAfterTheHomeFieldAndFitsItsHardEnd()
+        {
+            List<S0Cell> cells = S0Cells.ForStart("k20c");
+            int rebind = cells.FindIndex(x => x.Kind == S0CellKind.BodyRebind);
+            Assert.IsTrue(rebind > cells.FindIndex(x => x.Kind == S0CellKind.FieldI1Wait), "the home field on the generator's I1 first");
+            Assert.IsTrue(cells.FindIndex(x => x.Kind == S0CellKind.FieldI1Wait) > cells.FindIndex(x => x.Kind == S0CellKind.HostBuild));
+            Assert.AreEqual("gf5.rebind", cells[rebind].Id);
+            Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind);
+            Assert.IsTrue(S0Cells.RebindWaitSeconds >= 255.0 + 60.0, "the first visit's tables (about 255 s) and the build");
+            double planned = S0Cells.PlannedTotal(cells), hard = S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds;
+            Console.WriteLine("k20c planned " + planned.ToString("0.0") + " s of " + hard + " s");
+            Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
+        }
+
+        // gf-pkg-5 item 3: the GPU byte count of the leak row (FieldHostRenderer.LevelBytes): a 2D texture with its mips, an array keeps its
+        // slices per level, a 3D volume halves its depth
+        [TestMethod]
+        public void TheGpuByteCountSumsEveryMipLevel()
+        {
+            Assert.AreEqual(1024L * 1024 * 4, FieldHostRenderer.LevelBytes(1024, 1024, 1, false, 1, 4));
+            Assert.AreEqual((4L * 4 + 2 * 2 + 1) * 8, FieldHostRenderer.LevelBytes(4, 4, 1, false, 3, 8));
+            Assert.AreEqual(258L * 258 * 6 * 4, FieldHostRenderer.LevelBytes(258, 258, 6, false, 1, 4));
+            Assert.AreEqual((8L * 8 * 8 + 4 * 4 * 4 + 2 * 2 * 2 + 1) * 4, FieldHostRenderer.LevelBytes(8, 8, 8, true, 4, 4));
+        }
     }
 }
