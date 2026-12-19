@@ -1220,6 +1220,240 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.AreEqual(0, failures.Count, string.Join("; ", failures));
         }
 
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar): the far march's deficit against the optical reference at Cu 0.6 / 0.7 and Sc 0.5
+        // (TheMarchUnionMeetsTheGeometricCoverAtFarFootprints): per forced cover and footprint, on the test's columns and on the threshold
+        // calibration's own columns (CalPoint's hash), the optical reference (2 x 2 sub-columns at 2 m), the calibration's near image (one
+        // column at ThresholdLevelW0 0.5 m, N_max 4096) and the march at w; footprints on the table's levels (256, 512 m) and between (384 m).
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreFarMarchDeficitByColumnsAndLevel()
+        {
+            DensityFieldSlice f = Field;
+            var rule = new FieldColumnUnion.Rule
+            {
+                GlobalLvM = (float)CoverUnion.DecorrelationLengthM(SheetW()),
+                HCellM = (Math.Max(f.Types[0].TopM, f.Types[1].TopM) - Math.Min(f.Types[0].BaseM, f.Types[1].BaseM)) / 4f,
+            };
+            var fine = new FieldColumnUnion.Rule
+            {
+                GlobalLvM = rule.GlobalLvM, HCellM = rule.HCellM, NMax = DensityFieldSlice.ThresholdCalFineNMax,
+            };
+            float[] before = f.ForcedCover;
+            try
+            {
+                foreach (var c in new[] { new { T = 0, C = 0.7f }, new { T = 0, C = 0.6f }, new { T = 1, C = 0.5f }, new { T = 0, C = 0.3f } })
+                {
+                    FieldType t = f.Types[c.T];
+                    f.ForcedCover = new float[2];
+                    f.ForcedCover[c.T] = c.C;
+                    foreach (float w in new[] { 64f, 96f, 128f, 256f, 384f, 512f, 1024f, 2048f, 5000f })
+                    foreach (bool cal in new[] { false, true })
+                    {
+                        var r = new Random(1000 + 18 + 10 * c.T + (int)(1000 * c.C));
+                        const int n = 1000;
+                        double opt = 0, near = 0, march = 0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            float x, y;
+                            if (cal)
+                            {
+                                x = CellularNoise.Hash(0x54484331u + (uint)t.Index, i, 0, 0, 1u) * 8f * f.Foot.PeriodM;
+                                y = CellularNoise.Hash(0x54484331u + (uint)t.Index, i, 0, 0, 2u) * 8f * f.Foot.PeriodM;
+                            }
+                            else
+                            {
+                                x = U(r, 0f, f.SampleDomainM);
+                                y = U(r, 0f, f.SampleDomainM);
+                            }
+                            int used;
+                            opt += FineOpticalCover(f, x, y, w, rule);
+                            near += FieldColumnUnion.MarchAlpha(f, x, y, FieldType.ThresholdLevelW0, fine, out used);
+                            march += FieldColumnUnion.MarchAlpha(f, x, y, w, rule, out used);
+                        }
+                        Console.WriteLine(t.Name + " " + F(c.C) + " w " + w + (cal ? " cal columns " : " test columns") + ": optical ref " + F(opt / n) + ", near image "
+                                          + F(near / n) + ", march " + F(march / n) + " (march - ref " + F((march - opt) / n) + ", march - near " + F((march - near) / n)
+                                          + "); threshold cover " + F(t.ThresholdCoverOf(c.C, w)));
+                    }
+                }
+            }
+            finally
+            {
+                f.ForcedCover = before;
+            }
+        }
+
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar): CoverIsEqualAcrossFootprintLevels' cu_high columns split by the map: Cu alone (Sc 0) and Cu
+        // with Sc, by map Cu bins; the image (march alpha) at w 0.1 and 512 m per group; and the same Cu-only columns with the forced uniform
+        // cover at the column's own map Cu (no map gradient).
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreCuHighDriftByMapGroup()
+        {
+            DensityFieldSlice f = Field;
+            var rule = new FieldColumnUnion.Rule
+            {
+                GlobalLvM = (float)CoverUnion.DecorrelationLengthM(SheetW()),
+                HCellM = (Math.Max(f.Types[0].TopM, f.Types[1].TopM) - Math.Min(f.Types[0].BaseM, f.Types[1].BaseM)) / 4f,
+            };
+            float x0 = FieldWeatherMap.HighX - 6000f, y0 = FieldWeatherMap.HighY - 6000f;
+            var r = new Random(17);
+            var m4 = new float[4];
+            // groups: 0 Sc present, 1..: Cu-only bins of 0.1
+            var n = new int[12];
+            var a0 = new double[12];
+            var a5 = new double[12];
+            var cuSum = new double[12];
+            var scSum = new double[12];
+            for (int c = 0; c < 8000; c++)
+            {
+                float x = U(r, x0, x0 + 12000f), y = U(r, y0, y0 + 12000f);
+                f.Map.Sample(x, y, m4);
+                int g = m4[1] > 0f ? 0 : 1 + Math.Min(10, (int)(m4[0] * 10f));
+                int used;
+                n[g]++;
+                cuSum[g] += m4[0];
+                scSum[g] += m4[1];
+                a0[g] += FieldColumnUnion.MarchAlpha(f, x, y, 0.1f, rule, out used);
+                a5[g] += FieldColumnUnion.MarchAlpha(f, x, y, 512f, rule, out used);
+            }
+            for (int g = 0; g < 12; g++)
+            {
+                if (n[g] == 0) continue;
+                Console.WriteLine((g == 0 ? "Sc present" : "Cu only bin " + (g - 1) / 10.0) + ": " + n[g] + " columns, map Cu " + F(cuSum[g] / n[g]) + " Sc " + F(scSum[g] / n[g])
+                                  + "; image w 0.1 " + F(a0[g] / n[g]) + ", w 512 " + F(a5[g] / n[g]) + " (rel " + F((a5[g] - a0[g]) / a0[g]) + ")");
+            }
+        }
+
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar): the far image at the table's cover nodes (10/15, 11/15) and between them (0.70), against the
+        // near image at 0.1 / 0.5 / 2 m, on 4000 sample-domain columns (the node interpolation and the near footprint).
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreFarAtNodesAndBetween()
+        {
+            DensityFieldSlice f = Field;
+            var rule = new FieldColumnUnion.Rule
+            {
+                GlobalLvM = (float)CoverUnion.DecorrelationLengthM(SheetW()),
+                HCellM = (Math.Max(f.Types[0].TopM, f.Types[1].TopM) - Math.Min(f.Types[0].BaseM, f.Types[1].BaseM)) / 4f,
+            };
+            var fine = new FieldColumnUnion.Rule { GlobalLvM = rule.GlobalLvM, HCellM = rule.HCellM, NMax = DensityFieldSlice.ThresholdCalFineNMax };
+            float[] before = f.ForcedCover;
+            try
+            {
+                foreach (float cov in new[] { 10f / 15f, 0.7f, 11f / 15f })
+                {
+                    f.ForcedCover = new[] { cov, 0f };
+                    float[] ws = { 0.1f, 0.5f, 2f, 128f, 512f, 2048f };
+                    var a = new double[ws.Length];
+                    var r = new Random(4242);
+                    const int n = 4000;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float x = U(r, 0f, f.SampleDomainM), y = U(r, 0f, f.SampleDomainM);
+                        for (int k = 0; k < ws.Length; k++)
+                        {
+                            int used;
+                            a[k] += FieldColumnUnion.MarchAlpha(f, x, y, ws[k], ws[k] <= 2f ? fine : rule, out used);
+                        }
+                    }
+                    var line = new System.Text.StringBuilder("Cu " + F(cov) + ":");
+                    for (int k = 0; k < ws.Length; k++) line.Append(" w " + ws[k] + " " + F(a[k] / n) + " (thr " + F(f.Types[0].ThresholdCoverOf(cov, ws[k])) + ")");
+                    Console.WriteLine(line.ToString());
+                }
+            }
+            finally
+            {
+                f.ForcedCover = before;
+            }
+        }
+
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar; V8 nadir excess): both types at once (Cu and the deck type forced), the near image (0.5 m) and
+        // the far image (128 m .. 5 km) against the random-overlap union 1 - (1 - Cu)(1 - Sc) (the V8 row's "drawable").
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreTwoTypeUnionAcrossFootprints()
+        {
+            DensityFieldSlice f = Field;
+            var rule = new FieldColumnUnion.Rule
+            {
+                GlobalLvM = (float)CoverUnion.DecorrelationLengthM(SheetW()),
+                HCellM = (Math.Max(f.Types[0].TopM, f.Types[1].TopM) - Math.Min(f.Types[0].BaseM, f.Types[1].BaseM)) / 4f,
+            };
+            var fine = new FieldColumnUnion.Rule { GlobalLvM = rule.GlobalLvM, HCellM = rule.HCellM, NMax = DensityFieldSlice.ThresholdCalFineNMax };
+            float[] before = f.ForcedCover;
+            try
+            {
+                foreach (float[] fc in new[] { new[] { 0.31f, 0.43f }, new[] { 0.5f, 0.6f }, new[] { 0.31f, 0f }, new[] { 0f, 0.43f } })
+                {
+                    f.ForcedCover = fc;
+                    float[] ws = { 0.5f, 128f, 1024f, 5000f };
+                    var a = new double[ws.Length];
+                    var r = new Random(77);
+                    const int n = 2000;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float x = U(r, 0f, f.SampleDomainM), y = U(r, 0f, f.SampleDomainM);
+                        for (int k = 0; k < ws.Length; k++)
+                        {
+                            int used;
+                            a[k] += FieldColumnUnion.MarchAlpha(f, x, y, ws[k], ws[k] <= 2f ? fine : rule, out used);
+                        }
+                    }
+                    var line = new System.Text.StringBuilder("Cu " + F(fc[0]) + " Sc " + F(fc[1]) + ", random union " + F(1 - (1 - fc[0]) * (1 - fc[1])) + ":");
+                    for (int k = 0; k < ws.Length; k++) line.Append(" w " + ws[k] + " " + F(a[k] / n));
+                    Console.WriteLine(line.ToString());
+                }
+            }
+            finally
+            {
+                f.ForcedCover = before;
+            }
+        }
+
+        // gf-pkg-7 DIAGNOSIS (Explore, no bar): the spread of the calibration's near image (fine march at ThresholdLevelW0) over independent
+        // column sets of 1000: on the calibration's domain (8 footprint periods, CalPoint's) and on the sample domain (SampleDomainM).
+        [TestMethod, TestCategory("Explore")]
+        public void ExploreNearImageSpreadByDomain()
+        {
+            DensityFieldSlice f = Field;
+            Console.WriteLine("Foot.PeriodM " + F(f.Foot.PeriodM) + ", SampleDomainM " + F(f.SampleDomainM) + ", FootScale Cu " + F(f.Types[0].FootScale) + " Sc " + F(f.Types[1].FootScale));
+            var fine = new FieldColumnUnion.Rule
+            {
+                GlobalLvM = (float)CoverUnion.DecorrelationLengthM(SheetW()),
+                HCellM = (Math.Max(f.Types[0].TopM, f.Types[1].TopM) - Math.Min(f.Types[0].BaseM, f.Types[1].BaseM)) / 4f,
+                NMax = DensityFieldSlice.ThresholdCalFineNMax,
+            };
+            float[] before = f.ForcedCover;
+            try
+            {
+                foreach (var c in new[] { new { T = 0, C = 0.7f }, new { T = 0, C = 0.6f }, new { T = 1, C = 0.5f } })
+                {
+                    f.ForcedCover = new float[2];
+                    f.ForcedCover[c.T] = c.C;
+                    foreach (bool calDomain in new[] { true, false })
+                    {
+                        float dom = calDomain ? 8f * f.Foot.PeriodM : f.SampleDomainM;
+                        var means = new List<string>();
+                        for (int set = 0; set < 6; set++)
+                        {
+                            double s = 0;
+                            const int n = 1000;
+                            for (int i = 0; i < n; i++)
+                            {
+                                uint seed = 0x54484331u + (uint)c.T + (uint)set * 7919u;
+                                float x = CellularNoise.Hash(seed, i, 0, 0, 1u) * dom, y = CellularNoise.Hash(seed, i, 0, 0, 2u) * dom;
+                                int used;
+                                s += FieldColumnUnion.MarchAlpha(f, x, y, FieldType.ThresholdLevelW0, fine, out used);
+                            }
+                            means.Add(F(s / n));
+                        }
+                        Console.WriteLine(f.Types[c.T].Name + " " + F(c.C) + (calDomain ? " cal domain" : " sample domain") + " (" + F(dom) + " m): near image per set of 1000 (set 0 on the cal domain = the calibration's) "
+                                          + string.Join(" ", means));
+                    }
+                }
+            }
+            finally
+            {
+                f.ForcedCover = before;
+            }
+        }
+
         // The optical reference of a far pixel: the mean alpha of the fine march (2 m footprint, N_max 4096, otherwise the rule's settings) over
         // 2 x 2 sub-columns of the pixel square of side w centred at (x, y).
         internal static double FineOpticalCover(DensityFieldSlice f, float x, float y, float w, FieldColumnUnion.Rule rule)

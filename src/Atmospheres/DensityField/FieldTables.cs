@@ -37,7 +37,8 @@ namespace ReDefinition.Atmospheres.DensityField
     {
         // Bump when CalibrateThreshold, MarchAlpha, CeilingTexels, the field's sampling or the march twin's step rule change in a way no
         // constant shows.
-        internal const int TablesVersion = 2;
+        // 3 (gf-pkg-7): the threshold calibration's near image over ThresholdCalNearColumns and the far fit's control variate.
+        internal const int TablesVersion = 3;
 
         private const uint Magic = 0x54464452u;   // "RDFT"
         private const int FileVersion = 2;
