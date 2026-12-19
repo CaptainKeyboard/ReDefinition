@@ -70,7 +70,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
 
         // Writes every texel (gutter included) from the bracket's O3 blend; ground null: flat ground at groundM.
         internal void Build(FieldI1Keyframe a, FieldI1Keyframe b, double weatherUt, double radiusM, FieldType[] types, float groundM,
-            FieldI1Reader.Ground ground, int maxThreads)
+            FieldI1Reader.Ground ground, int maxThreads, float lvM)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             double dk = b.Ut - a.Ut;
@@ -106,8 +106,51 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             };
             if (maxThreads <= 1) for (int r = 0; r < Faces * G; r++) row(r);
             else Parallel.For(0, Faces * G, new ParallelOptions { MaxDegreeOfParallelism = maxThreads }, row);
+            GlobalRows(a, b, alpha, dtA, dtB, radiusM, lvM);
             Version++;
             Seconds = watch.Elapsed.TotalSeconds;
+        }
+
+        // GF-BUGS-1 item 3 THE PLANET'S COVER ROWS (k20b 20261219-005257 V8: the whole planet from 5 000 km showed a few cloud patches): the
+        // area means over the whole body of this build's bracket and UT: the generator's I1 total cover (every genus), the S0 column cover
+        // of what the field draws (Cu + the deck Sc + St + Ns, OverlapRule.ColumnCover: D-P20-4 draws no mid or high cloud), and the cube's
+        // Cu and deck covers as stored. Over every RowStride-th face texel, weighted by the texel's solid angle on the equal-angle cube
+        // (d Omega ~ (1 + a^2)(1 + b^2) / (1 + a^2 + b^2)^1.5 with a, b the face's tangents).
+        internal const int RowStride = 4;
+        internal double GlobalI1Total = double.NaN, GlobalS0 = double.NaN, GlobalCu = double.NaN, GlobalDeck = double.NaN;
+
+        // the solid angle of face texel (i, j) up to a constant (the equal-angle map's Jacobian)
+        internal static double SolidAngleWeight(int i, int j)
+        {
+            double ta = Math.Tan(Math.PI / 4.0 * Coordinate(i)), tb = Math.Tan(Math.PI / 4.0 * Coordinate(j));
+            return (1.0 + ta * ta) * (1.0 + tb * tb) / Math.Pow(1.0 + ta * ta + tb * tb, 1.5);
+        }
+
+        private void GlobalRows(FieldI1Keyframe a, FieldI1Keyframe b, double alpha, double dtA, double dtB, double radiusM, float lvM)
+        {
+            var amount = new float[I1Layout.Genera];
+            var baseM = new float[I1Layout.Genera];
+            var topM = new float[I1Layout.Genera];
+            double wSum = 0.0, tSum = 0.0, sSum = 0.0, cSum = 0.0, dSum = 0.0;
+            for (int face = 0; face < Faces; face++)
+            for (int j = 1 + RowStride / 2; j <= N; j += RowStride)
+            for (int i = 1 + RowStride / 2; i <= N; i += RowStride)
+            {
+                double w = SolidAngleWeight(i, j);
+                double lat, lon, total, s0, cu, deck;
+                PlaceFrame.LatLonOf(Direction(face, i, j), out lat, out lon);
+                FieldI1Reader.BlendRows(a, b, alpha, dtA, dtB, lat, lon, radiusM, lvM, amount, baseM, topM, out total, out s0, out cu, out deck);
+                int k = ((face * G + j) * G + i) * 4;
+                wSum += w;
+                tSum += w * total;
+                sSum += w * s0;
+                cSum += w * Map[k] / 255.0;
+                dSum += w * Map[k + 1] / 255.0;
+            }
+            GlobalI1Total = tSum / wSum;
+            GlobalS0 = sSum / wSum;
+            GlobalCu = cSum / wSum;
+            GlobalDeck = dSum / wSum;
         }
 
         // The bilinear read of the map's covers (Cu, deck, 0..1) at a body-frame direction (the hardware's filter in double; no 8-bit weight

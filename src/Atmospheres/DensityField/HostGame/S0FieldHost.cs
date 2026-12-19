@@ -712,6 +712,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static bool CoarseReady { get; private set; }
         internal static double CoarseRimDifference { get; private set; } = double.NaN;
         internal static double CoarseBuildSeconds { get; private set; } = double.NaN;
+        // GF-BUGS-1 item 3: the planet's cover rows of the cube shown (FieldCoarseCube.GlobalRows; NaN without a cube) and the accumulated
+        // cloud picture of the last drawn frame (RGBA: colour, a the opacity; the probe's realised cover over the planet's disc)
+        internal static double CoarseGlobalI1Total { get; private set; } = double.NaN;
+        internal static double CoarseGlobalS0 { get; private set; } = double.NaN;
+        internal static double CoarseGlobalCu { get; private set; } = double.NaN;
+        internal static double CoarseGlobalDeck { get; private set; } = double.NaN;
+        internal static RenderTexture AccumulatedColour { get; private set; }
 
         // the star the field is lit by (GameGlobals.StarOf of the home body; D-LIGHT-SRC-1)
         internal static string StarName { get; private set; } = "";
@@ -1020,6 +1027,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
                     renderer.Dispose();
                     renderer = null;
+                    AccumulatedColour = null;
                     if (phase == Phase.Running) phase = Phase.Binding;
                 }
                 wasEnabled = false;
@@ -1247,6 +1255,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            AccumulatedColour = null;
             Say("FAILED: " + why);
         }
 
@@ -1322,6 +1331,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 CoarseReady = renderer.CoarseReady;
                 CoarseRimDifference = feed != null ? feed.CoarseRimDifference : double.NaN;
                 CoarseBuildSeconds = feed != null ? feed.CoarseBuildSeconds : double.NaN;
+                FieldCoarseCube cube = feed != null ? feed.Coarse : null;
+                CoarseGlobalI1Total = cube != null ? cube.GlobalI1Total : double.NaN;
+                CoarseGlobalS0 = cube != null ? cube.GlobalS0 : double.NaN;
+                CoarseGlobalCu = cube != null ? cube.GlobalCu : double.NaN;
+                CoarseGlobalDeck = cube != null ? cube.GlobalDeck : double.NaN;
                 HostFrame f = frameCore.Step(pose);
                 NadirOf(pose, f);
                 Action<HostPose, HostFrame> tap = PoseTap;
@@ -1345,7 +1359,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 renderer.SetTime(pose.RenderUt);
                 renderer.SceneDepthMaxM = DepthMaxM(home);
                 LastPasses = renderer.Frame(cam, f, true, true);
-                if (FieldHostPlan.TouchesScreen(LastPasses)) DrawCount++;
+                if (FieldHostPlan.TouchesScreen(LastPasses))
+                {
+                    DrawCount++;
+                    AccumulatedColour = renderer.AccumulatedColour;
+                }
                 // GF2: the fade's frame (measured one frame later) and state; the sun per place at the camera and the rect's corners
                 prevFadeFrame = renderer.LastFadeWeight > 0f && FieldHostPlan.TouchesScreen(LastPasses);
                 prevFadeSkip = prevMove || FadeMeasurePause;

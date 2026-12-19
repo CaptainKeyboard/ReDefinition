@@ -248,7 +248,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 coarseBackValid = false;
                 if (BuildCoarse && !chart.Stub)
                 {
-                    coarseBack.Build(a, b, weatherUt, chart.Place.RadiusM, field.Types, field.GroundM, ground, threads);
+                    coarseBack.Build(a, b, weatherUt, chart.Place.RadiusM, field.Types, field.GroundM, ground, threads, lvM);
                     coarseBackRim = coarseBack.RimDifference(scratch, chart.Place, CoarseRimM);
                     coarseBackValid = true;
                 }

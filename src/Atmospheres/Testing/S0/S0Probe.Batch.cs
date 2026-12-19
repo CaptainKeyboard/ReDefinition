@@ -108,6 +108,66 @@ namespace ReDefinition.Atmospheres
             yield return ProbeWait.Seconds(1.0);
         }
 
+        // GF-BUGS-1 item 3 THE PLANET'S REALISED COVER (k20b 20261219-005257 V8: a few cloud patches on a planet whose generator cover is
+        // ~0.64): the last drawn frame's accumulated cloud opacity (FieldHostRenderer.AccumulatedColour .a) read back over the home body's
+        // disc (its centre and angular radius on Camera 00, shrunk to 0.98 of the radius off the limb): the mean opacity and the share of
+        // disc pixels with opacity >= 0.5; beside them the cube's planet rows (FieldCoarseCube.GlobalRows): the generator's I1 total cover,
+        // the S0 column cover of what the field draws (Cu + deck), and the cube's Cu and deck means. NaN rows when nothing could be read.
+        private const double PlanetDiscShare = 0.98;
+
+        private IEnumerable<ProbeWait> PlanetCover(string q)
+        {
+            Emit(q + "planet.i1_total", S0FieldHost.CoarseGlobalI1Total);
+            Emit(q + "planet.s0_cu_deck", S0FieldHost.CoarseGlobalS0);
+            Emit(q + "planet.cube_cu", S0FieldHost.CoarseGlobalCu);
+            Emit(q + "planet.cube_deck", S0FieldHost.CoarseGlobalDeck);
+            RenderTexture rt = S0FieldHost.AccumulatedColour;
+            Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            CelestialBody body = GameGlobals.HomeBody;
+            double mean = double.NaN, share = double.NaN;
+            int pixels = 0;
+            if (rt != null && cam != null && body != null)
+            {
+                Vector3 c = cam.WorldToScreenPoint(body.position);
+                double dist = Vector3d.Distance(body.position, cam.transform.position);
+                double ang = System.Math.Asin(System.Math.Min(1.0, body.Radius / dist));
+                double rPx = System.Math.Tan(ang) / System.Math.Tan(0.5 * cam.fieldOfView * System.Math.PI / 180.0) * 0.5 * cam.pixelHeight * PlanetDiscShare;
+                double sx = rt.width / (double)System.Math.Max(1, cam.pixelWidth), sy = rt.height / (double)System.Math.Max(1, cam.pixelHeight);
+                UnityEngine.Rendering.AsyncGPUReadbackRequest req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt);
+                double until = Time.realtimeSinceStartup + 5.0;
+                while (!req.done && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                if (req.done && !req.hasError && c.z > 0f)
+                {
+                    Unity.Collections.NativeArray<ushort> data = req.GetData<ushort>();
+                    double sum = 0.0;
+                    int over = 0;
+                    for (int y = 0; y < rt.height; y++)
+                    {
+                        double dy = (y + 0.5) / sy - c.y;
+                        for (int x = 0; x < rt.width; x++)
+                        {
+                            double dx = (x + 0.5) / sx - c.x;
+                            if (dx * dx + dy * dy > rPx * rPx) continue;
+                            float a = Mathf.HalfToFloat(data[(y * rt.width + x) * 4 + 3]);
+                            if (!(a >= 0f)) a = 0f;
+                            a = Mathf.Min(a, 1f);
+                            sum += a;
+                            if (a >= 0.5f) over++;
+                            pixels++;
+                        }
+                    }
+                    if (pixels > 0)
+                    {
+                        mean = sum / pixels;
+                        share = over / (double)pixels;
+                    }
+                }
+            }
+            Emit(q + "planet.disc_pixels", pixels);
+            Emit(q + "planet.realised_mean_opacity", mean);
+            Emit(q + "planet.realised_share_a50", share);
+        }
+
         private IEnumerable<ProbeWait> SwitchCompare(S0Cell cell, S0View view, string p)
         {
             if (!hostDrawing)
@@ -167,6 +227,11 @@ namespace ReDefinition.Atmospheres
                     Summary(q + "frame", frame);
                     Emit(q + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
                     FrameTail(q, list);
+                    // GF-BUGS-1 item 3: the whole planet's realised cover against the generator's at V8
+                    if (cell.Id.StartsWith("gf3.v8", System.StringComparison.Ordinal))
+                    {
+                        foreach (ProbeWait w in PlanetCover(q)) yield return w;
+                    }
                     foreach (ProbeWait w in Picture(p, s)) yield return w;
                 }
             }

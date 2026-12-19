@@ -76,6 +76,35 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.IsTrue(worstEdge < 0.004, "face edges " + worstEdge);
         }
 
+        // GF-BUGS-1 item 3: the planet rows' area weight (FieldCoarseCube.SolidAngleWeight over every RowStride-th face texel) gives the
+        // sphere's means: z^2 averages 1/3 and a polar cap above 60 deg latitude holds (1 - sin 60) / 2 of the sphere; unweighted texels
+        // would over-count the faces' corners
+        [TestMethod]
+        public void ThePlanetRowsWeighTheCubeTexelsByTheirSolidAngle()
+        {
+            double w = 0.0, z2 = 0.0, cap = 0.0, capFlat = 0.0;
+            int n = 0;
+            for (int f = 0; f < FieldCoarseCube.Faces; f++)
+            for (int j = 1 + FieldCoarseCube.RowStride / 2; j <= FieldCoarseCube.N; j += FieldCoarseCube.RowStride)
+            for (int i = 1 + FieldCoarseCube.RowStride / 2; i <= FieldCoarseCube.N; i += FieldCoarseCube.RowStride)
+            {
+                Double3 d = FieldCoarseCube.Direction(f, i, j);
+                double a = FieldCoarseCube.SolidAngleWeight(i, j);
+                w += a;
+                z2 += a * d.Z * d.Z;
+                if (d.Z > Math.Sin(Math.PI / 3.0))
+                {
+                    cap += a;
+                    capFlat += 1.0;
+                }
+                n++;
+            }
+            Console.WriteLine("planet rows: mean z^2 " + (z2 / w).ToString("0.00000") + ", cap share " + (cap / w).ToString("0.00000") + " (unweighted "
+                              + (capFlat / n).ToString("0.00000") + ")");
+            Assert.AreEqual(1.0 / 3.0, z2 / w, 1e-3);
+            Assert.AreEqual((1.0 - Math.Sin(Math.PI / 3.0)) / 2.0, cap / w, 2e-3);
+        }
+
         // DESIGN 4 GF3 Done: mean |chart - cube| in the rim < 2/255 for a chart filled from the same field (an anchor chart off the faces'
         // axes, Kerbin)
         [TestMethod]
