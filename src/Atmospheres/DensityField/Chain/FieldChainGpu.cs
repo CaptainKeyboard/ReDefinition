@@ -93,30 +93,43 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             // (t - t_A) and (t_B - t) reduced in double (P2-v4 6), within the bracket
             bakeBlend = new Vector4((float)alpha, (float)(alpha * dk), (float)((1.0 - alpha) * dk), (float)radiusM);
             bakeUt = t;
+            bakeTa = ta;
+            bakeTb = tb;
             bakeSlice = 0;
+            bakeRow = 0;
         }
 
-        // ONE dispatch of the bake (a face); the last one generates the back pair's mips and swaps. False: nothing to do.
-        internal bool Step()
+        // the keyframe UTs of the bake in progress (NaN: none) and of the front pair
+        private double bakeTa = double.NaN, bakeTb = double.NaN;
+        internal double BakeKeyA { get { return bakeSlice >= 0 ? bakeTa : double.NaN; } }
+        internal double BakeKeyB { get { return bakeSlice >= 0 ? bakeTb : double.NaN; } }
+        internal ComputeBuffer BakeBufferA { get { return bakeA; } }
+        internal ComputeBuffer BakeBufferB { get { return bakeB; } }
+        internal double FrontKeyA { get; private set; } = double.NaN;
+        internal double FrontKeyB { get; private set; } = double.NaN;
+
+        // GPF-1 item 3 (D-GF-18 (2)): the bake's rows done on the current face (bands of rows per dispatch)
+        private int bakeRow;
+
+        // the output texels still to bake (the host's budget rows)
+        internal long TexelsLeft { get { return bakeSlice < 0 ? 0 : ((long)(Slices - bakeSlice) * Size - bakeRow) * Size; } }
+
+        // ONE dispatch of the bake: at most maxRows rows (rounded up to the group height) of the current face (int.MaxValue: the rest of the
+        // face); the last one generates the back pair's mips and swaps. False: nothing to do.
+        internal bool Step(int maxRows = int.MaxValue)
         {
             if (bakeSlice < 0) return false;
+            long want = Math.Max(Group, ((long)Math.Max(maxRows, 1) + Group - 1) / Group * Group);
+            int rows = (int)Math.Min(want, Size - bakeRow);
             cb.Clear();
             if (BeforeDispatch != null) BeforeDispatch(cb);
-            grid[0] = bakeN;
-            grid[1] = Size;
-            grid[2] = N;
-            grid[3] = FieldChainBake.Gutter;
-            cb.SetComputeIntParams(cs, IdGrid, grid);
-            face[0] = bakeSlice;
-            cb.SetComputeIntParams(cs, IdFace, face);
-            cb.SetComputeVectorParam(cs, IdBlend, bakeBlend);
-            cb.SetComputeBufferParam(cs, kernel, IdA, bakeA);
-            cb.SetComputeBufferParam(cs, kernel, IdB, bakeB);
-            cb.SetComputeTextureParam(cs, kernel, IdCover, coverBack, 0);
-            cb.SetComputeTextureParam(cs, kernel, IdHeight, heightBack, 0);
-            int groups = (Size + Group - 1) / Group;
-            cb.DispatchCompute(cs, kernel, groups, groups, 1);
-            bakeSlice++;
+            Record(cb, bakeA, bakeB, bakeN, bakeBlend, bakeSlice, bakeRow, rows);
+            bakeRow += rows;
+            if (bakeRow >= Size)
+            {
+                bakeRow = 0;
+                bakeSlice++;
+            }
             if (bakeSlice >= Slices)
             {
                 cb.GenerateMips(coverBack);
@@ -130,11 +143,46 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 Swap(ref heightFront, ref heightBack);
                 FrontUt = bakeUt;
                 FrontAlpha = bakeBlend.x;
+                FrontKeyA = bakeTa;
+                FrontKeyB = bakeTb;
                 Bakes++;
                 bakeSlice = -1;
                 bakeA = bakeB = null;
             }
             return true;
+        }
+
+        private void Record(CommandBuffer c, ComputeBuffer a, ComputeBuffer b, int sourceN, Vector4 blend, int slice, int row0, int rows)
+        {
+            grid[0] = sourceN;
+            grid[1] = Size;
+            grid[2] = N;
+            grid[3] = FieldChainBake.Gutter;
+            c.SetComputeIntParams(cs, IdGrid, grid);
+            face[0] = slice;
+            face[1] = row0;
+            face[2] = rows;
+            face[3] = 0;
+            c.SetComputeIntParams(cs, IdFace, face);
+            c.SetComputeVectorParam(cs, IdBlend, blend);
+            c.SetComputeBufferParam(cs, kernel, IdA, a);
+            c.SetComputeBufferParam(cs, kernel, IdB, b);
+            c.SetComputeTextureParam(cs, kernel, IdCover, coverBack, 0);
+            c.SetComputeTextureParam(cs, kernel, IdHeight, heightBack, 0);
+            c.DispatchCompute(cs, kernel, (Size + Group - 1) / Group, (rows + Group - 1) / Group, 1);
+        }
+
+        // D-GF-18 (2) THE WARM-UP at bind: one group of the kernel on a zero 2^2 cube into the back pair (rewritten by every bake before it
+        // swaps), so the kernel's first-dispatch compile (243 ms measured) happens at bind and not in a play frame
+        internal void WarmUp()
+        {
+            using (var zero = new ComputeBuffer(6 * 2 * 2, FieldChainState.Bytes))
+            {
+                zero.SetData(new uint[6 * 2 * 2 * 4]);
+                cb.Clear();
+                Record(cb, zero, zero, 2, new Vector4(0f, 0f, 0f, 1f), 0, 0, Group);
+                Graphics.ExecuteCommandBuffer(cb);
+            }
         }
 
         private static void Swap(ref RenderTexture x, ref RenderTexture y)
@@ -148,6 +196,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal void Reset()
         {
             bakeSlice = -1;
+            bakeRow = 0;
             bakeA = bakeB = null;
         }
 

@@ -1,6 +1,6 @@
 // GPF-1 item 2 THE WEATHER CHAIN'S BAKE (DESIGN-GPU-FIELD rev 2 3.1, 7.2; D-GF-17 the L0Cube frame). Host: src/Atmospheres/DensityField/
 // Chain/FieldChainGpu.cs. CPU twin (the oracle): FieldChainBake.cs (double, FieldI1Reader's O3 blend and L0CubeSampler's ghost reads).
-//   ChainBake  item = output texel (i, j) of face z of the chain's level 0 (_ChainGrid.y texels a side: N interior + 2 x gutter): the
+//   ChainBake  item = output texel (i, j) of a band of rows of face z of the chain's level 0 (_ChainGrid.y texels a side: N interior + 2 x gutter): the
 //              texel's direction on the face's equal-angle plane continued past the edges into the gutter (L0Cube frame: y the north pole,
 //              x lat 0 / lon 0, z lat 0 / lon +90), its latitude and longitude, and THE ADVECTED BLEND of the two packed keyframes
 //              (FieldChainState) at the weather UT (bidirectional motion-compensated interpolation, 7.2 = P2-v4 6's O3 rule):
@@ -25,7 +25,7 @@ StructuredBuffer<uint4> _ChainB;
 int4 _ChainGrid;
 // x a = (t - t_A) / (t_B - t_A), y dtA = t - t_A (s), z dtB = t_B - t (s), w the body radius (m)
 float4 _ChainBlend;
-// x the face this dispatch bakes (one face per dispatch: the host's slices)
+// x the face this dispatch bakes, y its first output row, z its rows (a band of the face per dispatch: the host's slices), w 0
 int4 _ChainFace;
 RWTexture2DArray<float4> _ChainCover;
 RWTexture2DArray<float4> _ChainHeight;
@@ -114,49 +114,104 @@ ChainTexel ChainTexelAt(bool second, int face, int row, int col, int n)
     return ChainLerp(ChainLerp(v00, v10, fx), ChainLerp(v01, v11, fx), fy);
 }
 
-// the bilinear read of a keyframe at a direction (twin L0CubeSampler.BilinearDir)
+// the bilinear read of a keyframe at located texel coordinates (twin L0CubeSampler.BilinearDir). GPF-1 item 3 (D-GF-18 (2)): the 2 x 2
+// texels inside the face (all but the edge ring) are four direct loads; only a cell that reaches past the face takes the ghost reads.
+ChainTexel ChainSampleAt(bool second, int face, float gx, float gy, int n)
+{
+    int i0 = (int)floor(gx), j0 = (int)floor(gy);
+    float fx = gx - i0, fy = gy - j0;
+    ChainTexel v00, v10, v01, v11;
+    [branch]
+    if (i0 >= 0 && j0 >= 0 && i0 < n - 1 && j0 < n - 1)
+    {
+        uint t = (uint)((face * n + j0) * n + i0);
+        v00 = ChainUnpack(second ? _ChainB[t] : _ChainA[t]);
+        v10 = ChainUnpack(second ? _ChainB[t + 1] : _ChainA[t + 1]);
+        v01 = ChainUnpack(second ? _ChainB[t + n] : _ChainA[t + n]);
+        v11 = ChainUnpack(second ? _ChainB[t + n + 1] : _ChainA[t + n + 1]);
+    }
+    else
+    {
+        v00 = ChainTexelAt(second, face, j0, i0, n);
+        v10 = ChainTexelAt(second, face, j0, i0 + 1, n);
+        v01 = ChainTexelAt(second, face, j0 + 1, i0, n);
+        v11 = ChainTexelAt(second, face, j0 + 1, i0 + 1, n);
+    }
+    return ChainLerp(ChainLerp(v00, v10, fx), ChainLerp(v01, v11, fx), fy);
+}
+
+// the pattern velocity (u_p, v_p) alone at located texel coordinates (the same bilinear; only the w word unpacked on the fast path)
+float2 ChainVelocityAt(bool second, int face, float gx, float gy, int n)
+{
+    int i0 = (int)floor(gx), j0 = (int)floor(gy);
+    float fx = gx - i0, fy = gy - j0;
+    [branch]
+    if (i0 >= 0 && j0 >= 0 && i0 < n - 1 && j0 < n - 1)
+    {
+        uint t = (uint)((face * n + j0) * n + i0);
+        uint w00 = second ? _ChainB[t].w : _ChainA[t].w, w10 = second ? _ChainB[t + 1].w : _ChainA[t + 1].w;
+        uint w01 = second ? _ChainB[t + n].w : _ChainA[t + n].w, w11 = second ? _ChainB[t + n + 1].w : _ChainA[t + n + 1].w;
+        float2 v00 = float2(ChainHalf(w00), ChainHalf(w00 >> 16)), v10 = float2(ChainHalf(w10), ChainHalf(w10 >> 16));
+        float2 v01 = float2(ChainHalf(w01), ChainHalf(w01 >> 16)), v11 = float2(ChainHalf(w11), ChainHalf(w11 >> 16));
+        return lerp(lerp(v00, v10, fx), lerp(v01, v11, fx), fy);
+    }
+    ChainTexel s = ChainSampleAt(second, face, gx, gy, n);
+    return float2(s.up, s.vp);
+}
+
+// the unit direction of (lat, lon) rad (the twin's read direction; FieldChainBake.Read)
+float3 ChainDirOf(float lat, float lon)
+{
+    float sp, cp, sl, cl;
+    sincos(lat, sp, cp);
+    sincos(lon, sl, cl);
+    return float3(cp * cl, sp, cp * sl);
+}
+
 ChainTexel ChainSample(bool second, float3 d)
 {
     int n = _ChainGrid.x;
     int face;
     float gx, gy;
     ChainLocate(d, n, face, gx, gy);
-    int i0 = (int)floor(gx), j0 = (int)floor(gy);
-    float fx = gx - i0, fy = gy - j0;
-    ChainTexel v00 = ChainTexelAt(second, face, j0, i0, n), v10 = ChainTexelAt(second, face, j0, i0 + 1, n);
-    ChainTexel v01 = ChainTexelAt(second, face, j0 + 1, i0, n), v11 = ChainTexelAt(second, face, j0 + 1, i0 + 1, n);
-    return ChainLerp(ChainLerp(v00, v10, fx), ChainLerp(v01, v11, fx), fy);
+    return ChainSampleAt(second, face, gx, gy, n);
 }
 
-float3 ChainDir(float lat, float lon)
+// keyframe k's value at (lat, lon) moved by its own pattern velocity uv over dt (s; FieldI1Reader.Shift); c = max(1e-6, cos lat)
+ChainTexel ChainShifted(bool second, float lat, float lon, float c, float2 uv, float dt)
 {
-    return float3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
-}
-
-// keyframe k's value at (lat, lon) moved by its own pattern velocity over dt (s; FieldI1Reader.Shift)
-ChainTexel ChainShifted(bool second, float lat, float lon, float dt)
-{
-    ChainTexel at = ChainSample(second, ChainDir(lat, lon));
     float r = _ChainBlend.w;
-    float c = max(1e-6, cos(lat));
-    float lat2 = clamp(lat + at.vp * dt / r, -0.5 * RDF_PI, 0.5 * RDF_PI);
-    float lon2 = lon + at.up * dt / (r * c);
-    return ChainSample(second, ChainDir(lat2, lon2));
+    float lat2 = clamp(lat + uv.y * dt / r, -0.5 * RDF_PI, 0.5 * RDF_PI);
+    float lon2 = lon + uv.x * dt / (r * c);
+    float s2, c2, sl, cl;
+    sincos(lat2, s2, c2);
+    sincos(lon2, sl, cl);
+    return ChainSample(second, float3(c2 * cl, s2, c2 * sl));
 }
 
 [numthreads(8, 8, 1)]
 void ChainBake(uint3 id : SV_DispatchThreadID)
 {
     int g = _ChainGrid.y;
-    if ((int)id.x >= g || (int)id.y >= g) return;
-    int face = _ChainFace.x, nOut = _ChainGrid.z, gut = _ChainGrid.w;
-    uint3 at = uint3(id.x, id.y, (uint)face);
+    // GPF-1 item 3 (D-GF-18 (2)) THE SLICE: rows _ChainFace.y .. _ChainFace.y + _ChainFace.z - 1 of the face (one band per dispatch)
+    uint row = id.y + (uint)_ChainFace.y;
+    if ((int)id.x >= g || (int)row >= g || (int)id.y >= _ChainFace.z) return;
+    int face = _ChainFace.x, nOut = _ChainGrid.z, gut = _ChainGrid.w, n = _ChainGrid.x;
+    uint3 at = uint3(id.x, row, (uint)face);
     // the equal-angle coordinate of the output texel, continued into the gutter
-    float u = ((int)id.x - gut + 0.5) / nOut * 2.0 - 1.0, v = ((int)id.y - gut + 0.5) / nOut * 2.0 - 1.0;
+    float u = ((int)id.x - gut + 0.5) / nOut * 2.0 - 1.0, v = ((int)row - gut + 0.5) / nOut * 2.0 - 1.0;
     float3 d = normalize(CH_N[face] + tan(RDF_PI / 4.0 * u) * CH_E1[face] + tan(RDF_PI / 4.0 * v) * CH_E2[face]);
     float lat = RdfAtan2(d.y, sqrt(d.x * d.x + d.z * d.z)), lon = RdfAtan2(d.z, d.x);
-    ChainTexel a = ChainShifted(false, lat, lon, -_ChainBlend.y);
-    ChainTexel b = ChainShifted(true, lat, lon, _ChainBlend.z);
+    // SHARED DIRECTION MATH: the texel's own place is located once and both keyframes' velocities are read there (the first read of
+    // FieldI1Reader.Shift; same direction for A and B), then each keyframe is read once at its shifted place
+    float3 dr = ChainDirOf(lat, lon);
+    int f0;
+    float gx, gy;
+    ChainLocate(dr, n, f0, gx, gy);
+    float2 uvA = ChainVelocityAt(false, f0, gx, gy, n), uvB = ChainVelocityAt(true, f0, gx, gy, n);
+    float c = max(1e-6, cos(lat));
+    ChainTexel a = ChainShifted(false, lat, lon, c, uvA, -_ChainBlend.y);
+    ChainTexel b = ChainShifted(true, lat, lon, c, uvB, _ChainBlend.z);
     ChainTexel o = ChainLerp(a, b, _ChainBlend.x);
     float cu = saturate(o.cu), deck = saturate(o.deck);
     _ChainCover[at] = float4(cu, deck, saturate(o.total), max(o.precip, 0.0));

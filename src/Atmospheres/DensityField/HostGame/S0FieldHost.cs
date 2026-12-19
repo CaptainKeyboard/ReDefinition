@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.I1Input;
 using ReDefinition.Atmospheres.Moisture;
 using ReDefinition.Atmospheres.Regime;
@@ -322,8 +323,135 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Say("on, rebinding to " + next.bodyName);
         }
 
+        // GPF-1 item 3 (a) THE WEATHER CHAIN (FieldChainFeed / FieldChainGpu; DESIGN-GPU-FIELD rev 3 2, 7.2; D-GF-18 (2)): made with the
+        // generator (its kernel warmed up at once), fed every frame from the bracket the field reads - the full classes' packed keyframes
+        // (RegimeI1Gpu.Packed), else the warp tier's packed states on its grid (WarpTierGpu.PackedOf) under FieldI1Feed's lag rule - and
+        // rebaked only when that bracket or the shown UT moved on, in bands of <= 0.1 ms within the frame budget ChainBudgetMs. Released with
+        // the generator (a rebind binds another body's radius).
+        private FieldChainFeed chain;
+        private bool chainTried;
+        internal static string ChainStatus { get; private set; } = "off";
+        internal static int ChainBakes { get; private set; }
+        internal static int ChainBakesStarted { get; private set; }
+        internal static int ChainDispatches { get; private set; }
+        internal static bool ChainReadsWarpTier { get; private set; }
+        internal static double ChainFrontUt { get; private set; } = double.NaN;
+        internal static double ChainLastSwapLagS { get; private set; } = double.NaN;
+        internal static double ChainLastDispatchMs { get; private set; } = double.NaN;
+        internal static double ChainBudgetMsLast { get; private set; } = double.NaN;
+        // [CLAUDE] D-GF-15 / D-GF-12 (3): the producers' cap b_gen; the frame window the headroom is measured over (frames); the frame-time
+        // target (20 ms = 50 fps, D-FPS-8) and the reserve (0 until GPF-1's step (4) fixes it from the measured saver surplus)
+        internal const double ChainBGenMs = 0.5, FrameTargetMs = 20.0;
+        internal static double ChainReserveMs = 0.0;
+        private const int HeadroomFrames = 60;
+        private readonly double[] frameMs = new double[HeadroomFrames], frameMsSorted = new double[HeadroomFrames];
+        private int frameMsCount, frameMsAt;
+
+        internal FieldChainGpu Chain { get { return chain != null ? chain.Gpu : null; } }
+
+        private void RunChain()
+        {
+            if (generator == null || !TimeService.Running) return;
+            if (chain == null)
+            {
+                if (chainTried) return;
+                chainTried = true;
+                string e;
+                ComputeShader cs = AtmosphereShaders.GetCompute(FieldChainGpu.ComputeName, out e);
+                if (cs == null)
+                {
+                    SayChain("not started: " + e);
+                    return;
+                }
+                try
+                {
+                    chain = new FieldChainFeed(cs, L0Cube.N, home.Radius);
+                    SayChain("started (VRAM " + (chain.Gpu.Bytes / 1048576.0).ToString("0") + " MB)");
+                }
+                catch (Exception ex)
+                {
+                    chain = null;
+                    SayChain("failed to start: " + ex.GetType().Name + ": " + ex.Message);
+                }
+                return;
+            }
+            try
+            {
+                TimeRecord t = TimeService.Current;
+                ComputeBuffer a = null, b = null;
+                int n = L0Cube.N, ba, bb;
+                double ta = 0.0, tb = 0.0, alpha, lag;
+                bool tier = false;
+                if (generator.TryBracket(t.WeatherUt, out ba, out bb, out alpha))
+                {
+                    a = generator.Regime.Packed(ba);
+                    b = generator.Regime.Packed(bb);
+                    ta = generator.KeyUtOf(ba);
+                    tb = generator.KeyUtOf(bb);
+                }
+                else if (warpTier != null && warpTier.TryBracket(t.WeatherUt, out ba, out bb, out alpha, out lag)
+                                          && lag <= FieldI1Feed.MaxWarpLagStrides * warpTier.Plan.StrideS)
+                {
+                    a = warpTier.Gpu.PackedOf(ba);
+                    b = warpTier.Gpu.PackedOf(bb);
+                    n = warpTier.Gpu.GridN;
+                    ta = warpTier.KeyUtOf(ba);
+                    tb = warpTier.KeyUtOf(bb);
+                    tier = true;
+                }
+                double budget = ChainBudgetMs();
+                ChainBudgetMsLast = budget;
+                chain.Frame(a, b, n, ta, tb, t.WeatherUt, t.Rate, Time.unscaledDeltaTime, budget);
+                if (a != null) ChainReadsWarpTier = tier;
+                ChainBakes = chain.Gpu.Bakes;
+                ChainBakesStarted = chain.BakesStarted;
+                ChainDispatches = chain.Dispatches;
+                ChainFrontUt = chain.Gpu.FrontUt;
+                ChainLastSwapLagS = chain.LastSwapLagS;
+                ChainLastDispatchMs = chain.LastDispatchMs;
+            }
+            catch (Exception e)
+            {
+                SayChain("stopped: " + e.GetType().Name + ": " + e.Message);
+                chain.Dispose();
+                chain = null;
+            }
+        }
+
+        // D-GF-15 THE PRODUCERS' FRAME BUDGET: min(b_gen, the measured headroom to 20 ms) + the reserve; the headroom from the p95 of the last
+        // HeadroomFrames frames' real time (a frame window, never one frame)
+        private double ChainBudgetMs()
+        {
+            frameMs[frameMsAt] = Time.unscaledDeltaTime * 1000.0;
+            frameMsAt = (frameMsAt + 1) % HeadroomFrames;
+            if (frameMsCount < HeadroomFrames) frameMsCount++;
+            Array.Copy(frameMs, frameMsSorted, frameMsCount);
+            Array.Sort(frameMsSorted, 0, frameMsCount);
+            double p95 = frameMsSorted[Math.Min(frameMsCount - 1, (int)Math.Ceiling(0.95 * frameMsCount) - 1)];
+            return Math.Max(0.0, Math.Min(ChainBGenMs, FrameTargetMs - p95)) + ChainReserveMs;
+        }
+
+        private static void SayChain(string status)
+        {
+            if (status == ChainStatus) return;
+            ChainStatus = status;
+            Debug.Log("[ReDefinition] S0 field host: weather chain " + status);
+        }
+
+        private void StopChain()
+        {
+            if (chain != null)
+            {
+                chain.Dispose();
+                SayChain("off");
+            }
+            chain = null;
+            chainTried = false;
+        }
+
         private void StopGenerator()
         {
+            StopChain();
             if (warpTier != null)
             {
                 warpTier.Dispose();
@@ -1349,6 +1477,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 RunGenerator();
                 RunFeed();
+                RunChain();
             }
             BufferAttached = renderer != null && renderer.Attached;
         }
