@@ -121,6 +121,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal int Stages { get { return stages; } }
         internal int OrdinaryFrames { get { return ordinaries; } }
 
+        // code check F1: frames of the test DLL's own work left out of the window (count only)
+        internal int ProbeFramesExcluded { get; private set; }
+
+        internal void ProbeFrameExcluded()
+        {
+            ProbeFramesExcluded++;
+        }
+
+        // code check F3: a window with fewer ordinary frames than this makes its p99 the longest single frame; such a record keeps the
+        // floor bar (source "floor"). [CLAUDE] 100: the 4 s window holds >= 200 frames at the 50 fps floor
+        internal const int WindowMinFrames = 100;
+
         // An ordinary frame (not applied, not after an applied one, not staging) of length ms ended at Stopwatch time timeS.
         internal void Ordinary(double timeS, double ms)
         {
@@ -156,8 +168,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             r.WindowP99Ms = P99(windowScratch);
             r.WindowResolved = true;
             if (r.Cell != Outside) return;
-            r.BarMs = BarOf(r.WindowP99Ms);
-            r.BarSource = r.WindowP99Ms > FloorMs ? BarWindow : BarFloor;
+            bool enough = r.WindowFrames >= WindowMinFrames;
+            r.BarMs = enough ? BarOf(r.WindowP99Ms) : FloorMs;
+            r.BarSource = enough && r.WindowP99Ms > FloorMs ? BarWindow : BarFloor;
         }
 
         // p99 by nearest rank (G0UnitTable.Quantile: sorted[floor(0.99 n)]); NaN for no frames. Sorts the list.
@@ -175,6 +188,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             stages = 0;
             ordinaries = 0;
             resolvedUpTo = 0;
+            ProbeFramesExcluded = 0;
             awaitingMs = null;
             awaitingAfter = null;
             Applies = 0;

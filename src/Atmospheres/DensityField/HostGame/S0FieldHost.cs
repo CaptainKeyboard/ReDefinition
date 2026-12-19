@@ -633,7 +633,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (!prevApplied && !prevAfter && !prevStaged)
             {
                 double now = StopwatchSeconds();
-                ApplyLog.Ordinary(now, Time.unscaledDeltaTime * 1000.0);
+                // code check F1: the test DLL's own work frames (placements, warp exits, pictures) are no ordinary frames of the game:
+                // they never enter the pose p99 either, and their ~100 ms would lift the window bar over a real field stall
+                if (Time.frameCount - 1 <= ProbeActionUntilFrame) ApplyLog.ProbeFrameExcluded();
+                else ApplyLog.Ordinary(now, Time.unscaledDeltaTime * 1000.0);
                 ApplyLog.ResolveWindows(now);
                 return;
             }

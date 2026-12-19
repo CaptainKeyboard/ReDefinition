@@ -927,6 +927,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the stage's calls until Ready (the slices and the lift step), valid while staging
         internal int StageSteps { get { return mapSteps + vertSteps + 1; } }
 
+        // gf-pkg-6 code check F2: the stage's calls left until Ready (0 when not staging or Ready)
+        internal int StageStepsLeft { get { return Staging ? Math.Max(0, StageSteps - stageStep) : 0; } }
+
         // the back set's and the slice textures' bytes on the GPU (the double buffer's extra VRAM; 0 before the bind)
         internal long BackSetBytes
         {

@@ -524,7 +524,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (applied) lastApplyFrameNo = frameNo;
             // gf-pkg-6 fix 1: the readback piece Frame left to this call goes out now unless this frame applied a change (or is the
             // frame after one); else it waits for the frame after the swap's two
-            if (chunkDue && !applied && !InSwapWindow) IssueDueChunk();
+            // code check F2: a piece's ~2 MB copy lands in its callback 1-3 frames later, so none goes out while a staged set is held
+            // Ready or within the last ReadbackSwapLead staging steps (the copy would land in the swap's two frames)
+            bool nearSwap = step == ApplyStep.Held || step == ApplyStep.Staged && renderer != null && renderer.StageStepsLeft <= ReadbackSwapLead;
+            if (chunkDue && !applied && !InSwapWindow && !nearSwap) IssueDueChunk();
             chunkDue = false;
             return step;
         }
@@ -607,6 +610,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // a build is finished and its change is pending: this frame's ApplyFrame may swap it in
         private bool SwapMayCome { get { return jobDone && applyPending; } }
+
+        // [CLAUDE] 3: AsyncGPUReadback callbacks arrive 1-3 frames after the request (GF-PKG-6-DFPS9-CODE-CHECK F2)
+        internal const int ReadbackSwapLead = 3;
 
         private void IssueDueChunk()
         {

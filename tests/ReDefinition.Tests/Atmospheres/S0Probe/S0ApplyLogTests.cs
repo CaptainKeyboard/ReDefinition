@@ -62,6 +62,24 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(1, log.OverBar);
         }
 
+        // code check F3: a window with fewer than WindowMinFrames ordinary frames (a long hitch stretch) keeps the floor bar
+        [TestMethod]
+        public void AThinWindowKeepsTheFloorBar()
+        {
+            var log = new S0ApplyLog();
+            for (int i = 0; i < 40; i++) log.Ordinary(8.0 + 0.05 * i, 30.0);
+            log.Applied(10.0, 200, 30, .3, 600, " swap");
+            log.FrameLength(25.0);
+            log.FrameLength(25.0);
+            for (int i = 0; i < 40; i++) log.Ordinary(10.1 + 0.05 * i, 30.0);
+            log.ResolveWindows(12.5);
+            S0ApplyLog.Record r = log.Records[0];
+            Assert.IsTrue(r.WindowFrames < S0ApplyLog.WindowMinFrames);
+            Assert.AreEqual(Floor, r.BarMs, 1e-9);
+            Assert.AreEqual(S0ApplyLog.BarFloor, r.BarSource);
+            Assert.IsTrue(r.Over);
+        }
+
         // the ring's frames far from the apply do not count; the end of the run resolves the last applies with the frames there are
         [TestMethod]
         public void TheWindowIsTwoSecondsEachSideAndTheEndResolvesTheRest()

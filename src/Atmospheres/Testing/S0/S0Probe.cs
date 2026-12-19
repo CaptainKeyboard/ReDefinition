@@ -915,6 +915,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "field_i1_apply_cpu_ms_max", S0FieldHost.FieldI1ApplyCpuMsMax);
             Emit(p + "field_i1_one_frame_applies", S0FieldHost.FieldI1OneFrameApplies);
             Emit(p + "field_i1_map_flips", S0FieldHost.FieldI1MapFlips);
+            Emit(p + "field_i1_probe_frames_excluded", S0FieldHost.ApplyLog.ProbeFramesExcluded);
             // GF-PKG-3 item 2: the frames a ready swap waited for a calm frame (after a game hitch) and for the test DLL's own work
             Emit(p + "field_i1_hitch_hold_frames", S0FieldHost.HitchHoldFrames);
             Emit(p + "field_i1_probe_hold_frames", S0FieldHost.ProbeHoldFrames);
