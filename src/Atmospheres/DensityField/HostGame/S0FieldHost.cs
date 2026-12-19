@@ -672,7 +672,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF-PKG-2 item 3: the swap waits while the W-state blend runs
                 // GF-PKG-3 item 2: and while the frame before was a hitch or the test DLL works (S0ApplyLog.HitchHold / ProbeHold, bounded)
                 bool blendHold = renderer.CoarseBlendBusy;
-                bool hitchHold = S0ApplyLog.HitchHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
+                bool hitchHold = S0ApplyLog.SwapHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
                 bool probeHold = S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, probeHeldRow);
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, blendHold || hitchHold || probeHold);
                 // check F10: only the frames a ready change really waited

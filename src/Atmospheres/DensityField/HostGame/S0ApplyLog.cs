@@ -35,6 +35,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return previousFrameMs > FloorMs && heldFrames < HitchHoldMaxFrames;
         }
 
+        // gf-pkg-5 (k20 20261219 #59: a swap's frame 20.17 ms after an 18.58 ms frame, field work 0.70 ms, outside every pose window): the
+        // swap also waits while the frame before leaves no room for the swap's own work under the floor (bounded as HitchHold). [CLAUDE]
+        // 1.5 ms: the measured swap CPU 0.70 ms plus the frame-to-frame jitter seen in the near-floor views (~0.8 ms)
+        internal const double SwapHeadroomMs = 1.5;
+
+        internal static bool SwapHold(double previousFrameMs, int heldFrames)
+        {
+            return previousFrameMs + SwapHeadroomMs > FloorMs && heldFrames < HitchHoldMaxFrames;
+        }
+
         // The test DLL's own work (pictures, placements: S0FieldHost.ProbeActionUntilFrame) holds a ready swap the same way, bounded by
         // ProbeHoldMaxFrames in a row (a marker left set by a failed probe step never stops the field). [CLAUDE] 6 000 frames: above the
         // longest placement (hold wait <= 30 s + 4 s at >= 100 fps)
