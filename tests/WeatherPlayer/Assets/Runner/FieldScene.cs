@@ -788,8 +788,10 @@ namespace ReDefinition.WeatherPlayer
             cs.SetVector("_FsVertInfo", vertInfo);
             cs.SetVector("_FsLiftInfo", liftInfo);
             // GF3: the coarse far level is the game host's; the player binds its stand-ins with the level off
-            ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BindCoarseStandIns(cs,
-                new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount }, owned);
+            // gf-pkg-6: per kernel on its own asset (FieldShaders holds the product and the form-knob compute; the call took one
+            // ComputeShader and broke the player's build)
+            foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
+                ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BindCoarseStandIns(cs.Of(kern), new[] { cs.Index(kern) }, owned);
 
             int nt = f.Types.Length;
             var layer = new Vector4[nt];

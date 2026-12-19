@@ -541,6 +541,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double FieldI1StageCpuMsMax { get; private set; } = double.NaN;
         internal static double FieldI1ApplyCpuMsMax { get; private set; } = double.NaN;
         internal static int FieldI1OneFrameApplies { get; private set; }
+        // gf-pkg-6 fix 2b: the current feed's swaps that flipped the staged CPU map (FieldI1Feed.MapFlips)
+        internal static int FieldI1MapFlips { get; private set; }
         // the kinds of the previous frame whose length is read now (a frame can be both the frame after an applied one and a staging frame)
         private bool prevApplied, prevAfter, prevStaged;
 
@@ -615,6 +617,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (renderer.Fading) b.Append(" fade");
             if (renderer.CoarseBlendBusy) b.Append(" blend");
             if (renderer.Relaying) b.Append(" relay");
+            // APPLY-COST-ANALYSIS: the first lay after a reset (no drawn light volume) and a worker job (a build or a decode) running
+            if (!renderer.Laid) b.Append(" lay");
+            if (feed != null && feed.JobRunning) b.Append(" job");
             if (renderer.CoarseUploadPending) b.Append(" coarse_upload");
             if (GameGlobals.WarpRate > 1f) b.Append(" warp");
             if (Time.frameCount <= ProbeActionUntilFrame) b.Append(" probe");
@@ -623,7 +628,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void MeasureApplyFrames()
         {
-            if (!prevApplied && !prevAfter && !prevStaged) return;
+            // D-FPS-9: every ordinary frame's length into the log's ring (the window bar of the applies outside every pose window), and the
+            // records whose +-2 s have passed get that bar
+            if (!prevApplied && !prevAfter && !prevStaged)
+            {
+                double now = StopwatchSeconds();
+                // code check F1: the test DLL's own work frames (placements, warp exits, pictures) are no ordinary frames of the game:
+                // they never enter the pose p99 either, and their ~100 ms would lift the window bar over a real field stall
+                if (Time.frameCount - 1 <= ProbeActionUntilFrame) ApplyLog.ProbeFrameExcluded();
+                else ApplyLog.Ordinary(now, Time.unscaledDeltaTime * 1000.0);
+                ApplyLog.ResolveWindows(now);
+                return;
+            }
             double ms = Time.unscaledDeltaTime * 1000.0;
             bool over = ms > S0ApplyLog.FloorMs;
             ApplyLog.FrameLength(ms, lastFrameFlags, Time.frameCount - 1 <= ProbeActionUntilFrame);
@@ -653,6 +669,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void RunFeed()
         {
+            FlushHeldLines();
             if (feed == null || renderer == null) return;
             try
             {
@@ -671,7 +688,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
                 // GF-PKG-2 item 3: the swap waits while the W-state blend runs
                 // GF-PKG-3 item 2: and while the frame before was a hitch or the test DLL works (S0ApplyLog.HitchHold / ProbeHold, bounded)
-                bool blendHold = renderer.CoarseBlendBusy;
+                // gf-pkg-6 (k20 #42/#57: frames 18.3-18.9 ms, swap ~0.6 ms, a running re-lay 1.2-2 ms per frame -> 20.07-20.39 ms): the
+                // field's work items never stack; the swap also waits while a light re-lay runs (bounded by the re-lay's own length,
+                // GridNz / SlicesPerFrame = 8 frames; a new re-lay does not start in the swap's two frames, FieldHostRenderer)
+                bool blendHold = renderer.CoarseBlendBusy || renderer.Relaying;
                 bool hitchHold = S0ApplyLog.SwapHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
                 bool probeHold = S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, probeHeldRow);
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, blendHold || hitchHold || probeHold);
@@ -741,6 +761,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 {
                     // GF-PKG-4 item 2: the coarse upload keeps off this frame and the next (S0ApplyLog.UploadHold)
                     lastSwapFrame = Time.frameCount;
+                    logSwapFrame = Time.frameCount;
                     if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
                     if (feed.Source == WeatherStateSource.Generator)
                     {
@@ -769,6 +790,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (feed == null) return;
             WeatherSource = feed.Source;
+            FieldI1MapFlips = feed.MapFlips;
             SayInput(feed.ReadsWarpTier ? feed.Status + " (warp tier W)" : feed.Status);
             // the counters over the bind, across the feeds the overcast force started anew (ApplyForces)
             FieldI1Builds = carriedBuilds + feed.Core.Builds;
@@ -1010,6 +1032,43 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return Math.Asin(Math.Max(-1.0, Math.Min(1.0, Double3.Dot(sun, up.Normalized)))) * 180.0 / Math.PI;
         }
 
+        // gf-pkg-6 item 2 WHAT THE PICTURE SHOWS (GF-PKG-4 code check F6; k20b x100000 rows 8.2 / 90 / -15.35): the star's elevation at the body
+        // point under the drawn camera's CENTRE PIXEL (its forward ray's first hit on the body's sphere; a ray that misses takes the point under
+        // its closest approach, flagged by a hit 0), from the pose of the frame being drawn (PreCull: the scaled camera after every LateUpdate,
+        // the same world as the field's march). The probe's own read in its tick combined the map camera's scaled position of the LAST
+        // LateUpdate with this frame's world positions; between the two the floating origin moved with the vessel's rails travel of the
+        // frame's fixed steps (2 000 s of game time per step at 100 000x, ~40 % of a 660 km orbit, a ~2 300 km shift against the camera's
+        // 1 800 km offset), so the old row read any elevation at 100 000x (~10 deg off at 10 000x, ~1 deg at 1 000x). Kept per frame for the
+        // last PictureFrames frames, so the probe reads the value of the frame its capture was taken in (PictureCentreSunDeg(frame)).
+        internal const int PictureFrames = 16;
+        private static readonly int[] pictureFrame = new int[PictureFrames];
+        private static readonly double[] pictureSunDeg = new double[PictureFrames], pictureHit = new double[PictureFrames];
+
+        internal static void PictureCentreRow(HostPose pose, double radiusM, int frame)
+        {
+            Double3 o = pose.Body.Point(pose.CameraWorld), d = pose.Body.Direction(pose.ForwardWorld).Normalized;
+            Double3 s = pose.Body.Direction(pose.SunWorld - pose.Body.Origin).Normalized;
+            double b = Double3.Dot(o, d), c = Double3.Dot(o, o) - radiusM * radiusM, disc = b * b - c;
+            bool hit = disc >= 0.0 && -b - Math.Sqrt(Math.Max(disc, 0.0)) > 0.0;
+            Double3 p = hit ? o + d * (-b - Math.Sqrt(disc)) : o - d * b;
+            int k = frame % PictureFrames;
+            if (k < 0) k += PictureFrames;
+            pictureFrame[k] = frame;
+            pictureSunDeg[k] = p.Length > 0.0 ? ElevationDeg(s, p) : double.NaN;
+            pictureHit[k] = hit ? 1.0 : 0.0;
+        }
+
+        // the centre pixel's star elevation (deg) of the frame drawn at Time.frameCount == frame (NaN when that frame was not drawn or is
+        // older than PictureFrames), and whether its centre ray hit the body
+        internal static double PictureCentreSunDeg(int frame, out double hit)
+        {
+            int k = frame % PictureFrames;
+            if (k < 0) k += PictureFrames;
+            bool ok = pictureFrame[k] == frame;
+            hit = ok ? pictureHit[k] : double.NaN;
+            return ok ? pictureSunDeg[k] : double.NaN;
+        }
+
         // GF2: the fade frames' lengths, read one frame later (as MeasureMoveFrames)
         private void MeasureFadeFrames()
         {
@@ -1168,7 +1227,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             ChartAnchorLonDeg = lon;
             ChartKind = next.Stub ? "stub (P03's place, the painted fallback)" : "anchor";
             long tl0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            AtmospheresLog.Say("S0 field host: chart " + (next.Stub ? "stub" : next.Move.ToString().ToLowerInvariant()) + " -> anchor lat "
+            // gf-pkg-6 fix 2c: a chart change is an apply's (TakeApply changed the chart): its line waits for the frame after the swap's two
+            logSwapFrame = Time.frameCount;
+            SayAfterSwap("S0 field host: chart " + (next.Stub ? "stub" : next.Move.ToString().ToLowerInvariant()) + " -> anchor lat "
                                + lat.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " lon " + lon.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
                                + ", rect y0 " + (next.RectY0 / 1000.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " km, shift "
                                + (next.ShiftX / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " / " + (next.ShiftY / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " km");
@@ -1210,6 +1271,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void StopFeed(bool restore)
         {
             if (feed == null) return;
+            FlushHeldLines(true);
             feed.Dispose();
             if (restore && field != null)
             {
@@ -1225,7 +1287,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (status == FieldInput) return;
             FieldInput = status;
-            AtmospheresLog.Say("S0 field host: field input " + status);
+            SayAfterSwap("S0 field host: field input " + status);
+        }
+
+        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 2c): the per-apply log lines (the input's status, the chart line; ~0.1 ms each) are not
+        // written in a swap's two frames (logSwapFrame, set with lastSwapFrame) but held and written from the frame after (FlushHeldLines,
+        // at the start of every RunFeed), in their order
+        private static readonly System.Collections.Generic.List<string> heldLines = new System.Collections.Generic.List<string>();
+        private static int logSwapFrame = int.MinValue / 2;
+
+        private static bool InLogHold { get { return Time.frameCount - logSwapFrame >= 0 && Time.frameCount - logSwapFrame <= 1; } }
+
+        private static void SayAfterSwap(string line)
+        {
+            if (InLogHold || heldLines.Count > 0) heldLines.Add(line);
+            else AtmospheresLog.Say(line);
+        }
+
+        private static void FlushHeldLines(bool always = false)
+        {
+            if (heldLines.Count == 0 || (!always && InLogHold)) return;
+            foreach (string line in heldLines) AtmospheresLog.Say(line);
+            heldLines.Clear();
         }
 
         private static void SayGenerator(string status)
@@ -1770,6 +1853,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 FadeActive = renderer.Fading;
                 FadeProgress = renderer.FadeProgress;
                 SunRows(pose, f);
+                // gf-pkg-6 item 2: the centre pixel's star elevation of this drawn frame (the warp and map pictures' lit-side rows)
+                PictureCentreRow(pose, home.Radius, Time.frameCount);
                 frameFailures = 0;
                 if (moveFrame) MovePreCullMsMax = Max(MovePreCullMsMax, (System.Diagnostics.Stopwatch.GetTimestamp() - tp0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             }

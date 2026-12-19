@@ -176,9 +176,12 @@ namespace ReDefinition.Atmospheres
                             yield return ProbeWait.Frames(1);
                         }
                         AimMapAtLitSide();
-                        Emit(q + "picture_sun_elevation_deg", MapSunElevationDeg());
+                        // gf-pkg-6 item 2: the old read (the tick's sub-camera point; wrong at 100 000x, S0FieldHost.PictureCentreRow) as
+                        // information beside the row of what the picture shows
+                        Emit(q + "sub_camera_sun_tick_deg", MapSunElevationDeg());
                         Emit(q + "picture_map_frame", S0FieldHost.MapFrame ? 1.0 : 0.0);
                         foreach (ProbeWait w in Picture(p, label, AimMapAtLitSide)) yield return w;
+                        PictureSunRows(q);
                         // GF-PKG-2 check F8 (the W-state blend is a cross-fade of covers, D7 "never the average"; recorded deviation): one
                         // picture at mid-blend (weight .4-.6, waited for at most MidBlendWaitSeconds) to look for ghosting or a cloud-amount dip
                         double midEnd = Time.realtimeSinceStartup + S0Cells.MidBlendWaitSeconds;
@@ -253,6 +256,9 @@ namespace ReDefinition.Atmospheres
             var disc = new DiscSums();
             float[] vert = new float[4];
             double hard = 0.0, pairs = 0.0;
+            // gf-pkg-6 (D-GF-6 (2)): the inner (nadir) ring of the disc, FieldHostFrame.DiscInnerShare of its radius: realised opacity on
+            // the sampled pixels against their drawable cover (the bar's reference; the whole disc's slant rays see the field's sides)
+            double innerRe = 0.0, innerDr = 0.0, innerN = 0.0;
             if (rt != null && cam != null && body != null)
             {
                 Vector3 c = cam.WorldToScreenPoint(body.position);
@@ -309,7 +315,16 @@ namespace ReDefinition.Atmospheres
                                     double cu, deck;
                                     bool inChart, raised;
                                     if (S0FieldHost.DiscPoint(dir, vert, out cu, out deck, out inChart, out raised))
-                                        disc.Add((inChart ? 0 : 2) + (raised ? 1 : 0), 1.0 - (1.0 - cu) * (1.0 - deck), cu, deck, a);
+                                    {
+                                        double u = 1.0 - (1.0 - cu) * (1.0 - deck);
+                                        disc.Add((inChart ? 0 : 2) + (raised ? 1 : 0), u, cu, deck, a);
+                                        if (dx * dx + dy * dy <= FieldHostFrame.DiscInnerShare * FieldHostFrame.DiscInnerShare * rPx * rPx)
+                                        {
+                                            innerRe += a;
+                                            innerDr += u;
+                                            innerN++;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -331,6 +346,10 @@ namespace ReDefinition.Atmospheres
             Emit(q + "planet.drawable_disc_deck", disc.Deck(-1));
             Emit(q + "planet.realised_disc_sampled", realisedSampled);
             Emit(q + "planet.realised_minus_drawable_abs", System.Math.Abs(realisedSampled - drawable));
+            Emit(q + "planet.inner.pixels", innerN);
+            Emit(q + "planet.inner.realised", innerN > 0 ? innerRe / innerN : double.NaN);
+            Emit(q + "planet.inner.drawable", innerN > 0 ? innerDr / innerN : double.NaN);
+            Emit(q + "planet.inner.realised_minus_drawable_abs", innerN > 0 ? System.Math.Abs(innerRe - innerDr) / innerN : double.NaN);
             string[] names = { "chart_flat", "chart_raised", "beyond_flat", "beyond_raised" };
             for (int c = 0; c < 4; c++)
             {
@@ -454,7 +473,7 @@ namespace ReDefinition.Atmospheres
                     }
                     yield return ProbeWait.Seconds(S0Cells.MapViewSwitchSeconds);
                     if (k >= 1) MarkProbeWork(false);
-                    if (k == 1) Emit(q + "picture_sun_elevation_deg", MapSunElevationDeg());
+                    if (k == 1) Emit(q + "sub_camera_sun_tick_deg", MapSunElevationDeg());
                     Emit(q + "map_frame", S0FieldHost.MapFrame ? 1.0 : 0.0);
                     var list = new List<G0Window>();
                     foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;
@@ -473,6 +492,7 @@ namespace ReDefinition.Atmospheres
                         Emit(p + "handover.applies", S0FieldHost.FieldI1Applies - applies0);
                     }
                     foreach (ProbeWait w in Picture(p, phases[k])) yield return w;
+                    if (k == 1) PictureSunRows(q);
                 }
                 Emit(p + "handover.opacity_change", System.Math.Abs(opacity[2] - opacity[0]));
             }
@@ -539,9 +559,20 @@ namespace ReDefinition.Atmospheres
             var holder = new double[1];
             foreach (ProbeWait w in ScreenOpacity(holder)) yield return w;
             Emit(p + "screen_opacity", holder[0]);
-            Emit(p + "picture_sun_elevation_deg", MapSunElevationDeg());
+            Emit(p + "sub_camera_sun_tick_deg", MapSunElevationDeg());
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             foreach (ProbeWait w in Picture(p, "ts")) yield return w;
+            PictureSunRows(p);
+        }
+
+        // gf-pkg-6 item 2 WHAT THE PICTURE SHOWS: the star's elevation at the body point under the centre pixel of the frame the last capture
+        // was taken in (S0FieldHost.PictureCentreRow, from that frame's PreCull pose; NaN when the host did not draw that frame) and whether
+        // the centre ray hit the body (0: the limb's closest point)
+        private void PictureSunRows(string q)
+        {
+            double hit;
+            Emit(q + "picture_sun_elevation_deg", S0FieldHost.PictureCentreSunDeg(lastCaptureFrame, out hit));
+            Emit(q + "picture_centre_on_body", hit);
         }
 
         // GF-PKG-3 item 3 THE MAP VIEW FROM THE LIT SIDE: the planetarium camera put at its present distance from its pivot (the target) on
