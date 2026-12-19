@@ -305,6 +305,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 // every 32nd texel: 1 024 points, ~0.1 ms of the apply frame's main thread
                 double jump = MeanCoverChangeOnBody(field.Map, Applied.Place, scratch, jobChart.Place, 32);
+                // GF-BUGS-1 item 1: under rails warp the camera's nadir moves thousands of km between two builds (1 000x in an orbit: ~2 200 km
+                // per real second, a build every ~2.3 s), so two charts never overlap and the chart's row stays NaN (k20b warp.pass applies
+                // 0 at every rate); the coarse cubes (old front, new back) cover the whole body at the same directions: their change counts
+                // where the charts cannot be compared
+                if (double.IsNaN(jump) && coarseBackValid && Coarse != null) jump = MeanCubeChange(Coarse, coarseBack, 8);
                 if (!double.IsNaN(jump))
                 {
                     LastApplyJump = jump;
@@ -343,6 +348,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // D-OPT-1: the last same-chart apply's mean |cover change| (Cu and deck, 0..1) and the count of such applies
         internal double LastApplyJump { get; private set; } = double.NaN;
         internal int ApplyJumps { get; private set; }
+
+        // the mean |cover change| (Cu and deck, 0..1) of two cubes at every stride-th interior face texel (the same directions in both)
+        internal static double MeanCubeChange(FieldCoarseCube before, FieldCoarseCube after, int stride)
+        {
+            double sum = 0.0;
+            int n = 0;
+            const int g = FieldCoarseCube.G;
+            for (int f = 0; f < FieldCoarseCube.Faces; f++)
+            for (int j = 1; j <= FieldCoarseCube.N; j += stride)
+            for (int i = 1; i <= FieldCoarseCube.N; i += stride)
+            {
+                int k = ((f * g + j) * g + i) * 4;
+                sum += (Math.Abs(after.Map[k] - before.Map[k]) + Math.Abs(after.Map[k + 1] - before.Map[k + 1])) / 510.0;
+                n++;
+            }
+            return n > 0 ? sum / n : double.NaN;
+        }
 
         internal static double MeanCoverChangeOnBody(FieldWeatherMap before, CloudRender.PlaceFrame beforePlace, FieldWeatherMap after,
             CloudRender.PlaceFrame afterPlace, int stride)
