@@ -1037,7 +1037,8 @@ namespace ReDefinition.Atmospheres
         }
 
         // The screen as the player sees it, UI hidden, at the end of a frame (KSP's own screenshot path); the folder capped at 10 GB.
-        private IEnumerable<ProbeWait> Picture(string p, string state)
+        // GF-PKG-3 item 3: everyFrame (optional) runs in each of the picture's frames (a camera kept on a moving aim under warp)
+        private IEnumerable<ProbeWait> Picture(string p, string state, Action everyFrame = null)
         {
             string name = start + "-" + p.Substring("S0.cell.".Length).TrimEnd('.') + "-" + state + ".png";
             string path = Path.Combine(Folder(), name);
@@ -1047,16 +1048,31 @@ namespace ReDefinition.Atmospheres
             // swap): the mark first, then two frames before the UI goes (a swap in this frame has its frame after it free of the picture;
             // the host holds a ready swap while the mark stands), the mark over the show-UI frame and one more
             S0FieldHost.ProbeActionUntilFrame = Time.frameCount + 2 + 2 + 3 + 2;
-            yield return ProbeWait.Frames(2);
+            foreach (ProbeWait w in FramesWith(2, everyFrame)) yield return w;
             GameEvents.onHideUI.Fire();
-            yield return ProbeWait.Frames(2);
+            foreach (ProbeWait w in FramesWith(2, everyFrame)) yield return w;
             ScreenCapture.CaptureScreenshot(path);
-            yield return ProbeWait.Frames(3);
+            foreach (ProbeWait w in FramesWith(3, everyFrame)) yield return w;
             GameEvents.onShowUI.Fire();
             cellPictures.Add(name);
             Row(p + "picture." + state, name);
             List<string> removed = S0Captures.Prune(Folder(), S0Captures.CapBytes);
             if (removed.Count > 0) Emit("S0.captures.pruned", removed.Count);
+        }
+
+        // n frames; with an action, one frame at a time with the action before each
+        private static IEnumerable<ProbeWait> FramesWith(int n, Action everyFrame)
+        {
+            if (everyFrame == null)
+            {
+                yield return ProbeWait.Frames(n);
+                yield break;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                everyFrame();
+                yield return ProbeWait.Frames(1);
+            }
         }
 
         private string Folder()
