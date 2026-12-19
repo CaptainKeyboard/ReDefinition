@@ -229,7 +229,7 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
         float3 shift = _FsCloudShift.xyz;
         if (cloudNow)
         {
-            float4 mp = FieldMap(FieldChart(dcNow, d, MarchB(d)).xy);
+            float4 mp = FieldWeather(FieldChart(dcNow, d, MarchB(d)).xy, MarchFootprint(dcNow));
             if (mp.g > mp.r) shift = _FsCloudShiftSc.xyz;
         }
         if (cloudNow) uv = FsProject(d * dcNow - shift + _FsPrevDelta.xyz, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
@@ -347,7 +347,7 @@ void StageDump(uint3 id : SV_DispatchThreadID)
     for (uint z0 = 0; z0 < 6; z0++) _FsDump[o + z0] = 0.0;
     float4 in4 = _FsProbeIn[id.x];
     float3 p = in4.xyz;
-    float4 m = FieldMap(p.xy);
+    float4 m = FieldWeather(p.xy, in4.w);
     int type = m.x > 0.0 ? 0 : (m.y > 0.0 ? 1 : -1);
     float w = max(in4.w, 1e-6);
     _FsDump[o] = float4(type >= 0 ? FieldFootReadLod(type, w) : 0.0, type >= 0 ? FieldBillowLod(0, w, _FsDome[type * FS_DOME_ROWS + 3].z) : 0.0, w, type);

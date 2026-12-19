@@ -409,12 +409,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 ChainFrontUt = chain.Gpu.FrontUt;
                 ChainLastSwapLagS = chain.LastSwapLagS;
                 ChainLastDispatchMs = chain.LastDispatchMs;
+                // GPF-1 item 3 (c): the field reads the chain's front pair (no weather before the first bake)
+                if (renderer != null)
+                    renderer.SetChain(chain.Gpu.Ready ? chain.Gpu.Cover : null, chain.Gpu.Ready ? chain.Gpu.Height : null, chain.Gpu.N);
             }
             catch (Exception e)
             {
                 SayChain("stopped: " + e.GetType().Name + ": " + e.Message);
                 chain.Dispose();
                 chain = null;
+                if (renderer != null) renderer.SetChain(null, null, 0);
             }
         }
 
@@ -447,6 +451,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             chain = null;
             chainTried = false;
+            if (renderer != null) renderer.SetChain(null, null, 0);
         }
 
         private void StopGenerator()

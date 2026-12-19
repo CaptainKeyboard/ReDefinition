@@ -504,6 +504,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             field = f;
             place = placeFrame;
+            chainBoundCover = chainBoundHeight = null;
             var kl = new List<int>(MarchKernels) { kFill };
             int[] kernels = kl.ToArray();
             var stbn = new Texture3D(noise.Size, noise.Size, noise.Slices, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Repeat };
@@ -545,6 +546,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetVector("_FsLiftInfo", liftInfo);
             chartLiftM = liftInfo.w;
             BindCoarse();
+            ChainFrame();
             // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
             vertApplied = !(VerticalMapOn && f.Vertical != null);
             ApplyVerticalSwitch();
@@ -573,6 +575,41 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
             cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
             BindLight(f);
+        }
+
+        // ---------------------------------------------------------------- GPF-1 item 3 (c) THE WEATHER CHAIN (Chain.FieldChainBinding)
+        // The host hands the chain's front pair every frame (SetChain; null before the first bake: _FsChain.x 0, no weather); the textures are
+        // rebound when the pair changes (a finished bake swaps the front), the uniforms follow the chart's place frame (SetChart).
+        private Texture chainCover, chainHeight, chainBoundCover, chainBoundHeight, chainStandIn;
+        private int chainN;
+
+        internal void SetChain(Texture cover, Texture height, int n)
+        {
+            chainCover = cover;
+            chainHeight = height;
+            chainN = n;
+        }
+
+        internal bool ChainBound { get { return chainBoundCover != null && !ReferenceEquals(chainBoundCover, chainStandIn); } }
+
+        private void ChainFrame()
+        {
+            if (field == null) return;
+            bool on = chainCover != null && chainHeight != null && chainN > 0;
+            if (chainStandIn == null) chainStandIn = Chain.FieldChainBinding.StandIn(owned);
+            Texture c = on ? chainCover : chainStandIn, h = on ? chainHeight : chainStandIn;
+            if (!ReferenceEquals(c, chainBoundCover) || !ReferenceEquals(h, chainBoundHeight))
+            {
+                foreach (int kern in MapKernels)
+                {
+                    cs.SetTexture(kern, Chain.FieldChainBinding.CoverName, c);
+                    cs.SetTexture(kern, Chain.FieldChainBinding.HeightName, h);
+                }
+                chainBoundCover = c;
+                chainBoundHeight = h;
+            }
+            Vector4[] u = Chain.FieldChainBinding.Uniforms(on, on ? chainN : 0, place, field.Types[0].BaseM, field.Types.Length > 1 ? field.Types[1].BaseM : 0f);
+            for (int i = 0; i < u.Length; i++) SetCs(Chain.FieldChainBinding.UniformNames[i], u[i]);
         }
 
         // ---------------------------------------------------------------- GF3 THE COARSE FAR LEVEL (DESIGN 2.4; I1Input.FieldCoarseCube)
@@ -1505,6 +1542,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             SetSun(f.SunEast, f.SunNorth, f.SunUp, f.SunSinRadius);
             // GF3: one slice of a new coarse cube, the far level's switch
             CoarseFrame();
+            // GPF-1: the chain's front pair and frame
+            ChainFrame();
             // P17: the map's live switch (a change re-lays the light volume in the new frame)
             ApplyVerticalSwitch();
             // the light volumes' work of this frame (a re-lay fills the other volume; the drawn one stays drawn)

@@ -16,6 +16,15 @@
 #define REDEFINITION_CLOUD_FIELD_FS5_INCLUDED
 
 // FS19: the product reads the reduced phases _FsAdv; this frozen knob keeps the legacy float offset wind x time (FieldScene.SetTime)
+// GPF-1: the product reads its covers from the chain (FieldWeather); the form knobs keep the chart map's covers and warp (their CPU twins
+// read DensityFieldSlice.Map: SampleHeapProfile, SampleDome with Fs7DomeForm)
+#ifndef FS_KNOB_MAP_DECLARED
+#define FS_KNOB_MAP_DECLARED
+float4 FieldMap(float2 xy)
+{
+    return _FsMap.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+}
+#endif
 #ifndef FS_KNOB_WIND_DECLARED
 #define FS_KNOB_WIND_DECLARED
 float4 _FsWind[FS_TYPES];

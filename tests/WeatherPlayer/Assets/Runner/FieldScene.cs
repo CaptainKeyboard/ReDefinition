@@ -792,6 +792,21 @@ namespace ReDefinition.WeatherPlayer
             // ComputeShader and broke the player's build)
             foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
                 ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BindCoarseStandIns(cs.Of(kern), new[] { cs.Index(kern) }, owned);
+            // GPF-1 item 3 (e): the covers and the types' base offsets come from the chain; the player's chain is the stub chart's weather on
+            // the L0 faces (FieldChainRead.FromChart; the CPU twin reads the same texels, uploaded bit for bit)
+            if (f.Weather == null)
+                f.SetWeather(ReDefinition.Atmospheres.DensityField.Chain.FieldChainRead.FromChart(f.Map, f.Vertical, S0MarchPoses.Place,
+                    ReDefinition.Atmospheres.BodyParameters.L0Cube.N, f.Types[0].BaseM, f.Types.Length > 1 ? f.Types[1].BaseM : 0f));
+            Texture2DArray[] chainTex = ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.Upload(f.Weather);
+            owned.AddRange(chainTex);
+            Vector4[] chainU = ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.Uniforms(true, f.Weather.N, S0MarchPoses.Place,
+                f.Weather.Base0, f.Weather.Base1);
+            foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
+            {
+                cs.SetTexture(kern, ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.CoverName, chainTex[0]);
+                cs.SetTexture(kern, ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.HeightName, chainTex[1]);
+            }
+            for (int i = 0; i < chainU.Length; i++) cs.SetVector(ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.UniformNames[i], chainU[i]);
 
             int nt = f.Types.Length;
             var layer = new Vector4[nt];

@@ -432,7 +432,7 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             float[] c = coverBuf ?? (coverBuf = new float[4]);
             Sample(x, y, s);
-            return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - FrameOffset(x, y, s, c);
+            return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - FrameOffsetOf(x, y, s, c);
         }
 
         internal float RealZ(float x, float y, float zFrame)
@@ -440,7 +440,19 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             float[] c = coverBuf ?? (coverBuf = new float[4]);
             Sample(x, y, s);
-            return TerrainTransform.Forward(zFrame + FrameOffset(x, y, s, c), s[ChH], s[ChD], BlendDepthM);
+            return TerrainTransform.Forward(zFrame + FrameOffsetOf(x, y, s, c), s[ChH], s[ChD], BlendDepthM);
+        }
+
+        // GPF-1 THE WEATHER SOURCE OF THE FRAME (DensityFieldSlice.SetWeather; twin CloudDensityField.cginc FieldFrameZ / FieldRealZ): with
+        // the chain the covers and deltas are its level-0 read (FieldWeather(xy, 0)); null: this map's deltas and the Covers map.
+        internal Chain.FieldChainRead Weather;
+
+        private float FrameOffsetOf(float x, float y, float[] s, float[] c)
+        {
+            if (Weather == null) return FrameOffset(x, y, s, c);
+            Weather.Sample(x, y, 0f, c);
+            float sum = c[0] + c[1];
+            return sum > 0f ? (c[0] * c[2] + c[1] * c[3]) / sum : c[2];
         }
 
         // ---------------------------------------------------------------- the lift tiles (P17-CHECK C1)

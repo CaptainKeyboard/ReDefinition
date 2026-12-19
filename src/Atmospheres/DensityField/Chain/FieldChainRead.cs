@@ -1,0 +1,365 @@
+using System;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.Stub;
+using ReDefinition.Atmospheres.FieldQuery;
+
+namespace ReDefinition.Atmospheres.DensityField.Chain
+{
+    // GPF-1 item 3 (b, e) THE CHAIN READ'S CPU TWIN (engine-free; GPU twin CloudDensityField.cginc FieldWeather / FieldChainBound and
+    // CloudFieldDome.cginc FieldChainCellExit; DESIGN-GPU-FIELD rev 3 3.1 / 3.3, D-GF-19). The weather source of DensityFieldSlice (and of
+    // FieldVerticalMap's light-volume frame): the chain's levels l 0 .. Levels - 1 as half-precision texels (Cover: Cu amount, deck amount,
+    // total cover, precip; Height: premultiplied Cu base, deck base, deck top, 0), level 0 FieldChainBake's layout (N interior + Gutter a
+    // side), every further level the box mean of the one below rounded to half (the GPU's GenerateMips on ARGBHalf). The read is the GPU's:
+    // the chart point (x, y) through the place frame (PlaceFrame.Inverse, float) into the L0 frame, the face and its equal-angle coordinates,
+    // the level lambda = clamp(log2(8 wF / L0 texel), 0, Levels - 1) and the hardware trilinear (bilinear per level, then the level lerp; with
+    // WeightBits the weights quantised as the sampler's). Two fills: FromBake (FieldChainBake.Texel over every level-0 texel, the game's
+    // chain twin) and FromFunction (an analytic weather per direction, the synthetic tests and the player's stub field). The texels are
+    // public (Cover / Height per level) so a host uploads them bit for bit (FieldChainUpload).
+    internal sealed class FieldChainRead
+    {
+        // [CLAUDE] the probe distance of the ray's uv velocity (twin FS_CHAIN_PROBE_M)
+        internal const float ProbeM = 100f;
+        // [CLAUDE] the edge metric's lower bound of the equal-angle face (the shortest texel side relative to the centre's, 1 / sqrt 2)
+        internal const double FaceMetricLow = 0.7071;
+
+        internal readonly int N, Levels;
+        // per level: 6 slices of Side(l)^2 texels, 4 halves each, [((slice * s + y) * s + x) * 4 + c]
+        internal readonly ushort[][] Cover, Height;
+        // the place frame (PlaceFrame / MarchConstants.PlaceLat) and the L0 rows over (a, e, pz)
+        internal float Lat0, RLon, RLat;
+        internal readonly float[] M = new float[9];
+        // the types' BaseM (m)
+        internal float Base0, Base1;
+        // the level-0 texel's lower-bound length (m) and 8 / the L0 texel (1 / m): _FsChainSize.z, _FsChain.w
+        internal float TexelLowM, LambdaPerM;
+        // GPU filter emulation (WaveletNoiseTile.Quantise; 0 = exact)
+        internal int WeightBits;
+        internal bool WeightRound = true;
+
+        private FieldChainRead(int n)
+        {
+            N = n;
+            Levels = FieldChainBake.Levels;
+            Cover = new ushort[Levels][];
+            Height = new ushort[Levels][];
+            for (int l = 0; l < Levels; l++)
+            {
+                int s = Side(l);
+                Cover[l] = new ushort[6 * s * s * 4];
+                Height[l] = new ushort[6 * s * s * 4];
+            }
+        }
+
+        internal int Side(int l) { return FieldChainBake.Size(N) >> l; }
+
+        // ---------------------------------------------------------------- fills
+
+        // An analytic weather: fill(x, y, z, cover4, height4) at the unit L0-frame direction of every level-0 texel (gutter included).
+        internal static FieldChainRead FromFunction(int n, Action<double, double, double, double[], double[]> fill)
+        {
+            var r = new FieldChainRead(n);
+            var c = new double[4];
+            var h = new double[4];
+            int s = r.Side(0);
+            for (int f = 0; f < 6; f++)
+            for (int j = 0; j < s; j++)
+            for (int i = 0; i < s; i++)
+            {
+                double x, y, z;
+                FieldChainBake.Direction(n, f, i, j, out x, out y, out z);
+                Array.Clear(c, 0, 4);
+                Array.Clear(h, 0, 4);
+                fill(x, y, z, c, h);
+                r.Put0(f, i, j, c, h);
+            }
+            r.BuildMips();
+            return r;
+        }
+
+        // A chart weather on the chain (the player's stub field; synthetic tests): every texel's direction carried into the place's chart
+        // (PlaceFrame.Chart), the map's covers there (its bilinear read, clamped at the map's edge) and the bases BaseM + the vertical map's
+        // delta channels (0 without one). The chain's frame is set to the place.
+        internal static FieldChainRead FromChart(FieldWeatherMap map, Terrain.FieldVerticalMap vm, PlaceFrame place, int n, float base0, float base1)
+        {
+            var m4 = new float[4];
+            var v4 = new float[4];
+            FieldChainRead r = FromFunction(n, (x, y, z, c, h) =>
+            {
+                double cx, cy, cz;
+                place.Chart(new Double3(x, z, y) * place.RadiusM, out cx, out cy, out cz);
+                map.Sample((float)cx, (float)cy, m4);
+                float d0 = 0f, d1 = 0f;
+                if (vm != null)
+                {
+                    vm.Sample((float)cx, (float)cy, v4);
+                    d0 = v4[0];
+                    d1 = v4[1];
+                }
+                c[0] = m4[0];
+                c[1] = m4[1];
+                h[0] = m4[0] * (base0 + d0);
+                h[1] = m4[1] * (base1 + d1);
+            });
+            r.SetFrame(place, base0, base1);
+            return r;
+        }
+
+        // The game chain's twin: FieldChainBake.Texel over every level-0 texel of the bracket (a, b) at alpha.
+        internal static FieldChainRead FromBake(FieldChainBake.Fields a, FieldChainBake.Fields b, double alpha, double dtA, double dtB, double radiusM,
+            int n)
+        {
+            var r = new FieldChainRead(n);
+            var c = new double[4];
+            var h = new double[4];
+            int s = r.Side(0);
+            for (int f = 0; f < 6; f++)
+            for (int j = 0; j < s; j++)
+            for (int i = 0; i < s; i++)
+            {
+                FieldChainBake.Texel(a, b, alpha, dtA, dtB, radiusM, n, f, i, j, c, h);
+                r.Put0(f, i, j, c, h);
+            }
+            r.BuildMips();
+            return r;
+        }
+
+        private void Put0(int f, int i, int j, double[] c, double[] h)
+        {
+            int s = Side(0), k = ((f * s + j) * s + i) * 4;
+            for (int q = 0; q < 4; q++)
+            {
+                Cover[0][k + q] = HalfPrecision.ToBits((float)c[q]);
+                Height[0][k + q] = HalfPrecision.ToBits((float)h[q]);
+            }
+        }
+
+        private void BuildMips()
+        {
+            for (int l = 1; l < Levels; l++)
+            {
+                Box(Cover[l - 1], Cover[l], Side(l - 1));
+                Box(Height[l - 1], Height[l], Side(l - 1));
+            }
+        }
+
+        private static void Box(ushort[] src, ushort[] dst, int s)
+        {
+            int d = s / 2;
+            for (int f = 0; f < 6; f++)
+            for (int j = 0; j < d; j++)
+            for (int i = 0; i < d; i++)
+            for (int q = 0; q < 4; q++)
+            {
+                float sum = 0f;
+                for (int dj = 0; dj < 2; dj++)
+                for (int di = 0; di < 2; di++)
+                    sum += HalfPrecision.FromBits(src[((f * s + 2 * j + dj) * s + 2 * i + di) * 4 + q]);
+                dst[((f * d + j) * d + i) * 4 + q] = HalfPrecision.ToBits(0.25f * sum);
+            }
+        }
+
+        // ---------------------------------------------------------------- the frame
+
+        // The place frame of the march (PlaceFrame; MarchConstants' PlaceLat = (lat0, R cos lat0, R)) and the types' BaseM; the uniforms'
+        // numbers (FieldChainBinding.Uniforms). The rows map (a, e, pz) along Meridian / East / Pole into L0 (x, y, z) = body (X, Z, Y). The
+        // edge metric is taken at R (the field's samples lie above the sea's sphere; a ball there is shorter than at any higher radius).
+        internal void SetFrame(PlaceFrame place, float base0, float base1)
+        {
+            Lat0 = (float)place.LatitudeRad;
+            RLon = (float)(place.RadiusM * Math.Cos(place.LatitudeRad));
+            RLat = (float)place.RadiusM;
+            FrameRows(place, M);
+            Base0 = base0;
+            Base1 = base1;
+            double texel = 0.5 * Math.PI * place.RadiusM / N;
+            TexelLowM = (float)(place.RadiusM * 0.5 * Math.PI / N * FaceMetricLow);
+            LambdaPerM = (float)(8.0 / texel);
+        }
+
+        // the rows _FsChainM0..2 (xyz) of a place frame
+        internal static void FrameRows(PlaceFrame p, float[] m9)
+        {
+            m9[0] = (float)p.Meridian.X;
+            m9[1] = (float)p.East.X;
+            m9[2] = (float)p.Pole.X;
+            m9[3] = (float)p.Meridian.Z;
+            m9[4] = (float)p.East.Z;
+            m9[5] = (float)p.Pole.Z;
+            m9[6] = (float)p.Meridian.Y;
+            m9[7] = (float)p.East.Y;
+            m9[8] = (float)p.Pole.Y;
+        }
+
+        // the chart point's texture coordinates (twin FieldChainUvw)
+        internal void Uvw(float x, float y, out float u, out float v, out int face)
+        {
+            float lon = x / Math.Max(RLon, 1f), lat = Lat0 + y / Math.Max(RLat, 1f);
+            float sl = (float)Math.Sin(lon), cl = (float)Math.Cos(lon), sp = (float)Math.Sin(lat), cp = (float)Math.Cos(lat);
+            float a = cp * cl, e = cp * sl, pz = sp;
+            float dx = M[0] * a + M[1] * e + M[2] * pz, dy = M[3] * a + M[4] * e + M[5] * pz, dz = M[6] * a + M[7] * e + M[8] * pz;
+            float ax = Math.Abs(dx), ay = Math.Abs(dy), az = Math.Abs(dz), dn, p, q;
+            if (ax >= ay && ax >= az)
+            {
+                face = dx >= 0f ? 0 : 1;
+                dn = ax;
+                p = dx >= 0f ? -dz : dz;
+                q = dy;
+            }
+            else if (ay >= az)
+            {
+                face = dy >= 0f ? 2 : 3;
+                dn = ay;
+                p = dx;
+                q = dy >= 0f ? -dz : dz;
+            }
+            else
+            {
+                face = dz >= 0f ? 4 : 5;
+                dn = az;
+                p = dz >= 0f ? dx : -dx;
+                q = dy;
+            }
+            dn = Math.Max(dn, 1e-6f);
+            float fu = (float)Math.Atan(p / dn) * (4f / (float)Math.PI), fv = (float)Math.Atan(q / dn) * (4f / (float)Math.PI);
+            float size = FieldChainBake.Size(N);
+            u = (FieldChainBake.Gutter + (fu + 1f) * 0.5f * N) / size;
+            v = (FieldChainBake.Gutter + (fv + 1f) * 0.5f * N) / size;
+        }
+
+        internal float Lambda(float wF)
+        {
+            double l = Math.Log(Math.Max(wF * LambdaPerM, 1e-6f), 2.0);
+            return (float)Math.Max(0.0, Math.Min(Levels - 1, l));
+        }
+
+        // ---------------------------------------------------------------- the read
+
+        // Cu cover, deck cover, delta_0, delta_1 at chart (x, y) and footprint wF (twin FieldWeather)
+        internal void Sample(float x, float y, float wF, float[] out4)
+        {
+            float u, v;
+            int face;
+            Uvw(x, y, out u, out v, out face);
+            float lam = Lambda(wF);
+            int l0 = (int)Math.Floor(lam);
+            float fl = WeightBits > 0 ? WaveletNoiseTile.Quantise(lam - l0, WeightBits, WeightRound) : lam - l0;
+            float c0 = 0f, c1 = 0f, h0 = 0f, h1 = 0f;
+            Bilinear(l0, face, u, v, 1f - fl, ref c0, ref c1, ref h0, ref h1);
+            if (fl > 0f && l0 + 1 < Levels) Bilinear(l0 + 1, face, u, v, fl, ref c0, ref c1, ref h0, ref h1);
+            out4[0] = Cut(Clamp01(c0));
+            out4[1] = Cut(Clamp01(c1));
+            out4[2] = c0 > 0f ? h0 / c0 - Base0 : 0f;
+            out4[3] = c1 > 0f ? h1 / c1 - Base1 : 0f;
+        }
+
+        private void Bilinear(int l, int face, float u, float v, float weight, ref float c0, ref float c1, ref float h0, ref float h1)
+        {
+            int s = Side(l);
+            float gx = u * s - 0.5f, gy = v * s - 0.5f;
+            int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy);
+            float fx = WaveletNoiseTile.Quantise(gx - i0, WeightBits, WeightRound), fy = WaveletNoiseTile.Quantise(gy - j0, WeightBits, WeightRound);
+            ushort[] cv = Cover[l], hv = Height[l];
+            for (int dj = 0; dj < 2; dj++)
+            for (int di = 0; di < 2; di++)
+            {
+                int i = Math.Max(0, Math.Min(s - 1, i0 + di)), j = Math.Max(0, Math.Min(s - 1, j0 + dj));
+                float w = weight * (di == 0 ? 1f - fx : fx) * (dj == 0 ? 1f - fy : fy);
+                int k = ((face * s + j) * s + i) * 4;
+                c0 += w * HalfPrecision.FromBits(cv[k]);
+                c1 += w * HalfPrecision.FromBits(cv[k + 1]);
+                h0 += w * HalfPrecision.FromBits(hv[k]);
+                h1 += w * HalfPrecision.FromBits(hv[k + 1]);
+            }
+        }
+
+        // ---------------------------------------------------------------- the cell's bounds (twin FieldChainBound)
+
+        // hi / lo the covers' max / min per type, dLo / dHi the deltas' over the texels with amount > 0 (+-infinity where none), edgeM the
+        // ball the sample can move in, l0 / l1 the levels: every level floor(lambda(wF)) .. ceil(lambda(wFar)), four texels each.
+        internal void Bound(float x, float y, float wF, float wFar, float[] hi, float[] lo, float[] dLo, float[] dHi, out float edgeM, out int l0,
+            out int l1)
+        {
+            float u, v;
+            int face;
+            Uvw(x, y, out u, out v, out face);
+            l0 = (int)Math.Floor(Lambda(wF));
+            l1 = (int)Math.Ceiling(Lambda(wFar));
+            for (int t = 0; t < 2; t++)
+            {
+                hi[t] = 0f;
+                lo[t] = 1f;
+                dLo[t] = float.PositiveInfinity;
+                dHi[t] = float.NegativeInfinity;
+            }
+            float size = FieldChainBake.Size(N);
+            float px = u * size - FieldChainBake.Gutter, py = v * size - FieldChainBake.Gutter;
+            float fd = Math.Min(Math.Min(px, N - px), Math.Min(py, N - py));
+            edgeM = Math.Max(fd, 0f) * TexelLowM;
+            for (int l = l0; l <= l1; l++)
+            {
+                int s = Side(l);
+                float gx = u * s - 0.5f, gy = v * s - 0.5f;
+                int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy);
+                float fx = gx - i0, fy = gy - j0;
+                edgeM = Math.Min(edgeM, Math.Min(Math.Min(fx, 1f - fx), Math.Min(fy, 1f - fy)) * TexelLowM * (1 << l));
+                for (int k = 0; k < 4; k++)
+                {
+                    int at = ((face * s + j0 + (k >> 1)) * s + i0 + (k & 1)) * 4;
+                    for (int t = 0; t < 2; t++)
+                    {
+                        float c = HalfPrecision.FromBits(Cover[l][at + t]), a = Clamp01(c);
+                        hi[t] = Math.Max(hi[t], a);
+                        lo[t] = Math.Min(lo[t], a);
+                        if (c > 0f)
+                        {
+                            float d = HalfPrecision.FromBits(Height[l][at + t]) / c - (t == 0 ? Base0 : Base1);
+                            dLo[t] = Math.Min(dLo[t], d);
+                            dHi[t] = Math.Max(dHi[t], d);
+                        }
+                    }
+                }
+            }
+        }
+
+        // The empty cell's exit (twin FieldChainCellExit): along the ray with chart velocity (vx, vy), tol the chart's scale tolerance (m/m).
+        internal float CellExit(float x, float y, float vx, float vy, float tol, float edgeM, int l0, int l1)
+        {
+            float u, v, u2, v2;
+            int face, face2;
+            Uvw(x, y, out u, out v, out face);
+            Uvw(x + ProbeM * vx, y + ProbeM * vy, out u2, out v2, out face2);
+            if (face2 != face) return edgeM;
+            float size = FieldChainBake.Size(N);
+            float eps = tol / TexelLowM;
+            float dux = (u2 - u) * (size / ProbeM), duy = (v2 - v) * (size / ProbeM);
+            float px = u * size - FieldChainBake.Gutter, py = v * size - FieldChainBake.Gutter;
+            float r = Math.Min(AxisExit(px, N - px, dux, eps), AxisExit(py, N - py, duy, eps));
+            for (int l = l0; l <= l1; l++)
+            {
+                float k = 1f / (1 << l);
+                float gx = u * (size * k) - 0.5f, gy = v * (size * k) - 0.5f;
+                float fx = gx - (float)Math.Floor(gx), fy = gy - (float)Math.Floor(gy);
+                r = Math.Min(r, Math.Min(AxisExit(fx, 1f - fx, dux * k, eps * k), AxisExit(fy, 1f - fy, duy * k, eps * k)));
+            }
+            return Math.Max(r, edgeM);
+        }
+
+        // twin FieldAxisExit
+        internal static float AxisExit(float behind, float ahead, float u, float eps)
+        {
+            float r = 1e30f;
+            if (u + eps > 0f) r = Math.Min(r, ahead / (u + eps));
+            if (eps - u > 0f) r = Math.Min(r, behind / (eps - u));
+            return r;
+        }
+
+        private static float Clamp01(float v) { return v < 0f ? 0f : (v > 1f ? 1f : v); }
+
+        // [CLAUDE] a read cover below half the state's 8-bit step is the trilinear tail of an empty texel: 0 (twin FS_CHAIN_COVER_MIN; keeps
+        // the dome's D = c - 1/2 of an empty read off the cheap test's -1/2 edge, where float order flipped GPU against CPU)
+        internal const float CoverMin = 0.00196078f;
+
+        private static float Cut(float c) { return c < CoverMin ? 0f : c; }
+    }
+}

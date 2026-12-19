@@ -919,13 +919,36 @@ float FieldAxisExit(float behind, float ahead, float u, float eps)
     return r;
 }
 
-float FieldMapCellExit(float2 xy, float2 u)
+// GPF-1: in face-texel units on the chain (twin FieldChainRead.CellExit): the cells of every level of b and the face, the ray's velocity in
+// level-0 texels per m from uv(xy) and uv(xy + FS_CHAIN_PROBE_M u), eps carried into texels by the lower-bound texel length; where the
+// probe lands on another face the ball b.edge. Never below b.edge (a ball is a valid along-ray distance).
+float FieldChainCellExit(float2 xy, float3 uvw, float2 u, FsChainBound b)
 {
-    float eps = (length(xy) + FS_EMPTY_CLEAR_MAX_M) / _MarchPlaceLat.z + FS_EMPTY_EXIT_SCALE_TOL;
-    float2 g = (xy - _FsMapRect.xy) / _FsMapInfo.x - 0.5;
-    float2 f = g - floor(g);
-    return min(FieldAxisExit(f.x * _FsMapInfo.x, (1.0 - f.x) * _FsMapInfo.x, u.x, eps),
-               FieldAxisExit(f.y * _FsMapInfo.x, (1.0 - f.y) * _FsMapInfo.x, u.y, eps));
+    float r = b.edge;
+    [branch]
+    if (_FsChain.x > 0.5)
+    {
+        float3 uvw2 = FieldChainUvw(xy + FS_CHAIN_PROBE_M * u);
+        [branch]
+        if (uvw2.z == uvw.z)
+        {
+            // the chart's scale tolerance as FieldMapCellExit had it (the march's place radius; unset outside a march, e.g. the player's
+            // probe parity: eps infinite, the exit falls back to the ball b.edge)
+            float eps = ((length(xy) + FS_EMPTY_CLEAR_MAX_M) / _MarchPlaceLat.z + FS_EMPTY_EXIT_SCALE_TOL) / _FsChainSize.z;
+            float2 du = (uvw2.xy - uvw.xy) * (_FsChainSize.x / FS_CHAIN_PROBE_M);
+            float2 pos0 = uvw.xy * _FsChainSize.x - _FsChainSize.y;
+            float x = min(FieldAxisExit(pos0.x, _FsChain.y - pos0.x, du.x, eps), FieldAxisExit(pos0.y, _FsChain.y - pos0.y, du.y, eps));
+            [loop]
+            for (int l = (int)b.l.x; l <= (int)b.l.y; l++)
+            {
+                float k = 1.0 / (float)(1 << l);
+                float2 g = uvw.xy * (_FsChainSize.x * k) - 0.5, f = g - floor(g), dl = du * k;
+                x = min(x, min(FieldAxisExit(f.x, 1.0 - f.x, dl.x, eps * k), FieldAxisExit(f.y, 1.0 - f.y, dl.y, eps * k)));
+            }
+            r = max(r, x);
+        }
+    }
+    return r;
 }
 
 float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWanted, out float clearM)
@@ -933,7 +956,9 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
     clearM = 0.0;
     // GF3 (F9): the footprint's chart Jacobian beyond the chart
     wF = FieldCoarseFoot(p.xy, wF);
-    float4 m = FieldMap(p.xy);
+    // GPF-1: the covers and the types' base offsets from the chain at the sample's level (FieldWeather)
+    float3 chainUvw = FieldChainUvw(p.xy);
+    float4 m = FieldWeatherAt(chainUvw, wF);
     float keep = _FsMeasure.y > 0.5 ? 0.0 : 1.0;
     m.xy *= keep;
     float w = max(max(wF, 0.25 * delta), 1e-6);
@@ -945,54 +970,23 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
     bool anyBound = false, staged = false;
     float2 bound = float2(m.x, m.y), boundLo = bound;
     float edge = 0.0;
+    FsChainBound cb0 = (FsChainBound)0;
     // the dome N's vertical overlap length (nested sections; twin DensityFieldSlice.OverlapLengthM); 0 = the march's global L_v
     g_fsLv = _FsBillowInfo.w > 0.0 ? _FsBillowInfo.w : _MarchOverlap.x;
     if (clearWanted)
     {
-        float2 g = (p.xy - _FsMapRect.xy) / _FsMapInfo.x - 0.5;
-        float2 i0 = floor(g);
-        float2 uv = (i0 + 1.0) / _FsMapInfo.yz;
-        float4 cu = _FsMap.GatherRed(fs_point_clamp_sampler, uv);
-        float4 sc = _FsMap.GatherGreen(fs_point_clamp_sampler, uv);
-        bound = float2(max(max(cu.x, cu.y), max(cu.z, cu.w)), max(max(sc.x, sc.y), max(sc.z, sc.w))) * keep;
-        boundLo = float2(min(min(cu.x, cu.y), min(cu.z, cu.w)), min(min(sc.x, sc.y), min(sc.z, sc.w))) * keep;
-        float2 fr = g - i0;
-        edge = _FsMapInfo.x * min(min(fr.x, 1.0 - fr.x), min(fr.y, 1.0 - fr.y));
-        // GF3: where the coarse level draws, the chart's gathered texels say nothing about the cell: no empty-cell skip there (the
-        // bounds open; the slab distances below still skip above and below the layers)
-        [branch]
-        if (_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0)
-        {
-            bound = float2(1.0, 1.0) * keep;
-            boundLo = 0.0;
-        }
-        else if (FieldCoarseBlending())
-        {
-            // GF-PKG-2 item 3 (check F3): inside the chart while the W-state blend draws lerp(old cube, chart, w), the cell's bound is the
-            // larger of the chart's gathered texels and the old cube's texels whose bilinear footprints reach the cell (a chart cell is
-            // smaller than a cube texel: the union of its four corners' 2 x 2 footprints, each corner on its own face), so the empty-cell
-            // skip stays
-            float2 c0 = _FsMapRect.xy + (i0 + 0.5) * _FsMapInfo.x, c1 = c0 + _FsMapInfo.x;
-            float2 oHi = 0.0, oLo = 1.0;
-            [unroll]
-            for (int k = 0; k < 4; k++)
-            {
-                float3 uvw = FieldCoarseUvw(FieldChartDir(float2((k & 1) != 0 ? c1.x : c0.x, (k & 2) != 0 ? c1.y : c0.y)));
-                float4 ocu = _FsCoarseMapOld.GatherRed(fs_point_clamp_sampler, uvw);
-                float4 osc = _FsCoarseMapOld.GatherGreen(fs_point_clamp_sampler, uvw);
-                oHi = max(oHi, float2(max(max(ocu.x, ocu.y), max(ocu.z, ocu.w)), max(max(osc.x, osc.y), max(osc.z, osc.w))));
-                oLo = min(oLo, float2(min(min(ocu.x, ocu.y), min(ocu.z, ocu.w)), min(min(osc.x, osc.y), min(osc.z, osc.w))));
-            }
-            bound = max(bound, oHi * keep);
-            boundLo = min(boundLo, oLo * keep);
-        }
+        // GPF-1: the chain cell's bounds over every level a sample within the largest clear distance can read (FieldChainBound)
+        cb0 = FieldChainBound(chainUvw, wF, wF + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M);
+        bound = cb0.hi * keep;
+        boundLo = cb0.lo * keep;
+        edge = cb0.edge;
     }
     // FS10 (3) EARLY-OUT: no genus in the cell (every gathered cover 0): both genus loops run no iteration (no cloud; the clear distance
     // below is the ray's exit from the cell (FS11 (d)), anyBound false); twin DensityFieldSlice.SampleDome's early return
     int nTypes = max(bound.x, bound.y) > 0.0 ? FS_TYPES : 0;
     // S0 P17 THE VERTICAL MAP (twin DensityFieldSlice.SampleDome / FieldVerticalMap): the type frame height = TtInverse(p.z) - delta_t, read
     // bilinearly at the sample; below the real ground no density. Off (_FsVertInfo.x 0): p.z, the ground _FqVertical.y.
-    float4 vm = nTypes > 0 ? FieldVert(p.xy) : float4(0.0, 0.0, _FqVertical.y, 0.0);
+    float4 vm = nTypes > 0 ? FieldVert(p.xy, m.zw) : float4(0.0, 0.0, _FqVertical.y, 0.0);
     bool vertOn = _FsVertInfo.x > 0.5;
     bool rock = vertOn && TtRock(p.z, vm.z, vm.w);
     float zEff = vertOn ? TtInverse(p.z, vm.z, vm.w, _FsVertInfo.y) : p.z;
@@ -1067,25 +1061,26 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         [branch]
         if (vertOn && nTypes > 0)
         {
+            // GPF-1: the terrain channels' ranges over the chart's map cell (the cell's edge also bounds the clear distance); the deltas'
+            // ranges from the chain's cells (texels with amount > 0); vDh conservative: min(delta_t) - max(h_eff)
             float2 gv = (p.xy - _FsMapRect.xy) / _FsMapInfo.x - 0.5;
-            float2 uvv = (floor(gv) + 1.0) / _FsMapInfo.yz;
-            float4 r0 = _FsVert.GatherRed(fs_point_clamp_sampler, uvv), r1 = _FsVert.GatherGreen(fs_point_clamp_sampler, uvv);
+            float2 i0v = floor(gv), frv = gv - i0v;
+            float2 uvv = (i0v + 1.0) / _FsMapInfo.yz;
             float4 r2 = _FsVert.GatherBlue(fs_point_clamp_sampler, uvv), r3 = _FsVert.GatherAlpha(fs_point_clamp_sampler, uvv);
-            vLo = float4(min(min(r0.x, r0.y), min(r0.z, r0.w)), min(min(r1.x, r1.y), min(r1.z, r1.w)),
-                         min(min(r2.x, r2.y), min(r2.z, r2.w)), min(min(r3.x, r3.y), min(r3.z, r3.w)));
-            vHi = float4(max(max(r0.x, r0.y), max(r0.z, r0.w)), max(max(r1.x, r1.y), max(r1.z, r1.w)),
-                         max(max(r2.x, r2.y), max(r2.z, r2.w)), max(max(r3.x, r3.y), max(r3.z, r3.w)));
-            float4 e0 = r0 - r2, e1 = r1 - r2;
-            vDh = float2(min(min(e0.x, e0.y), min(e0.z, e0.w)), min(min(e1.x, e1.y), min(e1.z, e1.w)));
-            // GF3: where the coarse level draws, the chart's gathered texels are not the cell's: the sample's own (blended) vertical
-            // channels stand for the cell (the clear distance stays capped by _FsClear.y and the chart cell's edge)
+            vLo.zw = float2(min(min(r2.x, r2.y), min(r2.z, r2.w)), min(min(r3.x, r3.y), min(r3.z, r3.w)));
+            vHi.zw = float2(max(max(r2.x, r2.y), max(r2.z, r2.w)), max(max(r3.x, r3.y), max(r3.z, r3.w)));
+            edge = min(edge, _FsMapInfo.x * min(min(frv.x, 1.0 - frv.x), min(frv.y, 1.0 - frv.y)));
+            // GF3: where the coarse level draws, the chart's gathered texels are not the cell's: the sample's own (blended) terrain
+            // channels stand for the cell (the clear distance stays capped by _FsClear.y and the cells' edges)
             [branch]
-            if (_FsCoarse.x > 0.5 && (FieldCoarseWeight(p.xy) > 0.0 || FieldCoarseBlending()))
+            if (_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0)
             {
-                vLo = vm;
-                vHi = vm;
-                vDh = float2(vm.x - vm.z, vm.y - vm.z);
+                vLo.zw = vm.zw;
+                vHi.zw = vm.zw;
             }
+            vLo.xy = min(cb0.dLo, cb0.dHi);
+            vHi.xy = max(cb0.dLo, cb0.dHi);
+            vDh = cb0.dLo - vHi.z;
         }
         // S0 P20 (exact): the lifted cell step below reads topMax only above the flat shell top with a lift on; elsewhere the types' material
         // tops are not needed, and once one type's slab holds the sample (clear 0) the other types cannot change the result (the minimum
@@ -1130,7 +1125,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         }
         float r = 0.0;
         if (anyBound) r = min(clear, edge);
-        else r = FieldMapCellExit(p.xy, v.xy);   // FS11 (d): an empty cell, clear to the ray's exit from it
+        else r = FieldChainCellExit(p.xy, chainUvw, v.xy, cb0);   // FS11 (d): an empty cell, clear to the ray's exit from it
         clearM = (r >= 0.0 && r < 1e29) ? min(r, anyBound ? _FsClear.y : FS_EMPTY_CLEAR_MAX_M) : 0.0;
         // S0 P17 fix round (P17-CHECK C1): above the flat shell top + the dilated lift (only in a segment the lift tiles extended; 0 inside
         // the flat shell, so sea rays march as before; twin DensityFieldSlice.LiftStepM)
