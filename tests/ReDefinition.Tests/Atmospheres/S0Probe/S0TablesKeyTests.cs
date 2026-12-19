@@ -137,9 +137,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         // GF1 (D-GF-1; DESIGN-CHECK R8 "key-hash unit before GF1 lands"): the tables key of the game's K1 inputs, pinned on atmo/s0 831afb05
         // (before GF1). GF1 keeps StubPlace in the key (the stub is still painted there) and adds no static to the key's namespaces, so the
         // key and with it the cached tables stay as they were.
-        // gf-pkg-5 item 2 (coordinator 12-19: "tables key change accepted"): the large modulation (FootprintField.ModLargeGain, ModTexSize
-        // 2048, ModPeriodScale 20) changes the key once; repinned (was d4981ae625719206)
-        private const ulong KeyBeforeGf1 = 0x70978979430395bbUL;
+        private const ulong KeyBeforeGf1 = 0xd4981ae625719206UL;
 
         [TestMethod]
         public void TheTablesKeyIsTheOneBeforeTheFollowWork()
