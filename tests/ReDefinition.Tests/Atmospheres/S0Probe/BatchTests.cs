@@ -32,6 +32,29 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             }
         }
 
+        // GF-PKG-3 item 1: the diagnosis's fine step rule changes only the step knobs (h_cell / 4, c_step 1, N_max 2 048, 16 remainder
+        // samples); the product's settings are not touched, and the V8 cell of the natural weather runs the two diagnosis states
+        [TestMethod]
+        public void TheFineStepRuleChangesOnlyTheStepKnobs()
+        {
+            MarchSettings s = FieldHostFrame.ProductSettings(FieldHostFrame.TierMedium);
+            MarchSettings f = FieldHostFrame.Fine(s);
+            Assert.AreEqual(FieldHostFrame.FineVerticalCells, f.VerticalCells);
+            Assert.AreEqual(4 * s.VerticalCells, f.VerticalCells);
+            Assert.AreEqual(FieldHostFrame.FineCStep, f.CStep);
+            Assert.AreEqual(FieldHostFrame.FineNMax, f.NMax);
+            Assert.AreEqual(FieldHostFrame.FineCapSamples, f.CapSamples);
+            Assert.AreEqual(s.AlphaMax, f.AlphaMax);
+            Assert.AreEqual(s.MinStepM, f.MinStepM);
+            Assert.AreEqual(s.ClearFloorM, f.ClearFloorM);
+            Assert.AreEqual(s.TMin, f.TMin);
+            Assert.AreEqual(s.Requeries, f.Requeries);
+            Assert.AreEqual(4, s.VerticalCells, "the product's settings unchanged");
+            Assert.IsFalse(FieldHostFrame.FineSteps, "off by default");
+            S0Cell v8 = S0Cells.ForStart("k20b").Find(x => x.Id == "gf3.v8_5000km");
+            Assert.IsTrue(Array.IndexOf(v8.States, "coarse_diag") >= 0 && Array.IndexOf(v8.States, "coarse_fine") >= 0);
+        }
+
         // > 0: outside the bound sphere (xyz centre - o, w radius) by that many metres
         private static double Inside(float[] b, Double3 o, Double3 p)
         {

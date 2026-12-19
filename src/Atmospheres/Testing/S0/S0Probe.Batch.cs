@@ -19,11 +19,16 @@ namespace ReDefinition.Atmospheres
     // Every switch is back at the product's default at the cell's end (RestoreDefaults).
     internal sealed partial class S0Probe
     {
+        // GF-PKG-3 item 1 (diagnosis of V8's far cover loss): coarse_diag = the coarse level with the march's diagnostic outputs (the disc
+        // rows read the march's own lattice samples before the reconstruction and its stats); coarse_fine = the same with the fine step rule
+        // (FieldHostFrame.FineSteps)
         private static void ApplyState(string state)
         {
             S0FieldHost.WideBound = state == "wide";
-            S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs";
+            S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine";
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
+            FieldHostRenderer.DiagnosticOutputs = state == "coarse_diag" || state == "coarse_fine";
+            FieldHostFrame.FineSteps = state == "coarse_fine";
         }
 
         // the product's switches (GF-BUGS-1 item 4: the coarse level on)
@@ -32,6 +37,8 @@ namespace ReDefinition.Atmospheres
             S0FieldHost.WideBound = false;
             S0FieldHost.CoarseLevel = S0FieldHost.CoarseLevelDefault;
             FieldHostRenderer.BudgetStubs = false;
+            FieldHostRenderer.DiagnosticOutputs = false;
+            FieldHostFrame.FineSteps = false;
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
@@ -246,6 +253,65 @@ namespace ReDefinition.Atmospheres
                 Emit(q + "planet.class." + names[c] + ".drawable", disc.Drawable(c));
                 Emit(q + "planet.class." + names[c] + ".realised", disc.Realised(c));
             }
+            // GF-PKG-3 item 1 (diagnosis; states with the march's diagnostic outputs): the march's own lattice samples over the same disc
+            // BEFORE the reconstruction (their mean opacity against realised_mean_opacity splits the loss into march and reconstruction),
+            // and the march stats of those rays: the share that hit N_max (the remainder integrated in the cap's samples), the mean field
+            // queries per ray, the mean entries
+            if (FieldHostRenderer.DiagnosticOutputs && rt != null && cam != null && body != null)
+            {
+                foreach (ProbeWait w in LatticeRows(q, cam, body, rt)) yield return w;
+            }
+        }
+
+        private IEnumerable<ProbeWait> LatticeRows(string q, Camera cam, CelestialBody body, RenderTexture acc)
+        {
+            RenderTexture lat = S0FieldHost.MarchColourLattice, st = S0FieldHost.MarchStatsLattice;
+            double mean = double.NaN, cap = double.NaN, queries = double.NaN, entries = double.NaN;
+            int texels = 0;
+            if (lat != null && st != null)
+            {
+                UnityEngine.Rendering.AsyncGPUReadbackRequest rc = UnityEngine.Rendering.AsyncGPUReadback.Request(lat);
+                UnityEngine.Rendering.AsyncGPUReadbackRequest rs = UnityEngine.Rendering.AsyncGPUReadback.Request(st);
+                double until = Time.realtimeSinceStartup + 5.0;
+                while ((!rc.done || !rs.done) && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                Vector3 c = cam.WorldToScreenPoint(body.position);
+                if (rc.done && rs.done && !rc.hasError && !rs.hasError && c.z > 0f)
+                {
+                    double dist = Vector3d.Distance(body.position, cam.transform.position);
+                    double ang = System.Math.Asin(System.Math.Min(1.0, body.Radius / dist));
+                    double rPx = System.Math.Tan(ang) / System.Math.Tan(0.5 * cam.fieldOfView * System.Math.PI / 180.0) * 0.5 * cam.pixelHeight * PlanetDiscShare;
+                    double sx = acc.width / (double)System.Math.Max(1, cam.pixelWidth), sy = acc.height / (double)System.Math.Max(1, cam.pixelHeight);
+                    Unity.Collections.NativeArray<ushort> colour = rc.GetData<ushort>();
+                    Unity.Collections.NativeArray<float> stats = rs.GetData<float>();
+                    int n = FieldHostFrame.Cell;
+                    double sa = 0.0, sc = 0.0, sq = 0.0, se = 0.0;
+                    for (int j = 0; j < lat.height; j++)
+                        for (int i = 0; i < lat.width; i++)
+                        {
+                            // the lattice texel's pixel: the middle of its Cell x Cell block (the slot of the last march is within +-1 px)
+                            double dx = (n * i + 1 + 0.5) / sx - c.x, dy = (n * j + 1 + 0.5) / sy - c.y;
+                            if (dx * dx + dy * dy > rPx * rPx) continue;
+                            sa += Alpha(colour, lat.width, i, j);
+                            int k = (j * st.width + i) * 4;
+                            sq += stats[k + 1];
+                            sc += stats[k + 2] > 0.5f ? 1.0 : 0.0;
+                            se += stats[k + 3];
+                            texels++;
+                        }
+                    if (texels > 0)
+                    {
+                        mean = sa / texels;
+                        cap = sc / texels;
+                        queries = sq / texels;
+                        entries = se / texels;
+                    }
+                }
+            }
+            Emit(q + "planet.march_disc_texels", texels);
+            Emit(q + "planet.march_disc_mean_opacity", mean);
+            Emit(q + "planet.march_cap_share", cap);
+            Emit(q + "planet.march_queries_mean", queries);
+            Emit(q + "planet.march_entries_mean", entries);
         }
 
         // GF4 THE MAP VIEW CELL (global-feed DESIGN 4 GF4: "the same field drawn from the map camera ... zoom map -> 300 km without change

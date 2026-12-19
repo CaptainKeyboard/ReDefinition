@@ -233,6 +233,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal RenderTexture HistoryDistance { get { return pingPong ? distA : distB; } }
         internal RenderTexture AccumulatedColour { get; private set; }
         internal RenderTexture AccumulatedDistance { get; private set; }
+        // GF-PKG-3 item 1 (diagnosis): the last march's own lattice samples before the reconstruction (colour, a = 1 - T) and, with the
+        // diagnostic outputs on, its stats (d_c, field queries, cap hit, entries); LatticeSize(W) x LatticeSize(H), texel (px - slot) / Cell
+        internal RenderTexture MarchColourLattice { get { return cloud; } }
+        internal RenderTexture MarchStatsLattice { get { return diagnosticTargets ? stats : null; } }
         internal RenderTexture MergedDistance { get { return merged; } }
         internal RenderTexture Volume(int i)
         {

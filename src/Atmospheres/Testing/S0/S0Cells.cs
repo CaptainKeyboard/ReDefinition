@@ -441,7 +441,11 @@ namespace ReDefinition.Atmospheres
             string[] states = { "off", "wide", "coarse", "coarse_stubs" };
             foreach (string id in WideViews)
                 list.Add(Compare("r3." + id + suffix, id, "R3/GF3/BUDGET", states));
-            S0Cell v8 = Compare("gf3.v8_5000km" + suffix, null, "GF3/BUDGET", new[] { "off", "coarse", "coarse_stubs" });
+            // GF-PKG-3 item 1 (diagnosis, the natural weather's V8 only): the march's own lattice samples and stats (coarse_diag) and the
+            // fine step rule (coarse_fine) beside the product's draw
+            S0Cell v8 = Compare("gf3.v8_5000km" + suffix, null, "GF3/BUDGET", suffix.Length == 0
+                ? new[] { "off", "coarse", "coarse_stubs", "coarse_diag", "coarse_fine" }
+                : new[] { "off", "coarse", "coarse_stubs" });
             Placed(v8, V8AltitudeM, V8PitchDeg, 0.0);
             list.Add(v8);
             S0Cell rim = Compare("gf3.rim_300km" + suffix, null, "GF3", new[] { "off", "coarse" });

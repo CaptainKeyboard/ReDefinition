@@ -846,6 +846,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double CoarseGlobalCu { get; private set; } = double.NaN;
         internal static double CoarseGlobalDeck { get; private set; } = double.NaN;
         internal static RenderTexture AccumulatedColour { get; private set; }
+        // GF-PKG-3 item 1 (diagnosis): the last march's lattice samples and stats (FieldHostRenderer.MarchColourLattice / MarchStatsLattice)
+        internal static RenderTexture MarchColourLattice { get; private set; }
+        internal static RenderTexture MarchStatsLattice { get; private set; }
         // GF-PKG-2 item 1 (k20b 20261219-022205 V8: realised .14 against the body-wide drawable .46): the state the probe's disc rows read
         // to give the drawable cover over the SAME disc pixels and to split the loss (the cube shown, the last pose's body frame, the chart
         // shown and its rect, the flat march shell's top, the types' tops, the layers' middle height)
@@ -1197,6 +1200,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     renderer.Dispose();
                     renderer = null;
                     AccumulatedColour = null;
+                    MarchColourLattice = MarchStatsLattice = null;
                     if (phase == Phase.Running) phase = Phase.Binding;
                 }
                 wasEnabled = false;
@@ -1425,6 +1429,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (renderer != null) renderer.Dispose();
             renderer = null;
             AccumulatedColour = null;
+            MarchColourLattice = MarchStatsLattice = null;
             Say("FAILED: " + why);
         }
 
@@ -1583,6 +1588,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 {
                     DrawCount++;
                     AccumulatedColour = renderer.AccumulatedColour;
+                    MarchColourLattice = renderer.MarchColourLattice;
+                    MarchStatsLattice = renderer.MarchStatsLattice;
                 }
                 // GF2: the fade's frame (measured one frame later) and state; the sun per place at the camera and the rect's corners
                 prevFadeFrame = renderer.LastFadeWeight > 0f && FieldHostPlan.TouchesScreen(LastPasses);

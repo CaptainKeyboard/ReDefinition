@@ -133,6 +133,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // measurement switch on today's chart (beyond it the map's edge texels are clamped); GF3's coarse level draws there for real
         internal bool WideBound;
 
+        // GF-PKG-3 item 1 DIAGNOSIS SWITCH (the test DLL's k20b V8 state coarse_fine; off by default, never set by the host): the march with
+        // a fine step rule, to separate the step allocation from the rest of the far cover loss: FineVerticalCells cells across the shell
+        // (h_cell / 4), c_step 1, N_max FineNMax, FineCapSamples remainder samples
+        internal static volatile bool FineSteps;
+        internal const int FineVerticalCells = 16;
+        internal const float FineCStep = 1f, FineNMax = 2048f, FineCapSamples = 16f;
+
+        internal static MarchSettings Fine(MarchSettings s)
+        {
+            return new MarchSettings
+            {
+                AlphaMax = s.AlphaMax, CStep = FineCStep, KLod = s.KLod, MinStepM = s.MinStepM, TMin = s.TMin, NMax = FineNMax, Requeries = s.Requeries,
+                VerticalCells = FineVerticalCells, FootprintBlend = s.FootprintBlend, Omega0 = s.Omega0, FlatJ = s.FlatJ, ClearFloorM = s.ClearFloorM,
+                CapSamples = FineCapSamples,
+            };
+        }
+
         internal PlaceFrame Place { get { return place; } }
         internal OccupiedRegion Region { get { return region; } }
         internal MarchSettings Settings { get { return settings; } }
@@ -269,7 +286,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             o.Slot = SlotOrder[(int)(frame % 9)];
             o.JitterX = Halton(o.Slice + 1, 2) - 0.5f;
             o.JitterY = Halton(o.Slice + 1, 3) - 0.5f;
-            o.Constants = MarchConstants.Build(cam, p.DisplayHeight, place, region, settings, lvM, o.Slice);
+            o.Constants = MarchConstants.Build(cam, p.DisplayHeight, place, region, FineSteps ? Fine(settings) : settings, lvM, o.Slice);
             if (WideBound) o.Constants.WidenToShell(cam.Position);
             o.HistoryValid = prevK != null;
             o.Previous = prevK ?? o.Constants;
