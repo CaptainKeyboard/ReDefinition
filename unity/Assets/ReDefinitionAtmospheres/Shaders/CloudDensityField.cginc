@@ -158,7 +158,10 @@ float4 FieldWeatherAt(float3 uvw, float wF)
     {
         float l = FieldChainLambda(wF);
         float4 c = _FsChainCover.SampleLevel(fs_trilinear_clamp_sampler, uvw, l);
-        float4 h = _FsChainHeight.SampleLevel(fs_trilinear_clamp_sampler, uvw, l);
+        // the heights only where a type has an amount (the deltas are 0 elsewhere: the same result without the second read)
+        float4 h = 0.0;
+        [branch]
+        if (c.x > 0.0 || c.y > 0.0) h = _FsChainHeight.SampleLevel(fs_trilinear_clamp_sampler, uvw, l);
         // a cover below half the state's 8-bit step is the trilinear tail of an empty texel: 0 (FS_CHAIN_COVER_MIN)
         float2 a = saturate(c.xy);
         a = a < FS_CHAIN_COVER_MIN ? 0.0 : a;
@@ -211,12 +214,34 @@ FsChainBound FieldChainBound(float3 uvw, float wF, float wFar)
             int2 i0 = (int2)floor(g);
             float2 f = g - (float2)i0;
             b.edge = min(b.edge, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * _FsChainSize.z * (float)(1 << l));
+            // level 0 (every flight view's samples nearer than ~430 km): the same four texels by four gathers instead of eight loads
+            // (SM5 gathers read mip 0 only); the texel order is the same in every gather, so cover and height stay paired
+            float4 g0x = 0.0, g0y = 0.0, g1x = 0.0, g1y = 0.0;
+            [branch]
+            if (l == 0)
+            {
+                float3 at0 = float3(((float2)i0 + 1.0) / _FsChainSize.x, uvw.z);
+                g0x = _FsChainCover.GatherRed(fs_point_clamp_sampler, at0);
+                g0y = _FsChainCover.GatherGreen(fs_point_clamp_sampler, at0);
+                g1x = _FsChainHeight.GatherRed(fs_point_clamp_sampler, at0);
+                g1y = _FsChainHeight.GatherGreen(fs_point_clamp_sampler, at0);
+            }
             [unroll]
             for (int k = 0; k < 4; k++)
             {
-                int4 at = int4(i0.x + (k & 1), i0.y + (k >> 1), (int)uvw.z, l);
-                float4 c = _FsChainCover.Load(at);
-                float4 h = _FsChainHeight.Load(at);
+                float4 c, h;
+                [branch]
+                if (l == 0)
+                {
+                    c = float4(g0x[k], g0y[k], 0.0, 0.0);
+                    h = float4(g1x[k], g1y[k], 0.0, 0.0);
+                }
+                else
+                {
+                    int4 at = int4(i0.x + (k & 1), i0.y + (k >> 1), (int)uvw.z, l);
+                    c = _FsChainCover.Load(at);
+                    h = _FsChainHeight.Load(at);
+                }
                 float2 a = saturate(c.xy);
                 b.hi = max(b.hi, a);
                 b.lo = min(b.lo, a);
@@ -450,30 +475,49 @@ float FieldFrameOffset(float4 wx)
 }
 
 // The light volume's frame (twin FieldVerticalMap.FrameZ / RealZ): z_v = TtInverse(z) - the frame offset, and back. Off: z.
-float FieldFrameZ(float2 xy, float z)
+// GPF-1: the frame at a chart point (h_eff, Delta, the offset) costs one chain read (FieldWeather) and one terrain read; a caller that
+// carries several heights at ONE point takes it once (FieldFrameAt) and converts with FieldFrameZOf / FieldRealZOf (same results).
+struct FsFrame
 {
-    float r = z;
+    float hEff, dReal, off;
+};
+
+FsFrame FieldFrameAt(float2 xy)
+{
+    FsFrame f;
+    f.hEff = 0.0;
+    f.dReal = 0.0;
+    f.off = 0.0;
     [branch]
     if (_FsVertInfo.x > 0.5)
     {
         float4 wx = FieldWeather(xy, 0.0);
         float4 vm = FieldVert(xy, wx.zw);
-        r = TtInverse(z, vm.z, vm.w, _FsVertInfo.y) - FieldFrameOffset(wx);
+        f.hEff = vm.z;
+        f.dReal = vm.w;
+        f.off = FieldFrameOffset(wx);
     }
-    return r;
+    return f;
+}
+
+float FieldFrameZOf(FsFrame f, float z)
+{
+    return _FsVertInfo.x > 0.5 ? TtInverse(z, f.hEff, f.dReal, _FsVertInfo.y) - f.off : z;
+}
+
+float FieldRealZOf(FsFrame f, float zv)
+{
+    return _FsVertInfo.x > 0.5 ? TtForward(zv + f.off, f.hEff, f.dReal, _FsVertInfo.y) : zv;
+}
+
+float FieldFrameZ(float2 xy, float z)
+{
+    return FieldFrameZOf(FieldFrameAt(xy), z);
 }
 
 float FieldRealZ(float2 xy, float zv)
 {
-    float r = zv;
-    [branch]
-    if (_FsVertInfo.x > 0.5)
-    {
-        float4 wx = FieldWeather(xy, 0.0);
-        float4 vm = FieldVert(xy, wx.zw);
-        r = TtForward(zv + FieldFrameOffset(wx), vm.z, vm.w, _FsVertInfo.y);
-    }
-    return r;
+    return FieldRealZOf(FieldFrameAt(xy), zv);
 }
 
 float2 FieldRot(float2 q, float c, float s)

@@ -7,6 +7,7 @@ using ReDefinition.Atmospheres;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField;
+using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.DensityField.I1Input;
 using ReDefinition.Atmospheres.DensityField.Terrain;
@@ -54,6 +55,7 @@ namespace ReDefinition.WeatherPlayer
     public sealed class FieldI1Scene : WeatherSceneBase
     {
         private const int W = 1920, H = 1080;
+        private FieldChainFeed chain;
         // [CLAUDE] frames at a still pose after the lay: the 3 x 3 interleave and the history's convergence (FieldHostFrame.NewWeight)
         private const int FrameSettle = 96;
         private const double KerbinYear = 9203544.6;
@@ -210,6 +212,30 @@ namespace ReDefinition.WeatherPlayer
                     AtmosphereShaders.Reset();
                     yield break;
                 }
+                // GPF-1 item 3: the field reads covers and base offsets from the weather chain (no chain: no clouds). The game host's
+                // chain feed on the generator's bracket at the fixed weather UT, baked to its first front before the views
+                ComputeShader chainCs = Resources.Load<ComputeShader>(FieldChainGpu.ComputeName);
+                Sink.Flag("fi.chain.compute_loaded", chainCs != null);
+                if (chainCs == null) yield break;
+                chain = new FieldChainFeed(chainCs, L0Cube.N, StubPlace.HomeRadiusM);
+                var cwBake = System.Diagnostics.Stopwatch.StartNew();
+                int chainFrames = 0;
+                while (!chain.Gpu.Ready && cwBake.Elapsed.TotalSeconds < 120.0)
+                {
+                    host.Frame(t);
+                    int ca, cb;
+                    double cal;
+                    if (host.TryBracket(weatherUt, out ca, out cb, out cal))
+                        chain.Frame(host.Regime.Packed(ca), host.Regime.Packed(cb), L0Cube.N, host.KeyUtOf(ca), host.KeyUtOf(cb), weatherUt, 0.0,
+                            Time.unscaledDeltaTime, FieldChainFeed.SliceMsCap);
+                    chainFrames++;
+                    yield return null;
+                }
+                Sink.Flag("fi.chain.ready", chain.Gpu.Ready);
+                Sink.Info("fi.chain.frames_to_front", chainFrames);
+                Sink.Info("fi.chain.front_ut", chain.Gpu.FrontUt);
+                if (chain.Gpu.Ready) renderer.SetChain(chain.Gpu.Cover, chain.Gpu.Height, chain.Gpu.N);
+                table.Add("weather chain: " + (chain.Gpu.Ready ? "front baked after " + chainFrames + " frames, UT " + Fs(chain.Gpu.FrontUt, "0") : "NOT READY"));
                 FieldI1Reader.Result r = feed.LastBuild;
                 Sink.Info("fi.alpha", r.Alpha);
                 Sink.Info("fi.key_ut_a", r.KeyUtA);
@@ -336,6 +362,8 @@ namespace ReDefinition.WeatherPlayer
                 yield return View(renderer, core, place, S0Views.V5StubNadir, sv, renderUt, "field-i1-" + S0Views.V5StubNadir + "-after-cut.png");
                 feed.Dispose();
             }
+            if (chain != null) chain.Dispose();
+            chain = null;
             Directory.CreateDirectory(Output);
             File.AppendAllText(Path.Combine(Output, "field-i1.txt"), string.Join(Environment.NewLine, table.ToArray()) + Environment.NewLine);
             renderer.Dispose();
