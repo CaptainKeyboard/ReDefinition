@@ -431,15 +431,22 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
         {
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             float[] c = coverBuf ?? (coverBuf = new float[4]);
-            Sample(x, y, s);
+            SampleFrame(x, y, s);
             return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - FrameOffsetOf(x, y, s, c);
+        }
+
+        // the frame's terrain: GPF-1 item 4 the terrain chain at level 0 with the chain (twin FieldFrameAt), else this map's
+        private void SampleFrame(float x, float y, float[] s)
+        {
+            Sample(x, y, s);
+            if (Weather != null && Weather.Ground != null) Weather.Ground.Sample(Weather, x, y, 0f, out s[ChH], out s[ChD]);
         }
 
         internal float RealZ(float x, float y, float zFrame)
         {
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             float[] c = coverBuf ?? (coverBuf = new float[4]);
-            Sample(x, y, s);
+            SampleFrame(x, y, s);
             return TerrainTransform.Forward(zFrame + FrameOffsetOf(x, y, s, c), s[ChH], s[ChD], BlendDepthM);
         }
 

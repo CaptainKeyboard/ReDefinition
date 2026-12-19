@@ -36,6 +36,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // GPU filter emulation (WaveletNoiseTile.Quantise; 0 = exact)
         internal int WeightBits;
         internal bool WeightRound = true;
+        // GPF-1 item 4: the terrain chain and the lift max chain on this chain's layout (null: no terrain, the flat field)
+        internal FieldTerrainChain Ground;
 
         private FieldChainRead(int n)
         {
@@ -121,6 +123,18 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 r.Put0(f, i, j, c, h);
             }
             r.BuildMips();
+            return r;
+        }
+
+        // Given texels (every level, this layout; e.g. a GPU chain read back): the lift pass's parity input
+        internal static FieldChainRead FromTexels(int n, ushort[][] cover, ushort[][] height)
+        {
+            var r = new FieldChainRead(n);
+            for (int l = 0; l < r.Levels; l++)
+            {
+                Array.Copy(cover[l], r.Cover[l], r.Cover[l].Length);
+                Array.Copy(height[l], r.Height[l], r.Height[l].Length);
+            }
             return r;
         }
 

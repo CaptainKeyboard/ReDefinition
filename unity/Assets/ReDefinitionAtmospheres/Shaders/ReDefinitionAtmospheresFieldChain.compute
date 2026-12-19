@@ -217,3 +217,76 @@ void ChainBake(uint3 id : SV_DispatchThreadID)
     _ChainCover[at] = float4(cu, deck, saturate(o.total), max(o.precip, 0.0));
     _ChainHeight[at] = float4(cu * o.cuBase, deck * o.deckBase, deck * o.deckTop, 0.0);
 }
+
+// GPF-1 item 4 (D-GF-20 (2)) THE LIFT PASS (twin Chain/FieldTerrainChain.cs BakeLift / LiftTexel): item = texel (i, row) of a band of rows of
+// face _LiftFace.x at level _LiftFace.w of the lift max chain, after the bake's mips: the largest lift of a type's material above its flat
+// slab top over the texel's 3 x 3 neighbours of that level (the baked cover / height, the terrain chain), then the max with the four
+// children of the level below (_LiftPrev: a copy of that level; a UAV mip cannot be read while another mip of it is written). Padded up
+// before the R16F store.
+#pragma kernel ChainLift
+
+Texture2DArray<float4> _LiftCover;
+Texture2DArray<float4> _LiftHeight;
+Texture2DArray<float2> _LiftTerrain;
+Texture2DArray<float> _LiftPrev;
+RWTexture2DArray<float> _LiftOut;
+// x the face, y the band's first row, z its rows, w the level
+int4 _LiftFace;
+// x, y the types' TopM, z, w their slab tops TopM + BandM / 2 (m)
+float4 _LiftTop;
+// x, y the types' BaseM, z, w the H_b range (m)
+float4 _LiftBase;
+#define LIFT_PAD 1.001     // twin FieldTerrainChain.LiftPad
+#define LIFT_PAD_M 1.0     // twin FieldTerrainChain.LiftPadM
+
+float LiftType(float top, float hi, float dMax, float dMin, float heMax, float dlMax)
+{
+    float x = hi + dMin - heMax;
+    float bTop = max(0.0, 1.0 - x / (x >= 0.0 ? _LiftBase.w : _LiftBase.z));
+    float shift = dMax + max(0.0, dlMax) * bTop;
+    return shift > 0.0 ? (hi - top) + shift : 0.0;
+}
+
+[numthreads(8, 8, 1)]
+void ChainLift(uint3 id : SV_DispatchThreadID)
+{
+    int l = _LiftFace.w, s = _ChainGrid.y >> l;
+    int row = (int)id.y + _LiftFace.y;
+    if ((int)id.x >= s || row >= s || (int)id.y >= _LiftFace.z) return;
+    int face = _LiftFace.x;
+    float heMax = -1e30, dlMax = -1e30;
+    float dMax0 = -1e30, dMin0 = 1e30, dMax1 = -1e30, dMin1 = 1e30;
+    for (int dj = -1; dj <= 1; dj++)
+    for (int di = -1; di <= 1; di++)
+    {
+        int4 at = int4(clamp((int)id.x + di, 0, s - 1), clamp(row + dj, 0, s - 1), face, l);
+        float2 t = _LiftTerrain.Load(at);
+        heMax = max(heMax, t.x);
+        dlMax = max(dlMax, t.y);
+        float4 c = _LiftCover.Load(at);
+        float4 h = _LiftHeight.Load(at);
+        if (c.x > 0.0)
+        {
+            float d = h.x / c.x - _LiftBase.x;
+            dMax0 = max(dMax0, d);
+            dMin0 = min(dMin0, d);
+        }
+        if (c.y > 0.0)
+        {
+            float d = h.y / c.y - _LiftBase.y;
+            dMax1 = max(dMax1, d);
+            dMin1 = min(dMin1, d);
+        }
+    }
+    float lift = 0.0;
+    if (dMax0 > -1e29) lift = max(lift, LiftType(_LiftTop.x, _LiftTop.z, dMax0, dMin0, heMax, dlMax));
+    if (dMax1 > -1e29) lift = max(lift, LiftType(_LiftTop.y, _LiftTop.w, dMax1, dMin1, heMax, dlMax));
+    lift = lift > 0.0 ? lift * LIFT_PAD + LIFT_PAD_M : 0.0;
+    if (l > 0)
+    {
+        int2 c0 = int2(2 * (int)id.x, 2 * row);
+        lift = max(lift, max(max(_LiftPrev.Load(int4(c0, face, l - 1)), _LiftPrev.Load(int4(c0 + int2(1, 0), face, l - 1))),
+                             max(_LiftPrev.Load(int4(c0 + int2(0, 1), face, l - 1)), _LiftPrev.Load(int4(c0 + int2(1, 1), face, l - 1)))));
+    }
+    _LiftOut[uint3(id.x, (uint)row, (uint)face)] = lift;
+}

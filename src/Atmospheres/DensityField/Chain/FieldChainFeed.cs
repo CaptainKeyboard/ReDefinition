@@ -56,7 +56,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 if (Gpu.Baking ? !sameKeys : stale)
                 {
                     double perFrame = Math.Max(1.0, RowsFor(budgetMs)) * Gpu.Size;
-                    double frames = Math.Ceiling(6.0 * Gpu.Size * Gpu.Size / perFrame);
+                    double frames = Math.Ceiling(Gpu.TexelsPerBake / perFrame);
                     double t = weatherUt + Math.Max(0.0, rate) * frames * Math.Max(frameRealS, 0.0);
                     Gpu.Begin(a, b, sourceN, ta, tb, Math.Max(ta, Math.Min(tb, t)), radiusM);
                     BakesStarted++;

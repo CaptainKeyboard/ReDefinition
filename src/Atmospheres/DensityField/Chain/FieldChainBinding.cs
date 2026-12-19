@@ -63,6 +63,42 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             return t;
         }
 
+        // GPF-1 item 4: the terrain chain (_FsChainTerrain, RGHalf) and the lift max chain (_FsChainLift, RHalf) and their uniform
+        internal const string TerrainName = "_FsChainTerrain", LiftName = "_FsChainLift", TerrainInfoName = "_FsTerrainInfo";
+
+        // _FsTerrainInfo: x on, y H_b (m), z the chart Jacobian beyond the chart's rect (the game host), w the largest lift (m)
+        internal static Vector4 TerrainInfo(bool on, float blendDepthM, bool chartFoot, float liftMaxM)
+        {
+            return new Vector4(on ? 1f : 0f, blendDepthM, chartFoot ? 1f : 0f, on ? liftMaxM : 0f);
+        }
+
+        // The CPU terrain chain's texels: [0] the terrain (RGHalf), [1] the lift max chain (RHalf), Levels mips each, bit for bit the twin's;
+        // the caller owns them. liftToo false: only [0] (the game, whose lift the chain's GPU pass writes).
+        internal static Texture2DArray[] UploadTerrain(FieldTerrainChain r, bool liftToo = true)
+        {
+            int s = r.Side(0);
+            var t = new Texture2DArray[liftToo ? 2 : 1];
+            for (int k = 0; k < t.Length; k++)
+            {
+                int per0 = k == 0 ? 2 : 1;
+                t[k] = new Texture2DArray(s, s, 6, k == 0 ? TextureFormat.RGHalf : TextureFormat.RHalf, r.Levels, true)
+                    { name = "ReDefinition " + (k == 0 ? "terrain chain" : "lift max chain (CPU)"), filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Clamp };
+                ushort[][] levels = k == 0 ? r.Terrain : r.Lift;
+                for (int l = 0; l < r.Levels; l++)
+                {
+                    int sl = r.Side(l), per = sl * sl * per0;
+                    var slice = new ushort[per];
+                    for (int f = 0; f < 6; f++)
+                    {
+                        Array.Copy(levels[l], f * per, slice, 0, per);
+                        t[k].SetPixelData(slice, l, f);
+                    }
+                }
+                t[k].Apply(false, true);
+            }
+            return t;
+        }
+
         // 1 x 1 stand-ins (zero) for a kernel set that has no chain yet; added to keep
         internal static Texture2DArray StandIn(List<UnityEngine.Object> keep)
         {

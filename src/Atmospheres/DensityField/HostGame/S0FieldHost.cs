@@ -415,6 +415,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (renderer != null)
                     renderer.SetChain(chain.Gpu.Ready ? chain.Gpu.Cover : null, chain.Gpu.Ready ? chain.Gpu.Height : null, chain.Gpu.N);
                 ChainBound = renderer != null && chain.Gpu.Ready;
+                RunTerrainChain();
             }
             catch (Exception e)
             {
@@ -423,7 +424,71 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 chain = null;
                 ChainBound = false;
                 if (renderer != null) renderer.SetChain(null, null, 0);
+                StopTerrainChain();
             }
+        }
+
+        // GPF-1 item 4 THE TERRAIN CHAIN (Chain.FieldTerrainChain.FromRasters on a worker from the bound body's P11 rasters, once per chain;
+        // uploaded as RGHalf; FieldChainGpu.SetTerrain starts the lift pass with the next bake) and the lift max chain handed to the renderer
+        // with the front pair. H_b range for the lift: FieldTerrainChain.HbRange over the raster's lowest h_eff.
+        private System.Threading.Tasks.Task<FieldTerrainChain> terrainBuild;
+        private Texture2DArray terrainTex;
+        internal static string TerrainChainStatus { get; private set; } = "off";
+        internal static float LiftMaxM { get; private set; }
+
+        private void RunTerrainChain()
+        {
+            if (chain == null || field == null) return;
+            if (terrainTex == null && terrainBuild == null)
+            {
+                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                TerrainRaster raster = listed != null ? listed.Raster : null;
+                if (raster == null || raster.Heights == null || raster.HEff == null)
+                {
+                    TerrainChainStatus = "no raster (flat field)";
+                    return;
+                }
+                int n = chain.Gpu.N;
+                float[] h = raster.Heights, he = raster.HEff;
+                bool ocean = raster.Ocean;
+                terrainBuild = System.Threading.Tasks.Task.Run(() => FieldTerrainChain.FromRasters(n, h, he, ocean));
+                TerrainChainStatus = "building";
+                return;
+            }
+            if (terrainTex == null && terrainBuild != null && terrainBuild.IsCompleted)
+            {
+                if (terrainBuild.IsFaulted)
+                {
+                    TerrainChainStatus = "failed: " + terrainBuild.Exception.GetBaseException().Message;
+                    terrainBuild = null;
+                    return;
+                }
+                FieldTerrainChain g = terrainBuild.Result;
+                terrainTex = FieldChainBinding.UploadTerrain(g, false)[0];
+                float hMin = float.MaxValue;
+                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                if (listed != null && listed.Raster != null && listed.Raster.HEff != null)
+                    foreach (float v in listed.Raster.HEff) hMin = Math.Min(hMin, v);
+                float lo, hi;
+                FieldTerrainChain.HbRange(field.Types, hMin < float.MaxValue ? hMin : 0f, stub != null ? stub.Sheet.Sv : BodyWeather.DefaultSv, out lo, out hi);
+                chain.Gpu.SetTerrain(terrainTex, FieldTerrainChain.Params(field.Types, lo, hi).Packed());
+                TerrainChainStatus = "bound (H_b range " + lo.ToString("0") + " .. " + hi.ToString("0") + " m)";
+                Debug.Log("[ReDefinition] S0 field host: terrain chain " + TerrainChainStatus + ", " + g.Note);
+            }
+            LiftMaxM = chain.Gpu.LiftMaxM;
+            if (renderer != null)
+                renderer.SetTerrainChain(terrainTex, chain.Gpu.Ready && terrainTex != null ? chain.Gpu.Lift : null, chain.Gpu.LiftMaxM,
+                    field.Vertical != null ? field.Vertical.BlendDepthM : 0f);
+        }
+
+        private void StopTerrainChain()
+        {
+            terrainBuild = null;
+            if (terrainTex != null) UnityEngine.Object.Destroy(terrainTex);
+            terrainTex = null;
+            TerrainChainStatus = "off";
+            LiftMaxM = 0f;
+            if (renderer != null) renderer.SetTerrainChain(null, null, 0f, 0f);
         }
 
         // D-GF-15 THE PRODUCERS' FRAME BUDGET: min(b_gen, the measured headroom to 20 ms) + the reserve; the headroom from the p95 of the last
@@ -457,6 +522,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             chainTried = false;
             ChainBound = false;
             if (renderer != null) renderer.SetChain(null, null, 0);
+            StopTerrainChain();
         }
 
         private void StopGenerator()

@@ -590,6 +590,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             chainN = n;
         }
 
+        // GPF-1 item 4: the terrain chain (static per body; null: the flat field), the front lift max chain and its largest lift (the chain's
+        // lift pass), the blend depth H_b of the camera's place (m)
+        private Texture terrainTex, liftChainTex, terrainBound, liftBound;
+        private float liftMaxM, blendDepthM;
+
+        internal void SetTerrainChain(Texture terrain, Texture lift, float liftMax, float hb)
+        {
+            terrainTex = terrain;
+            liftChainTex = lift;
+            liftMaxM = liftMax;
+            blendDepthM = hb;
+        }
+
         internal bool ChainBound { get { return chainBoundCover != null && !ReferenceEquals(chainBoundCover, chainStandIn); } }
 
         private void ChainFrame()
@@ -610,6 +623,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             Vector4[] u = Chain.FieldChainBinding.Uniforms(on, on ? chainN : 0, place, field.Types[0].BaseM, field.Types.Length > 1 ? field.Types[1].BaseM : 0f);
             for (int i = 0; i < u.Length; i++) SetCs(Chain.FieldChainBinding.UniformNames[i], u[i]);
+            // GPF-1 item 4: the terrain chain and the lift max chain (stand-ins without them: the flat field, no lift)
+            bool tOn = terrainTex != null && field.Vertical != null;
+            Texture t = tOn ? terrainTex : chainStandIn, l = tOn && liftChainTex != null ? liftChainTex : chainStandIn;
+            if (!ReferenceEquals(t, terrainBound) || !ReferenceEquals(l, liftBound))
+            {
+                foreach (int kern in MapKernels)
+                {
+                    cs.SetTexture(kern, Chain.FieldChainBinding.TerrainName, t);
+                    cs.SetTexture(kern, Chain.FieldChainBinding.LiftName, l);
+                }
+                terrainBound = t;
+                liftBound = l;
+            }
+            SetCs(Chain.FieldChainBinding.TerrainInfoName, Chain.FieldChainBinding.TerrainInfo(tOn, blendDepthM, true, liftChainTex != null ? liftMaxM : 0f));
         }
 
         // ---------------------------------------------------------------- GF3 THE COARSE FAR LEVEL (DESIGN 2.4; I1Input.FieldCoarseCube)

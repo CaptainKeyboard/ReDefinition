@@ -151,15 +151,35 @@ namespace ReDefinition.WeatherPlayer
                     chain.BeforeDispatch = cb => WeatherGpuTimer.Mark(cb, MarkStart);
                     chain.AfterDispatch = cb => WeatherGpuTimer.Mark(cb, MarkEnd);
                 }
-                chain.Begin(host.Regime.Packed(a), host.Regime.Packed(b), L0Cube.N, ta, tb, weatherUt, body.RadiusM);
-                while (chain.Step())
+                // GPF-1 item 4: the terrain chain from the raster (uploaded), so the bake runs the lift pass too
+                FieldTerrainChain ground = null;
+                Texture2DArray terrTex = null;
+                if (raster != null && raster.Heights != null && raster.HEff != null)
                 {
+                    ground = FieldTerrainChain.FromRasters(L0Cube.N, raster.Heights, raster.HEff, raster.Ocean);
+                    terrTex = FieldChainBinding.UploadTerrain(ground, false)[0];
+                    chain.SetTerrain(terrTex, LiftP.Packed());
+                }
+                Sink.Flag("fc.terrain_chain", ground != null);
+                var liftMs = new List<double>();
+                chain.Begin(host.Regime.Packed(a), host.Regime.Packed(b), L0Cube.N, ta, tb, weatherUt, body.RadiusM);
+                int steps = 0;
+                while (chain.Baking)
+                {
+                    bool did = chain.Step();
                     yield return null;
                     yield return null;
                     float tot;
                     int frame;
-                    if (timer && WeatherGpuTimer.Read(seg, out tot, out frame) && seg[0] >= 0f) faceMs.Add(seg[0]);
+                    if (did && timer && WeatherGpuTimer.Read(seg, out tot, out frame) && seg[0] >= 0f) (steps < 6 ? faceMs : liftMs).Add(seg[0]);
+                    if (did) steps++;
                 }
+                Sink.Info("fc.lift.steps", steps - 6);
+                liftMs.Sort();
+                Sink.Info("fc.lift.step_ms_max", liftMs.Count > 0 ? liftMs[liftMs.Count - 1] : double.NaN);
+                double liftSum = 0.0;
+                foreach (double m in liftMs) liftSum += m;
+                Sink.Info("fc.lift.total_ms", liftSum);
                 chain.BeforeDispatch = chain.AfterDispatch = null;
                 Sink.Flag("fc.bake.ready", chain.Ready);
                 faceMs.Sort();
@@ -267,10 +287,84 @@ namespace ReDefinition.WeatherPlayer
                     table.Add("level " + l + " against the box of level " + (l - 1) + ": cover max " + Fs(mc) + ", height excess over " + MipBarM + " m " + Fs(Math.Max(0.0, mh), "0.00"));
                 }
                 Sink.Info("fc.vram_mb", chain.Bytes / 1048576.0);
+
+                // ---- LIFT (GPF-1 item 4): the GPU lift pass against its CPU twin (FieldTerrainChain.BakeLift) on the GPU's own read-back
+                // cover / height levels, every texel of every level; the readback's largest lift against the twin's
+                if (ground != null)
+                {
+                    var cBits = new ushort[FieldChainBake.Levels][];
+                    var hBits = new ushort[FieldChainBake.Levels][];
+                    var lBits = new ushort[FieldChainBake.Levels][];
+                    for (int l = 0; l < FieldChainBake.Levels; l++)
+                    {
+                        int l2 = l;
+                        IEnumerator r1 = ReadBits(chain.Cover, l, size >> l, 4, TextureFormat.RGBAHalf, x => cBits[l2] = x);
+                        while (r1.MoveNext()) yield return r1.Current;
+                        IEnumerator r2 = ReadBits(chain.Height, l, size >> l, 4, TextureFormat.RGBAHalf, x => hBits[l2] = x);
+                        while (r2.MoveNext()) yield return r2.Current;
+                        IEnumerator r3 = ReadBits(chain.Lift, l, size >> l, 1, TextureFormat.RHalf, x => lBits[l2] = x);
+                        while (r3.MoveNext()) yield return r3.Current;
+                    }
+                    bool got = true;
+                    for (int l = 0; l < FieldChainBake.Levels; l++) got &= cBits[l] != null && hBits[l] != null && lBits[l] != null;
+                    Sink.Flag("fc.lift.readback", got);
+                    if (got)
+                    {
+                        FieldChainRead twin = FieldChainRead.FromTexels(L0Cube.N, cBits, hBits);
+                        ground.BakeLift(twin, LiftP);
+                        long over = 0, lifted = 0, total = 0;
+                        double maxD = 0.0;
+                        for (int l = 0; l < FieldChainBake.Levels; l++)
+                            for (int k = 0; k < lBits[l].Length; k++)
+                            {
+                                float gv = Mathf.HalfToFloat(lBits[l][k]), cv = ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(ground.Lift[l][k]);
+                                double d = Math.Abs(gv - cv);
+                                maxD = Math.Max(maxD, d);
+                                if (d > LiftBarM + LiftBarRel * Math.Abs(cv)) over++;
+                                if (cv > 0f) lifted++;
+                                total++;
+                            }
+                        Sink.AtMost("fc.lift.texels_above_bar", over, 0);
+                        Sink.Info("fc.lift.max_diff_m", maxD);
+                        Sink.Info("fc.lift.lifted_share", lifted / (double)total);
+                        Sink.Info("fc.lift.max_m_gpu", chain.LiftMaxM);
+                        Sink.Info("fc.lift.max_m_cpu", ground.LiftMaxM);
+                        Sink.AtMost("fc.lift.max_m_diff", Math.Abs(chain.LiftMaxM - ground.LiftMaxM), LiftBarM + LiftBarRel * ground.LiftMaxM);
+                        table.Add("lift (" + total + " texels, 6 levels): above bar " + over + ", max diff " + Fs(maxD, "0.00") + " m, lifted share "
+                                  + Fs(lifted / (double)total, "0.000") + ", largest lift GPU " + Fs(chain.LiftMaxM, "0.0") + " / CPU " + Fs(ground.LiftMaxM, "0.0")
+                                  + " m; lift steps " + (steps - 6) + ", total " + Fs(liftSum, "0.000") + " ms");
+                    }
+                }
+                if (terrTex != null) UnityEngine.Object.Destroy(terrTex);
             }
             Directory.CreateDirectory(Output);
             File.WriteAllText(Path.Combine(Output, "field-chain-parity.txt"), string.Join(Environment.NewLine, table.ToArray()) + Environment.NewLine);
             Sink.Flag("fc.completed", true);
+        }
+
+        // [CLAUDE] the lift pass's numbers (the stub's types: Cu top 2 000 m, deck top 1 500 m, half bands 100 m, bases 600 / 800 m, H_b 1 to
+        // 3 km) and the parity bar (float division on the GPU vs the CPU, one half ulp: 1 m + 0.002 relative)
+        private static readonly FieldTerrainChain.LiftParams LiftP = new FieldTerrainChain.LiftParams
+            { Top0 = 2000f, Top1 = 1500f, Hi0 = 2100f, Hi1 = 1600f, Base0 = 600f, Base1 = 800f, HbLo = 1000f, HbHi = 3000f };
+        private const double LiftBarM = 1.0, LiftBarRel = 0.002;
+
+        // one level of a Tex2DArray texture read back as half bits (slice-major, then rows, ch channels)
+        private static IEnumerator ReadBits(RenderTexture rt, int level, int s, int ch, TextureFormat format, Action<ushort[]> done)
+        {
+            var o = new ushort[6 * s * s * ch];
+            for (int face = 0; face < 6; face++)
+            {
+                AsyncGPUReadbackRequest r = AsyncGPUReadback.Request(rt, level, 0, s, 0, s, face, 1, format);
+                while (!r.done) yield return null;
+                if (r.hasError)
+                {
+                    done(null);
+                    yield break;
+                }
+                NativeArray<ushort> d = r.GetData<ushort>();
+                for (int k = 0; k < s * s * ch; k++) o[face * s * s * ch + k] = d[k];
+            }
+            done(o);
         }
 
         // one level of a Tex2DArray RGBAHalf texture read back as floats (slice-major, then rows, 4 channels)

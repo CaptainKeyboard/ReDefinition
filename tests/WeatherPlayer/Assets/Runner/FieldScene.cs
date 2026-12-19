@@ -774,29 +774,33 @@ namespace ReDefinition.WeatherPlayer
             // Accumulate reads the map (the band of the cloud shift); an unbound texture drops the whole dispatch
             foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
                 cs.SetTexture(kern, "_FsMap", map);
-            // S0 P17 the vertical map (FieldHostRenderer.VerticalTexture: the field's, or a 1 x 1 stand-in with the map off)
-            Vector4 vertInfo, liftInfo;
-            Texture2D vert = ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.VerticalTexture(f, out vertInfo);
-            Texture2D lift = ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.LiftTexture(f, out liftInfo);
-            owned.Add(vert);
-            owned.Add(lift);
-            foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
-            {
-                cs.SetTexture(kern, "_FsVert", vert);
-                cs.SetTexture(kern, "_FsLift", lift);
-            }
-            cs.SetVector("_FsVertInfo", vertInfo);
-            cs.SetVector("_FsLiftInfo", liftInfo);
-            // GF3: the coarse far level is the game host's; the player binds its stand-ins with the level off
-            // gf-pkg-6: per kernel on its own asset (FieldShaders holds the product and the form-knob compute; the call took one
-            // ComputeShader and broke the player's build)
-            foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
-                ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.BindCoarseStandIns(cs.Of(kern), new[] { cs.Index(kern) }, owned);
             // GPF-1 item 3 (e): the covers and the types' base offsets come from the chain; the player's chain is the stub chart's weather on
             // the L0 faces (FieldChainRead.FromChart; the CPU twin reads the same texels, uploaded bit for bit)
             if (f.Weather == null)
                 f.SetWeather(ReDefinition.Atmospheres.DensityField.Chain.FieldChainRead.FromChart(f.Map, f.Vertical, S0MarchPoses.Place,
                     ReDefinition.Atmospheres.BodyParameters.L0Cube.N, f.Types[0].BaseM, f.Types.Length > 1 ? f.Types[1].BaseM : 0f));
+            // GPF-1 item 4: the terrain chain (the scene's vertical map's h_eff / Delta on the chain's layout) and the lift max chain (the
+            // lift pass's CPU twin on the scene's chain at the map's H_b), both uploaded bit for bit; the CPU twin reads the same texels
+            bool vOn = f.Vertical != null && f.Types.Length > 1;
+            if (vOn && f.Weather.Ground == null)
+            {
+                var ground = ReDefinition.Atmospheres.DensityField.Chain.FieldTerrainChain.FromChart(f.Vertical, S0MarchPoses.Place, f.Weather.N, 0f);
+                ground.BakeLift(f.Weather, ReDefinition.Atmospheres.DensityField.Chain.FieldTerrainChain.Params(f.Types, f.Vertical.BlendDepthM,
+                    f.Vertical.BlendDepthM));
+                f.Weather.Ground = ground;
+            }
+            Texture2DArray[] terrTex = vOn
+                ? ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.UploadTerrain(f.Weather.Ground)
+                : new[] { ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.StandIn(owned), ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.StandIn(owned) };
+            if (vOn) owned.AddRange(terrTex);
+            foreach (int kern in new[] { kMarchN6, kMarchFs5, kMarchFs7, kProbe, kDump, kAccum, kFillProduct, kFillFs5, kFillFs7, kLightProbe, kMarchCount })
+            {
+                cs.SetTexture(kern, ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.TerrainName, terrTex[0]);
+                cs.SetTexture(kern, ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.LiftName, terrTex[1]);
+            }
+            cs.SetVector(ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.TerrainInfoName,
+                ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.TerrainInfo(vOn, vOn ? f.Vertical.BlendDepthM : 0f, false,
+                    vOn ? f.Weather.Ground.LiftMaxM : 0f));
             Texture2DArray[] chainTex = ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.Upload(f.Weather);
             owned.AddRange(chainTex);
             Vector4[] chainU = ReDefinition.Atmospheres.DensityField.Chain.FieldChainBinding.Uniforms(true, f.Weather.N, S0MarchPoses.Place,

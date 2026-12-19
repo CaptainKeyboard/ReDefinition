@@ -955,7 +955,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
 {
     clearM = 0.0;
     // GF3 (F9): the footprint's chart Jacobian beyond the chart
-    wF = FieldCoarseFoot(p.xy, wF);
+    wF = FieldChartFoot(p.xy, wF);
     // GPF-1: the covers and the types' base offsets from the chain at the sample's level (FieldWeather)
     float3 chainUvw = FieldChainUvw(p.xy);
     float4 m = FieldWeatherAt(chainUvw, wF);
@@ -985,11 +985,12 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
     // below is the ray's exit from the cell (FS11 (d)), anyBound false); twin DensityFieldSlice.SampleDome's early return
     int nTypes = max(bound.x, bound.y) > 0.0 ? FS_TYPES : 0;
     // S0 P17 THE VERTICAL MAP (twin DensityFieldSlice.SampleDome / FieldVerticalMap): the type frame height = TtInverse(p.z) - delta_t, read
-    // bilinearly at the sample; below the real ground no density. Off (_FsVertInfo.x 0): p.z, the ground _FqVertical.y.
-    float4 vm = nTypes > 0 ? FieldVert(p.xy, m.zw) : float4(0.0, 0.0, _FqVertical.y, 0.0);
-    bool vertOn = _FsVertInfo.x > 0.5;
+    // from the terrain chain at the sample's level (GPF-1 item 4); below the real ground no density. Off (_FsTerrainInfo.x 0): p.z, the
+    // ground _FqVertical.y.
+    float4 vm = nTypes > 0 ? FieldVertAt(chainUvw, wF, m.zw) : float4(0.0, 0.0, _FqVertical.y, 0.0);
+    bool vertOn = _FsTerrainInfo.x > 0.5;
     bool rock = vertOn && TtRock(p.z, vm.z, vm.w);
-    float zEff = vertOn ? TtInverse(p.z, vm.z, vm.w, _FsVertInfo.y) : p.z;
+    float zEff = vertOn ? TtInverse(p.z, vm.z, vm.w, _FsTerrainInfo.y) : p.z;
     // a real loop over the genera: one inlined copy of FieldDomeShare per call site instead of FS_TYPES (about two thirds of the compiled
     // slots and half the compile time; the _FsDome / _FsLayer reads become indexed)
     [loop]
@@ -1061,23 +1062,11 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         [branch]
         if (vertOn && nTypes > 0)
         {
-            // GPF-1: the terrain channels' ranges over the chart's map cell (the cell's edge also bounds the clear distance); the deltas'
-            // ranges from the chain's cells (texels with amount > 0); vDh conservative: min(delta_t) - max(h_eff)
-            float2 gv = (p.xy - _FsMapRect.xy) / _FsMapInfo.x - 0.5;
-            float2 i0v = floor(gv), frv = gv - i0v;
-            float2 uvv = (i0v + 1.0) / _FsMapInfo.yz;
-            float4 r2 = _FsVert.GatherBlue(fs_point_clamp_sampler, uvv), r3 = _FsVert.GatherAlpha(fs_point_clamp_sampler, uvv);
-            vLo.zw = float2(min(min(r2.x, r2.y), min(r2.z, r2.w)), min(min(r3.x, r3.y), min(r3.z, r3.w)));
-            vHi.zw = float2(max(max(r2.x, r2.y), max(r2.z, r2.w)), max(max(r3.x, r3.y), max(r3.z, r3.w)));
-            edge = min(edge, _FsMapInfo.x * min(min(frv.x, 1.0 - frv.x), min(frv.y, 1.0 - frv.y)));
-            // GF3: where the coarse level draws, the chart's gathered texels are not the cell's: the sample's own (blended) terrain
-            // channels stand for the cell (the clear distance stays capped by _FsClear.y and the cells' edges)
-            [branch]
-            if (_FsCoarse.x > 0.5 && FieldCoarseWeight(p.xy) > 0.0)
-            {
-                vLo.zw = vm.zw;
-                vHi.zw = vm.zw;
-            }
+            // GPF-1 item 4: the terrain channels' ranges over the chain cells of the bound's levels (FieldChainBound; its edge already
+            // bounds the clear distance); the deltas' ranges from the same cells (texels with amount > 0); vDh conservative: min(delta_t) -
+            // max(h_eff)
+            vLo.zw = cb0.tLo;
+            vHi.zw = cb0.tHi;
             vLo.xy = min(cb0.dLo, cb0.dHi);
             vHi.xy = max(cb0.dLo, cb0.dHi);
             vDh = cb0.dLo - vHi.z;
@@ -1106,7 +1095,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 {
                     float blL = max(bv, _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy));
                     float2 rsL = TtMaterialBound(lo, lay.y + 0.5 * blL, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
-                                                 ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
+                                                 ct == 0 ? vDh.x : vDh.y, _FsTerrainInfo.y);
                     topMax = max(topMax, rsL.y);
                 }
                 // _FsMeasure.w = 1: the ceiling off (FS9 diagnosis cell recon_9_ceiloff; 0 in the product)
@@ -1115,7 +1104,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                 if (vertOn)
                 {
                     float2 rs = TtMaterialBound(lo, hi, ct == 0 ? vLo.x : vLo.y, ct == 0 ? vHi.x : vHi.y, vLo.z, vHi.z, vLo.w, vHi.w,
-                                                ct == 0 ? vDh.x : vDh.y, _FsVertInfo.y);
+                                                ct == 0 ? vDh.x : vDh.y, _FsTerrainInfo.y);
                     lo = rs.x;
                     hi = rs.y;
                 }
@@ -1134,10 +1123,13 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         {
             float shellTop = _MarchShellR.x - _MarchShellR.z;
             // the lift holds the band at BandM; the footprint's band (at the footprint after FS_EMPTY_CLEAR_MAX_M) on top (twin LiftStepM)
-            float top = shellTop + FieldLiftAt(p.xy) + 0.5 * _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy);
-            // a ball (direction-free; the dilation holds within one tile): the height above that top and one tile
+            // GPF-1 item 4: the lift max chain's block at the bound's last level, at least FS_LIFT_STEP_LEVEL (twin LiftStepM)
+            float mg;
+            float lift = FieldLiftBlock(chainUvw, max((int)cb0.l.y, FS_LIFT_STEP_LEVEL), mg);
+            float top = shellTop + lift + 0.5 * _FsFootBand.z * (w + MarchFootprint(1.0) * FS_EMPTY_CLEAR_MAX_M) * length(v.xy);
+            // a ball (direction-free; the block holds within its margin): the height above that top and the margin
             if (p.z > shellTop && p.z > top)
-                clearM = max(clearM, min(min(p.z - top, 0.5 * _FsLiftInfo.x), FS_EMPTY_CLEAR_MAX_M));
+                clearM = max(clearM, min(min(p.z - top, mg), FS_EMPTY_CLEAR_MAX_M));
             // above the cell's material (twin DensityFieldSlice.SampleDome's lifted cell step), a ball: the height above the cell's highest
             // material top (no dome ceiling, the band at the footprint after FS_EMPTY_CLEAR_MAX_M) and the distance to the cell's nearest edge
             // GF-PKG-2 check F1: only with a material top found (a type with bound 0 everywhere leaves -1e30: no step from it)
