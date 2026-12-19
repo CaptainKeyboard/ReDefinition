@@ -7,14 +7,15 @@ namespace ReDefinition.Atmospheres
     // D-BATCH-1 THE SWITCH-COMPARE CELLS of the k20b start (S0Cells.K20b): one placed pose, then per probe-switch state (S0Cell.States,
     // "off" first) the switch set, a settle, one segment window of S0Cells.CompareFrames frames (fps, field segments, frame tail) and a
     // picture; rows <p><state>.*. The states:
-    //   off   every batch switch off (today's draw)
+    //   off   every batch switch off (the chart alone, as before GF3; GF-BUGS-1 item 4: the coarse level is the product's default now,
+    //         so "off" is the comparison state)
     //   wide  R3: the march bound widened to the whole shell (S0FieldHost.WideBound)
-    //   coarse  GF3: the coarse far level drawn over the whole shell (S0FieldHost.CoarseLevel); rows coarse_ready, rim_diff_mean
+    //   coarse  GF3: the coarse far level drawn over the whole shell (S0FieldHost.CoarseLevel, the product's draw); rows coarse_ready, rim_diff_mean
     //         (Done < 2/255), the cube's and the chart's build seconds
     //   stubs  the budget gate (D-INTEG-1 (1)): MarchStub with the planned per-step work's stubs (FieldHostRenderer.BudgetStubs); the
     //         bg.* cells run both states on the plain March kernel
     // A cell without a view places the pod itself (S0Cell.PlaceLat ...: GF3's V8 at 5 000 km and the 300 km rim pose).
-    // Every switch is off again at the cell's end.
+    // Every switch is back at the product's default at the cell's end (RestoreDefaults).
     internal sealed partial class S0Probe
     {
         private static void ApplyState(string state)
@@ -22,6 +23,14 @@ namespace ReDefinition.Atmospheres
             S0FieldHost.WideBound = state == "wide";
             S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs";
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
+        }
+
+        // the product's switches (GF-BUGS-1 item 4: the coarse level on)
+        private static void RestoreDefaults()
+        {
+            S0FieldHost.WideBound = false;
+            S0FieldHost.CoarseLevel = S0FieldHost.CoarseLevelDefault;
+            FieldHostRenderer.BudgetStubs = false;
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
@@ -44,8 +53,9 @@ namespace ReDefinition.Atmospheres
                 yield break;
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
-            // the product's path: no coarse cube (the compare cells switch its builds on again)
+            // the product's path (GF-BUGS-1 item 4: the coarse level on by default; no extra build switch)
             S0FieldHost.CoarseBuild = false;
+            RestoreDefaults();
             TimeWarp.Modes mode = tw.Mode;
             try
             {
@@ -237,7 +247,7 @@ namespace ReDefinition.Atmospheres
             }
             finally
             {
-                ApplyState("off");
+                RestoreDefaults();
                 FieldHostRenderer.LaneSetting = lanes;
             }
         }

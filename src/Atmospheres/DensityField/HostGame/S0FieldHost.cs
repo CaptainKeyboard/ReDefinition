@@ -702,12 +702,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // R3 PROBE SWITCH (global-feed DESIGN 5 R3, D-BATCH-1; off by default, never set by the host): the march bound widened to the whole
         // atmosphere shell (FieldHostFrame.WideBound), to measure the shell-wide cost on today's chart before GF3
         internal static volatile bool WideBound;
-        // GF3 PROBE SWITCH (DESIGN 4 GF3; off by default): the coarse far level drawn (FieldHostRenderer.CoarseOn) over the whole shell
-        // (WideBound implied); its rows: whether a full cube is on the GPU, the last applied build's mean |chart - cube| in the rim (Done
-        // < 2/255) and the cube's build seconds on the worker
-        internal static volatile bool CoarseLevel;
+        // GF3 THE COARSE FAR LEVEL (DESIGN 4 GF3): drawn (FieldHostRenderer.CoarseOn) over the whole shell (the shell-wide bound while a
+        // cube is on the GPU); its rows: whether a full cube is on the GPU, the last applied build's mean |chart - cube| in the rim (Done
+        // < 2/255) and the cube's build seconds on the worker. GF-BUGS-1 item 4: ON BY DEFAULT in the game host (k20b 20261219-005257: limb
+        // 119, orbit_slant 93-101, V5 72-87, V8 141-181 fps with it), so the chart's hard edge toward the horizon is gone in normal play;
+        // the switch stays for the comparison (the test DLL's k20b "off" state sets it false and puts CoarseLevelDefault back at the end)
+        internal const bool CoarseLevelDefault = true;
+        internal static volatile bool CoarseLevel = CoarseLevelDefault;
         // the test DLL's k20b: the cube built with every build while the level is off too (no 15 s wait per switched-on state; its upload
-        // still waits for the level); off by default (the product's k20 pays no cube)
+        // still waits for the level); off by default (with the level on by default the product builds the cube anyway)
         internal static volatile bool CoarseBuild;
         internal static bool CoarseReady { get; private set; }
         internal static double CoarseRimDifference { get; private set; } = double.NaN;
@@ -1324,7 +1327,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     RenderUt = Planetarium.GetUniversalTime(),
                 };
                 // R3 (D-BATCH-1): the test DLL's shell-wide bound switch; GF3: the coarse far level draws over the whole shell
-                frameCore.WideBound = WideBound || CoarseLevel;
+                // GF-BUGS-1 item 4: the shell-wide bound only while a cube is drawn (without one, the chart's clamped edge texels would be
+                // drawn over the whole shell: the off state's stretched blocks in k20b 20261219-005257 v8)
+                frameCore.WideBound = WideBound || CoarseLevel && renderer.CoarseReady;
                 renderer.CoarseOn = CoarseLevel;
                 if (feed != null) renderer.SetCoarse(feed.Coarse, feed.CoarseVersion);
                 else renderer.SetCoarse(null, -2);
