@@ -29,6 +29,20 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(0, log.OverBar);
         }
 
+        // GF-PKG-2 item 2: the applied frame keeps its own flags, the frame after it the flags its length came with; the rule is unchanged
+        [TestMethod]
+        public void TheFlagsOfBothFramesStayWithTheRecord()
+        {
+            var log = new S0ApplyLog();
+            log.Applied(1, 200, 30, .7, 42, " swap move");
+            log.FrameLength(23.1, " swap move");
+            log.FrameLength(17.6, " relay probe");
+            var r = log.Records[0];
+            Assert.AreEqual(" swap move", r.Flags);
+            Assert.AreEqual(" relay probe", r.AfterFlags);
+            Assert.AreEqual(1, log.OverBar, "23.1 ms over the 20 ms floor");
+        }
+
         [TestMethod]
         public void EachApplyGetsItsFramesThePoseAndTheBar()
         {

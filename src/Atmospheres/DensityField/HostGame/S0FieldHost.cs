@@ -527,12 +527,34 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
         }
 
+        // GF-PKG-2 item 2: the field's work in a frame besides the apply (written into the apply records; space-separated): swap (the staged
+        // set swapped in), update (a one-frame upload), move (a chart move applied), fade (a re-anchor cross-fade drawn), blend (the W-state
+        // blend drawn), relay (a light re-lay filling), coarse_upload (a cube slice pending upload), warp (time warp above 1x); "probe" is
+        // added for the frames the test DLL marks as its own work (ProbeActionUntilFrame: pictures)
+        internal static volatile int ProbeActionUntilFrame = int.MinValue;
+        private string lastFrameFlags = "";
+
+        private string FrameFlags(FieldI1Feed.ApplyStep step)
+        {
+            var b = new System.Text.StringBuilder();
+            if (step == FieldI1Feed.ApplyStep.Swapped) b.Append(" swap");
+            if (step == FieldI1Feed.ApplyStep.Updated) b.Append(" update");
+            if (prevMove) b.Append(" move");
+            if (renderer.Fading) b.Append(" fade");
+            if (renderer.CoarseBlendBusy) b.Append(" blend");
+            if (renderer.Relaying) b.Append(" relay");
+            if (renderer.CoarseUploadPending) b.Append(" coarse_upload");
+            if (TimeWarp.CurrentRate > 1f) b.Append(" warp");
+            if (Time.frameCount <= ProbeActionUntilFrame) b.Append(" probe");
+            return b.ToString();
+        }
+
         private void MeasureApplyFrames()
         {
             if (!prevApplied && !prevAfter && !prevStaged) return;
             double ms = Time.unscaledDeltaTime * 1000.0;
             bool over = ms > S0ApplyLog.FloorMs;
-            ApplyLog.FrameLength(ms);
+            ApplyLog.FrameLength(ms, lastFrameFlags + (Time.frameCount - 1 <= ProbeActionUntilFrame ? " probe" : ""));
             if (prevStaged)
             {
                 FieldI1StageFramesMeasured++;
@@ -621,11 +643,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
                     if (feed.Source == WeatherStateSource.Generator)
                     {
-                        ApplyLog.Applied(StopwatchSeconds(), weatherUt, Time.unscaledDeltaTime * 1000.0, feed.LastApplyMs, Time.frameCount);
+                        ApplyLog.Applied(StopwatchSeconds(), weatherUt, Time.unscaledDeltaTime * 1000.0, feed.LastApplyMs, Time.frameCount, FrameFlags(step));
                         FieldI1ApplyCpuMsMax = Max(FieldI1ApplyCpuMsMax, feed.LastApplyMs);
                         prevApplied = true;
                     }
                 }
+                // GF-PKG-2 item 2: the flags of the frame after an apply (no string in any other frame)
+                lastFrameFlags = prevAfter ? FrameFlags(step) : "";
             }
             catch (Exception e)
             {

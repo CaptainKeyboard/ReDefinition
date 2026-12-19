@@ -661,6 +661,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private float coarseLift;
 
         internal bool CoarseReady { get { return coarseReady; } }
+        // GF-PKG-2 item 2 (the apply records' flags): a cube slice still to upload, a light re-lay filling
+        internal bool CoarseUploadPending { get { return CoarseOn && coarseCube != null && coarseUploaded != coarseVersion; } }
+        internal bool Relaying { get { return lay.Relaying; } }
         // GF-PKG-2 item 1: the lift of the cube on the GPU (m; the row coarse_lift_m)
         internal float CoarseLiftM { get { return coarseReady ? coarseLift : float.NaN; } }
         internal int CoarseUploads { get; private set; }

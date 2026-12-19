@@ -30,6 +30,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             internal double Ms = double.NaN, AfterMs = double.NaN;
             internal string Cell = Outside;
             internal double BarMs = FloorMs;
+            // GF-PKG-2 item 2 (k20 20261219-015237: one apply frame 23.1 ms with its main-thread parts < 1 ms): what else ran in the applied
+            // frame and in the frame after it (S0FieldHost.FrameFlags: swap, move, fade, blend, relay, coarse upload, picture, warp)
+            internal string Flags = "", AfterFlags = "";
 
             // both frames measured
             internal bool Judged { get { return !double.IsNaN(Ms) && !double.IsNaN(AfterMs); } }
@@ -59,7 +62,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // A frame applied a change at Stopwatch time timeS (weather UT ut); its length comes with the next FrameLength.
-        internal void Applied(double timeS, double ut, double beforeMs = double.NaN, double cpuMs = double.NaN, int frame = -1)
+        internal void Applied(double timeS, double ut, double beforeMs = double.NaN, double cpuMs = double.NaN, int frame = -1, string flags = "")
         {
             Applies++;
             if (records.Count >= MaxRecords)
@@ -68,7 +71,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 awaitingMs = null;
                 return;
             }
-            var r = new Record { TimeS = timeS, Ut = ut, BeforeMs = beforeMs, CpuMs = cpuMs, Frame = frame };
+            var r = new Record { TimeS = timeS, Ut = ut, BeforeMs = beforeMs, CpuMs = cpuMs, Frame = frame, Flags = flags ?? "" };
             records.Add(r);
             awaitingMs = r;
         }
@@ -82,11 +85,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // The previous frame's length (ms), called once per frame before this frame's apply step: the applied frame's length, then, one
         // frame later, the length of the frame after it.
-        internal void FrameLength(double ms)
+        // GF-PKG-2 item 2: flags of the frame whose length this is (the frame after an apply keeps them as AfterFlags)
+        internal void FrameLength(double ms, string flags = "")
         {
             if (awaitingAfter != null)
             {
                 awaitingAfter.AfterMs = ms;
+                awaitingAfter.AfterFlags = flags ?? "";
                 awaitingAfter = null;
             }
             if (awaitingMs != null)

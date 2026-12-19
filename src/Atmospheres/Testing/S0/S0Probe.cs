@@ -880,6 +880,10 @@ namespace ReDefinition.Atmospheres
                 Emit(q + "after_ms", r.AfterMs);
                 Emit(q + "bar_ms", r.BarMs);
                 Emit(q + "over", r.Over);
+                // GF-PKG-2 item 2: the record in the sidecar too (its frames' work), so an over-bar apply names what ran with it
+                Row(q + "frames", "ms " + r.Ms.ToString("0.00", CultureInfo.InvariantCulture) + " [" + r.Flags.Trim() + "], after "
+                                  + r.AfterMs.ToString("0.00", CultureInfo.InvariantCulture) + " [" + r.AfterFlags.Trim() + "], bar "
+                                  + r.BarMs.ToString("0.00", CultureInfo.InvariantCulture) + (r.Over ? ", OVER" : ""));
             }
             Emit(p + "field_i1_apply_records", log.Records.Count);
             Emit(p + "field_i1_apply_frames_over_bar", log.OverBar);
@@ -1024,6 +1028,8 @@ namespace ReDefinition.Atmospheres
             string name = start + "-" + p.Substring("S0.cell.".Length).TrimEnd('.') + "-" + state + ".png";
             string path = Path.Combine(Folder(), name);
             Directory.CreateDirectory(Folder());
+            // GF-PKG-2 item 2: the picture's frames (hide UI, capture, show UI) are marked for the apply records
+            S0FieldHost.ProbeActionUntilFrame = Time.frameCount + 6;
             GameEvents.onHideUI.Fire();
             yield return ProbeWait.Frames(2);
             ScreenCapture.CaptureScreenshot(path);
