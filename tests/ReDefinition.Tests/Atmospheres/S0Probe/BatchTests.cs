@@ -55,6 +55,22 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(Array.IndexOf(v8.States, "coarse_diag") >= 0 && Array.IndexOf(v8.States, "coarse_fine") >= 0);
         }
 
+        // GF-PKG-3 item 4: the tracking station cell runs last before the off check (the start does not go back to the flight), and the
+        // overcast pass's R3 cells run without the "wide" state (the start's plan)
+        [TestMethod]
+        public void TheTrackingStationCellComesLastBeforeTheOffCheck()
+        {
+            List<S0Cell> cells = S0Cells.ForStart("k20b");
+            Assert.AreEqual(S0CellKind.TrackingStation, cells[cells.Count - 2].Kind);
+            Assert.AreEqual("gf4.ts", cells[cells.Count - 2].Id);
+            Assert.AreEqual(1, cells.FindAll(x => x.Kind == S0CellKind.TrackingStation).Count);
+            foreach (string id in S0Cells.WideViews)
+            {
+                Assert.IsTrue(Array.IndexOf(cells.Find(x => x.Id == "r3." + id).States, "wide") >= 0, id);
+                Assert.IsTrue(Array.IndexOf(cells.Find(x => x.Id == "r3." + id + S0Cells.OvercastSuffix).States, "wide") < 0, id);
+            }
+        }
+
         // > 0: outside the bound sphere (xyz centre - o, w radius) by that many metres
         private static double Inside(float[] b, Double3 o, Double3 p)
         {

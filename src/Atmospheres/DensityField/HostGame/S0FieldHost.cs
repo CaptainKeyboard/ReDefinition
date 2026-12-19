@@ -540,6 +540,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int HitchHoldFrames { get; private set; }
         internal static int ProbeHoldFrames { get; private set; }
         private int hitchHeldRow, probeHeldRow;
+        // GF-PKG-3 item 4: the scene of the last tick (a change resets the chart's anchor, as leaving the flight did)
+        private GameScenes lastScene = GameScenes.LOADING;
 
         private string FrameFlags(FieldI1Feed.ApplyStep step)
         {
@@ -857,6 +859,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // whether the last drawn frame was a map-view frame
         internal static volatile bool MapViewOn = true;
         internal static bool MapFrame { get; private set; }
+        // GF-PKG-3 item 4: whether the last drawn frame was the tracking station's (the planetarium camera there)
+        internal static bool TrackingStationFrame { get; private set; }
         internal static FieldCoarseCube ShownCube { get; private set; }
         internal static double CoarseLiftM { get; private set; } = double.NaN;
         // GF-PKG-2 check F8: the W-state blend's weight of the last drawn frame (NaN: no blend drawn)
@@ -1219,14 +1223,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     frameFailures = 0;
                 }
             }
-            if (!HighLogic.LoadedSceneIsFlight || FlightGlobals.fetch == null)
+            // GF-PKG-3 item 4 (global-feed DESIGN 2.4 / 4 GF4 "TS"): the tracking station draws the field too (its planetarium camera, the
+            // map view's path; the chart follows the camera's nadir there, no vessel)
+            GameScenes scene = GameGlobals.Scene;
+            bool drawScene = scene == GameScenes.FLIGHT || scene == GameScenes.TRACKSTATION;
+            if (!drawScene || !GameGlobals.Present || scene != lastScene)
             {
                 // GF1 (D-GF-1): a scene switch or a quickload resets the anchor at the next nadir (never the old frame)
                 haveNadir = false;
                 chartResetWanted = true;
                 trackUt = double.NaN;
                 if (renderer != null) renderer.Detach();
-                Say("on, waiting for the flight scene");
+                lastScene = scene;
+                Say("on, waiting for the flight scene or the tracking station");
                 return;
             }
             switch (phase)
@@ -1465,9 +1474,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             bool moveFrame = prevMove;
             try
             {
-                CelestialBody active = FlightGlobals.currentMainBody;
+                // GF-PKG-3 item 4: in the tracking station (no vessel, no SOI) the home body is drawn whatever the camera targets
+                bool ts = GameGlobals.InTrackingStation;
+                CelestialBody active = ts ? home : FlightGlobals.currentMainBody;
                 bool homeBody = active != null && active == home && (mapMode ? MapViewOn : true);
                 MapFrame = mapMode && homeBody;
+                TrackingStationFrame = ts && homeBody;
                 renderer.DepthScale = mapMode ? (float)GameGlobals.ScaledFactor : 1f;
                 if (!enabled || !homeBody || !RendererGate(home))
                 {
@@ -1555,12 +1567,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 HostFrame f = frameCore.Step(pose);
                 // GF4 (DESIGN 2.4 "the chart keeps following the active vessel's nadir"; check F4): in the map view the chart follows the
                 // active vessel's nadir (its body-frame position), not the map camera's
-                if (!mapMode) NadirOf(pose, f, f.Camera.Position);
-                else
-                {
-                    Vessel v = GameGlobals.ActiveVessel;
-                    if (v != null) NadirOf(pose, f, pose.Body.Point(D(v.GetWorldPos3D())));
-                }
+                // GF-PKG-3 item 4: without an active vessel (the tracking station) the chart follows the map camera's nadir, the point the
+                // camera looks down on (DESIGN 2.4 TS: "the chart anchored at the visible point")
+                Vessel v = mapMode ? GameGlobals.ActiveVessel : null;
+                if (!mapMode || v == null) NadirOf(pose, f, f.Camera.Position);
+                else NadirOf(pose, f, pose.Body.Point(D(v.GetWorldPos3D())));
                 Action<HostPose, HostFrame> tap = PoseTap;
                 if (tap != null) tap(pose, f);
                 LastRightAgreement = f.RightAgreement;

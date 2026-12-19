@@ -446,6 +446,66 @@ namespace ReDefinition.Atmospheres
             }
         }
 
+        // GF-PKG-3 item 4 THE TRACKING STATION CELL (global-feed DESIGN 2.4 / 4 GF4 "V9"): the tracking station loaded from the flight (the
+        // probe's own work for the apply records), the planetarium camera on the home body at TrackingStationRadii body radii and on its star's
+        // side (AimMapAtLitSide); the host draws there with the map view's path (S0FieldHost: no vessel, the chart at the camera's nadir).
+        // Rows: in_tracking_station, ts_frame (the last drawn frame was the tracking station's), host_draws, fps and the field's segments over
+        // CompareFrames frames, the frame tail, the screen's mean cloud opacity, the star's elevation under the camera, and a picture. The
+        // start ends here (the off check reads rows only).
+        private IEnumerable<ProbeWait> TrackingStationCell(string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            S0FieldHost.CoarseBuild = false;
+            RestoreDefaults();
+            world.StopHold();
+            MarkProbeWork(true);
+            try
+            {
+                foreach (ProbeWait w in scenes.ToScene(GameScenes.TRACKSTATION)) yield return w;
+            }
+            finally
+            {
+                MarkProbeWork(false);
+            }
+            Emit(p + "in_tracking_station", GameGlobals.InTrackingStation);
+            CelestialBody home = GameGlobals.HomeBody;
+            if (!GameGlobals.InTrackingStation || PlanetariumCamera.fetch == null || home == null)
+            {
+                Row(p + "state", "not run: " + (!GameGlobals.InTrackingStation ? "the tracking station did not load" : PlanetariumCamera.fetch == null
+                    ? "no planetarium camera" : "no home body (FlightGlobals absent in the tracking station)"));
+                yield break;
+            }
+            PlanetariumCamera.fetch.SetTarget(home);
+            yield return ProbeWait.Frames(2);
+            PlanetariumCamera.fetch.SetDistance((float)(S0Cells.TrackingStationRadii * home.Radius / GameGlobals.ScaledFactor));
+            yield return ProbeWait.Frames(2);
+            AimMapAtLitSide();
+            MarkDraws();
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            AimMapAtLitSide();
+            foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+            Emit(p + "host_draws", scenes.Waited);
+            Row(p + "host_status", S0FieldHost.Status ?? "");
+            Emit(p + "ts_frame", S0FieldHost.TrackingStationFrame ? 1.0 : 0.0);
+            var list = new List<G0Window>();
+            foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;
+            Segments(p, list);
+            BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
+            Summary(p + "frame", frame);
+            Emit(p + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+            FrameTail(p, list);
+            var holder = new double[1];
+            foreach (ProbeWait w in ScreenOpacity(holder)) yield return w;
+            Emit(p + "screen_opacity", holder[0]);
+            Emit(p + "picture_sun_elevation_deg", MapSunElevationDeg());
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            foreach (ProbeWait w in Picture(p, "ts")) yield return w;
+        }
+
         // GF-PKG-3 item 3 THE MAP VIEW FROM THE LIT SIDE: the planetarium camera put at its present distance from its pivot (the target) on
         // the line toward the home body's star (scaled space is not rotated against the world, so the world direction serves), looking at
         // the target (PlanetariumCamera.SetCamCoordsFromPosition): the body's lit face is in view wherever the target stands
@@ -601,7 +661,10 @@ namespace ReDefinition.Atmospheres
                     {
                         foreach (ProbeWait w in PlanetCover(q)) yield return w;
                     }
-                    foreach (ProbeWait w in Picture(p, s)) yield return w;
+                    if (s != S0Cells.NoPictureState)
+                    {
+                        foreach (ProbeWait w in Picture(p, s)) yield return w;
+                    }
                 }
             }
             finally

@@ -225,6 +225,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.SwitchCompare: return SwitchCompare(cell, view, p);
                 case S0CellKind.WarpPass: return WarpPass(p);
                 case S0CellKind.MapView: return MapViewCell(cell, p);
+                case S0CellKind.TrackingStation: return TrackingStationCell(p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
