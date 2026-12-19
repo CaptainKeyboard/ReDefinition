@@ -32,6 +32,64 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             }
         }
 
+        // GF-PKG-3 item 1: the diagnosis's fine step rule changes only the step knobs (h_cell / 4, c_step 1, N_max 2 048, 16 remainder
+        // samples); the product's settings are not touched, and the V8 cell of the natural weather runs the two diagnosis states
+        [TestMethod]
+        public void TheFineStepRuleChangesOnlyTheStepKnobs()
+        {
+            MarchSettings s = FieldHostFrame.ProductSettings(FieldHostFrame.TierMedium);
+            MarchSettings f = FieldHostFrame.Fine(s);
+            Assert.AreEqual(FieldHostFrame.FineVerticalCells, f.VerticalCells);
+            Assert.AreEqual(4 * s.VerticalCells, f.VerticalCells);
+            Assert.AreEqual(FieldHostFrame.FineCStep, f.CStep);
+            Assert.AreEqual(FieldHostFrame.FineNMax, f.NMax);
+            Assert.AreEqual(FieldHostFrame.FineCapSamples, f.CapSamples);
+            Assert.AreEqual(s.AlphaMax, f.AlphaMax);
+            Assert.AreEqual(s.MinStepM, f.MinStepM);
+            Assert.AreEqual(s.ClearFloorM, f.ClearFloorM);
+            Assert.AreEqual(s.TMin, f.TMin);
+            Assert.AreEqual(s.Requeries, f.Requeries);
+            Assert.AreEqual(4, s.VerticalCells, "the product's settings unchanged");
+            Assert.IsFalse(FieldHostFrame.FineSteps, "off by default");
+            S0Cell v8 = S0Cells.ForStart("k20b").Find(x => x.Id == "gf3.v8_5000km");
+            Assert.IsTrue(Array.IndexOf(v8.States, "coarse_diag") >= 0 && Array.IndexOf(v8.States, "coarse_fine") >= 0);
+        }
+
+        // GF-PKG-3 item 4: the tracking station cell runs last before the off check (the start does not go back to the flight), and the
+        // overcast pass's R3 cells run without the "wide" state (the start's plan)
+        [TestMethod]
+        public void TheTrackingStationCellComesLastBeforeTheOffCheck()
+        {
+            List<S0Cell> cells = S0Cells.ForStart("k20b");
+            Assert.AreEqual(S0CellKind.TrackingStation, cells[cells.Count - 2].Kind);
+            Assert.AreEqual("gf4.ts", cells[cells.Count - 2].Id);
+            Assert.AreEqual(1, cells.FindAll(x => x.Kind == S0CellKind.TrackingStation).Count);
+            foreach (string id in S0Cells.WideViews)
+            {
+                Assert.IsTrue(Array.IndexOf(cells.Find(x => x.Id == "r3." + id).States, "wide") >= 0, id);
+                Assert.IsTrue(Array.IndexOf(cells.Find(x => x.Id == "r3." + id + S0Cells.OvercastSuffix).States, "wide") < 0, id);
+            }
+        }
+
+        // GF-PKG-3 check F1: in the tracking station (no vessel) the track is known and still, so the host's chart guards let a reset or a
+        // move through: from a fresh game loaded into the space centre and then the tracking station (0 samples, no jump), and from a
+        // flight left in a jump (samples 0, a jump pending)
+        [TestMethod]
+        public void TheTrackingStationTrackNeverHoldsTheChart()
+        {
+            foreach (bool jumpBefore in new[] { false, true })
+            {
+                int samples = 0;
+                bool jump = jumpBefore;
+                Double3 vel = new Double3(5000.0, 0.0, 0.0);
+                Assert.IsFalse(FieldChart.TrackKnown(samples), "before: the guard holds");
+                FieldChart.StillTrack(out samples, out jump, out vel);
+                Assert.IsTrue(FieldChart.TrackKnown(samples), "the reset / move guard passes");
+                Assert.IsFalse(jump, "no jump pending");
+                Assert.AreEqual(0.0, vel.Length, "still: the anchor's pole is the local north");
+            }
+        }
+
         // > 0: outside the bound sphere (xyz centre - o, w radius) by that many metres
         private static double Inside(float[] b, Double3 o, Double3 p)
         {

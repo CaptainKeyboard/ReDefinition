@@ -22,6 +22,29 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // [CLAUDE] staging times kept: 33 per change at the 1 024^2 grid; a ring of 4 096 holds more than any pose's windows
         internal const int StageRing = 4096;
 
+        // GF-PKG-3 item 2 (k20 20261219-032136: the two over-bar applies were 0.74-0.78 ms of field work in frames the game or the test
+        // made long: #37 104 ms between a 106 ms and a 101 ms frame at the warp exit's unpack and the next cell's placement, #33 21.1 ms with
+        // the probe's picture starting in the same frame) THE SWAP WAITS FOR A CALM FRAME: a staged set that is ready is not swapped in while
+        // the frame before was longer than the floor (a game hitch: unpack, placement, scene work), for at most HitchHoldMaxFrames frames in a
+        // row (then it goes in anyway), so the field's apply never lands on top of a hitch it did not make. [CLAUDE] 30 frames: 0.6 s at the
+        // 50 fps floor, below the staging's own 33 frames
+        internal const int HitchHoldMaxFrames = 30;
+
+        internal static bool HitchHold(double previousFrameMs, int heldFrames)
+        {
+            return previousFrameMs > FloorMs && heldFrames < HitchHoldMaxFrames;
+        }
+
+        // The test DLL's own work (pictures, placements: S0FieldHost.ProbeActionUntilFrame) holds a ready swap the same way, bounded by
+        // ProbeHoldMaxFrames in a row (a marker left set by a failed probe step never stops the field). [CLAUDE] 6 000 frames: above the
+        // longest placement (hold wait <= 30 s + 4 s at >= 100 fps)
+        internal const int ProbeHoldMaxFrames = 6000;
+
+        internal static bool ProbeHold(int frame, int probeUntilFrame, int heldFrames)
+        {
+            return frame <= probeUntilFrame && heldFrames < ProbeHoldMaxFrames;
+        }
+
         internal sealed class Record
         {
             internal double TimeS, Ut;
@@ -86,20 +109,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // The previous frame's length (ms), called once per frame before this frame's apply step: the applied frame's length, then, one
         // frame later, the length of the frame after it.
         // GF-PKG-2 item 2: flags of the frame whose length this is (the frame after an apply keeps them as AfterFlags)
-        internal void FrameLength(double ms, string flags = "")
+        // GF-PKG-3 item 2: probe = the test DLL marked that frame as its own work; the applied frame's flags were taken at the apply, before
+        // the probe could act later in the same frame (k20 #33: "probe" only in the frame after), so the mark is added to them here
+        internal void FrameLength(double ms, string flags = "", bool probe = false)
         {
             if (awaitingAfter != null)
             {
                 awaitingAfter.AfterMs = ms;
-                awaitingAfter.AfterFlags = flags ?? "";
+                awaitingAfter.AfterFlags = WithProbe(flags ?? "", probe);
                 awaitingAfter = null;
             }
             if (awaitingMs != null)
             {
                 awaitingMs.Ms = ms;
+                awaitingMs.Flags = WithProbe(awaitingMs.Flags, probe);
                 awaitingAfter = awaitingMs;
                 awaitingMs = null;
             }
+        }
+
+        private static string WithProbe(string flags, bool probe)
+        {
+            return probe && (" " + flags + " ").IndexOf(" probe ", StringComparison.Ordinal) < 0 ? flags + " probe" : flags;
         }
 
         // The apply times within [from, to] (Stopwatch seconds), into the list (oldest first).

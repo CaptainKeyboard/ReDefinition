@@ -45,8 +45,9 @@ namespace ReDefinition.Atmospheres.DensityField
         }
 
         // 1 - T of the vertical column through all layers at (x, y), footprint w. samples: the field queries used. trace (diagnosis): one
-        // line per field query.
-        internal static float MarchAlpha(DensityFieldSlice f, float x, float y, float w, Rule rule, out int samples, Action<string> trace = null)
+        // line per field query. xi (GF-PKG-3 item 1): the sample's place in its step, the GPU's per-pixel STBN offset (0.5: the step's
+        // middle, every caller before)
+        internal static float MarchAlpha(DensityFieldSlice f, float x, float y, float w, Rule rule, out int samples, Action<string> trace = null, float xi = 0.5f)
         {
             float top = float.MinValue, bottom = float.MaxValue;
             foreach (FieldType ty in f.Types)
@@ -70,7 +71,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 float fl = Math.Min(StepAllocator.Floor(w, m, rule.MinStepM, rule.HCellM, 1f), tEnd - t);
                 if (pred >= 0.5f * float.MaxValue) fl = Math.Min(Math.Max(fl, rule.ClearFloorM), tEnd - t);
                 float dl = Math.Max(dl0, fl);
-                float ts = t + 0.5f * dl;
+                float ts = t + xi * dl;
                 CoverageSample cs = f.Sample(x, y, zTop - ts, w, dl, 0f, 0f, -1f, 0f, out clear);
                 samples++;
                 trace?.Invoke("z " + (zTop - ts) + " dl " + dl + " (geo " + geo + ", pred " + pred + ", floor " + fl + ") c " + cs.CVol + " k " + cs.K + " clear " + clear);
@@ -86,7 +87,7 @@ namespace ReDefinition.Atmospheres.DensityField
                         if (bound >= 0.999f * dl || samples >= rule.NMax) break;
                         if (rule.ClosedFormRequery && StepAllocator.KeepStep(cs, dl, rule.AlphaMax, rule.OvershootKappa)) break;
                         dl = bound;
-                        ts = t + 0.5f * dl;
+                        ts = t + xi * dl;
                         cs = f.Sample(x, y, zTop - ts, w, dl, 0f, 0f, -1f, 0f, out clear);
                         samples++;
                         trace?.Invoke("  re-query z " + (zTop - ts) + " dl " + dl + " c " + cs.CVol + " k " + cs.K + " clear " + clear);

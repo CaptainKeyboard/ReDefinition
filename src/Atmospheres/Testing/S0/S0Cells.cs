@@ -74,6 +74,9 @@ namespace ReDefinition.Atmospheres
         // same field from the map camera: window, picture), left again (window, picture), with the hand-over's chart moves and the screen's
         // cloud opacity before / after (S0Probe.MapViewCell)
         MapView,
+        // GF-PKG-3 item 4 (GF4 rest, DESIGN 2.4 TS): the tracking station loaded from the flight, the planetarium camera on the home body
+        // from its lit side; a window (fps, field segments), the screen's cloud opacity and a picture (S0Probe.TrackingStationCell)
+        TrackingStation,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -380,7 +383,11 @@ namespace ReDefinition.Atmospheres
         internal const double WarpWindowSeconds = 10.0;
         // GF-PKG-2 check F8: per rate a wait for a mid-blend frame (the blend lasts >= 2 s, BlendLength) and its picture
         internal const double MidBlendWaitSeconds = 3.0;
-        internal static readonly double WarpPassSeconds = 5.0 + 1.0 + WarpRates.Length * (6.0 + WarpWindowSeconds + 1.0 + MidBlendWaitSeconds + PictureSeconds) + 1.0;
+        // [CLAUDE] GF-PKG-3 item 3: the warp pictures from the lit side (S0Probe.AimAtLitSide): the camera LitSideRadii body radii from the
+        // body's centre toward its star (3: 1 200 km above the subsolar point on Kerbin, the disc ~40 deg wide), and a settle there for the
+        // reconstruction's history (about 36 frames to converge after the camera's jump)
+        internal const double LitSideRadii = 3.0, WarpAimSettleSeconds = 1.5;
+        internal static readonly double WarpPassSeconds = 5.0 + 1.0 + WarpRates.Length * (6.0 + WarpWindowSeconds + 1.0 + WarpAimSettleSeconds + MidBlendWaitSeconds + PictureSeconds) + 1.0;
 
         // [CLAUDE] GF3's poses (DESIGN 4 GF3 Done): V8, the whole planet from 5 000 km (nadir over StubPlace; the camera's pitch 89 deg, KSP's
         // free camera clamps at the vertical), and the chart's rim from 300 km (over StubPlace, 30 deg down to the east: the rect's east edge,
@@ -397,9 +404,13 @@ namespace ReDefinition.Atmospheres
         internal const double MapViewSwitchSeconds = 2.0;
         internal static readonly double MapViewSeconds = PlaceSeconds + ViewSettleSeconds + 3 * (MapViewSwitchSeconds + CompareFrames / 48.0 + PictureSeconds + 1.0);
 
+        // GF-PKG-3 item 1: the diagnosis state that draws the product's pixels (coarse_diag: only extra writes) takes no picture
+        internal const string NoPictureState = "coarse_diag";
+
         internal static double CompareSeconds(string[] states)
         {
             double s = PlaceSeconds + ViewSettleSeconds + states.Length * (SwitchSettleSeconds + CompareFrames / 48.0 + PictureSeconds);
+            if (Array.IndexOf(states, NoPictureState) >= 0) s -= PictureSeconds;
             return Array.Exists(states, x => x.StartsWith("coarse", StringComparison.Ordinal)) ? s + CoarsePlanSeconds : s;
         }
 
@@ -430,18 +441,33 @@ namespace ReDefinition.Atmospheres
             list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
                 "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"));
             AddCompare(list, OvercastSuffix);
+            // GF-PKG-3 item 4: the tracking station last (no way back to the flight is needed; the off check reads rows only)
+            list.Add(Cell("gf4.ts", S0CellKind.TrackingStation, null, "GF4", TrackingStationSeconds,
+                "the tracking station's load (K-G0: about 10 s + 8 s standing) + the camera's aim and a " + ViewSettleSeconds + " s settle + "
+                + CompareFrames + " frames at >= 48 fps + the screen opacity read (<= 1 s) + a picture"));
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
         }
+
+        // [CLAUDE] GF-PKG-3 item 4: the tracking station cell's plan, and the planetarium camera's distance from the home body's centre in
+        // body radii (the whole disc in view, about 33 deg wide)
+        internal const double TrackingStationLoadSeconds = 18.0, TrackingStationRadii = 3.5;
+        internal static readonly double TrackingStationSeconds = TrackingStationLoadSeconds + ViewSettleSeconds + CompareFrames / 48.0 + 1.0 + PictureSeconds;
 
         private static void AddCompare(List<S0Cell> list, string suffix)
         {
             // R3 + GF3: today's draw, the shell-wide bound alone, the coarse far level (over the whole shell), and the budget gate at that
             // worst geometry (GF2-BATCH-CODE-CHECK fix 1, DESIGN-CHECK F11): the coarse level with the stubs
-            string[] states = { "off", "wide", "coarse", "coarse_stubs" };
+            // GF-PKG-3 item 4 (the start's plan with the tracking station cell): R3's "wide" (the shell-wide bound alone, the pre-GF3 cost
+            // probe) only in the natural weather's pass; the overcast pass keeps today's draw, the coarse level and the budget gate
+            string[] states = suffix.Length == 0 ? new[] { "off", "wide", "coarse", "coarse_stubs" } : new[] { "off", "coarse", "coarse_stubs" };
             foreach (string id in WideViews)
                 list.Add(Compare("r3." + id + suffix, id, "R3/GF3/BUDGET", states));
-            S0Cell v8 = Compare("gf3.v8_5000km" + suffix, null, "GF3/BUDGET", new[] { "off", "coarse", "coarse_stubs" });
+            // GF-PKG-3 item 1 (diagnosis, the natural weather's V8 only): the march's own lattice samples and stats (coarse_diag) and the
+            // fine step rule (coarse_fine) beside the product's draw
+            S0Cell v8 = Compare("gf3.v8_5000km" + suffix, null, "GF3/BUDGET", suffix.Length == 0
+                ? new[] { "off", "coarse", "coarse_stubs", "coarse_diag", "coarse_fine" }
+                : new[] { "off", "coarse", "coarse_stubs" });
             Placed(v8, V8AltitudeM, V8PitchDeg, 0.0);
             list.Add(v8);
             S0Cell rim = Compare("gf3.rim_300km" + suffix, null, "GF3", new[] { "off", "coarse" });

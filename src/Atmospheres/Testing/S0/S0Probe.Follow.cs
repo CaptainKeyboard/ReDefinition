@@ -168,8 +168,18 @@ namespace ReDefinition.Atmospheres
                     body.GetLatLonAlt(o.getPositionAtUT(ut), out la, out lo, out al);
                     lan += Wrap(StubPlace.LongitudeDeg - lo);
                 }
-                FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, lan, 0.0, 0.0, ut);
-                yield return ProbeWait.Seconds(5.0);
+                // GF-PKG-3 item 2: the orbit set's frames are the probe's own work
+                // check F4: the mark cleared also when the coroutine is left early
+                MarkProbeWork(true);
+                try
+                {
+                    FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, lan, 0.0, 0.0, ut);
+                    yield return ProbeWait.Seconds(5.0);
+                }
+                finally
+                {
+                    MarkProbeWork(false);
+                }
                 v = FlightGlobals.ActiveVessel;
                 Row(p + "orbit", "circular " + N(S0Follow.OrbitAltitudeM / 1000.0, "0") + " km, inclination " + N(S0Follow.OrbitInclinationDeg, "0") + " deg, LAN "
                                  + N(lan, "0.000") + " deg (ascending node at StubPlace's longitude at the set UT)");

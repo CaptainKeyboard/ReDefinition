@@ -71,6 +71,8 @@
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.off_check.field_i1_stage_cpu_ms_max", "note": "record: the longest stage step on the main thread (one slice: SetPixelData, Apply, CopyTexture)" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.off_check.field_i1_apply_cpu_ms_max", "note": "record: the applied frame's main-thread ms (TakeApply's 4 MB map copy and the swap)" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.off_check.field_i1_one_frame_applies", "equals": 0, "note": "APPLY HITCH: no change applied in one frame (every change staged)" },
+    { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.off_check.field_i1_hitch_hold_frames", "note": "record (GF-PKG-3 item 2): frames a ready swap waited because the frame before was longer than the floor (a game hitch; at most 30 in a row)" },
+    { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.off_check.field_i1_probe_hold_frames", "note": "record (GF-PKG-3 item 2): frames a ready swap waited for the test DLL's own work (pictures, placements, orbit sets)" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.off_check.field_i1_decode_errors", "equals": 0, "note": "no read-back keyframe failed to decode" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.off_check.field_i1_build_errors", "equals": 0, "note": "no build failed" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.off_check.buffer_attached", "equals": 0, "note": "off: no buffer on the camera" },

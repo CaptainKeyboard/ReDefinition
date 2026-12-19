@@ -50,6 +50,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // MaxTrackSpeedMs is a jump (teleport, quickload); a new anchor waits for MinTrackSamples good samples after a jump
         internal const double TrackBaselineS = 0.25, MaxTrackSpeedMs = 10000.0;
         internal const int MinTrackSamples = 2;
+
+        // GF-PKG-3 check F1: WITHOUT A VESSEL (the tracking station) the track is known and still: enough samples, no jump pending, speed 0
+        // (the anchor's pole falls back to the local north), so the host's chart guards never hold a reset or a move for a track that
+        // cannot come (a game loaded into the space centre and then the tracking station has 0 samples)
+        internal static void StillTrack(out int samples, out bool jumpPending, out Double3 velocity)
+        {
+            samples = MinTrackSamples;
+            jumpPending = false;
+            velocity = new Double3(0.0, 0.0, 0.0);
+        }
+
+        // the guard of the host's TargetChart: a reset or a move after a jump waits while the track is not known
+        internal static bool TrackKnown(int samples)
+        {
+            return samples >= MinTrackSamples;
+        }
         // [CLAUDE] after a jump the chart is re-anchored on the new track when the vessel moves faster than AlignSpeedMs with a track
         // component along the chart's pole above AlignSin (sin 20 deg) at the nadir (k20 run 12-18 22:19: the orbit insertion 155 km from
         // the re-anchor cell's at-rest chart (P north) kept that chart, the track ran 30 deg across it and the leg re-anchored once; a

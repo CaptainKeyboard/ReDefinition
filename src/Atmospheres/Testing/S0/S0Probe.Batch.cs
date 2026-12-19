@@ -19,11 +19,16 @@ namespace ReDefinition.Atmospheres
     // Every switch is back at the product's default at the cell's end (RestoreDefaults).
     internal sealed partial class S0Probe
     {
+        // GF-PKG-3 item 1 (diagnosis of V8's far cover loss): coarse_diag = the coarse level with the march's diagnostic outputs (the disc
+        // rows read the march's own lattice samples before the reconstruction and its stats); coarse_fine = the same with the fine step rule
+        // (FieldHostFrame.FineSteps)
         private static void ApplyState(string state)
         {
             S0FieldHost.WideBound = state == "wide";
-            S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs";
+            S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine";
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
+            FieldHostRenderer.DiagnosticOutputs = state == "coarse_diag" || state == "coarse_fine";
+            FieldHostFrame.FineSteps = state == "coarse_fine";
         }
 
         // the product's switches (GF-BUGS-1 item 4: the coarse level on)
@@ -32,6 +37,8 @@ namespace ReDefinition.Atmospheres
             S0FieldHost.WideBound = false;
             S0FieldHost.CoarseLevel = S0FieldHost.CoarseLevelDefault;
             FieldHostRenderer.BudgetStubs = false;
+            FieldHostRenderer.DiagnosticOutputs = false;
+            FieldHostFrame.FineSteps = false;
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
@@ -67,12 +74,24 @@ namespace ReDefinition.Atmospheres
                 double alt = System.Math.Max(limit * 1.1, body.atmosphereDepth * 1.5);
                 world.StopHold();
                 double ut = Planetarium.GetUniversalTime(), sma = body.Radius + alt;
-                FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, 0.0, 0.0, 0.0, ut);
-                yield return ProbeWait.Seconds(5.0);
+                // GF-PKG-3 item 2: the orbit set's frames are the probe's own work
+                // check F4: the mark cleared also when the coroutine is left early
+                MarkProbeWork(true);
+                try
+                {
+                    FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, 0.0, 0.0, 0.0, ut);
+                    yield return ProbeWait.Seconds(5.0);
+                }
+                finally
+                {
+                    MarkProbeWork(false);
+                }
                 Emit(p + "orbit_alt_km", alt / 1000.0);
                 world.UseFreeCamera();
                 world.SetCameraDistance(S0Views.CameraDistanceM);
                 world.CameraPitch = (float)(30.0 * System.Math.PI / 180.0);
+                // check F2: the pass's own camera heading, put back after every rate's lit-side pictures (like-for-like fps windows)
+                float heading0 = world.CameraHeading;
                 yield return ProbeWait.Seconds(1.0);
                 tw.Mode = TimeWarp.Modes.HIGH;
                 foreach (double rate in S0Cells.WarpRates)
@@ -114,13 +133,46 @@ namespace ReDefinition.Atmospheres
                     // check F3: builds of the tier's states the field applied in this rate's window
                     Emit(q + "warp_tier.builds_shown", S0FieldHost.WarpTierBuildsShown - shown0);
                     Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
-                    foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture))) yield return w;
-                    // GF-PKG-2 check F8 (the W-state blend is a cross-fade of covers, D7 "never the average"; recorded deviation): one picture
-                    // at mid-blend (weight .4-.6, waited for at most MidBlendWaitSeconds) to look for ghosting or a cloud-amount dip
-                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.CoarseBlendWeight >= 0.4 && S0FieldHost.CoarseBlendWeight <= 0.6,
-                                 S0Cells.MidBlendWaitSeconds)) yield return w;
-                    Emit(q + "smooth.midblend_w", S0FieldHost.CoarseBlendWeight);
-                    foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "_midblend")) yield return w;
+                    // GF-PKG-3 item 3 (k20b 20261219-035147: every x<rate> and _midblend picture showed only sky, the camera 30 deg above the
+                    // pod looking past the planet): the pictures from a camera on the body's lit side looking at the pod (AimAtLitSide, set
+                    // again every frame: the pod moves under warp), after a settle for the reconstruction; the fps window above keeps the pass's
+                    // own camera, which is put back after the pictures
+                    float minPitch = FlightCamera.fetch != null ? FlightCamera.fetch.minPitch : 0f;
+                    float maxDistance = FlightCamera.fetch != null ? FlightCamera.fetch.maxDistance : 0f;
+                    try
+                    {
+                        double settleEnd = Time.realtimeSinceStartup + S0Cells.WarpAimSettleSeconds;
+                        while (Time.realtimeSinceStartup < settleEnd)
+                        {
+                            AimAtLitSide(body);
+                            yield return ProbeWait.Frames(1);
+                        }
+                        Emit(q + "picture_sun_elevation_deg", LitSideElevationDeg(body));
+                        foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture), () => AimAtLitSide(body))) yield return w;
+                        // GF-PKG-2 check F8 (the W-state blend is a cross-fade of covers, D7 "never the average"; recorded deviation): one
+                        // picture at mid-blend (weight .4-.6, waited for at most MidBlendWaitSeconds) to look for ghosting or a cloud-amount dip
+                        double midEnd = Time.realtimeSinceStartup + S0Cells.MidBlendWaitSeconds;
+                        while (Time.realtimeSinceStartup < midEnd && !(S0FieldHost.CoarseBlendWeight >= 0.4 && S0FieldHost.CoarseBlendWeight <= 0.6))
+                        {
+                            AimAtLitSide(body);
+                            yield return ProbeWait.Frames(1);
+                        }
+                        Emit(q + "smooth.midblend_w", S0FieldHost.CoarseBlendWeight);
+                        foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "_midblend",
+                                     () => AimAtLitSide(body))) yield return w;
+                    }
+                    finally
+                    {
+                        if (FlightCamera.fetch != null)
+                        {
+                            FlightCamera.fetch.minPitch = minPitch;
+                            // check F3: the distance limit back (the pass's distance is below it)
+                            FlightCamera.fetch.maxDistance = maxDistance;
+                        }
+                    }
+                    world.SetCameraDistance(S0Views.CameraDistanceM);
+                    world.CameraPitch = (float)(30.0 * System.Math.PI / 180.0);
+                    world.CameraHeading = heading0;
                 }
             }
             finally
@@ -132,6 +184,35 @@ namespace ReDefinition.Atmospheres
                 }
             }
             yield return ProbeWait.Seconds(1.0);
+        }
+
+        // GF-PKG-3 item 3 A PICTURE OF THE LIT SIDE FROM ORBIT: the flight camera put on the line from the body's centre to its star, at
+        // LitSideRadii body radii from the centre, looking at the pod (FlightCamera.SetCamCoordsFromPosition about its pivot, the pod):
+        // wherever the pod is on its orbit, the camera is over the subsolar point and sees the lit face (a pod on the night side lies behind
+        // the planet, the view through it ends on the lit face). The camera's lower pitch limit is opened for it (the caller puts it back).
+        private static void AimAtLitSide(CelestialBody body)
+        {
+            FlightCamera fc = FlightCamera.fetch;
+            Vessel v = GameGlobals.ActiveVessel;
+            CelestialBody star = GameGlobals.StarOf(body);
+            if (fc == null || v == null || star == null || body == null) return;
+            Vector3d toStar = (star.position - body.position).normalized;
+            Vector3d at = body.position + toStar * (S0Cells.LitSideRadii * body.Radius);
+            double dist = (at - v.GetWorldPos3D()).magnitude;
+            fc.maxDistance = Mathf.Max(fc.maxDistance, (float)dist + 1000f);
+            fc.minPitch = -1.55f;
+            fc.SetCamCoordsFromPosition(new Vector3((float)at.x, (float)at.y, (float)at.z));
+        }
+
+        // the star's elevation at the body point under the camera (deg; the picture's lit-side check)
+        private static double LitSideElevationDeg(CelestialBody body)
+        {
+            Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            CelestialBody star = GameGlobals.StarOf(body);
+            if (cam == null || star == null || body == null) return double.NaN;
+            Vector3d up = ((Vector3d)cam.transform.position - body.position).normalized;
+            Vector3d toStar = (star.position - body.position).normalized;
+            return System.Math.Asin(System.Math.Max(-1.0, System.Math.Min(1.0, Vector3d.Dot(up, toStar)))) * 180.0 / System.Math.PI;
         }
 
         // GF-BUGS-1 item 3 THE PLANET'S REALISED COVER (k20b 20261219-005257 V8: a few cloud patches on a planet whose generator cover is
@@ -243,6 +324,65 @@ namespace ReDefinition.Atmospheres
                 Emit(q + "planet.class." + names[c] + ".drawable", disc.Drawable(c));
                 Emit(q + "planet.class." + names[c] + ".realised", disc.Realised(c));
             }
+            // GF-PKG-3 item 1 (diagnosis; states with the march's diagnostic outputs): the march's own lattice samples over the same disc
+            // BEFORE the reconstruction (their mean opacity against realised_mean_opacity splits the loss into march and reconstruction),
+            // and the march stats of those rays: the share that hit N_max (the remainder integrated in the cap's samples), the mean field
+            // queries per ray, the mean entries
+            if (FieldHostRenderer.DiagnosticOutputs && rt != null && cam != null && body != null)
+            {
+                foreach (ProbeWait w in LatticeRows(q, cam, body, rt)) yield return w;
+            }
+        }
+
+        private IEnumerable<ProbeWait> LatticeRows(string q, Camera cam, CelestialBody body, RenderTexture acc)
+        {
+            RenderTexture lat = S0FieldHost.MarchColourLattice, st = S0FieldHost.MarchStatsLattice;
+            double mean = double.NaN, cap = double.NaN, queries = double.NaN, entries = double.NaN;
+            int texels = 0;
+            if (lat != null && st != null)
+            {
+                UnityEngine.Rendering.AsyncGPUReadbackRequest rc = UnityEngine.Rendering.AsyncGPUReadback.Request(lat);
+                UnityEngine.Rendering.AsyncGPUReadbackRequest rs = UnityEngine.Rendering.AsyncGPUReadback.Request(st);
+                double until = Time.realtimeSinceStartup + 5.0;
+                while ((!rc.done || !rs.done) && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                Vector3 c = cam.WorldToScreenPoint(body.position);
+                if (rc.done && rs.done && !rc.hasError && !rs.hasError && c.z > 0f)
+                {
+                    double dist = Vector3d.Distance(body.position, cam.transform.position);
+                    double ang = System.Math.Asin(System.Math.Min(1.0, body.Radius / dist));
+                    double rPx = System.Math.Tan(ang) / System.Math.Tan(0.5 * cam.fieldOfView * System.Math.PI / 180.0) * 0.5 * cam.pixelHeight * PlanetDiscShare;
+                    double sx = acc.width / (double)System.Math.Max(1, cam.pixelWidth), sy = acc.height / (double)System.Math.Max(1, cam.pixelHeight);
+                    Unity.Collections.NativeArray<ushort> colour = rc.GetData<ushort>();
+                    Unity.Collections.NativeArray<float> stats = rs.GetData<float>();
+                    int n = FieldHostFrame.Cell;
+                    double sa = 0.0, sc = 0.0, sq = 0.0, se = 0.0;
+                    for (int j = 0; j < lat.height; j++)
+                        for (int i = 0; i < lat.width; i++)
+                        {
+                            // the lattice texel's pixel: the middle of its Cell x Cell block (the slot of the last march is within +-1 px)
+                            double dx = (n * i + 1 + 0.5) / sx - c.x, dy = (n * j + 1 + 0.5) / sy - c.y;
+                            if (dx * dx + dy * dy > rPx * rPx) continue;
+                            sa += Alpha(colour, lat.width, i, j);
+                            int k = (j * st.width + i) * 4;
+                            sq += stats[k + 1];
+                            sc += stats[k + 2] > 0.5f ? 1.0 : 0.0;
+                            se += stats[k + 3];
+                            texels++;
+                        }
+                    if (texels > 0)
+                    {
+                        mean = sa / texels;
+                        cap = sc / texels;
+                        queries = sq / texels;
+                        entries = se / texels;
+                    }
+                }
+            }
+            Emit(q + "planet.march_disc_texels", texels);
+            Emit(q + "planet.march_disc_mean_opacity", mean);
+            Emit(q + "planet.march_cap_share", cap);
+            Emit(q + "planet.march_queries_mean", queries);
+            Emit(q + "planet.march_entries_mean", entries);
         }
 
         // GF4 THE MAP VIEW CELL (global-feed DESIGN 4 GF4: "the same field drawn from the map camera ... zoom map -> 300 km without change
@@ -284,9 +424,16 @@ namespace ReDefinition.Atmospheres
                         moves0 = S0FieldHost.ChartMoves;
                         applies0 = S0FieldHost.FieldI1Applies;
                         MapView.EnterMapView();
+                        // GF-PKG-3 item 3 (k20b 20261219-035147: the map picture showed the night side, screen opacity .0024): the map camera
+                        // on the star's side of its target, looking at it (AimMapAtLitSide), once the map view has its camera and again after
+                        yield return ProbeWait.Frames(2);
+                        AimMapAtLitSide();
+                        yield return ProbeWait.Frames(2);
+                        AimMapAtLitSide();
                     }
                     else if (k == 2) MapView.ExitMapView();
                     yield return ProbeWait.Seconds(S0Cells.MapViewSwitchSeconds);
+                    if (k == 1) Emit(q + "picture_sun_elevation_deg", MapSunElevationDeg());
                     Emit(q + "map_frame", S0FieldHost.MapFrame ? 1.0 : 0.0);
                     var list = new List<G0Window>();
                     foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;
@@ -313,6 +460,94 @@ namespace ReDefinition.Atmospheres
                 if (MapView.MapIsEnabled) MapView.ExitMapView();
                 RestoreDefaults();
             }
+        }
+
+        // GF-PKG-3 item 4 THE TRACKING STATION CELL (global-feed DESIGN 2.4 / 4 GF4 "V9"): the tracking station loaded from the flight (the
+        // probe's own work for the apply records), the planetarium camera on the home body at TrackingStationRadii body radii and on its star's
+        // side (AimMapAtLitSide); the host draws there with the map view's path (S0FieldHost: no vessel, the chart at the camera's nadir).
+        // Rows: in_tracking_station, ts_frame (the last drawn frame was the tracking station's), host_draws, fps and the field's segments over
+        // CompareFrames frames, the frame tail, the screen's mean cloud opacity, the star's elevation under the camera, and a picture. The
+        // start ends here (the off check reads rows only).
+        private IEnumerable<ProbeWait> TrackingStationCell(string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            S0FieldHost.CoarseBuild = false;
+            RestoreDefaults();
+            world.StopHold();
+            MarkProbeWork(true);
+            try
+            {
+                foreach (ProbeWait w in scenes.ToScene(GameScenes.TRACKSTATION)) yield return w;
+            }
+            finally
+            {
+                MarkProbeWork(false);
+            }
+            Emit(p + "in_tracking_station", GameGlobals.InTrackingStation);
+            CelestialBody home = GameGlobals.HomeBody;
+            if (!GameGlobals.InTrackingStation || PlanetariumCamera.fetch == null || home == null)
+            {
+                Row(p + "state", "not run: " + (!GameGlobals.InTrackingStation ? "the tracking station did not load" : PlanetariumCamera.fetch == null
+                    ? "no planetarium camera" : "no home body (FlightGlobals absent in the tracking station)"));
+                yield break;
+            }
+            PlanetariumCamera.fetch.SetTarget(home);
+            yield return ProbeWait.Frames(2);
+            PlanetariumCamera.fetch.SetDistance((float)(S0Cells.TrackingStationRadii * home.Radius / GameGlobals.ScaledFactor));
+            yield return ProbeWait.Frames(2);
+            AimMapAtLitSide();
+            MarkDraws();
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            AimMapAtLitSide();
+            foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+            Emit(p + "host_draws", scenes.Waited);
+            Row(p + "host_status", S0FieldHost.Status ?? "");
+            Emit(p + "ts_frame", S0FieldHost.TrackingStationFrame ? 1.0 : 0.0);
+            var list = new List<G0Window>();
+            foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;
+            Segments(p, list);
+            BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
+            Summary(p + "frame", frame);
+            Emit(p + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+            FrameTail(p, list);
+            var holder = new double[1];
+            foreach (ProbeWait w in ScreenOpacity(holder)) yield return w;
+            Emit(p + "screen_opacity", holder[0]);
+            Emit(p + "picture_sun_elevation_deg", MapSunElevationDeg());
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            foreach (ProbeWait w in Picture(p, "ts")) yield return w;
+        }
+
+        // GF-PKG-3 item 3 THE MAP VIEW FROM THE LIT SIDE: the planetarium camera put at its present distance from its pivot (the target) on
+        // the line toward the home body's star (scaled space is not rotated against the world, so the world direction serves), looking at
+        // the target (PlanetariumCamera.SetCamCoordsFromPosition): the body's lit face is in view wherever the target stands
+        private static void AimMapAtLitSide()
+        {
+            PlanetariumCamera pc = PlanetariumCamera.fetch;
+            CelestialBody home = GameGlobals.HomeBody;
+            CelestialBody star = GameGlobals.StarOf(home);
+            if (pc == null || home == null || star == null || pc.GetPivot() == null) return;
+            Vector3d toStar = (star.position - home.position).normalized;
+            Vector3 pivot = pc.GetPivot().position;
+            float d = Mathf.Max(pc.Distance, 1f);
+            pc.SetCamCoordsFromPosition(pivot + new Vector3((float)toStar.x, (float)toStar.y, (float)toStar.z) * d);
+        }
+
+        // the star's elevation at the home body's point under the map camera (deg; the map picture's lit-side check)
+        private static double MapSunElevationDeg()
+        {
+            Camera cam = GameGlobals.MapCamera;
+            CelestialBody home = GameGlobals.HomeBody;
+            CelestialBody star = GameGlobals.StarOf(home);
+            if (cam == null || home == null || star == null) return double.NaN;
+            Vector3d world = GameGlobals.ScaledToWorld(cam.transform.position);
+            Vector3d up = (world - home.position).normalized;
+            Vector3d toStar = (star.position - home.position).normalized;
+            return System.Math.Asin(System.Math.Max(-1.0, System.Math.Min(1.0, Vector3d.Dot(up, toStar)))) * 180.0 / System.Math.PI;
         }
 
         // the last drawn frame's mean cloud opacity over the whole accumulation (NaN when it could not be read)
@@ -442,7 +677,10 @@ namespace ReDefinition.Atmospheres
                     {
                         foreach (ProbeWait w in PlanetCover(q)) yield return w;
                     }
-                    foreach (ProbeWait w in Picture(p, s)) yield return w;
+                    if (s != S0Cells.NoPictureState)
+                    {
+                        foreach (ProbeWait w in Picture(p, s)) yield return w;
+                    }
                 }
             }
             finally

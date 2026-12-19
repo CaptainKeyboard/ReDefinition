@@ -29,6 +29,38 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(0, log.OverBar);
         }
 
+        // GF-PKG-3 item 2: the probe's mark of a frame reaches the applied frame's flags (taken before the probe acted in that frame), once;
+        // the 2-frame rule is unchanged (a marked frame over the bar still counts)
+        [TestMethod]
+        public void TheProbeMarkReachesTheAppliedFrameOnceAndTheRuleStays()
+        {
+            var log = new S0ApplyLog();
+            log.Applied(1, 200, 10, .7, 42, " swap move relay");
+            log.FrameLength(21.06, " swap move relay", true);
+            log.FrameLength(7.56, " relay coarse_upload probe", true);
+            S0ApplyLog.Record r = log.Records[0];
+            Assert.AreEqual(" swap move relay probe", r.Flags);
+            Assert.AreEqual(" relay coarse_upload probe", r.AfterFlags);
+            Assert.IsTrue(r.Over);
+            Assert.AreEqual(1, log.OverBar);
+        }
+
+        // GF-PKG-3 item 2: a ready swap waits after a hitch (the frame before longer than the floor) for at most HitchHoldMaxFrames frames
+        // in a row, and while the probe's mark stands for at most ProbeHoldMaxFrames
+        [TestMethod]
+        public void TheSwapWaitsForACalmFrameBounded()
+        {
+            Assert.IsFalse(S0ApplyLog.HitchHold(Floor, 0));
+            Assert.IsTrue(S0ApplyLog.HitchHold(106.1, 0));
+            Assert.IsTrue(S0ApplyLog.HitchHold(106.1, S0ApplyLog.HitchHoldMaxFrames - 1));
+            Assert.IsFalse(S0ApplyLog.HitchHold(106.1, S0ApplyLog.HitchHoldMaxFrames));
+            Assert.IsTrue(S0ApplyLog.ProbeHold(100, 109, 0));
+            Assert.IsFalse(S0ApplyLog.ProbeHold(110, 109, 0));
+            Assert.IsTrue(S0ApplyLog.ProbeHold(100, int.MaxValue, S0ApplyLog.ProbeHoldMaxFrames - 1));
+            Assert.IsFalse(S0ApplyLog.ProbeHold(100, int.MaxValue, S0ApplyLog.ProbeHoldMaxFrames));
+            Assert.IsFalse(S0ApplyLog.ProbeHold(100, int.MinValue, 0));
+        }
+
         // GF-PKG-2 item 2: the applied frame keeps its own flags, the frame after it the flags its length came with; the rule is unchanged
         [TestMethod]
         public void TheFlagsOfBothFramesStayWithTheRecord()

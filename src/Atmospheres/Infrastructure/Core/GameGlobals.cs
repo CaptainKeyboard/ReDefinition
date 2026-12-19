@@ -66,9 +66,21 @@ namespace ReDefinition.Atmospheres
 
         // GF4 (global-feed DESIGN 2.4 "Map view / TS (G2): same march from the map/planetarium camera, pose in body metres (scaled x
         // ScaleFactor)"): the map view's camera (the planetarium camera that draws scaled space) while the map view is on, else null.
+        // GF-PKG-3 item 4: also in the tracking station (the same planetarium camera draws the scene there)
         internal static UnityEngine.Camera MapCamera
         {
-            get { return Present && MapView.MapIsEnabled && PlanetariumCamera.fetch != null ? PlanetariumCamera.Camera : null; }
+            get { return Present && (InTrackingStation || MapView.MapIsEnabled) && PlanetariumCamera.fetch != null ? PlanetariumCamera.Camera : null; }
+        }
+
+        // GF-PKG-3 item 4: the loaded scene, and whether it is the tracking station
+        internal static GameScenes Scene
+        {
+            get { return HighLogic.LoadedScene; }
+        }
+
+        internal static bool InTrackingStation
+        {
+            get { return HighLogic.LoadedScene == GameScenes.TRACKSTATION; }
         }
 
         // A scaled-space position in the game's world (local) frame (ScaledSpace.ScaledToLocalSpace: x ScaleFactor about the scene origin).

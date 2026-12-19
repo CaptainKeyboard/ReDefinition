@@ -514,6 +514,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldI1StageCpuMsMax = double.NaN;
             FieldI1ApplyCpuMsMax = double.NaN;
             FieldI1OneFrameApplies = 0;
+            HitchHoldFrames = ProbeHoldFrames = 0;
         }
 
         private static double Max(double have, double v)
@@ -530,9 +531,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // GF-PKG-2 item 2: the field's work in a frame besides the apply (written into the apply records; space-separated): swap (the staged
         // set swapped in), update (a one-frame upload), move (a chart move applied), fade (a re-anchor cross-fade drawn), blend (the W-state
         // blend drawn), relay (a light re-lay filling), coarse_upload (a cube slice pending upload), warp (time warp above 1x); "probe" is
-        // added for the frames the test DLL marks as its own work (ProbeActionUntilFrame: pictures)
+        // added for the frames the test DLL marks as its own work (ProbeActionUntilFrame: pictures; GF-PKG-3 item 2: placements and orbit
+        // sets too, and a ready swap waits while it is set, S0ApplyLog.ProbeHold)
         internal static volatile int ProbeActionUntilFrame = int.MinValue;
         private string lastFrameFlags = "";
+        // GF-PKG-3 item 2: the frames a ready swap waited for a calm frame (S0ApplyLog.HitchHold) or for the test DLL's work (ProbeHold),
+        // since the bind; the frames held in a row now
+        internal static int HitchHoldFrames { get; private set; }
+        internal static int ProbeHoldFrames { get; private set; }
+        private int hitchHeldRow, probeHeldRow;
+        // GF-PKG-3 item 4: the scene of the last tick (a change resets the chart's anchor, as leaving the flight did)
+        private GameScenes lastScene = GameScenes.LOADING;
 
         private string FrameFlags(FieldI1Feed.ApplyStep step)
         {
@@ -554,7 +563,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (!prevApplied && !prevAfter && !prevStaged) return;
             double ms = Time.unscaledDeltaTime * 1000.0;
             bool over = ms > S0ApplyLog.FloorMs;
-            ApplyLog.FrameLength(ms, lastFrameFlags + (Time.frameCount - 1 <= ProbeActionUntilFrame ? " probe" : ""));
+            ApplyLog.FrameLength(ms, lastFrameFlags, Time.frameCount - 1 <= ProbeActionUntilFrame);
             if (prevStaged)
             {
                 FieldI1StageFramesMeasured++;
@@ -598,12 +607,31 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 WarpTierBuildsShown = carriedWarpBuilds + feed.WarpBuildsShown;
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
                 // GF-PKG-2 item 3: the swap waits while the W-state blend runs
-                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, renderer.CoarseBlendBusy);
+                // GF-PKG-3 item 2: and while the frame before was a hitch or the test DLL works (S0ApplyLog.HitchHold / ProbeHold, bounded)
+                bool blendHold = renderer.CoarseBlendBusy;
+                bool hitchHold = S0ApplyLog.HitchHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
+                bool probeHold = S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, probeHeldRow);
+                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, blendHold || hitchHold || probeHold);
                 // check F10: only the frames a ready change really waited
                 if (step == FieldI1Feed.ApplyStep.Held)
                 {
-                    BlendHoldFrames++;
+                    if (blendHold) BlendHoldFrames++;
+                    else if (probeHold)
+                    {
+                        ProbeHoldFrames++;
+                        probeHeldRow++;
+                    }
+                    else
+                    {
+                        HitchHoldFrames++;
+                        hitchHeldRow++;
+                    }
                     step = FieldI1Feed.ApplyStep.None;
+                }
+                else
+                {
+                    if (!hitchHold) hitchHeldRow = 0;
+                    if (!probeHold) probeHeldRow = 0;
                 }
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
                 lastFollowLogMs = 0.0;
@@ -820,6 +848,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double CoarseGlobalCu { get; private set; } = double.NaN;
         internal static double CoarseGlobalDeck { get; private set; } = double.NaN;
         internal static RenderTexture AccumulatedColour { get; private set; }
+        // GF-PKG-3 item 1 (diagnosis): the last march's lattice samples and stats (FieldHostRenderer.MarchColourLattice / MarchStatsLattice)
+        internal static RenderTexture MarchColourLattice { get; private set; }
+        internal static RenderTexture MarchStatsLattice { get; private set; }
         // GF-PKG-2 item 1 (k20b 20261219-022205 V8: realised .14 against the body-wide drawable .46): the state the probe's disc rows read
         // to give the drawable cover over the SAME disc pixels and to split the loss (the cube shown, the last pose's body frame, the chart
         // shown and its rect, the flat march shell's top, the types' tops, the layers' middle height)
@@ -828,6 +859,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // whether the last drawn frame was a map-view frame
         internal static volatile bool MapViewOn = true;
         internal static bool MapFrame { get; private set; }
+        // GF-PKG-3 item 4: whether the last drawn frame was the tracking station's (the planetarium camera there)
+        internal static bool TrackingStationFrame { get; private set; }
+        // GF-PKG-3 check F6: the field drawn in the tracking station (default on; independent of MapViewOn)
+        internal static volatile bool TrackingStationOn = true;
         internal static FieldCoarseCube ShownCube { get; private set; }
         internal static double CoarseLiftM { get; private set; } = double.NaN;
         // GF-PKG-2 check F8: the W-state blend's weight of the last drawn frame (NaN: no blend drawn)
@@ -991,9 +1026,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             FieldChart next = chartResetWanted ? FieldChart.Anchor(lastNadir, lastVelocity, home.Radius, field.Map, shown) : shown.Next(lastNadir, lastVelocity, field.Map);
             // a new anchor waits for the track velocity after a jump (its pole is the track's), unless the stub is shown
-            if (next.Move == FieldChartMove.Reset && !ReferenceEquals(next, shown) && !shown.Stub && trackSamples < FieldChart.MinTrackSamples) next = shown;
+            if (next.Move == FieldChartMove.Reset && !ReferenceEquals(next, shown) && !shown.Stub && !FieldChart.TrackKnown(trackSamples)) next = shown;
             // no move either while the track after a jump is unknown (the jump may need a new anchor rather than a move)
-            if (jumpPending && !FollowHold && !shown.Stub && trackSamples < FieldChart.MinTrackSamples) next = shown;
+            if (jumpPending && !FollowHold && !shown.Stub && !FieldChart.TrackKnown(trackSamples)) next = shown;
             // the test DLL's hold (the re-anchor cell's "before" picture in the old chart at the new pose)
             if (FollowHold && !shown.Stub) next = shown;
             feed.Target = next;
@@ -1171,6 +1206,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     renderer.Dispose();
                     renderer = null;
                     AccumulatedColour = null;
+                    MarchColourLattice = MarchStatsLattice = null;
                     if (phase == Phase.Running) phase = Phase.Binding;
                 }
                 wasEnabled = false;
@@ -1189,14 +1225,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     frameFailures = 0;
                 }
             }
-            if (!HighLogic.LoadedSceneIsFlight || FlightGlobals.fetch == null)
+            // GF-PKG-3 item 4 (global-feed DESIGN 2.4 / 4 GF4 "TS"): the tracking station draws the field too (its planetarium camera, the
+            // map view's path; the chart follows the camera's nadir there, no vessel)
+            GameScenes scene = GameGlobals.Scene;
+            bool drawScene = scene == GameScenes.FLIGHT || scene == GameScenes.TRACKSTATION;
+            if (!drawScene || !GameGlobals.Present || scene != lastScene)
             {
                 // GF1 (D-GF-1): a scene switch or a quickload resets the anchor at the next nadir (never the old frame)
                 haveNadir = false;
                 chartResetWanted = true;
                 trackUt = double.NaN;
                 if (renderer != null) renderer.Detach();
-                Say("on, waiting for the flight scene");
+                lastScene = scene;
+                Say("on, waiting for the flight scene or the tracking station");
                 return;
             }
             switch (phase)
@@ -1382,6 +1423,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 ResetApplyRows();
                 prevApplied = prevAfter = prevStaged = false;
+                // check F4: no probe mark carried into a new bind
+                ProbeActionUntilFrame = int.MinValue;
+                hitchHeldRow = probeHeldRow = 0;
                 carriedBuilds = carriedFallbacks = carriedReadbacks = carriedDecodeErrors = carriedBuildErrors = carriedWarpBuilds = 0;
                 NewFeed();
             }
@@ -1399,6 +1443,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (renderer != null) renderer.Dispose();
             renderer = null;
             AccumulatedColour = null;
+            MarchColourLattice = MarchStatsLattice = null;
             Say("FAILED: " + why);
         }
 
@@ -1434,9 +1479,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             bool moveFrame = prevMove;
             try
             {
-                CelestialBody active = FlightGlobals.currentMainBody;
-                bool homeBody = active != null && active == home && (mapMode ? MapViewOn : true);
+                // GF-PKG-3 item 4: in the tracking station (no vessel, no SOI) the home body is drawn whatever the camera targets
+                bool ts = GameGlobals.InTrackingStation;
+                CelestialBody active = ts ? home : FlightGlobals.currentMainBody;
+                // check F6: the tracking station has its own switch (the map view's does not turn it off)
+                bool homeBody = active != null && active == home && (ts ? TrackingStationOn : mapMode ? MapViewOn : true);
                 MapFrame = mapMode && homeBody;
+                TrackingStationFrame = ts && homeBody;
                 renderer.DepthScale = mapMode ? (float)GameGlobals.ScaledFactor : 1f;
                 if (!enabled || !homeBody || !RendererGate(home))
                 {
@@ -1524,12 +1573,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 HostFrame f = frameCore.Step(pose);
                 // GF4 (DESIGN 2.4 "the chart keeps following the active vessel's nadir"; check F4): in the map view the chart follows the
                 // active vessel's nadir (its body-frame position), not the map camera's
-                if (!mapMode) NadirOf(pose, f, f.Camera.Position);
-                else
-                {
-                    Vessel v = GameGlobals.ActiveVessel;
-                    if (v != null) NadirOf(pose, f, pose.Body.Point(D(v.GetWorldPos3D())));
-                }
+                // GF-PKG-3 item 4: without an active vessel (the tracking station) the chart follows the map camera's nadir, the point the
+                // camera looks down on (DESIGN 2.4 TS: "the chart anchored at the visible point")
+                Vessel v = mapMode && !ts ? GameGlobals.ActiveVessel : null;
+                if (!mapMode || v == null) NadirOf(pose, f, f.Camera.Position);
+                else NadirOf(pose, f, pose.Body.Point(D(v.GetWorldPos3D())));
                 Action<HostPose, HostFrame> tap = PoseTap;
                 if (tap != null) tap(pose, f);
                 LastRightAgreement = f.RightAgreement;
@@ -1557,6 +1605,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 {
                     DrawCount++;
                     AccumulatedColour = renderer.AccumulatedColour;
+                    MarchColourLattice = renderer.MarchColourLattice;
+                    MarchStatsLattice = renderer.MarchStatsLattice;
                 }
                 // GF2: the fade's frame (measured one frame later) and state; the sun per place at the camera and the rect's corners
                 prevFadeFrame = renderer.LastFadeWeight > 0f && FieldHostPlan.TouchesScreen(LastPasses);
@@ -1610,8 +1660,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void TrackVelocity(HostPose pose)
         {
-            Vessel v = GameGlobals.ActiveVessel;
-            if (v == null) return;
+            // GF-PKG-3 check F1 / F5: in the tracking station no vessel steers the track (a stale one neither); the track is known and still
+            bool ts = GameGlobals.InTrackingStation;
+            Vessel v = ts ? null : GameGlobals.ActiveVessel;
+            if (v == null)
+            {
+                if (ts) FieldChart.StillTrack(out trackSamples, out jumpPending, out lastVelocity);
+                return;
+            }
             Double3 p = pose.Body.Point(D(v.GetWorldPos3D()));
             double dt = pose.RenderUt - trackUt;
             if (double.IsNaN(trackUt) || dt < 0.0)

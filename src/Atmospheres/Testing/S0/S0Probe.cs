@@ -79,6 +79,8 @@ namespace ReDefinition.Atmospheres
             start = StartId ?? "k1";
             world = new KspT09World();
             scenes = new G0Scenes("S0.", world, Emit, Emit, EmitText, Say);
+            // GF-PKG-3 item 2: a placement's frames are the probe's own work (the apply records' mark, the host's swap hold)
+            scenes.Working = MarkProbeWork;
             // GF1: -s0Cells a,b keeps only the cells whose id starts with a prefix (the scene, host and weather cells always)
             cells = S0Follow.Filter(S0Cells.ForStart(start), CommandLine.After(Args(), S0Follow.CellsSwitch, true));
             // P11: the rasters wait for the menu cell, which measures the menu's frame time without and with them
@@ -223,6 +225,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.SwitchCompare: return SwitchCompare(cell, view, p);
                 case S0CellKind.WarpPass: return WarpPass(p);
                 case S0CellKind.MapView: return MapViewCell(cell, p);
+                case S0CellKind.TrackingStation: return TrackingStationCell(p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -899,6 +902,9 @@ namespace ReDefinition.Atmospheres
             Emit(p + "field_i1_stage_cpu_ms_max", S0FieldHost.FieldI1StageCpuMsMax);
             Emit(p + "field_i1_apply_cpu_ms_max", S0FieldHost.FieldI1ApplyCpuMsMax);
             Emit(p + "field_i1_one_frame_applies", S0FieldHost.FieldI1OneFrameApplies);
+            // GF-PKG-3 item 2: the frames a ready swap waited for a calm frame (after a game hitch) and for the test DLL's own work
+            Emit(p + "field_i1_hitch_hold_frames", S0FieldHost.HitchHoldFrames);
+            Emit(p + "field_i1_probe_hold_frames", S0FieldHost.ProbeHoldFrames);
             // K20 FIXED-OVERCAST: the request off, the host off releases the generator and its force
             S0FieldHost.ForceOvercast = false;
             S0HostSwitch.Set(false);
@@ -1023,23 +1029,51 @@ namespace ReDefinition.Atmospheres
 
         // --- pictures, rows, sidecars --------------------------------------------------------------------------------------------------------
 
+        // GF-PKG-3 item 2 (k20 20261219-032136 #37: an apply in the 104 ms frames of the warp exit's unpack and the next cell's placement):
+        // the probe's own scene work (a placement, an orbit set) marks its frames from its start until two frames after its end
+        // (S0FieldHost.ProbeActionUntilFrame: the apply records' "probe" flag; the host holds a ready swap meanwhile, bounded)
+        internal static void MarkProbeWork(bool on)
+        {
+            S0FieldHost.ProbeActionUntilFrame = on ? int.MaxValue : Time.frameCount + 2;
+        }
+
         // The screen as the player sees it, UI hidden, at the end of a frame (KSP's own screenshot path); the folder capped at 10 GB.
-        private IEnumerable<ProbeWait> Picture(string p, string state)
+        // GF-PKG-3 item 3: everyFrame (optional) runs in each of the picture's frames (a camera kept on a moving aim under warp)
+        private IEnumerable<ProbeWait> Picture(string p, string state, Action everyFrame = null)
         {
             string name = start + "-" + p.Substring("S0.cell.".Length).TrimEnd('.') + "-" + state + ".png";
             string path = Path.Combine(Folder(), name);
             Directory.CreateDirectory(Folder());
             // GF-PKG-2 item 2: the picture's frames (hide UI, capture, show UI) are marked for the apply records
-            S0FieldHost.ProbeActionUntilFrame = Time.frameCount + 6;
+            // GF-PKG-3 item 2 (k20 20261219-032136 #33: an apply's frame 21.1 ms with the UI hidden in the same frame, after the host's
+            // swap): the mark first, then two frames before the UI goes (a swap in this frame has its frame after it free of the picture;
+            // the host holds a ready swap while the mark stands), the mark over the show-UI frame and one more
+            S0FieldHost.ProbeActionUntilFrame = Time.frameCount + 2 + 2 + 3 + 2;
+            foreach (ProbeWait w in FramesWith(2, everyFrame)) yield return w;
             GameEvents.onHideUI.Fire();
-            yield return ProbeWait.Frames(2);
+            foreach (ProbeWait w in FramesWith(2, everyFrame)) yield return w;
             ScreenCapture.CaptureScreenshot(path);
-            yield return ProbeWait.Frames(3);
+            foreach (ProbeWait w in FramesWith(3, everyFrame)) yield return w;
             GameEvents.onShowUI.Fire();
             cellPictures.Add(name);
             Row(p + "picture." + state, name);
             List<string> removed = S0Captures.Prune(Folder(), S0Captures.CapBytes);
             if (removed.Count > 0) Emit("S0.captures.pruned", removed.Count);
+        }
+
+        // n frames; with an action, one frame at a time with the action before each
+        private static IEnumerable<ProbeWait> FramesWith(int n, Action everyFrame)
+        {
+            if (everyFrame == null)
+            {
+                yield return ProbeWait.Frames(n);
+                yield break;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                everyFrame();
+                yield return ProbeWait.Frames(1);
+            }
         }
 
         private string Folder()
