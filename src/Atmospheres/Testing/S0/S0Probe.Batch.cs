@@ -90,6 +90,10 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "smooth.applies", S0FieldHost.ApplyJumpCount);
                     Emit(q + "smooth.apply_jump_max", S0FieldHost.ApplyJumpMax);
                     Row(q + "field_input", S0FieldHost.FieldInput ?? "");
+                    // GF-BUGS-1 item 1: the warp tier on the game path (states built since its start, the stride, the field on it)
+                    Emit(q + "warp_tier.states", S0FieldHost.WarpTierStates);
+                    Emit(q + "warp_tier.stride_s", S0FieldHost.WarpTierStrideS);
+                    Emit(q + "warp_tier.field_reads", S0FieldHost.FieldReadsWarpTier ? 1.0 : 0.0);
                     foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture))) yield return w;
                 }
             }

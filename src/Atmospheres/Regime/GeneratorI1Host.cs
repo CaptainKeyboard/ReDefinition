@@ -15,7 +15,7 @@ namespace ReDefinition.Atmospheres.Regime
     // this host never calls Skeleton.At on the main thread (RdfGridGpu gets the skeleton only for the no-worker path, which it does not use).
     // Prefetch: the worker builds the packs of the keyframe being built and of the keyframe after it (one new raster) ahead of the raster
     // stage. CPU per frame: the plan, the sequence and the pack takes; allocation-free in steady state (P20bHostTests).
-    internal sealed class GeneratorI1Host : IDisposable
+    internal sealed class GeneratorI1Host : IDisposable, II1KeySource
     {
         // [CLAUDE] packs asked for ahead of the raster stage (the worker builds ~6 ms each; a cold keyframe needs 113)
         internal const int PrefetchAhead = 16;
@@ -199,7 +199,12 @@ namespace ReDefinition.Atmospheres.Regime
         // the reader's bracket (both I1 keyframes complete) at weatherUt; I1(buffer) gives the keyframe
         internal bool TryBracket(double weatherUt, out int bufA, out int bufB, out double alpha) { return Plan.TryBracket(weatherUt, out bufA, out bufB, out alpha); }
 
-        internal ComputeBuffer I1(int buffer) { return Regime.I1(buffer); }
+        public ComputeBuffer I1(int buffer) { return Regime.I1(buffer); }
+
+        // II1KeySource: the plan's keyframes
+        public int KeyBuffers { get { return RdfKeyframePlan.Held; } }
+        public bool KeyReady(int buffer) { return Plan.State(buffer) == RdfKeyState.Ready; }
+        public double KeyUtOf(int buffer) { return Plan.KeyUt(buffer); }
 
         public void Dispose()
         {

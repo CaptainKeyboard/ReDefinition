@@ -155,6 +155,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
                     var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
                     generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet));
+                    regimeCompute = reg;
                     generatorBody = body;
                     generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
                     SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
@@ -170,14 +171,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             try
             {
                 StepOvercast();
-                generator.Frame(TimeService.Current);
+                TimeRecord t = TimeService.Current;
+                generator.Frame(t);
                 if (generator.LastDispatch != 0) GeneratorDispatches++;
+                RunWarpTier(t);
                 if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
                     SayGenerator("first I1 keyframe ready (" + generator.SnapshotsBuilt + " snapshots on the worker, " + generator.PackOverflows + " overflowed)");
                 GeneratorKeyframesReady = generator.KeyframesReady;
                 GeneratorSnapshots = generator.SnapshotsBuilt;
                 GeneratorPackOverflows = generator.PackOverflows;
-                GeneratorWorkerMsTotal = generator.WorkerMsTotal;
+                GeneratorWorkerMsTotal = generator.WorkerMsTotal + (warpTier != null ? warpTier.WorkerMsTotal : 0.0);
             }
             catch (Exception e)
             {
@@ -186,8 +189,38 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
         }
 
+        // GF-BUGS-1 item 1 THE WARP TIER ON THE GAME PATH (S0-PLAN P21 "W ... feeding" the field; D-P21-3 the clouds move under warp; D-P21-4
+        // / D-P21-5 the strided W states): k20b 20261219-005257 showed the field on the stub through the whole warp pass (1 000x and above
+        // are class W, RateClasses: R3's margin rate 529x; the full classes' plan builds nothing in W and the host had no tier). The tier
+        // (WarpTierHost: its own worker and skeleton, the RDF host's tables, three I1 states on grid L0, 7 GPU slices per state) is made at
+        // the first frame I12 names class W (its 3 x 47 MB of I1 only for a game that warps that fast) and stepped every frame from then
+        // on (a cut resets it; outside W it builds nothing); the field's feed reads its complete states while the full classes have no
+        // bracket (FieldI1Feed.Frame). Released with the generator. Rows: states built, the stride, the reader on the tier.
+        private WarpTierHost warpTier;
+        private ComputeShader regimeCompute;
+        internal static int WarpTierStates { get; private set; }
+        internal static double WarpTierStrideS { get; private set; } = double.NaN;
+        internal static bool FieldReadsWarpTier { get; private set; }
+
+        private void RunWarpTier(TimeRecord t)
+        {
+            if (warpTier == null)
+            {
+                if (t.RateClass != RateClass.W || regimeCompute == null || generatorBody == null) return;
+                warpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator);
+                warpTier.Gpu.Forces = generator.Forces;
+                SayGenerator("warp tier started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
+            }
+            warpTier.Frame(t);
+            WarpTierStates = warpTier.Frames;
+            WarpTierStrideS = warpTier.Plan.StrideS;
+        }
+
         private void StopGenerator()
         {
+            if (warpTier != null) warpTier.Dispose();
+            warpTier = null;
+            FieldReadsWarpTier = false;
             if (generator != null) generator.Dispose();
             generator = null;
             generatorBody = null;
@@ -328,6 +361,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             generator.Forces = forces;
             generator.Reset();
+            if (warpTier != null)
+            {
+                warpTier.Gpu.Forces = forces;
+                warpTier.Reset();
+            }
             if (feed == null) return;
             carriedBuilds += feed.Core.Builds;
             carriedFallbacks += feed.Core.Fallbacks;
@@ -479,7 +517,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 GeneratorI1Host g = TimeService.Running ? generator : null;
                 // GF1: the chart the next build is made in
                 TargetChart();
-                feed.Frame(g, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
+                feed.Frame(g, g != null ? warpTier : null, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
+                FieldReadsWarpTier = feed.ReadsWarpTier;
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
@@ -527,7 +566,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (feed == null) return;
             WeatherSource = feed.Source;
-            SayInput(feed.Status);
+            SayInput(feed.ReadsWarpTier ? feed.Status + " (warp tier W)" : feed.Status);
             // the counters over the bind, across the feeds the overcast force started anew (ApplyForces)
             FieldI1Builds = carriedBuilds + feed.Core.Builds;
             FieldI1Fallbacks = carriedFallbacks + feed.Core.Fallbacks;

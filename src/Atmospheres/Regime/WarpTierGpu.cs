@@ -231,7 +231,7 @@ namespace ReDefinition.Atmospheres.Regime
     // worker's measured state cost (WarpTierPlan.StrideFor). A reader takes only a bracket of COMPLETE states (TryBracket); the field's
     // blend between them is not built (P21-REPORT, D-P21-3). A cut drops every state. It hands Advect() the rotating systems of the newest
     // complete state (Advect.Frames); the steering wind of W's maps is Advect's own G-OBJ wind (Advect.WindOf).
-    internal sealed class WarpTierHost : IDisposable
+    internal sealed class WarpTierHost : IDisposable, II1KeySource
     {
         // [MEASURED] P21 p21-t2d: the 256^2 tier's whole-grid median 0.664 ms; slices per state = ceil(0.664 / 0.1) (P2 T2's W bar per
         // frame; the bar stays open until K5, D-P21-2)
@@ -352,6 +352,14 @@ namespace ReDefinition.Atmospheres.Regime
         {
             return Plan.TryBracket(weatherUt, out bufA, out bufB, out alpha, out lagS);
         }
+
+        // II1KeySource (GF-BUGS-1 item 1: the game host's field reads the tier's complete states as keyframes)
+        public int KeyBuffers { get { return WarpTierPlan.Held; } }
+        public bool KeyReady(int buffer) { return Plan.Ready(buffer); }
+        public double KeyUtOf(int buffer) { return Plan.Ready(buffer) ? Plan.StateUt(buffer) : double.NaN; }
+        public ComputeBuffer I1(int buffer) { return Gpu.I1Of(buffer); }
+        // the worker's CPU ms since the start (the warp pass's worker row)
+        internal double WorkerMsTotal { get { return worker.BusyMs; } }
 
         public void Dispose()
         {

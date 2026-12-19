@@ -166,6 +166,12 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             if (a == null || b == null)
             {
                 a = b = null;
+                // the source switch's hold (SourceChanged): the last build stays drawn
+                if (Shown == FieldI1Shown.Generator && realNow < holdUntil)
+                {
+                    Status = "holding the last build after a source switch: " + why;
+                    return FieldI1Step.None;
+                }
                 Status = "stub fallback: " + why;
                 if (busy || Shown == FieldI1Shown.Stub) return FieldI1Step.None;
                 return FieldI1Step.RestoreStub;
@@ -193,6 +199,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             ShownKeyA = utA;
             ShownKeyB = utB;
             ShownAlpha = alpha;
+            holdUntil = double.NegativeInfinity;
             Builds++;
             Status = "generator I1: bracket " + Ut(utA) + " .. " + Ut(utB) + ", O3 weight " + alpha.ToString("0.000", CultureInfo.InvariantCulture);
         }
@@ -203,6 +210,23 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             if (Shown == FieldI1Shown.Generator) Fallbacks++;
             Shown = FieldI1Shown.Stub;
             ShownKeyA = ShownKeyB = ShownAlpha = double.NaN;
+        }
+
+        // GF-BUGS-1 item 1 THE SOURCE SWITCH (full classes <-> warp tier, D-P21-3): the two sources' I1 at the same UT differ, so every kept
+        // keyframe goes and the next bracket counts as fresh; the field holds its last generator build meanwhile (no stub pop while the new
+        // source's bracket is read back), at most SwitchHoldRealS of real time, then the stub fallback as before.
+        // [CLAUDE] 10 s: a readback is 24 frames, a decode and a build ~2-3 s; a cold full-class keyframe after a long warp took ~16 s
+        // (k20b 20261219-005257: 01:00:24 -> 01:00:40), so that case still falls back to the stub and says so
+        internal const double SwitchHoldRealS = 10.0;
+        private double holdUntil = double.NegativeInfinity;
+        internal int SourceSwitches { get; private set; }
+
+        internal void SourceChanged(double realNow)
+        {
+            for (int i = kept.Count - 1; i >= 0; i--) Drop(i);
+            ShownKeyA = ShownKeyB = double.NaN;
+            holdUntil = Shown == FieldI1Shown.Generator ? realNow + SwitchHoldRealS : double.NegativeInfinity;
+            SourceSwitches++;
         }
 
         internal void SetStatus(string status)
