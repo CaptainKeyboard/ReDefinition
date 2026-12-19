@@ -1,6 +1,7 @@
 using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.I1Input;
 using ReDefinition.Atmospheres.DensityField.Stub;
 
@@ -130,6 +131,34 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             double got = ReDefinition.Atmospheres.DensityField.Host.FieldI1Feed.MeanCubeChange(a, b, 8);
             Assert.AreEqual(expected / n, got, 1e-12);
             Assert.IsTrue(got > 0.15 && got <= 0.2, "a 0.2 step where nothing clamps: " + got);
+        }
+
+        // GF-PKG-2 item 1: the far level's lift. No base offset and no terrain band: 0 (the far rays keep the flat shell). One texel's deck
+        // raised by 700 m (no terrain): the deck's band half + 700 m (FieldVerticalMap.PrepareLift's material-top bound per texel). A texel
+        // with a terrain band Delta 300 m under a layer whose slab top is within the blend depth adds Delta x b_top.
+        [TestMethod]
+        public void TheFarLevelsLiftBoundsTheRaisedMaterialTop()
+        {
+            var types = new[]
+            {
+                new FieldType { Name = "Cu", Index = 0, BaseM = 600f, TopM = 2000f, BandM = 20f },
+                new FieldType { Name = "Sc", Index = 1, BaseM = 500f, TopM = 1500f, BandM = 10f },
+            };
+            var c = new FieldCoarseCube();
+            c.PrepareLift(types, 1000f);
+            Assert.AreEqual(0f, c.MaxLiftM, 0f, "nothing raised");
+            int k = ((2 * FieldCoarseCube.G + 40) * FieldCoarseCube.G + 77) * 4;
+            c.VertF[k + 1] = 700f;
+            c.PrepareLift(types, 1000f);
+            Assert.AreEqual(5f + 700f, c.MaxLiftM, 1e-3f, "the deck raised by 700 m");
+            // h_eff 1 000 m, delta_1 700 m, Delta 300 m, H_b 1 000 m: b_top = 1 - (1505 + 700 - 1000) / 1000 < 0 -> 0: no band term
+            c.VertF[k + 2] = 1000f;
+            c.VertF[k + 3] = 300f;
+            c.PrepareLift(types, 1000f);
+            Assert.AreEqual(705f, c.MaxLiftM, 1e-3f, "slab top above the blend depth: no band term");
+            // H_b 2 000 m: b_top = 1 - 1205 / 2000 = 0.3975 -> + 300 x 0.3975
+            c.PrepareLift(types, 2000f);
+            Assert.AreEqual(705f + 300f * (1f - 1205f / 2000f), c.MaxLiftM, 1e-2f, "the terrain band's part");
         }
 
         // DESIGN 4 GF3 Done: mean |chart - cube| in the rim < 2/255 for a chart filled from the same field (an anchor chart off the faces'

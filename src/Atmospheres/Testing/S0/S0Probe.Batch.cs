@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField.Host;
 using UnityEngine;
 
@@ -140,6 +141,12 @@ namespace ReDefinition.Atmospheres
             CelestialBody body = GameGlobals.HomeBody;
             double mean = double.NaN, share = double.NaN;
             int pixels = 0;
+            // GF-PKG-2 item 1: the drawable cover over the SAME disc pixels (the cube shown at the ray's point at the layers' middle height,
+            // Cu and deck as a union 1 - (1 - Cu)(1 - deck)) and the loss split into four classes: inside / beyond the chart shown x a type's
+            // top raised above the flat march shell's top by its base offset or not (class index: 2 beyond + 1 raised)
+            var disc = new DiscSums();
+            float[] vert = new float[4];
+            double hard = 0.0, pairs = 0.0;
             if (rt != null && cam != null && body != null)
             {
                 Vector3 c = cam.WorldToScreenPoint(body.position);
@@ -162,12 +169,43 @@ namespace ReDefinition.Atmospheres
                         {
                             double dx = (x + 0.5) / sx - c.x;
                             if (dx * dx + dy * dy > rPx * rPx) continue;
-                            float a = Mathf.HalfToFloat(data[(y * rt.width + x) * 4 + 3]);
-                            if (!(a >= 0f)) a = 0f;
-                            a = Mathf.Min(a, 1f);
+                            float a = Alpha(data, rt.width, x, y);
                             sum += a;
                             if (a >= 0.5f) over++;
                             pixels++;
+                            // hard edges: right and upper neighbour pairs with an opacity step > 0.5 among the pairs with any cloud
+                            if (x + 1 < rt.width && y + 1 < rt.height)
+                            {
+                                float ar = Alpha(data, rt.width, x + 1, y), au = Alpha(data, rt.width, x, y + 1);
+                                if (Mathf.Max(a, ar) > 0.05f)
+                                {
+                                    pairs++;
+                                    if (Mathf.Abs(a - ar) > 0.5f) hard++;
+                                }
+                                if (Mathf.Max(a, au) > 0.05f)
+                                {
+                                    pairs++;
+                                    if (Mathf.Abs(a - au) > 0.5f) hard++;
+                                }
+                            }
+                            // every 2nd pixel per axis: the drawable cover at the ray's point at the layers' middle height
+                            if ((x & 1) == 0 && (y & 1) == 0 && S0FieldHost.LastBodyValid)
+                            {
+                                Ray ray = cam.ScreenPointToRay(new Vector3((float)((x + 0.5) / sx), (float)((y + 0.5) / sy), 0f));
+                                Vector3d o = new Vector3d(ray.origin.x, ray.origin.y, ray.origin.z) - body.position;
+                                Vector3d d = new Vector3d(ray.direction.x, ray.direction.y, ray.direction.z).normalized;
+                                double rr = body.Radius + S0FieldHost.LayerMidM, bq = Vector3d.Dot(o, d), cq = o.sqrMagnitude - rr * rr, disc2 = bq * bq - cq;
+                                if (disc2 >= 0.0)
+                                {
+                                    double t = -bq - System.Math.Sqrt(disc2);
+                                    Vector3d hit = o + d * t + body.position;
+                                    Double3 dir = S0FieldHost.LastBody.Point(new Double3(hit.x, hit.y, hit.z)).Normalized;
+                                    double cu, deck;
+                                    bool inChart, raised;
+                                    if (S0FieldHost.DiscPoint(dir, vert, out cu, out deck, out inChart, out raised))
+                                        disc.Add((inChart ? 0 : 2) + (raised ? 1 : 0), 1.0 - (1.0 - cu) * (1.0 - deck), cu, deck, a);
+                                }
+                            }
                         }
                     }
                     if (pixels > 0)
@@ -180,6 +218,65 @@ namespace ReDefinition.Atmospheres
             Emit(q + "planet.disc_pixels", pixels);
             Emit(q + "planet.realised_mean_opacity", mean);
             Emit(q + "planet.realised_share_a50", share);
+            Emit(q + "planet.hard_edge_share", pairs > 0 ? hard / pairs : double.NaN);
+            double drawable = disc.Drawable(-1), realisedSampled = disc.Realised(-1);
+            Emit(q + "planet.drawable_disc", drawable);
+            Emit(q + "planet.drawable_disc_cu", disc.Cu(-1));
+            Emit(q + "planet.drawable_disc_deck", disc.Deck(-1));
+            Emit(q + "planet.realised_disc_sampled", realisedSampled);
+            Emit(q + "planet.realised_minus_drawable_abs", System.Math.Abs(realisedSampled - drawable));
+            string[] names = { "chart_flat", "chart_raised", "beyond_flat", "beyond_raised" };
+            for (int c = 0; c < 4; c++)
+            {
+                Emit(q + "planet.class." + names[c] + ".share", disc.Share(c));
+                Emit(q + "planet.class." + names[c] + ".drawable", disc.Drawable(c));
+                Emit(q + "planet.class." + names[c] + ".realised", disc.Realised(c));
+            }
+        }
+
+        private static float Alpha(Unity.Collections.NativeArray<ushort> data, int width, int x, int y)
+        {
+            float a = Mathf.HalfToFloat(data[(y * width + x) * 4 + 3]);
+            if (!(a >= 0f)) a = 0f;
+            return Mathf.Min(a, 1f);
+        }
+
+        // the disc's sampled pixels per class (index -1: all): count, drawable union, Cu, deck, realised opacity
+        private sealed class DiscSums
+        {
+            private readonly double[] n = new double[4], dr = new double[4], cu = new double[4], dk = new double[4], re = new double[4];
+
+            internal void Add(int c, double drawable, double cuV, double deckV, double realised)
+            {
+                n[c]++;
+                dr[c] += drawable;
+                cu[c] += cuV;
+                dk[c] += deckV;
+                re[c] += realised;
+            }
+
+            private static double Of(double[] v, double[] cnt, int c)
+            {
+                double s = 0.0, k = 0.0;
+                for (int i = 0; i < 4; i++)
+                    if (c < 0 || c == i)
+                    {
+                        s += v[i];
+                        k += cnt[i];
+                    }
+                return k > 0 ? s / k : double.NaN;
+            }
+
+            internal double Drawable(int c) { return Of(dr, n, c); }
+            internal double Cu(int c) { return Of(cu, n, c); }
+            internal double Deck(int c) { return Of(dk, n, c); }
+            internal double Realised(int c) { return Of(re, n, c); }
+
+            internal double Share(int c)
+            {
+                double all = n[0] + n[1] + n[2] + n[3];
+                return all > 0 ? n[c] / all : double.NaN;
+            }
         }
 
         private IEnumerable<ProbeWait> SwitchCompare(S0Cell cell, S0View view, string p)
@@ -232,6 +329,7 @@ namespace ReDefinition.Atmospheres
                         Emit(q + "coarse_ready", S0FieldHost.CoarseReady);
                         Emit(q + "rim_diff_mean", S0FieldHost.CoarseRimDifference);
                         Emit(q + "coarse_build_s", S0FieldHost.CoarseBuildSeconds);
+                        Emit(q + "coarse_lift_m", S0FieldHost.CoarseLiftM);
                         Emit(q + "build_s", S0FieldHost.FieldI1BuildSeconds);
                     }
                     var list = new List<G0Window>();

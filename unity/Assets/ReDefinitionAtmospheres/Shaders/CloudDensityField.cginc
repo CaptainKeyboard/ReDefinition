@@ -197,11 +197,25 @@ Texture2D<float> _FsLift;
 float4 _FsLiftInfo;
 #define FS_LIFT_WALK 32                  // twin FieldRayMarch.LiftWalk
 
+// GF-PKG-2 item 1 THE FAR LEVEL'S LIFT (twin FieldCoarseCube.PrepareLift; D-GF-3's recorded defect): _FsCoarseLift.x the cube's largest
+// lift (m), the lift of every point the cube draws (FieldCoarseWeight > 0; the chart's tiles clamp to its edge and say nothing there), so
+// the march segment beyond the chart reaches the raised cloud's top instead of cutting it at the flat shell
+float4 _FsCoarseLift;
+
 float FieldLiftAt(float2 xy)
 {
     int2 n = int2(_FsLiftInfo.yz + 0.5);
     int2 tc = clamp((int2)floor((xy - _FsMapRect.xy) / _FsLiftInfo.x), int2(0, 0), n - 1);
-    return _FsLift.Load(int3(tc, 0));
+    float l = _FsLiftInfo.w > 0.0 ? _FsLift.Load(int3(tc, 0)) : 0.0;
+    [branch]
+    if (_FsCoarse.x > 0.5 && _FsCoarseLift.x > 0.0 && FieldCoarseWeight(xy) > 0.0) l = max(l, _FsCoarseLift.x);
+    return l;
+}
+
+// the largest lift anywhere (the chart's tiles, the far level's)
+float FieldLiftMax()
+{
+    return max(_FsLiftInfo.w, _FsCoarse.x > 0.5 ? _FsCoarseLift.x : 0.0);
 }
 
 // THE MARCH SEGMENT OVER LIFTED TILES (twin FieldRayMarch.ShellLift): the march shell stays the flat layer's (a0, a1 its top sphere's
@@ -215,8 +229,8 @@ bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out flo
     e0 = a0;
     e1 = a1;
     [branch]
-    if (!(_FsVertInfo.x > 0.5) || !(_FsLiftInfo.w > 0.0)) return hitFlat;
-    float r = _MarchShellR.x, c = _MarchShellC.x, lm = _FsLiftInfo.w;
+    if (!(_FsVertInfo.x > 0.5) || !(FieldLiftMax() > 0.0)) return hitFlat;
+    float r = _MarchShellR.x, c = _MarchShellC.x, lm = FieldLiftMax();
     float x0, x1;
     if (!MarchSphere(d, b, r + lm, c - lm * (2.0 * r + lm), x0, x1) || x1 < 0.0) return hitFlat;
     bool flatOk = hitFlat && a1 >= 0.0;

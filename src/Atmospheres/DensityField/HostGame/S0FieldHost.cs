@@ -766,6 +766,41 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double CoarseGlobalCu { get; private set; } = double.NaN;
         internal static double CoarseGlobalDeck { get; private set; } = double.NaN;
         internal static RenderTexture AccumulatedColour { get; private set; }
+        // GF-PKG-2 item 1 (k20b 20261219-022205 V8: realised .14 against the body-wide drawable .46): the state the probe's disc rows read
+        // to give the drawable cover over the SAME disc pixels and to split the loss (the cube shown, the last pose's body frame, the chart
+        // shown and its rect, the flat march shell's top, the types' tops, the layers' middle height)
+        internal static FieldCoarseCube ShownCube { get; private set; }
+        internal static double CoarseLiftM { get; private set; } = double.NaN;
+        internal static BodyFrame LastBody { get; private set; }
+        internal static bool LastBodyValid { get; private set; }
+        internal static PlaceFrame ShownPlace { get; private set; }
+        internal static double[] ShownRect { get; private set; }
+        internal static double FlatTopM { get; private set; } = double.NaN;
+        internal static double[] TypeTopM { get; private set; }
+        internal static double LayerMidM { get; private set; } = double.NaN;
+
+        // One disc point (a body-frame direction): the cube's drawable covers there, whether the chart shown holds it, and whether a type's
+        // top raised by its base offset (delta_t) lies above the flat march shell's top (the part beyond the chart has no lift tiles).
+        internal static bool DiscPoint(Double3 bodyDir, float[] vert, out double cu, out double deck, out bool inChart, out bool raised)
+        {
+            cu = deck = 0.0;
+            inChart = raised = false;
+            FieldCoarseCube c = ShownCube;
+            if (c == null) return false;
+            c.SampleMap(bodyDir, out cu, out deck);
+            c.SampleVert(bodyDir, vert);
+            double[] tops = TypeTopM;
+            if (tops != null) raised = (cu > 0.0 && tops[0] + vert[0] > FlatTopM) || (deck > 0.0 && tops[1] + vert[1] > FlatTopM);
+            PlaceFrame p = ShownPlace;
+            double[] r = ShownRect;
+            if (p != null && r != null)
+            {
+                double x, y;
+                p.ChartOf(bodyDir, out x, out y);
+                inChart = x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+            }
+            return true;
+        }
 
         // the star the field is lit by (GameGlobals.StarOf of the home body; D-LIGHT-SRC-1)
         internal static string StarName { get; private set; } = "";
@@ -1378,6 +1413,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (feed != null) renderer.SetCoarse(feed.Coarse, feed.CoarseVersion);
                 else renderer.SetCoarse(null, -2);
                 CoarseReady = renderer.CoarseReady;
+                CoarseLiftM = renderer.CoarseLiftM;
                 CoarseRimDifference = feed != null ? feed.CoarseRimDifference : double.NaN;
                 CoarseBuildSeconds = feed != null ? feed.CoarseBuildSeconds : double.NaN;
                 FieldCoarseCube cube = feed != null ? feed.Coarse : null;
@@ -1385,6 +1421,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 CoarseGlobalS0 = cube != null ? cube.GlobalS0 : double.NaN;
                 CoarseGlobalCu = cube != null ? cube.GlobalCu : double.NaN;
                 CoarseGlobalDeck = cube != null ? cube.GlobalDeck : double.NaN;
+                // GF-PKG-2 item 1: what the disc rows read (the cube shown, the body frame, the chart shown and its rect)
+                ShownCube = cube;
+                LastBody = pose.Body;
+                LastBodyValid = true;
+                ShownPlace = feed != null && feed.Applied != null && !feed.Applied.Stub ? feed.Applied.Place : null;
+                ReDefinition.Atmospheres.DensityField.Stub.FieldWeatherMap sm = field.Map;
+                ShownRect = new[] { (double)sm.OriginXM, sm.OriginYM, sm.OriginXM + sm.Nx * (double)sm.TexelM, sm.OriginYM + sm.Ny * (double)sm.TexelM };
+                FlatTopM = Math.Max(field.Types[0].TopM, field.Types[1].TopM);
+                TypeTopM = new double[] { field.Types[0].TopM, field.Types[1].TopM };
+                LayerMidM = 0.5 * (Math.Min(field.Types[0].BaseM, field.Types[1].BaseM) + FlatTopM);
                 HostFrame f = frameCore.Step(pose);
                 NadirOf(pose, f);
                 Action<HostPose, HostFrame> tap = PoseTap;

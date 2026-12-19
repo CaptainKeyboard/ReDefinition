@@ -266,6 +266,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (BuildCoarse && !chart.Stub)
                 {
                     coarseBack.Build(a, b, weatherUt, chart.Place.RadiusM, field.Types, field.GroundM, ground, threads, lvM);
+                    // GF-PKG-2 item 1: the far level's lift (the chart's lift tiles stop at its edge), the chart's blend depth
+                    coarseBack.PrepareLift(field.Types, built.Vertical != null ? built.Vertical.BlendDepthM : 0f);
                     coarseBackRim = coarseBack.RimDifference(scratch, chart.Place, CoarseRimM);
                     coarseBackValid = true;
                 }

@@ -573,8 +573,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         private bool coarseHold;
+        private float coarseLift;
 
         internal bool CoarseReady { get { return coarseReady; } }
+        // GF-PKG-2 item 1: the lift of the cube on the GPU (m; the row coarse_lift_m)
+        internal float CoarseLiftM { get { return coarseReady ? coarseLift : float.NaN; } }
         internal int CoarseUploads { get; private set; }
 
         private void BindCoarse()
@@ -652,9 +655,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     coarseUploaded = coarseVersion;
                     coarseReady = true;
                     CoarseUploads++;
+                    // GF-PKG-2 item 1: the far level's lift belongs to the cube on the GPU
+                    coarseLift = coarseCube.MaxLiftM;
                 }
             }
             SetCs("_FsCoarse", new Vector4(CoarseOn && coarseReady ? 1f : 0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
+            SetCs("_FsCoarseLift", new Vector4(coarseReady ? coarseLift : 0f, 0f, 0f, 0f));
         }
 
         // S0 P17 THE VERTICAL MAP'S TEXTURE (twin Terrain.FieldVerticalMap; CloudDensityField.cginc _FsVert): RGBAHalf on the weather map's

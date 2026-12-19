@@ -1113,7 +1113,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
         // S0 P17 fix round (P17-CHECK C1): above the flat shell top + the dilated lift (only in a segment the lift tiles extended; 0 inside
         // the flat shell, so sea rays march as before; twin DensityFieldSlice.LiftStepM)
         [branch]
-        if (vertOn && _FsLiftInfo.w > 0.0)
+        if (vertOn && FieldLiftMax() > 0.0)
         {
             float shellTop = _MarchShellR.x - _MarchShellR.z;
             // the lift holds the band at BandM; the footprint's band (at the footprint after FS_EMPTY_CLEAR_MAX_M) on top (twin LiftStepM)

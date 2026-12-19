@@ -174,6 +174,52 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             }
         }
 
+        // GF-PKG-2 item 1 THE FAR LEVEL'S LIFT (D-GF-3's recorded defect "GF3 lift tiles stop at the chart edge: terrain-lifted cloud beyond
+        // the chart is cut"): the march shell is the flat layer's, extended only through the chart's lift tiles (FieldVerticalMap.PrepareLift);
+        // beyond the chart nothing extended it, so every cloud whose base offset delta_t (or the terrain band) raises its top above the flat
+        // shell was cut there. The cube's largest lift by the SAME material-top bound as PrepareLift (per texel instead of per cell: the
+        // texel's own values bound its bilinear neighbourhood's maximum only through the max over all texels, which this is): the shader
+        // takes it as the lift of every point the cube draws (CloudDensityField.cginc FieldLiftAt; _FsCoarseLift.x). 0: no cloud raised.
+        internal float MaxLiftM;
+
+        internal void PrepareLift(FieldType[] types, float blendDepthM)
+        {
+            float h = Math.Max(blendDepthM, TerrainTransform.MinBlendDepthM), max = 0f;
+            int n = Faces * TexelsPerFace;
+            for (int p = 0; p < n; p++)
+            {
+                int k = p * 4;
+                float he = VertF[k + 2], dl = VertF[k + 3];
+                for (int t = 0; t < 2 && t < types.Length; t++)
+                {
+                    float dt = VertF[k + t], hi = types[t].TopM + 0.5f * types[t].BandM;
+                    float bTop = Math.Max(0f, 1f - (hi + dt - he) / h);
+                    float shift = dt + Math.Max(0f, dl) * bTop;
+                    if (shift > 0f) max = Math.Max(max, (hi - types[t].TopM) + shift);
+                }
+            }
+            MaxLiftM = max;
+        }
+
+        // GF-PKG-2 item 1: the bilinear read of the vertical channels (delta_0, delta_1, h_eff, Delta) at a body-frame direction (into[0..3]).
+        internal void SampleVert(Double3 d, float[] into)
+        {
+            int face;
+            double s, t;
+            Uv(d, out face, out s, out t);
+            double gx = s * G - 0.5, gy = t * G - 0.5;
+            int i0 = Math.Max(0, Math.Min(G - 2, (int)Math.Floor(gx))), j0 = Math.Max(0, Math.Min(G - 2, (int)Math.Floor(gy)));
+            double fx = Math.Max(0.0, Math.Min(1.0, gx - i0)), fy = Math.Max(0.0, Math.Min(1.0, gy - j0));
+            for (int c = 0; c < 4; c++) into[c] = 0f;
+            for (int q = 0; q < 4; q++)
+            {
+                int i = i0 + (q & 1), j = j0 + (q >> 1);
+                double w = ((q & 1) == 1 ? fx : 1.0 - fx) * ((q >> 1) == 1 ? fy : 1.0 - fy);
+                int k = ((face * G + j) * G + i) * 4;
+                for (int c = 0; c < 4; c++) into[c] += (float)(w * VertF[k + c]);
+            }
+        }
+
         // GF3 Done "mean |chart - cube| in the rim < 2/255": over the chart map's texels within rimM of its edge (every stride-th), the mean
         // of max(|Cu_chart - Cu_cube|, |deck_chart - deck_cube|) at the texel's direction.
         internal double RimDifference(FieldWeatherMap map, PlaceFrame place, double rimM, int stride = 4)
