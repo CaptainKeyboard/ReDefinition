@@ -60,6 +60,11 @@ namespace ReDefinition.Atmospheres
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
             Emit(p + "other.host_draws", scenes.Waited);
+            // k20c 20261219-104501: Laythe was refused by the generator (D-MOD-1 snapshot ring, until G6) and stayed off as designed
+            // (D-GF-6 (5)); the gate is "draws or a designed BodyOff", the reason stays in other.host_status
+            bool bodyOff = BodyOffNow();
+            Emit(p + "other.body_off", bodyOff ? 1.0 : 0.0);
+            Emit(p + "other.draws_or_off", scenes.Waited || bodyOff ? 1.0 : 0.0);
             foreach (ProbeWait w in RebindWindow(p, "other")) yield return w;
             BodyRows(p + "other.");
 

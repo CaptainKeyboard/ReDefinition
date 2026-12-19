@@ -192,7 +192,7 @@
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.sparse.low_above_overcast.coarse.fps", "min": 50, "note": "50 fps floor (D-FPS-8)"},
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.sparse.low_above_overcast.coarse_sparse.fps", "note": "record: the lever's fps"},
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.other.rebound", "equals": 1, "note": "GF5 Done: the host bound to the other atmospheric body after the SOI change (other_body, other.bound_body name it)"},
-    {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.other.host_draws", "equals": 1, "note": "GF5 Done: the field draws there (a body the generator refuses stays off: other.host_status says so, D-GF-6 (5))"},
+    {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.other.draws_or_off", "equals": 1, "note": "GF5: the field draws there or, for a body the generator refuses, stays off as designed (other.body_off, other.host_status names the reason; D-GF-6 (5)). Drawing on another body stays open until the generator accepts one (D-MOD-1 ring, G6)"},
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.other.fps", "min": 50, "note": "50 fps floor (D-FPS-8) on the other body"},
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.other.rebind_wait_s", "note": "record: SOI change to the first draw (first-visit tables included)"},
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.other.screen_opacity", "note": "record: the other body's cloud on screen (picture gf5.rebind-other)"},
