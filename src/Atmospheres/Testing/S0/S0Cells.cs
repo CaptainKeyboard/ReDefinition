@@ -70,6 +70,10 @@ namespace ReDefinition.Atmospheres
         SwitchCompare,
         // D-OPT-1: the time-warp pass (rails 1 000x, 10 000x, 100 000x over the home body, the field drawing; S0Probe.WarpPass)
         WarpPass,
+        // GF4 THE MAP VIEW (global-feed DESIGN 4 GF4): the pod placed at 300 km, a window and a picture in flight, the map view entered (the
+        // same field from the map camera: window, picture), left again (window, picture), with the hand-over's chart moves and the screen's
+        // cloud opacity before / after (S0Probe.MapViewCell)
+        MapView,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -386,6 +390,11 @@ namespace ReDefinition.Atmospheres
         // bound); the plan counts 1 s per cell
         internal const double CoarseWaitSeconds = 15.0, CoarsePlanSeconds = 1.0;
 
+        // [CLAUDE] GF4's map cell: the map view's switch settle (the scaled camera takes over, the renderer re-attaches and its history
+        // starts anew) and the cell's plan
+        internal const double MapViewSwitchSeconds = 2.0;
+        internal static readonly double MapViewSeconds = PlaceSeconds + ViewSettleSeconds + 3 * (MapViewSwitchSeconds + CompareFrames / 48.0 + PictureSeconds + 1.0);
+
         internal static double CompareSeconds(string[] states)
         {
             double s = PlaceSeconds + ViewSettleSeconds + states.Length * (SwitchSettleSeconds + CompareFrames / 48.0 + PictureSeconds);
@@ -410,6 +419,12 @@ namespace ReDefinition.Atmospheres
             // D-OPT-1: the time-warp pass on the natural weather
             list.Add(Cell("warp.pass", S0CellKind.WarpPass, null, "D-OPT-1", WarpPassSeconds,
                 "orbit set + 5 s + 1 s + per rate (" + WarpRates.Length + ") a ramp <= 6 s, a " + WarpWindowSeconds + " s window and a picture (~0.5 s) + 1 s"));
+            // GF4: the map view at 300 km on the natural weather (one cell; the map camera draws the same field as flight)
+            S0Cell map = Cell("gf4.map_300km", S0CellKind.MapView, null, "GF4", MapViewSeconds,
+                "place + settle + 3 phases (flight, map, flight again) of a " + MapViewSwitchSeconds + " s switch settle, " + CompareFrames
+                + " frames at >= 48 fps, a picture and the screen opacity read (<= 1 s)");
+            Placed(map, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            list.Add(map);
             list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
                 "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"));
             AddCompare(list, OvercastSuffix);

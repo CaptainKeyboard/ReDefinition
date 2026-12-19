@@ -181,6 +181,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // AerialPerspectivePlan.SceneDepthMaxM (the layer pass's rule, PRUEFPROTOKOLL 349: while the body's ground is not drawn only
         // depths within twice the vessels' unload range count); a replay sets the captured frame's value.
         internal float SceneDepthMaxM;
+        // GF4: metres per unit of the attached camera's depth (1: Camera 00; the map view's scaled-space camera: ScaledSpace.ScaleFactor)
+        internal float DepthScale = 1f;
 
         // Camera 00's depth for the merged distance (pass 0) and the copy (pass 4): the global _CameraDepthTexture, or the override.
         private void BindDepth()
@@ -1643,7 +1645,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Matrix4x4 p = cam.projectionMatrix;
             float near, far;
             DepthPlanes.FromProjection(p.m22, p.m23, out near, out far);
-            SetComp("_Depth00Range", new Vector4(near, far, 0f, SceneDepthMaxM));
+            // GF4: the map view's camera draws scaled space: its planes x the scale (DepthScale) give the eye depth in metres; the reversed-Z
+            // depth of an eye depth scaled with both planes is the same value, so pass 1 writes the cloud depth in the camera's own units
+            SetComp("_Depth00Range", new Vector4(near * DepthScale, far * DepthScale, 0f, SceneDepthMaxM));
             SetComp("_DepthScaledRange", new Vector4(1f, 2f, (float)MarchCamera.ScaledSpaceFactor, 0f));
         }
 

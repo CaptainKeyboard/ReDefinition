@@ -818,6 +818,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // to give the drawable cover over the SAME disc pixels and to split the loss (the cube shown, the last pose's body frame, the chart
         // shown and its rect, the flat march shell's top, the types' tops, the layers' middle height)
         private int shownCoarseVersion = -1;
+        // GF4: the field drawn from the map view's camera (default on; the test DLL's map cell may switch it off for its comparison) and
+        // whether the last drawn frame was a map-view frame
+        internal static volatile bool MapViewOn = true;
+        internal static bool MapFrame { get; private set; }
         internal static FieldCoarseCube ShownCube { get; private set; }
         internal static double CoarseLiftM { get; private set; } = double.NaN;
         internal static BodyFrame LastBody { get; private set; }
@@ -1408,14 +1412,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // Camera 00's pre-cull: the pose of the frame that is about to render.
         private void PreCull(Camera cam)
         {
-            Camera main = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            // GF4 THE MAP VIEW (global-feed DESIGN 2.4 / 4 GF4; R2 answered in code): with the map view on, Camera 00 does not render and the
+            // map's planetarium camera draws scaled space; the SAME renderer attaches to it (FieldHostRenderer.Frame attaches to the camera
+            // it is given; no second renderer): its pose in body metres from the scaled position (GameGlobals.ScaledToWorld), its own depth
+            // read as the scene depth with the scaled projection's planes x ScaleFactor (FieldHostRenderer.DepthScale; reversed-Z depth is
+            // invariant under scaling eye depth, near and far together, so the cloud depth written back is in the map camera's units), the
+            // body's sphere ends every ray as in flight (Composite pass 0)
+            Camera mapCam = GameGlobals.MapCamera;
+            bool mapMode = mapCam != null;
+            Camera main = mapMode ? mapCam : FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
             if (cam == null || cam != main || renderer == null) return;
             long tp0 = System.Diagnostics.Stopwatch.GetTimestamp();
             bool moveFrame = prevMove;
             try
             {
                 CelestialBody active = FlightGlobals.currentMainBody;
-                bool homeBody = active != null && active == home && !MapView.MapIsEnabled;
+                bool homeBody = active != null && active == home && (mapMode ? MapViewOn : true);
+                MapFrame = mapMode && homeBody;
+                renderer.DepthScale = mapMode ? (float)GameGlobals.ScaledFactor : 1f;
                 if (!enabled || !homeBody || !RendererGate(home))
                 {
                     LastPasses = renderer.Frame(null, null, false, false);
@@ -1440,7 +1454,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 var pose = new HostPose
                 {
-                    CameraWorld = D(t.position),
+                    CameraWorld = mapMode ? D(GameGlobals.ScaledToWorld(t.position)) : D(t.position),
                     ForwardWorld = D(t.forward),
                     UpWorld = D(t.up),
                     RightWorld = D(t.right),
@@ -1494,7 +1508,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 TypeTopM = new double[] { field.Types[0].TopM, field.Types[1].TopM };
                 LayerMidM = 0.5 * (Math.Min(field.Types[0].BaseM, field.Types[1].BaseM) + FlatTopM);
                 HostFrame f = frameCore.Step(pose);
-                NadirOf(pose, f);
+                // GF4 (DESIGN 2.4 "the chart keeps following the active vessel's nadir"): the map camera's nadir does not move the chart; the
+                // chart stays where flight left it, so the hand-over back to flight finds it unchanged
+                if (!mapMode) NadirOf(pose, f);
                 Action<HostPose, HostFrame> tap = PoseTap;
                 if (tap != null) tap(pose, f);
                 LastRightAgreement = f.RightAgreement;
@@ -1514,7 +1530,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     return;
                 }
                 renderer.SetTime(pose.RenderUt);
-                renderer.SceneDepthMaxM = DepthMaxM(home);
+                // GF4: in the map view every depth of the map camera counts (its planet is the scaled body)
+                renderer.SceneDepthMaxM = mapMode ? 0f : DepthMaxM(home);
                 LastPasses = renderer.Frame(cam, f, true, true);
                 if (FieldHostPlan.TouchesScreen(LastPasses))
                 {

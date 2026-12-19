@@ -239,6 +239,93 @@ namespace ReDefinition.Atmospheres
             }
         }
 
+        // GF4 THE MAP VIEW CELL (global-feed DESIGN 4 GF4: "the same field drawn from the map camera ... zoom map -> 300 km without change
+        // at the hand-over"): the pod at the cell's place (300 km), the product's switches; three phases, each a switch settle, one segment
+        // window of CompareFrames frames (fps, field segments), the screen's mean cloud opacity (the accumulation's alpha over every pixel)
+        // and a picture: "flight" (the flight camera), "map" (the map view entered: the same renderer on the map camera; row map_frame 1 =
+        // the last drawn frame was the map camera's), "back" (the map view left at the same pose). The hand-over rows: chart moves and
+        // applies over the map phase and |opacity back - opacity flight| (the same pose, the same field).
+        private IEnumerable<ProbeWait> MapViewCell(S0Cell cell, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            S0FieldHost.CoarseBuild = false;
+            RestoreDefaults();
+            S0FieldHost.MapViewOn = true;
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            Row(p + "place", "lat " + cell.PlaceLat.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + " lon "
+                             + cell.PlaceLon.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + ", pod "
+                             + cell.PlaceAltM.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m");
+            foreach (ProbeWait w in scenes.Place(cell.Id.Replace('.', '_'), cell.PlaceLat, cell.PlaceLon, cell.PlaceAltM, false, S0Views.CameraDistanceM,
+                         cell.PlacePitchDeg, cell.PlaceHeadingDeg)) yield return w;
+            MarkDraws();
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
+            double[] opacity = new double[3];
+            string[] phases = { "flight", "map", "back" };
+            int moves0 = 0, applies0 = 0;
+            try
+            {
+                for (int k = 0; k < phases.Length; k++)
+                {
+                    string q = p + phases[k] + ".";
+                    if (k == 1)
+                    {
+                        moves0 = S0FieldHost.ChartMoves;
+                        applies0 = S0FieldHost.FieldI1Applies;
+                        MapView.EnterMapView();
+                    }
+                    else if (k == 2) MapView.ExitMapView();
+                    yield return ProbeWait.Seconds(S0Cells.MapViewSwitchSeconds);
+                    Emit(q + "map_frame", S0FieldHost.MapFrame ? 1.0 : 0.0);
+                    var list = new List<G0Window>();
+                    foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;
+                    Segments(q, list);
+                    BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
+                    Summary(q + "frame", frame);
+                    Emit(q + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+                    FrameTail(q, list);
+                    var holder = new double[1];
+                    foreach (ProbeWait w in ScreenOpacity(holder)) yield return w;
+                    opacity[k] = holder[0];
+                    Emit(q + "screen_opacity", opacity[k]);
+                    if (k == 1)
+                    {
+                        Emit(p + "handover.chart_moves", S0FieldHost.ChartMoves - moves0);
+                        Emit(p + "handover.applies", S0FieldHost.FieldI1Applies - applies0);
+                    }
+                    foreach (ProbeWait w in Picture(p, phases[k])) yield return w;
+                }
+                Emit(p + "handover.opacity_change", System.Math.Abs(opacity[2] - opacity[0]));
+            }
+            finally
+            {
+                if (MapView.MapIsEnabled) MapView.ExitMapView();
+                RestoreDefaults();
+            }
+        }
+
+        // the last drawn frame's mean cloud opacity over the whole accumulation (NaN when it could not be read)
+        private IEnumerable<ProbeWait> ScreenOpacity(double[] into)
+        {
+            into[0] = double.NaN;
+            RenderTexture rt = S0FieldHost.AccumulatedColour;
+            if (rt == null) yield break;
+            UnityEngine.Rendering.AsyncGPUReadbackRequest req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt);
+            double until = Time.realtimeSinceStartup + 5.0;
+            while (!req.done && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+            if (!req.done || req.hasError) yield break;
+            Unity.Collections.NativeArray<ushort> data = req.GetData<ushort>();
+            double sum = 0.0;
+            for (int y = 0; y < rt.height; y++)
+                for (int x = 0; x < rt.width; x++) sum += Alpha(data, rt.width, x, y);
+            into[0] = sum / System.Math.Max(1, rt.width * rt.height);
+        }
+
         private static float Alpha(Unity.Collections.NativeArray<ushort> data, int width, int x, int y)
         {
             float a = Mathf.HalfToFloat(data[(y * width + x) * 4 + 3]);
