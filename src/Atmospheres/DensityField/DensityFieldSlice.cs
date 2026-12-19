@@ -1485,10 +1485,12 @@ namespace ReDefinition.Atmospheres.DensityField
         //     ThresholdCalHeights heights over [BaseM, TopM]; per column the smallest threshold cover at which it is covered (bisection, the
         //     test grows with the threshold), the node the f_i-quantile over ThresholdCalColumns columns.
         //   THE NEAR IMAGE: the mean optical alpha of the fine march (FieldColumnUnion.MarchAlpha at ThresholdLevelW0, the march's settings
-        //     with N_max ThresholdCalFineNMax, the level-0 threshold cover) over the first ThresholdCalFarColumns columns, per node.
+        //     with N_max ThresholdCalFineNMax, the level-0 threshold cover) over ThresholdCalNearColumns columns, per node (gf-pkg-7: the
+        //     population mean; one set of ThresholdCalFarColumns scatters ~0.018).
         //   LEVELS k >= 1 (footprint w_k = ThresholdLevelW0 2^k): the MARCH'S OWN OPTICAL ALPHA at w_k (MarchAlpha with `rule`: step allocator
         //     and floors, the slab-mean far share, the body's L_par, k_in, the overlap length, the closed-form re-query, early termination)
-        //     has the near image's mean over the same columns: bisection in the threshold cover (the alpha grows with it). Not the largest
+        //     over the first ThresholdCalFarColumns columns, corrected by their own near image as a control variate (mean(far) - b
+        //     (nearCal - nearPop), b = cov/var in [0, 1]), has the near image's population mean: bisection in the threshold cover (the alpha grows with it). Not the largest
         //     zero-step share over the heights (FS7-CHECK 3f), and not the map cover: the near image's optical alpha is below the map cover
         //     where the bodies are optically thin at their rims (Sc 0.95 -> 0.86), and a far image held at the map cover would be denser
         //     than the near one (and saturate where the bodies' optical ceiling is below f).
