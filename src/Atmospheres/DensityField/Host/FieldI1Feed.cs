@@ -139,6 +139,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal const double MaxWarpLagStrides = 2.0;
         private II1KeySource source;
         internal bool ReadsWarpTier { get; private set; }
+        // GF-BUGS-1 check F1 / F3: the source's serial (one per switch) and the running build's; whether the field SHOWS a build made from the
+        // warp tier's states (latched at the apply, false on the stub) and the count of such builds applied
+        private int sourceSerial, jobSourceSerial;
+        private bool jobFromWarp;
+        internal bool ShowsWarpTier { get; private set; }
+        internal int WarpBuildsShown { get; private set; }
 
         internal void Frame(GeneratorI1Host gen, WarpTierHost warp, double weatherUt, double realNow, string notRunning)
         {
@@ -193,10 +199,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 DropRead();
                 Core.SourceChanged(realNow);
+                sourceSerial++;
             }
             source = src;
             ReadsWarpTier = ReferenceEquals(src, warp);
-            Core.Keep(u => ReadyBuffer(src, u) >= 0);
+            // GF-BUGS-1 check F2: a state is a pure function of its UT, so the warp tier's keyframes on the CPU stay while they are at or
+            // after the bracket's lower UT, even when the tier recycled their slot (it recycles a slot about one stride after its state)
+            if (ReadsWarpTier && bracket)
+            {
+                double lowUt = src.KeyUtOf(a);
+                Core.Keep(u => u >= lowUt || ReadyBuffer(src, u) >= 0);
+            }
+            else Core.Keep(u => ReadyBuffer(src, u) >= 0);
             ReadBack(src);
             // GF1: a target chart other than the one shown asks for a move build (shown on the generator only: from the stub the next build
             // is a fresh one anyway)
@@ -235,6 +249,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF1: the build's chart (the target, else the chart shown; the stub's chart when the field shows the stub and no target is set)
             FieldChart chart = Target ?? Applied;
             jobChart = chart;
+            // GF-BUGS-1 check F1 / F3: the source the build is made from (a switch while it runs makes it a previous source's build)
+            jobSourceSerial = sourceSerial;
+            jobFromWarp = ReadsWarpTier;
             Start(FieldI1Step.BuildGenerator, () =>
             {
                 // the scratch's rect onto the chart's (its warp bytes roll with it; F3)
@@ -340,7 +357,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (jobChart.Move != FieldChartMove.Reset || !Applied.Stub) ChartMoves++;
                 Applied = jobChart;
             }
-            Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha);
+            bool current = jobSourceSerial == sourceSerial;
+            Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha, current);
+            ShowsWarpTier = jobFromWarp;
+            if (jobFromWarp) WarpBuildsShown++;
             built = null;
             return true;
         }
@@ -474,6 +494,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             field.Vertical = terrain;
             Applied = StubChart;
+            ShowsWarpTier = false;
             Core.AppliedStub();
         }
 
@@ -498,8 +519,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (readBuffer >= 0)
             {
-                // the keyframe must still be Ready in its buffer before every piece; else the read is dropped
-                if (!src.KeyReady(readBuffer) || src.KeyUtOf(readBuffer) != readUt || readError)
+                // the keyframe must still be Ready in its buffer before every piece; else the read is dropped. GF-BUGS-1 check F2: a read whose
+                // pieces have ALL arrived is complete in raw (its copies were taken before any reuse of the buffer) and is never dropped
+                bool complete = readArrived >= ReadbackChunks && !readError;
+                if (!complete && (!src.KeyReady(readBuffer) || src.KeyUtOf(readBuffer) != readUt || readError))
                 {
                     DropRead();
                     readError = false;

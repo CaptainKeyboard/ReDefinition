@@ -257,6 +257,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal int CellOverflow { get; private set; }
         internal int CellOverflowFrames { get; private set; }
         internal IList<WeatherEntity> Rotating { get { return rotating; } }
+        // the least real seconds between two states (0: the worker load alone sets the stride, P21's measurement)
+        internal double MinStateRealS;
 
         // generator: the same body's GeneratorI1Host, whose RDF host's tables the tier reads (D-P21-6 (2)); null: the tier uploads its own
         internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices,
@@ -339,7 +341,13 @@ namespace ReDefinition.Atmospheres.Regime
             if (!double.IsNaN(cost))
             {
                 bool within;
-                Plan.SetStride(WarpTierPlan.StrideFor(Rate(t), cost, Slices, out within));
+                int m = WarpTierPlan.StrideFor(Rate(t), cost, Slices, out within);
+                // GF-BUGS-1 check F2: a reader that needs real time per state (the game field: a readback, a decode and a ~2.3 s build) gets
+                // states no closer than MinStateRealS of real time
+                double rate = Rate(t);
+                if (MinStateRealS > 0.0 && rate > 0.0)
+                    while (m < WarpTierPlan.MaxStrideExp && WarpTierPlan.LatticeS * (1L << m) / rate < MinStateRealS) m++;
+                Plan.SetStride(m);
                 WithinShare = within;
             }
             double su;

@@ -84,6 +84,7 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "rate", TimeWarp.CurrentRate);
                     S0FieldHost.ResetApplyJumps();
                     double w0 = S0FieldHost.GeneratorWorkerMsTotal;
+                    int shown0 = S0FieldHost.WarpTierBuildsShown;
                     int f0 = Time.frameCount;
                     var list = new List<G0Window>();
                     sampler.BeginWindow();
@@ -104,6 +105,9 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "warp_tier.states", S0FieldHost.WarpTierStates);
                     Emit(q + "warp_tier.stride_s", S0FieldHost.WarpTierStrideS);
                     Emit(q + "warp_tier.field_reads", S0FieldHost.FieldReadsWarpTier ? 1.0 : 0.0);
+                    // check F3: builds of the tier's states the field applied in this rate's window
+                    Emit(q + "warp_tier.builds_shown", S0FieldHost.WarpTierBuildsShown - shown0);
+                    Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
                     foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture))) yield return w;
                 }
             }

@@ -172,10 +172,23 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
                     Status = "holding the last build after a source switch: " + why;
                     return FieldI1Step.None;
                 }
+                // GF-BUGS-1 check F2: a new bracket ready on the GPU and still being read back keeps the last build drawn (the warp tier's
+                // states change every few real seconds), at most SwitchHoldRealS from the first such frame, then the stub fallback
+                if (bracket && Shown == FieldI1Shown.Generator)
+                {
+                    if (double.IsNaN(readWaitSince)) readWaitSince = realNow;
+                    if (realNow - readWaitSince < SwitchHoldRealS)
+                    {
+                        Status = "holding the last build while the " + why;
+                        return FieldI1Step.None;
+                    }
+                }
+                else readWaitSince = double.NaN;
                 Status = "stub fallback: " + why;
                 if (busy || Shown == FieldI1Shown.Stub) return FieldI1Step.None;
                 return FieldI1Step.RestoreStub;
             }
+            readWaitSince = double.NaN;
             double alpha = Math.Max(0.0, Math.Min(1.0, (weatherUt - utA) / (utB - utA)));
             if (busy) return FieldI1Step.None;
             // after a failed build the next waits for the real-time floor (also a fresh bracket)
@@ -192,17 +205,27 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             return FieldI1Step.None;
         }
 
-        // A build was applied to the field (its bracket and weight).
-        internal void AppliedGenerator(double utA, double utB, double alpha)
+        // A build was applied to the field (its bracket and weight). current false (GF-BUGS-1 check F1): the build was started from the
+        // source before the last switch (it was running at SourceChanged): it is drawn, but it neither ends the switch's hold nor stands for
+        // the new source's bracket (its keyframes stay "not shown", so the new source's same UTs build anew)
+        internal void AppliedGenerator(double utA, double utB, double alpha, bool current = true)
         {
             Shown = FieldI1Shown.Generator;
+            ShownAlpha = alpha;
+            Builds++;
+            if (!current)
+            {
+                ShownKeyA = ShownKeyB = double.NaN;
+                Status = "holding a build of the previous source (bracket " + Ut(utA) + " .. " + Ut(utB) + ") after a source switch";
+                return;
+            }
             ShownKeyA = utA;
             ShownKeyB = utB;
-            ShownAlpha = alpha;
             holdUntil = double.NegativeInfinity;
-            Builds++;
             Status = "generator I1: bracket " + Ut(utA) + " .. " + Ut(utB) + ", O3 weight " + alpha.ToString("0.000", CultureInfo.InvariantCulture);
         }
+
+        private double readWaitSince = double.NaN;
 
         // The stub's cover was put back.
         internal void AppliedStub()

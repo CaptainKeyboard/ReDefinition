@@ -202,24 +202,65 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double WarpTierStrideS { get; private set; } = double.NaN;
         internal static bool FieldReadsWarpTier { get; private set; }
 
+        // GF-BUGS-1 check F5: the tier's own failure path: a tier that throws is released and stays off (WarpTierStatus says why); the
+        // generator and the full classes run on (the field then falls back under W as before the tier)
+        internal static string WarpTierStatus { get; private set; } = "off";
+        // GF-BUGS-1 check F3: builds of the tier's states the field has applied (FieldI1Feed.WarpBuildsShown) and whether the field shows one
+        internal static int WarpTierBuildsShown { get; private set; }
+        private bool warpTierFailed;
+        // GF-BUGS-1 check F2: the least real seconds between two tier states the field reads: 3 s, or 1.5 x the last build's seconds
+        internal const double WarpStateMinRealS = 3.0, WarpStateBuildShare = 1.5;
+
         private void RunWarpTier(TimeRecord t)
         {
-            if (warpTier == null)
+            if (warpTierFailed) return;
+            try
             {
-                if (t.RateClass != RateClass.W || regimeCompute == null || generatorBody == null) return;
-                warpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator);
-                warpTier.Gpu.Forces = generator.Forces;
-                SayGenerator("warp tier started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
+                if (warpTier == null)
+                {
+                    if (t.RateClass != RateClass.W || regimeCompute == null || generatorBody == null) return;
+                    warpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator);
+                    warpTier.Gpu.Forces = generator.Forces;
+                    SayWarpTier("started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
+                }
+                double build = FieldI1BuildSeconds;
+                warpTier.MinStateRealS = Math.Max(WarpStateMinRealS, double.IsNaN(build) ? 0.0 : WarpStateBuildShare * build);
+                warpTier.Frame(t);
+                WarpTierStates = warpTier.Frames;
+                WarpTierStrideS = warpTier.Plan.StrideS;
             }
-            warpTier.Frame(t);
-            WarpTierStates = warpTier.Frames;
-            WarpTierStrideS = warpTier.Plan.StrideS;
+            catch (Exception e)
+            {
+                warpTierFailed = true;
+                try
+                {
+                    if (warpTier != null) warpTier.Dispose();
+                }
+                catch (Exception)
+                {
+                    // the tier's release failed as well; the status below names the first failure
+                }
+                warpTier = null;
+                SayWarpTier("FAILED (off until the host is switched on again): " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        private static void SayWarpTier(string status)
+        {
+            if (status == WarpTierStatus) return;
+            WarpTierStatus = status;
+            AtmospheresLog.Say("S0 field host: warp tier " + status);
         }
 
         private void StopGenerator()
         {
-            if (warpTier != null) warpTier.Dispose();
+            if (warpTier != null)
+            {
+                warpTier.Dispose();
+                SayWarpTier("off");
+            }
             warpTier = null;
+            warpTierFailed = false;
             FieldReadsWarpTier = false;
             if (generator != null) generator.Dispose();
             generator = null;
@@ -372,6 +413,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             carriedReadbacks += feed.Readbacks;
             carriedDecodeErrors += feed.Core.DecodeErrors;
             carriedBuildErrors += feed.Core.BuildErrors;
+            carriedWarpBuilds += feed.WarpBuildsShown;
             StopFeed(true);
             NewFeed();
         }
@@ -518,7 +560,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF1: the chart the next build is made in
                 TargetChart();
                 feed.Frame(g, g != null ? warpTier : null, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
-                FieldReadsWarpTier = feed.ReadsWarpTier;
+                // GF-BUGS-1 check F3: the row is the build SHOWN (latched at its apply), not the source selected
+                FieldReadsWarpTier = feed.ShowsWarpTier;
+                WarpTierBuildsShown = carriedWarpBuilds + feed.WarpBuildsShown;
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
@@ -596,7 +640,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // the counters of the feeds the overcast force replaced since the bind (ApplyForces)
-        private int carriedBuilds, carriedFallbacks, carriedReadbacks, carriedDecodeErrors, carriedBuildErrors;
+        private int carriedBuilds, carriedFallbacks, carriedReadbacks, carriedDecodeErrors, carriedBuildErrors, carriedWarpBuilds;
 
         // the field's I1 input over the bound field, starting on the stub
         // GF1: the stub's place is the painted fallback's own (R9, named deviation: the stub is painted about StubPlace); the generator's
@@ -1242,7 +1286,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 ResetApplyRows();
                 prevApplied = prevAfter = prevStaged = false;
-                carriedBuilds = carriedFallbacks = carriedReadbacks = carriedDecodeErrors = carriedBuildErrors = 0;
+                carriedBuilds = carriedFallbacks = carriedReadbacks = carriedDecodeErrors = carriedBuildErrors = carriedWarpBuilds = 0;
                 NewFeed();
             }
             else SayInput("stub (FieldReadsGenerator off)");

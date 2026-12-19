@@ -466,6 +466,24 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.AreEqual(FieldI1Step.None, core.Decide(false, 0, 0, 300.0, 20.0 + 0.9 * FieldI1FeedCore.SwitchHoldRealS, false, "y", out a, out b));
             Assert.AreEqual(FieldI1Step.RestoreStub, core.Decide(false, 0, 0, 300.0, 20.0 + 1.01 * FieldI1FeedCore.SwitchHoldRealS, false, "y", out a, out b));
             StringAssert.StartsWith(core.Status, "stub fallback: y");
+            // check F1 SWITCH WHILE BUSY: a build of the previous source running at the switch applies afterwards; it is drawn but neither
+            // ends the hold nor counts as the new source's bracket
+            core.AppliedGenerator(0.0, 600.0, 0.5);
+            core.SourceChanged(50.0);
+            Assert.AreEqual(FieldI1Step.None, core.Decide(false, 0, 0, 300.0, 50.5, true, "w", out a, out b));
+            core.AppliedGenerator(0.0, 600.0, 0.5, false);
+            Assert.AreEqual(FieldI1Step.None, core.Decide(false, 0, 0, 300.0, 52.0, false, "w", out a, out b));
+            StringAssert.StartsWith(core.Status, "holding the last build after a source switch");
+            core.Add(Keyframe(0.0, (la, lo) => Record(0.2f, 0f, 171f, 171f, 286f, 0f, 0f, 0f)));
+            core.Add(Keyframe(600.0, (la, lo) => Record(0.2f, 0f, 171f, 171f, 286f, 0f, 0f, 0f)));
+            Assert.AreEqual(FieldI1Step.BuildGenerator, core.Decide(true, 0.0, 600.0, 300.0, 53.0, false, "x", out a, out b), "the new source's same UTs build anew");
+            core.AppliedGenerator(0.0, 600.0, 0.5);
+            // check F2: a new bracket of the same source on the GPU, being read back: the last build stays up to SwitchHoldRealS, then the stub
+            Assert.AreEqual(FieldI1Step.None, core.Decide(true, 600.0, 1200.0, 700.0, 60.0, false, "x", out a, out b));
+            StringAssert.StartsWith(core.Status, "holding the last build while the bracket 600 .. 1200");
+            Assert.AreEqual(FieldI1Step.None, core.Decide(true, 600.0, 1200.0, 700.0, 60.0 + 0.9 * FieldI1FeedCore.SwitchHoldRealS, false, "x", out a, out b));
+            Assert.AreEqual(FieldI1Step.RestoreStub, core.Decide(true, 600.0, 1200.0, 700.0, 60.0 + 1.01 * FieldI1FeedCore.SwitchHoldRealS, false, "x", out a, out b));
+            core.AppliedStub();
             // a switch while the stub shows holds nothing
             core.AppliedStub();
             core.SourceChanged(40.0);
