@@ -71,6 +71,25 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             }
         }
 
+        // GF-PKG-3 check F1: in the tracking station (no vessel) the track is known and still, so the host's chart guards let a reset or a
+        // move through: from a fresh game loaded into the space centre and then the tracking station (0 samples, no jump), and from a
+        // flight left in a jump (samples 0, a jump pending)
+        [TestMethod]
+        public void TheTrackingStationTrackNeverHoldsTheChart()
+        {
+            foreach (bool jumpBefore in new[] { false, true })
+            {
+                int samples = 0;
+                bool jump = jumpBefore;
+                Double3 vel = new Double3(5000.0, 0.0, 0.0);
+                Assert.IsFalse(FieldChart.TrackKnown(samples), "before: the guard holds");
+                FieldChart.StillTrack(out samples, out jump, out vel);
+                Assert.IsTrue(FieldChart.TrackKnown(samples), "the reset / move guard passes");
+                Assert.IsFalse(jump, "no jump pending");
+                Assert.AreEqual(0.0, vel.Length, "still: the anchor's pole is the local north");
+            }
+        }
+
         // > 0: outside the bound sphere (xyz centre - o, w radius) by that many metres
         private static double Inside(float[] b, Double3 o, Double3 p)
         {

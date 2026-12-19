@@ -75,14 +75,23 @@ namespace ReDefinition.Atmospheres
                 world.StopHold();
                 double ut = Planetarium.GetUniversalTime(), sma = body.Radius + alt;
                 // GF-PKG-3 item 2: the orbit set's frames are the probe's own work
+                // check F4: the mark cleared also when the coroutine is left early
                 MarkProbeWork(true);
-                FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, 0.0, 0.0, 0.0, ut);
-                yield return ProbeWait.Seconds(5.0);
-                MarkProbeWork(false);
+                try
+                {
+                    FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, 0.0, 0.0, 0.0, ut);
+                    yield return ProbeWait.Seconds(5.0);
+                }
+                finally
+                {
+                    MarkProbeWork(false);
+                }
                 Emit(p + "orbit_alt_km", alt / 1000.0);
                 world.UseFreeCamera();
                 world.SetCameraDistance(S0Views.CameraDistanceM);
                 world.CameraPitch = (float)(30.0 * System.Math.PI / 180.0);
+                // check F2: the pass's own camera heading, put back after every rate's lit-side pictures (like-for-like fps windows)
+                float heading0 = world.CameraHeading;
                 yield return ProbeWait.Seconds(1.0);
                 tw.Mode = TimeWarp.Modes.HIGH;
                 foreach (double rate in S0Cells.WarpRates)
@@ -129,6 +138,7 @@ namespace ReDefinition.Atmospheres
                     // again every frame: the pod moves under warp), after a settle for the reconstruction; the fps window above keeps the pass's
                     // own camera, which is put back after the pictures
                     float minPitch = FlightCamera.fetch != null ? FlightCamera.fetch.minPitch : 0f;
+                    float maxDistance = FlightCamera.fetch != null ? FlightCamera.fetch.maxDistance : 0f;
                     try
                     {
                         double settleEnd = Time.realtimeSinceStartup + S0Cells.WarpAimSettleSeconds;
@@ -153,10 +163,16 @@ namespace ReDefinition.Atmospheres
                     }
                     finally
                     {
-                        if (FlightCamera.fetch != null) FlightCamera.fetch.minPitch = minPitch;
+                        if (FlightCamera.fetch != null)
+                        {
+                            FlightCamera.fetch.minPitch = minPitch;
+                            // check F3: the distance limit back (the pass's distance is below it)
+                            FlightCamera.fetch.maxDistance = maxDistance;
+                        }
                     }
                     world.SetCameraDistance(S0Views.CameraDistanceM);
                     world.CameraPitch = (float)(30.0 * System.Math.PI / 180.0);
+                    world.CameraHeading = heading0;
                 }
             }
             finally

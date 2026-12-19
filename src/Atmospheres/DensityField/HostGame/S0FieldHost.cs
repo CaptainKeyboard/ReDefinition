@@ -861,6 +861,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static bool MapFrame { get; private set; }
         // GF-PKG-3 item 4: whether the last drawn frame was the tracking station's (the planetarium camera there)
         internal static bool TrackingStationFrame { get; private set; }
+        // GF-PKG-3 check F6: the field drawn in the tracking station (default on; independent of MapViewOn)
+        internal static volatile bool TrackingStationOn = true;
         internal static FieldCoarseCube ShownCube { get; private set; }
         internal static double CoarseLiftM { get; private set; } = double.NaN;
         // GF-PKG-2 check F8: the W-state blend's weight of the last drawn frame (NaN: no blend drawn)
@@ -1024,9 +1026,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             FieldChart next = chartResetWanted ? FieldChart.Anchor(lastNadir, lastVelocity, home.Radius, field.Map, shown) : shown.Next(lastNadir, lastVelocity, field.Map);
             // a new anchor waits for the track velocity after a jump (its pole is the track's), unless the stub is shown
-            if (next.Move == FieldChartMove.Reset && !ReferenceEquals(next, shown) && !shown.Stub && trackSamples < FieldChart.MinTrackSamples) next = shown;
+            if (next.Move == FieldChartMove.Reset && !ReferenceEquals(next, shown) && !shown.Stub && !FieldChart.TrackKnown(trackSamples)) next = shown;
             // no move either while the track after a jump is unknown (the jump may need a new anchor rather than a move)
-            if (jumpPending && !FollowHold && !shown.Stub && trackSamples < FieldChart.MinTrackSamples) next = shown;
+            if (jumpPending && !FollowHold && !shown.Stub && !FieldChart.TrackKnown(trackSamples)) next = shown;
             // the test DLL's hold (the re-anchor cell's "before" picture in the old chart at the new pose)
             if (FollowHold && !shown.Stub) next = shown;
             feed.Target = next;
@@ -1421,6 +1423,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 ResetApplyRows();
                 prevApplied = prevAfter = prevStaged = false;
+                // check F4: no probe mark carried into a new bind
+                ProbeActionUntilFrame = int.MinValue;
+                hitchHeldRow = probeHeldRow = 0;
                 carriedBuilds = carriedFallbacks = carriedReadbacks = carriedDecodeErrors = carriedBuildErrors = carriedWarpBuilds = 0;
                 NewFeed();
             }
@@ -1477,7 +1482,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF-PKG-3 item 4: in the tracking station (no vessel, no SOI) the home body is drawn whatever the camera targets
                 bool ts = GameGlobals.InTrackingStation;
                 CelestialBody active = ts ? home : FlightGlobals.currentMainBody;
-                bool homeBody = active != null && active == home && (mapMode ? MapViewOn : true);
+                // check F6: the tracking station has its own switch (the map view's does not turn it off)
+                bool homeBody = active != null && active == home && (ts ? TrackingStationOn : mapMode ? MapViewOn : true);
                 MapFrame = mapMode && homeBody;
                 TrackingStationFrame = ts && homeBody;
                 renderer.DepthScale = mapMode ? (float)GameGlobals.ScaledFactor : 1f;
@@ -1569,7 +1575,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // active vessel's nadir (its body-frame position), not the map camera's
                 // GF-PKG-3 item 4: without an active vessel (the tracking station) the chart follows the map camera's nadir, the point the
                 // camera looks down on (DESIGN 2.4 TS: "the chart anchored at the visible point")
-                Vessel v = mapMode ? GameGlobals.ActiveVessel : null;
+                Vessel v = mapMode && !ts ? GameGlobals.ActiveVessel : null;
                 if (!mapMode || v == null) NadirOf(pose, f, f.Camera.Position);
                 else NadirOf(pose, f, pose.Body.Point(D(v.GetWorldPos3D())));
                 Action<HostPose, HostFrame> tap = PoseTap;
@@ -1654,8 +1660,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void TrackVelocity(HostPose pose)
         {
-            Vessel v = GameGlobals.ActiveVessel;
-            if (v == null) return;
+            // GF-PKG-3 check F1 / F5: in the tracking station no vessel steers the track (a stale one neither); the track is known and still
+            bool ts = GameGlobals.InTrackingStation;
+            Vessel v = ts ? null : GameGlobals.ActiveVessel;
+            if (v == null)
+            {
+                if (ts) FieldChart.StillTrack(out trackSamples, out jumpPending, out lastVelocity);
+                return;
+            }
             Double3 p = pose.Body.Point(D(v.GetWorldPos3D()));
             double dt = pose.RenderUt - trackUt;
             if (double.IsNaN(trackUt) || dt < 0.0)
