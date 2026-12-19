@@ -139,11 +139,28 @@ namespace ReDefinition.WeatherPlayer
 
             // ---- the generator and the game's feed
             double u0 = ArgD("-fiUt", 12445200.0), alphaArg = Math.Max(0.0, Math.Min(0.999, ArgD("-fiAlpha", 0.5)));
-            double weatherUt = Math.Floor(u0 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds + alphaArg * RateClasses.LatticeSeconds;
+            double weatherUt = Math.Floor(u0 / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds + alphaArg * WeatherLattice.Reference.KeyframeSeconds;
             Sink.Info("fi.weather_ut", weatherUt);
             var body = new SkeletonBody(sheet, S0FieldQueryCostScene.HomeRadiusM, 0.0, KerbinYear, S0FieldHostSeed, raster, true, P20SceneCommon.HomeWeather(sheet));
             using (var host = new GeneratorI1Host(rdfCs, regCs, body, lv))
             {
+                // GPF-1 PRE-MEASURE (-fiOvercast 1): the k20 fixed-overcast force (S0FieldHost.OvercastDeck: NsSc over the field's map, cover 1)
+                // on the generator before its first keyframe, so the timed views see the heavy-cloud case of the frozen baseline
+                if (ArgD("-fiOvercast", 0) > 0.5)
+                {
+                    // the game-only S0FieldHost.OvercastDeck's force (no places: reach = the map's half diagonal + 100 km margin)
+                    double reach = 0.5 * Math.Sqrt(2.0) * field.Map.Nx * field.Map.TexelM;
+                    var force = new I11Force
+                    {
+                        Kind = I11RegimeKind.NsSc, LatRad = StubPlace.LatitudeDeg * Math.PI / 180.0, LonRad = StubPlace.LongitudeDeg * Math.PI / 180.0,
+                        RadiusM = (reach + 100000.0) / I11Force.EdgeShare, Ut0 = 0.0, Ut1 = double.NaN, Cover = 1.0,
+                    };
+                    var sk = new ReDefinition.Atmospheres.Skeleton.Skeleton(body);
+                    force.Solve(sk, sk.At(weatherUt), lv);
+                    host.Forces = new[] { force };
+                    Sink.Info("fi.overcast.reached_cover", force.ReachedCover);
+                    table.Add("overcast force: radius " + Fs(force.RadiusM, "0") + " m, reached cover " + Fs(force.ReachedCover));
+                }
                 var feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, StubPlace.HomeRadiusM, lv);
                 var t = new TimeRecord { WeatherUt = weatherUt, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
                 feed.Frame(host, weatherUt, Time.realtimeSinceStartup, null);
@@ -263,9 +280,12 @@ namespace ReDefinition.WeatherPlayer
                     }
                 }
                 // ---- the pictures at every S0 view on the generator's I1
+                // GPF-1 PRE-MEASURE (-fiViews id[,id...]): only these S0 views (default all)
+                string viewsArg = WeatherPass.Argument("-fiViews");
+                string[] viewIds = string.IsNullOrEmpty(viewsArg) ? S0Views.PoseIds : viewsArg.Split(',');
                 if (v8Frames == 0)
-                foreach (string id in S0Views.PoseIds)
-                    yield return View(renderer, core, place, id, sv, renderUt, "field-i1-" + id + ".png");
+                foreach (string id in viewIds)
+                    yield return View(renderer, core, place, id.Trim(), sv, renderUt, "field-i1-" + id.Trim() + ".png");
                 table.Add("pictures: " + string.Join(", ", S0Views.PoseIds) + " (field-i1-<view>.png, 1920x1080, generator I1, stand-in light)");
                 // S0 P20 R4: the work rows per view (the stub view's first, then the generator views in picture order)
                 table.AddRange(WorkLines);
@@ -487,7 +507,7 @@ namespace ReDefinition.WeatherPlayer
                     if (ph == "rebuild" && i >= settle)
                     {
                         // the weather UT one O3 step per 2 s (MinRebuildRealS) at 60 fps: a build as soon as the feed allows
-                        wu += FieldI1FeedCore.BlendStep * RateClasses.LatticeSeconds / 60.0;
+                        wu += FieldI1FeedCore.BlendStep * WeatherLattice.Reference.KeyframeSeconds / 60.0;
                         host.Frame(t);
                         feed.Frame(host, wu, Time.realtimeSinceStartup, null);
                         FieldI1Feed.ApplyStep st = feed.ApplyFrame(renderer);
@@ -906,6 +926,31 @@ namespace ReDefinition.WeatherPlayer
             {
                 IEnumerator tv = TimeView(renderer, core, place, pose, id, renderUt);
                 while (tv.MoveNext()) yield return tv.Current;
+                // GPF-1 PRE-MEASURE (-fiRequeryAB 1): the same still pose with the march's re-queries off (MarchSettings.Requeries 0), the
+                // upper bound of any deck-entry re-query saver (it can save at most the re-queried samples), and its work rows
+                if (ArgD("-fiRequeryAB", 0) > 0.5)
+                {
+                    float keep = core.Settings.Requeries;
+                    core.Settings.Requeries = 0f;
+                    for (int i = 0; i < FrameSettle; i++)
+                    {
+                        HostFrame f = core.Step(World(pose, place, renderUt));
+                        renderer.SetTime(renderUt);
+                        renderer.Frame(Cam, f, true, true);
+                        yield return Frames(1);
+                    }
+                    FieldWorkRows w0 = renderer.ReadWorkNow();
+                    if (w0 != null)
+                    {
+                        w0.Each("fi.view." + id + "_req0.", (k, v) => Sink.Info(k, v));
+                        WorkLines.Add(id + "_req0 " + w0.Line());
+                    }
+                    IEnumerator tv0 = TimeView(renderer, core, place, pose, id + "_req0", renderUt);
+                    while (tv0.MoveNext()) yield return tv0.Current;
+                    float[] px0 = Read(Cam.targetTexture);
+                    WritePng(px0, png.Replace(".png", "-req0.png"));
+                    core.Settings.Requeries = keep;
+                }
             }
         }
 
@@ -1011,7 +1056,7 @@ namespace ReDefinition.WeatherPlayer
             bool gpu = WeatherGpuTimer.Available;
             if (gpu) FieldHostRenderer.SegmentMark = (cb, k) => WeatherGpuTimer.Mark(cb, TimeMarkerBase + k);
             var seg = new float[8];
-            double du = 2.0 * FieldI1FeedCore.BlendStep * RateClasses.LatticeSeconds;
+            double du = 2.0 * FieldI1FeedCore.BlendStep * WeatherLattice.Reference.KeyframeSeconds;
             int lay = FieldHostRenderer.LayFrames;
             // odd: the weight away from the shown one (the first build starts at once); one step per apply
             int toggle = 1;
