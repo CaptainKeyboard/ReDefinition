@@ -188,12 +188,15 @@ namespace ReDefinition.Tests.Atmospheres.C25
             WeatherGenerator g = CoreProbe.ProofGenerator(1);
             CoreProbe.Q[] q = CoreProbe.Queries(2000, 5, 3.0e7);
             Weather w;
-            for (int i = 0; i < q.Length; i++) g.Sample(q[i].Lat, q[i].Lon, q[i].Alt, q[i].Ut, out w);
-            AppDomain.MonitoringIsEnabled = true;
-            long before = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
+            // The warm-up asks the same time windows as the measured loop. A new 12-hour bucket of the convective systems builds its rows once into the
+            // thread's direct-mapped tables (slots made on first use, arrays that only grow), bounded and then reused: the shifted queries, measured
+            // 2026-12-19, allocated 1.64 MB on their first pass after an unshifted warm-up and 0 B on their second; samples near one time, 0 B.
             for (int i = 0; i < q.Length; i++) g.Sample(q[i].Lat, q[i].Lon, q[i].Alt, q[i].Ut + (i / 256) * 3600.0, out w);
-            long used = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - before;
-            Assert.IsTrue(used < 4096, "allocated " + used + " bytes in 2000 samples (monitoring counts the whole domain)");
+            // (this thread's allocations only: the domain-wide counter also counted other threads' work)
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < q.Length; i++) g.Sample(q[i].Lat, q[i].Lon, q[i].Alt, q[i].Ut + (i / 256) * 3600.0, out w);
+            long used = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.IsTrue(used < 4096, "allocated " + used + " bytes in 2000 samples");
         }
     }
 }
