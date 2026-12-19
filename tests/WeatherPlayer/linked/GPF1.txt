@@ -1,0 +1,5 @@
+# GPF-1 (DESIGN-GPU-FIELD rev 2): the weather chain (src/Atmospheres/DensityField/Chain: the packed state, the bake's layout and CPU twin,
+# its GPU host) and the bake kernel. The packed state is written by the regime pass (P20.txt). Run by the player's field-chain-parity
+# (tests/WeatherPlayer/Assets/Runner/FieldChainParityScene.cs).
+src/Atmospheres/DensityField/Chain/*.cs
+unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresFieldChain.compute

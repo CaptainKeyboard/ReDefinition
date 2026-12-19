@@ -1415,4 +1415,43 @@ void RegStore(RWByteAddressBuffer dst, uint texel, RegRecord r)
     [unroll] for (int k = 0; k < 30; k++) dst.Store(a + 4u * k, words[k]);
 }
 
+// GPF-1 item 2 THE PACKED WEATHER STATE (twin src/Atmospheres/DensityField/Chain/FieldChainState.cs Pack, which decodes the stored record):
+// from the record's QUANTISED values (RegStore's bytes and halves), so CPU and GPU agree bit for bit; the deck's weighted base / top in
+// float in FieldChainState's order (Sc, St, Ns), `precise` (no contraction into mad)
+#define REG_HALF_U_P 15
+#define REG_HALF_V_P 16
+#define REG_HALF_PRECIP 21
+
+void RegPack(RWStructuredBuffer<uint4> dst, uint texel, RegRecord r)
+{
+    const int deckG[3] = { 6, 7, 5 };   // Sc, St, Ns (OverlapRule GSc, GSt, GNs)
+    uint deck8 = 0u;
+    precise float amount = 0.0;
+    precise float baseSum = 0.0;
+    precise float topSum = 0.0;
+    [unroll] for (int k = 0; k < 3; k++)
+    {
+        int g = deckG[k];
+        uint b = RegUNorm8(r.amount[g]);
+        deck8 += b;
+        // (float)(1 / 255) as a multiply in both twins (a division by a literal may become one in the compiler)
+        precise float a = (float)b * 0.00392156886;
+        if (!(a > 0.0)) continue;
+        amount += a;
+        precise float wb = a * f16tof32(f32tof16(r.baseM[g]));
+        precise float wt = a * f16tof32(f32tof16(r.topM[g]));
+        baseSum += wb;
+        topSum += wt;
+    }
+    deck8 = min(deck8, 255u);
+    uint deckBase = amount > 0.0 ? (f32tof16(baseSum / amount) & 0xffffu) : (f32tof16(r.baseM[6]) & 0xffffu);
+    uint deckTop = amount > 0.0 ? (f32tof16(topSum / amount) & 0xffffu) : (f32tof16(r.topM[6]) & 0xffffu);
+    uint4 p;
+    p.x = RegUNorm8(r.amount[8]) | (deck8 << 8) | (RegUNorm8(r.bytes[0]) << 16);
+    p.y = (f32tof16(r.baseM[8]) & 0xffffu) | (deckBase << 16);
+    p.z = deckTop | ((f32tof16(r.halves[REG_HALF_PRECIP]) & 0xffffu) << 16);
+    p.w = (f32tof16(r.halves[REG_HALF_U_P]) & 0xffffu) | ((f32tof16(r.halves[REG_HALF_V_P]) & 0xffffu) << 16);
+    dst[texel] = p;
+}
+
 #endif // REDEFINITION_I1_REGIME_INCLUDED

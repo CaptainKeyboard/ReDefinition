@@ -181,6 +181,9 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition regime I1" };
         private ComputeBuffer slot, latLon, water, heff;
         private readonly ComputeBuffer[] i1 = new ComputeBuffer[RdfKeyframePlan.Held];
+        // GPF-1 item 2: the packed weather state per held keyframe (FieldChainState, 16 B per texel; the chain's bake reads it)
+        private readonly ComputeBuffer[] packed = new ComputeBuffer[RdfKeyframePlan.Held];
+        private static readonly int IdPacked = Shader.PropertyToID("_RegPacked");
         internal readonly RegimeSliceSequence Sequence;
 
         internal Action<CommandBuffer> BeforeDispatch, AfterDispatch;
@@ -262,7 +265,10 @@ namespace ReDefinition.Atmospheres.Regime
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
+            {
                 i1[k] = new ComputeBuffer((int)(I1Layout.KeyframeBytes() / 4), 4, ComputeBufferType.Raw);
+                packed[k] = new ComputeBuffer(L0Cube.Count, DensityField.Chain.FieldChainState.Bytes);
+            }
             Cells = new CellSteeringGpu(b.RadiusM, L0Cube.N);
         }
 
@@ -279,6 +285,9 @@ namespace ReDefinition.Atmospheres.Regime
         // the I1 keyframe of a buffer (ByteAddressBuffer, I1Record.cginc's layout)
         internal ComputeBuffer I1(int buffer) { return i1[buffer]; }
 
+        // the packed weather state of a buffer (StructuredBuffer<uint4>, FieldChainState's layout)
+        internal ComputeBuffer Packed(int buffer) { return packed[buffer]; }
+
         internal double VramMb
         {
             get
@@ -288,7 +297,7 @@ namespace ReDefinition.Atmospheres.Regime
                 if (ownsTables)
                     n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
-                for (int k = 0; k < i1.Length; k++) n += (long)i1[k].count * 4;
+                for (int k = 0; k < i1.Length; k++) n += (long)i1[k].count * 4 + (long)packed[k].count * packed[k].stride;
                 return n / 1048576.0;
             }
         }
@@ -341,6 +350,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
             cb.SetComputeBufferParam(cs, kernel, IdRh, rh);
             cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Sequence.Buffer]);
+            cb.SetComputeBufferParam(cs, kernel, IdPacked, packed[Sequence.Buffer]);
             Cells.Bind(cb, cs, kernel);
             cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
             if (AfterDispatch != null) AfterDispatch(cb);
@@ -392,7 +402,10 @@ namespace ReDefinition.Atmospheres.Regime
             foreach (ComputeBuffer x in ownsTables ? new[] { slot, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, latLon })
                 if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
+            {
                 if (i1[k] != null) i1[k].Release();
+                if (packed[k] != null) packed[k].Release();
+            }
             slot = latLon = water = heff = column = columnAxes = columnCells = null;
             Cells.Dispose();
             cb.Release();

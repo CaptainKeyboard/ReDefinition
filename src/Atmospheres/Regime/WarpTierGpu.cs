@@ -114,9 +114,19 @@ namespace ReDefinition.Atmospheres.Regime
             columnTop = (float)b.Column.TopE;
             columnGrid = RdfGridGpu.ColumnGrid(b);
             columnEnds = RdfGridGpu.ColumnEnds(b);
-            for (int k = 0; k < buffers; k++) i1[k] = new ComputeBuffer((int)((long)Texels * I1Layout.StrideBytes / 4), 4, ComputeBufferType.Raw);
+            packed = new ComputeBuffer[buffers];
+            for (int k = 0; k < buffers; k++)
+            {
+                i1[k] = new ComputeBuffer((int)((long)Texels * I1Layout.StrideBytes / 4), 4, ComputeBufferType.Raw);
+                packed[k] = new ComputeBuffer(Texels, DensityField.Chain.FieldChainState.Bytes);
+            }
             Cells = new CellSteeringGpu(b.RadiusM, gridN);
         }
+
+        // GPF-1 item 2: the tier state's packed weather state (FieldChainState) on its grid, per buffer
+        private readonly ComputeBuffer[] packed;
+        private static readonly int IdPacked = Shader.PropertyToID("_WarpPacked");
+        internal ComputeBuffer PackedOf(int buffer) { return packed[buffer]; }
 
         // the uploaded state's steered deep cells (P22 round 2; WarpTierFrame.CellPack at the tier grid)
         internal readonly CellSteeringGpu Cells;
@@ -129,7 +139,8 @@ namespace ReDefinition.Atmospheres.Regime
             get
             {
                 // the shared tables count with the RDF host (once)
-                long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length + Cells.Bytes;
+                long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length + Cells.Bytes
+                         + (long)packed[0].count * packed[0].stride * packed.Length;
                 if (ownsTables)
                     n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
@@ -204,6 +215,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
             cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Target]);
+            cb.SetComputeBufferParam(cs, kernel, IdPacked, packed[Target]);
             Cells.Bind(cb, cs, kernel);
             cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
             if (AfterDispatch != null) AfterDispatch(cb);
@@ -217,7 +229,10 @@ namespace ReDefinition.Atmospheres.Regime
             foreach (ComputeBuffer x in ownsTables ? new[] { slot, heads, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, heads, latLon })
                 if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
+            {
                 if (i1[k] != null) i1[k].Release();
+                if (packed[k] != null) packed[k].Release();
+            }
             slot = heads = latLon = water = heff = column = columnAxes = columnCells = null;
             Cells.Dispose();
             cb.Release();

@@ -28,18 +28,29 @@ namespace ReDefinition.Atmospheres.BodyParameters
 
         internal static double BilinearDir(float[] values, double x, double y, double z)
         {
+            return BilinearDir(values, L0Cube.N, x, y, z);
+        }
+
+        // GPF-1: the same read on a cube of n^2 texels per face in L0Cube's faces and order (the warp tier's grid, the packed state's)
+        internal static double BilinearDir(float[] values, int n, double x, double y, double z)
+        {
             int face;
             double gx, gy;
-            Locate(x, y, z, out face, out gx, out gy);
+            Locate(x, y, z, n, out face, out gx, out gy);
             int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy);
             double fx = gx - i0, fy = gy - j0;
-            double v00 = Texel(values, face, j0, i0), v10 = Texel(values, face, j0, i0 + 1);
-            double v01 = Texel(values, face, j0 + 1, i0), v11 = Texel(values, face, j0 + 1, i0 + 1);
+            double v00 = Texel(values, n, face, j0, i0), v10 = Texel(values, n, face, j0, i0 + 1);
+            double v01 = Texel(values, n, face, j0 + 1, i0), v11 = Texel(values, n, face, j0 + 1, i0 + 1);
             return (1 - fy) * ((1 - fx) * v00 + fx * v10) + fy * ((1 - fx) * v01 + fx * v11);
         }
 
         // The face of a direction and its texel coordinates (texel centres at integers).
         internal static void Locate(double x, double y, double z, out int face, out double gx, out double gy)
+        {
+            Locate(x, y, z, L0Cube.N, out face, out gx, out gy);
+        }
+
+        internal static void Locate(double x, double y, double z, int n, out int face, out double gx, out double gy)
         {
             double ax = Math.Abs(x), ay = Math.Abs(y), az = Math.Abs(z);
             if (ax >= ay && ax >= az) face = x >= 0 ? 0 : 1;
@@ -48,29 +59,37 @@ namespace ReDefinition.Atmospheres.BodyParameters
             double dn = x * Axis[face, 0] + y * Axis[face, 1] + z * Axis[face, 2];
             double a = (x * E1[face, 0] + y * E1[face, 1] + z * E1[face, 2]) / dn;
             double b = (x * E2[face, 0] + y * E2[face, 1] + z * E2[face, 2]) / dn;
-            gx = (Math.Atan(a) * 4.0 / Math.PI + 1.0) * 0.5 * L0Cube.N - 0.5;
-            gy = (Math.Atan(b) * 4.0 / Math.PI + 1.0) * 0.5 * L0Cube.N - 0.5;
+            gx = (Math.Atan(a) * 4.0 / Math.PI + 1.0) * 0.5 * n - 0.5;
+            gy = (Math.Atan(b) * 4.0 / Math.PI + 1.0) * 0.5 * n - 0.5;
         }
 
-        private static double Texel(float[] values, int face, int row, int col)
+        // the face's direction axes (L0Cube's), for the chain's bake twin
+        internal static void FaceDir(int face, double a, double b, out double x, out double y, out double z)
         {
-            int n = L0Cube.N;
+            x = Axis[face, 0] + a * E1[face, 0] + b * E2[face, 0];
+            y = Axis[face, 1] + a * E1[face, 1] + b * E2[face, 1];
+            z = Axis[face, 2] + a * E1[face, 2] + b * E2[face, 2];
+        }
+
+        private static int Index(int n, int face, int row, int col) { return (face * n + row) * n + col; }
+
+        private static double Texel(float[] values, int n, int face, int row, int col)
+        {
             if (row >= 0 && row < n && col >= 0 && col < n)
-                return values[L0Cube.Index(face, row, col)];
+                return values[Index(n, face, row, col)];
             // the ghost centre's direction (the face's coordinates continued past the edge)
-            double a = Math.Tan(Math.PI / 4.0 * L0Cube.Centre(col)), b = Math.Tan(Math.PI / 4.0 * L0Cube.Centre(row));
-            double x = Axis[face, 0] + a * E1[face, 0] + b * E2[face, 0];
-            double y = Axis[face, 1] + a * E1[face, 1] + b * E2[face, 1];
-            double z = Axis[face, 2] + a * E1[face, 2] + b * E2[face, 2];
+            double a = Math.Tan(Math.PI / 4.0 * ((col + 0.5) / n * 2.0 - 1.0)), b = Math.Tan(Math.PI / 4.0 * ((row + 0.5) / n * 2.0 - 1.0));
+            double x, y, z;
+            FaceDir(face, a, b, out x, out y, out z);
             int f2;
             double gx, gy;
-            Locate(x, y, z, out f2, out gx, out gy);
+            Locate(x, y, z, n, out f2, out gx, out gy);
             gx = Math.Max(0.0, Math.Min(n - 1.0, gx));
             gy = Math.Max(0.0, Math.Min(n - 1.0, gy));
             int i0 = Math.Min((int)Math.Floor(gx), n - 2), j0 = Math.Min((int)Math.Floor(gy), n - 2);
             double fx = gx - i0, fy = gy - j0;
-            double v00 = values[L0Cube.Index(f2, j0, i0)], v10 = values[L0Cube.Index(f2, j0, i0 + 1)];
-            double v01 = values[L0Cube.Index(f2, j0 + 1, i0)], v11 = values[L0Cube.Index(f2, j0 + 1, i0 + 1)];
+            double v00 = values[Index(n, f2, j0, i0)], v10 = values[Index(n, f2, j0, i0 + 1)];
+            double v01 = values[Index(n, f2, j0 + 1, i0)], v11 = values[Index(n, f2, j0 + 1, i0 + 1)];
             return (1 - fy) * ((1 - fx) * v00 + fx * v10) + fy * ((1 - fx) * v01 + fx * v11);
         }
     }

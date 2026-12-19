@@ -1,0 +1,323 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.DensityField.Chain;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Regime;
+using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.TimeBase;
+using ReDefinition.Atmospheres.WeatherState;
+using Unity.Collections;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReDefinition.WeatherPlayer
+{
+    // GPF-1 item 2 THE CHAIN'S GPU == CPU PARITY (DESIGN-GPU-FIELD rev 2 11 "pack, bake and inline blend on 4 096 texels incl. gutters, face
+    // edges, corners"): the game's generator (GeneratorI1Host, natural weather, seed 0x5EED, -fcOvercast 1 the k20 overcast force) runs to a
+    // bracket at -fcUt (+ -fcAlpha of a keyframe step); then
+    //   PACK: the regime pass's packed state (FieldChainState) of both keyframes against FieldChainState.Pack of the same keyframes' I1
+    //     records, every texel: fc.pack.<field>.differ (bitwise; deck base / top may differ in the last half bit if the compiler reorders
+    //     the weighted sum: fc.pack.deck_base.max_ulp), bar 0 for the byte and copied-half fields;
+    //   BAKE: FieldChainGpu bakes the bracket at the weather UT (one face per dispatch, timed: fc.bake.face_ms median / max), level 0 read
+    //     back and compared with FieldChainBake.Texel (double) over the GPU's own packed state at 4 096 texels: 3 072 random, 512 in the
+    //     gutters, 256 on face edges, the 24 corners' neighbourhoods: fc.bake.<channel>.max / mean / share_above;
+    //   LEVELS: level 1 and level 3 against the box mean of the level below (read back): fc.mip<l>.max (premultiplied heights and covers).
+    // [CLAUDE] bars: covers |GPU - CPU| <= 0.004 (half 0.0005 at 1, float vs double positions, one texel's cover change times 1e-3 texel
+    // of shift difference) for 99.9 % of texels; premultiplied heights <= 2 m + 0.002 x |height|; level box means <= 0.002 / 2 m.
+    // -mode scene -scene field-chain-parity -terrainDir <folder> [-fcUt u] [-fcAlpha a] [-fcOvercast 0|1]. Table field-chain-parity.txt.
+    [WeatherScene("field-chain-parity")]
+    public sealed class FieldChainParityScene : WeatherSceneBase
+    {
+        private const double KerbinYear = 9203544.6;
+        private const ulong Seed = 0x5EEDUL;
+        private const int MarkStart = 101, MarkEnd = 102;
+        // [CLAUDE] the bars (see the header)
+        private const double CoverBar = 0.004, HeightBarM = 2.0, HeightBarRel = 0.002, ShareBar = 0.001, MipBar = 0.002, MipBarM = 2.0;
+
+        private static double ArgD(string name, double dflt)
+        {
+            double v;
+            string s = WeatherPass.Argument(name);
+            return s != null && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : dflt;
+        }
+
+        private static string Fs(double v, string f = "0.00000")
+        {
+            return double.IsNaN(v) ? "-" : v.ToString(f, CultureInfo.InvariantCulture);
+        }
+
+        public override IEnumerator Run()
+        {
+            var table = new List<string>();
+            ComputeShader rdfCs = Resources.Load<ComputeShader>(RdfGridGpu.ComputeName);
+            ComputeShader regCs = Resources.Load<ComputeShader>(RegimeI1Gpu.ComputeName);
+            ComputeShader chainCs = Resources.Load<ComputeShader>(FieldChainGpu.ComputeName);
+            Sink.Flag("fc.compute_loaded", rdfCs != null && regCs != null && chainCs != null);
+            if (rdfCs == null || regCs == null || chainCs == null) yield break;
+            ScaleSheet sheet = ScaleSheet.ForHomeBody(S0FieldQueryCostScene.HomeRadiusM, S0FieldQueryCostScene.HomeSiderealDayS, true, true,
+                S0FieldQueryCostScene.HomeSurfacePressureKpa, ScaleSheet.ProductVariant);
+            TerrainRaster raster = P20SceneCommon.Raster(sheet);
+            Sink.Info("fc.raster_loaded", raster != null ? 1 : 0);
+            var body = new SkeletonBody(sheet, S0FieldQueryCostScene.HomeRadiusM, 0.0, KerbinYear, Seed, raster, true, P20SceneCommon.HomeWeather(sheet));
+            float lv = CoverUnion.DecorrelationLengthM(sheet);
+            WeatherLattice lattice = body.Lattice;
+            double u0 = ArgD("-fcUt", 12445200.0), alphaArg = Math.Max(0.0, Math.Min(0.999, ArgD("-fcAlpha", 0.37)));
+            double weatherUt = Math.Floor(u0 / lattice.KeyframeSeconds) * lattice.KeyframeSeconds + alphaArg * lattice.KeyframeSeconds;
+            Sink.Info("fc.weather_ut", weatherUt);
+            bool timer = WeatherGpuTimer.Start();
+            using (var host = new GeneratorI1Host(rdfCs, regCs, body, lv))
+            using (var chain = new FieldChainGpu(chainCs, L0Cube.N))
+            {
+                if (ArgD("-fcOvercast", 0) > 0.5)
+                {
+                    var force = new I11Force
+                    {
+                        Kind = I11RegimeKind.NsSc, LatRad = StubPlace.LatitudeDeg * Math.PI / 180.0, LonRad = StubPlace.LongitudeDeg * Math.PI / 180.0,
+                        RadiusM = 400000.0 / I11Force.EdgeShare, Ut0 = 0.0, Ut1 = double.NaN, Cover = 1.0,
+                    };
+                    var sk = new ReDefinition.Atmospheres.Skeleton.Skeleton(body);
+                    force.Solve(sk, sk.At(weatherUt), lv);
+                    host.Forces = new[] { force };
+                }
+                var t = new TimeRecord { WeatherUt = weatherUt, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
+                var w = System.Diagnostics.Stopwatch.StartNew();
+                int a = -1, b = -1;
+                double alpha = 0.0;
+                while (w.Elapsed.TotalMinutes < 30.0 && !host.TryBracket(weatherUt, out a, out b, out alpha))
+                {
+                    host.Frame(t);
+                    yield return null;
+                }
+                bool bracket = host.TryBracket(weatherUt, out a, out b, out alpha);
+                Sink.Flag("fc.bracket", bracket);
+                Sink.Info("fc.s_to_bracket", w.Elapsed.TotalSeconds);
+                if (!bracket) yield break;
+                double ta = host.KeyUtOf(a), tb = host.KeyUtOf(b);
+                int n = L0Cube.Count;
+
+                // ---- PACK parity (every texel of both keyframes)
+                var packA = new uint[4 * n];
+                var packB = new uint[4 * n];
+                host.Regime.Packed(a).GetData(packA);
+                host.Regime.Packed(b).GetData(packB);
+                var words = new uint[I1Layout.KeyframeBytes() / 4];
+                var raw = new byte[I1Layout.KeyframeBytes()];
+                var cpu = new uint[4 * n];
+                string[] names = { "cu", "deck", "total", "cu_base", "deck_base", "deck_top", "precip", "u_p", "v_p" };
+                var differ = new long[names.Length];
+                int deckUlp = 0;
+                foreach (int buf in new[] { a, b })
+                {
+                    host.I1(buf).GetData(words);
+                    Buffer.BlockCopy(words, 0, raw, 0, raw.Length);
+                    for (int i = 0; i < n; i++) FieldChainState.Pack(raw, i, cpu);
+                    uint[] gpu = buf == a ? packA : packB;
+                    for (int i = 0; i < n; i++)
+                    {
+                        uint[] g = { gpu[4 * i] & 0xff, (gpu[4 * i] >> 8) & 0xff, (gpu[4 * i] >> 16) & 0xff, gpu[4 * i + 1] & 0xffff, gpu[4 * i + 1] >> 16,
+                            gpu[4 * i + 2] & 0xffff, gpu[4 * i + 2] >> 16, gpu[4 * i + 3] & 0xffff, gpu[4 * i + 3] >> 16 };
+                        uint[] c = { cpu[4 * i] & 0xff, (cpu[4 * i] >> 8) & 0xff, (cpu[4 * i] >> 16) & 0xff, cpu[4 * i + 1] & 0xffff, cpu[4 * i + 1] >> 16,
+                            cpu[4 * i + 2] & 0xffff, cpu[4 * i + 2] >> 16, cpu[4 * i + 3] & 0xffff, cpu[4 * i + 3] >> 16 };
+                        for (int k = 0; k < names.Length; k++)
+                        {
+                            if (g[k] == c[k]) continue;
+                            differ[k]++;
+                            if (k == 4 || k == 5) deckUlp = Math.Max(deckUlp, Math.Abs((int)g[k] - (int)c[k]));
+                        }
+                        if (gpu[4 * i] >> 24 != 0) differ[0]++;
+                    }
+                }
+                string pl = "pack (2 x " + n + " texels, bitwise differ):";
+                for (int k = 0; k < names.Length; k++)
+                {
+                    bool exact = k != 4 && k != 5;
+                    if (exact) Sink.AtMost("fc.pack." + names[k] + ".differ", differ[k], 0);
+                    else Sink.Info("fc.pack." + names[k] + ".differ", differ[k]);
+                    pl += " " + names[k] + " " + differ[k];
+                }
+                Sink.AtMost("fc.pack.deck.max_ulp", deckUlp, 1);
+                table.Add(pl + "; deck base/top max ulp " + deckUlp);
+
+                // ---- BAKE (one face per dispatch, timed)
+                var faceMs = new List<double>();
+                var seg = new float[8];
+                if (timer)
+                {
+                    chain.BeforeDispatch = cb => WeatherGpuTimer.Mark(cb, MarkStart);
+                    chain.AfterDispatch = cb => WeatherGpuTimer.Mark(cb, MarkEnd);
+                }
+                chain.Begin(host.Regime.Packed(a), host.Regime.Packed(b), L0Cube.N, ta, tb, weatherUt, body.RadiusM);
+                while (chain.Step())
+                {
+                    yield return null;
+                    yield return null;
+                    float tot;
+                    int frame;
+                    if (timer && WeatherGpuTimer.Read(seg, out tot, out frame) && seg[0] >= 0f) faceMs.Add(seg[0]);
+                }
+                chain.BeforeDispatch = chain.AfterDispatch = null;
+                Sink.Flag("fc.bake.ready", chain.Ready);
+                faceMs.Sort();
+                Sink.Info("fc.bake.face_ms_median", faceMs.Count > 0 ? faceMs[faceMs.Count / 2] : double.NaN);
+                Sink.Info("fc.bake.face_ms_max", faceMs.Count > 0 ? faceMs[faceMs.Count - 1] : double.NaN);
+                Sink.Info("fc.bake.faces_timed", faceMs.Count);
+                // the levels read back (RGBAHalf; per slice)
+                int size = chain.Size;
+                var cover = new float[FieldChainBake.Levels][];
+                var height = new float[FieldChainBake.Levels][];
+                foreach (int l in new[] { 0, 1, 2, 3 })
+                {
+                    float[] cv = null, ht = null;
+                    IEnumerator rc = ReadLevel(chain.Cover, l, size >> l, x => cv = x);
+                    while (rc.MoveNext()) yield return rc.Current;
+                    IEnumerator rh = ReadLevel(chain.Height, l, size >> l, x => ht = x);
+                    while (rh.MoveNext()) yield return rh.Current;
+                    cover[l] = cv;
+                    height[l] = ht;
+                }
+                Sink.Flag("fc.readback", cover[0] != null && height[0] != null);
+                if (cover[0] == null || height[0] == null) yield break;
+
+                // the CPU bake at 4 096 texels over the GPU's packed state
+                var fa = new FieldChainBake.Fields(packA, L0Cube.N);
+                var fb = new FieldChainBake.Fields(packB, L0Cube.N);
+                var pts = Points(size, L0Cube.N);
+                var cc = new double[4];
+                var ch = new double[4];
+                var cmax = new double[4];
+                var cmean = new double[4];
+                var hmax = new double[3];
+                var hmean = new double[3];
+                int cOver = 0, hOver = 0;
+                double dkA = tb - ta;
+                foreach (int[] p in pts)
+                {
+                    int face = p[0], i = p[1], j = p[2];
+                    FieldChainBake.Texel(fa, fb, alpha, alpha * dkA, (1.0 - alpha) * dkA, body.RadiusM, L0Cube.N, face, i, j, cc, ch);
+                    int o = ((face * size + j) * size + i) * 4;
+                    bool over = false;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        double d = Math.Abs(cover[0][o + k] - cc[k]);
+                        cmax[k] = Math.Max(cmax[k], d);
+                        cmean[k] += d / pts.Count;
+                        if (k < 3 && d > CoverBar) over = true;
+                    }
+                    if (over) cOver++;
+                    bool hov = false;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        double d = Math.Abs(height[0][o + k] - ch[k]);
+                        hmax[k] = Math.Max(hmax[k], d);
+                        hmean[k] += d / pts.Count;
+                        if (d > HeightBarM + HeightBarRel * Math.Abs(ch[k])) hov = true;
+                    }
+                    if (hov) hOver++;
+                }
+                string[] cn = { "cu", "deck", "total", "precip" };
+                for (int k = 0; k < 4; k++)
+                {
+                    Sink.Info("fc.bake." + cn[k] + ".max", cmax[k]);
+                    Sink.Info("fc.bake." + cn[k] + ".mean", cmean[k]);
+                }
+                string[] hn = { "cu_base_x_cu", "deck_base_x_deck", "deck_top_x_deck" };
+                for (int k = 0; k < 3; k++)
+                {
+                    Sink.Info("fc.bake." + hn[k] + ".max_m", hmax[k]);
+                    Sink.Info("fc.bake." + hn[k] + ".mean_m", hmean[k]);
+                }
+                Sink.AtMost("fc.bake.cover.share_above", cOver / (double)pts.Count, ShareBar);
+                Sink.AtMost("fc.bake.height.share_above", hOver / (double)pts.Count, ShareBar);
+                table.Add("bake (" + pts.Count + " texels, level 0 " + size + "^2 x 6, alpha " + Fs(alpha, "0.000") + "): cover max " + Fs(cmax[0]) + " / "
+                          + Fs(cmax[1]) + " / " + Fs(cmax[2]) + ", above " + CoverBar + ": " + cOver + "; heights max m " + Fs(hmax[0], "0.00") + " / "
+                          + Fs(hmax[1], "0.00") + " / " + Fs(hmax[2], "0.00") + ", above bar: " + hOver + "; face ms median "
+                          + (faceMs.Count > 0 ? Fs(faceMs[faceMs.Count / 2], "0.000") : "-"));
+
+                // ---- LEVELS: level l against the box mean of level l - 1
+                foreach (int l in new[] { 1, 3 })
+                {
+                    if (cover[l] == null || cover[l - 1] == null) continue;
+                    int sl = size >> l, sp = size >> (l - 1);
+                    double mc = 0.0, mh = 0.0;
+                    for (int face = 0; face < 6; face++)
+                        for (int j = 0; j < sl; j++)
+                            for (int i = 0; i < sl; i++)
+                                for (int k = 0; k < 4; k++)
+                                {
+                                    double bc = 0.0, bh = 0.0;
+                                    for (int q = 0; q < 4; q++)
+                                    {
+                                        int po = ((face * sp + 2 * j + (q >> 1)) * sp + 2 * i + (q & 1)) * 4 + k;
+                                        bc += 0.25 * cover[l - 1][po];
+                                        bh += 0.25 * height[l - 1][po];
+                                    }
+                                    int oo = ((face * sl + j) * sl + i) * 4 + k;
+                                    // channel 3 is the precip rate (up to ~5 mm/h): judged relative to its value (half ulp 0.0039 at 4-8)
+                                    double dc = Math.Abs(cover[l][oo] - bc);
+                                    mc = Math.Max(mc, k < 3 ? dc : dc / Math.Max(1.0, Math.Abs(bc)));
+                                    if (k < 3) mh = Math.Max(mh, Math.Abs(height[l][oo] - bh) - MipBarM);
+                                }
+                    Sink.AtMost("fc.mip" + l + ".cover_max", mc, MipBar);
+                    Sink.AtMost("fc.mip" + l + ".height_excess_m", Math.Max(0.0, mh), 0.0);
+                    table.Add("level " + l + " against the box of level " + (l - 1) + ": cover max " + Fs(mc) + ", height excess over " + MipBarM + " m " + Fs(Math.Max(0.0, mh), "0.00"));
+                }
+                Sink.Info("fc.vram_mb", chain.Bytes / 1048576.0);
+            }
+            Directory.CreateDirectory(Output);
+            File.WriteAllText(Path.Combine(Output, "field-chain-parity.txt"), string.Join(Environment.NewLine, table.ToArray()) + Environment.NewLine);
+            Sink.Flag("fc.completed", true);
+        }
+
+        // one level of a Tex2DArray RGBAHalf texture read back as floats (slice-major, then rows, 4 channels)
+        private static IEnumerator ReadLevel(RenderTexture rt, int level, int s, Action<float[]> done)
+        {
+            var o = new float[6 * s * s * 4];
+            for (int face = 0; face < 6; face++)
+            {
+                AsyncGPUReadbackRequest r = AsyncGPUReadback.Request(rt, level, 0, s, 0, s, face, 1, TextureFormat.RGBAHalf);
+                while (!r.done) yield return null;
+                if (r.hasError)
+                {
+                    done(null);
+                    yield break;
+                }
+                NativeArray<ushort> d = r.GetData<ushort>();
+                for (int k = 0; k < s * s * 4; k++) o[face * s * s * 4 + k] = Mathf.HalfToFloat(d[k]);
+            }
+            done(o);
+        }
+
+        // 4 096 output texels: 3 072 random, 512 in the gutters, 256 on face edges, the 24 corner neighbourhoods (4 x 4 each, 384), rest random
+        private static List<int[]> Points(int size, int n)
+        {
+            var rng = new System.Random(2049);
+            var pts = new List<int[]>();
+            int gut = FieldChainBake.Gutter;
+            for (int k = 0; k < 3072; k++) pts.Add(new[] { rng.Next(6), rng.Next(size), rng.Next(size) });
+            for (int k = 0; k < 512; k++)
+            {
+                int f = rng.Next(6), along = rng.Next(size), depth = rng.Next(gut), side = rng.Next(4);
+                int i = side == 0 ? depth : side == 1 ? size - 1 - depth : along, j = side == 2 ? depth : side == 3 ? size - 1 - depth : along;
+                pts.Add(new[] { f, i, j });
+            }
+            for (int k = 0; k < 256; k++)
+            {
+                int f = rng.Next(6), along = gut + rng.Next(n), side = rng.Next(4), e = side < 2 ? (side == 0 ? gut : gut + n - 1) : along;
+                pts.Add(side < 2 ? new[] { f, e, along } : new[] { f, along, side == 2 ? gut : gut + n - 1 });
+            }
+            for (int f = 0; f < 6; f++)
+                foreach (int ci in new[] { gut - 2, gut + n - 2 })
+                    foreach (int cj in new[] { gut - 2, gut + n - 2 })
+                        for (int dj = 0; dj < 4; dj++)
+                            for (int di = 0; di < 4; di++)
+                                pts.Add(new[] { f, ci + di, cj + dj });
+            while (pts.Count < 4096) pts.Add(new[] { rng.Next(6), rng.Next(size), rng.Next(size) });
+            return pts;
+        }
+    }
+}
