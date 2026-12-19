@@ -181,6 +181,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // AerialPerspectivePlan.SceneDepthMaxM (the layer pass's rule, PRUEFPROTOKOLL 349: while the body's ground is not drawn only
         // depths within twice the vessels' unload range count); a replay sets the captured frame's value.
         internal float SceneDepthMaxM;
+        // GF4: metres per unit of the attached camera's depth (1: Camera 00; the map view's scaled-space camera: ScaledSpace.ScaleFactor)
+        internal float DepthScale = 1f;
 
         // Camera 00's depth for the merged distance (pass 0) and the copy (pass 4): the global _CameraDepthTexture, or the override.
         private void BindDepth()
@@ -552,15 +554,40 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // upload, then a GPU copy into the slice: 12 frames, 266 / 532 KB each), so no frame uploads the whole 4.8 MB; until the first full
         // upload the level is off (_FsCoarse.x 0). Between two cubes the slices of the old and the new cube may mix for those frames (both
         // valid far levels of neighbouring builds). CoarseOn (the host: S0FieldHost.CoarseLevel) switches the shader's branch.
+        //
+        // GF-PKG-2 item 3 THE W-STATE BLEND (D7 "continuous blend between W states like the O3 blend between keyframes"; D-P21-3 "clouds
+        // move smoothly under warp, a lag is fine, jumps are not"): under time warp every build is a new W state (k20b 20261219-022205:
+        // apply_jump_max .19 of cover in one step at 1 000x). A build marked for the blend (SetCoarse blend: the feed's apply from or into
+        // the warp tier) keeps the cube shown so far as the OLD set (_FsCoarseMapOld / _FsCoarseVertOld; the two sets swap roles, no copy),
+        // uploads the new cube into the other set and, once it is complete, blends old -> new over blendSeconds (the feed's last build time:
+        // the next state is ready about then, so the blend ends as it arrives). The shader shows lerp(old cube, the current field, w) for the
+        // covers and the vertical channels everywhere, the chart included (CloudDensityField.cginc FieldMap / FieldVert): w 0 in the swap
+        // frame (the chart's own detail gives way to the old cube of the same I1 source: the rim difference, < 2/255 in k20b), then a ramp.
+        // A blend runs to its end before the next apply swaps (CoarseBlendBusy holds the feed's swap), so the old set is never rewritten
+        // while drawn.
         internal bool CoarseOn;
-        private Texture2DArray coarseMapTex, coarseVertTex;
+        private Texture2DArray coarseMapTex, coarseVertTex, coarseMapOld, coarseVertOld;
         private Texture2D coarseMapStage, coarseVertStage;
         private I1Input.FieldCoarseCube coarseCube;
         private int coarseVersion = -1, coarseUploaded = -1, coarseStep;
         private bool coarseReady;
+        // the blend: old set drawn, waiting for the upload, its start (real s) and length, the last frame's weight and its step
+        private bool blendOld, blendWaitUpload;
+        private double blendStart = double.NaN, blendSeconds = 1.0;
+        private float blendW = 1f, coarseLiftOld;
+        internal float LastBlendStep { get; private set; }
+        // check F8: the last frame's blend weight while a blend is drawn (NaN otherwise; the warp pass's mid-blend picture)
+        internal float BlendWeightNow { get { return blendOld && !blendWaitUpload ? blendW : float.NaN; } }
+        internal int CoarseBlends { get; private set; }
 
         // the feed's front cube and its version (null: no far level)
         internal void SetCoarse(I1Input.FieldCoarseCube cube, int version)
+        {
+            SetCoarse(cube, version, false, 0.0);
+        }
+
+        // blend: blend from the cube shown into this one over seconds (only with a complete cube shown and the level on)
+        internal void SetCoarse(I1Input.FieldCoarseCube cube, int version, bool blend, double seconds)
         {
             if (version == coarseVersion) return;
             coarseVersion = version;
@@ -569,12 +596,91 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF2/GF3 fix (k20 20261218-235535: two apply frames 21.4 / 21.5 ms over the 20 ms bar): never upload in the frame whose weather
             // swap brought the new cube
             coarseHold = true;
-            if (cube == null) coarseReady = false;
+            if (cube == null)
+            {
+                coarseReady = false;
+                EndBlend();
+                return;
+            }
+            if (blend && CoarseOn && coarseReady && coarseUploaded >= 0 && !blendOld && seconds > 0.0)
+            {
+                Texture2DArray m = coarseMapTex, v = coarseVertTex;
+                coarseMapTex = coarseMapOld;
+                coarseVertTex = coarseVertOld;
+                coarseMapOld = m;
+                coarseVertOld = v;
+                BindCoarseTextures();
+                blendOld = true;
+                blendWaitUpload = true;
+                blendSeconds = seconds;
+                blendSetAt = Time.realtimeSinceStartup;
+                blendW = 0f;
+                coarseLiftOld = coarseLift;
+                CoarseBlends++;
+            }
+            else if (blendOld)
+            {
+                // a new cube while a blend still runs (its hold released): the old set is drawn, so the new cube goes into the current set
+                // in place (slices of two neighbouring states may mix for those frames, as before GF-PKG-2) and the blend ends
+                EndBlend();
+            }
+        }
+
+        // a blend is drawn or waits for its upload: the feed's next swap waits. Never longer than two blend lengths after the blend was set
+        // (a frame path that stops drawing, e.g. the map view, never runs CoarseFrame: the feed must not stall on it)
+        internal bool CoarseBlendBusy
+        {
+            get { return blendOld && CoarseOn && Time.realtimeSinceStartup - blendSetAt < 2.0 * blendSeconds; }
+        }
+
+        private double blendSetAt = double.NegativeInfinity;
+
+        private void EndBlend()
+        {
+            blendOld = false;
+            blendWaitUpload = false;
+            blendStart = double.NaN;
+            blendW = 1f;
+        }
+
+        private void BindCoarseTextures()
+        {
+            foreach (int kern in MapKernels)
+            {
+                cs.SetTexture(kern, "_FsCoarseMap", coarseMapTex);
+                cs.SetTexture(kern, "_FsCoarseVert", coarseVertTex);
+                cs.SetTexture(kern, "_FsCoarseMapOld", coarseMapOld);
+                cs.SetTexture(kern, "_FsCoarseVertOld", coarseVertOld);
+            }
+        }
+
+        // GF-PKG-2 check F9 THE BLEND'S LENGTH: the last build job's seconds, but never under the feed's least time between two builds
+        // (FieldI1FeedCore.MinRebuildRealS: the next state is at least that far away) nor under D7's least blend ([SRC D7 ">= 0.5 s blend
+        // when warp stops"]); a NaN job (none timed yet) counts 0.
+        internal const double MinBlendSeconds = 0.5;
+
+        internal static double BlendLength(double jobSeconds)
+        {
+            double job = double.IsNaN(jobSeconds) ? 0.0 : jobSeconds;
+            return Math.Max(job, Math.Max(I1Input.FieldI1FeedCore.MinRebuildRealS, MinBlendSeconds));
+        }
+
+        // The blend's weight at elapsed real seconds of a blend of length seconds (engine-free; 0 before, 1 from the end on).
+        internal static float BlendWeight(double elapsedS, double seconds)
+        {
+            if (!(seconds > 0.0)) return 1f;
+            return (float)Math.Max(0.0, Math.Min(1.0, elapsedS / seconds));
         }
 
         private bool coarseHold;
+        private float coarseLift;
 
         internal bool CoarseReady { get { return coarseReady; } }
+        // GF-PKG-2 item 2 (the apply records' flags): a cube slice still to upload, a light re-lay filling
+        internal bool CoarseUploadPending { get { return CoarseOn && coarseCube != null && coarseUploaded != coarseVersion; } }
+        internal bool Relaying { get { return lay.Relaying; } }
+        // GF-PKG-2 item 1: the lift of the cube on the GPU (m; the row coarse_lift_m)
+        internal float CoarseLiftM { get { return coarseReady ? coarseLift : float.NaN; } }
         internal int CoarseUploads { get; private set; }
 
         private void BindCoarse()
@@ -584,21 +690,26 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 { name = "S0 field coarse map", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
             coarseVertTex = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBAHalf, false, true)
                 { name = "S0 field coarse vertical", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            // GF-PKG-2 item 3: the second set (the blend's old cube; +4.8 MB)
+            coarseMapOld = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBA32, false, true)
+                { name = "S0 field coarse map (second)", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            coarseVertOld = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBAHalf, false, true)
+                { name = "S0 field coarse vertical (second)", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
             coarseMapStage = new Texture2D(g, g, TextureFormat.RGBA32, false, true) { name = "S0 field coarse map stage" };
             coarseVertStage = new Texture2D(g, g, TextureFormat.RGBAHalf, false, true) { name = "S0 field coarse vertical stage" };
             owned.Add(coarseMapTex);
             owned.Add(coarseVertTex);
+            owned.Add(coarseMapOld);
+            owned.Add(coarseVertOld);
             owned.Add(coarseMapStage);
             owned.Add(coarseVertStage);
-            foreach (int kern in MapKernels)
-            {
-                cs.SetTexture(kern, "_FsCoarseMap", coarseMapTex);
-                cs.SetTexture(kern, "_FsCoarseVert", coarseVertTex);
-            }
+            BindCoarseTextures();
             coarseReady = false;
             coarseUploaded = -1;
             coarseStep = 0;
+            EndBlend();
             cs.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, g));
+            cs.SetVector("_FsCoarseBlend", new Vector4(1f, 0f, 0f, 0f));
         }
 
         // GF3: 1 x 1 x 1 stand-ins of the coarse level's arrays and the level off, for a scene that binds the product compute itself (the
@@ -619,8 +730,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (k < 0) continue;
                 shader.SetTexture(k, "_FsCoarseMap", map);
                 shader.SetTexture(k, "_FsCoarseVert", vert);
+                shader.SetTexture(k, "_FsCoarseMapOld", map);
+                shader.SetTexture(k, "_FsCoarseVertOld", vert);
             }
             shader.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
+            shader.SetVector("_FsCoarseBlend", new Vector4(1f, 0f, 0f, 0f));
+            shader.SetVector("_FsCoarseLift", Vector4.zero);
         }
 
         // One slice of the pending cube per frame (map slices 0..5, then the vertical slices), and the shader's switch.
@@ -652,9 +767,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     coarseUploaded = coarseVersion;
                     coarseReady = true;
                     CoarseUploads++;
+                    // GF-PKG-2 item 1: the far level's lift belongs to the cube on the GPU
+                    coarseLift = coarseCube.MaxLiftM;
+                    // GF-PKG-2 item 3: the new set is complete: the blend's ramp starts
+                    if (blendWaitUpload)
+                    {
+                        blendWaitUpload = false;
+                        blendStart = Time.realtimeSinceStartup;
+                    }
                 }
             }
+            // GF-PKG-2 item 3: the blend's weight this frame and its step since the last frame (the smoothness row's per-frame part)
+            float wPrev = blendW;
+            if (blendOld && !blendWaitUpload) blendW = BlendWeight(Time.realtimeSinceStartup - blendStart, blendSeconds);
+            LastBlendStep = blendOld ? Math.Max(0f, blendW - wPrev) : 0f;
+            bool oldOn = blendOld && CoarseOn;
+            if (blendOld && blendW >= 1f) EndBlend();
+            if (!CoarseOn && blendOld) EndBlend();
             SetCs("_FsCoarse", new Vector4(CoarseOn && coarseReady ? 1f : 0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
+            SetCs("_FsCoarseBlend", new Vector4(oldOn ? blendW : 1f, oldOn ? 1f : 0f, 0f, 0f));
+            float lift = coarseReady ? coarseLift : 0f;
+            if (oldOn) lift = Math.Max(lift, coarseLiftOld);
+            SetCs("_FsCoarseLift", new Vector4(lift, 0f, 0f, 0f));
         }
 
         // S0 P17 THE VERTICAL MAP'S TEXTURE (twin Terrain.FieldVerticalMap; CloudDensityField.cginc _FsVert): RGBAHalf on the weather map's
@@ -1524,6 +1658,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Matrix4x4 p = cam.projectionMatrix;
             float near, far;
             DepthPlanes.FromProjection(p.m22, p.m23, out near, out far);
+            // GF4: the map view's camera draws scaled space: its planes x the scale (DepthScale) give the eye depth in metres; the reversed-Z
+            // depth of an eye depth scaled with both planes is the same value, so pass 1 writes the cloud depth in the camera's own units
+            near *= DepthScale;
+            far *= DepthScale;
             SetComp("_Depth00Range", new Vector4(near, far, 0f, SceneDepthMaxM));
             SetComp("_DepthScaledRange", new Vector4(1f, 2f, (float)MarchCamera.ScaledSpaceFactor, 0f));
         }

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField.Host;
 using UnityEngine;
 
@@ -100,6 +101,11 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "worker_ms_per_frame", (S0FieldHost.GeneratorWorkerMsTotal - w0) / frames);
                     Emit(q + "smooth.applies", S0FieldHost.ApplyJumpCount);
                     Emit(q + "smooth.apply_jump_max", S0FieldHost.ApplyJumpMax);
+                    // GF-PKG-2 item 3: the W-state blend's rows (blended applies, their largest whole step, blends not started, swap waits)
+                    Emit(q + "smooth.blended_applies", S0FieldHost.BlendedApplies);
+                    Emit(q + "smooth.apply_total_max", S0FieldHost.ApplyJumpTotalMax);
+                    Emit(q + "smooth.blend_refused", S0FieldHost.BlendRefused);
+                    Emit(q + "smooth.blend_hold_frames", S0FieldHost.BlendHoldFrames);
                     Row(q + "field_input", S0FieldHost.FieldInput ?? "");
                     // GF-BUGS-1 item 1: the warp tier on the game path (states built since its start, the stride, the field on it)
                     Emit(q + "warp_tier.states", S0FieldHost.WarpTierStates);
@@ -109,6 +115,12 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "warp_tier.builds_shown", S0FieldHost.WarpTierBuildsShown - shown0);
                     Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
                     foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture))) yield return w;
+                    // GF-PKG-2 check F8 (the W-state blend is a cross-fade of covers, D7 "never the average"; recorded deviation): one picture
+                    // at mid-blend (weight .4-.6, waited for at most MidBlendWaitSeconds) to look for ghosting or a cloud-amount dip
+                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.CoarseBlendWeight >= 0.4 && S0FieldHost.CoarseBlendWeight <= 0.6,
+                                 S0Cells.MidBlendWaitSeconds)) yield return w;
+                    Emit(q + "smooth.midblend_w", S0FieldHost.CoarseBlendWeight);
+                    foreach (ProbeWait w in Picture(p, "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "_midblend")) yield return w;
                 }
             }
             finally
@@ -140,6 +152,12 @@ namespace ReDefinition.Atmospheres
             CelestialBody body = GameGlobals.HomeBody;
             double mean = double.NaN, share = double.NaN;
             int pixels = 0;
+            // GF-PKG-2 item 1: the drawable cover over the SAME disc pixels (the cube shown at the ray's point at the layers' middle height,
+            // Cu and deck as a union 1 - (1 - Cu)(1 - deck)) and the loss split into four classes: inside / beyond the chart shown x a type's
+            // top raised above the flat march shell's top by its base offset or not (class index: 2 beyond + 1 raised)
+            var disc = new DiscSums();
+            float[] vert = new float[4];
+            double hard = 0.0, pairs = 0.0;
             if (rt != null && cam != null && body != null)
             {
                 Vector3 c = cam.WorldToScreenPoint(body.position);
@@ -162,12 +180,43 @@ namespace ReDefinition.Atmospheres
                         {
                             double dx = (x + 0.5) / sx - c.x;
                             if (dx * dx + dy * dy > rPx * rPx) continue;
-                            float a = Mathf.HalfToFloat(data[(y * rt.width + x) * 4 + 3]);
-                            if (!(a >= 0f)) a = 0f;
-                            a = Mathf.Min(a, 1f);
+                            float a = Alpha(data, rt.width, x, y);
                             sum += a;
                             if (a >= 0.5f) over++;
                             pixels++;
+                            // hard edges: right and upper neighbour pairs with an opacity step > 0.5 among the pairs with any cloud
+                            if (x + 1 < rt.width && y + 1 < rt.height)
+                            {
+                                float ar = Alpha(data, rt.width, x + 1, y), au = Alpha(data, rt.width, x, y + 1);
+                                if (Mathf.Max(a, ar) > 0.05f)
+                                {
+                                    pairs++;
+                                    if (Mathf.Abs(a - ar) > 0.5f) hard++;
+                                }
+                                if (Mathf.Max(a, au) > 0.05f)
+                                {
+                                    pairs++;
+                                    if (Mathf.Abs(a - au) > 0.5f) hard++;
+                                }
+                            }
+                            // every 2nd pixel per axis: the drawable cover at the ray's point at the layers' middle height
+                            if ((x & 1) == 0 && (y & 1) == 0 && S0FieldHost.LastBodyValid)
+                            {
+                                Ray ray = cam.ScreenPointToRay(new Vector3((float)((x + 0.5) / sx), (float)((y + 0.5) / sy), 0f));
+                                Vector3d o = new Vector3d(ray.origin.x, ray.origin.y, ray.origin.z) - body.position;
+                                Vector3d d = new Vector3d(ray.direction.x, ray.direction.y, ray.direction.z).normalized;
+                                double rr = body.Radius + S0FieldHost.LayerMidM, bq = Vector3d.Dot(o, d), cq = o.sqrMagnitude - rr * rr, disc2 = bq * bq - cq;
+                                if (disc2 >= 0.0)
+                                {
+                                    double t = -bq - System.Math.Sqrt(disc2);
+                                    Vector3d hit = o + d * t + body.position;
+                                    Double3 dir = S0FieldHost.LastBody.Point(new Double3(hit.x, hit.y, hit.z)).Normalized;
+                                    double cu, deck;
+                                    bool inChart, raised;
+                                    if (S0FieldHost.DiscPoint(dir, vert, out cu, out deck, out inChart, out raised))
+                                        disc.Add((inChart ? 0 : 2) + (raised ? 1 : 0), 1.0 - (1.0 - cu) * (1.0 - deck), cu, deck, a);
+                                }
+                            }
                         }
                     }
                     if (pixels > 0)
@@ -180,6 +229,152 @@ namespace ReDefinition.Atmospheres
             Emit(q + "planet.disc_pixels", pixels);
             Emit(q + "planet.realised_mean_opacity", mean);
             Emit(q + "planet.realised_share_a50", share);
+            Emit(q + "planet.hard_edge_share", pairs > 0 ? hard / pairs : double.NaN);
+            double drawable = disc.Drawable(-1), realisedSampled = disc.Realised(-1);
+            Emit(q + "planet.drawable_disc", drawable);
+            Emit(q + "planet.drawable_disc_cu", disc.Cu(-1));
+            Emit(q + "planet.drawable_disc_deck", disc.Deck(-1));
+            Emit(q + "planet.realised_disc_sampled", realisedSampled);
+            Emit(q + "planet.realised_minus_drawable_abs", System.Math.Abs(realisedSampled - drawable));
+            string[] names = { "chart_flat", "chart_raised", "beyond_flat", "beyond_raised" };
+            for (int c = 0; c < 4; c++)
+            {
+                Emit(q + "planet.class." + names[c] + ".share", disc.Share(c));
+                Emit(q + "planet.class." + names[c] + ".drawable", disc.Drawable(c));
+                Emit(q + "planet.class." + names[c] + ".realised", disc.Realised(c));
+            }
+        }
+
+        // GF4 THE MAP VIEW CELL (global-feed DESIGN 4 GF4: "the same field drawn from the map camera ... zoom map -> 300 km without change
+        // at the hand-over"): the pod at the cell's place (300 km), the product's switches; three phases, each a switch settle, one segment
+        // window of CompareFrames frames (fps, field segments), the screen's mean cloud opacity (the accumulation's alpha over every pixel)
+        // and a picture: "flight" (the flight camera), "map" (the map view entered: the same renderer on the map camera; row map_frame 1 =
+        // the last drawn frame was the map camera's), "back" (the map view left at the same pose). The hand-over rows: chart moves and
+        // applies over the map phase and |opacity back - opacity flight| (the same pose, the same field).
+        private IEnumerable<ProbeWait> MapViewCell(S0Cell cell, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            S0FieldHost.CoarseBuild = false;
+            RestoreDefaults();
+            S0FieldHost.MapViewOn = true;
+            foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+            Row(p + "place", "lat " + cell.PlaceLat.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + " lon "
+                             + cell.PlaceLon.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + ", pod "
+                             + cell.PlaceAltM.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m");
+            foreach (ProbeWait w in scenes.Place(cell.Id.Replace('.', '_'), cell.PlaceLat, cell.PlaceLon, cell.PlaceAltM, false, S0Views.CameraDistanceM,
+                         cell.PlacePitchDeg, cell.PlaceHeadingDeg)) yield return w;
+            MarkDraws();
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
+            double[] opacity = new double[3];
+            string[] phases = { "flight", "map", "back" };
+            int moves0 = 0, applies0 = 0;
+            try
+            {
+                for (int k = 0; k < phases.Length; k++)
+                {
+                    string q = p + phases[k] + ".";
+                    if (k == 1)
+                    {
+                        moves0 = S0FieldHost.ChartMoves;
+                        applies0 = S0FieldHost.FieldI1Applies;
+                        MapView.EnterMapView();
+                    }
+                    else if (k == 2) MapView.ExitMapView();
+                    yield return ProbeWait.Seconds(S0Cells.MapViewSwitchSeconds);
+                    Emit(q + "map_frame", S0FieldHost.MapFrame ? 1.0 : 0.0);
+                    var list = new List<G0Window>();
+                    foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;
+                    Segments(q, list);
+                    BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
+                    Summary(q + "frame", frame);
+                    Emit(q + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
+                    FrameTail(q, list);
+                    var holder = new double[1];
+                    foreach (ProbeWait w in ScreenOpacity(holder)) yield return w;
+                    opacity[k] = holder[0];
+                    Emit(q + "screen_opacity", opacity[k]);
+                    if (k == 1)
+                    {
+                        Emit(p + "handover.chart_moves", S0FieldHost.ChartMoves - moves0);
+                        Emit(p + "handover.applies", S0FieldHost.FieldI1Applies - applies0);
+                    }
+                    foreach (ProbeWait w in Picture(p, phases[k])) yield return w;
+                }
+                Emit(p + "handover.opacity_change", System.Math.Abs(opacity[2] - opacity[0]));
+            }
+            finally
+            {
+                if (MapView.MapIsEnabled) MapView.ExitMapView();
+                RestoreDefaults();
+            }
+        }
+
+        // the last drawn frame's mean cloud opacity over the whole accumulation (NaN when it could not be read)
+        private IEnumerable<ProbeWait> ScreenOpacity(double[] into)
+        {
+            into[0] = double.NaN;
+            RenderTexture rt = S0FieldHost.AccumulatedColour;
+            if (rt == null) yield break;
+            UnityEngine.Rendering.AsyncGPUReadbackRequest req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt);
+            double until = Time.realtimeSinceStartup + 5.0;
+            while (!req.done && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+            if (!req.done || req.hasError) yield break;
+            Unity.Collections.NativeArray<ushort> data = req.GetData<ushort>();
+            double sum = 0.0;
+            for (int y = 0; y < rt.height; y++)
+                for (int x = 0; x < rt.width; x++) sum += Alpha(data, rt.width, x, y);
+            into[0] = sum / System.Math.Max(1, rt.width * rt.height);
+        }
+
+        private static float Alpha(Unity.Collections.NativeArray<ushort> data, int width, int x, int y)
+        {
+            float a = Mathf.HalfToFloat(data[(y * width + x) * 4 + 3]);
+            if (!(a >= 0f)) a = 0f;
+            return Mathf.Min(a, 1f);
+        }
+
+        // the disc's sampled pixels per class (index -1: all): count, drawable union, Cu, deck, realised opacity
+        private sealed class DiscSums
+        {
+            private readonly double[] n = new double[4], dr = new double[4], cu = new double[4], dk = new double[4], re = new double[4];
+
+            internal void Add(int c, double drawable, double cuV, double deckV, double realised)
+            {
+                n[c]++;
+                dr[c] += drawable;
+                cu[c] += cuV;
+                dk[c] += deckV;
+                re[c] += realised;
+            }
+
+            private static double Of(double[] v, double[] cnt, int c)
+            {
+                double s = 0.0, k = 0.0;
+                for (int i = 0; i < 4; i++)
+                    if (c < 0 || c == i)
+                    {
+                        s += v[i];
+                        k += cnt[i];
+                    }
+                return k > 0 ? s / k : double.NaN;
+            }
+
+            internal double Drawable(int c) { return Of(dr, n, c); }
+            internal double Cu(int c) { return Of(cu, n, c); }
+            internal double Deck(int c) { return Of(dk, n, c); }
+            internal double Realised(int c) { return Of(re, n, c); }
+
+            internal double Share(int c)
+            {
+                double all = n[0] + n[1] + n[2] + n[3];
+                return all > 0 ? n[c] / all : double.NaN;
+            }
         }
 
         private IEnumerable<ProbeWait> SwitchCompare(S0Cell cell, S0View view, string p)
@@ -232,6 +427,7 @@ namespace ReDefinition.Atmospheres
                         Emit(q + "coarse_ready", S0FieldHost.CoarseReady);
                         Emit(q + "rim_diff_mean", S0FieldHost.CoarseRimDifference);
                         Emit(q + "coarse_build_s", S0FieldHost.CoarseBuildSeconds);
+                        Emit(q + "coarse_lift_m", S0FieldHost.CoarseLiftM);
                         Emit(q + "build_s", S0FieldHost.FieldI1BuildSeconds);
                     }
                     var list = new List<G0Window>();

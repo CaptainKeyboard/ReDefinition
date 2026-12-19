@@ -87,6 +87,16 @@ float3 FieldLocalDir(float3 d)
 Texture2DArray<float4> _FsCoarseMap;     // RGBA8: Cu, deck, 128, 128
 Texture2DArray<float4> _FsCoarseVert;    // RGBAHalf: delta_0, delta_1, h_eff, Delta
 float4 _FsCoarse;                        // x 1 = on, y the rim (m), z N (face texels), w G = N + 2
+// GF-PKG-2 item 3 THE W-STATE BLEND (FieldHostRenderer's coarse section): the cube shown before the last state change and the weight of the
+// current field against it; y 1 = the old cube is drawn: covers and vertical channels are lerp(old cube, current field, x) everywhere
+Texture2DArray<float4> _FsCoarseMapOld;
+Texture2DArray<float4> _FsCoarseVertOld;
+float4 _FsCoarseBlend;                   // x the current field's weight (1: no blend), y 1 = blending
+
+bool FieldCoarseBlending()
+{
+    return _FsCoarse.x > 0.5 && _FsCoarseBlend.y > 0.5 && _FsCoarseBlend.x < 1.0;
+}
 
 // the cube's weight at chart point xy: 0 inside the rect less the rim, 1 outside the rect, linear in the distance to the rect's edge
 float FieldCoarseWeight(float2 xy)
@@ -144,8 +154,15 @@ float4 FieldMap(float2 xy)
     if (_FsCoarse.x > 0.5)
     {
         float wc = FieldCoarseWeight(xy);
+        bool blend = FieldCoarseBlending();
         [branch]
-        if (wc > 0.0) m = lerp(m, _FsCoarseMap.SampleLevel(fs_linear_clamp_sampler, FieldCoarseUvw(FieldChartDir(xy)), 0), wc);
+        if (wc > 0.0 || blend)
+        {
+            float3 uvw = FieldCoarseUvw(FieldChartDir(xy));
+            if (wc > 0.0) m = lerp(m, _FsCoarseMap.SampleLevel(fs_linear_clamp_sampler, uvw, 0), wc);
+            // GF-PKG-2 item 3: the covers from the old cube toward the current field (the warp channels stay the current ones)
+            if (blend) m.xy = lerp(_FsCoarseMapOld.SampleLevel(fs_linear_clamp_sampler, uvw, 0).xy, m.xy, _FsCoarseBlend.x);
+        }
     }
     return m;
 }
@@ -183,8 +200,16 @@ float4 FieldVert(float2 xy)
         if (_FsCoarse.x > 0.5)
         {
             float wc = FieldCoarseWeight(xy);
+            bool blend = FieldCoarseBlending();
             [branch]
-            if (wc > 0.0) v = lerp(v, _FsCoarseVert.SampleLevel(fs_linear_clamp_sampler, FieldCoarseUvw(FieldChartDir(xy)), 0), wc);
+            if (wc > 0.0 || blend)
+            {
+                float3 uvw = FieldCoarseUvw(FieldChartDir(xy));
+                if (wc > 0.0) v = lerp(v, _FsCoarseVert.SampleLevel(fs_linear_clamp_sampler, uvw, 0), wc);
+                // GF-PKG-2 item 3: the W-state blend of the weather's vertical channels only (check F2: delta_0, delta_1; h_eff and Delta
+                // are terrain, the same in both states, and keep the chart's own texels)
+                if (blend) v.xy = lerp(_FsCoarseVertOld.SampleLevel(fs_linear_clamp_sampler, uvw, 0).xy, v.xy, _FsCoarseBlend.x);
+            }
         }
     }
     return v;
@@ -197,11 +222,25 @@ Texture2D<float> _FsLift;
 float4 _FsLiftInfo;
 #define FS_LIFT_WALK 32                  // twin FieldRayMarch.LiftWalk
 
+// GF-PKG-2 item 1 THE FAR LEVEL'S LIFT (twin FieldCoarseCube.PrepareLift; D-GF-3's recorded defect): _FsCoarseLift.x the cube's largest
+// lift (m), the lift of every point the cube draws (FieldCoarseWeight > 0; the chart's tiles clamp to its edge and say nothing there), so
+// the march segment beyond the chart reaches the raised cloud's top instead of cutting it at the flat shell
+float4 _FsCoarseLift;
+
 float FieldLiftAt(float2 xy)
 {
     int2 n = int2(_FsLiftInfo.yz + 0.5);
     int2 tc = clamp((int2)floor((xy - _FsMapRect.xy) / _FsLiftInfo.x), int2(0, 0), n - 1);
-    return _FsLift.Load(int3(tc, 0));
+    float l = _FsLiftInfo.w > 0.0 ? _FsLift.Load(int3(tc, 0)) : 0.0;
+    [branch]
+    if (_FsCoarse.x > 0.5 && _FsCoarseLift.x > 0.0 && (FieldCoarseWeight(xy) > 0.0 || FieldCoarseBlending())) l = max(l, _FsCoarseLift.x);
+    return l;
+}
+
+// the largest lift anywhere (the chart's tiles, the far level's)
+float FieldLiftMax()
+{
+    return max(_FsLiftInfo.w, _FsCoarse.x > 0.5 ? _FsCoarseLift.x : 0.0);
 }
 
 // THE MARCH SEGMENT OVER LIFTED TILES (twin FieldRayMarch.ShellLift): the march shell stays the flat layer's (a0, a1 its top sphere's
@@ -215,8 +254,8 @@ bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out flo
     e0 = a0;
     e1 = a1;
     [branch]
-    if (!(_FsVertInfo.x > 0.5) || !(_FsLiftInfo.w > 0.0)) return hitFlat;
-    float r = _MarchShellR.x, c = _MarchShellC.x, lm = _FsLiftInfo.w;
+    if (!(_FsVertInfo.x > 0.5) || !(FieldLiftMax() > 0.0)) return hitFlat;
+    float r = _MarchShellR.x, c = _MarchShellC.x, lm = FieldLiftMax();
     float x0, x1;
     if (!MarchSphere(d, b, r + lm, c - lm * (2.0 * r + lm), x0, x1) || x1 < 0.0) return hitFlat;
     bool flatOk = hitFlat && a1 >= 0.0;

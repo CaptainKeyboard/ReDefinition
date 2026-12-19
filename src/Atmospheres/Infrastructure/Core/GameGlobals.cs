@@ -64,6 +64,31 @@ namespace ReDefinition.Atmospheres
             return null;
         }
 
+        // GF4 (global-feed DESIGN 2.4 "Map view / TS (G2): same march from the map/planetarium camera, pose in body metres (scaled x
+        // ScaleFactor)"): the map view's camera (the planetarium camera that draws scaled space) while the map view is on, else null.
+        internal static UnityEngine.Camera MapCamera
+        {
+            get { return Present && MapView.MapIsEnabled && PlanetariumCamera.fetch != null ? PlanetariumCamera.Camera : null; }
+        }
+
+        // A scaled-space position in the game's world (local) frame (ScaledSpace.ScaledToLocalSpace: x ScaleFactor about the scene origin).
+        internal static Vector3d ScaledToWorld(Vector3d scaled)
+        {
+            return ScaledSpace.ScaledToLocalSpace(scaled);
+        }
+
+        // The scaled space's metres per unit (ScaledSpace.ScaleFactor).
+        internal static double ScaledFactor
+        {
+            get { return ScaledSpace.ScaleFactor; }
+        }
+
+        // The time warp's current rate (1 without a TimeWarp object).
+        internal static float WarpRate
+        {
+            get { return TimeWarp.fetch != null ? TimeWarp.CurrentRate : 1f; }
+        }
+
         // The sun (body 0), or null.
         internal static CelestialBody Sun
         {

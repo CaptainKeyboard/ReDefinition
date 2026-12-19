@@ -112,14 +112,25 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double GeneratorWorkerMsTotal { get; private set; }
         // D-OPT-1 THE SMOOTHNESS ROW: same-chart applies since ResetApplyJumps and the largest mean |cover change| of one (the field's only
         // step between frames; between applies the map holds still)
+        // GF-PKG-2 item 3: ApplyJumpMax is the largest change in ONE FRAME: an unblended apply's whole step, a blended apply's step times
+        // each frame's weight step; beside it the blended applies, their largest whole step (spread over the blend), the blends the renderer
+        // could not start (their whole step counts in ApplyJumpMax) and the frames the swap waited for a running blend
         internal static int ApplyJumpCount { get; private set; }
         internal static double ApplyJumpMax { get; private set; } = double.NaN;
+        internal static int BlendedApplies { get; private set; }
+        internal static double ApplyJumpTotalMax { get; private set; } = double.NaN;
+        internal static int BlendRefused { get; private set; }
+        internal static int BlendHoldFrames { get; private set; }
         private int lastApplyJumps;
 
         internal static void ResetApplyJumps()
         {
             ApplyJumpCount = 0;
             ApplyJumpMax = double.NaN;
+            BlendedApplies = 0;
+            ApplyJumpTotalMax = double.NaN;
+            BlendRefused = 0;
+            BlendHoldFrames = 0;
         }
 
         private void RunGenerator()
@@ -516,12 +527,34 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
         }
 
+        // GF-PKG-2 item 2: the field's work in a frame besides the apply (written into the apply records; space-separated): swap (the staged
+        // set swapped in), update (a one-frame upload), move (a chart move applied), fade (a re-anchor cross-fade drawn), blend (the W-state
+        // blend drawn), relay (a light re-lay filling), coarse_upload (a cube slice pending upload), warp (time warp above 1x); "probe" is
+        // added for the frames the test DLL marks as its own work (ProbeActionUntilFrame: pictures)
+        internal static volatile int ProbeActionUntilFrame = int.MinValue;
+        private string lastFrameFlags = "";
+
+        private string FrameFlags(FieldI1Feed.ApplyStep step)
+        {
+            var b = new System.Text.StringBuilder();
+            if (step == FieldI1Feed.ApplyStep.Swapped) b.Append(" swap");
+            if (step == FieldI1Feed.ApplyStep.Updated) b.Append(" update");
+            if (prevMove) b.Append(" move");
+            if (renderer.Fading) b.Append(" fade");
+            if (renderer.CoarseBlendBusy) b.Append(" blend");
+            if (renderer.Relaying) b.Append(" relay");
+            if (renderer.CoarseUploadPending) b.Append(" coarse_upload");
+            if (GameGlobals.WarpRate > 1f) b.Append(" warp");
+            if (Time.frameCount <= ProbeActionUntilFrame) b.Append(" probe");
+            return b.ToString();
+        }
+
         private void MeasureApplyFrames()
         {
             if (!prevApplied && !prevAfter && !prevStaged) return;
             double ms = Time.unscaledDeltaTime * 1000.0;
             bool over = ms > S0ApplyLog.FloorMs;
-            ApplyLog.FrameLength(ms);
+            ApplyLog.FrameLength(ms, lastFrameFlags + (Time.frameCount - 1 <= ProbeActionUntilFrame ? " probe" : ""));
             if (prevStaged)
             {
                 FieldI1StageFramesMeasured++;
@@ -564,7 +597,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 FieldReadsWarpTier = feed.ShowsWarpTier;
                 WarpTierBuildsShown = carriedWarpBuilds + feed.WarpBuildsShown;
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
-                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
+                // GF-PKG-2 item 3: the swap waits while the W-state blend runs
+                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, renderer.CoarseBlendBusy);
+                // check F10: only the frames a ready change really waited
+                if (step == FieldI1Feed.ApplyStep.Held)
+                {
+                    BlendHoldFrames++;
+                    step = FieldI1Feed.ApplyStep.None;
+                }
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
                 lastFollowLogMs = 0.0;
                 long tf0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -582,8 +622,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 {
                     lastApplyJumps = feed.ApplyJumps;
                     ApplyJumpCount++;
-                    ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
+                    // GF-PKG-2 item 3: a blended apply's step is spread over the blend (counted per frame below); the swap frame itself
+                    // changes nothing of the covers (the blend starts at the old cube)
+                    if (!feed.LastApplyBlended) ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
+                    else
+                    {
+                        BlendedApplies++;
+                        ApplyJumpTotalMax = Max(ApplyJumpTotalMax, feed.LastApplyJump);
+                        // check F12: the swap frame's own step (the old chart's detail -> the old cube) counts as one frame's change
+                        if (!double.IsNaN(feed.LastSwapStep)) ApplyJumpMax = Max(ApplyJumpMax, feed.LastSwapStep);
+                    }
                 }
+                // the per-frame part of a blend: the cube step times this frame's weight step (the renderer's last CoarseFrame)
+                if (feed.LastApplyBlended && renderer.LastBlendStep > 0f && !double.IsNaN(feed.LastApplyJump))
+                    ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump * renderer.LastBlendStep);
                 ChartMoveBuilds = feed.Core.MoveBuilds;
                 ChartSettled = feed.Core.Shown != FieldI1Shown.Generator || (feed.Target == null || ReferenceEquals(feed.Target, feed.Applied)) && !renderer.Staging && renderer.Laid;
                 if (step == FieldI1Feed.ApplyStep.Staged)
@@ -597,11 +649,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
                     if (feed.Source == WeatherStateSource.Generator)
                     {
-                        ApplyLog.Applied(StopwatchSeconds(), weatherUt, Time.unscaledDeltaTime * 1000.0, feed.LastApplyMs, Time.frameCount);
+                        ApplyLog.Applied(StopwatchSeconds(), weatherUt, Time.unscaledDeltaTime * 1000.0, feed.LastApplyMs, Time.frameCount, FrameFlags(step));
                         FieldI1ApplyCpuMsMax = Max(FieldI1ApplyCpuMsMax, feed.LastApplyMs);
                         prevApplied = true;
                     }
                 }
+                // GF-PKG-2 item 2: the flags of the frame after an apply (no string in any other frame)
+                lastFrameFlags = prevAfter ? FrameFlags(step) : "";
             }
             catch (Exception e)
             {
@@ -766,6 +820,48 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double CoarseGlobalCu { get; private set; } = double.NaN;
         internal static double CoarseGlobalDeck { get; private set; } = double.NaN;
         internal static RenderTexture AccumulatedColour { get; private set; }
+        // GF-PKG-2 item 1 (k20b 20261219-022205 V8: realised .14 against the body-wide drawable .46): the state the probe's disc rows read
+        // to give the drawable cover over the SAME disc pixels and to split the loss (the cube shown, the last pose's body frame, the chart
+        // shown and its rect, the flat march shell's top, the types' tops, the layers' middle height)
+        private int shownCoarseVersion = -1;
+        // GF4: the field drawn from the map view's camera (default on; the test DLL's map cell may switch it off for its comparison) and
+        // whether the last drawn frame was a map-view frame
+        internal static volatile bool MapViewOn = true;
+        internal static bool MapFrame { get; private set; }
+        internal static FieldCoarseCube ShownCube { get; private set; }
+        internal static double CoarseLiftM { get; private set; } = double.NaN;
+        // GF-PKG-2 check F8: the W-state blend's weight of the last drawn frame (NaN: no blend drawn)
+        internal static double CoarseBlendWeight { get; private set; } = double.NaN;
+        internal static BodyFrame LastBody { get; private set; }
+        internal static bool LastBodyValid { get; private set; }
+        internal static PlaceFrame ShownPlace { get; private set; }
+        internal static readonly double[] ShownRect = new double[4];
+        internal static double FlatTopM { get; private set; } = double.NaN;
+        internal static readonly double[] TypeTopM = { double.NaN, double.NaN };
+        internal static double LayerMidM { get; private set; } = double.NaN;
+
+        // One disc point (a body-frame direction): the cube's drawable covers there, whether the chart shown holds it, and whether a type's
+        // top raised by its base offset (delta_t) lies above the flat march shell's top (the part beyond the chart has no lift tiles).
+        internal static bool DiscPoint(Double3 bodyDir, float[] vert, out double cu, out double deck, out bool inChart, out bool raised)
+        {
+            cu = deck = 0.0;
+            inChart = raised = false;
+            FieldCoarseCube c = ShownCube;
+            if (c == null) return false;
+            c.SampleMap(bodyDir, out cu, out deck);
+            c.SampleVert(bodyDir, vert);
+            double[] tops = TypeTopM;
+            if (tops != null) raised = (cu > 0.0 && tops[0] + vert[0] > FlatTopM) || (deck > 0.0 && tops[1] + vert[1] > FlatTopM);
+            PlaceFrame p = ShownPlace;
+            double[] r = ShownRect;
+            if (p != null && r != null)
+            {
+                double x, y;
+                p.ChartOf(bodyDir, out x, out y);
+                inChart = x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+            }
+            return true;
+        }
 
         // the star the field is lit by (GameGlobals.StarOf of the home body; D-LIGHT-SRC-1)
         internal static string StarName { get; private set; } = "";
@@ -1324,14 +1420,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // Camera 00's pre-cull: the pose of the frame that is about to render.
         private void PreCull(Camera cam)
         {
-            Camera main = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            // GF4 THE MAP VIEW (global-feed DESIGN 2.4 / 4 GF4; R2 answered in code): with the map view on, Camera 00 does not render and the
+            // map's planetarium camera draws scaled space; the SAME renderer attaches to it (FieldHostRenderer.Frame attaches to the camera
+            // it is given; no second renderer): its pose in body metres from the scaled position (GameGlobals.ScaledToWorld), its own depth
+            // read as the scene depth with the scaled projection's planes x ScaleFactor (FieldHostRenderer.DepthScale; reversed-Z depth is
+            // invariant under scaling eye depth, near and far together, so the cloud depth written back is in the map camera's units), the
+            // body's sphere ends every ray as in flight (Composite pass 0)
+            Camera mapCam = GameGlobals.MapCamera;
+            bool mapMode = mapCam != null;
+            Camera main = mapMode ? mapCam : FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
             if (cam == null || cam != main || renderer == null) return;
             long tp0 = System.Diagnostics.Stopwatch.GetTimestamp();
             bool moveFrame = prevMove;
             try
             {
                 CelestialBody active = FlightGlobals.currentMainBody;
-                bool homeBody = active != null && active == home && !MapView.MapIsEnabled;
+                bool homeBody = active != null && active == home && (mapMode ? MapViewOn : true);
+                MapFrame = mapMode && homeBody;
+                renderer.DepthScale = mapMode ? (float)GameGlobals.ScaledFactor : 1f;
                 if (!enabled || !homeBody || !RendererGate(home))
                 {
                     LastPasses = renderer.Frame(null, null, false, false);
@@ -1356,7 +1462,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 var pose = new HostPose
                 {
-                    CameraWorld = D(t.position),
+                    CameraWorld = mapMode ? D(GameGlobals.ScaledToWorld(t.position)) : D(t.position),
                     ForwardWorld = D(t.forward),
                     UpWorld = D(t.up),
                     RightWorld = D(t.right),
@@ -1375,9 +1481,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // drawn over the whole shell: the off state's stretched blocks in k20b 20261219-005257 v8)
                 frameCore.WideBound = WideBound || CoarseLevel && renderer.CoarseReady;
                 renderer.CoarseOn = CoarseLevel;
-                if (feed != null) renderer.SetCoarse(feed.Coarse, feed.CoarseVersion);
+                if (feed != null)
+                {
+                    // GF-PKG-2 item 3: the W-state blend for a cube the feed marked (its length: the last build job's seconds)
+                    bool blend = feed.BlendVersion == feed.CoarseVersion;
+                    int blendsBefore = renderer.CoarseBlends;
+                    bool fresh = feed.CoarseVersion != shownCoarseVersion;
+                    shownCoarseVersion = feed.CoarseVersion;
+                    renderer.SetCoarse(feed.Coarse, feed.CoarseVersion, blend, FieldHostRenderer.BlendLength(feed.LastJobSeconds));
+                    if (fresh && blend && renderer.CoarseBlends == blendsBefore)
+                    {
+                        BlendRefused++;
+                        ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
+                    }
+                }
                 else renderer.SetCoarse(null, -2);
                 CoarseReady = renderer.CoarseReady;
+                CoarseLiftM = renderer.CoarseLiftM;
+                CoarseBlendWeight = renderer.BlendWeightNow;
                 CoarseRimDifference = feed != null ? feed.CoarseRimDifference : double.NaN;
                 CoarseBuildSeconds = feed != null ? feed.CoarseBuildSeconds : double.NaN;
                 FieldCoarseCube cube = feed != null ? feed.Coarse : null;
@@ -1385,8 +1506,30 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 CoarseGlobalS0 = cube != null ? cube.GlobalS0 : double.NaN;
                 CoarseGlobalCu = cube != null ? cube.GlobalCu : double.NaN;
                 CoarseGlobalDeck = cube != null ? cube.GlobalDeck : double.NaN;
+                // GF-PKG-2 item 1: what the disc rows read (the cube shown, the body frame, the chart shown and its rect)
+                ShownCube = cube;
+                LastBody = pose.Body;
+                LastBodyValid = true;
+                ShownPlace = feed != null && feed.Applied != null && !feed.Applied.Stub ? feed.Applied.Place : null;
+                ReDefinition.Atmospheres.DensityField.Stub.FieldWeatherMap sm = field.Map;
+                // check F6: fixed arrays, filled in place (no per-frame allocation)
+                ShownRect[0] = sm.OriginXM;
+                ShownRect[1] = sm.OriginYM;
+                ShownRect[2] = sm.OriginXM + sm.Nx * (double)sm.TexelM;
+                ShownRect[3] = sm.OriginYM + sm.Ny * (double)sm.TexelM;
+                FlatTopM = Math.Max(field.Types[0].TopM, field.Types[1].TopM);
+                TypeTopM[0] = field.Types[0].TopM;
+                TypeTopM[1] = field.Types[1].TopM;
+                LayerMidM = 0.5 * (Math.Min(field.Types[0].BaseM, field.Types[1].BaseM) + FlatTopM);
                 HostFrame f = frameCore.Step(pose);
-                NadirOf(pose, f);
+                // GF4 (DESIGN 2.4 "the chart keeps following the active vessel's nadir"; check F4): in the map view the chart follows the
+                // active vessel's nadir (its body-frame position), not the map camera's
+                if (!mapMode) NadirOf(pose, f, f.Camera.Position);
+                else
+                {
+                    Vessel v = GameGlobals.ActiveVessel;
+                    if (v != null) NadirOf(pose, f, pose.Body.Point(D(v.GetWorldPos3D())));
+                }
                 Action<HostPose, HostFrame> tap = PoseTap;
                 if (tap != null) tap(pose, f);
                 LastRightAgreement = f.RightAgreement;
@@ -1406,7 +1549,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     return;
                 }
                 renderer.SetTime(pose.RenderUt);
+                // GF4: in the map view every depth of the map camera counts (its planet is the scaled body)
                 renderer.SceneDepthMaxM = DepthMaxM(home);
+                if (mapMode) renderer.SceneDepthMaxM = 0f;
                 LastPasses = renderer.Frame(cam, f, true, true);
                 if (FieldHostPlan.TouchesScreen(LastPasses))
                 {
@@ -1433,9 +1578,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // GF1: the camera's nadir and the active vessel's surface velocity in the body frame (the next frame's target chart) and the nadir's
         // place in the chart shown (rows; the warp row's frames outside the rect).
-        private void NadirOf(HostPose pose, HostFrame f)
+        // GF4: at is the body-frame point whose nadir the chart follows (the camera in flight, the active vessel in the map view)
+        private void NadirOf(HostPose pose, HostFrame f, Double3 at)
         {
-            Double3 cam = f.Camera.Position;
+            Double3 cam = at;
             if (!(cam.Length > 0.0)) return;
             lastNadir = cam.Normalized;
             TrackVelocity(pose);
