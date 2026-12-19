@@ -140,7 +140,12 @@ float MarchSceneDistance(uint2 pixel, float3 d, float b, float merged)
     float hP = e / (sqrt(max(rB * rB + e, 0.0)) + rB);
     if (hP > _MarchShellR.y - rB) return merged;
     if (MarchSphere(d, b, rB + hP, _MarchShellC.z - hP * (2.0 * rB + hP), t0, t1) && t1 > 0.0) return t0 > 0.0 ? t0 : t1;
-    return MARCH_FAR;
+    // gf-pkg-6 code check F1: the jittered ray never comes down to P's altitude. Only a point ON the body sphere (a limb pixel whose
+    // jittered ray passes over the limb) lets the ray go on to space; any raised point (a wing, a building near the horizon line) ends
+    // the ray at its lowest point and no earlier than the merged distance, so no cloud is marched behind solid geometry.
+    // [CLAUDE] 50 m: above the altitude error of the stable form at 5 000 km (~5-30 m, GF-PKG-6-CODE-CHECK), below KSC buildings
+    if (hP < 50.0) return MARCH_FAR;
+    return max(merged, -b);
 }
 
 MarchOut MarchPixel(uint2 pixel, float mergedDistance)
