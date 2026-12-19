@@ -189,6 +189,32 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.AreEqual(1.0, p.Body.WorldHandedness);
         }
 
+        [TestMethod]
+        public void ThePictureRowReadsTheSunUnderTheCentrePixelOfTheCapturedFrame()
+        {
+            // gf-pkg-6 item 2: a map camera at 3 radii on the star's side looking at the body: 90 deg under the centre pixel; the same pose
+            // with the star behind the body: -90; a camera looking past the body: the limb's closest point (hit 0); a frame not drawn: NaN
+            double r = 600000.0;
+            var dir = new Double3(0.3, -0.8, 0.52).Normalized;
+            Func<Double3, Double3, Double3, HostPose> pose = (cam, fwd, sun) => new HostPose
+            {
+                CameraWorld = B + cam, ForwardWorld = fwd, UpWorld = new Double3(0, 0, 1), RightWorld = Double3.Cross(new Double3(0, 0, 1), fwd), SunWorld = B + sun,
+                Body = BodyFrame.FromSurfacePoints(B, B + new Double3(r, 0, 0), B + new Double3(0, r, 0), B + new Double3(0, 0, r)),
+            };
+            double hit;
+            S0FieldHost.PictureCentreRow(pose(dir * (3.0 * r), dir * -1.0, dir * 1.5e11), r, 1001);
+            S0FieldHost.PictureCentreRow(pose(dir * (3.0 * r), dir * -1.0, dir * -1.5e11), r, 1002);
+            Double3 side = Double3.Cross(dir, new Double3(0, 0, 1)).Normalized;
+            S0FieldHost.PictureCentreRow(pose(dir * (3.0 * r), side, dir * 1.5e11), r, 1003);
+            Assert.AreEqual(90.0, S0FieldHost.PictureCentreSunDeg(1001, out hit), 1e-6, "lit side");
+            Assert.AreEqual(1.0, hit);
+            Assert.AreEqual(-90.0, S0FieldHost.PictureCentreSunDeg(1002, out hit), 1e-6, "night side");
+            Assert.AreEqual(90.0, S0FieldHost.PictureCentreSunDeg(1003, out hit), 1e-6, "past the body: the closest point lies under the camera");
+            Assert.AreEqual(0.0, hit);
+            Assert.IsTrue(double.IsNaN(S0FieldHost.PictureCentreSunDeg(1004, out hit)), "a frame not drawn");
+            Assert.IsTrue(double.IsNaN(S0FieldHost.PictureCentreSunDeg(1001 + S0FieldHost.PictureFrames, out hit)), "an older frame's slot");
+        }
+
         // FieldLightVolume.ShellRange of a stub-like field: the volume's z range (the schedule only lays windows; values as the field's)
         private const float Zb = 400f, Zt = 1300f;
 

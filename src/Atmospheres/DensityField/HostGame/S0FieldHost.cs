@@ -1010,6 +1010,43 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return Math.Asin(Math.Max(-1.0, Math.Min(1.0, Double3.Dot(sun, up.Normalized)))) * 180.0 / Math.PI;
         }
 
+        // gf-pkg-6 item 2 WHAT THE PICTURE SHOWS (GF-PKG-4 code check F6; k20b x100000 rows 8.2 / 90 / -15.35): the star's elevation at the body
+        // point under the drawn camera's CENTRE PIXEL (its forward ray's first hit on the body's sphere; a ray that misses takes the point under
+        // its closest approach, flagged by a hit 0), from the pose of the frame being drawn (PreCull: the scaled camera after every LateUpdate,
+        // the same world as the field's march). The probe's own read in its tick combined the map camera's scaled position of the LAST
+        // LateUpdate with this frame's world positions; between the two the floating origin moved with the vessel's rails travel of the
+        // frame's fixed steps (2 000 s of game time per step at 100 000x, ~40 % of a 660 km orbit, a ~2 300 km shift against the camera's
+        // 1 800 km offset), so the old row read any elevation at 100 000x (~10 deg off at 10 000x, ~1 deg at 1 000x). Kept per frame for the
+        // last PictureFrames frames, so the probe reads the value of the frame its capture was taken in (PictureCentreSunDeg(frame)).
+        internal const int PictureFrames = 16;
+        private static readonly int[] pictureFrame = new int[PictureFrames];
+        private static readonly double[] pictureSunDeg = new double[PictureFrames], pictureHit = new double[PictureFrames];
+
+        internal static void PictureCentreRow(HostPose pose, double radiusM, int frame)
+        {
+            Double3 o = pose.Body.Point(pose.CameraWorld), d = pose.Body.Direction(pose.ForwardWorld).Normalized;
+            Double3 s = pose.Body.Direction(pose.SunWorld - pose.Body.Origin).Normalized;
+            double b = Double3.Dot(o, d), c = Double3.Dot(o, o) - radiusM * radiusM, disc = b * b - c;
+            bool hit = disc >= 0.0 && -b - Math.Sqrt(Math.Max(disc, 0.0)) > 0.0;
+            Double3 p = hit ? o + d * (-b - Math.Sqrt(disc)) : o - d * b;
+            int k = frame % PictureFrames;
+            if (k < 0) k += PictureFrames;
+            pictureFrame[k] = frame;
+            pictureSunDeg[k] = p.Length > 0.0 ? ElevationDeg(s, p) : double.NaN;
+            pictureHit[k] = hit ? 1.0 : 0.0;
+        }
+
+        // the centre pixel's star elevation (deg) of the frame drawn at Time.frameCount == frame (NaN when that frame was not drawn or is
+        // older than PictureFrames), and whether its centre ray hit the body
+        internal static double PictureCentreSunDeg(int frame, out double hit)
+        {
+            int k = frame % PictureFrames;
+            if (k < 0) k += PictureFrames;
+            bool ok = pictureFrame[k] == frame;
+            hit = ok ? pictureHit[k] : double.NaN;
+            return ok ? pictureSunDeg[k] : double.NaN;
+        }
+
         // GF2: the fade frames' lengths, read one frame later (as MeasureMoveFrames)
         private void MeasureFadeFrames()
         {
@@ -1770,6 +1807,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 FadeActive = renderer.Fading;
                 FadeProgress = renderer.FadeProgress;
                 SunRows(pose, f);
+                // gf-pkg-6 item 2: the centre pixel's star elevation of this drawn frame (the warp and map pictures' lit-side rows)
+                PictureCentreRow(pose, home.Radius, Time.frameCount);
                 frameFailures = 0;
                 if (moveFrame) MovePreCullMsMax = Max(MovePreCullMsMax, (System.Diagnostics.Stopwatch.GetTimestamp() - tp0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             }

@@ -116,6 +116,33 @@ void MarchQuietUpdate(inout MarchLoop L, float md, float delta)
 // the pixel and the accumulated colour is the pixel's area mean (the cause fix of the static far speckle, FS7-CHECK 4).
 float4 _MarchJitter;
 
+// gf-pkg-6 item 1 THE JITTERED RAY'S OWN SCENE DISTANCE. The merged distance (Composite pass 0) belongs to the pixel's CENTRE ray; the
+// march's ray is jittered by up to half a pixel (_MarchJitter). Where the centre ray's scene point P lies at or below the shell's bottom
+// (the ground under the layers: the body sphere, the scaled planet, terrain), the jittered ray ends at its own first crossing of the sphere
+// through P (P's altitude carried; exact for the body sphere): before the crossing such a ray is above P's altitude, after it below the
+// layers, so the layers' part of the ray is the jittered ray's own. A point inside or above the shell (a vessel, a peak in the cloud) keeps
+// the merged distance; with no geometry the jittered ray still ends at the body sphere. Without this the jittered ray ended at the centre
+// ray's ground distance: at 5 000 km half a pixel is ~2.4 km across the ground, so the half of the disc whose jitter pointed inward lost
+// the layers' lower part (weather player V8: realised .18-.39 over the 32-frame jitter cycle at fixed inputs, .585 with the jitter off).
+float MarchSceneDistance(uint2 pixel, float3 d, float b, float merged)
+{
+    float rB = _MarchShellR.z;
+    float t0, t1;
+    if (!(merged < 0.5 * MARCH_FAR))
+    {
+        if (MarchSphere(d, b, rB, _MarchShellC.z, t0, t1) && t1 > 0.0) return t0 > 0.0 ? t0 : t1;
+        return merged;
+    }
+    float3 dc = MarchRay(float2(pixel) + 0.5);
+    float bc = MarchB(dc);
+    // |P|^2 - R^2 = (|o|^2 - R^2) + t (2 b + t) with c_R from the CPU in double; P's altitude in the stable form
+    float e = _MarchShellC.z + merged * (2.0 * bc + merged);
+    float hP = e / (sqrt(max(rB * rB + e, 0.0)) + rB);
+    if (hP > _MarchShellR.y - rB) return merged;
+    if (MarchSphere(d, b, rB + hP, _MarchShellC.z - hP * (2.0 * rB + hP), t0, t1) && t1 > 0.0) return t0 > 0.0 ? t0 : t1;
+    return MARCH_FAR;
+}
+
 MarchOut MarchPixel(uint2 pixel, float mergedDistance)
 {
     MarchOut o;
@@ -130,6 +157,8 @@ MarchOut MarchPixel(uint2 pixel, float mergedDistance)
 
     float3 d = MarchRay(float2(pixel) + 0.5 + _MarchJitter.xy);
     float b = MarchB(d);
+    // gf-pkg-6 item 1: the scene distance of this (jittered) ray, not of the pixel's centre ray
+    mergedDistance = MarchSceneDistance(pixel, d, b, mergedDistance);
     float a0, a1;
 #if defined(MARCH_SHELL_LIFT)
     // an includer's lifted shell top (S0 P17: the field over lifted tiles, CloudDensityField.cginc FieldShellLift): the segment's start and
@@ -248,6 +277,8 @@ bool MarchRayStart(uint2 pixel, float mergedDistance, out float3 d, out float b,
     s2B = 0.0;
     d = MarchRay(float2(pixel) + 0.5 + _MarchJitter.xy);
     b = MarchB(d);
+    // gf-pkg-6 item 1: the scene distance of this (jittered) ray, not of the pixel's centre ray
+    mergedDistance = MarchSceneDistance(pixel, d, b, mergedDistance);
     float a0, a1;
 #if defined(MARCH_SHELL_LIFT)
     // an includer's lifted shell top (S0 P17: the field over lifted tiles, CloudDensityField.cginc FieldShellLift): the segment's start and

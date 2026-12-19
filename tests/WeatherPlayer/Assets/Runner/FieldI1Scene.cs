@@ -243,7 +243,27 @@ namespace ReDefinition.WeatherPlayer
                               + " (field - S0 " + Fs(cpu - band.I1S0) + "; P3-v4 2.4 bar 0.02 abs, judged in T5 / P22)");
                 }
 
+                // ---- gf-pkg-6 item 1 THE V8 REPRODUCTION (-fiV8 n; 0 = off): the in-game V8 pose (5 000 km nadir, the coarse far level on,
+                // the shell-wide bound) at fixed inputs, frame by frame; with it the S0 views are skipped (the cell is its own run)
+                int v8Frames = (int)Math.Max(0, ArgD("-fiV8", 0));
+                if (v8Frames > 0)
+                {
+                    IEnumerator v8 = V8Cell(feed, host, t, renderer, core, place, field, weatherUt, renderUt, v8Frames, table);
+                    while (v8.MoveNext()) yield return v8.Current;
+                }
+                // ---- gf-pkg-6 item 3 THE MOTION TEST of the lever SparseRays (-fiMotion view[,view...]): skips the S0 views as well
+                string motionArg = WeatherPass.Argument("-fiMotion");
+                if (!string.IsNullOrEmpty(motionArg))
+                {
+                    v8Frames = Math.Max(v8Frames, 1);
+                    foreach (string id in motionArg.Split(','))
+                    {
+                        IEnumerator mc = MotionCell(renderer, core, place, id.Trim(), sv, renderUt, table);
+                        while (mc.MoveNext()) yield return mc.Current;
+                    }
+                }
                 // ---- the pictures at every S0 view on the generator's I1
+                if (v8Frames == 0)
                 foreach (string id in S0Views.PoseIds)
                     yield return View(renderer, core, place, id, sv, renderUt, "field-i1-" + id + ".png");
                 table.Add("pictures: " + string.Join(", ", S0Views.PoseIds) + " (field-i1-<view>.png, 1920x1080, generator I1, stand-in light)");
@@ -379,6 +399,427 @@ namespace ReDefinition.WeatherPlayer
             var pose = new MarchCamera(target.Place.Up * (r + 100000.0), target.Place.Up * -1.0, target.Place.North, S0MarchPoses.FovYDeg, S0MarchPoses.Width, S0MarchPoses.Height);
             yield return ViewPose(renderer, core, target.Place, pose, "anchor_nadir", renderUt, "field-i1-anchor-nadir.png");
             feed.Target = null;
+        }
+
+        // gf-pkg-6 item 1 THE V8 REPRODUCTION (-fiV8 n): k20c 20261219-104501 realised V8's cover at fixed inputs as .224 / .165 / .156 /
+        // .183 / .169 (states 3 s apart, NaN pixels 0); in-game probing is exhausted, so the same host frame code, renderer, coarse cube (the
+        // feed's, from the generator's I1 at a fixed key) and pose run here, deterministic. The pose: 5 000 km over the chart's place, nadir,
+        // 60 deg FOV, 1920 x 1080; the coarse level on and the shell-wide bound at the renderer's LiftMaxM (as S0FieldHost.PreCull). Per
+        // sampled frame the disc rows of S0Probe.PlanetCover: the accumulation's mean opacity over the disc (0.98 of its radius), the
+        // drawable union of the cube at the layers' middle height on every 2nd pixel, both split inside / beyond the chart, and the march
+        // lattice's mean opacity over the disc (before the reconstruction). Phases of n frames each, a row every V8Every frames:
+        //   fixed    everything fixed (the feed idle, render UT fixed, camera still): any change is the renderer's own
+        //   rebuild  the feed rebuilding with the weather UT stepping (a build every MinRebuildRealS, as the game at 1x over ~19 s), the
+        //            cube re-uploaded per build as in game
+        //   moving   the render UT running at 60 fps and the camera turning against the body at its sidereal rate (the game's pod)
+        // Rows fi.v8.<phase>.{realised_min,max,mean,first,last, march_mean_*, drawable, inside/beyond}, pictures at the phase's first and
+        // last sample. -fiV8Every k (default 4).
+        private const double V8AltitudeM = 5000000.0, V8FovDeg = 60.0, V8DiscShare = 0.98, KerbinSiderealS = 21549.425;
+        // D-GF-6 (2): V8 is judged on the inner (nadir) ring against the drawable cover; the ring's share of the disc radius (S0Probe's)
+        private const double V8InnerShare = FieldHostFrame.DiscInnerShare;
+        private static double LastInnerRealised = double.NaN, LastInnerDrawable = double.NaN;
+
+        private IEnumerator V8Cell(FieldI1Feed feed, GeneratorI1Host host, TimeRecord t, FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place,
+            DensityFieldSlice field, double weatherUt, double renderUt, int n, List<string> table)
+        {
+            int every = (int)Math.Max(1, ArgD("-fiV8Every", 4));
+            float fov0 = Cam.fieldOfView;
+            Cam.fieldOfView = (float)V8FovDeg;
+            // the game's chart: an anchor chart at the place (GF1; the cube is built only in an anchor chart, never in the stub's), its build
+            // with the cube (a wanted level without a cube asks for one at once); the frame core, the renderer and the wind follow it (as
+            // AnchorCell / S0FieldHost.FollowChart)
+            feed.BuildCoarse = true;
+            var g = new PlaceFrame(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, place.RadiusM);
+            FieldChart target = FieldChart.Anchor(g.Up, g.North * 2200.0, place.RadiusM, field.Map, feed.Applied);
+            feed.Target = target;
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            while ((feed.Coarse == null || !ReferenceEquals(feed.Applied, target)) && w.Elapsed.TotalSeconds < 120.0)
+            {
+                host.Frame(t);
+                feed.Frame(host, weatherUt, Time.realtimeSinceStartup, null);
+                feed.ApplyFrame(renderer);
+                yield return null;
+            }
+            feed.Target = null;
+            Sink.Flag("fi.v8.cube_built", feed.Coarse != null && ReferenceEquals(feed.Applied, target));
+            if (feed.Coarse == null || !ReferenceEquals(feed.Applied, target))
+            {
+                table.Add("v8: no cube within 120 s (" + feed.Status + ")");
+                Cam.fieldOfView = fov0;
+                yield break;
+            }
+            place = target.Place;
+            float ground = feed.LastBuild != null && !double.IsNaN(feed.LastBuild.HEffMinM) ? (float)feed.LastBuild.HEffMinM : 0f;
+            core.SetChart(place, FieldHostFrame.RegionOf(field, place, ground));
+            renderer.SetChart(place, 0f, 0f, false);
+            field.AdvectCos = target.WindCos;
+            field.AdvectSin = target.WindSin;
+            FieldCoarseCube cube = feed.Coarse;
+            Sink.Info("fi.v8.cube_global_s0", cube.GlobalS0);
+            Sink.Info("fi.v8.cube_global_cu", cube.GlobalCu);
+            Sink.Info("fi.v8.cube_global_deck", cube.GlobalDeck);
+            Sink.Info("fi.v8.cube_lift_m", cube.MaxLiftM);
+            double r = place.RadiusM;
+            Double3 pos0 = place.Up * (r + V8AltitudeM);
+            Double3 axis = new Double3(0.0, 0.0, 1.0);
+            renderer.CoarseOn = true;
+            core.Reset();
+            // the bisection phases (-fiV8Phases a,b,...; default the three above): nojitter = fixed with the sub-pixel jitter 0 in every frame,
+            // oneslice = fixed with the STBN slice held at 0 (the march's per-pixel step offset xi from one slice)
+            string[] phases = (WeatherPass.Argument("-fiV8Phases") ?? "fixed,rebuild,moving").Split(',');
+            double layerMid = 0.5 * (Math.Min(field.Types[0].BaseM, field.Types[1].BaseM) + Math.Max(field.Types[0].TopM, field.Types[1].TopM));
+            double wu = weatherUt;
+            foreach (string ph in phases)
+            {
+                var real = new List<double>();
+                var march = new List<double>();
+                var inside = new List<double>();
+                var beyond = new List<double>();
+                int applies = 0, uploads0 = renderer.CoarseUploads;
+                double drawable = double.NaN, drawIn = double.NaN, drawOut = double.NaN, shareIn = double.NaN;
+                string seq = "";
+                double ut = renderUt, turn = 0.0;
+                // settle: LayFrames + FrameSettle frames at the pose (the cube's upload inside), then n frames with a row every `every`
+                int settle = FieldHostRenderer.LayFrames + FrameSettle;
+                for (int i = 0; i < settle + n; i++)
+                {
+                    bool moving = ph == "moving" && i >= settle;
+                    if (ph == "rebuild" && i >= settle)
+                    {
+                        // the weather UT one O3 step per 2 s (MinRebuildRealS) at 60 fps: a build as soon as the feed allows
+                        wu += FieldI1FeedCore.BlendStep * RateClasses.LatticeSeconds / 60.0;
+                        host.Frame(t);
+                        feed.Frame(host, wu, Time.realtimeSinceStartup, null);
+                        FieldI1Feed.ApplyStep st = feed.ApplyFrame(renderer);
+                        if (st == FieldI1Feed.ApplyStep.Swapped || st == FieldI1Feed.ApplyStep.Updated) applies++;
+                    }
+                    if (moving)
+                    {
+                        ut += 1.0 / 60.0;
+                        turn -= 2.0 * Math.PI / KerbinSiderealS / 60.0;
+                    }
+                    Double3 pos = S0MarchPoses.Rotate(pos0, axis, turn);
+                    var pose = new MarchCamera(pos, pos * -1.0, S0MarchPoses.Rotate(place.North, axis, turn), V8FovDeg, W, H);
+                    renderer.SetCoarse(feed.Coarse, feed.CoarseVersion);
+                    core.WideBound = renderer.CoarseReady;
+                    core.WideLiftM = renderer.LiftMaxM;
+                    HostFrame f = core.Step(World(pose, place, ut));
+                    if (ph == "nojitter" || ph == "neither")
+                    {
+                        f.JitterX = 0f;
+                        f.JitterY = 0f;
+                    }
+                    if (ph == "oneslice" || ph == "neither") f.Constants.Limits[3] = 0f;
+                    renderer.SetTime(ut);
+                    renderer.Frame(Cam, f, true, true);
+                    yield return Frames(1);
+                    if (i < settle || (i - settle) % every != 0) continue;
+                    bool first = real.Count == 0, last = i + every >= settle + n;
+                    double rin, rout, din, dout, sin;
+                    double dr;
+                    double rm = DiscRealised(renderer.AccumulatedColour, pose, cube = feed.Coarse, place, field, layerMid, out rin, out rout, out dr, out din, out dout, out sin);
+                    double mm = DiscLattice(renderer.MarchColourLattice, r, V8AltitudeM, f.Slot, f.Cell);
+                    real.Add(rm);
+                    march.Add(mm);
+                    inside.Add(rin);
+                    beyond.Add(rout);
+                    drawable = dr;
+                    drawIn = din;
+                    drawOut = dout;
+                    shareIn = sin;
+                    seq += " " + Fs(rm, "0.000");
+                    if (first || last) WritePng(Read(Cam.targetTexture), "field-i1-v8-" + ph + (first ? "-first" : "-last") + ".png");
+                }
+                string p = "fi.v8." + ph + ".";
+                Sink.Info(p + "samples", real.Count);
+                Sink.Info(p + "realised_min", MinOf(real));
+                Sink.Info(p + "realised_max", MaxOf(real));
+                Sink.Info(p + "realised_mean", Mean(real));
+                Sink.Info(p + "realised_first", real.Count > 0 ? real[0] : double.NaN);
+                Sink.Info(p + "realised_last", real.Count > 0 ? real[real.Count - 1] : double.NaN);
+                Sink.Info(p + "march_mean_min", MinOf(march));
+                Sink.Info(p + "march_mean_max", MaxOf(march));
+                Sink.Info(p + "realised_inside_mean", Mean(inside));
+                Sink.Info(p + "realised_beyond_mean", Mean(beyond));
+                Sink.Info(p + "realised_beyond_min", MinOf(beyond));
+                Sink.Info(p + "realised_beyond_max", MaxOf(beyond));
+                Sink.Info(p + "drawable", drawable);
+                Sink.Info(p + "drawable_inside", drawIn);
+                Sink.Info(p + "drawable_beyond", drawOut);
+                Sink.Info(p + "inside_share", shareIn);
+                // D-GF-6 (2): the inner (nadir) ring of the last sample
+                Sink.Info(p + "inner_realised", LastInnerRealised);
+                Sink.Info(p + "inner_drawable", LastInnerDrawable);
+                Sink.Info(p + "inner_minus_drawable_abs", Math.Abs(LastInnerRealised - LastInnerDrawable));
+                Sink.Info(p + "applies", applies);
+                Sink.Info(p + "cube_uploads", renderer.CoarseUploads - uploads0);
+                string line = "v8 " + ph + ": realised " + Fs(MinOf(real)) + " .. " + Fs(MaxOf(real)) + " (mean " + Fs(Mean(real)) + "), inside " + Fs(Mean(inside))
+                              + " beyond " + Fs(MinOf(beyond)) + " .. " + Fs(MaxOf(beyond)) + "; march lattice " + Fs(MinOf(march)) + " .. " + Fs(MaxOf(march))
+                              + "; drawable " + Fs(drawable) + " (inside " + Fs(drawIn) + ", beyond " + Fs(drawOut) + ", inside share " + Fs(shareIn) + "); applies "
+                              + applies + ", cube uploads " + (renderer.CoarseUploads - uploads0) + "; every " + every + " frames:" + seq;
+                table.Add(line);
+                Debug.Log("WEATHERPLAYER field-i1 " + line);
+            }
+            Cam.fieldOfView = fov0;
+            renderer.CoarseOn = false;
+            core.WideBound = false;
+        }
+
+        // gf-pkg-6 item 3 THE MOTION TEST of SparseRays (FieldHostFrame.SparseRays: cell 4, 1/16 of the pixels per frame, against the
+        // product's cell 3, 1/9): k20c measured -4 ms march / +12-14 fps in the overcast views with an equal STILL look; under motion the
+        // temporal reconstruction holds each pixel's history longer (16 frames per full cycle instead of 9), so ghosting and smear are the
+        // risk. Per view and cell, two motions from the view's pose at the game's rates [CLAUDE]: "pan" (a camera yaw of MotionPanDegS about
+        // the local vertical, a mouse pan) and "fly" (MotionFlyMs along the camera's horizontal forward, an aircraft); render UT runs at 60
+        // fps. At the motion's middle and last frame the accumulation (the cloud's premultiplied colour and opacity, before the composite) is
+        // read and compared with a STILL reference at the same pose and render UT (LayFrames + FrameSettle frames of the same cell, the
+        // converged history): err = mean |rgb + a| difference over the pixels with opacity > MotionMaskA in either, sharp = the moving
+        // picture's mean opacity-gradient magnitude over the still's (1 = as sharp; smear < 1), and err3 against cell 3's still (the
+        // product's look). Rows fi.motion.<view>.<motion>.c<cell>.{err,sharp,err_vs_c3}, pictures of the moving frames.
+        private const double MotionPanDegS = 20.0, MotionFlyMs = 300.0, MotionFps = 60.0;
+        private const int MotionFrames = 120;
+        private const float MotionMaskA = 0.02f;
+
+        private IEnumerator MotionCell(FieldHostRenderer renderer, FieldHostFrame core, PlaceFrame place, string id, double sv, double renderUt, List<string> table)
+        {
+            MarchCamera basePose = S0Views.Camera(id, core.Region.TopM, sv);
+            int settle = FieldHostRenderer.LayFrames + FrameSettle;
+            var stills3 = new Dictionary<string, float[]>();
+            foreach (int cell in new[] { FieldHostFrame.Cell, FieldHostFrame.SparseCell })
+            {
+                FieldHostFrame.SparseRays = cell == FieldHostFrame.SparseCell;
+                foreach (string motion in new[] { "pan", "fly" })
+                {
+                    core.Reset();
+                    var moving = new List<float[]>();
+                    var poses = new List<MarchCamera>();
+                    var uts = new List<double>();
+                    double ut = renderUt;
+                    for (int i = 0; i < settle + MotionFrames; i++)
+                    {
+                        int m = Math.Max(0, i - settle);
+                        if (i >= settle) ut += 1.0 / MotionFps;
+                        MarchCamera pose = MotionPose(basePose, motion, m);
+                        HostFrame f = core.Step(World(pose, place, ut));
+                        renderer.SetTime(ut);
+                        renderer.Frame(Cam, f, true, true);
+                        yield return Frames(1);
+                        if (i == settle + MotionFrames / 2 || i == settle + MotionFrames - 1)
+                        {
+                            moving.Add(Read(renderer.AccumulatedColour));
+                            poses.Add(pose);
+                            uts.Add(ut);
+                            WritePng(Read(Cam.targetTexture), "field-i1-motion-" + id + "-" + motion + "-c" + cell + "-f" + m + ".png");
+                        }
+                    }
+                    for (int k = 0; k < moving.Count; k++)
+                    {
+                        core.Reset();
+                        for (int i = 0; i < settle; i++)
+                        {
+                            HostFrame f = core.Step(World(poses[k], place, uts[k]));
+                            renderer.SetTime(uts[k]);
+                            renderer.Frame(Cam, f, true, true);
+                            yield return Frames(1);
+                        }
+                        float[] still = Read(renderer.AccumulatedColour);
+                        string key = motion + k;
+                        if (cell == FieldHostFrame.Cell)
+                        {
+                            stills3[key] = still;
+                            WritePng(Read(Cam.targetTexture), "field-i1-motion-" + id + "-" + motion + "-still-k" + k + ".png");
+                        }
+                        double err, sharp, err3, sharp3, mask;
+                        MotionCompare(moving[k], still, out err, out sharp, out mask);
+                        MotionCompare(moving[k], stills3.ContainsKey(key) ? stills3[key] : still, out err3, out sharp3, out mask);
+                        string p = "fi.motion." + id + "." + motion + ".c" + cell + ".k" + k + ".";
+                        Sink.Info(p + "err", err);
+                        Sink.Info(p + "sharp", sharp);
+                        Sink.Info(p + "err_vs_c3", err3);
+                        Sink.Info(p + "sharp_vs_c3", sharp3);
+                        Sink.Info(p + "mask_share", mask);
+                        string line = "motion " + id + " " + motion + " cell " + cell + " sample " + k + ": err " + Fs(err, "0.0000") + " sharp " + Fs(sharp, "0.000")
+                                      + "; against cell 3's still: err " + Fs(err3, "0.0000") + " sharp " + Fs(sharp3, "0.000") + "; mask share " + Fs(mask, "0.000");
+                        table.Add(line);
+                        Debug.Log("WEATHERPLAYER field-i1 " + line);
+                    }
+                }
+            }
+            FieldHostFrame.SparseRays = false;
+            core.Reset();
+        }
+
+        // the motion's pose at motion frame m: the view's pose turned about the local vertical (pan) or moved along its horizontal forward (fly)
+        private static MarchCamera MotionPose(MarchCamera b, string motion, int m)
+        {
+            Double3 up = b.Position.Normalized;
+            if (motion == "pan")
+            {
+                double a = MotionPanDegS / MotionFps * m * Math.PI / 180.0;
+                return new MarchCamera(b.Position, S0MarchPoses.Rotate(b.Forward, up, a), S0MarchPoses.Rotate(b.Up, up, a), S0MarchPoses.FovYDeg, W, H);
+            }
+            Double3 h = b.Forward - up * Double3.Dot(b.Forward, up);
+            if (!(h.Length > 1e-6)) h = b.Up - up * Double3.Dot(b.Up, up);
+            Double3 pos = b.Position + h.Normalized * (MotionFlyMs / MotionFps * m);
+            return new MarchCamera(pos, b.Forward, b.Up, S0MarchPoses.FovYDeg, W, H);
+        }
+
+        // err: mean |rgb + a| difference over the pixels with opacity > MotionMaskA in either picture; sharp: the moving picture's mean
+        // opacity-gradient magnitude (right and upper neighbours) over the still's on that mask; mask: the mask's share of the screen
+        private static void MotionCompare(float[] a, float[] b, out double err, out double sharp, out double mask)
+        {
+            double e = 0.0, ga = 0.0, gb = 0.0;
+            int n = 0, w = W, h = H;
+            for (int y = 0; y + 1 < h; y++)
+                for (int x = 0; x + 1 < w; x++)
+                {
+                    int i = 4 * (y * w + x);
+                    if (!(a[i + 3] > MotionMaskA) && !(b[i + 3] > MotionMaskA)) continue;
+                    n++;
+                    for (int c = 0; c < 4; c++) e += Math.Abs(a[i + c] - b[i + c]);
+                    int r = i + 4, u = i + 4 * w;
+                    ga += Math.Abs(a[r + 3] - a[i + 3]) + Math.Abs(a[u + 3] - a[i + 3]);
+                    gb += Math.Abs(b[r + 3] - b[i + 3]) + Math.Abs(b[u + 3] - b[i + 3]);
+                }
+            err = n > 0 ? e / (4.0 * n) : double.NaN;
+            sharp = gb > 0.0 ? ga / gb : double.NaN;
+            mask = n / (double)((w - 1) * (h - 1));
+        }
+
+        private static double Mean(List<double> v)
+        {
+            double s = 0.0;
+            int k = 0;
+            foreach (double x in v)
+                if (!double.IsNaN(x))
+                {
+                    s += x;
+                    k++;
+                }
+            return k > 0 ? s / k : double.NaN;
+        }
+
+        private static double MinOf(List<double> v)
+        {
+            double m = double.NaN;
+            foreach (double x in v) m = double.IsNaN(m) ? x : Math.Min(m, x);
+            return m;
+        }
+
+        // the disc's pixel radius of a body of radius r seen from altitude h at the player's FOV (S0Probe.PlanetCover's rule)
+        private static double DiscPx(double r, double h)
+        {
+            double ang = Math.Asin(Math.Min(1.0, r / (r + h)));
+            return Math.Tan(ang) / Math.Tan(0.5 * V8FovDeg * Math.PI / 180.0) * 0.5 * H * V8DiscShare;
+        }
+
+        // The accumulation's mean opacity over the disc (centred: a nadir pose), split inside / beyond the chart's rect at the layers' middle
+        // height, and the cube's drawable union 1 - (1 - Cu)(1 - deck) at the same points (every 2nd pixel per axis).
+        private static double DiscRealised(RenderTexture acc, MarchCamera cam, FieldCoarseCube cube, PlaceFrame place, DensityFieldSlice field, double midM,
+            out double rIn, out double rOut, out double drawable, out double dIn, out double dOut, out double shareIn)
+        {
+            rIn = rOut = drawable = dIn = dOut = shareIn = double.NaN;
+            if (acc == null) return double.NaN;
+            float[] px = Read(acc);
+            int w = acc.width, h = acc.height;
+            double r = place.RadiusM, rPx = DiscPx(r, cam.Position.Length - r) * h / (double)H;
+            double cx = 0.5 * w, cy = 0.5 * h;
+            Atmospheres.DensityField.Stub.FieldWeatherMap m = field.Map;
+            double x0 = m.OriginXM, y0 = m.OriginYM, x1 = x0 + m.Nx * (double)m.TexelM, y1 = y0 + m.Ny * (double)m.TexelM;
+            double sum = 0.0, sIn = 0.0, sOut = 0.0, dSum = 0.0, dSIn = 0.0, dSOut = 0.0;
+            int k = 0, kIn = 0, kOut = 0, kd = 0, kdIn = 0, kdOut = 0;
+            double rr = r + midM, oo = Double3.Dot(cam.Position, cam.Position), innerR = 0.0, innerD = 0.0;
+            int innerK = 0, innerKd = 0;
+            for (int y = 0; y < h; y++)
+            {
+                double dy = y + 0.5 - cy;
+                for (int x = 0; x < w; x++)
+                {
+                    double dx = x + 0.5 - cx;
+                    if (dx * dx + dy * dy > rPx * rPx) continue;
+                    double a = px[4 * (y * w + x) + 3];
+                    if (!(a >= 0.0)) a = 0.0;
+                    a = Math.Min(a, 1.0);
+                    sum += a;
+                    k++;
+                    // the ray's point on the layers' middle sphere (the screen's flips do not change the centred square's classes)
+                    double sx = (2.0 * (x + 0.5) / w - 1.0) * cam.TanX, sy = (2.0 * (y + 0.5) / h - 1.0) * cam.TanY;
+                    Double3 d = (cam.Forward + cam.Right * sx + cam.Up * sy).Normalized;
+                    double b = Double3.Dot(cam.Position, d), c = oo - rr * rr, disc = b * b - c;
+                    if (disc < 0.0) continue;
+                    Double3 hit = cam.Position + d * (-b - Math.Sqrt(disc));
+                    double cxm, cym;
+                    place.ChartOf(hit, out cxm, out cym);
+                    bool inChart = cxm >= x0 && cxm < x1 && cym >= y0 && cym < y1;
+                    if (inChart)
+                    {
+                        sIn += a;
+                        kIn++;
+                    }
+                    else
+                    {
+                        sOut += a;
+                        kOut++;
+                    }
+                    bool inner = dx * dx + dy * dy <= V8InnerShare * V8InnerShare * rPx * rPx;
+                    if (inner)
+                    {
+                        innerR += a;
+                        innerK++;
+                    }
+                    if (cube != null && (x & 1) == 0 && (y & 1) == 0)
+                    {
+                        double cu, deck;
+                        cube.SampleMap(hit.Normalized, out cu, out deck);
+                        double u = 1.0 - (1.0 - cu) * (1.0 - deck);
+                        if (inner)
+                        {
+                            innerD += u;
+                            innerKd++;
+                        }
+                        dSum += u;
+                        kd++;
+                        if (inChart)
+                        {
+                            dSIn += u;
+                            kdIn++;
+                        }
+                        else
+                        {
+                            dSOut += u;
+                            kdOut++;
+                        }
+                    }
+                }
+            }
+            rIn = kIn > 0 ? sIn / kIn : double.NaN;
+            rOut = kOut > 0 ? sOut / kOut : double.NaN;
+            drawable = kd > 0 ? dSum / kd : double.NaN;
+            dIn = kdIn > 0 ? dSIn / kdIn : double.NaN;
+            dOut = kdOut > 0 ? dSOut / kdOut : double.NaN;
+            shareIn = k > 0 ? (double)kIn / (kIn + kOut) : double.NaN;
+            LastInnerRealised = innerK > 0 ? innerR / innerK : double.NaN;
+            LastInnerDrawable = innerKd > 0 ? innerD / innerKd : double.NaN;
+            return k > 0 ? sum / k : double.NaN;
+        }
+
+        // The march lattice's mean opacity over the disc (lattice texel i, j at its cell's middle pixel; S0Probe.LatticeRows' rule).
+        private static double DiscLattice(RenderTexture lat, double r, double h, int slot, int cell)
+        {
+            if (lat == null) return double.NaN;
+            float[] px = Read(lat);
+            double rPx = DiscPx(r, h), cx = 0.5 * W, cy = 0.5 * H, s = 0.0;
+            int k = 0;
+            for (int j = 0; j < lat.height; j++)
+                for (int i = 0; i < lat.width; i++)
+                {
+                    double dx = cell * i + cell / 2 + 0.5 - cx, dy = cell * j + cell / 2 + 0.5 - cy;
+                    if (dx * dx + dy * dy > rPx * rPx) continue;
+                    double a = px[4 * (j * lat.width + i) + 3];
+                    if (!(a >= 0.0)) a = 0.0;
+                    s += Math.Min(a, 1.0);
+                    k++;
+                }
+            return k > 0 ? s / k : double.NaN;
         }
 
         // The field's realised projected cover over the whole map rect on the CPU twin (as RealisedCover; the anchor chart's area weight

@@ -113,6 +113,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // one pixel of every 4 x 4 block per frame (1/16 of the screen instead of 1/9, 44 % fewer rays); the rest is the temporal
         // reconstruction's as today (Accumulate, the lattice layout and the fade are written for any cell n). [CLAUDE] the 4 x 4 slot
         // order: the Bayer matrix's ranks (each 2 x 2 quarter visited once in every 4 frames)
+        // gf-pkg-6 item 3 (weather player field-i1 -fiMotion, a 20 deg/s pan and a 300 m/s flight at 60 fps against each cell's converged
+        // still): cell 4 smears under motion, sharpness (opacity gradients, moving / still) flight_20km .82-.88 vs cell 3's .93-.95,
+        // low_above .76-.79 vs .93-.95, error +5-26 %; the bar [CLAUDE] (error <= 1.25 x cell 3's and sharpness >= cell 3's - .05) is
+        // missed, so the default stays off
         internal const int SparseCell = 4;
         internal static readonly int[] SlotOrder4 = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
         internal static volatile bool SparseRays;
@@ -161,6 +165,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // safety. [CLAUDE] 1e-6: ~16 x the float epsilon's 4 eps / 2; 37 m at 5 000 km, 340 m at 15 Mm, 3.7 km at 50 Mm on Kerbin (the bound
         // only stops cutting; the shell spheres clip the segment, so a larger margin costs nothing visible)
         internal const double WideBoundErrorK = 1e-6;
+
+        // gf-pkg-6 (D-GF-6 (2): V8 is judged on the inner, nadir ring of the disc against the drawable cover; the whole disc's slant rays
+        // see the field's sides): the ring's radius as a share of the disc's angular radius [CLAUDE] (at 0.35 the ray meets the layer at
+        // <= ~20 deg incidence from 5 000 km on Kerbin)
+        internal const double DiscInnerShare = 0.35;
 
         internal static double WideBoundMargin(double camDistM, double shellTopM)
         {

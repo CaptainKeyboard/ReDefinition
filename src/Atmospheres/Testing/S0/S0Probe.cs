@@ -51,6 +51,8 @@ namespace ReDefinition.Atmospheres
         private const int DummyMaxBlits = 400, DummyStartBlits = 8, DummyFallbackBlits = 12;
 
         private string start = "k1";
+        // gf-pkg-6 item 2: Time.frameCount of the last ScreenCapture call (the picture is the end of that frame)
+        private int lastCaptureFrame = -1;
         private KspT09World world;
         private G0Scenes scenes;
         private G0Sampler sampler;
@@ -1070,6 +1072,8 @@ namespace ReDefinition.Atmospheres
             GameEvents.onHideUI.Fire();
             foreach (ProbeWait w in FramesWith(2, everyFrame)) yield return w;
             ScreenCapture.CaptureScreenshot(path);
+            // gf-pkg-6 item 2: the frame the capture is taken in (its end), for the rows of what the picture shows
+            lastCaptureFrame = Time.frameCount;
             foreach (ProbeWait w in FramesWith(3, everyFrame)) yield return w;
             GameEvents.onShowUI.Fire();
             cellPictures.Add(name);
