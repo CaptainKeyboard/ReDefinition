@@ -67,7 +67,7 @@ namespace ReDefinition.WeatherPlayer
             {
                 double u;
                 if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out u))
-                    uts.Add(Math.Floor(u / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds);
+                    uts.Add(Math.Floor(u / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds);
             }
             int n = Math.Max(64, (int)Arg("-p19Texels", 4096));
             var rng = new System.Random(19);
@@ -187,7 +187,7 @@ namespace ReDefinition.WeatherPlayer
         private IEnumerator KeyframeCheck(RdfKeyframeGpu gpu, double keyUt, int[] texels, Vector4[] rh, int n)
         {
             {
-                var plan = new RdfKeyframePlan();
+                var plan = new RdfKeyframePlan(WeatherLattice.Reference);
                 var rec = new TimeRecord { WeatherUt = keyUt + 1.0, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
                 int frames = 0, bA = -1, bB = -1;
                 double alpha;

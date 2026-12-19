@@ -174,6 +174,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     regimeCompute = reg;
                     generatorBody = body;
                     generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
+                    // G6: the rate classes on this body's lattice
+                    TimeService.SetLattice(body.Lattice);
                     SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
                 }
                 catch (Exception e)
@@ -333,6 +335,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (generator != null) generator.Dispose();
             generator = null;
             generatorBody = null;
+            TimeService.SetLattice(null);
             // the forced deck goes with the generator (a solve still running is dropped; the request stays the probe's)
             overcastSolve = null;
             overcastFailed = false;

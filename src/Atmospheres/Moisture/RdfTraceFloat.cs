@@ -312,7 +312,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 cB = cA * bb + cB;
                 cA = cA * a;
                 // diagnosis (P19 R3): the same row as RdfTrace's log
-                if (log != null) log.Add(new double[] { j, steps[4 * j + 1] * (float)RdfReference.LatticeSeconds + i * h, latN, lonN, z, zN, aw, Qs(lat, z), cC, cA, cB, ns });
+                if (log != null) log.Add(new double[] { j, steps[4 * j + 1] * (float)body.Lattice.PackSeconds + i * h, latN, lonN, z, zN, aw, Qs(lat, z), cC, cA, cB, ns });
                 p = pn;
                 lat = latN;
                 lon = lonN;

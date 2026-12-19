@@ -22,6 +22,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     [TestClass]
     public class P21WarpTierTests
     {
+        // G6: Kerbin's raster lattice (body s)
+        private static readonly double KerbinLattice = WeatherLattice.Reference.KeyframeSeconds;
+
         private static string Shader(string file)
         {
             return File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", file));
@@ -130,7 +133,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             SkeletonSnapshot exact = new Skel(s0.Body).At(key);
             CollectionAssert.AreEqual(exact.WComp, atKey.WComp, "at a lattice UT: the balanced snapshot's own closure");
             SkeletonSnapshot mid = b.Snapshot(key + 250.0, out cm);
-            SkeletonSnapshot next = new Skel(s0.Body).At(key + WarpTierBuilder.LatticeS);
+            SkeletonSnapshot next = new Skel(s0.Body).At(key + b.LatticeS);
             for (int i = 0; i < mid.WComp.Length; i++)
             {
                 double lo = Math.Min(exact.WComp[i], next.WComp[i]), hi = Math.Max(exact.WComp[i], next.WComp[i]);
@@ -201,21 +204,22 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         [TestMethod]
         public void TheStrideIsTheSmallestThatMeetsTheShare()
         {
+            Assert.AreEqual(600.0, KerbinLattice, "G6: Kerbin keeps the 600 s raster lattice");
             bool within;
-            Assert.AreEqual(0, WarpTierPlan.StrideFor(1000.0, 20.0, 7, out within));
+            Assert.AreEqual(0, WarpTierPlan.StrideFor(1000.0, 20.0, 7, KerbinLattice, out within));
             Assert.IsTrue(within, "20 ms per 600 s state at 1 000x: 0.69 ms per frame");
-            int m = WarpTierPlan.StrideFor(100000.0, 180.0, 7, out within);
-            Assert.IsTrue(WarpTierPlan.LoadPerFrame(180.0, 100000.0, m) <= WarpTierPlan.WShareMs);
-            Assert.IsTrue(m == 0 || WarpTierPlan.LoadPerFrame(180.0, 100000.0, m - 1) > WarpTierPlan.WShareMs, "the smallest such m");
+            int m = WarpTierPlan.StrideFor(100000.0, 180.0, 7, KerbinLattice, out within);
+            Assert.IsTrue(WarpTierPlan.LoadPerFrame(180.0, 100000.0, m, KerbinLattice) <= WarpTierPlan.WShareMs);
+            Assert.IsTrue(m == 0 || WarpTierPlan.LoadPerFrame(180.0, 100000.0, m - 1, KerbinLattice) > WarpTierPlan.WShareMs, "the smallest such m");
             int last = 0;
             foreach (double r in new[] { 700.0, 1000.0, 10000.0, 100000.0, 1000000.0 })
             {
-                int k = WarpTierPlan.StrideFor(r, 180.0, 7, out within);
+                int k = WarpTierPlan.StrideFor(r, 180.0, 7, KerbinLattice, out within);
                 Assert.IsTrue(k >= last, "monotone in the rate");
                 last = k;
             }
             // a cost that cannot meet the share at the largest stride: the keep-pace stride is returned and flagged
-            WarpTierPlan.StrideFor(1.0e9, 180.0, 1, out within);
+            WarpTierPlan.StrideFor(1.0e9, 180.0, 1, KerbinLattice, out within);
             Assert.IsFalse(within);
         }
 
@@ -223,7 +227,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         [TestMethod]
         public void TheReaderSeesOnlyCompleteStates()
         {
-            var p = new WarpTierPlan(7);
+            var p = new WarpTierPlan(7, KerbinLattice);
             p.SetStride(2);
             double s = p.StrideS, ut = 10.0 * s + 100.0, su;
             int buf, a, b;
@@ -259,7 +263,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         public void ThePackPoolGivesTheSamePacksAsOneThread()
         {
             Skel s0 = P19RdfTests.Kerbin();
-            long l0 = RdfKeyframePlan.LatticeOf(P19RdfTests.KeyUts(1, 65)[0]);
+            long l0 = s0.Body.Lattice.PackIndexOf(P19RdfTests.KeyUts(1, 65)[0]);
             var sks = Enumerable.Range(0, RdfSnapshotWorker.PoolThreads).Select(_ => new Skel(s0.Body)).ToArray();
             using (var w = new RdfSnapshotWorker(sks))
             {

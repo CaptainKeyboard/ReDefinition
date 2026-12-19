@@ -49,20 +49,21 @@ namespace ReDefinition.Atmospheres.Moisture
         internal int OriginOffset { get { return EndOffset[Dt.Length - 1]; } }
 
         // THE SLOT NEED of a body's keyframe on the GPU (D-MOD-2 2): the grid-L0 window in lattice units plus two class-3 keyframe steps
-        // (P19-CHECK F4), held in RdfPackLayout.SlotCount slots. The lattice is in body seconds (K16), so a slow rotator needs more slots
-        // than the ring holds until G6 puts the lattice into reference-equivalent time.
+        // (P19-CHECK F4), held in RdfPackLayout.SlotCount slots. G6: the lattice is in reference-equivalent time (WeatherLattice), so the
+        // window spans ~432 pack steps and the need is ~498 on every body.
         internal static int SlotNeed(double st)
         {
-            int dk3 = (int)(TimeBase.RateClasses.KeyframeStep(3) / RdfReference.LatticeSeconds);
+            int dk3 = (1 << (TimeBase.WeatherLattice.FullLevels - 1)) * TimeBase.WeatherLattice.PacksPerKeyframe;
             return GridL0(st).OriginOffset + 2 * dk3;
         }
 
         internal static bool FitsSlotRing(double st) { return SlotNeed(st) < RdfPackLayout.SlotCount; }
 
-        // The grid-L0 schedule of a body with time factor s_t (P2-v4 4.1: W0 72 h, dt0 20 min, growth 12 h, all Earth-eq).
+        // The grid-L0 schedule of a body with time factor s_t (P2-v4 4.1: W0 72 h, dt0 20 min, growth 12 h, all Earth-eq) on its G6 pack
+        // lattice.
         internal static RdfSchedule GridL0(double st)
         {
-            return Build(st, RdfReference.WindowL0E, RdfReference.LatticeSeconds);
+            return Build(st, RdfReference.WindowL0E, new TimeBase.WeatherLattice(st).PackSeconds);
         }
 
         internal static RdfSchedule Build(double st, double windowE, double lattice)

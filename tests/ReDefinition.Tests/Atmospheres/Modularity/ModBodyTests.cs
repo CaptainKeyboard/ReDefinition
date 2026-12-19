@@ -36,7 +36,8 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             return new SkeletonBody(sheet, s.RadiusM, 0.0, s.YearS, Seed, r, true, w);
         }
 
-        private static double LatticeUt(double ut) { return Math.Floor(ut / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds; }
+        // G6: a UT on the body's own keyframe lattice
+        private static double LatticeUt(double ut, SkeletonBody b) { return Math.Floor(ut / b.Lattice.KeyframeSeconds) * b.Lattice.KeyframeSeconds; }
 
         // T-MOD-LAYTHE (audit 5.1): Laythe through the full chain. Its belts and storm track sit where Kerbin's do (the same Earth dynamics
         // reference, reference-equivalent frame); its systems per reference area match Kerbin's; the chain gives finite, bounded I1 records;
@@ -58,7 +59,7 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             for (int i = 0; i < 24; i++)
             {
                 double refT = 1.0e7 * ks.Body.St + i * 6.0 * 86400.0;
-                SkeletonSnapshot a = ks.At(LatticeUt(refT / ks.Body.St)), b = sk.At(LatticeUt(refT / laythe.St));
+                SkeletonSnapshot a = ks.At(LatticeUt(refT / ks.Body.St, ks.Body)), b = sk.At(LatticeUt(refT / laythe.St, laythe));
                 nK += a.Systems.Count;
                 nL += b.Systems.Count;
                 cK += a.Systems.Count(y => SkeletonSnapshot.IsCyclone(y.Kind));
@@ -71,7 +72,7 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             Assert.AreEqual(1.0, nL / nK, 0.35, "systems per reference area");
 
             // the chain at one key UT: 400 random texels, the double RDF and the regime diagnosis
-            double keyUt = LatticeUt(1.0e7);
+            double keyUt = LatticeUt(1.0e7, laythe);
             RdfSchedule sch = RdfSchedule.GridL0(laythe.St);
             var field = new SkeletonRdfField(sk, sch, keyUt, false);
             field.Prepare();
@@ -251,15 +252,16 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                 BodyWeather bw = BodyWeather.Resolve(ModCompositionTests.FactsOf(name));
                 ScaleSheet sheet = bw.Sheet;
                 RdfSchedule sch = RdfSchedule.GridL0(sheet.St);
-                int dk3 = (int)(RateClasses.KeyframeStep(3) / RdfReference.LatticeSeconds);
-                int need = sch.OriginOffset + 2 * dk3;
+                int need = RdfSchedule.SlotNeed(sheet.St);
                 int perKey = RdfGrid.RastersPerKeyframe(sch), ring = RdfGrid.RingSize(sch);
                 double ringMb = ring * rasterBytes / 1048576.0;
                 Console.WriteLine("| " + name + " | " + sheet.Reference + " | " + F(sheet.St, "0.000") + " | " + F(sch.Window, "0") + " | " + sch.Steps + " | "
                                   + sch.Offsets().Length + " | " + need + (need < RdfPackLayout.SlotCount ? " fits" : " OVER") + " | " + perKey + " | " + ring + " | "
                                   + F(ringMb, "0.0") + " | " + F(fixedBytes / 1048576.0, "0.0") + " | " + perKey + " | " + bw.StatusRow + " |");
                 Assert.IsFalse(double.IsNaN(ringMb) || ring <= 0);
-                if (name == "Kerbin") Assert.IsTrue(need < RdfPackLayout.SlotCount, "Kerbin's keyframe fits the slot ring");
+                // G6 (DESIGN-GPU-FIELD 7.1): the reference-equivalent lattice fits EVERY stock atmospheric body into one slot ring (~510 of 544)
+                Assert.IsTrue(need < RdfPackLayout.SlotCount, name + "'s keyframe fits the slot ring: " + need);
+                if (name == "Kerbin") Assert.AreEqual(600.0, RdfGrid.RasterSpacing(sch), "Kerbin keeps its 600 s keyframe lattice");
             }
         }
     }

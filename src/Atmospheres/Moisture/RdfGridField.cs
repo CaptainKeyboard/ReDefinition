@@ -16,12 +16,15 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly Skeleton.Skeleton sk;
         private readonly RdfGridRaster[] byK;
         internal readonly long KeyIndex;
+        // G6: the body's raster lattice (body s)
+        private readonly double spacing;
 
         // rasters(index) gives the raster at a raster index (UT / 600); every raster of the keyframe's window is asked for once, here
         internal RdfGridField(Skeleton.Skeleton skeleton, RdfSchedule schedule, double keyUt, Func<long, RdfGridRaster> rasters)
         {
             sk = skeleton;
-            KeyIndex = RdfGrid.KeyIndex(keyUt);
+            spacing = RdfGrid.RasterSpacing(schedule);
+            KeyIndex = RdfGrid.KeyIndex(keyUt, schedule);
             byK = new RdfGridRaster[RdfGrid.RastersPerKeyframe(schedule)];
             for (int k = 0; k < byK.Length; k++)
             {
@@ -88,7 +91,7 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             var s = (Scratch)scratch;
             Vec3d p = RdfTrace.FromLatLonRad(latRad, lonRad);
-            double u = age / RdfGrid.RasterSpacing;
+            double u = age / spacing;
             int kA = (int)Math.Floor(u);
             double t = u - kA;
             var v = new Vec3d(0, 0, 0);
@@ -106,7 +109,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 ww += rw * wt;
                 z += rz * wt;
                 // stage UT - raster UT = (key - age) - (key - 600 k)
-                double shift = RdfGrid.RasterSpacing * k - age;
+                double shift = spacing * k - age;
                 foreach (TropicalCycloneState tc0 in r.Tcs)
                 {
                     TropicalCycloneState tc = tc0;

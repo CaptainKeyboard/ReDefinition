@@ -110,7 +110,6 @@ namespace ReDefinition.Atmospheres.Moisture
         internal ComputeBuffer KeyframeRh(int buffer) { return outRh[buffer]; }
         internal ComputeBuffer KeyframeUp(int buffer) { return outUp[buffer]; }
 
-        internal static long LatticeOf(double keyUt) { return RdfKeyframePlan.LatticeOf(keyUt); }
 
         // Drops every held snapshot (a cut) and the worker's queue.
         internal void Reset()
@@ -163,7 +162,7 @@ namespace ReDefinition.Atmospheres.Moisture
 
         private void Bind(double keyUt, int first, int count, bool listMode, bool dbg, ComputeBuffer outR, ComputeBuffer outU)
         {
-            long key = RdfSlotTable.CheckedLattice(keyUt);
+            long key = Slots.CheckedLattice(keyUt);
             cs.SetVectorArray("_RdfBody", bodyVec);
             cs.SetVectorArray("_RdfDyn", dynVec);
             cs.SetVectorArray("_RdfComp", compVec);

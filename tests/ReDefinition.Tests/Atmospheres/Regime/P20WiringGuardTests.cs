@@ -81,7 +81,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             {
                 Assert.ThrowsException<InvalidOperationException>(() => own.At(ut), "At from the test thread while the worker owns the skeleton");
                 Assert.ThrowsException<InvalidOperationException>(() => new RdfSnapshotWorker(own), "a second owner");
-                w.Request(RdfKeyframePlan.LatticeOf(ut));
+                w.Request(WeatherLattice.Reference.PackIndexOf(ut));
                 w.WaitIdle();
             }
             Assert.IsNull(own.Owner, "released at Dispose");
@@ -95,7 +95,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         {
             Skeleton s = P19RdfTests.Kerbin();
             var own = new Skeleton(s.Body);
-            long key = RdfKeyframePlan.LatticeOf(P19RdfTests.KeyUts(1, 9)[0]);
+            long key = WeatherLattice.Reference.PackIndexOf(P19RdfTests.KeyUts(1, 9)[0]);
             var idx = Enumerable.Range(0, 24).Select(i => key - 3 * i).ToList();
             var expected = new Dictionary<long, float[]>();
             foreach (long li in idx)
@@ -143,8 +143,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var t = new RdfSlotTable(sch, log.Add);
             double keyUt = P19RdfTests.KeyUts(1, 7)[0];
             Assert.ThrowsException<ArgumentException>(() => t.Ready(keyUt + 50.0), "off the 150 s lattice");
-            Assert.ThrowsException<ArgumentException>(() => RdfSlotTable.CheckedLattice(keyUt + 0.001));
-            long key = RdfSlotTable.CheckedLattice(keyUt);
+            Assert.ThrowsException<ArgumentException>(() => t.CheckedLattice(keyUt + 0.001));
+            long key = t.CheckedLattice(keyUt);
             var missing = new List<long>();
             t.Missing(keyUt, missing);
             Assert.AreEqual(sch.Offsets().Length, missing.Count);
@@ -159,7 +159,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             Assert.AreEqual(2, log.Count, "one line for the snapshot, one for the refused keyframe: " + string.Join(" | ", log));
             StringAssert.Contains(log[0], "templates 60/" + RdfPackLayout.TemplateCap);
             // a keyframe whose window does not hold the bad index is ready (the overflow is not sticky)
-            double later = keyUt + (sch.OriginOffset + 2) * RdfReference.LatticeSeconds;
+            double later = keyUt + (sch.OriginOffset + 2) * sch.Lattice;
             t.Missing(later, missing);
             foreach (long li in missing) t.Filled(Pack(li, true));
             Assert.IsTrue(t.Ready(later), "later keyframes are built");
@@ -177,7 +177,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         [TestMethod]
         public void TheKeyframePlanAllocatesNothingPerCall()
         {
-            var plan = new RdfKeyframePlan();
+            var plan = new RdfKeyframePlan(WeatherLattice.Reference);
             var rec = new TimeRecord { WeatherUt = 1e7 + 1.0, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
             int a, b;
             double alpha;

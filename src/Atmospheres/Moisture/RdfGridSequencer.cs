@@ -172,7 +172,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal void Begin(double ut, int buf)
         {
             if (ut == keyUt && buf == buffer && stage != Stage.Idle) return;
-            keyIndex = RdfGrid.KeyIndex(ut);
+            keyIndex = RdfGrid.KeyIndex(ut, Schedule);
             keyUt = ut;
             buffer = buf;
             stage = Stage.Rasters;

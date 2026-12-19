@@ -21,7 +21,8 @@ namespace ReDefinition.Atmospheres.Moisture
     }
 
     // THE KEYFRAME PLAN (engine-free; S0-PLAN P19 "keyframes on the 600 s lattice split over frames"; P2-v4 I1 time contract; P10-v4 O1-O3).
-    // - Keyframes ONLY at t_k = k x 600 s game time (RateClasses.LatticeSeconds); class Rn holds the bracket of level n (dk_n = 600 x 2^n s)
+    // - Keyframes ONLY at t_k = k x dk_0 game time (G6: the body's WeatherLattice, Kerbin 600 s); class Rn holds the bracket of level n
+    //   (dk_n = dk_0 x 2^n)
     //   around I12's WeatherUt: t_a = floor(WeatherUt / dk_n) dk_n and t_a + dk_n, and builds t_a + 2 dk_n ahead. A keyframe is keyed by its
     //   UT only, so a class-Rn keyframe IS the base keyframe at that lattice UT (P10 O1) and a change among R0..R3 keeps what is built.
     // - A keyframe is built in Slices slices of contiguous texels, one slice per frame (P2 4.1 / T2: ~4 ms split over >= 10 frames, <= 0.5 ms
@@ -41,8 +42,13 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly double[] need = new double[3];
         private int level = -1;
 
-        internal RdfKeyframePlan(int texels = L0Cube.Count, int slices = DefaultSlices)
+        // G6: the body's lattice (keyframe steps per class, the pack index of a key UT)
+        internal readonly WeatherLattice Lattice;
+
+        internal RdfKeyframePlan(WeatherLattice lattice, int texels = L0Cube.Count, int slices = DefaultSlices)
         {
+            if (lattice == null) throw new ArgumentNullException("lattice");
+            Lattice = lattice;
             if (slices < 1 || texels < slices) throw new ArgumentOutOfRangeException("slices");
             Slices = slices;
             Texels = texels;
@@ -59,8 +65,8 @@ namespace ReDefinition.Atmospheres.Moisture
             }
         }
 
-        // the snapshot-lattice index of a keyframe UT (RdfReference.LatticeSeconds units)
-        internal static long LatticeOf(double keyUt) { return (long)Math.Round(keyUt / RdfReference.LatticeSeconds); }
+        // the snapshot-lattice index of a keyframe UT (the body's pack steps)
+        internal long LatticeOf(double keyUt) { return Lattice.PackIndexOf(keyUt); }
 
         internal RdfKeyState State(int buffer) { return state[buffer]; }
         internal double KeyUt(int buffer) { return ut[buffer]; }
@@ -82,9 +88,9 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // the three UTs level n needs at weatherUt, in build order
-        internal static void Needed(double weatherUt, int n, double[] into)
+        internal void Needed(double weatherUt, int n, double[] into)
         {
-            double dk = RateClasses.KeyframeStep(n);
+            double dk = Lattice.KeyframeStep(n);
             double a = Math.Floor(weatherUt / dk) * dk;
             into[0] = a;
             into[1] = a + dk;
@@ -159,7 +165,7 @@ namespace ReDefinition.Atmospheres.Moisture
             bufA = Find(need[0]);
             bufB = Find(need[1]);
             if (bufA < 0 || bufB < 0 || state[bufA] != RdfKeyState.Ready || state[bufB] != RdfKeyState.Ready) return false;
-            alpha = (weatherUt - need[0]) / RateClasses.KeyframeStep(level);
+            alpha = (weatherUt - need[0]) / Lattice.KeyframeStep(level);
             return true;
         }
     }

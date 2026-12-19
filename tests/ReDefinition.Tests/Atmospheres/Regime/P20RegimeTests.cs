@@ -71,7 +71,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     var refr = new SkeletonRdfField(s, half, keyUt, true);
                     dbl.Prepare();
                     refr.Prepare();
-                    var flt = new RdfTraceFloat(b, slots, bc, sch, RdfKeyframePlan.LatticeOf(keyUt));
+                    var flt = new RdfTraceFloat(b, slots, bc, sch, b.Lattice.PackIndexOf(keyUt));
                     SkeletonSnapshot snap = s.At(keyUt);
                     int kk = k;
                     Parallel.For(0, PerKey, j =>

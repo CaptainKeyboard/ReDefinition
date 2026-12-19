@@ -263,7 +263,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // are up to half a lattice spacing apart in time (the round-2 parity "miss" was exactly that), so an off-lattice key UT is refused.
         internal SkeletonRdfField(Skeleton.Skeleton skeleton, RdfSchedule schedule, double keyframeUt, bool exactTimes)
         {
-            if (!exactTimes && keyframeUt != RdfKeyframePlan.LatticeOf(keyframeUt) * schedule.Lattice)
+            if (!exactTimes && keyframeUt != Math.Round(keyframeUt / schedule.Lattice) * schedule.Lattice)
                 throw new ArgumentException("lattice mode needs a key UT on the " + schedule.Lattice + " s lattice: " + keyframeUt, "keyframeUt");
             sk = skeleton;
             sch = schedule;

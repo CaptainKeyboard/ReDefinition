@@ -58,14 +58,14 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 var core = new RdfGridHostCore(new RdfGridSequencer(RdfSchedule.GridL0(s.Body.St)), null, worker);
                 int waits = 0, uploads = 0, k = 0;
                 // warm-up: the cold keyframe (every raster) and three steady ones (pools, queues and the pack table reach their sizes)
-                for (; k < 4; k++) RunKeyframe(core, key0 + k * RateClasses.LatticeSeconds, k % RdfKeyframePlan.Held, ref waits, ref uploads);
+                for (; k < 4; k++) RunKeyframe(core, key0 + k * WeatherLattice.Reference.KeyframeSeconds, k % RdfKeyframePlan.Held, ref waits, ref uploads);
                 Assert.AreEqual(core.Sequencer.RastersPerKeyframe + 3, uploads, "cold keyframe uploads every raster, a steady one exactly one");
                 int coldWaits = waits;
                 waits = uploads = 0;
                 int frames = 0;
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 for (int n = 0; n < 6; n++, k++)
-                    frames += RunKeyframe(core, key0 + k * RateClasses.LatticeSeconds, k % RdfKeyframePlan.Held, ref waits, ref uploads);
+                    frames += RunKeyframe(core, key0 + k * WeatherLattice.Reference.KeyframeSeconds, k % RdfKeyframePlan.Held, ref waits, ref uploads);
                 long after = GC.GetAllocatedBytesForCurrentThread();
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                     "steady: 6 keyframes, {0} steps, {1} uploads, {2} frames waited for a pack (cold keyframe: {3}); allocated on the calling thread {4} bytes",

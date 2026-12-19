@@ -52,8 +52,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         {
             var rng = new Random(salt);
             var u = new double[n];
-            double base0 = Math.Floor(1e7 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
-            for (int i = 0; i < n; i++) u[i] = base0 + Math.Floor(rng.NextDouble() * 240.0 * KerbinSiderealDay / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
+            double base0 = Math.Floor(1e7 / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds;
+            for (int i = 0; i < n; i++) u[i] = base0 + Math.Floor(rng.NextDouble() * 240.0 * KerbinSiderealDay / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds;
             return u;
         }
 
@@ -78,22 +78,22 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                               + " s; dt0 body " + dt0.ToString("0.00", CultureInfo.InvariantCulture) + " s; steps " + sch.Steps + " (plan formula " + plan
                               + "); window " + sch.Window + " s; RK2 evaluations per trajectory " + (2 * sch.Steps + 1) + "; distinct lattice UTs "
                               + sch.Offsets().Length + "; last dt " + sch.Dt[sch.Steps - 1] + " s");
-            Assert.IsTrue(sch.Window >= w0 - 2.0 * RdfReference.LatticeSeconds, "window reaches W0 within one step unit");
+            Assert.IsTrue(sch.Window >= w0 - 2.0 * WeatherLattice.Reference.PackSeconds, "window reaches W0 within one step unit");
             Assert.IsTrue(Math.Abs(sch.Steps - plan) <= 5, "step count near the plan's formula");
             double s0 = 0.0;
             for (int j = 0; j < sch.Steps; j++)
             {
-                double unit = 2.0 * RdfReference.LatticeSeconds;
+                double unit = 2.0 * WeatherLattice.Reference.PackSeconds;
                 Assert.AreEqual(0.0, Math.IEEERemainder(sch.Dt[j], unit), 1e-9, "dt a multiple of two lattice spacings");
                 double raw = dt0 * (1.0 + s0 / tau);
                 Assert.IsTrue(Math.Abs(sch.Dt[j] - raw) <= 0.5 * unit + 1e-9 || sch.Dt[j] == unit, "rounded to the nearest unit");
-                Assert.AreEqual(s0 / RdfReference.LatticeSeconds, sch.StartOffset[j], 1e-9);
-                Assert.AreEqual((s0 + 0.5 * sch.Dt[j]) / RdfReference.LatticeSeconds, sch.MidOffset[j], 1e-9);
+                Assert.AreEqual(s0 / WeatherLattice.Reference.PackSeconds, sch.StartOffset[j], 1e-9);
+                Assert.AreEqual((s0 + 0.5 * sch.Dt[j]) / WeatherLattice.Reference.PackSeconds, sch.MidOffset[j], 1e-9);
                 s0 += sch.Dt[j];
-                Assert.AreEqual(s0 / RdfReference.LatticeSeconds, sch.EndOffset[j], 1e-9);
+                Assert.AreEqual(s0 / WeatherLattice.Reference.PackSeconds, sch.EndOffset[j], 1e-9);
             }
             // the held set spans the bracket plus one ahead at level 3: 2 x dk_3 = 64 lattice units beyond the window (P19-CHECK F4)
-            int dk3 = (int)(RateClasses.KeyframeStep(3) / RdfReference.LatticeSeconds);
+            int dk3 = (int)(WeatherLattice.Reference.KeyframeStep(3) / WeatherLattice.Reference.PackSeconds);
             Console.WriteLine("slot ring: " + (sch.OriginOffset + 2 * dk3) + " of " + RdfPackLayout.SlotCount + " slots needed");
             Assert.IsTrue(sch.OriginOffset + 2 * dk3 < RdfPackLayout.SlotCount, "the window plus two level-3 keyframe steps fits the slot ring");
         }
@@ -247,13 +247,13 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         internal static float[] PackKeyframe(Skeleton s, RdfSchedule sch, double keyUt, out int maxT, out int maxH, out int maxC, out int maxM, out bool overflow)
         {
             var slots = new float[RdfPackLayout.SlotCount * RdfPackLayout.SlotFloats];
-            long key = RdfKeyframePlan.LatticeOf(keyUt);
+            long key = WeatherLattice.Reference.PackIndexOf(keyUt);
             maxT = maxH = maxC = maxM = 0;
             overflow = false;
             foreach (int off in sch.Offsets())
             {
                 int slot = RdfPackLayout.SlotOf(key - off);
-                SkeletonSnapshot snap = s.At((key - off) * RdfReference.LatticeSeconds);
+                SkeletonSnapshot snap = s.At((key - off) * WeatherLattice.Reference.PackSeconds);
                 if (!RdfPack.PackSnapshot(s.Body, snap, slots, slot * RdfPackLayout.SlotFloats)) overflow = true;
                 int o = slot * RdfPackLayout.SlotFloats;
                 maxT = Math.Max(maxT, (int)slots[o + 1]);
@@ -354,7 +354,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsFalse(of);
                 var dbl = new SkeletonRdfField(s, sch, keyUt, false);
                 dbl.Prepare();
-                var flt = new RdfTraceFloat(s.Body, slots, bc, sch, RdfKeyframePlan.LatticeOf(keyUt));
+                var flt = new RdfTraceFloat(s.Body, slots, bc, sch, WeatherLattice.Reference.PackIndexOf(keyUt));
                 int[] texels = Enumerable.Range(0, 600).Select(i => rng.Next(L0Cube.Count)).ToArray();
                 var d = new double[texels.Length * 3];
                 var dO = new double[texels.Length * 3];
@@ -562,7 +562,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         [TestMethod]
         public void TheKeyframePlanBuildsTheBracketInSlicesOnTheLattice()
         {
-            var plan = new RdfKeyframePlan();
+            var plan = new RdfKeyframePlan(WeatherLattice.Reference);
             double ut = 1e9 + 1234.5;
             int frames = 0;
             int bA, bB;
@@ -573,7 +573,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             {
                 RdfSliceWork w = plan.Update(Time(ut, RateClass.R0));
                 Assert.IsTrue(w.Any);
-                Assert.AreEqual(0.0, Math.IEEERemainder(w.KeyUt, RateClasses.LatticeSeconds), "keyframes only on the 600 s lattice");
+                Assert.AreEqual(0.0, Math.IEEERemainder(w.KeyUt, WeatherLattice.Reference.KeyframeSeconds), "keyframes only on the 600 s lattice");
                 seen.Add(w.KeyUt);
                 maxCount = Math.Max(maxCount, w.Count);
                 plan.Completed(w);
@@ -636,7 +636,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                               + from + " to " + to + " deg");
             for (int n = 0; n < 4; n++)
             {
-                double dk = RateClasses.KeyframeStep(n);
+                double dk = WeatherLattice.Reference.KeyframeStep(n);
                 Console.WriteLine("level " + n + ": max offset dk x |u_p| " + (dk * max / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " km (bound "
                                   + (dk * 4.0 / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " km); a 4 m/s clamp would leave "
                                   + (Math.Max(0.0, max - 4.0) * dk / 2.0).ToString("0", CultureInfo.InvariantCulture) + " m = "

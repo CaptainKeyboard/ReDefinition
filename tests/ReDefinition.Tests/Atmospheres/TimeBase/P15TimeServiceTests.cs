@@ -640,26 +640,45 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             double[] expected = { 81.10, 157.11, 295.60, 528.65 };
             for (int n = 0; n < 4; n++)
             {
-                Assert.AreEqual(600.0 * (1 << n), RateClasses.KeyframeStep(n));
+                Assert.AreEqual(600.0 * (1 << n), WeatherLattice.Reference.KeyframeStep(n));
                 Assert.AreEqual(28.407 + ((1 << n) - 1) * 0.923, RateClasses.ClassKeyframeGpuMs(n), 1e-9, "C_" + n);
-                Assert.AreEqual(expected[n], RateClasses.MarginRate(n), 0.05, "R" + n + " margin rate");
+                Assert.AreEqual(expected[n], RateClasses.MarginRate(n, WeatherLattice.Reference), 0.05, "R" + n + " margin rate");
             }
-            Assert.ThrowsException<ArgumentOutOfRangeException>(() => RateClasses.KeyframeStep(4), "no R4 (fails O3)");
+            Assert.ThrowsException<ArgumentOutOfRangeException>(() => WeatherLattice.Reference.KeyframeStep(4), "no R4 (fails O3)");
         }
 
         [TestMethod]
         public void RatesMapToP10sClasses()
         {
             // P10-v4 2.2 on the P21 measurement: stock 1-50x R0, 100x R1 (R0's 81x margin is below it), 1 000x W (R3's 529x is below it)
-            foreach (double r in new[] { 1.0, 4.0, 5.0, 10.0, 50.0 }) Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(r), r + "x");
-            Assert.AreEqual(RateClass.R1, RateClasses.ClassFor(100.0), "stock 100x");
-            Assert.AreEqual(RateClass.R1, RateClasses.ClassFor(150.0), "modded 150x");
-            Assert.AreEqual(RateClass.R2, RateClasses.ClassFor(200.0), "modded 200x");
-            Assert.AreEqual(RateClass.R3, RateClasses.ClassFor(300.0), "modded 300x: above R2's 296x (plan text 12-13 said R2 on 324x)");
-            Assert.AreEqual(RateClass.R3, RateClasses.ClassFor(500.0), "modded 500x");
-            foreach (double r in new[] { 700.0, 1000.0, 10000.0, 100000.0, 1000000.0 }) Assert.AreEqual(RateClass.W, RateClasses.ClassFor(r), r + "x");
-            Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(0.0), "paused");
-            Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(double.NaN));
+            WeatherLattice k = WeatherLattice.Reference;
+            foreach (double r in new[] { 1.0, 4.0, 5.0, 10.0, 50.0 }) Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(r, k), r + "x");
+            Assert.AreEqual(RateClass.R1, RateClasses.ClassFor(100.0, k), "stock 100x");
+            Assert.AreEqual(RateClass.R1, RateClasses.ClassFor(150.0, k), "modded 150x");
+            Assert.AreEqual(RateClass.R2, RateClasses.ClassFor(200.0, k), "modded 200x");
+            Assert.AreEqual(RateClass.R3, RateClasses.ClassFor(300.0, k), "modded 300x: above R2's 296x (plan text 12-13 said R2 on 324x)");
+            Assert.AreEqual(RateClass.R3, RateClasses.ClassFor(500.0, k), "modded 500x");
+            foreach (double r in new[] { 700.0, 1000.0, 10000.0, 100000.0, 1000000.0 }) Assert.AreEqual(RateClass.W, RateClasses.ClassFor(r, k), r + "x");
+            Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(0.0, k), "paused");
+            Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(double.NaN, k));
+        }
+
+        // G6 (DESIGN-GPU-FIELD 7.1): the lattice is reference-equivalent: Kerbin keeps 150 / 600 s; a slow rotator's steps are longer in
+        // body seconds by its 1 / s_t (rounded to whole seconds), so its keyframes cover the same reference time and its classes keep pace
+        // to proportionally higher rates
+        [TestMethod]
+        public void TheLatticeIsReferenceEquivalentPerBody()
+        {
+            var kerbin = new WeatherLattice(3.9984);
+            Assert.AreEqual(150.0, kerbin.PackSeconds);
+            Assert.AreEqual(600.0, kerbin.KeyframeSeconds);
+            Assert.AreEqual(0.0, Math.IEEERemainder(12445200.0, kerbin.KeyframeSeconds), "the k20 key UT stays on Kerbin's lattice");
+            var slow = new WeatherLattice(1.63);
+            Assert.AreEqual(368.0, slow.PackSeconds, "Laythe-like s_t 1.63: 600 / 1.63 = 368.1 -> 368 s");
+            Assert.AreEqual(1472.0, slow.KeyframeSeconds);
+            Assert.AreEqual(RateClasses.MarginRate(0, WeatherLattice.Reference) * 1472.0 / 600.0, RateClasses.MarginRate(0, slow), 1e-9);
+            Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(150.0, slow), "150x is R0 on the slow body (R0 margin ~199x)");
+            Assert.ThrowsException<ArgumentOutOfRangeException>(() => new WeatherLattice(0.0));
         }
 
         [TestMethod]

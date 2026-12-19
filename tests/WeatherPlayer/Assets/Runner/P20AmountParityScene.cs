@@ -74,7 +74,7 @@ namespace ReDefinition.WeatherPlayer
             {
                 double u;
                 if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out u))
-                    uts.Add(Math.Floor(u / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds);
+                    uts.Add(Math.Floor(u / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds);
             }
             string nArg = WeatherPass.Argument("-p20Texels");
             int n;

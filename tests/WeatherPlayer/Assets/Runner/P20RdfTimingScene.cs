@@ -55,8 +55,8 @@ namespace ReDefinition.WeatherPlayer
             Sink.Info("p20t.raster_loaded", raster != null ? 1 : 0);
             var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster, true, P20SceneCommon.HomeWeather(sheet));
             var sk = new Skeleton(body);
-            double keyUt = Math.Floor(Arg("-p20Ut", 12445600.0) / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
-            var plan = new RdfKeyframePlan();
+            double keyUt = Math.Floor(Arg("-p20Ut", 12445600.0) / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds;
+            var plan = new RdfKeyframePlan(WeatherLattice.Reference);
 
             using (var worker = new RdfSnapshotWorker(sk))
             using (var gpu = new RdfKeyframeGpu(cs, body, sk, 64, worker))

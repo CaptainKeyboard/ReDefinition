@@ -93,8 +93,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(RdfGridGpu.StateFloat4, Define(g, "RDF_GridStateFloat4"));
             Assert.AreEqual(RdfGridTraceFloat.PhaseDone, Define(g, "RDF_GridPhaseDone"));
             Assert.AreEqual(RdfGridTraceFloat.Guard, Define(g, "RDF_GridGuard"));
-            Assert.AreEqual(RdfGrid.RasterSpacing, Define(g, "GR_SPACING"));
-            Assert.AreEqual(Bits(RdfGridLayout.InvSpacingF), Bits((float)Define(g, "GR_INV_SPACING")), "1 / 600 as the same float");
+            // G6: the raster lattice is the body's (the kernel's _GridSpacing from RdfGridLayout), no compile-time spacing
+            Assert.IsFalse(g.Contains("#define GR_SPACING") || g.Contains("#define GR_INV_SPACING"), "no fixed 600 s raster lattice in the kernel");
+            Assert.IsTrue(g.Contains("_GridSpacing"));
             Assert.AreEqual(Bits(RdfGrid.LocateScale(RdfGrid.RasterN)), Bits((float)Define(g, "GR_LOCATE_SCALE")), "2 n / pi as the same float");
             Assert.AreEqual(Bits(RdfGrid.LocateOffset(RdfGrid.RasterN)), Bits((float)Define(g, "GR_LOCATE_OFFSET")));
             Assert.AreEqual(Bits(RdfGrid.ScaleW), Bits((float)Define(g, "GR_SCALE_W")));
@@ -151,12 +152,12 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
             int per = RdfGrid.RastersPerKeyframe(sch);
             Assert.AreEqual((int)Math.Ceiling(sch.Window / 600.0) + 1, per);
-            Assert.AreEqual(per + 2 * 8, RdfGrid.RingSize(sch), "the window + (Held - 1) x 2^3");
+            Assert.AreEqual(per + 2 * 8 + RdfGrid.RingMargin, RdfGrid.RingSize(sch), "the window + (Held - 1) x 2^3 + the G6 margin (137 on Kerbin)");
             Console.WriteLine("schedule window " + sch.Window + " s: " + per + " rasters per keyframe, ring " + RdfGrid.RingSize(sch) + " rasters, "
                               + F(RdfGrid.RingSize(sch) * (double)RdfGrid.RasterHalves * 2.0 / 1048576.0, "0.0") + " MB fp16");
             for (int n = 0; n < 4; n++)
             {
-                var plan = new RdfKeyframePlan(1, 1);
+                var plan = new RdfKeyframePlan(WeatherLattice.Reference, 1, 1);
                 var seq = new RdfGridSequencer(sch, 3);
                 double dk = 600.0 * (1 << n);
                 double ut = 1e9 + 0.25 * dk;
@@ -174,7 +175,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             // a class change keeps the rasters a new keyframe shares (R3 -> R0 -> R2), nothing outside the ring's span is needed
             {
-                var plan = new RdfKeyframePlan(1, 1);
+                var plan = new RdfKeyframePlan(WeatherLattice.Reference, 1, 1);
                 var seq = new RdfGridSequencer(sch, 2);
                 double ut = 2e9;
                 Drive(plan, seq, ut, RateClass.R3, 100000);
@@ -194,7 +195,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             // a missing pack: wait, nothing dispatched
             RdfGridStep s = seq.Next(i => false);
             Assert.AreEqual(RdfGridStepKind.WaitPack, s.Kind);
-            Assert.AreEqual(RdfGrid.KeyIndex(key), s.RasterIndex);
+            Assert.AreEqual(WeatherLattice.Reference.KeyIndex(key), s.RasterIndex);
             var kinds = new List<RdfGridStepKind>();
             int rasterSteps = 0, traceSteps = 0;
             var budgets = new List<int>();
@@ -260,7 +261,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.IsTrue(s.UploadPack && s.First == 0, "restarted with its pack");
             // a cut drops the ring
             seq.Reset();
-            Assert.IsFalse(seq.Ring.Ready(RdfGrid.KeyIndex(key)));
+            Assert.IsFalse(seq.Ring.Ready(WeatherLattice.Reference.KeyIndex(key)));
         }
 
         // ================================================================ rasters
@@ -269,8 +270,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheRasterHoldsTheAreaMeanOfWAndTheCentreWind()
         {
             Skeleton s = P19RdfTests.Kerbin();
-            long index = RdfGrid.KeyIndex(SceneUts[0]);
-            SkeletonSnapshot snap = s.At(index * RdfGrid.RasterSpacing);
+            long index = WeatherLattice.Reference.KeyIndex(SceneUts[0]);
+            SkeletonSnapshot snap = s.At(index * WeatherLattice.Reference.KeyframeSeconds);
             RdfGridRaster r = RdfGridRaster.Build(s, snap, index);
             Assert.IsFalse(r.Overflow);
             SkeletonSnapshot noTc = RdfGridRaster.WithoutTcs(snap);
@@ -381,7 +382,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheGriddedRdfIsPureInAnyRequestOrder()
         {
             Skeleton s = P19RdfTests.Kerbin();
-            long key = RdfGrid.KeyIndex(SceneUts[0]);
+            long key = WeatherLattice.Reference.KeyIndex(SceneUts[0]);
             // rasters: two caches, built forward one by one and backward in parallel
             var a = new RdfGridRasterCache(s);
             var b = new RdfGridRasterCache(s);

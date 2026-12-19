@@ -19,7 +19,7 @@
 #define RDF_TcBase 554
 #define RDF_McsBase 586
 #define RDF_SlotFloat4 970
-#define RDF_SlotCount 512
+#define RDF_SlotCount 544
 
 // ---- the body's dynamics reference table (D-MOD-1 G1): DynamicsReferenceTable.GpuPack() in _RdfDyn, set per host from the body's
 // table (no compile-time reference value). SR_<name> = RDF_D(index of <name> in DynamicsReferenceTable.GpuNames); P19's test compares

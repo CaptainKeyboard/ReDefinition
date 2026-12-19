@@ -266,7 +266,7 @@ namespace ReDefinition.Atmospheres.Regime
         {
             if (body == null) throw new ArgumentNullException("body");
             Slices = Math.Max(1, slices);
-            Plan = new WarpTierPlan(Slices);
+            Plan = new WarpTierPlan(Slices, body.Lattice.KeyframeSeconds);
             workerSkeleton = new Skeleton.Skeleton(body);
             worker = new WarpTierWorker(workerSkeleton, gridN) { Prefetching = false };
             try
@@ -341,12 +341,12 @@ namespace ReDefinition.Atmospheres.Regime
             if (!double.IsNaN(cost))
             {
                 bool within;
-                int m = WarpTierPlan.StrideFor(Rate(t), cost, Slices, out within);
+                int m = WarpTierPlan.StrideFor(Rate(t), cost, Slices, Plan.LatticeS, out within);
                 // GF-BUGS-1 check F2: a reader that needs real time per state (the game field: a readback, a decode and a ~2.3 s build) gets
                 // states no closer than MinStateRealS of real time
                 double rate = Rate(t);
                 if (MinStateRealS > 0.0 && rate > 0.0)
-                    while (m < WarpTierPlan.MaxStrideExp && WarpTierPlan.LatticeS * (1L << m) / rate < MinStateRealS) m++;
+                    while (m < WarpTierPlan.MaxStrideExp && Plan.LatticeS * (1L << m) / rate < MinStateRealS) m++;
                 Plan.SetStride(m);
                 WithinShare = within;
             }

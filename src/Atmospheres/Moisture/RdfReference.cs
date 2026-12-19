@@ -15,10 +15,9 @@ namespace ReDefinition.Atmospheres.Moisture
         // ---- window and step (P2-v4 4.1)
         // W0 = 72 h Earth-eq for grid L0 [P2 129]; dt0 = 20 min Earth-eq, dt = dt0 (1 + s / 12 h) [P2 133]
         internal const double WindowL0E = 72.0 * 3600.0, Dt0E = 20.0 * 60.0, StepGrowthE = 12.0 * 3600.0;
-        // THE SNAPSHOT LATTICE (body game seconds) [CLAUDE, P19 choice C1]: every RK2 stage time of a step sits on this lattice (steps are
-        // rounded to multiples of two lattice spacings), so the catalogue is built only at lattice UTs, once per lattice UT, and reused by
-        // every keyframe whose window holds it. Half of P16's 300 s track step; the keyframe lattice (600 s) is a multiple.
-        internal const double LatticeSeconds = 150.0;
+        // THE SNAPSHOT LATTICE [CLAUDE, P19 choice C1]: every RK2 stage time of a step sits on this lattice (steps are rounded to multiples
+        // of two lattice spacings), so the catalogue is built only at lattice UTs, once per lattice UT, and reused by every keyframe whose
+        // window holds it. G6: the body's pack lattice (TimeBase.WeatherLattice.PackSeconds; Kerbin 150 s, the schedule's Lattice).
         // the vortex rule (P2-v4 4.1): substeps dt <= 0.1 x the local rotation period 4 pi / |zeta| [P2 139]; at most 32 [CLAUDE: 2 100 s /
         // 32 = 66 s, below the plan's 93 s for a TC core]
         internal const double VortexStepShare = 0.1;

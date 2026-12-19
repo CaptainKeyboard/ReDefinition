@@ -87,12 +87,12 @@ namespace ReDefinition.Atmospheres.Moisture
         // function of the snapshot only)
         internal static RdfGridRaster Build(Skeleton.Skeleton sk, long index)
         {
-            return Build(sk, sk.At(index * RdfGrid.RasterSpacing), index);
+            return Build(sk, sk.At(index * sk.Body.Lattice.KeyframeSeconds), index);
         }
 
         internal static RdfGridRaster Build(Skeleton.Skeleton sk, SkeletonSnapshot snap, long index)
         {
-            if (snap.Ut != index * RdfGrid.RasterSpacing) throw new ArgumentException("snapshot UT " + snap.Ut + " is not raster " + index, "snap");
+            if (snap.Ut != index * sk.Body.Lattice.KeyframeSeconds) throw new ArgumentException("snapshot UT " + snap.Ut + " is not raster " + index, "snap");
             var packed = new float[RdfPackLayout.SlotFloats];
             bool ok = RdfPack.PackSnapshot(sk.Body, snap, packed, 0);
             var tcs = new List<TropicalCycloneState>();
@@ -150,7 +150,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal static RdfGridRaster FromHalves(Skeleton.Skeleton sk, long index, ushort[] halves)
         {
             if (halves.Length != RdfGrid.RasterHalves) throw new ArgumentException("halves");
-            SkeletonSnapshot snap = sk.At(index * RdfGrid.RasterSpacing);
+            SkeletonSnapshot snap = sk.At(index * sk.Body.Lattice.KeyframeSeconds);
             var packed = new float[RdfPackLayout.SlotFloats];
             bool ok = RdfPack.PackSnapshot(sk.Body, snap, packed, 0);
             var tcs = new List<TropicalCycloneState>();

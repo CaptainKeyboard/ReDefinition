@@ -76,9 +76,9 @@ namespace ReDefinition.WeatherPlayer
                         for (int i = 0; i < Chunk && c * Chunk + i < keys.Length; i++)
                         {
                             int ut = int.Parse(keys[c * Chunk + i], CultureInfo.InvariantCulture);
-                            if (ut < 0 || ut % RateClasses.LatticeSeconds != 0) throw new ArgumentException("Expected lattice UT");
+                            if (ut < 0 || ut % WeatherLattice.Reference.KeyframeSeconds != 0) throw new ArgumentException("Expected lattice UT");
                             var time = new TimeRecord { WeatherUt = ut + 1.0, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
-                            if (previous >= 0 && ut != previous + RateClasses.LatticeSeconds) time.Cut = CutReason.TimeJump;
+                            if (previous >= 0 && ut != previous + WeatherLattice.Reference.KeyframeSeconds) time.Cut = CutReason.TimeJump;
                             int a = 0, b = 0, frames = 0;
                             double alpha = 0.0;
                             do
@@ -95,7 +95,7 @@ namespace ReDefinition.WeatherPlayer
                             } while (!host.TryBracket(time.WeatherUt, out a, out b, out alpha));
                             if (!complete) break;
                             double left = host.Plan.KeyUt(a), right = host.Plan.KeyUt(b);
-                            if (left != ut || right != ut + RateClasses.LatticeSeconds || Math.Abs(alpha * (right - left) - 1) > 1e-5)
+                            if (left != ut || right != ut + WeatherLattice.Reference.KeyframeSeconds || Math.Abs(alpha * (right - left) - 1) > 1e-5)
                                 throw new InvalidOperationException("Unexpected keyframe bracket");
                             host.I1(a).GetData(words);
                             Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);

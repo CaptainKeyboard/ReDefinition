@@ -52,6 +52,8 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         // derived (body units)
         internal readonly double Sh, Sv, St;
+        // G6: the body's weather time lattice (snapshot packs, rasters, keyframes, classes) in reference-equivalent time
+        internal readonly TimeBase.WeatherLattice Lattice;
         // the minimum feature width (PRE-P18 C6): three texels of the grid level that carries the skeleton, grid L0 256^2 per face; its
         // largest equal-angle step (face centre) is (pi / 2) / 256 x R: 3.68 km on Kerbin, so 11.0 km (old: three texels of the 512 x 256
         // map, 22 km)
@@ -89,6 +91,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             Sh = sheet.Sh;
             Sv = sheet.Sv;
             St = sheet.St;
+            Lattice = new TimeBase.WeatherLattice(St);
             SpeedFactor = St / Sh;
             WFactor = St / Sv;
             GridL0TexelM = 0.5 * Math.PI / L0Cube.N * radiusM;

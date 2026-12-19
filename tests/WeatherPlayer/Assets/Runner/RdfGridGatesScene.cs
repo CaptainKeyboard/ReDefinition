@@ -119,7 +119,7 @@ namespace ReDefinition.WeatherPlayer
             foreach (string s in (WeatherPass.Argument("-rgUts") ?? "12445200,10231800,12362400").Split(','))
             {
                 double u;
-                if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out u)) uts.Add(Math.Floor(u / RdfGrid.RasterSpacing) * RdfGrid.RasterSpacing);
+                if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out u)) uts.Add(Math.Floor(u / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds);
             }
             int n = Math.Max(64, Arg("-rgTexels", 4096));
             bool analytic = Arg("-rgAnalytic", 1) != 0, skipTiming = Arg("-rgSkipTiming", 0) != 0;
@@ -316,7 +316,7 @@ namespace ReDefinition.WeatherPlayer
                             // ---- the steady keyframe at UT + 600 (one new raster), every dispatch timed; its pack prefetched on the worker
                             // while the cold keyframe ran (the game host asks for the next keyframe's raster ahead)
                             foreach (var l in kindMs.Values) l.Clear();
-                            RdfSliceWork ws = Work(ut + RdfGrid.RasterSpacing, 1);
+                            RdfSliceWork ws = Work(ut + WeatherLattice.Reference.KeyframeSeconds, 1);
                             if (worker != null)
                             {
                                 host.Prefetch(ws.KeyUt, 1);
@@ -383,7 +383,7 @@ namespace ReDefinition.WeatherPlayer
                                 Sink.Info("rdfgrid.gpu." + kn + ".median_ms", Median(kindMs[k]));
                                 Sink.Info("rdfgrid.gpu." + kn + ".max_ms", kindMs[k].Count > 0 ? kindMs[k].Max() : double.NaN);
                             }
-                            table.Add("steady keyframe (UT " + (ut + RdfGrid.RasterSpacing) + "): " + dispatches + " dispatches, GPU " + Fs(total, "0.00") + " ms; trace rounds "
+                            table.Add("steady keyframe (UT " + (ut + WeatherLattice.Reference.KeyframeSeconds) + "): " + dispatches + " dispatches, GPU " + Fs(total, "0.00") + " ms; trace rounds "
                                       + string.Join(" ", kindMs[RdfGridStepKind.Trace].Select(x => Fs(x, "0.000"))));
                         }
                         if (timer) Sink.AtMost("rdfgrid.gpu.dispatch_max_ms", dispatchMax, DispatchBarMs);
@@ -423,7 +423,7 @@ namespace ReDefinition.WeatherPlayer
                     // ---- parity: the CPU double twin over the GPU's rasters
                     var pw2 = System.Diagnostics.Stopwatch.StartNew();
                     var cache = new RdfGridRasterCache(sk);
-                    long kIdx = RdfGrid.KeyIndex(ut);
+                    long kIdx = WeatherLattice.Reference.KeyIndex(ut);
                     int perRaster = 3 * RdfGrid.RasterTexels;
                     var buf = new ulong[perRaster];
                     for (int k = 0; k < seq.RastersPerKeyframe; k++)

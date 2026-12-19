@@ -26,7 +26,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const int GroupSize = 64;
         internal const int StateFloat4 = 12;
 
-        private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdRing = Shader.PropertyToID("_GridRing");
+        private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdRing = Shader.PropertyToID("_GridRing"),
+            IdSpacing = Shader.PropertyToID("_GridSpacing");
         private static readonly int IdSteps = Shader.PropertyToID("_GridSteps"), IdWindow = Shader.PropertyToID("_RdfWindow");
         private static readonly int IdWater = Shader.PropertyToID("_RdfWater"), IdHEff = Shader.PropertyToID("_RdfHEff");
         private static readonly int IdDispatch = Shader.PropertyToID("_GridDispatch"), IdSlots = Shader.PropertyToID("_RdfSlots");
@@ -267,6 +268,8 @@ namespace ReDefinition.Atmospheres.Moisture
             cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
             cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
             cb.SetComputeIntParam(cs, IdRing, Sequencer.Ring.Size);
+            // G6: the body's raster lattice and its reciprocal as the float twin reads them (RdfGridLayout)
+            cb.SetComputeVectorParam(cs, IdSpacing, new Vector4(RdfGridLayout.SpacingF(Schedule), RdfGridLayout.InvSpacingF(Schedule), 0f, 0f));
             cb.SetComputeIntParam(cs, IdSteps, Schedule.Steps);
             cb.SetComputeFloatParam(cs, IdWindow, (float)Schedule.Window);
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
@@ -319,7 +322,7 @@ namespace ReDefinition.Atmospheres.Moisture
             if (s.Kind == RdfGridStepKind.Raster && s.UploadPack) Upload(s.RingSlot);
             cb.Clear();
             if (BeforeDispatch != null) BeforeDispatch(cb, s);
-            int key = RdfGrid.RingSlot(RdfGrid.KeyIndex(w.KeyUt), Sequencer.Ring.Size);
+            int key = RdfGrid.RingSlot(RdfGrid.KeyIndex(w.KeyUt, Schedule), Sequencer.Ring.Size);
             switch (s.Kind)
             {
                 case RdfGridStepKind.Raster:

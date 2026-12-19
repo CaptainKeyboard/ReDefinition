@@ -24,7 +24,7 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly RdfSnapshotWorker worker;
         internal readonly RdfGridGpu Rdf;
         internal readonly RegimeI1Gpu Regime;
-        internal readonly RdfKeyframePlan Plan = new RdfKeyframePlan(ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
+        internal readonly RdfKeyframePlan Plan;
 
         // rows: keyframes made Ready, frames that waited for the key snapshot, frames whose regime pass was refused for an overflowed key
         // snapshot (the plan then holds the last ready bracket)
@@ -56,6 +56,7 @@ namespace ReDefinition.Atmospheres.Regime
         internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM)
         {
             if (body == null) throw new ArgumentNullException("body");
+            Plan = new RdfKeyframePlan(body.Lattice, ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
             workerSkeleton = new Skeleton.Skeleton(body);
             // the pack pool (P10-v4 2.2: cold start on 4 workers; D-P21-1 item 4): one skeleton per worker thread
             var sks = new Skeleton.Skeleton[RdfSnapshotWorker.PoolThreads];
@@ -142,7 +143,7 @@ namespace ReDefinition.Atmospheres.Regime
             }
             Rdf.Prefetch(w.KeyUt, PrefetchAhead);
             int n = Plan.Level < 0 ? 0 : Plan.Level;
-            Rdf.Prefetch(w.KeyUt + RateClasses.KeyframeStep(n), 1);
+            Rdf.Prefetch(w.KeyUt + Plan.Lattice.KeyframeStep(n), 1);
             bool rdfDone = Rdf.Step(w);
             if (Rdf.LastStep.Kind != RdfGridStepKind.None)
             {

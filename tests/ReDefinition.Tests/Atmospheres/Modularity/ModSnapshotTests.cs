@@ -127,7 +127,7 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             float[] slots = P19RdfTests.PackKeyframe(s, sch, keyUt, out mt, out mh, out mc, out mm, out of);
             var dbl = new SkeletonRdfField(s, sch, keyUt, false);
             dbl.Prepare();
-            var flt = new RdfTraceFloat(b, slots, bc, sch, RdfKeyframePlan.LatticeOf(keyUt));
+            var flt = new RdfTraceFloat(b, slots, bc, sch, b.Lattice.PackIndexOf(keyUt));
             SkeletonSnapshot ks = s.At(keyUt);
             double lv = CoverUnion.DecorrelationLengthM(b.Sheet);
             var trng = new Random(97);
@@ -239,8 +239,8 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             var s2 = new float[RdfPackLayout.SlotFloats];
             foreach (double u in uts)
             {
-                long key = RdfKeyframePlan.LatticeOf(u);
-                foreach (int off in offs) RdfPack.PackSnapshot(b, used.At((key - off) * RdfReference.LatticeSeconds), s2, 0);
+                long key = b.Lattice.PackIndexOf(u);
+                foreach (int off in offs) RdfPack.PackSnapshot(b, used.At((key - off) * b.Lattice.PackSeconds), s2, 0);
                 var field = new SkeletonRdfField(used, sch, u, false);
                 field.Prepare();
                 var rng = new Random(19);
@@ -254,11 +254,11 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                     for (int m = 0; m < 3; m++) RdfTrace.Trace(field, sch, b.Sv, b.St, b.RadiusM, lat, lon, m);
                 });
             }
-            long k0 = RdfKeyframePlan.LatticeOf(uts[0]);
+            long k0 = b.Lattice.PackIndexOf(uts[0]);
             int differ = 0;
             foreach (int off in offs)
             {
-                double ut = (k0 - off) * RdfReference.LatticeSeconds;
+                double ut = (k0 - off) * b.Lattice.PackSeconds;
                 RdfPack.PackSnapshot(b, fresh.At(ut), s1, 0);
                 RdfPack.PackSnapshot(b, used.At(ut), s2, 0);
                 for (int i = 0; i < s1.Length; i++)

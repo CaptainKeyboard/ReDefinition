@@ -38,7 +38,7 @@ namespace ReDefinition.Atmospheres.Moisture
             var columns = new Column[Times * Sites];
             var dates = new Random(178);
             var locations = new Random(2178);
-            double step = RateClasses.LatticeSeconds;
+            double step = body.Lattice.KeyframeSeconds;
             double first = Math.Floor(1e7 / step) * step;
             double day = DynamicsReferences.SiderealDayS(body.Sheet.Reference) / body.St;
             for (int j = 0; j < Times; j++)

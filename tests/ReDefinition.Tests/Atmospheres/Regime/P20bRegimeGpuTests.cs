@@ -154,17 +154,17 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             double key = P19RdfTests.KeyUts(1, 41)[0];
             var w = new RdfSliceWork { Any = true, Buffer = 0, KeyUt = key, Count = 1 };
             RdfGridStep st = core.Next(w);
-            Assert.AreEqual(RdfGrid.KeyIndex(key), st.RasterIndex, "the newest raster first");
+            Assert.AreEqual(s.Body.Lattice.KeyIndex(key), st.RasterIndex, "the newest raster first");
             Assert.IsTrue(core.KeyPackReady(key), "copied at the newest raster's upload");
             var p = new RdfPackedSnapshot();
-            RdfSnapshotWorker.Build(s, RdfKeyframePlan.LatticeOf(key), p);
+            RdfSnapshotWorker.Build(s, s.Body.Lattice.PackIndexOf(key), p);
             CollectionAssert.AreEqual(p.Data, core.KeyPackFloats, "the full slot, TC count kept");
             Assert.AreEqual(p.Data[3], core.KeyPackFloats[3]);
             Assert.AreEqual(p.Fits, core.KeyPackFits);
             // asked for another keyframe without a raster upload: built (no worker) and kept
             double other = key + 7200.0;
             Assert.IsTrue(core.KeyPackReady(other));
-            RdfSnapshotWorker.Build(s, RdfKeyframePlan.LatticeOf(other), p);
+            RdfSnapshotWorker.Build(s, s.Body.Lattice.PackIndexOf(other), p);
             CollectionAssert.AreEqual(p.Data, core.KeyPackFloats);
         }
     }

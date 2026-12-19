@@ -26,10 +26,13 @@ namespace ReDefinition.Atmospheres.Moisture
         // the log sink (Debug.LogWarning in the game and the player; a list in the tests)
         private readonly Action<string> log;
 
+        // G6: the body's pack lattice (body s per lattice unit; the schedule's)
+        private readonly double packSeconds;
+
         internal RdfSlotTable(RdfSchedule schedule, Action<string> logSink)
         {
-            if (schedule.Lattice != RdfReference.LatticeSeconds)
-                throw new ArgumentException("the GPU slots hold snapshots on the " + RdfReference.LatticeSeconds + " s lattice", "schedule");
+            if (!schedule.OnLattice) throw new ArgumentException("the GPU slots hold snapshots on the schedule's lattice", "schedule");
+            packSeconds = schedule.Lattice;
             offsets = schedule.Offsets();
             log = logSink ?? (s => { });
             Reset();
@@ -48,11 +51,11 @@ namespace ReDefinition.Atmospheres.Moisture
             }
         }
 
-        internal static long CheckedLattice(double keyUt)
+        internal long CheckedLattice(double keyUt)
         {
-            long key = RdfKeyframePlan.LatticeOf(keyUt);
-            if (keyUt != key * RdfReference.LatticeSeconds)
-                throw new ArgumentException("an RDF keyframe needs a key UT on the " + RdfReference.LatticeSeconds + " s lattice: " + keyUt, "keyUt");
+            long key = (long)Math.Round(keyUt / packSeconds);
+            if (keyUt != key * packSeconds)
+                throw new ArgumentException("an RDF keyframe needs a key UT on the " + packSeconds + " s lattice: " + keyUt, "keyUt");
             return key;
         }
 
@@ -75,7 +78,7 @@ namespace ReDefinition.Atmospheres.Moisture
             lattice[s] = pack.Lattice;
             overflow[s] = !pack.Fits;
             if (!pack.Fits && logged.Add(pack.Lattice))
-                log("[ReDefinition] RDF snapshot at lattice " + pack.Lattice + " (UT " + pack.Lattice * RdfReference.LatticeSeconds
+                log("[ReDefinition] RDF snapshot at lattice " + pack.Lattice + " (UT " + pack.Lattice * packSeconds
                     + ") exceeds the GPU slot caps: templates " + pack.Templates + "/" + RdfPackLayout.TemplateCap + ", highs " + pack.Highs + "/"
                     + RdfPackLayout.HighCap + ", TCs " + pack.Tcs + "/" + RdfPackLayout.TcCap + ", MCS " + pack.Mcs + "/" + RdfPackLayout.McsCap
                     + "; keyframes whose window holds it are not built until the window moves past it");

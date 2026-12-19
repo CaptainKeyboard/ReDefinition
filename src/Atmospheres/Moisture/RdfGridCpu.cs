@@ -77,7 +77,7 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 // the catalogue is built under one lock (Skeleton.At is not documented thread-safe); Sample on a built snapshot is
                 Skeleton.SkeletonSnapshot snap;
-                lock (gate) snap = sk.At(i * RdfGrid.RasterSpacing);
+                lock (gate) snap = sk.At(i * sk.Body.Lattice.KeyframeSeconds);
                 return RdfGridRaster.Build(sk, snap, i);
             })).Value;
         }
