@@ -127,6 +127,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // ONE FRAME (main thread). gen: the generator (null: not running, notRunning says why); weatherUt: I12's WeatherUt.
         internal void Frame(GeneratorI1Host gen, double weatherUt, double realNow, string notRunning)
         {
+            Frame(gen, null, weatherUt, realNow, notRunning);
+        }
+
+        // GF-BUGS-1 item 1 (k20b 20261219-005257 warp.pass: at 1 000x / 10 000x / 100 000x the field showed the stub the whole pass, "no
+        // bracket at WeatherUt", smooth.applies 0): above R3's margin rate (529x) I12 names class W, the full classes' plan builds nothing
+        // (RdfKeyframePlan.LevelOf -1), and the game host ran no warp tier. Now the field reads the FIRST source with a bracket at WeatherUt:
+        // the full classes' keyframes, else the warp tier's complete states (warp, WarpTierHost) while their lag behind WeatherUt stays
+        // within MaxWarpLagStrides strides; with neither, the source that is building (the full classes while their plan has a level, else
+        // the tier). A change of source drops the CPU keyframes and holds the last build (FieldI1FeedCore.SourceChanged).
+        internal const double MaxWarpLagStrides = 2.0;
+        private II1KeySource source;
+        internal bool ReadsWarpTier { get; private set; }
+        // GF-BUGS-1 check F1 / F3: the source's serial (one per switch) and the running build's; whether the field SHOWS a build made from the
+        // warp tier's states (latched at the apply, false on the stub) and the count of such builds applied
+        private int sourceSerial, jobSourceSerial;
+        private bool jobFromWarp;
+        internal bool ShowsWarpTier { get; private set; }
+        internal int WarpBuildsShown { get; private set; }
+
+        internal void Frame(GeneratorI1Host gen, WarpTierHost warp, double weatherUt, double realNow, string notRunning)
+        {
             // a finished decode joins the CPU keyframes
             if (jobDone && decodePending)
             {
@@ -144,18 +165,53 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldI1Keyframe ka, kb;
             if (gen == null)
             {
+                source = null;
+                ReadsWarpTier = false;
                 DropRead();
                 Core.Keep(u => false);
                 Step(Core.Decide(false, 0, 0, weatherUt, realNow, !Idle, notRunning ?? "the generator is not running", out ka, out kb), null, null, weatherUt);
                 return;
             }
-            RdfKeyframePlan plan = gen.Plan;
-            Core.Keep(u => ReadyBuffer(plan, u) >= 0);
-            ReadBack(gen, plan);
             int a, b;
             double alpha;
             bool bracket = gen.TryBracket(weatherUt, out a, out b, out alpha);
+            II1KeySource src = gen;
             string why = bracket ? "" : FieldI1FeedCore.NoBracketReason(gen.KeyframesReady, gen.KeyPackOverflows);
+            if (!bracket && warp != null)
+            {
+                int wa, wb;
+                double walpha, lag;
+                if (warp.TryBracket(weatherUt, out wa, out wb, out walpha, out lag) && lag <= MaxWarpLagStrides * warp.Plan.StrideS)
+                {
+                    bracket = true;
+                    a = wa;
+                    b = wb;
+                    src = warp;
+                }
+                else if (gen.Plan.Level < 0)
+                {
+                    src = warp;
+                    why = "warp tier: no two complete states at WeatherUt yet (" + warp.Frames + " states built, stride "
+                          + warp.Plan.StrideS.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " s)";
+                }
+            }
+            if (source != null && !ReferenceEquals(src, source))
+            {
+                DropRead();
+                Core.SourceChanged(realNow);
+                sourceSerial++;
+            }
+            source = src;
+            ReadsWarpTier = ReferenceEquals(src, warp);
+            // GF-BUGS-1 check F2: a state is a pure function of its UT, so the warp tier's keyframes on the CPU stay while they are at or
+            // after the bracket's lower UT, even when the tier recycled their slot (it recycles a slot about one stride after its state)
+            if (ReadsWarpTier && bracket)
+            {
+                double lowUt = src.KeyUtOf(a);
+                Core.Keep(u => u >= lowUt || ReadyBuffer(src, u) >= 0);
+            }
+            else Core.Keep(u => ReadyBuffer(src, u) >= 0);
+            ReadBack(src);
             // GF1: a target chart other than the one shown asks for a move build (shown on the generator only: from the stub the next build
             // is a fresh one anyway)
             bool move = Target != null && !ReferenceEquals(Target, Applied) && Core.Shown == FieldI1Shown.Generator;
@@ -167,7 +223,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 CoarseVersion++;
             }
             if (BuildCoarse && Coarse == null && Core.Shown == FieldI1Shown.Generator && !Applied.Stub) move = true;
-            FieldI1Step s = Core.Decide(bracket, bracket ? plan.KeyUt(a) : 0, bracket ? plan.KeyUt(b) : 0, weatherUt, realNow, !Idle, why, move, out ka, out kb);
+            FieldI1Step s = Core.Decide(bracket, bracket ? src.KeyUtOf(a) : 0, bracket ? src.KeyUtOf(b) : 0, weatherUt, realNow, !Idle, why, move, out ka, out kb);
             Step(s, ka, kb, weatherUt);
         }
 
@@ -193,6 +249,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF1: the build's chart (the target, else the chart shown; the stub's chart when the field shows the stub and no target is set)
             FieldChart chart = Target ?? Applied;
             jobChart = chart;
+            // GF-BUGS-1 check F1 / F3: the source the build is made from (a switch while it runs makes it a previous source's build)
+            jobSourceSerial = sourceSerial;
+            jobFromWarp = ReadsWarpTier;
             Start(FieldI1Step.BuildGenerator, () =>
             {
                 // the scratch's rect onto the chart's (its warp bytes roll with it; F3)
@@ -206,7 +265,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 coarseBackValid = false;
                 if (BuildCoarse && !chart.Stub)
                 {
-                    coarseBack.Build(a, b, weatherUt, chart.Place.RadiusM, field.Types, field.GroundM, ground, threads);
+                    coarseBack.Build(a, b, weatherUt, chart.Place.RadiusM, field.Types, field.GroundM, ground, threads, lvM);
                     coarseBackRim = coarseBack.RimDifference(scratch, chart.Place, CoarseRimM);
                     coarseBackValid = true;
                 }
@@ -263,6 +322,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 // every 32nd texel: 1 024 points, ~0.1 ms of the apply frame's main thread
                 double jump = MeanCoverChangeOnBody(field.Map, Applied.Place, scratch, jobChart.Place, 32);
+                // GF-BUGS-1 item 1: under rails warp the camera's nadir moves thousands of km between two builds (1 000x in an orbit: ~2 200 km
+                // per real second, a build every ~2.3 s), so two charts never overlap and the chart's row stays NaN (k20b warp.pass applies
+                // 0 at every rate); the coarse cubes (old front, new back) cover the whole body at the same directions: their change counts
+                // where the charts cannot be compared
+                if (double.IsNaN(jump) && coarseBackValid && Coarse != null) jump = MeanCubeChange(Coarse, coarseBack, 8);
                 if (!double.IsNaN(jump))
                 {
                     LastApplyJump = jump;
@@ -293,7 +357,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (jobChart.Move != FieldChartMove.Reset || !Applied.Stub) ChartMoves++;
                 Applied = jobChart;
             }
-            Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha);
+            bool current = jobSourceSerial == sourceSerial;
+            Core.AppliedGenerator(built.KeyUtA, built.KeyUtB, built.Alpha, current);
+            ShowsWarpTier = jobFromWarp;
+            if (jobFromWarp) WarpBuildsShown++;
             built = null;
             return true;
         }
@@ -301,6 +368,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // D-OPT-1: the last same-chart apply's mean |cover change| (Cu and deck, 0..1) and the count of such applies
         internal double LastApplyJump { get; private set; } = double.NaN;
         internal int ApplyJumps { get; private set; }
+
+        // the mean |cover change| (Cu and deck, 0..1) of two cubes at every stride-th interior face texel (the same directions in both)
+        internal static double MeanCubeChange(FieldCoarseCube before, FieldCoarseCube after, int stride)
+        {
+            double sum = 0.0;
+            int n = 0;
+            const int g = FieldCoarseCube.G;
+            for (int f = 0; f < FieldCoarseCube.Faces; f++)
+            for (int j = 1; j <= FieldCoarseCube.N; j += stride)
+            for (int i = 1; i <= FieldCoarseCube.N; i += stride)
+            {
+                int k = ((f * g + j) * g + i) * 4;
+                sum += (Math.Abs(after.Map[k] - before.Map[k]) + Math.Abs(after.Map[k + 1] - before.Map[k + 1])) / 510.0;
+                n++;
+            }
+            return n > 0 ? sum / n : double.NaN;
+        }
 
         internal static double MeanCoverChangeOnBody(FieldWeatherMap before, CloudRender.PlaceFrame beforePlace, FieldWeatherMap after,
             CloudRender.PlaceFrame afterPlace, int stride)
@@ -410,15 +494,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             field.Vertical = terrain;
             Applied = StubChart;
+            ShowsWarpTier = false;
             Core.AppliedStub();
         }
 
         // ---------------------------------------------------------------- readback
 
-        private static int ReadyBuffer(RdfKeyframePlan plan, double ut)
+        private static int ReadyBuffer(II1KeySource src, double ut)
         {
-            for (int k = 0; k < RdfKeyframePlan.Held; k++)
-                if (plan.State(k) == RdfKeyState.Ready && plan.KeyUt(k) == ut) return k;
+            for (int k = 0; k < src.KeyBuffers; k++)
+                if (src.KeyReady(k) && src.KeyUtOf(k) == ut) return k;
             return -1;
         }
 
@@ -430,12 +515,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             readUt = double.NaN;
         }
 
-        private void ReadBack(GeneratorI1Host gen, RdfKeyframePlan plan)
+        private void ReadBack(II1KeySource src)
         {
             if (readBuffer >= 0)
             {
-                // the keyframe must still be Ready in its buffer before every piece; else the read is dropped
-                if (plan.State(readBuffer) != RdfKeyState.Ready || plan.KeyUt(readBuffer) != readUt || readError)
+                // the keyframe must still be Ready in its buffer before every piece; else the read is dropped. GF-BUGS-1 check F2: a read whose
+                // pieces have ALL arrived is complete in raw (its copies were taken before any reuse of the buffer) and is never dropped
+                bool complete = readArrived >= ReadbackChunks && !readError;
+                if (!complete && (!src.KeyReady(readBuffer) || src.KeyUtOf(readBuffer) != readUt || readError))
                 {
                     DropRead();
                     readError = false;
@@ -443,7 +530,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 if (readIssued < ReadbackChunks)
                 {
-                    IssueChunk(gen.I1(readBuffer), readIssued);
+                    IssueChunk(src.I1(readBuffer), readIssued);
                     readIssued++;
                     return;
                 }
@@ -462,14 +549,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (!Idle) return;
             // the next Ready keyframe the CPU lacks (the earliest first: the bracket before the one ahead)
             int pick = -1;
-            for (int k = 0; k < RdfKeyframePlan.Held; k++)
+            for (int k = 0; k < src.KeyBuffers; k++)
             {
-                if (plan.State(k) != RdfKeyState.Ready || Core.Has(plan.KeyUt(k))) continue;
-                if (pick < 0 || plan.KeyUt(k) < plan.KeyUt(pick)) pick = k;
+                if (!src.KeyReady(k) || Core.Has(src.KeyUtOf(k))) continue;
+                if (pick < 0 || src.KeyUtOf(k) < src.KeyUtOf(pick)) pick = k;
             }
             if (pick < 0) return;
             readBuffer = pick;
-            readUt = plan.KeyUt(pick);
+            readUt = src.KeyUtOf(pick);
             readIssued = 0;
             readArrived = 0;
             readError = false;

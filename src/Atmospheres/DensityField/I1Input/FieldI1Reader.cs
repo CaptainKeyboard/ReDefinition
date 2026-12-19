@@ -311,7 +311,7 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
 
         // The blended I1 total cover and the S0 column cover at (lat, lon) (the rows), with the map's mapping (D-P20-4: the deck amount and
         // its weighted base / top in the deck type's slot, Sc).
-        private static void BlendRows(FieldI1Keyframe a, FieldI1Keyframe b, double alpha, double dtA, double dtB, double latDeg, double lonDeg,
+        internal static void BlendRows(FieldI1Keyframe a, FieldI1Keyframe b, double alpha, double dtA, double dtB, double latDeg, double lonDeg,
             double radiusM, float lvM, float[] amount, float[] baseM, float[] topM, out double total, out double s0, out double cu, out double deck)
         {
             double la, lo, lb, lob;

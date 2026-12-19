@@ -231,7 +231,7 @@ namespace ReDefinition.Atmospheres.Regime
     // worker's measured state cost (WarpTierPlan.StrideFor). A reader takes only a bracket of COMPLETE states (TryBracket); the field's
     // blend between them is not built (P21-REPORT, D-P21-3). A cut drops every state. It hands Advect() the rotating systems of the newest
     // complete state (Advect.Frames); the steering wind of W's maps is Advect's own G-OBJ wind (Advect.WindOf).
-    internal sealed class WarpTierHost : IDisposable
+    internal sealed class WarpTierHost : IDisposable, II1KeySource
     {
         // [MEASURED] P21 p21-t2d: the 256^2 tier's whole-grid median 0.664 ms; slices per state = ceil(0.664 / 0.1) (P2 T2's W bar per
         // frame; the bar stays open until K5, D-P21-2)
@@ -257,6 +257,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal int CellOverflow { get; private set; }
         internal int CellOverflowFrames { get; private set; }
         internal IList<WeatherEntity> Rotating { get { return rotating; } }
+        // the least real seconds between two states (0: the worker load alone sets the stride, P21's measurement)
+        internal double MinStateRealS;
 
         // generator: the same body's GeneratorI1Host, whose RDF host's tables the tier reads (D-P21-6 (2)); null: the tier uploads its own
         internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices,
@@ -339,7 +341,13 @@ namespace ReDefinition.Atmospheres.Regime
             if (!double.IsNaN(cost))
             {
                 bool within;
-                Plan.SetStride(WarpTierPlan.StrideFor(Rate(t), cost, Slices, out within));
+                int m = WarpTierPlan.StrideFor(Rate(t), cost, Slices, out within);
+                // GF-BUGS-1 check F2: a reader that needs real time per state (the game field: a readback, a decode and a ~2.3 s build) gets
+                // states no closer than MinStateRealS of real time
+                double rate = Rate(t);
+                if (MinStateRealS > 0.0 && rate > 0.0)
+                    while (m < WarpTierPlan.MaxStrideExp && WarpTierPlan.LatticeS * (1L << m) / rate < MinStateRealS) m++;
+                Plan.SetStride(m);
                 WithinShare = within;
             }
             double su;
@@ -352,6 +360,14 @@ namespace ReDefinition.Atmospheres.Regime
         {
             return Plan.TryBracket(weatherUt, out bufA, out bufB, out alpha, out lagS);
         }
+
+        // II1KeySource (GF-BUGS-1 item 1: the game host's field reads the tier's complete states as keyframes)
+        public int KeyBuffers { get { return WarpTierPlan.Held; } }
+        public bool KeyReady(int buffer) { return Plan.Ready(buffer); }
+        public double KeyUtOf(int buffer) { return Plan.Ready(buffer) ? Plan.StateUt(buffer) : double.NaN; }
+        public ComputeBuffer I1(int buffer) { return Gpu.I1Of(buffer); }
+        // the worker's CPU ms since the start (the warp pass's worker row)
+        internal double WorkerMsTotal { get { return worker.BusyMs; } }
 
         public void Dispose()
         {

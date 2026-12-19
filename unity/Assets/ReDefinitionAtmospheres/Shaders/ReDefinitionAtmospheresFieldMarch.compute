@@ -268,7 +268,14 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
             float4 h = clamp(FsHistory(uv, size), lo, hi);
             float dHist = _FsHistDist.Load(int3(clamp((int2)floor(uv * size), 0, size - 1), 0));
             bool cloudHist = dHist < 0.5 * MARCH_FAR;
-            float reject = (cloudNow != cloudHist) ? 1.0 : ((cloudNow && abs(dHist - dcNow) > FS_DEPTH_TOLERANCE * dcNow) ? 1.0 : 0.0);
+            // GF-BUGS-1 item 3 (k20b 20261219-005257 V8 at 5 000 km: cloud edges in 3 px lattice steps): a cloud appearing / vanishing is a
+            // disocclusion only where the field still draws its puff detail at the pixel's footprint; where both types draw their far share
+            // (FieldFarWeight 1: the puff detail is sub-footprint) a flip of one sample's cloud presence is that detail's sampling noise, and
+            // rejecting it there replaced the history by this frame's lattice samples every frame (the lattice steps). Check F4: a foreground
+            // occluder (scene in front of the old cloud: vessel, terrain silhouette) always rejects, so no old cloud trails behind it
+            float presence = 1.0 - min(FieldFarWeight(0, MarchFootprint(cloudNow ? dcNow : dHist)), FieldFarWeight(1, MarchFootprint(cloudNow ? dcNow : dHist)));
+            if (!cloudNow && cloudHist && sceneD < dHist) presence = 1.0;
+            float reject = (cloudNow != cloudHist) ? presence : ((cloudNow && abs(dHist - dcNow) > FS_DEPTH_TOLERANCE * dcNow) ? 1.0 : 0.0);
             rejected = reject;
             // a higher new-sample weight under motion (the reprojection offset in px, ramped from z to 2 z)
             float wNew = _FsTemporal.x;

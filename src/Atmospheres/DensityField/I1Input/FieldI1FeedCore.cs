@@ -166,10 +166,29 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             if (a == null || b == null)
             {
                 a = b = null;
+                // the source switch's hold (SourceChanged): the last build stays drawn
+                if (Shown == FieldI1Shown.Generator && realNow < holdUntil)
+                {
+                    Status = "holding the last build after a source switch: " + why;
+                    return FieldI1Step.None;
+                }
+                // GF-BUGS-1 check F2: a new bracket ready on the GPU and still being read back keeps the last build drawn (the warp tier's
+                // states change every few real seconds), at most SwitchHoldRealS from the first such frame, then the stub fallback
+                if (bracket && Shown == FieldI1Shown.Generator)
+                {
+                    if (double.IsNaN(readWaitSince)) readWaitSince = realNow;
+                    if (realNow - readWaitSince < SwitchHoldRealS)
+                    {
+                        Status = "holding the last build while the " + why;
+                        return FieldI1Step.None;
+                    }
+                }
+                else readWaitSince = double.NaN;
                 Status = "stub fallback: " + why;
                 if (busy || Shown == FieldI1Shown.Stub) return FieldI1Step.None;
                 return FieldI1Step.RestoreStub;
             }
+            readWaitSince = double.NaN;
             double alpha = Math.Max(0.0, Math.Min(1.0, (weatherUt - utA) / (utB - utA)));
             if (busy) return FieldI1Step.None;
             // after a failed build the next waits for the real-time floor (also a fresh bracket)
@@ -186,16 +205,27 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             return FieldI1Step.None;
         }
 
-        // A build was applied to the field (its bracket and weight).
-        internal void AppliedGenerator(double utA, double utB, double alpha)
+        // A build was applied to the field (its bracket and weight). current false (GF-BUGS-1 check F1): the build was started from the
+        // source before the last switch (it was running at SourceChanged): it is drawn, but it neither ends the switch's hold nor stands for
+        // the new source's bracket (its keyframes stay "not shown", so the new source's same UTs build anew)
+        internal void AppliedGenerator(double utA, double utB, double alpha, bool current = true)
         {
             Shown = FieldI1Shown.Generator;
-            ShownKeyA = utA;
-            ShownKeyB = utB;
             ShownAlpha = alpha;
             Builds++;
+            if (!current)
+            {
+                ShownKeyA = ShownKeyB = double.NaN;
+                Status = "holding a build of the previous source (bracket " + Ut(utA) + " .. " + Ut(utB) + ") after a source switch";
+                return;
+            }
+            ShownKeyA = utA;
+            ShownKeyB = utB;
+            holdUntil = double.NegativeInfinity;
             Status = "generator I1: bracket " + Ut(utA) + " .. " + Ut(utB) + ", O3 weight " + alpha.ToString("0.000", CultureInfo.InvariantCulture);
         }
+
+        private double readWaitSince = double.NaN;
 
         // The stub's cover was put back.
         internal void AppliedStub()
@@ -203,6 +233,23 @@ namespace ReDefinition.Atmospheres.DensityField.I1Input
             if (Shown == FieldI1Shown.Generator) Fallbacks++;
             Shown = FieldI1Shown.Stub;
             ShownKeyA = ShownKeyB = ShownAlpha = double.NaN;
+        }
+
+        // GF-BUGS-1 item 1 THE SOURCE SWITCH (full classes <-> warp tier, D-P21-3): the two sources' I1 at the same UT differ, so every kept
+        // keyframe goes and the next bracket counts as fresh; the field holds its last generator build meanwhile (no stub pop while the new
+        // source's bracket is read back), at most SwitchHoldRealS of real time, then the stub fallback as before.
+        // [CLAUDE] 10 s: a readback is 24 frames, a decode and a build ~2-3 s; a cold full-class keyframe after a long warp took ~16 s
+        // (k20b 20261219-005257: 01:00:24 -> 01:00:40), so that case still falls back to the stub and says so
+        internal const double SwitchHoldRealS = 10.0;
+        private double holdUntil = double.NegativeInfinity;
+        internal int SourceSwitches { get; private set; }
+
+        internal void SourceChanged(double realNow)
+        {
+            for (int i = kept.Count - 1; i >= 0; i--) Drop(i);
+            ShownKeyA = ShownKeyB = double.NaN;
+            holdUntil = Shown == FieldI1Shown.Generator ? realNow + SwitchHoldRealS : double.NegativeInfinity;
+            SourceSwitches++;
         }
 
         internal void SetStatus(string status)

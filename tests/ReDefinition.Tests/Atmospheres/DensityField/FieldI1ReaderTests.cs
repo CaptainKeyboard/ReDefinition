@@ -437,6 +437,60 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.IsFalse(core.Has(0.0));
         }
 
+        // GF-BUGS-1 item 1 THE SOURCE SWITCH (full classes <-> warp tier): every kept keyframe goes (the two sources' I1 at one UT differ),
+        // the field holds its last build while the new source's bracket is read back (no stub pop), the same UTs from the new source build
+        // anew (fresh), and the hold ends after SwitchHoldRealS with the stub fallback as before.
+        [TestMethod]
+        public void ASourceSwitchDropsTheKeyframesHoldsTheLastBuildAndRebuildsTheSameUts()
+        {
+            var core = new FieldI1FeedCore();
+            FieldI1Keyframe a, b;
+            core.Add(Keyframe(0.0, (la, lo) => Record(0.1f, 0f, 171f, 171f, 286f, 0f, 0f, 0f)));
+            core.Add(Keyframe(600.0, (la, lo) => Record(0.1f, 0f, 171f, 171f, 286f, 0f, 0f, 0f)));
+            Assert.AreEqual(FieldI1Step.BuildGenerator, core.Decide(true, 0.0, 600.0, 300.0, 0.0, false, "x", out a, out b));
+            core.AppliedGenerator(0.0, 600.0, 0.5);
+            core.SourceChanged(10.0);
+            Assert.AreEqual(0, core.KeptCount);
+            Assert.AreEqual(1, core.SourceSwitches);
+            // the new source's bracket on the GPU, not yet read back: the last build stays (no restore)
+            Assert.AreEqual(FieldI1Step.None, core.Decide(true, 0.0, 600.0, 300.0, 11.0, false, "x", out a, out b));
+            Assert.AreEqual(FieldI1Shown.Generator, core.Shown);
+            StringAssert.StartsWith(core.Status, "holding the last build after a source switch");
+            // read back: the same UTs and weight build anew (the shown keyframes were the other source's)
+            core.Add(Keyframe(0.0, (la, lo) => Record(0.3f, 0f, 171f, 171f, 286f, 0f, 0f, 0f)));
+            core.Add(Keyframe(600.0, (la, lo) => Record(0.3f, 0f, 171f, 171f, 286f, 0f, 0f, 0f)));
+            Assert.AreEqual(FieldI1Step.BuildGenerator, core.Decide(true, 0.0, 600.0, 300.0, 12.0, false, "x", out a, out b));
+            core.AppliedGenerator(0.0, 600.0, 0.5);
+            // a second switch whose bracket never comes: held until SwitchHoldRealS, then the stub fallback
+            core.SourceChanged(20.0);
+            Assert.AreEqual(FieldI1Step.None, core.Decide(false, 0, 0, 300.0, 20.0 + 0.9 * FieldI1FeedCore.SwitchHoldRealS, false, "y", out a, out b));
+            Assert.AreEqual(FieldI1Step.RestoreStub, core.Decide(false, 0, 0, 300.0, 20.0 + 1.01 * FieldI1FeedCore.SwitchHoldRealS, false, "y", out a, out b));
+            StringAssert.StartsWith(core.Status, "stub fallback: y");
+            // check F1 SWITCH WHILE BUSY: a build of the previous source running at the switch applies afterwards; it is drawn but neither
+            // ends the hold nor counts as the new source's bracket
+            core.AppliedGenerator(0.0, 600.0, 0.5);
+            core.SourceChanged(50.0);
+            Assert.AreEqual(FieldI1Step.None, core.Decide(false, 0, 0, 300.0, 50.5, true, "w", out a, out b));
+            core.AppliedGenerator(0.0, 600.0, 0.5, false);
+            Assert.AreEqual(FieldI1Step.None, core.Decide(false, 0, 0, 300.0, 52.0, false, "w", out a, out b));
+            StringAssert.StartsWith(core.Status, "holding the last build after a source switch");
+            core.Add(Keyframe(0.0, (la, lo) => Record(0.2f, 0f, 171f, 171f, 286f, 0f, 0f, 0f)));
+            core.Add(Keyframe(600.0, (la, lo) => Record(0.2f, 0f, 171f, 171f, 286f, 0f, 0f, 0f)));
+            Assert.AreEqual(FieldI1Step.BuildGenerator, core.Decide(true, 0.0, 600.0, 300.0, 53.0, false, "x", out a, out b), "the new source's same UTs build anew");
+            core.AppliedGenerator(0.0, 600.0, 0.5);
+            // check F2: a new bracket of the same source on the GPU, being read back: the last build stays up to SwitchHoldRealS, then the stub
+            Assert.AreEqual(FieldI1Step.None, core.Decide(true, 600.0, 1200.0, 700.0, 60.0, false, "x", out a, out b));
+            StringAssert.StartsWith(core.Status, "holding the last build while the bracket 600 .. 1200");
+            Assert.AreEqual(FieldI1Step.None, core.Decide(true, 600.0, 1200.0, 700.0, 60.0 + 0.9 * FieldI1FeedCore.SwitchHoldRealS, false, "x", out a, out b));
+            Assert.AreEqual(FieldI1Step.RestoreStub, core.Decide(true, 600.0, 1200.0, 700.0, 60.0 + 1.01 * FieldI1FeedCore.SwitchHoldRealS, false, "x", out a, out b));
+            core.AppliedStub();
+            // a switch while the stub shows holds nothing
+            core.AppliedStub();
+            core.SourceChanged(40.0);
+            Assert.AreEqual(FieldI1Step.None, core.Decide(false, 0, 0, 300.0, 40.5, false, "z", out a, out b));
+            StringAssert.StartsWith(core.Status, "stub fallback: z");
+        }
+
         // S0 P20 R3 THE RINGS (k20 orbit_slant, FIELD-I1-R3-REPORT 2): around an Ns core the deck base rises smoothly from the Sc to the Ns
         // base; the light volume's slices stood in type 0's frame (Cu's delta_0), so the deck slid through them by delta_1 - delta_0 and the
         // slices' interpolation error, periodic in that slide, drew one ring per slice height. A CPU twin profile along a radius through the
