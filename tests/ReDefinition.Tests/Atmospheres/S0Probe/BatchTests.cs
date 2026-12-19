@@ -157,5 +157,55 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Console.WriteLine("k20b planned " + planned.ToString("0.0") + " s of " + hard + " s");
             Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
         }
+
+        // gf-pkg-5 item 3 (GF-PKG-4 code check F7): GF5 in game in its own start k20c: the host built and on the generator's I1 at home first,
+        // then the rebind cell (its wait budgets the first visit's tables), the off check last, inside the hard end with >= 30 s margin
+        [TestMethod]
+        public void K20cRunsTheRebindCellAfterTheHomeFieldAndFitsItsHardEnd()
+        {
+            List<S0Cell> cells = S0Cells.ForStart("k20c");
+            int rebind = cells.FindIndex(x => x.Kind == S0CellKind.BodyRebind);
+            Assert.IsTrue(rebind > cells.FindIndex(x => x.Kind == S0CellKind.FieldI1Wait), "the home field on the generator's I1 first");
+            Assert.IsTrue(cells.FindIndex(x => x.Kind == S0CellKind.FieldI1Wait) > cells.FindIndex(x => x.Kind == S0CellKind.HostBuild));
+            Assert.AreEqual("gf5.rebind", cells[rebind].Id);
+            Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind);
+            Assert.IsTrue(S0Cells.RebindWaitSeconds >= 255.0 + 60.0, "the first visit's tables (about 255 s) and the build");
+            double planned = S0Cells.PlannedTotal(cells), hard = S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds;
+            Console.WriteLine("k20c planned " + planned.ToString("0.0") + " s of " + hard + " s");
+            Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
+        }
+
+        // gf-pkg-5 item 4: the lever's 4 x 4 slot order visits every slot once per 16 frames and each 2 x 2 quarter once per 4; the default
+        // cell keeps its 9-slot order
+        [TestMethod]
+        public void TheSparseCellVisitsEverySlot()
+        {
+            var seen = new HashSet<int>();
+            for (int i = 0; i < 16; i++) Assert.IsTrue(seen.Add(FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell)), "slot repeated at " + i);
+            for (int g = 0; g < 4; g++)
+            {
+                var quarters = new HashSet<int>();
+                for (int i = 4 * g; i < 4 * g + 4; i++)
+                {
+                    int s = FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell);
+                    quarters.Add((s % 4) / 2 + 2 * ((s / 4) / 2));
+                }
+                Assert.AreEqual(4, quarters.Count, "frames " + 4 * g + ".." + (4 * g + 3));
+            }
+            for (int i = 0; i < 9; i++) Assert.AreEqual(FieldHostFrame.SlotOrder[i], FieldHostFrame.SlotOf(i, FieldHostFrame.Cell));
+            FieldHostFrame.SparseRays = false;
+            Assert.AreEqual(FieldHostFrame.Cell, FieldHostFrame.ActiveCell, "default: today's cell");
+        }
+
+        // gf-pkg-5 item 3: the GPU byte count of the leak row (FieldHostRenderer.LevelBytes): a 2D texture with its mips, an array keeps its
+        // slices per level, a 3D volume halves its depth
+        [TestMethod]
+        public void TheGpuByteCountSumsEveryMipLevel()
+        {
+            Assert.AreEqual(1024L * 1024 * 4, FieldHostRenderer.LevelBytes(1024, 1024, 1, false, 1, 4));
+            Assert.AreEqual((4L * 4 + 2 * 2 + 1) * 8, FieldHostRenderer.LevelBytes(4, 4, 1, false, 3, 8));
+            Assert.AreEqual(258L * 258 * 6 * 4, FieldHostRenderer.LevelBytes(258, 258, 6, false, 1, 4));
+            Assert.AreEqual((8L * 8 * 8 + 4 * 4 * 4 + 2 * 2 * 2 + 1) * 4, FieldHostRenderer.LevelBytes(8, 8, 8, true, 4, 4));
+        }
     }
 }

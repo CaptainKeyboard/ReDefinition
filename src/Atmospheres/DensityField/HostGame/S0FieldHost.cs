@@ -298,6 +298,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             generatorTried = false;
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            FieldGpuObjects = 0;
+            FieldGpuBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
             LastPasses = new string[0];
@@ -670,7 +672,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF-PKG-2 item 3: the swap waits while the W-state blend runs
                 // GF-PKG-3 item 2: and while the frame before was a hitch or the test DLL works (S0ApplyLog.HitchHold / ProbeHold, bounded)
                 bool blendHold = renderer.CoarseBlendBusy;
-                bool hitchHold = S0ApplyLog.HitchHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
+                bool hitchHold = S0ApplyLog.SwapHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
                 bool probeHold = S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, probeHeldRow);
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, blendHold || hitchHold || probeHold);
                 // check F10: only the frames a ready change really waited
@@ -932,6 +934,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static volatile bool TrackingStationOn = true;
         internal static FieldCoarseCube ShownCube { get; private set; }
         internal static double CoarseLiftM { get; private set; } = double.NaN;
+        // GF5 (GF-PKG-4 code check F7): the renderer's GPU resources at the last drawn frame (FieldHostRenderer.GpuObjects / GpuBytes; 0 after
+        // a release until the next body's renderer draws)
+        internal static int FieldGpuObjects { get; private set; }
+        internal static long FieldGpuBytes { get; private set; }
+        // gf-pkg-5 item 1: the march pixels MarchWrite zeroed for a NaN colour or opacity since the last reset (ResetNanWanted), the largest
+        // per frame and the frames read back
+        internal static volatile bool ResetNanWanted;
+        internal static uint MarchNanPixelsMax { get; private set; }
+        internal static long MarchNanPixelsSum { get; private set; }
+        internal static int MarchNanFrames { get; private set; }
         // GF-PKG-2 check F8: the W-state blend's weight of the last drawn frame (NaN: no blend drawn)
         internal static double CoarseBlendWeight { get; private set; } = double.NaN;
         internal static BodyFrame LastBody { get; private set; }
@@ -1272,6 +1284,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
                     renderer.Dispose();
                     renderer = null;
+                    // code check F5: the GPU rows follow the release
+                    FieldGpuObjects = 0;
+                    FieldGpuBytes = 0;
                     AccumulatedColour = null;
                     MarchColourLattice = MarchStatsLattice = null;
                     if (phase == Phase.Running) phase = Phase.Binding;
@@ -1548,6 +1563,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            FieldGpuObjects = 0;
+            FieldGpuBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
             Say("FAILED: " + why);
@@ -1653,6 +1670,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 else renderer.SetCoarse(null, -2);
                 CoarseReady = renderer.CoarseReady;
                 CoarseLiftM = renderer.CoarseLiftM;
+                // gf-pkg-5 item 1: the march's NaN-zeroed pixels (FieldHostRenderer.NanPixels*), reset on the probe's request
+                if (ResetNanWanted)
+                {
+                    renderer.ResetNanCount();
+                    ResetNanWanted = false;
+                }
+                MarchNanPixelsMax = renderer.NanPixelsMax;
+                MarchNanPixelsSum = renderer.NanPixelsSum;
+                MarchNanFrames = renderer.NanFrames;
                 CoarseBlendWeight = renderer.BlendWeightNow;
                 CoarseRimDifference = feed != null ? feed.CoarseRimDifference : double.NaN;
                 CoarseBuildSeconds = feed != null ? feed.CoarseBuildSeconds : double.NaN;
@@ -1713,6 +1739,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 renderer.CoarseUploadHold = S0ApplyLog.UploadHold(Time.frameCount, lastSwapFrame, Time.unscaledDeltaTime * 1000.0, uploadHitchRow,
                     ProbeActionUntilFrame, uploadProbeRow);
                 LastPasses = renderer.Frame(cam, f, true, true);
+                // GF5: the renderer's GPU resources (about 40 textures; sizes only, no GPU work), read AFTER Frame (code check F1: Frame
+                // rebuilds the targets on a cell change, so a read before it reports the previous cell's sizes)
+                FieldGpuObjects = renderer.GpuObjects;
+                FieldGpuBytes = renderer.GpuBytes;
                 if (renderer.CoarseUploadHeld)
                 {
                     CoarseUploadHoldFrames++;
@@ -1881,6 +1911,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            FieldGpuObjects = 0;
+            FieldGpuBytes = 0;
         }
     }
 }

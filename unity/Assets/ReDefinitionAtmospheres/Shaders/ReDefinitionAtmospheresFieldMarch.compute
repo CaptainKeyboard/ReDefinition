@@ -87,8 +87,8 @@ void MarchQueue(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     MarchQueueBody(gid, gi);
 }
 
-// S0 P20 L4-2 the lane gate's sums to 0 before the frame's march
-[numthreads(4, 1, 1)]
+// S0 P20 L4-2 the lane gate's sums to 0 before the frame's march (gf-pkg-5: 8 words, word 4 the NaN-zeroed pixels)
+[numthreads(8, 1, 1)]
 void LaneClear(uint3 id : SV_DispatchThreadID)
 {
     _FsLaneOut[id.x] = 0;

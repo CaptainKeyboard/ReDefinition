@@ -109,6 +109,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal const int Cell = 3;
         internal const float NewWeight = 0.25f;
         internal static readonly int[] SlotOrder = { 0, 4, 8, 1, 5, 6, 2, 3, 7 };
+        // gf-pkg-5 item 4 (owner-approved lever "fewer rays per frame", a switch until measured; default the cell above): SparseCell 4 marches
+        // one pixel of every 4 x 4 block per frame (1/16 of the screen instead of 1/9, 44 % fewer rays); the rest is the temporal
+        // reconstruction's as today (Accumulate, the lattice layout and the fade are written for any cell n). [CLAUDE] the 4 x 4 slot
+        // order: the Bayer matrix's ranks (each 2 x 2 quarter visited once in every 4 frames)
+        internal const int SparseCell = 4;
+        internal static readonly int[] SlotOrder4 = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
+        internal static volatile bool SparseRays;
+
+        // the cell of the next frame (the switch read once per frame)
+        internal static int ActiveCell { get { return SparseRays ? SparseCell : Cell; } }
+
+        // the slot of frame index i in a cell n (3: SlotOrder, 4: SlotOrder4)
+        internal static int SlotOf(long i, int n)
+        {
+            return n == SparseCell ? SlotOrder4[(int)(i % 16)] : SlotOrder[(int)(i % 9)];
+        }
         // FieldScene's temporal weight under motion (_FsTemporalMotion): 0.5 over 0.5 .. 1 px / frame.
         internal const float MotionWeight = 0.5f, MotionPx = 0.5f;
 
@@ -301,8 +317,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             o.Camera = cam;
             o.Index = frame;
             o.Slice = (int)(frame % SpatioTemporalBlueNoise.DefaultSlices);
-            o.Cell = Cell;
-            o.Slot = SlotOrder[(int)(frame % 9)];
+            o.Cell = ActiveCell;
+            o.Slot = SlotOf(frame, o.Cell);
             o.JitterX = Halton(o.Slice + 1, 2) - 0.5f;
             o.JitterY = Halton(o.Slice + 1, 3) - 0.5f;
             o.Constants = MarchConstants.Build(cam, p.DisplayHeight, place, region, FineSteps ? Fine(settings) : settings, lvM, o.Slice);

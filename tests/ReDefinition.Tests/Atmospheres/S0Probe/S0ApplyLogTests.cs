@@ -54,6 +54,10 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(S0ApplyLog.HitchHold(106.1, 0));
             Assert.IsTrue(S0ApplyLog.HitchHold(106.1, S0ApplyLog.HitchHoldMaxFrames - 1));
             Assert.IsFalse(S0ApplyLog.HitchHold(106.1, S0ApplyLog.HitchHoldMaxFrames));
+            // gf-pkg-5 (k20 #59: 18.58 ms before, swap frame 20.17 ms): the swap needs room for its own work under the floor
+            Assert.IsTrue(S0ApplyLog.SwapHold(18.58, 0));
+            Assert.IsFalse(S0ApplyLog.SwapHold(17.9, 0));
+            Assert.IsFalse(S0ApplyLog.SwapHold(18.58, S0ApplyLog.HitchHoldMaxFrames), "bounded");
             Assert.IsTrue(S0ApplyLog.ProbeHold(100, 109, 0));
             Assert.IsFalse(S0ApplyLog.ProbeHold(110, 109, 0));
             Assert.IsTrue(S0ApplyLog.ProbeHold(100, int.MaxValue, S0ApplyLog.ProbeHoldMaxFrames - 1));
