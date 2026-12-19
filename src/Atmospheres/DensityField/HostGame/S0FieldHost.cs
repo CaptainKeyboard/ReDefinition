@@ -522,7 +522,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
                 FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer);
                 // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
+                lastFollowLogMs = 0.0;
+                long tf0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool moveBefore = prevMove;
                 FollowChart();
+                // GF-BUGS-1 item 2: the move frame's main-thread parts (the apply, the follow without and with its log line)
+                if (prevMove && !moveBefore)
+                {
+                    MoveApplyCpuMsMax = Max(MoveApplyCpuMsMax, feed.LastApplyMs);
+                    MoveFollowMsMax = Max(MoveFollowMsMax, (System.Diagnostics.Stopwatch.GetTimestamp() - tf0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency - lastFollowLogMs);
+                    MoveLogMsMax = Max(MoveLogMsMax, lastFollowLogMs);
+                }
                 // D-OPT-1: the field's steps at its updates (same-chart applies)
                 if (feed.ApplyJumps != lastApplyJumps)
                 {
@@ -645,6 +655,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double MoveFrameMsMax { get; private set; } = double.NaN;
         internal static double MoveAfterFrameMsMax { get; private set; } = double.NaN;
         private bool prevMoveAfter;
+        // GF-BUGS-1 item 2 (k20 20261219-003809: field_i1_apply_frames_over_bar 2, the move frames 21.4 / 22.9 ms against the 20 ms bar,
+        // the apply's own main-thread part <= 1.36 ms): THE MOVE FRAME'S PARTS (main-thread ms, the longest since ResetChartRows): the
+        // apply (FieldI1Feed.ApplyFrame: TakeApply + swap), FollowChart without its log line, the log line, and the frame's pre-cull (the
+        // frame core's step and the renderer's recording: the relay's start, the constants)
+        internal static double MoveApplyCpuMsMax { get; private set; } = double.NaN;
+        internal static double MoveFollowMsMax { get; private set; } = double.NaN;
+        internal static double MoveLogMsMax { get; private set; } = double.NaN;
+        internal static double MovePreCullMsMax { get; private set; } = double.NaN;
+        private double lastFollowLogMs;
         // GF2 the re-anchor cross-fades (D-GF-2 revised): fades started, the frames drawn with a fade weight > 0 (count, longest, mean ms;
         // measured one frame later, as the move frames), and whether one runs now with its part done
         internal static int FadesStarted { get; private set; }
@@ -667,6 +686,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FramesNadirOutside = FramesNadirCounted = 0;
             MoveFramesMeasured = 0;
             MoveFrameMsMax = MoveAfterFrameMsMax = double.NaN;
+            MoveApplyCpuMsMax = MoveFollowMsMax = MoveLogMsMax = MovePreCullMsMax = double.NaN;
             FadesStarted = FadeFramesMeasured = FadeFramesSkipped = 0;
             FadeFrameMsMax = double.NaN;
             fadeMsSum = 0.0;
@@ -843,7 +863,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             float ground = !next.Stub && built != null && !double.IsNaN(built.HEffMinM) ? (float)built.HEffMinM : stub.HEffM;
             // GF2 (D-GF-2 revised): a cross-track re-anchor keeps the history and fades the old chart's picture into the new one
             bool fade = related && next.Move == FieldChartMove.Reanchor;
-            frameCore.SetChart(next.Place, FieldHostFrame.RegionOf(field, next.Place, ground), fade);
+            // GF-BUGS-1 item 2: every related move keeps the history (its reprojection is chart-free, FieldHostFrame.SetChart keepHistory;
+            // the re-anchor kept it since GF2 and its move frame measured 11.9 ms in k20 20261219-003809 against 21.4 / 22.9 ms for the shifts
+            // that dropped it); only a reset or a stub <-> anchor switch starts a fresh history
+            frameCore.SetChart(next.Place, FieldHostFrame.RegionOf(field, next.Place, ground), related);
             // a reset or a stub <-> anchor switch drops the old chart's light volume until the new lay is complete (CODE-CHECK fix 4)
             renderer.SetChart(next.Place, related ? (float)next.ShiftX : 0f, related ? (float)next.ShiftY : 0f, related);
             if (fade)
@@ -880,10 +903,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             ChartAnchorLatDeg = lat;
             ChartAnchorLonDeg = lon;
             ChartKind = next.Stub ? "stub (P03's place, the painted fallback)" : "anchor";
+            long tl0 = System.Diagnostics.Stopwatch.GetTimestamp();
             AtmospheresLog.Say("S0 field host: chart " + (next.Stub ? "stub" : next.Move.ToString().ToLowerInvariant()) + " -> anchor lat "
                                + lat.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " lon " + lon.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
                                + ", rect y0 " + (next.RectY0 / 1000.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " km, shift "
                                + (next.ShiftX / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " / " + (next.ShiftY / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " km");
+            lastFollowLogMs = (System.Diagnostics.Stopwatch.GetTimestamp() - tl0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         }
 
         // THE FIELD'S ADVECTION IN THE NEW CHART (F1 / F4): the wind turned into the new chart's axes, and per type an offset that keeps the
@@ -1245,6 +1270,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             Camera main = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
             if (cam == null || cam != main || renderer == null) return;
+            long tp0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool moveFrame = prevMove;
             try
             {
                 CelestialBody active = FlightGlobals.currentMainBody;
@@ -1326,6 +1353,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 FadeProgress = renderer.FadeProgress;
                 SunRows(pose, f);
                 frameFailures = 0;
+                if (moveFrame) MovePreCullMsMax = Max(MovePreCullMsMax, (System.Diagnostics.Stopwatch.GetTimestamp() - tp0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             }
             catch (Exception e)
             {

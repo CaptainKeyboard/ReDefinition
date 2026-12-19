@@ -218,6 +218,7 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "leg.move_frames", S0FieldHost.MoveFramesMeasured);
                 Emit(p + "leg.move_frame_ms_max", S0FieldHost.MoveFrameMsMax);
                 Emit(p + "leg.move_after_frame_ms_max", S0FieldHost.MoveAfterFrameMsMax);
+                MoveParts(p + "leg.");
                 Emit(p + "leg.frames_nadir_outside", S0FieldHost.FramesNadirOutside);
                 Emit(p + "leg.frames_counted", S0FieldHost.FramesNadirCounted);
                 Emit(p + "leg.build_s", S0FieldHost.FieldI1BuildSeconds);
@@ -248,6 +249,7 @@ namespace ReDefinition.Atmospheres
                         foreach (ProbeWait w in Picture(p + "move.", "after")) yield return w;
                         Emit(p + "move.frame_ms_1x", S0FieldHost.MoveFrameMsMax);
                         Emit(p + "move.after_frame_ms_1x", S0FieldHost.MoveAfterFrameMsMax);
+                        MoveParts(p + "move.");
                     }
                 }
 
@@ -486,6 +488,15 @@ namespace ReDefinition.Atmospheres
                 UnityEngine.Object.Destroy(ta);
                 UnityEngine.Object.Destroy(tb);
             }
+        }
+
+        // GF-BUGS-1 item 2: the move frames' main-thread parts since the last ResetChartRows (S0FieldHost.Move*MsMax)
+        private void MoveParts(string q)
+        {
+            Emit(q + "move_part.apply_cpu_ms", S0FieldHost.MoveApplyCpuMsMax);
+            Emit(q + "move_part.follow_ms", S0FieldHost.MoveFollowMsMax);
+            Emit(q + "move_part.log_ms", S0FieldHost.MoveLogMsMax);
+            Emit(q + "move_part.precull_ms", S0FieldHost.MovePreCullMsMax);
         }
 
         // the index of the rate in KSP's table nearest to `rate` from below (0 = 1x)
