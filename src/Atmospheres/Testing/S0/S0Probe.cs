@@ -659,6 +659,11 @@ namespace ReDefinition.Atmospheres
             // K20 FIXED-OVERCAST: whether the weather in this window is the natural I1 or the forced deck
             Row(p + "overcast_force", S0FieldHost.OvercastStatus ?? "");
             Emit(p + "field_i1_alpha", S0FieldHost.FieldI1Alpha);
+            // D-GF-21 CLOUD PRESENCE: the field reads a baked weather chain at this pose (0: no weather, no clouds) and the chain's state;
+            // with work.cloudy_per_px (the march's realised cloudy samples) the rows fail a cloudless run
+            Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
+            Emit(p + "chain_bakes", S0FieldHost.ChainBakes);
+            Row(p + "chain_status", S0FieldHost.ChainStatus ?? "");
             // S0 P20 R4: the march's work rows at this pose (after the timed window: the work kernel's frame is not in it)
             var timing = new PoseTiming
             {

@@ -332,6 +332,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private bool chainTried;
         internal static string ChainStatus { get; private set; } = "off";
         internal static int ChainBakes { get; private set; }
+        // D-GF-21: the field draws from a baked chain front this frame (false: no weather, no clouds)
+        internal static bool ChainBound { get; private set; }
         internal static int ChainBakesStarted { get; private set; }
         internal static int ChainDispatches { get; private set; }
         internal static bool ChainReadsWarpTier { get; private set; }
@@ -412,12 +414,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GPF-1 item 3 (c): the field reads the chain's front pair (no weather before the first bake)
                 if (renderer != null)
                     renderer.SetChain(chain.Gpu.Ready ? chain.Gpu.Cover : null, chain.Gpu.Ready ? chain.Gpu.Height : null, chain.Gpu.N);
+                ChainBound = renderer != null && chain.Gpu.Ready;
             }
             catch (Exception e)
             {
                 SayChain("stopped: " + e.GetType().Name + ": " + e.Message);
                 chain.Dispose();
                 chain = null;
+                ChainBound = false;
                 if (renderer != null) renderer.SetChain(null, null, 0);
             }
         }
@@ -451,6 +455,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             chain = null;
             chainTried = false;
+            ChainBound = false;
             if (renderer != null) renderer.SetChain(null, null, 0);
         }
 
