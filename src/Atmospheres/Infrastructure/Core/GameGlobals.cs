@@ -48,6 +48,13 @@ namespace ReDefinition.Atmospheres
             get { return Present && FlightGlobals.Bodies != null ? FlightGlobals.GetHomeBody() : null; }
         }
 
+        // GF5: the body whose sphere of influence holds the active vessel (FlightGlobals.currentMainBody), or null when there is no
+        // FlightGlobals
+        internal static CelestialBody MainBody
+        {
+            get { return Present ? FlightGlobals.currentMainBody : null; }
+        }
+
         // GF2 (DECISIONS D-LIGHT-SRC-1: light sources from the game, never constants): the star that lights a body: the first body with
         // isStar up its chain of reference bodies (a moon -> its planet -> the planet's star; a star added or swapped by another mod is
         // found the same way), else the chain's root (a system without a flagged star); null without a body. One star per body (the

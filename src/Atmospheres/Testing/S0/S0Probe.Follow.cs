@@ -170,9 +170,10 @@ namespace ReDefinition.Atmospheres
                 }
                 // GF-PKG-3 item 2: the orbit set's frames are the probe's own work
                 // check F4: the mark cleared also when the coroutine is left early
-                MarkProbeWork(true);
                 try
                 {
+                    // GF-PKG-4 item 2: the mark with its lead before the orbit set (the orbit keeps its epoch ut)
+                    foreach (ProbeWait w in BeginProbeWork()) yield return w;
                     FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, sma, S0Follow.OrbitInclinationDeg, lan, 0.0, 0.0, ut);
                     yield return ProbeWait.Seconds(5.0);
                 }

@@ -32,6 +32,34 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             }
         }
 
+        // GF-PKG-4 item 1 (the cause of V8's far cover loss): the shell-wide bound at the flat top cut every lifted segment at the flat top
+        // (a cloud point 1 km above it was outside); with the lift the shader draws (FieldHostFrame.WideLiftM) and the float margin, a point
+        // 1 m below the lifted top is inside it, in every direction, and the ray's bound entry lies above the lifted top
+        [TestMethod]
+        public void TheWideBoundReachesTheLiftedTop()
+        {
+            var place = new PlaceFrame(0.0, 0.0, Kerbin);
+            var region = new OccupiedRegion(133.0, 383.0, place.Up * (Kerbin + 258.0), Math.Sqrt(2.0) * 512000.0, 0.0);
+            var cam = new MarchCamera(place.Up * (Kerbin + 5.0e6), place.Up * -1.0, new Double3(0.0, 0.0, 1.0), 60.0, 1920, 1080);
+            const double lift = 3300.0;
+            MarchConstants k = MarchConstants.Build(cam, 1080, place, region, FieldHostFrame.ProductSettings(FieldHostFrame.TierMedium), 100f, 0);
+            Double3 raised = place.Up * (Kerbin + k.ShellTopM + 1000.0);
+            k.WidenToShell(cam.Position);
+            Assert.IsTrue(Inside(k.Bounds, cam.Position, raised) > 0.0, "the flat top's bound leaves out a cloud point 1 km above the flat top");
+            k.WidenToShell(cam.Position, lift + FieldHostFrame.WideBoundMarginM);
+            foreach (double lon in new[] { 0.0, 45.0, 100.0, 180.0 })
+            {
+                Double3 p = PlaceFrame.Direction(30.0, lon) * (Kerbin + k.ShellTopM + lift - 1.0);
+                Assert.IsTrue(Inside(k.Bounds, cam.Position, p) <= 0.0, "lifted point at lon " + lon + " inside the bound");
+            }
+            // the nadir ray's bound entry (the shader's lo = bb - bs) above the lifted top by the margin
+            Double3 bc = new Double3(k.Bounds[0], k.Bounds[1], k.Bounds[2]), d = place.Up * -1.0;
+            double bb = Double3.Dot(bc, d), bs = Math.Sqrt(k.Bounds[3] * (double)k.Bounds[3] - (Double3.Dot(bc, bc) - bb * bb));
+            double entryAlt = (cam.Position + d * (bb - bs)).Length - Kerbin;
+            Assert.IsTrue(entryAlt >= k.ShellTopM + lift + 0.5 * FieldHostFrame.WideBoundMarginM, "entry at " + entryAlt + " m");
+            Assert.IsTrue(FieldHostFrame.WideBoundMarginM >= 4.0 * 6e-8 * Math.Pow(Kerbin + 5.0e6, 2) / (2.0 * Kerbin), "the margin holds the float error at 5 000 km");
+        }
+
         // GF-PKG-3 item 1: the diagnosis's fine step rule changes only the step knobs (h_cell / 4, c_step 1, N_max 2 048, 16 remainder
         // samples); the product's settings are not touched, and the V8 cell of the natural weather runs the two diagnosis states
         [TestMethod]

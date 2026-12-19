@@ -520,6 +520,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
+            chartLiftM = liftInfo.w;
             BindCoarse();
             // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
             vertApplied = !(VerticalMapOn && f.Vertical != null);
@@ -685,7 +686,25 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal bool Relaying { get { return lay.Relaying; } }
         // GF-PKG-2 item 1: the lift of the cube on the GPU (m; the row coarse_lift_m)
         internal float CoarseLiftM { get { return coarseReady ? coarseLift : float.NaN; } }
+        // GF-PKG-4 item 1 THE LARGEST LIFT THE SHADER CAN DRAW (CloudDensityField.cginc FieldLiftMax: the chart's tiles, the cube's while the
+        // level draws, the old cube's while the W-state blend draws; m): the shell-wide bound's margin above the flat top
+        // (MarchConstants.WidenToShell). The coarse part is the last CoarseFrame's (a new cube's lift enters the frame after its upload).
+        private float chartLiftM;
+        internal float LiftMaxM
+        {
+            get
+            {
+                float l = Math.Max(chartLiftM, 0f);
+                if (CoarseOn && coarseReady) l = Math.Max(l, coarseLift);
+                if (CoarseOn && blendOld) l = Math.Max(l, coarseLiftOld);
+                return l;
+            }
+        }
         internal int CoarseUploads { get; private set; }
+        // GF-PKG-4 item 2 THE COARSE UPLOAD'S OWN CALM FRAME: set by the game host before each frame (S0ApplyLog.UploadHold; false: the
+        // upload runs as before, the weather player's scenes); whether the last frame held a pending slice for it
+        internal bool CoarseUploadHold;
+        internal bool CoarseUploadHeld { get; private set; }
 
         private void BindCoarse()
         {
@@ -746,10 +765,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void CoarseFrame()
         {
             if (coarseMapTex == null) return;
-            // the upload only while the level is drawn (off: no cost in the product's frames), never in the swap frame
+            // the upload only while the level is drawn (off: no cost in the product's frames), never in the swap frame; GF-PKG-4 item 2: nor
+            // while the host's calm-frame rule holds it (CoarseUploadHold: the frame after a swap, a hitch, the test DLL's work)
             bool hold = coarseHold;
             coarseHold = false;
-            if (CoarseOn && !hold && coarseCube != null && coarseUploaded != coarseVersion)
+            bool pending = CoarseOn && coarseCube != null && coarseUploaded != coarseVersion;
+            CoarseUploadHeld = pending && !hold && CoarseUploadHold;
+            if (pending && !hold && !CoarseUploadHold)
             {
                 const int faces = I1Input.FieldCoarseCube.Faces, texels = I1Input.FieldCoarseCube.TexelsPerFace;
                 int s = coarseStep;
@@ -1077,6 +1099,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetTexture(kern, "_FsLift", liftTex);
             }
             cs.SetVector("_FsLiftInfo", liftInfo);
+            chartLiftM = liftInfo.w;
             // GF1: the map's rect follows the camera (FieldI1Feed sets the field map's origin with its bytes)
             FieldWeatherMap m = field.Map;
             cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));

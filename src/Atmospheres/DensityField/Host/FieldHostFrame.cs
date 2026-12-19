@@ -132,6 +132,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // R3 (global-feed DESIGN 5 R3; D-BATCH-1): the march bound widened to the whole atmosphere shell (MarchConstants.WidenToShell), a
         // measurement switch on today's chart (beyond it the map's edge texels are clamped); GF3's coarse level draws there for real
         internal bool WideBound;
+        // GF-PKG-4 item 1: the largest lift the shader can draw this frame (FieldHostRenderer.LiftMaxM; m): the shell-wide bound reaches the
+        // lifted top (MarchConstants.WidenToShell) instead of cutting every segment over lifted tiles at the flat top
+        internal double WideLiftM;
+        // The shell-wide bound's float margin above the lifted top: the shader's bound test is the plain form r^2 - (|c|^2 - (c . d)^2) in
+        // float with |c| the camera's distance from the body's centre (no stable form as the shell spheres'), so its entry moves by up to
+        // ~ 4 eps |c|^2 / (2 r) (7 m at 5 000 km on Kerbin, more toward the limb); a bound at the very top would shave the layer's top by
+        // that. [CLAUDE] 100 m: above that error in the far views of a Kerbin-size body, far below the lift (the bound only stops cutting;
+        // the shell spheres and the lift walk clip the segment). Here, not in CloudRender: that namespace's statics are in the tables' key.
+        internal const double WideBoundMarginM = 100.0;
 
         // GF-PKG-3 item 1 DIAGNOSIS SWITCH (the test DLL's k20b V8 state coarse_fine; off by default, never set by the host): the march with
         // a fine step rule, to separate the step allocation from the rest of the far cover loss: FineVerticalCells cells across the shell
@@ -287,7 +296,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             o.JitterX = Halton(o.Slice + 1, 2) - 0.5f;
             o.JitterY = Halton(o.Slice + 1, 3) - 0.5f;
             o.Constants = MarchConstants.Build(cam, p.DisplayHeight, place, region, FineSteps ? Fine(settings) : settings, lvM, o.Slice);
-            if (WideBound) o.Constants.WidenToShell(cam.Position);
+            if (WideBound) o.Constants.WidenToShell(cam.Position, WideLiftM + WideBoundMarginM);
             o.HistoryValid = prevK != null;
             o.Previous = prevK ?? o.Constants;
             o.Delta = prevCam != null ? cam.Position - prevCam.Position : new Double3(0.0, 0.0, 0.0);
