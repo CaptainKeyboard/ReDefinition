@@ -12,6 +12,7 @@ RWTexture2D<float4> _MarchColour;
 RWTexture2D<float4> _MarchStats;
 RWTexture2D<float4> _MarchSteps;
 RWTexture2D<float> _MarchIters;   // S0 P20 L4-2 per pixel the march loop's iterations (MARCH_LANE_ITERS kernels; read by LaneCount)
+#define FS_NAN_FLAG 65536.0         // gf-pkg-5 item 1: added to _MarchIters where MarchWrite zeroed a NaN pixel (iterations stay < 16 515)
 float4 _FsStrip;        // x0, y0 of the dispatch (lattice units with the interleave), z 1 = linear output, w 0
 float4 _FsInterleave;   // x cell size n (1 = off), y slot (0 .. n^2 - 1), z 1 = THE LATTICE LAYOUT (CLEAN-1, the game host: _MarchColour,
                         // _MarchStats, _MarchSteps and _MarchIters hold this frame's lattice only, ceil(W / n) x ceil(H / n) texels, texel
@@ -108,11 +109,13 @@ void MarchWrite(uint2 px, MarchOut o)
         // STAND-IN display conversion: premultiplied a x encode(L / a x exposure), encode = x^(1/2.2) (the Gamma ARGBHalf target)
         c = a > 1e-6 ? a * pow(max(c / a * _FsSunColour.w, 0.0), 1.0 / 2.2) : 0.0;
     }
-    if (!(all(c == c) && a == a)) { c = 0.0; a = 0.0; }
+    bool nanZeroed = !(all(c == c) && a == a);
+    if (nanZeroed) { c = 0.0; a = 0.0; }
     _MarchColour[t] = float4(c, a);
 #if defined(MARCH_LANE_ITERS)
-    // S0 P20 L4-2 the loop's iterations for the lane gate (LaneCount; kernels March and MarchQueue)
-    _MarchIters[t] = o.iters;
+    // S0 P20 L4-2 the loop's iterations for the lane gate (LaneCount; kernels March and MarchQueue); gf-pkg-5 item 1: + FS_NAN_FLAG where
+    // the pixel's colour or opacity was NaN and both were zeroed (its cloud dropped; LaneCount counts them into _FsLaneOut[4])
+    _MarchIters[t] = o.iters + (nanZeroed ? FS_NAN_FLAG : 0.0);
 #endif
 #if defined(MARCH_WORK_COUNT)
     // S0 P20 R4 THE WORK ROWS (kernel MarchWork; FieldWorkRows reads them back): _MarchSteps (march queries, of them with cloud, near-tap
@@ -163,6 +166,7 @@ void MarchBody(uint3 id)
 
 RWStructuredBuffer<uint> _FsLaneOut;   // 0, 1 the iterations (low, carry); 2, 3 the warps' 32 x largest (low, carry)
 groupshared uint gsLaneSum;
+groupshared uint gsLaneNan;
 groupshared uint gsLaneMax[2];
 groupshared uint gsQueueNext;
 
@@ -175,18 +179,27 @@ void FsLaneAdd(uint slot, uint v)
 
 void FsLaneCountBody(uint3 id, uint gi)
 {
-    if (gi == 0) gsLaneSum = 0;
+    if (gi == 0)
+    {
+        gsLaneSum = 0;
+        gsLaneNan = 0;
+    }
     if (gi < 2) gsLaneMax[gi] = 0;
     GroupMemoryBarrierWithGroupSync();
     uint2 px = FsLatticePixel(id.xy);
     uint s = FsOutsideTarget(px) ? 0u : (uint)(_MarchIters[FsStore((int2)px)] + 0.5);
+    // gf-pkg-5 item 1: the NaN flag split off (MarchWrite's FS_NAN_FLAG)
+    uint nan = s >> 16;
+    s &= 0xFFFFu;
     InterlockedAdd(gsLaneSum, s);
     InterlockedMax(gsLaneMax[gi >> 5], s);
+    if (nan > 0u) InterlockedAdd(gsLaneNan, 1u);
     GroupMemoryBarrierWithGroupSync();
     if (gi == 0)
     {
         FsLaneAdd(0, gsLaneSum);
         FsLaneAdd(2, 32u * (gsLaneMax[0] + gsLaneMax[1]));
+        if (gsLaneNan > 0u) InterlockedAdd(_FsLaneOut[4], gsLaneNan);
     }
 }
 

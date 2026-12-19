@@ -938,6 +938,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // a release until the next body's renderer draws)
         internal static int FieldGpuObjects { get; private set; }
         internal static long FieldGpuBytes { get; private set; }
+        // gf-pkg-5 item 1: the march pixels MarchWrite zeroed for a NaN colour or opacity since the last reset (ResetNanWanted), the largest
+        // per frame and the frames read back
+        internal static volatile bool ResetNanWanted;
+        internal static uint MarchNanPixelsMax { get; private set; }
+        internal static long MarchNanPixelsSum { get; private set; }
+        internal static int MarchNanFrames { get; private set; }
         // GF-PKG-2 check F8: the W-state blend's weight of the last drawn frame (NaN: no blend drawn)
         internal static double CoarseBlendWeight { get; private set; } = double.NaN;
         internal static BodyFrame LastBody { get; private set; }
@@ -1662,6 +1668,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF5: the renderer's GPU resources (about 40 textures; sizes only, no GPU work)
                 FieldGpuObjects = renderer.GpuObjects;
                 FieldGpuBytes = renderer.GpuBytes;
+                // gf-pkg-5 item 1: the march's NaN-zeroed pixels (FieldHostRenderer.NanPixels*), reset on the probe's request
+                if (ResetNanWanted)
+                {
+                    renderer.ResetNanCount();
+                    ResetNanWanted = false;
+                }
+                MarchNanPixelsMax = renderer.NanPixelsMax;
+                MarchNanPixelsSum = renderer.NanPixelsSum;
+                MarchNanFrames = renderer.NanFrames;
                 CoarseBlendWeight = renderer.BlendWeightNow;
                 CoarseRimDifference = feed != null ? feed.CoarseRimDifference : double.NaN;
                 CoarseBuildSeconds = feed != null ? feed.CoarseBuildSeconds : double.NaN;

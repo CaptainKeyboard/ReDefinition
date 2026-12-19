@@ -477,6 +477,13 @@ namespace ReDefinition.Atmospheres
                 Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
                     "the generator's cold bracket + readbacks + one build (as k20)"),
                 v8,
+                // gf-pkg-5 item 4 THE LEVER "FEWER RAYS PER FRAME" in the two heaviest views (k20b 20261219-083238: bg.flight_20km_overcast march
+                // 10.79 ms, 52.2 fps; bg.low_above_overcast 10.18 ms, 54.1 fps): under the overcast force, the product (coarse) against the
+                // product with cell 4 (coarse_sparse), segments, fps and a picture each
+                Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
+                    "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"),
+                Compare("sparse.flight_20km" + OvercastSuffix, "flight_20km", "GF-PKG-5", new[] { "coarse", "coarse_sparse" }),
+                Compare("sparse.low_above" + OvercastSuffix, "low_above", "GF-PKG-5", new[] { "coarse", "coarse_sparse" }),
                 Cell("gf5.rebind", S0CellKind.BodyRebind, null, "GF5", RebindSeconds,
                     "home rows + orbit set + the rebind's wait (<= " + RebindWaitSeconds + " s: first-visit tables about 255 s, the build, the generator's I1) + "
                     + "a settle, " + CompareFrames + " frames, the screen opacity and a picture + the orbit set home and its wait (<= " + ReturnWaitSeconds + " s)"),

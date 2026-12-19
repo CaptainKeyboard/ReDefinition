@@ -314,7 +314,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             kLaneCount = lanes ? cs.FindKernel(LaneCountKernel) : -1;
             if (lanes)
             {
-                laneBuf = new ComputeBuffer(4, sizeof(uint));
+                // gf-pkg-5 item 1: 8 words (LaneClear clears all), word 4 the frame's NaN-zeroed march pixels
+                laneBuf = new ComputeBuffer(8, sizeof(uint));
                 cs.SetBuffer(kLaneClear, "_FsLaneOut", laneBuf);
                 cs.SetBuffer(kLaneCount, "_FsLaneOut", laneBuf);
                 laneArrived = LaneArrived;
@@ -389,6 +390,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // a frame with nothing marched keeps the share before it
             if (!double.IsNaN(s)) LaneShare = s;
             LaneReadbacks++;
+            if (a.Length > 4)
+            {
+                NanPixels = a[4];
+                NanPixelsMax = Math.Max(NanPixelsMax, a[4]);
+                NanPixelsSum += a[4];
+                NanFrames++;
+            }
+        }
+
+        // gf-pkg-5 item 1 (the V8 loss's time dependence: MarchWrite zeroes a pixel's colour AND opacity where either is NaN, so a NaN in the
+        // light drops the pixel's cloud): the march pixels zeroed that way in the newest read-back frame (March and MarchQueue; not the
+        // stub or work kernels), the largest and the sum since ResetNanCount, and the frames read
+        internal uint NanPixels { get; private set; }
+        internal uint NanPixelsMax { get; private set; }
+        internal long NanPixelsSum { get; private set; }
+        internal int NanFrames { get; private set; }
+
+        internal void ResetNanCount()
+        {
+            NanPixelsMax = 0;
+            NanPixelsSum = 0;
+            NanFrames = 0;
         }
 
         // The renderer over the bundle's shaders (AtmosphereShaders, the game's loader), or null with the reason.
@@ -1465,7 +1488,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // K1-FIXES-CHECK N3: the depth texture asked for every frame, as the layer pass does (another module may clear the flag);
             // Detach still removes it only where Attach added it
             cam.depthTextureMode |= DepthTextureMode.Depth;
-            EnsureTargets(cam.pixelWidth, cam.pixelHeight);
+            EnsureTargets(cam.pixelWidth, cam.pixelHeight, f.Cell);
             cmd.Clear();
             if (restoring)
             {
@@ -1509,7 +1532,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             SetCloudShift(history ? f.DtUt : 0.0);
             // z: the lattice layout of the march targets (CLEAN-1; made for FieldHostFrame.Cell); w: the product's outputs only while the
             // diagnostic outputs are off (CLEAN-1, R28)
-            if (f.Cell != FieldHostFrame.Cell) throw new InvalidOperationException("the march targets' lattice is made for cell " + FieldHostFrame.Cell + ", not " + f.Cell);
+            if (f.Cell != targetCell) throw new InvalidOperationException("the march targets' lattice is made for cell " + targetCell + ", not " + f.Cell);
             SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 1f, diagnosticTargets ? 0f : 1f));
             SetCs("_MarchJitter", new Vector4(f.JitterX, f.JitterY, 0f, 0f));
             // GF2 the re-anchor cross-fade's weight (0 outside a fade; a fade without history ends at once)
@@ -1790,19 +1813,30 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // FsStore in the march body). The accumulation, distance and flag targets stay full size.
         internal static int LatticeSize(int screen)
         {
-            return (screen + FieldHostFrame.Cell - 1) / FieldHostFrame.Cell;
+            return LatticeSize(screen, FieldHostFrame.Cell);
         }
 
+        // gf-pkg-5 item 4: the lattice of cell n (FieldHostFrame.ActiveCell; the targets are made for the frame's cell)
+        internal static int LatticeSize(int screen, int cell)
+        {
+            return (screen + cell - 1) / cell;
+        }
+
+        // the cell the current march targets were made for
+        private int targetCell = FieldHostFrame.Cell;
+
         // The march's targets at the camera's internal size (FieldScene.CreateTargets, the product's part), recreated on a size change.
-        private void EnsureTargets(int w, int h)
+        private void EnsureTargets(int w, int h, int cell)
         {
             bool diagnostics = DiagnosticOutputs;
-            if (w == width && h == height && merged != null && diagnostics == diagnosticTargets) return;
+            if (w == width && h == height && merged != null && diagnostics == diagnosticTargets && cell == targetCell) return;
             ReleaseTargets();
             width = w;
             height = h;
             diagnosticTargets = diagnostics;
-            int lw = LatticeSize(w), lh = LatticeSize(h);
+            // gf-pkg-5 item 4: a cell change (the SparseRays switch) makes the targets anew (the history starts again once)
+            targetCell = cell;
+            int lw = LatticeSize(w, cell), lh = LatticeSize(h, cell);
             merged = Rt(RenderTextureFormat.RFloat, false, "S0 merged distance R32F");
             cloud = Rt(RenderTextureFormat.ARGBHalf, true, "S0 march colour (lattice)", lw, lh);
             stats = diagnostics ? Rt(RenderTextureFormat.ARGBFloat, true, "S0 march stats (lattice)", lw, lh)

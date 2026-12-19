@@ -28,10 +28,12 @@ namespace ReDefinition.Atmospheres
         {
             S0FieldHost.WideBound = state == "wide";
             S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine"
-                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal);
+                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal) || state == "coarse_sparse";
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
             FieldHostRenderer.DiagnosticOutputs = state == "coarse_diag" || state == "coarse_fine";
             FieldHostFrame.FineSteps = state == "coarse_fine";
+            // gf-pkg-5 item 4: coarse_sparse = the product (coarse level on) with the lever "fewer rays per frame" (cell 4)
+            FieldHostFrame.SparseRays = state == "coarse_sparse";
         }
 
         // the product's switches (GF-BUGS-1 item 4: the coarse level on)
@@ -42,6 +44,7 @@ namespace ReDefinition.Atmospheres
             FieldHostRenderer.BudgetStubs = false;
             FieldHostRenderer.DiagnosticOutputs = false;
             FieldHostFrame.FineSteps = false;
+            FieldHostFrame.SparseRays = false;
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
@@ -673,6 +676,7 @@ namespace ReDefinition.Atmospheres
                 {
                     string q = p + s + ".";
                     ApplyState(s);
+                    S0FieldHost.ResetNanWanted = true;
                     yield return ProbeWait.Seconds(S0Cells.SwitchSettleSeconds);
                     if (s.StartsWith("coarse", System.StringComparison.Ordinal))
                     {
@@ -694,6 +698,10 @@ namespace ReDefinition.Atmospheres
                     // GF-BUGS-1 item 3: the whole planet's realised cover against the generator's at V8
                     if (cell.Id.StartsWith("gf3.v8", System.StringComparison.Ordinal))
                     {
+                        // gf-pkg-5 item 1: the march pixels zeroed for a NaN (colour or opacity) over the state's window (reset at its switch)
+                        Emit(q + "nan_pixels_sum", S0FieldHost.MarchNanPixelsSum);
+                        Emit(q + "nan_pixels_max", S0FieldHost.MarchNanPixelsMax);
+                        Emit(q + "nan_frames", S0FieldHost.MarchNanFrames);
                         foreach (ProbeWait w in PlanetCover(q)) yield return w;
                     }
                     if (s != S0Cells.NoPictureState)
