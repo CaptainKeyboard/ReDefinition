@@ -1284,6 +1284,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
                     renderer.Dispose();
                     renderer = null;
+                    // code check F5: the GPU rows follow the release
+                    FieldGpuObjects = 0;
+                    FieldGpuBytes = 0;
                     AccumulatedColour = null;
                     MarchColourLattice = MarchStatsLattice = null;
                     if (phase == Phase.Running) phase = Phase.Binding;
@@ -1560,6 +1563,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            FieldGpuObjects = 0;
+            FieldGpuBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
             Say("FAILED: " + why);
@@ -1665,9 +1670,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 else renderer.SetCoarse(null, -2);
                 CoarseReady = renderer.CoarseReady;
                 CoarseLiftM = renderer.CoarseLiftM;
-                // GF5: the renderer's GPU resources (about 40 textures; sizes only, no GPU work)
-                FieldGpuObjects = renderer.GpuObjects;
-                FieldGpuBytes = renderer.GpuBytes;
                 // gf-pkg-5 item 1: the march's NaN-zeroed pixels (FieldHostRenderer.NanPixels*), reset on the probe's request
                 if (ResetNanWanted)
                 {
@@ -1737,6 +1739,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 renderer.CoarseUploadHold = S0ApplyLog.UploadHold(Time.frameCount, lastSwapFrame, Time.unscaledDeltaTime * 1000.0, uploadHitchRow,
                     ProbeActionUntilFrame, uploadProbeRow);
                 LastPasses = renderer.Frame(cam, f, true, true);
+                // GF5: the renderer's GPU resources (about 40 textures; sizes only, no GPU work), read AFTER Frame (code check F1: Frame
+                // rebuilds the targets on a cell change, so a read before it reports the previous cell's sizes)
+                FieldGpuObjects = renderer.GpuObjects;
+                FieldGpuBytes = renderer.GpuBytes;
                 if (renderer.CoarseUploadHeld)
                 {
                     CoarseUploadHoldFrames++;
@@ -1905,6 +1911,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            FieldGpuObjects = 0;
+            FieldGpuBytes = 0;
         }
     }
 }

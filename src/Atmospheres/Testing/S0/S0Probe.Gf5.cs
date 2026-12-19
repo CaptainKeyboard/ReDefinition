@@ -15,7 +15,7 @@ namespace ReDefinition.Atmospheres
     //          down; the wait until the host is bound there and draws (S0Cells.RebindWaitSeconds: the first visit calibrates the body's
     //          tables), a settle, a window (fps, field segments), the screen's cloud opacity, the same rows and a picture. A body whose
     //          weather the generator refuses stays off (BodyOff, D-GF-6 (5)): the rows and the picture say so;
-    //   back   the pod set on an orbit of the home body and held over StubPlace at the rim pose's altitude, the wait for the rebind home
+    //   back   the pod set on an orbit of the home body and held over the subsolar point at the rim pose's altitude, the wait for the rebind home
     //          and its draw (S0Cells.ReturnWaitSeconds), the same rows, the screen opacity and a picture;
     //   leak   back minus home of the GPU objects, the GPU bytes and the texture memory (the release path is the switch-off path: 0, 0, ~0).
     // Every orbit set and placement is the probe's own work (the apply records' mark with its lead).
@@ -71,7 +71,8 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.BoundBody == home.bodyName && S0FieldHost.BodyRebinds > rebinds1 && HostDraws(),
                          S0Cells.ReturnWaitSeconds)) yield return w;
             Emit(p + "back.rebind_wait_s", Time.realtimeSinceStartup - t0);
-            Emit(p + "back.rebound", S0FieldHost.BoundBody == home.bodyName ? 1.0 : 0.0);
+            // code check F2: rebound only with a real rebind home (the name alone reads 1 without one)
+            Emit(p + "back.rebound", S0FieldHost.BoundBody == home.bodyName && S0FieldHost.BodyRebinds > rebinds1 ? 1.0 : 0.0);
             MarkDraws();
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
