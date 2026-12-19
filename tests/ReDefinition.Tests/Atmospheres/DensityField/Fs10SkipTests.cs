@@ -10,8 +10,8 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
 {
     // FS10 (4) THE LOCAL DOME CEILING against a FINE-STEP REFERENCE (S0-PLAN FS10 (4), D3-P04f kept part; bars written before the first
     // run, 2026-12-07). The CPU march (FieldRayMarch, the scene's product settings) with the local ceiling on and off, and a fine-step
-    // reference (0.5 m floor in cloud, 1 m clear floor, N_max 4096, the slab-only clear distance) at every 64th pixel of ground_up, near_side,
-    // low_above and flight_3km:
+    // reference (every step rule 1/8 of the product's, N_max 4096 never hit, the slab-only clear distance, the mean over 4 sample offsets;
+    // FineReference, gf-pkg-7) at every 64th pixel of ground_up, near_side, low_above and flight_3km:
     //   the skip may not cost more than the decided tolerance against the reference: mean |alpha_on - alpha_ref| <= mean |alpha_off -
     //   alpha_ref| + 1 / 255, and the same for the 99th percentile;
     //   reported: samples per marched ray on / off / reference.
@@ -25,6 +25,35 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         private static string F(double v)
         {
             return v.ToString("0.0000", CultureInfo.InvariantCulture);
+        }
+
+        // gf-pkg-7 (coordinator decision 2026-12-19: the REFERENCE was defective, the bar stays): the fine reference is fine in every view.
+        // Before, it took the product's c_step 4, alpha_max 0.25 and h_cell, so at flight_3km (steps of ~21 m set by c_step w) it marched the
+        // product's own lattice (34.2 samples per ray against the product's 34.1; ExploreLocalCeilingFlight3kmByTables / Ray). Now every step
+        // rule is 1/8 of the product's (c_step, alpha_max, the floors, h_cell via 8x the vertical cells), the N_max cap is 4096 and must never be
+        // hit (asserted), and the reference alpha is the mean over RefOffsets sample offsets xi + j / RefOffsets (the per-pixel offset's own
+        // phase averaged out).
+        internal const int RefFactor = 8, RefOffsets = 4;
+
+        internal static MarchSettings FineReference(MarchSettings p)
+        {
+            return new MarchSettings
+            {
+                AlphaMax = p.AlphaMax / RefFactor, CStep = p.CStep / RefFactor, MinStepM = p.MinStepM / RefFactor, ClearFloorM = p.ClearFloorM / RefFactor,
+                VerticalCells = p.VerticalCells * RefFactor, CapSamples = p.CapSamples, NMax = 4096f, Requeries = p.Requeries, KLod = p.KLod, TMin = p.TMin,
+            };
+        }
+
+        internal static float FineAlpha(DensityFieldSlice f, MarchCamera cam, PlaceFrame place, MarchConstants kf, int px, int py, float xi, FieldRayMarch.Counts c)
+        {
+            double a = 0;
+            for (int j = 0; j < RefOffsets; j++)
+            {
+                float x = xi + j / (float)RefOffsets;
+                x -= (float)Math.Floor(x);
+                a += FieldRayMarch.Pixel(f, cam, place, kf, px, py, x, new FieldRayMarch.Rule { Ceiling = false }, c);
+            }
+            return (float)(a / RefOffsets);
         }
 
         private static double P99(List<double> v)
@@ -207,7 +236,7 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             float slope0 = f.ClearFootSlope;
             bool on0 = f.LocalCeilingOn;
             var product = new MarchSettings { MinStepM = 1.5f, ClearFloorM = 6f, CapSamples = 8f, NMax = 256f, Requeries = 1f };
-            var fine = new MarchSettings { MinStepM = 0.5f, ClearFloorM = 1f, CapSamples = 8f, NMax = 4096f, Requeries = 1f };
+            MarchSettings fine = FineReference(product);
             PlaceFrame place = S0MarchPoses.Place;
             double bottom = Math.Min(f.Types[0].BaseM, f.Types[1].BaseM), top = Math.Max(f.Types[0].TopM, f.Types[1].TopM);
             var region = new OccupiedRegion(bottom, top, place.Point(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, 0.5 * (bottom + top)),
@@ -236,8 +265,10 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                             f.LocalCeilingOn = false;
                             aOff.Add(FieldRayMarch.Pixel(f, cam, place, kp, px, py, xi, new FieldRayMarch.Rule(), cOff));
                             f.ClearFootSlope = FieldRayMarch.Footprint(kf, 1f);
-                            aRef.Add(FieldRayMarch.Pixel(f, cam, place, kf, px, py, xi, new FieldRayMarch.Rule { Ceiling = false }, cRef));
+                            aRef.Add(FineAlpha(f, cam, place, kf, px, py, xi, cRef));
                         }
+                    // the reference must be fine everywhere: no ray may run into the N_max cap
+                    if (cRef.CapHits > 0) fails.Add(view + " reference cap hits " + cRef.CapHits);
                     var dOn = new List<double>();
                     var dOff = new List<double>();
                     for (int i = 0; i < aOn.Count; i++)
@@ -253,7 +284,7 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                     double pOn = P99(dOn), pOff = P99(dOff);
                     Console.WriteLine(view + ": " + aOn.Count + " rays; samples / marched ray: local ceiling on " + F(cOn.Samples / (double)Math.Max(cOn.MarchedRays, 1)) +
                                       ", off " + F(cOff.Samples / (double)Math.Max(cOff.MarchedRays, 1)) + ", fine reference " +
-                                      F(cRef.Samples / (double)Math.Max(cRef.MarchedRays, 1)) + "; skips " + F(cOn.SkipSteps / (double)Math.Max(cOn.Steps, 1)) + " vs " +
+                                      F(cRef.Samples / (double)Math.Max(cRef.MarchedRays, 1)) + " (cap hits " + cRef.CapHits + "); skips " + F(cOn.SkipSteps / (double)Math.Max(cOn.Steps, 1)) + " vs " +
                                       F(cOff.SkipSteps / (double)Math.Max(cOff.Steps, 1)) + " of the steps; |alpha - reference| mean on " + F(mOn) + ", off " + F(mOff) +
                                       ", p99 on " + F(pOn) + ", off " + F(pOff));
                     if (!(mOn <= mOff + Tolerance)) fails.Add(view + " mean " + F(mOn) + " > " + F(mOff) + " + 1/255");
