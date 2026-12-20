@@ -12,8 +12,9 @@ namespace ReDefinition.Atmospheres.BodyParameters
     internal static class L0Cube
     {
         // Bumped when the face frames, the texel order or N change: enters the raster's content hash and the cache key.
-        internal const int LayoutVersion = 1;
-        internal const int N = 256;
+        internal const int LayoutVersion = 2;
+        // GPF-1 item 1 (D-GF-11): 512 per face (1.84 km on Kerbin; was 256, LayoutVersion 1)
+        internal const int N = 512;
         internal const int Faces = 6;
         internal const int Count = Faces * N * N;
 

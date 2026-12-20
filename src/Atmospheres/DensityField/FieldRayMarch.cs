@@ -118,7 +118,7 @@ namespace ReDefinition.Atmospheres.DensityField
             double a0, a1, g0, g1;
             bool hitTop = Sphere(o, d, rTop, out a0, out a1);
             // S0 P17 (P17-CHECK C1): the segment through lifted tiles (twin CloudDensityField.cginc FieldShellLift)
-            if (!ShellLift(f, place, o, d, rTop, hitTop, ref a0, ref a1)) return 0f;
+            if (!ShellLift(f, place, o, d, rTop, hitTop, ref a0, ref a1, k)) return 0f;
             bool below = Sphere(o, d, rBot, out g0, out g1);
             // the occupied region's sphere and the ground (the merged distance of the S0 poses over the sea)
             Double3 bc = new Double3(k.Bounds[0], k.Bounds[1], k.Bounds[2]);
@@ -152,23 +152,36 @@ namespace ReDefinition.Atmospheres.DensityField
             internal bool CloudBefore;
         }
 
-        // THE MARCH SEGMENT OVER LIFTED TILES (S0 P17, P17-CHECK C1; GPU twin CloudDensityField.cginc FieldShellLift, the same walk in
+        // THE MARCH SEGMENT OVER LIFTED GROUND (S0 P17, P17-CHECK C1; GPU twin CloudDensityField.cginc FieldShellLift, the same walk in
         // double): without a vertical map or a lift the flat shell's roots a0 / a1 unchanged; else the first entry from the extended top
         // sphere (flat top + the largest lift) forward to the flat entry and the last exit backward from the extended exit to the flat exit,
-        // in stretches of half a lift tile, each against the top sphere raised by the dilated lift at the stretch start; the walk's cap takes
-        // the extended roots. Returns whether the ray has a segment.
+        // in stretches, each against the top sphere raised by the lift max chain's block at the stretch start (ChainShellLift); the walk's
+        // cap takes the extended roots. Returns whether the ray has a segment.
         internal const int LiftWalk = 32;
 
-        internal static bool ShellLift(DensityFieldSlice f, PlaceFrame place, Double3 o, Double3 d, double rTop, bool hitTop, ref double a0, ref double a1)
+        internal static bool ShellLift(DensityFieldSlice f, PlaceFrame place, Double3 o, Double3 d, double rTop, bool hitTop, ref double a0, ref double a1,
+            MarchConstants k = null)
         {
-            Terrain.FieldVerticalMap vm = f.Vertical;
-            if (vm == null || vm.Lift == null || !(vm.MaxLiftM > 0f)) return hitTop;
+            Chain.FieldChainRead w = f.Weather;
+            // GPF-1: the lift comes only from the lift max chain (the map's lift tiles are gone); without it the flat shell
+            if (f.Vertical != null && w != null && w.Ground != null) return ChainShellLift(f, w, place, o, d, rTop, hitTop, ref a0, ref a1, k);
+            return hitTop;
+        }
+
+        // GPF-1 item 4 THE WALK ON THE LIFT MAX CHAIN (twin CloudDensityField.cginc FieldShellLift / FieldLiftLevel / FieldLiftBlock): the same
+        // walk, each stretch the block's margin (m at R: a ray metre moves the point by at most a metre at R), the block at the walk's level
+        internal static bool ChainShellLift(DensityFieldSlice f, Chain.FieldChainRead w, PlaceFrame place, Double3 o, Double3 d, double rTop, bool hitTop,
+            ref double a0, ref double a1, MarchConstants k)
+        {
+            Chain.FieldTerrainChain g = w.Ground;
+            float lm = g.LiftMaxM;
+            if (!(lm > 0f)) return hitTop;
             double x0, x1;
-            if (!Sphere(o, d, rTop + vm.MaxLiftM, out x0, out x1) || x1 < 0.0) return hitTop;
+            if (!Sphere(o, d, rTop + lm, out x0, out x1) || x1 < 0.0) return hitTop;
             bool flatOk = hitTop && a1 >= 0.0;
-            double half = 0.5 * vm.LiftTileM;
             double stop = flatOk ? Math.Max(a0, 0.0) : x1, t = Math.Max(x0, 0.0), ent = stop;
             bool done = false, any = flatOk;
+            float lamFar = LamAt(w, place, k, o, d, stop);
             for (int i = 0; i < LiftWalk; i++)
             {
                 if (!(t < stop))
@@ -176,10 +189,11 @@ namespace ReDefinition.Atmospheres.DensityField
                     done = true;
                     break;
                 }
-                double px, py, rate, tn;
-                ChartRate(place, o, d, t, out px, out py, out rate);
-                tn = Math.Min(t + half / Math.Max(rate, 1e-4), stop);
-                double l = vm.LiftAt((float)px, (float)py), s0, s1;
+                double px, py, pz, s0, s1;
+                place.Chart(o + d * t, out px, out py, out pz);
+                float mg;
+                double l = g.LiftBlock(w, (float)px, (float)py, LiftLevel(w, (float)(stop - t), LiftWalk - i, lamFar), out mg);
+                double tn = Math.Min(t + mg, stop);
                 if (l > 0.0 && Sphere(o, d, rTop + l, out s0, out s1) && s1 >= t && s0 <= tn)
                 {
                     ent = Math.Max(s0, t);
@@ -199,6 +213,7 @@ namespace ReDefinition.Atmospheres.DensityField
             double stopB = flatOk ? a1 : e0, ext = stopB;
             t = x1;
             done = false;
+            lamFar = LamAt(w, place, k, o, d, x1);
             for (int j = 0; j < LiftWalk; j++)
             {
                 if (!(t > stopB))
@@ -206,10 +221,11 @@ namespace ReDefinition.Atmospheres.DensityField
                     done = true;
                     break;
                 }
-                double px, py, rate;
-                ChartRate(place, o, d, t, out px, out py, out rate);
-                double tp = Math.Max(t - half / Math.Max(rate, 1e-4), stopB);
-                double l = vm.LiftAt((float)px, (float)py), s0, s1;
+                double px, py, pz, s0, s1;
+                place.Chart(o + d * t, out px, out py, out pz);
+                float mg;
+                double l = g.LiftBlock(w, (float)px, (float)py, LiftLevel(w, (float)(t - stopB), LiftWalk - j, lamFar), out mg);
+                double tp = Math.Max(t - mg, stopB);
                 if (l > 0.0 && Sphere(o, d, rTop + l, out s0, out s1) && s1 >= tp && s0 <= t)
                 {
                     ext = Math.Min(s1, t);
@@ -224,13 +240,18 @@ namespace ReDefinition.Atmospheres.DensityField
             return true;
         }
 
-        // the chart point at t and the chart's horizontal rate per metre of t (over 100 m, as the shader)
-        private static void ChartRate(PlaceFrame place, Double3 o, Double3 d, double t, out double x, out double y, out double rate)
+        // lambda at the march footprint of ray distance t (0 without march constants)
+        private static float LamAt(Chain.FieldChainRead w, PlaceFrame place, MarchConstants k, Double3 o, Double3 d, double t)
         {
-            double z, x1, y1, z1;
-            place.Chart(o + d * t, out x, out y, out z);
-            place.Chart(o + d * (t + 100.0), out x1, out y1, out z1);
-            rate = Math.Sqrt((x1 - x) * (x1 - x) + (y1 - y) * (y1 - y)) * 0.01;
+            return k == null ? 0f : w.Lambda(Footprint(k, (float)t));
+        }
+
+        // twin FieldLiftLevel
+        internal static int LiftLevel(Chain.FieldChainRead w, float remM, int left, float lamFar)
+        {
+            float need = remM / (Math.Max(left, 1) * 0.5f * (w.TexelLowM * Chain.FieldTerrainChain.WalkMetric));
+            int l = need > 1f ? (int)Math.Ceiling(Math.Log(need, 2.0)) : 0;
+            return Math.Max(0, Math.Min(Math.Max(l, (int)Math.Ceiling(lamFar)), w.Levels - 1));
         }
 
         private static bool Sphere(Double3 o, Double3 d, double r, out double t0, out double t1)

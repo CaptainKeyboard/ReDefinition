@@ -1,0 +1,154 @@
+using System;
+using UnityEngine;
+
+namespace ReDefinition.Atmospheres.DensityField.Chain
+{
+    // GPF-1 item 3 (a) THE CHAIN'S FEED (DESIGN-GPU-FIELD rev 3 7.2; D-GF-18 (2) slicing, D-GF-15 budget, D-GF-28 the shown mix). Per frame
+    // the host calls Advance (the clock, FieldChainClock, at the weather UT), then - if WantsBake - finds the bracket of the target UT
+    // (two packed keyframes: the regime pass's held keyframes, or the warp tier's states with sourceN its grid) and calls Start, else
+    // checks that the bake's source still holds its keyframes (Reset if not), then Run: the bake's bands within the frame's budget
+    // (dispatches of at most SliceMsCap by the measured cost per texel), the swap of a finished bake when the clock allows it, and the mix
+    // of the shown pair at the clock's weight. Rows: bakes started / finished, dispatches, the last dispatch's estimated ms, the lag at
+    // the last swap, the bake's expected time.
+    internal sealed class FieldChainFeed : IDisposable
+    {
+        // [CLAUDE] D-GF-18 (2): one dispatch costs at most 0.1 ms
+        internal const double SliceMsCap = 0.1;
+        // [CLAUDE] the smallest window: a quarter of a level-0 texel of displacement at PatternSpeedMaxMs (D-GF-19's rebake lag)
+        internal const double RebakeTexelShare = 0.25;
+        // [CLAUDE] the body's largest pattern speed (design 1.1: Kerbin u_max 30 m/s); per body in GPF-5
+        internal const double PatternSpeedMaxMs = 30.0;
+        // [CLAUDE] the smallest band (rows) a dispatch bakes even when the budget is short, so a bake always completes
+        internal const int MinRows = 8;
+        // [CLAUDE] D-GF-28: the mix's GPU cost per frame, ESTIMATED from its bytes (every level's 6 x Size^2 x 4/3 texels, 2 x 2 RGBAHalf
+        // reads + 2 writes = 48 B, at ~600 GB/s: 0.065 ms at N 256) until the parity scene measures it; taken off the bake's budget
+        internal const double MixMsEstimate = 0.065;
+
+        // GPF-1-ITEM1-CHECK F2: the estimate scales with the texels (N^2): ~0.26 ms at N 512
+        internal double MixMs { get { double k = Gpu.N / 256.0; return MixMsEstimate * k * k; } }
+        // [CLAUDE] frames between a bake's last band and its swap (the lift readback's latency)
+        internal const int ReadbackFrames = 3;
+
+        internal readonly FieldChainGpu Gpu;
+        internal readonly FieldChainClock Clock;
+        private readonly double radiusM;
+        // [CLAUDE] the measured bake cost (ns per output texel; field-chain-parity fc.bake.face_ms_median 0.559 ms / 102 400 texels at N 256,
+        // A4500, after the item-3 kernel optimisation; 0.585 ms before)
+        internal double NsPerTexel = 5.5;
+
+        internal int BakesStarted { get; private set; }
+        internal int Dispatches { get; private set; }
+        internal double LastDispatchMs { get; private set; }
+        // the weather UT behind the newer front's UT (s game) at the last swap (negative: the front is ahead)
+        internal double LastSwapLagS { get; private set; } = double.NaN;
+        // the bake's expected time (s game) of the last frame
+        internal double BakeGameS { get; private set; } = double.NaN;
+
+        private double ut, rate, frameRealS, budgetMs;
+
+        internal FieldChainFeed(ComputeShader compute, int n, double radiusM)
+        {
+            Gpu = new FieldChainGpu(compute, n);
+            this.radiusM = radiusM;
+            Clock = new FieldChainClock(RebakeTexelShare * (0.5 * Math.PI * radiusM / n) / PatternSpeedMaxMs);
+            Gpu.WarmUp();
+        }
+
+        // the dispatches per frame and the rows of each at a budget (ms): the budget less the mix in dispatches of at most SliceMsCap
+        internal int DispatchesFor(double budget)
+        {
+            return Math.Max(1, (int)Math.Floor(Math.Max(0.0, budget - MixMs) / SliceMsCap + 1e-9));
+        }
+
+        internal int RowsFor(double budget)
+        {
+            double ms = Math.Min(SliceMsCap, Math.Max(0.0, budget - MixMs));
+            return Math.Max(MinRows, (int)(ms * 1e6 / Math.Max(NsPerTexel, 1e-3) / Gpu.Size));
+        }
+
+        // the frames a whole bake takes at a budget: its dispatches (FieldChainGpu.StepsPerBake, the bands Step cuts) over the dispatches
+        // per frame, and the readback's latency
+        internal double FramesPerBake(double budget)
+        {
+            return Math.Ceiling(Gpu.StepsPerBake(RowsFor(budget)) / (double)DispatchesFor(budget)) + ReadbackFrames;
+        }
+
+        // One frame's clock: weatherUt the shown UT's target, rate the warp rate (game s per real s), frameRealS the frame's real seconds,
+        // budget the GPU ms the bake may take this frame. A UT going back drops the bake in progress.
+        internal void Advance(double weatherUt, double warpRate, double realS, double budget)
+        {
+            ut = weatherUt;
+            rate = Math.Max(0.0, warpRate);
+            frameRealS = Math.Max(0.0, realS);
+            budgetMs = budget;
+            BakeGameS = FramesPerBake(budget) * frameRealS * rate;
+            if (Clock.Frame(ut, BakeGameS)) Gpu.Reset();
+        }
+
+        // whether a bake starts now (none in progress or waiting) and its target UT
+        internal bool WantsBake(out double target)
+        {
+            target = double.NaN;
+            if (Gpu.Baking || Gpu.Done) return false;
+            return Clock.WantsBake(ut, BakeGameS, out target);
+        }
+
+        // Starts the bake of keyframes a (UT ta) and b (UT tb > ta) at the target clamped into the bracket. False (nothing started): the
+        // clamped UT is not past the newer front (the source is not ahead yet; a jump starts anyway).
+        internal bool Start(ComputeBuffer a, ComputeBuffer b, int sourceN, double ta, double tb, double target)
+        {
+            double t = Math.Max(ta, Math.Min(tb, target));
+            if (Clock.HasFront && !Clock.ForceNext && !(t > Clock.NewerUt)) return false;
+            Gpu.Begin(a, b, sourceN, ta, tb, t, radiusM);
+            BakesStarted++;
+            return true;
+        }
+
+        // The bake's bands within the budget, the swap when the clock allows it, the shown pair's mix
+        internal void Run()
+        {
+            if (Gpu.Baking)
+            {
+                int rows = RowsFor(budgetMs), n = DispatchesFor(budgetMs);
+                for (int k = 0; k < n && Gpu.Baking; k++)
+                {
+                    if (!Gpu.Step(rows)) break;
+                    Dispatches++;
+                    LastDispatchMs = Math.Min(rows, Gpu.Size) * (double)Gpu.Size * NsPerTexel * 1e-6;
+                }
+            }
+            if (Gpu.Done && Clock.CanSwap(Gpu.BakeUt))
+            {
+                bool jump = !Clock.HasFront || Clock.ForceNext;
+                Gpu.Swap(jump);
+                Clock.Swapped(Gpu.FrontUt, ut);
+                LastSwapLagS = ut - Gpu.FrontUt;
+            }
+            if (Gpu.Ready) Gpu.Mix(Clock.W, MixStepW());
+        }
+
+        // [CLAUDE] D-GF-33: the shown pair is mixed again once it would move by this share of a level-0 texel of pattern motion
+        // (PatternSpeedMaxMs over the fronts' span): 1/16 texel = 115 m at N 512 - at 1x every ~4 s, under warp every frame
+        internal const double MixStepTexelShare = 1.0 / 16.0;
+
+        internal double MixStepW()
+        {
+            double span = Gpu.FrontUt - Gpu.OlderUt;
+            if (!(span > 0.0)) return 0.0;
+            return MixStepTexelShare * (0.5 * Math.PI * radiusM / Gpu.N) / (span * PatternSpeedMaxMs);
+        }
+
+        // a cut / rebind: the bake in progress is dropped; the next front is shown as it lands
+        internal void Reset()
+        {
+            Gpu.Reset();
+            Clock.Force();
+        }
+
+        // the generator's keyframes were rebuilt at the same UTs (a force set or removed): the bake in progress is dropped and the next
+        // bracket is baked anew and shown as it lands
+        internal void Rebake() { Reset(); }
+
+        public void Dispose() { Gpu.Dispose(); }
+    }
+}

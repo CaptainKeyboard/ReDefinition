@@ -12,9 +12,10 @@ namespace ReDefinition.Atmospheres
     //   gf1.<place>[_overcast]  the pod at a test place (S0Follow.Places: StubPlace, the equator 90 E of the pad, 70 N, 89.5 N; 20 km, looking
     //                           28 deg down to the east), the wait until the field's chart is anchored there on the generator's I1 (the jump
     //                           resets the anchor), rows: the anchor's lat / lon and its distance from the place, the camera's chart offset
-    //                           from the rect's centre, the chart's moves, THE POSITION ROW (F5: the map at the vessel's chart point against
-    //                           the O3 blend at the vessel's KSP lat / lon, |diff| <= PositionTolerance), then a short segment window (fps,
-    //                           field ms, frame tail) and one picture. The _overcast cells run under the one overcast force (F6).
+    //                           from the rect's centre, the chart's moves, THE POSITION ROW of F5 (GPF-1: the chain's newer front at the
+    //                           vessel's texel against its CPU twin, and the texel by lat / lon against the body frame's), then a
+    //                           short segment window (fps, field ms, frame tail) and one picture. The _overcast cells run under the one
+    //                           overcast force (F6).
     //   gf1.orbit               the pod on a real circular orbit at S0Follow.OrbitAltitudeM (FlightGlobals.SetShipOrbit, through StubPlace's
     //                           longitude at the ascending node), a timed leg at physics warp S0Follow.LegWarp (moves by kind, move-frame
     //                           ms, 1 % low, apply hitches), pictures just before and just after a move, and the warp row (rails warp
@@ -22,9 +23,6 @@ namespace ReDefinition.Atmospheres
     internal sealed partial class S0Probe
     {
         private const double ChartSettleTimeoutS = 15.0;
-        // [CLAUDE] F5's bar: 2/255 (the map's bytes) + the bilinear map between texel centres against the blend at the point (L0 bilinear
-        // tolerance; the I1 fields vary over 3.7 km L0 texels)
-        internal const double PositionTolerance = 2.0 / 255.0 + 0.02;
 
         private IEnumerable<ProbeWait> FollowPlace(S0Cell cell, string p)
         {
@@ -49,7 +47,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "anchored", scenes.Waited);
             Emit(p + "anchor_wait_s", Elapsed - t0);
             ChartRows(p, place, radius);
-            PositionRows(p);
+            foreach (ProbeWait w in PositionRows(p)) yield return w;
             MarkDraws();
             yield return ProbeWait.Seconds(1.0);
             foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
@@ -93,32 +91,109 @@ namespace ReDefinition.Atmospheres
             Emit(p + "chart_scrolls", S0FieldHost.ChartScrolls);
             Emit(p + "chart_reanchors", S0FieldHost.ChartReanchors);
             Emit(p + "chart_resets", S0FieldHost.ChartResets);
-            Emit(p + "chart_move_builds", S0FieldHost.ChartMoveBuilds);
-            Emit(p + "build_s", S0FieldHost.FieldI1BuildSeconds);
         }
 
-        // F5: the map at the vessel's chart point against the O3 blend at the vessel's KSP lat / lon
-        private void PositionRows(string p)
+        // F5 THE POSITION ROW, GPF-1 (D-GF-28; DESIGN-GPU-FIELD rev 3 12 Done "parity rows"): the weather chain's newer front (the GPU bake)
+        // at the vessel's level-0 texel against its CPU twin (FieldChainBake.Texel: the advected blend of the same two packed keyframes, read
+        // back once, at the same blend), the texel picked by the vessel's latitude / longitude as KSP reports them; and the texel the body
+        // frame gives the vessel's world position (BodyFrame -> the L0 frame, the field's own mapping) within one texel of it. ok: both
+        // covers within PositionTolerance and the texels agree. Not measured (valid 0) when the front's keyframes left the source's slots.
+        internal const double PositionTolerance = 2.0 / 255.0 + 0.02;
+
+        // [CLAUDE] a swap during the readback (a front every ~31 s at 1x) spoils one try: up to PositionTries (k20 59fcaa5f: eq90e).
+        // D-GF-33: at grid L0 512 the 1x window is 15.3 s and the readback 4x larger; the first cell after the overcast force (its rebakes)
+        // spoiled all three tries (k20 20261220-101040 stub_overcast; the other 7 cells within 5e-4): 6 tries, a second apart
+        private const int PositionTries = 6;
+        private const double PositionRetrySeconds = 1.0;
+        private bool positionDone;
+
+        private IEnumerable<ProbeWait> PositionRows(string p)
         {
-            Func<S0FieldHost.PositionRow> probe = S0FieldHost.PositionProbe;
-            S0FieldHost.PositionRow r = probe != null ? probe() : new S0FieldHost.PositionRow();
-            Emit(p + "position.valid", r.Valid);
-            if (!r.Valid)
+            for (int k = 0; k < PositionTries; k++)
             {
-                Row(p + "position.state", "not measured: no generator bracket shown, or no vessel");
-                return;
+                positionDone = false;
+                foreach (ProbeWait w in PositionTry(p, k == PositionTries - 1)) yield return w;
+                if (positionDone) yield break;
+                yield return ProbeWait.Seconds(PositionRetrySeconds);
             }
-            Emit(p + "position.vessel_lat_deg", r.LatDeg);
-            Emit(p + "position.vessel_lon_deg", r.LonDeg);
-            Emit(p + "position.chart_x_km", r.ChartX / 1000.0);
-            Emit(p + "position.chart_y_km", r.ChartY / 1000.0);
-            Emit(p + "position.map_cu", r.MapCu);
-            Emit(p + "position.i1_cu", r.I1Cu);
-            Emit(p + "position.map_deck", r.MapSc);
-            Emit(p + "position.i1_deck", r.I1Sc);
-            double d = Math.Max(Math.Abs(r.MapCu - r.I1Cu), Math.Abs(r.MapSc - r.I1Sc));
+        }
+
+        private IEnumerable<ProbeWait> PositionTry(string p, bool last)
+        {
+            positionDone = true;
+            DensityField.Chain.FieldChainGpu g = S0FieldHost.ShownChain;
+            Vessel v = GameGlobals.ActiveVessel;
+            DensityField.Host.BodyFrame frame = S0FieldHost.LastBody;
+            if (g == null || !g.Ready || v == null || frame == null || !S0FieldHost.ChainNewerSourceHolds)
+            {
+                Emit(p + "position.valid", false);
+                Row(p + "position.state", "not measured: no chain front with its keyframes still held, or no vessel");
+                yield break;
+            }
+            ComputeBuffer a = g.NewerBufferA, b = g.NewerBufferB;
+            Vector4 blend = g.NewerBlend;
+            int srcN = g.NewerSourceN, n = g.N, s = DensityField.Chain.FieldChainBake.Size(n);
+            UnityEngine.Rendering.AsyncGPUReadbackRequest ra = UnityEngine.Rendering.AsyncGPUReadback.Request(a);
+            UnityEngine.Rendering.AsyncGPUReadbackRequest rb = UnityEngine.Rendering.AsyncGPUReadback.Request(b);
+            UnityEngine.Rendering.AsyncGPUReadbackRequest rc = UnityEngine.Rendering.AsyncGPUReadback.Request(g.NewerCover, 0, 0, s, 0, s, 0, 6,
+                TextureFormat.RGBAHalf);
+            double until = Time.realtimeSinceStartup + 5.0;
+            while (!(ra.done && rb.done && rc.done) && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+            // the same front and its keyframes still held after the readback (a swap or a rewritten slot between: not measured)
+            if (!(ra.done && rb.done && rc.done) || ra.hasError || rb.hasError || rc.hasError || !S0FieldHost.ChainNewerSourceHolds
+                || !ReferenceEquals(g.NewerBufferA, a) || !ReferenceEquals(g.NewerBufferB, b) || g.NewerBlend != blend)
+            {
+                if (!last)
+                {
+                    positionDone = false;
+                    yield break;
+                }
+                Emit(p + "position.valid", false);
+                Row(p + "position.state", "not measured: the readback failed or the front changed during it");
+                yield break;
+            }
+            uint[] pa = ra.GetData<uint>().ToArray(), pb = rb.GetData<uint>().ToArray();
+            int per = s * s * 4;
+            var level0 = new ushort[6 * per];
+            for (int f = 0; f < 6; f++) Unity.Collections.NativeArray<ushort>.Copy(rc.GetData<ushort>(f), 0, level0, f * per, per);
+            // the texel by KSP's latitude / longitude (the L0 frame: x lat 0 / lon 0, y the north pole, z lat 0 / lon 90 E)
+            double lat = v.latitude * Math.PI / 180.0, lon = v.longitude * Math.PI / 180.0;
+            int face, i, j;
+            Texel(n, Math.Cos(lat) * Math.Cos(lon), Math.Sin(lat), Math.Cos(lat) * Math.Sin(lon), out face, out i, out j);
+            // the texel by the body frame of the vessel's world position (the field's mapping: body (X, Y, Z) -> L0 (X, Z, Y))
+            Vector3d wp = v.GetWorldPos3D();
+            CloudRender.Double3 bd = frame.Point(new CloudRender.Double3(wp.x, wp.y, wp.z)).Normalized;
+            int face2, i2, j2;
+            Texel(n, bd.X, bd.Z, bd.Y, out face2, out i2, out j2);
+            int offset = face2 == face ? Math.Max(Math.Abs(i2 - i), Math.Abs(j2 - j)) : int.MaxValue;
+            var fa = new DensityField.Chain.FieldChainBake.Fields(pa, srcN);
+            var fb = new DensityField.Chain.FieldChainBake.Fields(pb, srcN);
+            var cover = new double[4];
+            var height = new double[4];
+            DensityField.Chain.FieldChainBake.Texel(fa, fb, blend.x, blend.y, blend.z, blend.w, n, face, i, j, cover, height);
+            int k = ((face * s + j) * s + i) * 4;
+            double gpuCu = FieldQuery.HalfPrecision.FromBits(level0[k]), gpuDeck = FieldQuery.HalfPrecision.FromBits(level0[k + 1]);
+            double d = Math.Max(Math.Abs(gpuCu - cover[0]), Math.Abs(gpuDeck - cover[1]));
+            Emit(p + "position.valid", true);
+            Emit(p + "position.vessel_lat_deg", v.latitude);
+            Emit(p + "position.vessel_lon_deg", v.longitude);
+            Emit(p + "position.chain_cu", gpuCu);
+            Emit(p + "position.twin_cu", cover[0]);
+            Emit(p + "position.chain_deck", gpuDeck);
+            Emit(p + "position.twin_deck", cover[1]);
             Emit(p + "position.diff_max", d);
-            Emit(p + "position.ok", d <= PositionTolerance);
+            Emit(p + "position.texel_offset", offset == int.MaxValue ? double.NaN : offset);
+            Emit(p + "position.ok", d <= PositionTolerance && offset <= 1);
+        }
+
+        // the level-0 texel (face, column, row; gutter included) of an L0-frame direction on a chain of n interior texels
+        private static void Texel(int n, double x, double y, double z, out int face, out int i, out int j)
+        {
+            float u, v;
+            DensityField.Chain.FieldChainRead.DirUvw(n, (float)x, (float)y, (float)z, out u, out v, out face);
+            int s = DensityField.Chain.FieldChainBake.Size(n);
+            i = Math.Max(0, Math.Min(s - 1, (int)Math.Floor(u * s)));
+            j = Math.Max(0, Math.Min(s - 1, (int)Math.Floor(v * s)));
         }
 
         // One window of at least `frames` frames (at most SegmentWindowMaxS seconds).
@@ -209,7 +284,6 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "realigns_total", S0FieldHost.ChartRealigns);
                 Row(p + "chart_at_leg_start", S0FieldHost.ChartKind + " anchor lat " + N(S0FieldHost.ChartAnchorLatDeg, "0.000") + " lon " + N(S0FieldHost.ChartAnchorLonDeg, "0.000"));
                 S0FieldHost.ResetChartRows();
-                int builds0 = S0FieldHost.ChartMoveBuilds;
                 Vector3d start = v.GetWorldPos3D() - body.position;
                 double startLat = v.latitude, startLon = v.longitude;
                 var list = new List<G0Window>();
@@ -228,14 +302,12 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "leg.scrolls", S0FieldHost.ChartScrolls);
                 Emit(p + "leg.reanchors", S0FieldHost.ChartReanchors);
                 Emit(p + "leg.resets", S0FieldHost.ChartResets);
-                Emit(p + "leg.move_builds", S0FieldHost.ChartMoveBuilds - builds0);
                 Emit(p + "leg.move_frames", S0FieldHost.MoveFramesMeasured);
                 Emit(p + "leg.move_frame_ms_max", S0FieldHost.MoveFrameMsMax);
                 Emit(p + "leg.move_after_frame_ms_max", S0FieldHost.MoveAfterFrameMsMax);
                 MoveParts(p + "leg.");
                 Emit(p + "leg.frames_nadir_outside", S0FieldHost.FramesNadirOutside);
                 Emit(p + "leg.frames_counted", S0FieldHost.FramesNadirCounted);
-                Emit(p + "leg.build_s", S0FieldHost.FieldI1BuildSeconds);
                 Row(p + "leg.field_input", S0FieldHost.FieldInput ?? "");
                 Emit(p + "leg.start_radius_km", start.magnitude / 1000.0);
 
@@ -278,7 +350,6 @@ namespace ReDefinition.Atmospheres
                 MarkProbeWork(false);
                 Emit(p + "warp.rate", TimeWarp.CurrentRate);
                 S0FieldHost.ResetChartRows();
-                int wb0 = S0FieldHost.ChartMoveBuilds;
                 yield return ProbeWait.Seconds(S0Follow.WarpSeconds);
                 Emit(p + "warp.frames_counted", S0FieldHost.FramesNadirCounted);
                 Emit(p + "warp.frames_nadir_outside", S0FieldHost.FramesNadirOutside);
@@ -286,7 +357,6 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "warp.moves", S0FieldHost.ChartMoves);
                 Emit(p + "warp.shifts", S0FieldHost.ChartShifts);
                 Emit(p + "warp.resets", S0FieldHost.ChartResets);
-                Emit(p + "warp.move_builds", S0FieldHost.ChartMoveBuilds - wb0);
                 Emit(p + "warp.move_frame_ms_max", S0FieldHost.MoveFrameMsMax);
                 Row(p + "warp.field_input", S0FieldHost.FieldInput ?? "");
             }
@@ -509,7 +579,6 @@ namespace ReDefinition.Atmospheres
         // GF-BUGS-1 item 2: the move frames' main-thread parts since the last ResetChartRows (S0FieldHost.Move*MsMax)
         private void MoveParts(string q)
         {
-            Emit(q + "move_part.apply_cpu_ms", S0FieldHost.MoveApplyCpuMsMax);
             Emit(q + "move_part.follow_ms", S0FieldHost.MoveFollowMsMax);
             Emit(q + "move_part.log_ms", S0FieldHost.MoveLogMsMax);
             Emit(q + "move_part.precull_ms", S0FieldHost.MovePreCullMsMax);

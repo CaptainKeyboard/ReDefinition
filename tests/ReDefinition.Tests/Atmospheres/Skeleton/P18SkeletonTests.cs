@@ -592,7 +592,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 land++;
                 double u = Math.Sqrt(o.WindE[1] * o.WindE[1] + o.WindN[1] * o.WindN[1]);
                 // |w| <= |U| |grad h| with |grad h| bounded by the raster's step over two texels: h_max / (2 texels) generously
-                Assert.IsTrue(Math.Abs(o.WOrographic) <= u * 2000.0 / sk.Body.GridL0TexelM + 1e-9, "bounded");
+                Assert.IsTrue(Math.Abs(o.WOrographic) <= u * 2000.0 / sk.Body.SkeletonTexelM + 1e-9, "bounded (the slope's own step, D-GF-39)");
                 wMax = Math.Max(wMax, Math.Abs(o.WOrographic));
             }
             Console.WriteLine("orography: points with h_eff > 0 " + land + ", h_eff <= 0 " + sea + " (mean water share " + water.ToString("0.000") + "), largest |w_oro| " + wMax.ToString("0.0000") + " m/s");

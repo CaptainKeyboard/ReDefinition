@@ -269,7 +269,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             double cx = m.OriginXM + 0.5 * m.Nx * m.TexelM, cy = m.OriginYM + 0.5 * m.Ny * m.TexelM;
             Double3 up = cx == 0.0 && cy == 0.0 ? place.Up : place.Inverse(cx, cy);
             // S0 P17 (P17-CHECK C1): the region stays the flat layer's with a vertical map too; the march extends a ray's segment only over
-            // lifted tiles (FieldVerticalMap.Lift, CloudDensityField.cginc FieldShellLift), so sea views march as before
+            // lifted ground (the lift max chain, CloudDensityField.cginc FieldShellLift), so sea views march as before
             return new OccupiedRegion(bottom, top, up * (place.RadiusM + 0.5 * (bottom + top)), radius, hEffM);
         }
 
@@ -413,9 +413,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // stand in its frame and LayCentre compares the camera with the real volume top above it
         internal Terrain.FieldVerticalMap Vertical;
 
-        // S0 P20 (FieldI1Reader through FieldHostRenderer.UpdateWeather): the weather input changed (the map's covers, the vertical map's
-        // frame or the volume's z range): the next frame without a running re-lay starts one (the drawn volume stays drawn until it is
-        // complete, as for any re-lay).
+        // A re-lay is asked for (a chart move; before GPF-1 also every weather change): the next frame without a running re-lay starts one
+        // (the drawn volume stays drawn until it is complete, as for any re-lay).
         private bool relayAsked;
 
         internal void RequestRelay()
@@ -630,29 +629,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             double a = -0.5 * p23, b = 0.5 * (-1.0 - p22);
             near = (float)(a / (1.0 + b));
             far = (float)(a / b);
-        }
-    }
-
-    // APPLY HITCH THE STAGED UPLOAD'S ROW SLICES (FieldHostRenderer.StageWeather; engine-free for the tests): a texture of ny rows goes
-    // into the back set in Steps slices of Rows rows each (StageRows, or ny when smaller); slice k starts at row k * Rows, the last one
-    // ends at the top row (it may start below the previous slice's end: those rows are copied again with the same values).
-    internal static class WeatherStageSlices
-    {
-        internal static int Rows(int ny, int stageRows)
-        {
-            return Math.Max(1, Math.Min(stageRows, ny));
-        }
-
-        internal static int Steps(int ny, int stageRows)
-        {
-            int rows = Rows(ny, stageRows);
-            return (ny + rows - 1) / rows;
-        }
-
-        internal static int FirstRow(int step, int ny, int stageRows)
-        {
-            int rows = Rows(ny, stageRows);
-            return Math.Min(step * rows, ny - rows);
         }
     }
 }

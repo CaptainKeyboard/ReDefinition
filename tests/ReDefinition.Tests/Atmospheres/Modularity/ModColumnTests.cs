@@ -88,7 +88,7 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             for (int k = Kerbin().LatRows + 1; k < Kerbin().LatRows + Kerbin().ZRows; k++) Assert.IsTrue(axes[k] > axes[k - 1], "ascending height rows in float");
             // the O(1) cell (D-MOD-2 fix 1) returns the binary search's cell: the golden snapshot's RDF / regime digests are unchanged by it
             // no stand-in column is left in the generator's shaders
-            foreach (string f in new[] { "RdfTraceCommon.cginc", "I1Regime.cginc", "ReDefinitionAtmospheresRdf.compute", "ReDefinitionAtmospheresRdfGrid.compute" })
+            foreach (string f in new[] { "RdfTraceCommon.cginc", "I1Regime.cginc", "ReDefinitionAtmospheresRdfGrid.compute" })
             {
                 string s = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", f));
                 foreach (string gone in new[] { "TsEquatorK", "TsContrastK", "LapseRateKPerM", "BarometricExponent", "SurfacePressureHpa" })

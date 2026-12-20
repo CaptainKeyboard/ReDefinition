@@ -110,22 +110,23 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         }
 
         // D-MOD-2 2: THE SLOT-RING GUARD. A body whose GPU keyframe needs more snapshot slots than the ring holds is refused by the game host
-        // with a status row (no silent cut) until G6; its CPU chain still runs. Kerbin fits (510 of 512); Laythe (s_t 1.63) does not.
+        // with a status row (no silent cut). Before G6 Laythe (s_t 1.63) needed 1 128 of 512 and was refused "until G6"; with G6's lattice in
+        // reference-equivalent time (0a3ed0cd, GPF-1 item 1 part 1) every body's window spans the same pack steps: Kerbin 510, Laythe 498,
+        // both fit (D-GF-39 found this test still asserting the pre-G6 refusal). The guard stays for a body whose need would exceed the ring.
         [TestMethod]
-        public void TheSlotRingGuardRefusesLaytheAndPassesKerbin()
+        public void TheSlotRingGuardPassesKerbinAndLaytheAfterG6()
         {
             BodyWeather k = BodyWeather.Resolve(FactsOf("Kerbin")), l = BodyWeather.Resolve(FactsOf("Laythe"));
             Console.WriteLine("Kerbin: slot need " + RdfSchedule.SlotNeed(k.Sheet.St) + ", " + k.StatusRow);
             Console.WriteLine("Laythe: slot need " + RdfSchedule.SlotNeed(l.Sheet.St) + ", " + l.StatusRow);
-            Assert.IsNull(k.Refusal);
-            Assert.IsNull(k.GpuRefusal, "Kerbin fits the ring");
-            Assert.AreEqual("ok", k.StatusRow);
-            Assert.IsNull(l.Refusal, "Laythe's physics has its tables");
-            Assert.IsNotNull(l.GpuRefusal, "Laythe's keyframe does not fit the ring");
-            StringAssert.StartsWith(l.StatusRow, "refused: the GPU keyframe needs ");
-            StringAssert.Contains(l.StatusRow, "until G6");
-            Assert.IsFalse(RdfSchedule.FitsSlotRing(l.Sheet.St));
-            Assert.IsTrue(RdfSchedule.FitsSlotRing(k.Sheet.St));
+            foreach (BodyWeather w in new[] { k, l })
+            {
+                Assert.IsNull(w.Refusal, "the physics has its tables");
+                Assert.IsNull(w.GpuRefusal, "the keyframe fits the ring after G6");
+                Assert.AreEqual("ok", w.StatusRow);
+                Assert.IsTrue(RdfSchedule.FitsSlotRing(w.Sheet.St));
+                Assert.IsTrue(RdfSchedule.SlotNeed(w.Sheet.St) >= 480 && RdfSchedule.SlotNeed(w.Sheet.St) < RdfPackLayout.SlotCount, "G6: ~498 on every body");
+            }
             // the host asks for both refusals before it starts the GPU generator
             string host = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
             StringAssert.Contains(host, "weather.Refusal != null || weather.GpuRefusal != null");

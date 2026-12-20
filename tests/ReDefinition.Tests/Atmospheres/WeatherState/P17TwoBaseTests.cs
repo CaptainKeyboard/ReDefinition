@@ -329,37 +329,11 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
                         f.Vertical = vm;
                     }
                 }
-                // P17-CHECK C1: the march shell stays the flat layer's (FieldHostFrame.RegionOf); the lift tiles bound every cell's real
-                // top: at random land points the cell's real slab top lies within the flat slab top + the dilated lift
+                // P17-CHECK C1: the march shell stays the flat layer's (FieldHostFrame.RegionOf). GPF-1: the lift that extends it is the lift
+                // max chain's (its material bound: FieldTerrainChainTests); the map's lift tiles and their bound check retired
                 PlaceFrame place = FieldHostFrame.PlaceOn(600000.0);
                 OccupiedRegion region = FieldHostFrame.RegionOf(f, place, f.GroundM);
                 Assert.AreEqual(Math.Max(f.Types[0].TopM, f.Types[1].TopM), region.TopM, 1e-3, "the flat shell");
-                Assert.IsNotNull(vm.Lift, "FieldBuildInputs.Vertical prepares the lift tiles");
-                // every MATERIAL point (not inside rock) of every type's slab at random places lies below the flat top + the lift there
-                double worstMargin = double.MaxValue;
-                float flatTop = Math.Max(f.Types[0].TopM, f.Types[1].TopM);
-                int material = 0;
-                for (int n = 0; n < 40000; n++)
-                {
-                    float x = (float)((r.NextDouble() - 0.5) * 1000000.0), y = (float)((r.NextDouble() - 0.5) * 1000000.0);
-                    vm.Sample(x, y, s4);
-                    foreach (FieldType t in f.Types)
-                    {
-                        float lo = t.BaseM - DensityFieldSlice.LumpClamp * t.BaseLumpM - 0.5f * t.BandM, hi = t.TopM + 0.5f * t.BandM;
-                        for (int q = 0; q <= 8; q++)
-                        {
-                            float zType = lo + (hi - lo) * q / 8f;
-                            float zr = ReDefinition.Atmospheres.WeatherState.TerrainTransform.Forward(zType + s4[t.Index], s4[FieldVerticalMap.ChH], s4[FieldVerticalMap.ChD], vm.BlendDepthM);
-                            if (ReDefinition.Atmospheres.WeatherState.TerrainTransform.Rock(zr, s4[FieldVerticalMap.ChH], s4[FieldVerticalMap.ChD])) continue;
-                            material++;
-                            if (zr > flatTop + 0.5f * t.BandM) worstMargin = Math.Min(worstMargin, flatTop + vm.LiftAt(x, y) - zr);
-                        }
-                    }
-                }
-                Console.WriteLine("material points " + material);
-                Console.WriteLine("lift tiles " + vm.LiftNx + " x " + vm.LiftNy + " of " + F(vm.LiftTileM) + " m, largest lift " + F(vm.MaxLiftM) +
-                                  " m; smallest margin (flat top + lift - real material height, lifted points) " + F(worstMargin) + " m");
-                Assert.IsTrue(worstMargin >= -1e-3, "the lift bounds the real top: " + worstMargin);
                 // the light volume's frame: RealZ(FrameZ(z)) = z in air
                 float zb, zt;
                 FieldLightVolume.ShellRange(f, out zb, out zt);

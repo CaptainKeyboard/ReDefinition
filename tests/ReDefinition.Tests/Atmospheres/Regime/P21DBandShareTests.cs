@@ -133,7 +133,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var res = new Result { Uts = n, PerUt = new double[n][] };
             var sk = new Skel(s0.Body);
             var cl = new WeatherCellList(sk);
-            double base0 = Math.Floor(1e7 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
+            double base0 = Math.Floor(1e7 / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds;
             var rng = new Random(4711);
             for (int u = 0; u < n; u++)
             {

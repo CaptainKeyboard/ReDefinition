@@ -13,6 +13,16 @@
 
 #define FS7F_BILLOW_BOUND_UNIT 0.7535   // twin DensityFieldSlice.BillowBoundUnit
 
+// GPF-1: the product reads its covers from the chain (FieldWeather); the form knobs keep the chart map's covers and warp (their CPU twins
+// read DensityFieldSlice.Map: SampleHeapProfile, SampleDome with Fs7DomeForm)
+#ifndef FS_KNOB_MAP_DECLARED
+#define FS_KNOB_MAP_DECLARED
+float4 FieldMap(float2 xy)
+{
+    return _FsMap.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+}
+#endif
+
 // FS19: the product reads the reduced phases _FsAdv; this frozen knob keeps the legacy float offset wind x time (FieldScene.SetTime)
 #ifndef FS_KNOB_WIND_DECLARED
 #define FS_KNOB_WIND_DECLARED

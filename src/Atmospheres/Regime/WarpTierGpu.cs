@@ -69,8 +69,9 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly bool ownsTables;
 
         // tables: the RDF host of the same body (GeneratorI1Host.Rdf), whose read-only tables the tier reads; null uploads its own
+        // records: the 120 B I1 records besides the packed state (the player's scenes; false in the game, D-GF-33)
         internal WarpTierGpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int buffers = 1,
-            RdfGridGpu tables = null)
+            RdfGridGpu tables = null, bool records = true)
         {
             if (buffers < 1) throw new ArgumentOutOfRangeException("buffers");
             i1 = new ComputeBuffer[buffers];
@@ -80,7 +81,8 @@ namespace ReDefinition.Atmospheres.Regime
             kernel = cs.FindKernel(KernelName);
             GridN = gridN;
             Texels = WarpTierGrid.Count(gridN);
-            parameters = new Vector4(lvBodyM, 0f, 0f, 0f);
+            Records = records;
+            parameters = new Vector4(lvBodyM, records ? 1f : 0f, 0f, 0f);
             preparation = b.Climate.PrepareConvection();
             slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
             heads = new ComputeBuffer(RdfPackLayout.TemplateCap, 16);
@@ -114,22 +116,40 @@ namespace ReDefinition.Atmospheres.Regime
             columnTop = (float)b.Column.TopE;
             columnGrid = RdfGridGpu.ColumnGrid(b);
             columnEnds = RdfGridGpu.ColumnEnds(b);
-            for (int k = 0; k < buffers; k++) i1[k] = new ComputeBuffer((int)((long)Texels * I1Layout.StrideBytes / 4), 4, ComputeBufferType.Raw);
+            packed = new ComputeBuffer[buffers];
+            for (int k = 0; k < buffers; k++)
+            {
+                i1[k] = new ComputeBuffer(records ? (int)((long)Texels * I1Layout.StrideBytes / 4) : 1, 4, ComputeBufferType.Raw);
+                packed[k] = new ComputeBuffer(Texels, DensityField.Chain.FieldChainState.Bytes);
+            }
             Cells = new CellSteeringGpu(b.RadiusM, gridN);
         }
+
+        // GPF-1 item 2: the tier state's packed weather state (FieldChainState) on its grid, per buffer
+        private readonly ComputeBuffer[] packed;
+        private static readonly int IdPacked = Shader.PropertyToID("_WarpPacked");
+        internal ComputeBuffer PackedOf(int buffer) { return packed[buffer]; }
 
         // the uploaded state's steered deep cells (P22 round 2; WarpTierFrame.CellPack at the tier grid)
         internal readonly CellSteeringGpu Cells;
 
-        internal ComputeBuffer I1 { get { return i1[Target]; } }
-        internal ComputeBuffer I1Of(int buffer) { return i1[buffer]; }
+        internal ComputeBuffer I1 { get { return I1Of(Target); } }
+
+        internal ComputeBuffer I1Of(int buffer)
+        {
+            if (!Records) throw new InvalidOperationException("this warp tier keeps no I1 records (records: false)");
+            return i1[buffer];
+        }
+
+        internal readonly bool Records;
 
         internal double VramMb
         {
             get
             {
                 // the shared tables count with the RDF host (once)
-                long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length + Cells.Bytes;
+                long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length + Cells.Bytes
+                         + (long)packed[0].count * packed[0].stride * packed.Length;
                 if (ownsTables)
                     n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
@@ -204,6 +224,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
             cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Target]);
+            cb.SetComputeBufferParam(cs, kernel, IdPacked, packed[Target]);
             Cells.Bind(cb, cs, kernel);
             cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
             if (AfterDispatch != null) AfterDispatch(cb);
@@ -217,7 +238,10 @@ namespace ReDefinition.Atmospheres.Regime
             foreach (ComputeBuffer x in ownsTables ? new[] { slot, heads, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, heads, latLon })
                 if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
+            {
                 if (i1[k] != null) i1[k].Release();
+                if (packed[k] != null) packed[k].Release();
+            }
             slot = heads = latLon = water = heff = column = columnAxes = columnCells = null;
             Cells.Dispose();
             cb.Release();
@@ -262,16 +286,16 @@ namespace ReDefinition.Atmospheres.Regime
 
         // generator: the same body's GeneratorI1Host, whose RDF host's tables the tier reads (D-P21-6 (2)); null: the tier uploads its own
         internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices,
-            GeneratorI1Host generator = null)
+            GeneratorI1Host generator = null, bool records = true)
         {
             if (body == null) throw new ArgumentNullException("body");
             Slices = Math.Max(1, slices);
-            Plan = new WarpTierPlan(Slices);
+            Plan = new WarpTierPlan(Slices, body.Lattice.KeyframeSeconds);
             workerSkeleton = new Skeleton.Skeleton(body);
             worker = new WarpTierWorker(workerSkeleton, gridN) { Prefetching = false };
             try
             {
-                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null);
+                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null, records);
             }
             catch
             {
@@ -341,12 +365,12 @@ namespace ReDefinition.Atmospheres.Regime
             if (!double.IsNaN(cost))
             {
                 bool within;
-                int m = WarpTierPlan.StrideFor(Rate(t), cost, Slices, out within);
+                int m = WarpTierPlan.StrideFor(Rate(t), cost, Slices, Plan.LatticeS, out within);
                 // GF-BUGS-1 check F2: a reader that needs real time per state (the game field: a readback, a decode and a ~2.3 s build) gets
                 // states no closer than MinStateRealS of real time
                 double rate = Rate(t);
                 if (MinStateRealS > 0.0 && rate > 0.0)
-                    while (m < WarpTierPlan.MaxStrideExp && WarpTierPlan.LatticeS * (1L << m) / rate < MinStateRealS) m++;
+                    while (m < WarpTierPlan.MaxStrideExp && Plan.LatticeS * (1L << m) / rate < MinStateRealS) m++;
                 Plan.SetStride(m);
                 WithinShare = within;
             }

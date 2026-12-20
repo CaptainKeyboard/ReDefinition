@@ -213,6 +213,8 @@ namespace ReDefinition.Atmospheres
         // SwitchCompare: the probe-switch states measured in turn ("off", "wide", ...), and a placement of its own when ViewId is null (pod
         // latitude / longitude, altitude m, camera pitch deg down, heading deg)
         internal string[] States;
+        // WarpPass: the rails rates of this pass (S0Cells.WarpRates or GateWarpRates)
+        internal double[] Rates;
         internal double PlaceLat = double.NaN, PlaceLon, PlaceAltM, PlacePitchDeg, PlaceHeadingDeg;
 
         internal bool Built
@@ -290,7 +292,58 @@ namespace ReDefinition.Atmospheres
             if (start == "k20") return K20();
             if (start == "k20b") return K20b();
             if (start == "k20c") return K20c();
+            if (start == "k20t") return K20t();
+            if (start == "k20m") return K20m();
             return start == "k5" ? K5() : K1();
+        }
+
+        // THE FILL START (GPF-1 item 1, D-GF-33): a build at another grid-L0 size has no terrain rasters and no field tables of its
+        // definition hash yet; one short start builds the rasters in the menu (the runner keeps them in the store terrain-<N>), calibrates
+        // the tables in host.build (cold, <= HostBuildTimeoutS; kept in the tables store) and measures the generator's cold bracket
+        // (field.i1_wait). The k20 / k20b starts after it run warm.
+        // THE MAP-VIEW BUG START (D-GF-36 second named bug, owner 12-20 "Aus der Entfernung müsste man definitiv Wolken sehen können"):
+        // k20b 112429 showed clouds at the stub place from 300 km BEFORE the warp pass (gf3.rim_300km) and almost none at the same pose
+        // AFTER it (gf4.map_300km screen opacity .006 in flight and map). One targeted start: the rim cell and the map cell (flight / map /
+        // back, screen opacity, pictures) before the warp pass, the warp pass, the map cell again - which step loses the clouds, and
+        // whether the map camera differs from the flight camera at all.
+        internal static List<S0Cell> K20m()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0, "place + warm tables + bind + first lay"),
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds, "the generator's cold bracket"),
+            };
+            S0Cell rim = Compare("gf3.rim_300km", null, "GF3", new[] { "coarse" });
+            Placed(rim, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            list.Add(rim);
+            S0Cell pre = Cell("gf4.map_300km_pre", S0CellKind.MapView, null, "GF4", MapViewSeconds, "the map cell before the warp pass");
+            Placed(pre, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            list.Add(pre);
+            list.Add(Warp(WarpRates, "every rate class: R1 50x, R2 100x, W 1000x / 10000x / 100000x"));
+            S0Cell post = Cell("gf4.map_300km", S0CellKind.MapView, null, "GF4", MapViewSeconds, "the map cell after the warp pass (as k20b)");
+            Placed(post, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            list.Add(post);
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
+            return list;
+        }
+
+        // the host's cold build bound (S0Probe.HostBuildTimeoutS: ~255 s calibration + bakes with margin)
+        internal const double ColdHostBuildSeconds = 420.0;
+
+        internal static List<S0Cell> K20t()
+        {
+            return new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + ColdHostBuildSeconds,
+                    "place + the cold tables calibration (~255 s, P07-REPORT 4) + bind + first lay"),
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
+                    "the generator's cold bracket at grid L0 512"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
         }
 
         // THE P17 CELL LIST (P17-CHECK C2 / section 4: "map on vs off ... in ONE start"): the scenes and the host as in K1, then per gated
@@ -374,7 +427,9 @@ namespace ReDefinition.Atmospheres
         // 20.9 / 20.9 / 21.0 s in the three k20 runs of 12-18 21:34 / 22:19 / 22:36, of which ~9 s the wait); field.overcast keeps 60 s
         // (its 45 s wait row). Planned total 969.3 s, 35.7 s before the 1 005 s.
         internal const double FollowPlaceSeconds = 12.0, FollowOrbitSeconds = 120.0, FollowReanchorSeconds = 26.0, FollowTerminatorSeconds = 12.0;
-        internal const double FieldI1FirstWaitSeconds = 45.0;
+        // GPF-1 item 1 (D-GF-33): 45 -> 50 s (wait 35 s): at grid L0 512 a cold keyframe's trace takes ~4x the dispatches of 256's; measured
+        // at 512 (warm tables): the cell 25.4 / 31.0 / 29.4 s, its wait 15.2 / 21.0 / 19.5 s (k20 104739, k20b 112429 / 115728; D-GF-39)
+        internal const double FieldI1FirstWaitSeconds = 50.0;
 
         // THE SECOND K20 START (D-BATCH-1: R3, GF3 and the budget gate measured in one start beside k20, which keeps its cells and its
         // margin): the scenes, the host and the generator's I1 as in k20, then per weather pass (natural, then under the overcast force) the
@@ -384,10 +439,13 @@ namespace ReDefinition.Atmospheres
         // end with >= 30 s of margin
         internal const int CompareFrames = 200;
 
-        // D-OPT-1 the time-warp pass: KSP's rails rates and the window per rate (s, real time)
-        internal static readonly double[] WarpRates = { 1000.0, 10000.0, 100000.0 };
+        // D-OPT-1 the time-warp pass: KSP's rails rates and the window per rate (s, real time). GPF-1 Done (D-GF-33): + 50x (class R1) and
+        // 100x (R2, D-GF-37), the full classes' generator at grid L0 512 under warp. D-GF-39: every class in k20m (WarpRates); k20b keeps
+        // two W rates (GateWarpRates: the R3 -> W boundary side and KSP's top rate) to fit its hard end with >= 30 s
+        internal static readonly double[] WarpRates = { 50.0, 100.0, 1000.0, 10000.0, 100000.0 };
+        internal static readonly double[] GateWarpRates = { 1000.0, 100000.0 };
         internal const double WarpWindowSeconds = 10.0;
-        // GF-PKG-2 check F8: per rate a wait for a mid-blend frame (the blend lasts >= 2 s, BlendLength) and its picture
+        // GF-PKG-2 check F8 / D-GF-28: per rate a wait for a mid-mix frame of the chain's shown pair and its picture
         internal const double MidBlendWaitSeconds = 3.0;
         // [CLAUDE] GF-PKG-3 item 3: the warp pictures from the lit side: the camera LitSideRadii body radii from the body's centre toward
         // its star (3: 1 200 km above the subsolar point on Kerbin, the disc ~40 deg wide), and a settle there for the reconstruction's
@@ -395,17 +453,26 @@ namespace ReDefinition.Atmospheres
         // frames (the probe's lead, the camera's target and distance: 6 frames) run inside the settle, the exit's 4 frames are
         // WarpMapSwitchSeconds per rate (at >= 50 fps)
         internal const double LitSideRadii = 3.0, WarpAimSettleSeconds = 1.5, WarpMapSwitchSeconds = 0.1;
-        internal static readonly double WarpPassSeconds = 5.0 + 1.0 + WarpRates.Length * (6.0 + WarpWindowSeconds + 1.0 + WarpAimSettleSeconds + MidBlendWaitSeconds + PictureSeconds
-                                                                                         + WarpMapSwitchSeconds) + 1.0;
+        internal static double WarpPassSeconds(int rates)
+        {
+            return 5.0 + 1.0 + rates * (6.0 + WarpWindowSeconds + 1.0 + WarpAimSettleSeconds + MidBlendWaitSeconds + PictureSeconds + WarpMapSwitchSeconds) + 1.0;
+        }
+
+        private static S0Cell Warp(double[] rates, string why)
+        {
+            S0Cell c = Cell("warp.pass", S0CellKind.WarpPass, null, "D-OPT-1", WarpPassSeconds(rates.Length),
+                "orbit set + 5 s + 1 s + per rate (" + rates.Length + ") a ramp <= 6 s, a " + WarpWindowSeconds + " s window and a picture + 1 s; " + why);
+            c.Rates = rates;
+            return c;
+        }
 
         // [CLAUDE] GF3's poses (DESIGN 4 GF3 Done): V8, the whole planet from 5 000 km (nadir over StubPlace; the camera's pitch 89 deg, KSP's
         // free camera clamps at the vertical), and the chart's rim from 300 km (over StubPlace, 30 deg down to the east: the rect's east edge,
         // 512 km from the anchored nadir, lies about there)
         internal const double V8AltitudeM = 5000000.0, V8PitchDeg = 89.0, RimAltitudeM = 300000.0, RimPitchDeg = 30.0, RimHeadingDeg = 90.0;
 
-        // a state with the coarse level waits up to CoarseWaitSeconds for a full cube on the GPU: k20b keeps the cube built with every build
-        // (S0FieldHost.CoarseBuild), so only its 12-frame upload is left (the first cell of the start waits for a build as well, inside the
-        // bound); the plan counts 1 s per cell
+        // a state with the far level waits up to CoarseWaitSeconds for a baked chain front (GPF-1; before, a full coarse cube on the GPU);
+        // the plan counts 1 s per cell
         internal const double CoarseWaitSeconds = 15.0, CoarsePlanSeconds = 1.0;
 
         // [CLAUDE] GF4's map cell: the map view's switch settle (the scaled camera takes over, the renderer re-attaches and its history
@@ -439,8 +506,7 @@ namespace ReDefinition.Atmospheres
             };
             AddCompare(list, "");
             // D-OPT-1: the time-warp pass on the natural weather
-            list.Add(Cell("warp.pass", S0CellKind.WarpPass, null, "D-OPT-1", WarpPassSeconds,
-                "orbit set + 5 s + 1 s + per rate (" + WarpRates.Length + ") a ramp <= 6 s, a " + WarpWindowSeconds + " s window and a picture (~0.5 s) + 1 s"));
+            list.Add(Warp(GateWarpRates, "the W class at the boundary side and at KSP's top rate (all classes: k20m)"));
             // GF4: the map view at 300 km on the natural weather (one cell; the map camera draws the same field as flight)
             S0Cell map = Cell("gf4.map_300km", S0CellKind.MapView, null, "GF4", MapViewSeconds,
                 "place + settle + 3 phases (flight, map, flight again) of a " + MapViewSwitchSeconds + " s switch settle, " + CompareFrames

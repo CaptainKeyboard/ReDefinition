@@ -24,7 +24,7 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly RdfSnapshotWorker worker;
         internal readonly RdfGridGpu Rdf;
         internal readonly RegimeI1Gpu Regime;
-        internal readonly RdfKeyframePlan Plan = new RdfKeyframePlan(ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
+        internal readonly RdfKeyframePlan Plan;
 
         // rows: keyframes made Ready, frames that waited for the key snapshot, frames whose regime pass was refused for an overflowed key
         // snapshot (the plan then holds the last ready bracket)
@@ -53,9 +53,11 @@ namespace ReDefinition.Atmospheres.Regime
         // the last frame's dispatch: 0 none, 1 RDF, 2 regime
         internal int LastDispatch { get; private set; }
 
-        internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM)
+        // records: RegimeI1Gpu's 120 B I1 records besides the packed state (false in the game)
+        internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, bool records = true)
         {
             if (body == null) throw new ArgumentNullException("body");
+            Plan = new RdfKeyframePlan(body.Lattice, ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
             workerSkeleton = new Skeleton.Skeleton(body);
             // the pack pool (P10-v4 2.2: cold start on 4 workers; D-P21-1 item 4): one skeleton per worker thread
             var sks = new Skeleton.Skeleton[RdfSnapshotWorker.PoolThreads];
@@ -67,7 +69,7 @@ namespace ReDefinition.Atmospheres.Regime
                 Rdf = new RdfGridGpu(rdfCompute, body, null, worker);
                 // CLEAN-1: the regime pass reads the RDF host's upload of the body's tables (one copy; the RDF host releases them, after
                 // the regime pass in Dispose)
-                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf);
+                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf, records);
                 cellWorker = new WarpTierWorker(new Skeleton.Skeleton(body), ReDefinition.Atmospheres.BodyParameters.L0Cube.N, "ReDefinition key cells")
                     { Prefetching = false, CellsOnly = true };
             }
@@ -123,17 +125,35 @@ namespace ReDefinition.Atmospheres.Regime
             cellRequested = double.NaN;
         }
 
-        // ONE FRAME from I12's record
-        internal void Frame(TimeRecord t)
+        // ONE FRAME from I12's record with ONE dispatch at most (the player's scenes). dispatch false (D-GF-15 / D-GF-35: no room in this
+        // frame's producer budget and no urgency): the plan, the cell list and the worker's packs advance, no GPU work is dispatched
+        internal void Frame(TimeRecord t, bool dispatch = true)
+        {
+            FrameWithin(t, dispatch ? 0.0 : -1.0);
+        }
+
+        // [CLAUDE] GPF-1-ITEM1-CHECK F1: the most steps one frame dispatches (no-op trace slices past the list cost ~nothing)
+        internal const int MaxStepsPerFrame = 16;
+        // [MEASURED] the regime pass's slice max (gpf1-512-rdfcost3: 0.147 ms)
+        internal const double RegimeStepMs = 0.15;
+        // the steps dispatched in the last frame (a row)
+        internal int StepsLastFrame { get; private set; }
+
+        // ONE FRAME with as many steps as fit budgetMs by their estimated GPU ms (RdfGridSequencer.EstimateMs, RegimeStepMs): the first
+        // step always (budgetMs >= 0), a next one while the spent ms plus the last step's estimate stay within the budget; budgetMs < 0:
+        // nothing is dispatched. Returns the estimated GPU ms dispatched. (A 512 keyframe is ~650 steps of ~0.26 ms on average: one step
+        // per frame kept R0 to ~46x at 50 fps.)
+        internal double FrameWithin(TimeRecord t, double budgetMs)
         {
             LastDispatch = 0;
+            StepsLastFrame = 0;
             if (t.Cut != CutReason.None)
             {
                 Rdf.Reset();
                 Regime.Sequence.Reset();
             }
             RdfSliceWork w = Plan.Update(t);
-            if (!w.Any) return;
+            if (!w.Any) return 0.0;
             // the keyframe's alive cell list, asked for ahead of the regime pass (built on the cell worker while the RDF runs)
             if (!(cellRequested == w.KeyUt) && !(cellFrame != null && cellFrame.Ut == w.KeyUt))
             {
@@ -142,14 +162,32 @@ namespace ReDefinition.Atmospheres.Regime
             }
             Rdf.Prefetch(w.KeyUt, PrefetchAhead);
             int n = Plan.Level < 0 ? 0 : Plan.Level;
-            Rdf.Prefetch(w.KeyUt + RateClasses.KeyframeStep(n), 1);
+            Rdf.Prefetch(w.KeyUt + Plan.Lattice.KeyframeStep(n), 1);
+            if (budgetMs < 0.0) return 0.0;
+            double spent = 0.0;
+            while (StepsLastFrame < MaxStepsPerFrame)
+            {
+                bool completed;
+                double est = StepOnce(w, out completed);
+                if (est < 0.0) break;
+                StepsLastFrame++;
+                spent += est;
+                if (completed || spent + est > budgetMs) break;
+            }
+            return spent;
+        }
+
+        // one dispatch of keyframe w: its estimated GPU ms, or -1 when nothing was dispatched (waiting for packs / cells, or complete)
+        private double StepOnce(RdfSliceWork w, out bool completed)
+        {
+            completed = false;
             bool rdfDone = Rdf.Step(w);
             if (Rdf.LastStep.Kind != RdfGridStepKind.None)
             {
                 LastDispatch = 1;
-                return;
+                return Rdf.Sequencer.EstimateMs(Rdf.LastStep);
             }
-            if (!rdfDone) return;
+            if (!rdfDone) return -1.0;
             // the regime pass of this keyframe
             Regime.Sequence.Begin(w.KeyUt, w.Buffer);
             if (!Regime.Sequence.CellsUploaded)
@@ -157,7 +195,7 @@ namespace ReDefinition.Atmospheres.Regime
                 if (!KeyCellsReady(w.KeyUt))
                 {
                     KeyCellWaits++;
-                    return;
+                    return -1.0;
                 }
                 CellSteeringPack cells = cellFrame.CellPack;
                 if (!cells.Fits)
@@ -169,7 +207,7 @@ namespace ReDefinition.Atmospheres.Regime
                         LastCellOverflow = cells.ListOverflow + cells.ItemOverflow;
                         cellRefusedUt = w.KeyUt;
                     }
-                    return;
+                    return -1.0;
                 }
                 Regime.UploadCells(cells);
             }
@@ -178,22 +216,25 @@ namespace ReDefinition.Atmospheres.Regime
                 if (!Rdf.Core.KeyPackReady(w.KeyUt))
                 {
                     KeyPackWaits++;
-                    return;
+                    return -1.0;
                 }
                 if (!Rdf.Core.KeyPackFits)
                 {
                     // never a truncated snapshot: the keyframe is not made Ready (the plan holds the last ready bracket, P20A-CHECK C5c)
                     KeyPackOverflows++;
-                    return;
+                    return -1.0;
                 }
                 Regime.UploadPack(Rdf.Core.KeyPackFloats);
             }
-            if (Regime.Step(Rdf.KeyframeRh(w.Buffer))) LastDispatch = 2;
+            bool stepped = Regime.Step(Rdf.KeyframeRh(w.Buffer));
+            if (stepped) LastDispatch = 2;
             if (Regime.Sequence.Complete)
             {
                 Plan.Completed(w);
                 KeyframesReady++;
+                completed = true;
             }
+            return stepped ? RegimeStepMs : (completed ? 0.0 : -1.0);
         }
 
         // the reader's bracket (both I1 keyframes complete) at weatherUt; I1(buffer) gives the keyframe

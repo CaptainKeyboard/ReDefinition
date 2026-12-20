@@ -145,7 +145,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // Builds one pack on the calling thread (the synchronous path and the tests' reference).
         internal static void Build(Skeleton.Skeleton sk, long latticeIndex, RdfPackedSnapshot into)
         {
-            SkeletonSnapshot snap = sk.At(latticeIndex * RdfReference.LatticeSeconds);
+            SkeletonSnapshot snap = sk.At(latticeIndex * sk.Body.Lattice.PackSeconds);
             into.Lattice = latticeIndex;
             into.Fits = RdfPack.PackSnapshot(sk.Body, snap, into.Data, 0);
             into.Templates = (int)into.Data[1];

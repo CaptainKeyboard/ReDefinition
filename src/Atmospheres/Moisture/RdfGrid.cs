@@ -23,12 +23,12 @@ namespace ReDefinition.Atmospheres.Moisture
     // Manual bilinear everywhere (the GPU and the twins do the same arithmetic; no hardware filtering).
     internal static class RdfGrid
     {
-        internal const int RasterN = 64, RasterM = RasterN + 2;
+        // GPF-1 item 1 (D-GF-11): raster 128 (7.4 km on Kerbin), nodes 170 (5.5 km), grid L0 512 (1.84 km); was 64 / 85 / 256
+        internal const int RasterN = 128, RasterM = RasterN + 2;
         // per level: 6 faces x RasterM^2 texels (with the ghost ring)
         internal const int RasterTexels = 6 * RasterM * RasterM;
         // halves per raster: 3 levels x texels x 4
         internal const int RasterHalves = 3 * RasterTexels * 4;
-        internal const double RasterSpacing = 600.0;
         internal const float ScaleWind = 1f, ScaleW = 1000f, ScaleZeta = 1e4f;
         // the decode multiplies by the inverse (an exact float literal in both the HLSL and the twins: no division to be re-associated)
         internal const float InvScaleWind = 1f, InvScaleW = 1e-3f, InvScaleZeta = 1e-4f;
@@ -36,27 +36,42 @@ namespace ReDefinition.Atmospheres.Moisture
         // the slowest full class (R3) and the held keyframes set the ring
         internal const int MaxClassLevel = 3;
 
-        internal const int NodeN = 85, NodeM = NodeN + 2;
+        internal const int NodeN = 170, NodeM = NodeN + 2;
         internal const int NodeCount = 6 * NodeM * NodeM;
         // one trajectory per node and level, level-major: t = m x NodeCount + node
         internal const int Trajectories = 3 * NodeCount;
 
-        // THE RASTERS ONE KEYFRAME READS: ages 0 .. W, a stage at age reads k = floor(age / 600) and k + 1 (k + 1 only where the age is off the
-        // raster lattice), so k = 0 .. ceil(W / 600)
+        // G6: the raster lattice (body s) of a schedule: the body's R0 keyframe step, PacksPerKeyframe pack steps (Kerbin 600 s)
+        internal static double RasterSpacing(RdfSchedule sch)
+        {
+            return sch.Lattice * TimeBase.WeatherLattice.PacksPerKeyframe;
+        }
+
+        // THE RASTERS ONE KEYFRAME READS: ages 0 .. W, a stage at age reads k = floor(age / dk_0) and k + 1 (k + 1 only where the age is off
+        // the raster lattice), so k = 0 .. ceil(W / dk_0)
         internal static int RastersPerKeyframe(RdfSchedule sch)
         {
-            return (int)Math.Ceiling(sch.Window / RasterSpacing) + 1;
+            return (int)Math.Ceiling(sch.Window / RasterSpacing(sch)) + 1;
         }
 
         // THE RING: one keyframe's window + (Held - 1) x 2^MaxClassLevel new rasters (class R3 holds keyframes at t_a, t_a + dk_3, t_a + 2 dk_3)
+        // G6 (DESIGN-GPU-FIELD 7.1): + RingMargin slots so a body whose rounded lattice gives a window one or two rasters longer than Kerbin's
+        // still holds A, B and the next C at R3 (Kerbin 113 + 16 + 8 = 137)
+        internal const int RingMargin = 8;
+
         internal static int RingSize(RdfSchedule sch)
         {
-            return RastersPerKeyframe(sch) + (RdfKeyframePlan.Held - 1) * (1 << MaxClassLevel);
+            return RastersPerKeyframe(sch) + (RdfKeyframePlan.Held - 1) * (1 << MaxClassLevel) + RingMargin;
         }
 
-        internal static long RasterIndexOf(double ut)
+        // THE KEYFRAME'S RASTER INDEX on the schedule's raster lattice (refuses an off-lattice key UT: the twins and the GPU read the same
+        // rasters)
+        internal static long KeyIndex(double keyUt, RdfSchedule sch)
         {
-            return (long)Math.Round(ut / RasterSpacing);
+            double spacing = RasterSpacing(sch);
+            long k = (long)Math.Round(keyUt / spacing);
+            if (k * spacing != keyUt) throw new ArgumentException("the gridded RDF needs a key UT on the " + spacing + " s lattice: " + keyUt, "keyUt");
+            return k;
         }
 
         internal static int RingSlot(long rasterIndex, int ringSize)
@@ -65,13 +80,6 @@ namespace ReDefinition.Atmospheres.Moisture
             return (int)(s < 0 ? s + ringSize : s);
         }
 
-        // THE KEYFRAME'S RASTER INDEX (refuses an off-lattice key UT: the twins and the GPU read the same rasters)
-        internal static long KeyIndex(double keyUt)
-        {
-            long k = RasterIndexOf(keyUt);
-            if (k * RasterSpacing != keyUt) throw new ArgumentException("the gridded RDF needs a key UT on the " + RasterSpacing + " s lattice: " + keyUt, "keyUt");
-            return k;
-        }
 
         // ================================================================ face frames (P16 frame, z north)
 

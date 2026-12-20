@@ -84,7 +84,7 @@ namespace ReDefinition.Tests.Atmospheres.BodyParameters
         [TestMethod]
         public void TheCubesTexelsCoverTheSphereOnceAndFindTheirOwnCentres()
         {
-            Assert.AreEqual(393216, L0Cube.Count, "6 x 256^2 (P2-v4 I1)");
+            Assert.AreEqual(1572864, L0Cube.Count, "6 x 512^2 (GPF-1 item 1, D-GF-11; was 6 x 256^2, P2-v4 I1)");
             double sum = 0.0, min = double.MaxValue, max = 0.0;
             foreach (double w in L0Cube.FaceSolidAngles())
             {
@@ -156,7 +156,7 @@ namespace ReDefinition.Tests.Atmospheres.BodyParameters
                 ulong key = TerrainRasterCache.Key("1.12.5", r.BodyName, TerrainFingerprint.Hash(f));
                 string path = TerrainRasterCache.PathFor(dir, r.BodyName);
                 TerrainRasterCache.Write(path, key, r, true, f);
-                Assert.IsTrue(new FileInfo(path).Length < 2 * 1024 * 1024, "about 1.6 MB per body (float32 heights + fingerprint)");
+                Assert.IsTrue(new FileInfo(path).Length < 7 * 1024 * 1024, "about 6.3 MB per body at grid L0 512 (float32 heights + fingerprint)");
                 TerrainRasterCache.Entry e;
                 string why;
                 var watch = System.Diagnostics.Stopwatch.StartNew();

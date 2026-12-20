@@ -34,7 +34,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         public void ExportDeepCountCandidates()
         {
             var body = P19RdfTests.Kerbin().Body;
-            const double step = WeatherCellList.BucketS;
+            double step = body.Lattice.KeyframeSeconds;
             const ulong parent = 0xCE11CE11UL, child = 0xC411D0A5UL;
             double span = body.BodyTime(WeatherCellList.ClusterSpanE);
             double stc = body.Sheet.Stc;

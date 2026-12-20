@@ -17,7 +17,7 @@ namespace ReDefinition.Atmospheres.Skeleton
     // (4) the triple point T is the system's Advect() track position at the UT (SkeletonCatalogue), not a rigid zonal drift;
     // (5) the system texture is removed (P2 173-175: structure comes from RDF; TA stamped-repeat test);
     // (6) the slab set: the sheet kinds (cloud types) are not ported, they are P20's regime diagnosis; the cull stays;
-    // (7) MinWidthM is the body record's three grid-L0 texels (11 km on Kerbin; old three texels of the 512 x 256 map, 22 km): every
+    // (7) MinWidthM is the body record's three skeleton texels (SkeletonBody.SkeletonTexelM, the 256 grid, D-GF-39; 11 km on Kerbin; old three texels of the 512 x 256 map, 22 km): every
     //     ridge and edge width that used it (old ST 283, 407, 429, 549; G 394) uses the new value.
     // THE HEAD: in the full classes a broad head ascent (P2 142/175: comma arms emerge from the RDF winding of P19); the stamped log-spiral
     // arms and the dry spiral [OLD ST 499-524] are kept ONLY for the warp tier (warpTier = true; P2 228, PRE-P18 row "Comma head").

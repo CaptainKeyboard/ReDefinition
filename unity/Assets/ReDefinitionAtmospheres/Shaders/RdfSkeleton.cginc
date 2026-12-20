@@ -19,7 +19,7 @@
 #define RDF_TcBase 554
 #define RDF_McsBase 586
 #define RDF_SlotFloat4 970
-#define RDF_SlotCount 512
+#define RDF_SlotCount 544
 
 // ---- the body's dynamics reference table (D-MOD-1 G1): DynamicsReferenceTable.GpuPack() in _RdfDyn, set per host from the body's
 // table (no compile-time reference value). SR_<name> = RDF_D(index of <name> in DynamicsReferenceTable.GpuNames); P19's test compares
@@ -116,7 +116,7 @@ StructuredBuffer<float4> _RdfSlots;
 // the body constants (RdfPack.Body): [0] R Sh Sv St, [1] SF WF MinW MinWL2, [2] texelM highAx OmegaE flags, [3] highLon 0-3,
 // [4] highLon 4-5 omegaP trade, [5] poleDrift tropicDrift zL zM, [6] zH lattice midShare tauBody
 float4 _RdfBody[8];
-// P11's L0 raster (6 x 256^2, L0Cube index order): water share 0/1 and h_eff (body m); flags in _RdfBody[2].w (1 water, 2 h_eff, 4 ocean)
+// P11's L0 raster (6 x RDF_CUBE_N^2, L0Cube index order): water share 0/1 and h_eff (body m); flags in _RdfBody[2].w (1 water, 2 h_eff, 4 ocean)
 StructuredBuffer<float> _RdfWater;
 StructuredBuffer<float> _RdfHEff;
 
@@ -156,7 +156,7 @@ float RdfAtan2(float y, float x)
 static const float3 RDF_AXIS[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 static const float3 RDF_E1[6] = { float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0), float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0) };
 static const float3 RDF_E2[6] = { float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1), float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0) };
-#define RDF_CUBE_N 256
+#define RDF_CUBE_N 512
 
 void RdfLocate(float3 d, out int face, out float gx, out float gy)
 {

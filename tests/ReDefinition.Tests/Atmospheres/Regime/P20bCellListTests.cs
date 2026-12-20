@@ -46,7 +46,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var r0 = new WeatherCellList(skR);
             for (int k = 3; k >= 0; k--)
             {
-                double t = ut - k * RateClasses.LatticeSeconds;
+                double t = ut - k * WeatherLattice.Reference.KeyframeSeconds;
                 r0.At(t, skR.At(t));
             }
             // W: per-frame UTs off the lattice in random order over the last 5 h, then ut

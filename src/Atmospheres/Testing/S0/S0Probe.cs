@@ -227,7 +227,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.FollowReanchor: return FollowReanchor(p);
                 case S0CellKind.FollowTerminator: return FollowTerminator(cell, p);
                 case S0CellKind.SwitchCompare: return SwitchCompare(cell, view, p);
-                case S0CellKind.WarpPass: return WarpPass(p);
+                case S0CellKind.WarpPass: return WarpPass(cell.Rates ?? S0Cells.WarpRates, p);
                 case S0CellKind.MapView: return MapViewCell(cell, p);
                 case S0CellKind.TrackingStation: return TrackingStationCell(p);
                 case S0CellKind.BodyRebind: return BodyRebindCell(p);
@@ -658,7 +658,11 @@ namespace ReDefinition.Atmospheres
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             // K20 FIXED-OVERCAST: whether the weather in this window is the natural I1 or the forced deck
             Row(p + "overcast_force", S0FieldHost.OvercastStatus ?? "");
-            Emit(p + "field_i1_alpha", S0FieldHost.FieldI1Alpha);
+            // D-GF-21 CLOUD PRESENCE: the field reads a baked weather chain at this pose (0: no weather, no clouds) and the chain's state;
+            // with work.cloudy_per_px (the march's realised cloudy samples) the rows fail a cloudless run
+            Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
+            Emit(p + "chain_bakes", S0FieldHost.ChainBakes);
+            Row(p + "chain_status", S0FieldHost.ChainStatus ?? "");
             // S0 P20 R4: the march's work rows at this pose (after the timed window: the work kernel's frame is not in it)
             var timing = new PoseTiming
             {
@@ -706,9 +710,9 @@ namespace ReDefinition.Atmospheres
         private const double WorkTimeoutS = 10.0;
 
         // S0 P20: the host drawing at the view, the wait until the field reads the generator's I1 (bounded by S0Cells.FieldI1WaitSeconds),
-        // then the input's rows: the status line (generator or stub fallback with its reason), the generator's counters, the reader's last
-        // build (seconds, map means, texels below the flat shell), the 10-degree band rows (I1 total cover, the S0 cover by I1ColumnCover,
-        // the map's Cu and Sc) and a picture at the view.
+        // then the input's rows: the status line (the weather chain or why not), the generator's counters, the chain's state (GPF-1: the
+        // CPU build's rows - readbacks, builds, fallbacks, alpha, build_s, map means, texels below the flat shell, the 10-degree bands - are
+        // gone with the feed) and a picture at the view.
         private IEnumerable<ProbeWait> FieldI1Wait(S0View view, string p)
         {
             if (!hostDrawing)
@@ -727,24 +731,35 @@ namespace ReDefinition.Atmospheres
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
             Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
-            Emit(p + "readbacks", S0FieldHost.FieldI1Readbacks);
-            Emit(p + "builds", S0FieldHost.FieldI1Builds);
-            Emit(p + "fallbacks", S0FieldHost.FieldI1Fallbacks);
-            Emit(p + "alpha", S0FieldHost.FieldI1Alpha);
-            Emit(p + "build_s", S0FieldHost.FieldI1BuildSeconds);
-            Emit(p + "map_mean_cu", S0FieldHost.FieldI1MeanCu);
-            Emit(p + "map_mean_sc", S0FieldHost.FieldI1MeanSc);
-            Emit(p + "base_below_shell_texels", S0FieldHost.FieldI1BaseBelowShell);
-            string[] bands = S0FieldHost.FieldI1Bands ?? new string[0];
-            for (int i = 0; i < bands.Length; i++) Row(p + "band" + i.ToString(CultureInfo.InvariantCulture), bands[i]);
+            Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
+            Emit(p + "chain_bakes", S0FieldHost.ChainBakes);
+            Row(p + "chain_status", S0FieldHost.ChainStatus ?? "");
+            Row(p + "terrain_chain_status", S0FieldHost.TerrainChainStatus ?? "");
+            // D-GF-28: the front's largest lift and its types' offset spread S (m)
+            Emit(p + "lift_max_m", S0FieldHost.LiftMaxM);
+            Emit(p + "chain_spread_m", S0FieldHost.ChainSpreadM);
+            // GPF-1 Done VRAM row (D-VRAM-1, Medium 1.5 GB for clouds and atmosphere): the weather's GPU memory by owner and the total with
+            // the renderer's own (FieldGpuBytes: textures, targets, buffers); the warp tier is counted in the warp pass (it starts at class W)
+            VramRows(p);
+            bool reached = scenes.Waited;
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
-            foreach (ProbeWait w in Picture(p, scenes.Waited ? "generator" : "stub_fallback")) yield return w;
+            foreach (ProbeWait w in Picture(p, reached ? "generator" : "no_weather")) yield return w;
+        }
+
+        internal void VramRows(string p)
+        {
+            Emit(p + "vram.generator_mb", S0FieldHost.GeneratorVramMb);
+            Emit(p + "vram.warp_tier_mb", S0FieldHost.WarpTierVramMb);
+            Emit(p + "vram.chain_mb", S0FieldHost.ChainVramMb);
+            Emit(p + "vram.terrain_chain_mb", S0FieldHost.TerrainChainVramMb);
+            Emit(p + "vram.renderer_mb", S0FieldHost.FieldGpuBytes / 1048576.0);
+            Emit(p + "vram.weather_total_mb", S0FieldHost.GeneratorVramMb + S0FieldHost.WarpTierVramMb + S0FieldHost.ChainVramMb
+                                             + S0FieldHost.TerrainChainVramMb + S0FieldHost.FieldGpuBytes / 1048576.0);
         }
 
         // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast), the wait until it is
-        // applied and the field reads the forced I1 (the feed starts anew with the force, so a generator source after it is forced;
-        // bounded as field.i1_wait), the force's rows (status, reachable, the cover reached at the centre, x, radius), the field input's
-        // rows (map means, bands) and a picture. The force stays on for the overcast poses; host.off_check and the scenario's end remove it.
+        // applied and the field reads the forced I1 (GPF-1: a chain bake after the force; bounded as field.i1_wait), the force's rows
+        // (status, reachable, the cover reached at the centre, x, radius), the field input's rows and a picture. The force stays on for the overcast poses; host.off_check and the scenario's end remove it.
         private IEnumerable<ProbeWait> OvercastForce(S0View view, string p)
         {
             if (!hostDrawing)
@@ -758,7 +773,9 @@ namespace ReDefinition.Atmospheres
             // GF1 (D-GF-1 F6): one force over every test place, solved once, never re-centred (StubPlace its centre)
             S0FieldHost.OvercastPlaces = S0Follow.ForcePlaces();
             S0FieldHost.ForceOvercast = true;
-            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && S0FieldHost.WeatherSource == WeatherStateSource.Generator,
+            // GPF-1: the forced weather is drawn once the chain baked a bracket after the force (ChainBakesAtForce)
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && S0FieldHost.WeatherSource == WeatherStateSource.Generator
+                                                         && S0FieldHost.ChainBakes > S0FieldHost.ChainBakesAtForce,
                          S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
             bool reached = scenes.Waited;
             Emit(p + "reached", reached);
@@ -776,12 +793,9 @@ namespace ReDefinition.Atmospheres
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
             Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
-            Emit(p + "builds", S0FieldHost.FieldI1Builds);
-            Emit(p + "map_mean_cu", S0FieldHost.FieldI1MeanCu);
-            Emit(p + "map_mean_sc", S0FieldHost.FieldI1MeanSc);
-            Emit(p + "base_below_shell_texels", S0FieldHost.FieldI1BaseBelowShell);
-            string[] bands = S0FieldHost.FieldI1Bands ?? new string[0];
-            for (int i = 0; i < bands.Length; i++) Row(p + "band" + i.ToString(CultureInfo.InvariantCulture), bands[i]);
+            // GPF-1: the CPU build's rows (builds, map means, texels below the flat shell, bands) are gone with the feed; the chain's
+            Emit(p + "chain_bakes_since_force", S0FieldHost.ChainBakes - S0FieldHost.ChainBakesAtForce);
+            Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in Picture(p, reached ? "overcast" : "not_forced")) yield return w;
         }
@@ -792,12 +806,12 @@ namespace ReDefinition.Atmospheres
         // D-FPS-3: the ordinary tail without the applied, after and staging frames (ordinary_frames, stage_frames, frame_p99_ordinary_ms),
         // the pose's apply bar max(1 000 / 48, ordinary p99) (apply_bar_ms), the applied frames over it on the windows' clock
         // (build_frames_over_bar), and the host's apply records inside the windows get this pose and its bar (S0ApplyLog.Attribute).
+        // GPF-1: no swap path since GPF-1 (no applies, no staging frames): the tail is computed with empty apply and stage lists, so the
+        // build_* / stage_frames / applies_attributed rows are structurally 0 (NaN for the build ms rows) and the ordinary tail is the tail.
         private void FrameTail(string p, List<G0Window> windows)
         {
             var starts = new List<double[]>();
             var ms = new List<double[]>();
-            var applies = new List<double>();
-            var stages = new List<double>();
             foreach (G0Window w in windows)
             {
                 var s = new double[w.Frames.Length];
@@ -809,13 +823,10 @@ namespace ReDefinition.Atmospheres
                 }
                 starts.Add(s);
                 ms.Add(m);
-                S0FieldHost.ApplyTimesBetween(w.Start, w.End, applies);
-                S0FieldHost.StageTimesBetween(w.Start, w.End, stages);
             }
-            S0FrameTail t = S0FrameTail.Of(starts, ms, applies, stages);
-            string cell = p.TrimEnd('.');
-            int attributed = 0;
-            foreach (G0Window w in windows) attributed += S0FieldHost.ApplyLog.Attribute(w.Start, w.End, cell, t.OrdinaryP99Ms);
+            S0FrameTail t = S0FrameTail.Of(starts, ms, new double[0], new double[0]);
+            // no swap path since GPF-1
+            const int attributed = 0;
             Emit(p + "ordinary_frames", t.OrdinaryFrames);
             Emit(p + "stage_frames", t.StageFrames);
             Emit(p + "frame_p99_ordinary_ms", t.OrdinaryP99Ms);
@@ -856,71 +867,27 @@ namespace ReDefinition.Atmospheres
             Emit(p + "generator_snapshots", S0FieldHost.GeneratorSnapshots);
             Emit(p + "generator_pack_overflows", S0FieldHost.GeneratorPackOverflows);
             Emit(p + "generator_dispatch_frames", S0FieldHost.GeneratorDispatches);
-            // S0 P20: the field's I1 input over the probe's host time
+            // D-GF-35: dispatches made urgent by the bracket's lead (cold start, cut, force, warp) and frames the generator waited for room
+            Emit(p + "generator_urgent_dispatches", S0FieldHost.GeneratorUrgentDispatches);
+            Emit(p + "generator_deferred_frames", S0FieldHost.GeneratorDeferredFrames);
+            Emit(p + "generator_steps", S0FieldHost.GeneratorSteps);
+            // GPF-1 Done "main-thread field ms below today": the host's main-thread time per running frame over the probe's host time
+            Emit(p + "host_tick_ms_mean", S0FieldHost.TickFrames > 0 ? S0FieldHost.TickMsTotal / S0FieldHost.TickFrames : double.NaN);
+            Emit(p + "host_tick_ms_max", S0FieldHost.TickMsMax);
+            Emit(p + "host_tick_frames", S0FieldHost.TickFrames);
+            // S0 P20: the field's input over the probe's host time
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
-            Emit(p + "field_i1_builds", S0FieldHost.FieldI1Builds);
-            Emit(p + "field_i1_fallbacks", S0FieldHost.FieldI1Fallbacks);
-            Emit(p + "field_i1_decode_errors", S0FieldHost.FieldI1DecodeErrors);
-            Emit(p + "field_i1_build_errors", S0FieldHost.FieldI1BuildErrors);
-            // S0 P20 M1: every frame that applied a field I1 build over the host's time (also outside the pose windows), read one frame later
-            Emit(p + "field_i1_applies", S0FieldHost.FieldI1Applies);
-            Emit(p + "field_i1_apply_frames_measured", S0FieldHost.FieldI1ApplyFramesMeasured);
-            Emit(p + "field_i1_apply_frame_ms_max", S0FieldHost.FieldI1ApplyFrameMsMax);
-            Emit(p + "field_i1_apply_frame_ms_mean", S0FieldHost.FieldI1ApplyFrameMsMean);
-            Emit(p + "field_i1_after_apply_frame_ms_max", S0FieldHost.FieldI1AfterApplyFrameMsMax);
-            Emit(p + "field_i1_apply_frames_over_48", S0FieldHost.FieldI1ApplyFramesOver48);
-            // D-FPS-3: one record per apply (field_i1_apply.<n>.: cell = the pose whose windows hold it or "outside", time_s on the
-            // Stopwatch clock, ut = the weather UT, ms and after_ms = the applied frame and the frame after it, bar_ms = max(1 000 / 48, the
-            // pose's ordinary frame_p99_ms) or 1 000 / 48 outside every pose window, over = 1 when either frame is longer than the bar), and
-            // the count over the bar (the merge bar), the applies outside every pose window, the records not judged (a frame not yet
-            // measured) and those past the log's capacity
-            S0ApplyLog log = S0FieldHost.ApplyLog;
-            // D-FPS-9: the last applies' windows (less than 2 s before now) with the frames there are
-            log.ResolveWindows(G0Sampler.NowSeconds(), true);
-            for (int i = 0; i < log.Records.Count; i++)
-            {
-                S0ApplyLog.Record r = log.Records[i];
-                string q = p + "field_i1_apply." + i.ToString(CultureInfo.InvariantCulture) + ".";
-                Row(q + "cell", r.Cell);
-                Emit(q + "time_s", r.TimeS);
-                Emit(q + "ut", r.Ut);
-                Emit(q + "frame", r.Frame);
-                Emit(q + "before_ms", r.BeforeMs);
-                Emit(q + "cpu_ms", r.CpuMs);
-                Emit(q + "ms", r.Ms);
-                Emit(q + "after_ms", r.AfterMs);
-                Emit(q + "bar_ms", r.BarMs);
-                // D-FPS-9: the bar's source (pose / window / floor) and the window's ordinary p99 and frames (+-2 s)
-                Row(q + "bar_source", r.BarSource);
-                Emit(q + "window_p99_ms", r.WindowP99Ms);
-                Emit(q + "window_frames", r.WindowFrames);
-                Emit(q + "over", r.Over);
-                // GF-PKG-2 item 2: the record in the sidecar too (its frames' work), so an over-bar apply names what ran with it
-                Row(q + "frames", "ms " + r.Ms.ToString("0.00", CultureInfo.InvariantCulture) + " [" + r.Flags.Trim() + "], after "
-                                  + r.AfterMs.ToString("0.00", CultureInfo.InvariantCulture) + " [" + r.AfterFlags.Trim() + "], bar "
-                                  + r.BarMs.ToString("0.00", CultureInfo.InvariantCulture) + " (" + r.BarSource + ")" + (r.Over ? ", OVER" : ""));
-                ApplyCostRows(q, r.Frame);
-            }
-            Emit(p + "field_i1_apply_records", log.Records.Count);
-            Emit(p + "field_i1_apply_frames_over_bar", log.OverBar);
-            Emit(p + "field_i1_apply_outside_poses", log.OutsideCount);
-            Emit(p + "field_i1_apply_records_unjudged", log.Unjudged);
-            Emit(p + "field_i1_apply_records_dropped", log.Dropped);
-            // APPLY HITCH: the staged apply (the staging frames before each applied frame)
-            Emit(p + "field_i1_stage_frames_measured", S0FieldHost.FieldI1StageFramesMeasured);
-            Emit(p + "field_i1_stage_frame_ms_max", S0FieldHost.FieldI1StageFrameMsMax);
-            Emit(p + "field_i1_stage_frame_ms_mean", S0FieldHost.FieldI1StageFrameMsMean);
-            Emit(p + "field_i1_stage_frames_over_48", S0FieldHost.FieldI1StageFramesOver48);
-            Emit(p + "field_i1_stage_cpu_ms_max", S0FieldHost.FieldI1StageCpuMsMax);
-            Emit(p + "field_i1_apply_cpu_ms_max", S0FieldHost.FieldI1ApplyCpuMsMax);
-            Emit(p + "field_i1_one_frame_applies", S0FieldHost.FieldI1OneFrameApplies);
-            Emit(p + "field_i1_map_flips", S0FieldHost.FieldI1MapFlips);
-            Emit(p + "field_i1_probe_frames_excluded", S0FieldHost.ApplyLog.ProbeFramesExcluded);
-            // GF-PKG-3 item 2: the frames a ready swap waited for a calm frame (after a game hitch) and for the test DLL's own work
-            Emit(p + "field_i1_hitch_hold_frames", S0FieldHost.HitchHoldFrames);
-            Emit(p + "field_i1_probe_hold_frames", S0FieldHost.ProbeHoldFrames);
-            // GF-PKG-4 item 2: the frames a pending cube slice waited for its own calm frame (swap and after-swap frames, hitches, probe work)
-            Emit(p + "field_coarse_upload_hold_frames", S0FieldHost.CoarseUploadHoldFrames);
+            // the weather chain over the host time (GPF-1: the feed's build / fallback / decode / build-error counters are gone with it)
+            Emit(p + "chain_bakes", S0FieldHost.ChainBakes);
+            Emit(p + "chain_bakes_started", S0FieldHost.ChainBakesStarted);
+            Row(p + "chain_status", S0FieldHost.ChainStatus ?? "");
+            // S0 P20 M1 / D-FPS-3 THE APPLY-FRAME ROWS are retired with the swap path (GPF-1, D-GF-28: no CPU build is decoded, applied,
+            // staged or swapped; the chain's bake and mix are GPU passes inside every frame's budget, so the poses' fps windows hold them).
+            // Not written as constants: a structural 0 would pass their gates without measuring anything. The chain's own rows instead.
+            Emit(p + "chain_swaps", S0FieldHost.ChainClock != null ? S0FieldHost.ChainClock.Swaps : 0);
+            Emit(p + "chain_jumps", S0FieldHost.ChainClock != null ? S0FieldHost.ChainClock.Jumps : 0);
+            Emit(p + "chain_source_lost", S0FieldHost.ChainSourceLost);
+            Emit(p + "chain_last_dispatch_ms", S0FieldHost.ChainLastDispatchMs);
             // GF5: the bound body and the rebinds of the start (a k20 stays on the home body: 0)
             Row(p + "bound_body", S0FieldHost.BoundBody ?? "");
             Emit(p + "body_rebinds", S0FieldHost.BodyRebinds);
@@ -1179,39 +1146,6 @@ namespace ReDefinition.Atmospheres
             var all = new List<double>();
             foreach (G0Window w in windows) all.AddRange(pick(w));
             return G0Stats.Summarise(all);
-        }
-
-        // APPLY-COST-ANALYSIS (gf-pkg-6, ported from branch apply-cost): the frames around an apply (frame N = the swap's) from the
-        // sampler's ring: per frame k in -3 .. ApplyCostTo "k:frame/main/gpu_span/p2p/fill/march/seg" (ms, "-" where the ring has none),
-        // and as numbers the swap's and the after frame's main-thread and GPU span ms and the longest frame of the 8 before
-        private const int ApplyCostFrom = -8, ApplyCostTo = 3;
-
-        private void ApplyCostRows(string q, int frame)
-        {
-            if (sampler == null || frame <= 0) return;
-            var b = new System.Text.StringBuilder();
-            double max8 = double.NaN;
-            for (int k = ApplyCostFrom; k <= ApplyCostTo; k++)
-            {
-                G0Sampler.FrameRow f = sampler.RowOf(frame + k);
-                if (k < 0 && !double.IsNaN(f.FrameMs)) max8 = double.IsNaN(max8) ? f.FrameMs : Math.Max(max8, f.FrameMs);
-                if (k < -3) continue;
-                b.Append(k.ToString(CultureInfo.InvariantCulture)).Append(':').Append(Ms2(f.FrameMs)).Append('/').Append(Ms2(f.MainMs)).Append('/')
-                    .Append(Ms2(f.GpuSpanMs)).Append('/').Append(Ms2(f.PresentToPresentMs)).Append('/').Append(Ms2(f.LightFillMs)).Append('/')
-                    .Append(Ms2(f.MarchMs)).Append('/').Append(Ms2(f.SegSpanMs)).Append(' ');
-            }
-            Row(q + "around", b.ToString().Trim());
-            G0Sampler.FrameRow n = sampler.RowOf(frame), a = sampler.RowOf(frame + 1);
-            Emit(q + "main_ms", n.MainMs);
-            Emit(q + "after_main_ms", a.MainMs);
-            Emit(q + "gpu_ms", n.GpuSpanMs);
-            Emit(q + "after_gpu_ms", a.GpuSpanMs);
-            Emit(q + "before8_max_ms", max8);
-        }
-
-        private static string Ms2(double v)
-        {
-            return double.IsNaN(v) ? "-" : v.ToString("0.00", CultureInfo.InvariantCulture);
         }
 
         private void Summary(string prefix, BatchSummary s)

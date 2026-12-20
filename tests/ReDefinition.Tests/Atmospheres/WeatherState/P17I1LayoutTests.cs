@@ -39,19 +39,20 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             Console.WriteLine("L0 " + L0Cube.N + "^2 per face: texel solid angle max " + max.ToString("E6", CultureInfo.InvariantCulture) + " sr, min " +
                               min.ToString("E6", CultureInfo.InvariantCulture) + " sr, ratio " + ratio.ToString("0.0000", CultureInfo.InvariantCulture) +
                               "; 6 faces sum " + (6.0 * sum).ToString("R", CultureInfo.InvariantCulture) + " (4 pi " + (4.0 * Math.PI).ToString("R", CultureInfo.InvariantCulture) + ")");
-            Assert.AreEqual(256, L0Cube.N);
+            // GPF-1 item 1 (D-GF-11, D-GF-33): grid L0 512 per face (was 256)
+            Assert.AreEqual(512, L0Cube.N);
             Assert.AreEqual(1.41, Math.Round(ratio, 2), "area ratio max / min");
             Assert.AreEqual(4.0 * Math.PI, 6.0 * sum, 1e-9, "the faces cover the sphere once");
-            // texel size on the home body (R 600 km): the equal-angle step pi/2 / 256 at a face's centre line (P2-v4 4.1's "3.7 km") and the
+            // texel size on the home body (R 600 km): the equal-angle step pi/2 / 512 at a face's centre line (D-GF-11's "1.84 km") and the
             // area mean sqrt(4 pi / count) R
             double stepKm = Math.PI / 2.0 / L0Cube.N * 600.0, meanKm = Math.Sqrt(4.0 * Math.PI / L0Cube.Count) * 600.0;
             Console.WriteLine("texel on Kerbin: equal-angle step " + stepKm.ToString("0.00", CultureInfo.InvariantCulture) + " km, area mean " +
                               meanKm.ToString("0.00", CultureInfo.InvariantCulture) + " km");
-            Assert.AreEqual(3.7, Math.Round(stepKm, 1), "P2-v4 4.1 grid L0 3.7 km on Kerbin");
+            Assert.AreEqual(1.8, Math.Round(stepKm, 1), "D-GF-11 grid L0 1.84 km on Kerbin");
         }
 
         // The record: 118 bytes (P2-v4 6 "118 B, recounted"), every byte owned by exactly one field, the GPU stride 120 (whole words), the
-        // keyframe 393 216 x 120 B inside the plan's 46-48 MB, and every Half on a 2-byte boundary.
+        // keyframe 1 572 864 x 120 B (4 x the plan's 46-48 MB at grid L0 256), and every Half on a 2-byte boundary.
         [TestMethod]
         public void TheRecordHas118BytesEachOwnedOnce()
         {
@@ -74,7 +75,8 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             Assert.IsTrue(I1Layout.StrideBytes >= I1Layout.RecordBytes && I1Layout.StrideBytes - I1Layout.RecordBytes < 4);
             double mb = I1Layout.KeyframeBytes() / 1e6;
             Console.WriteLine("record " + I1Layout.RecordBytes + " B, stride " + I1Layout.StrideBytes + " B, keyframe " + mb.ToString("0.0", CultureInfo.InvariantCulture) + " MB");
-            Assert.IsTrue(mb >= 46.0 && mb <= 48.0, "keyframe " + mb + " MB");
+            // GPF-1 item 1: 1 572 864 texels x 120 B (the plan's 46-48 MB at 256, x4 at 512; the game keeps only the packed state, D-GF-33)
+            Assert.IsTrue(mb >= 4 * 46.0 && mb <= 4 * 48.0, "keyframe " + mb + " MB");
             // P2-v4 6's field counts: 10 genera x (amount, base, top, tau); 8 wind halves; 3 w; 2 u_p; 4 thermodynamic; 3 RH; 3 fractions
             int genus = 0;
             foreach (string k in I1Layout.Fields.Keys)

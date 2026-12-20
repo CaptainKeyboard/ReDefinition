@@ -13,6 +13,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // window keeps the cell "outside" and (D-FPS-9, OWNER 2026-12-19) the bar max(1 000 / 50 ms, p99 of the ordinary frames within +-2 s
     // around it) (Ordinary, ResolveWindows). For every apply both frames count (the 2-frame rule): it is
     // over the bar when the applied frame or the frame after it is longer than the bar. Engine-free.
+    // GPF-1: no swap path is left (the field reads the weather chain), so the game host records no applies; the calm-frame holds
+    // (UploadHold for a new light re-lay) and the bar (BarOf, S0FrameTail) are still used, the record part only by its tests.
     internal sealed class S0ApplyLog
     {
         // [SRC owner rule D-FPS-8 (2026-12-18, was 48)] the 50 fps floor as a frame time (the bar outside every pose window)

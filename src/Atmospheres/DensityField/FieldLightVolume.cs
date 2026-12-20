@@ -83,7 +83,7 @@ namespace ReDefinition.Atmospheres.DensityField
         }
 
         // S0 P17 THE VOLUME'S VERTICAL FRAME: with a vertical map (DensityFieldSlice.Vertical, set by whoever fills on the CPU; the GPU reads
-        // _FsVert) the slices stand in the frame z_v = Inverse(z) - the cover-weighted type offset (FieldVerticalMap.FrameZ; S0 P20 R3: type
+        // the chains) the slices stand in the frame z_v = Inverse(z) - the cover-weighted type offset (FieldVerticalMap.FrameZ; S0 P20 R3: type
         // 0's delta_0 before), so the volume follows the terrain-following, base-shifted layer that holds the cloud; null: the flat frame.
         internal Terrain.FieldVerticalMap Vertical;
 

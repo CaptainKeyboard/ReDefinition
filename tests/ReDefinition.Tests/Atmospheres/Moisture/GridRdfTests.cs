@@ -93,8 +93,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(RdfGridGpu.StateFloat4, Define(g, "RDF_GridStateFloat4"));
             Assert.AreEqual(RdfGridTraceFloat.PhaseDone, Define(g, "RDF_GridPhaseDone"));
             Assert.AreEqual(RdfGridTraceFloat.Guard, Define(g, "RDF_GridGuard"));
-            Assert.AreEqual(RdfGrid.RasterSpacing, Define(g, "GR_SPACING"));
-            Assert.AreEqual(Bits(RdfGridLayout.InvSpacingF), Bits((float)Define(g, "GR_INV_SPACING")), "1 / 600 as the same float");
+            // G6: the raster lattice is the body's (the kernel's _GridSpacing from RdfGridLayout), no compile-time spacing
+            Assert.IsFalse(g.Contains("#define GR_SPACING") || g.Contains("#define GR_INV_SPACING"), "no fixed 600 s raster lattice in the kernel");
+            Assert.IsTrue(g.Contains("_GridSpacing"));
             Assert.AreEqual(Bits(RdfGrid.LocateScale(RdfGrid.RasterN)), Bits((float)Define(g, "GR_LOCATE_SCALE")), "2 n / pi as the same float");
             Assert.AreEqual(Bits(RdfGrid.LocateOffset(RdfGrid.RasterN)), Bits((float)Define(g, "GR_LOCATE_OFFSET")));
             Assert.AreEqual(Bits(RdfGrid.ScaleW), Bits((float)Define(g, "GR_SCALE_W")));
@@ -102,8 +103,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(Bits(RdfGrid.InvScaleW), Bits((float)Define(g, "GR_INV_SCALE_W")));
             Assert.AreEqual(Bits(RdfGrid.InvScaleZeta), Bits((float)Define(g, "GR_INV_SCALE_ZETA")));
             Assert.AreEqual(RdfPackLayout.TcCap * RdfPackLayout.TcStride + 1, RdfGridRaster.TcFloat4);
-            // the production path is the gridded kernel; the analytic one is marked as the test reference
-            StringAssert.Contains(Shader("ReDefinitionAtmospheresRdf.compute"), "test reference");
+            // the production path is the gridded kernel; the analytic GPU kernel is gone (D-GF-38)
+            Assert.IsFalse(File.Exists(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders",
+                "ReDefinitionAtmospheresRdf.compute")));
             foreach (string file in new[] { "RdfTraceCommon.cginc", "ReDefinitionAtmospheresRdfGrid.compute" })
             {
                 string code = Regex.Replace(Regex.Replace(Shader(file), @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");
@@ -151,12 +153,12 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
             int per = RdfGrid.RastersPerKeyframe(sch);
             Assert.AreEqual((int)Math.Ceiling(sch.Window / 600.0) + 1, per);
-            Assert.AreEqual(per + 2 * 8, RdfGrid.RingSize(sch), "the window + (Held - 1) x 2^3");
+            Assert.AreEqual(per + 2 * 8 + RdfGrid.RingMargin, RdfGrid.RingSize(sch), "the window + (Held - 1) x 2^3 + the G6 margin (137 on Kerbin)");
             Console.WriteLine("schedule window " + sch.Window + " s: " + per + " rasters per keyframe, ring " + RdfGrid.RingSize(sch) + " rasters, "
                               + F(RdfGrid.RingSize(sch) * (double)RdfGrid.RasterHalves * 2.0 / 1048576.0, "0.0") + " MB fp16");
             for (int n = 0; n < 4; n++)
             {
-                var plan = new RdfKeyframePlan(1, 1);
+                var plan = new RdfKeyframePlan(WeatherLattice.Reference, 1, 1);
                 var seq = new RdfGridSequencer(sch, 3);
                 double dk = 600.0 * (1 << n);
                 double ut = 1e9 + 0.25 * dk;
@@ -174,7 +176,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             // a class change keeps the rasters a new keyframe shares (R3 -> R0 -> R2), nothing outside the ring's span is needed
             {
-                var plan = new RdfKeyframePlan(1, 1);
+                var plan = new RdfKeyframePlan(WeatherLattice.Reference, 1, 1);
                 var seq = new RdfGridSequencer(sch, 2);
                 double ut = 2e9;
                 Drive(plan, seq, ut, RateClass.R3, 100000);
@@ -182,6 +184,44 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsTrue(r0.Values.Sum() <= 3, "R0 after R3: the 600 s keyframes inside R3's span reuse its rasters");
                 Drive(plan, seq, ut + 2400.0, RateClass.R2, 100000);
             }
+        }
+
+        // GPF-1-ITEM1-CHECK F1 / F3: a trace step's estimate counts only the entries below the round's active upper bound (no-op slices ~0),
+        // and the slice size is latched per round (a TraceSlice changed mid-round neither skips nor doubles entries)
+        [TestMethod]
+        public void TheTraceSliceIsLatchedPerRoundAndItsEstimateCountsLiveEntries()
+        {
+            RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
+            var seq = new RdfGridSequencer(sch, 4, 1, 2, 400000, 32);
+            seq.Begin(3e8, 0);
+            RdfGridStep s;
+            do
+            {
+                s = seq.Next(i => true);
+                seq.Dispatched(s);
+            } while (s.Kind != RdfGridStepKind.Trace);
+            int t3 = RdfGrid.Trajectories, sl = RdfGridSequencer.DefaultTraceSlice;
+            Assert.AreEqual(0, s.First);
+            Assert.AreEqual(sl, s.Count);
+            Assert.AreEqual(sl * 4.0 * RdfGridSequencer.TraceMsPerEntryIteration, seq.EstimateMs(s), 1e-12, "a full slice x 4 iterations");
+            // mid-round change: the round keeps its latched size
+            seq.TraceSlice = 1000;
+            var covered = new List<int> { s.First };
+            for (int k = 0; k < 20; k++)
+            {
+                s = seq.Next(i => true);
+                Assert.AreEqual(sl, s.Count, "latched slice size");
+                covered.Add(s.First);
+                double est = seq.EstimateMs(s);
+                int live = Math.Max(0, Math.Min(s.Count, t3 - s.First));
+                Assert.AreEqual(live * (double)s.Budget * RdfGridSequencer.TraceMsPerEntryIteration, est, 1e-12, "live entries only");
+                seq.Dispatched(s);
+                if (s.RoundEnd) break;
+            }
+            CollectionAssert.AreEqual(Enumerable.Range(0, (t3 + sl - 1) / sl).Select(k => k * sl).ToArray(), covered.ToArray(), "every entry once");
+            // the next round takes the new size
+            s = seq.Next(i => true);
+            Assert.AreEqual(1000, s.Count);
         }
 
         [TestMethod]
@@ -194,10 +234,12 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             // a missing pack: wait, nothing dispatched
             RdfGridStep s = seq.Next(i => false);
             Assert.AreEqual(RdfGridStepKind.WaitPack, s.Kind);
-            Assert.AreEqual(RdfGrid.KeyIndex(key), s.RasterIndex);
+            Assert.AreEqual(WeatherLattice.Reference.KeyIndex(key), s.RasterIndex);
             var kinds = new List<RdfGridStepKind>();
-            int rasterSteps = 0, traceSteps = 0;
+            int rasterSteps = 0, traceSteps = 0, rounds = 0, slicesInRound = 0;
             var budgets = new List<int>();
+            var roundSlices = new List<int>();
+            int t3 = RdfGrid.Trajectories, sl = RdfGridSequencer.DefaultTraceSlice;
             for (int f = 0; f < 100000 && !seq.Complete; f++)
             {
                 s = seq.Next(i => true);
@@ -212,20 +254,45 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 {
                     traceSteps++;
                     budgets.Add(s.Budget);
-                    Assert.AreEqual(0, s.First);
-                    Assert.AreEqual(RdfGrid.Trajectories, s.Count);
-                    // the asynchronous read: a third finished per read
-                    seq.Observed(Math.Min(RdfGrid.Trajectories, traceSteps * RdfGrid.Trajectories / 3));
-                    seq.Observed(5); // an older (lower) read changes nothing
+                    // GPF-1 item 1 (D-GF-33): slice k of a round covers list entries [k x TraceSlice, (k + 1) x TraceSlice)
+                    Assert.AreEqual(slicesInRound * sl, s.First, "slice " + slicesInRound + " of round " + rounds);
+                    Assert.AreEqual(sl, s.Count);
+                    slicesInRound++;
+                    if (s.RoundEnd)
+                    {
+                        roundSlices.Add(slicesInRound);
+                        slicesInRound = 0;
+                        rounds++;
+                        // the asynchronous read: a third finished after each round
+                        seq.Observed(Math.Min(t3, rounds * t3 / 3));
+                        seq.Observed(5); // an older (lower) read changes nothing
+                    }
                 }
             }
             Assert.IsTrue(seq.Complete);
             CollectionAssert.AreEqual(new[] { RdfGridStepKind.Raster, RdfGridStepKind.Init, RdfGridStepKind.Trace, RdfGridStepKind.Upsample }, kinds.ToArray());
             Assert.AreEqual(4 * RdfGrid.RastersPerKeyframe(sch), rasterSteps);
-            Assert.AreEqual(3, traceSteps);
-            Assert.AreEqual(7, budgets[0], "budget = iteration budget / active trajectories (1e6 / 136 242)");
-            Assert.AreEqual(11, budgets[1], "a third finished: 1e6 / 90 828");
-            Assert.AreEqual(15, budgets[2], "capped by the per-dispatch maximum (1e6 / 45 414 = 22)");
+            // the rounds' slices cover the active upper bound: ceil(active / TraceSlice) with a third finished per round
+            CollectionAssert.AreEqual(new[] { (t3 + sl - 1) / sl, (t3 - t3 / 3 + sl - 1) / sl, (t3 - 2 * t3 / 3 + sl - 1) / sl }, roundSlices.ToArray());
+            Assert.AreEqual(roundSlices.Sum(), traceSteps);
+            // budget = clamp(iteration budget / min(active, TraceSlice), 1, 15): 1e6 / 100 000 = 10 in every full round
+            foreach (int b in budgets) Assert.AreEqual(Math.Max(1, Math.Min(15, 1000000 / sl)), b, "budget per trajectory and slice");
+            // a slice larger than the list: one dispatch per round over the whole list (the pre-GPF-1 pattern), budget 1e6 / active
+            var whole = new RdfGridSequencer(sch, 4, 1, 2, 1000000, 15) { TraceSlice = int.MaxValue / 2 };
+            whole.Begin(key, 0);
+            var wholeBudgets = new List<int>();
+            for (int f = 0; f < 100000 && !whole.Complete; f++)
+            {
+                RdfGridStep w = whole.Next(i => true);
+                whole.Dispatched(w);
+                if (w.Kind != RdfGridStepKind.Trace) continue;
+                Assert.IsTrue(w.RoundEnd, "one slice per round");
+                Assert.AreEqual(0, w.First);
+                wholeBudgets.Add(w.Budget);
+                whole.Observed(Math.Min(t3, wholeBudgets.Count * t3 / 3));
+            }
+            CollectionAssert.AreEqual(new[] { Math.Max(1, Math.Min(15, 1000000 / t3)), Math.Max(1, Math.Min(15, 1000000 / (t3 - t3 / 3))),
+                Math.Max(1, Math.Min(15, 1000000 / (t3 - 2 * t3 / 3))) }, wholeBudgets.ToArray());
             // the slices cover every item once
             int total = 0;
             for (int k = 0; k < 4; k++)
@@ -260,7 +327,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.IsTrue(s.UploadPack && s.First == 0, "restarted with its pack");
             // a cut drops the ring
             seq.Reset();
-            Assert.IsFalse(seq.Ring.Ready(RdfGrid.KeyIndex(key)));
+            Assert.IsFalse(seq.Ring.Ready(WeatherLattice.Reference.KeyIndex(key)));
         }
 
         // ================================================================ rasters
@@ -269,8 +336,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheRasterHoldsTheAreaMeanOfWAndTheCentreWind()
         {
             Skeleton s = P19RdfTests.Kerbin();
-            long index = RdfGrid.KeyIndex(SceneUts[0]);
-            SkeletonSnapshot snap = s.At(index * RdfGrid.RasterSpacing);
+            long index = WeatherLattice.Reference.KeyIndex(SceneUts[0]);
+            SkeletonSnapshot snap = s.At(index * WeatherLattice.Reference.KeyframeSeconds);
             RdfGridRaster r = RdfGridRaster.Build(s, snap, index);
             Assert.IsFalse(r.Overflow);
             SkeletonSnapshot noTc = RdfGridRaster.WithoutTcs(snap);
@@ -381,7 +448,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheGriddedRdfIsPureInAnyRequestOrder()
         {
             Skeleton s = P19RdfTests.Kerbin();
-            long key = RdfGrid.KeyIndex(SceneUts[0]);
+            long key = WeatherLattice.Reference.KeyIndex(SceneUts[0]);
             // rasters: two caches, built forward one by one and backward in parallel
             var a = new RdfGridRasterCache(s);
             var b = new RdfGridRasterCache(s);
@@ -449,7 +516,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         {
             Skeleton s = P19RdfTests.Kerbin();
             double lv = CoverUnion.DecorrelationLengthM(s.Body.Sheet);
-            // the scene's texels: seed 20 over grid L0, the same for every key (p20-amount-parity, rdf-grid-gates)
+            // the scene's texels: seed 20 over grid L0, the same for every key (rdf-grid-gates; formerly also the removed p20-amount-parity)
             var rng = new Random(20);
             int[] texels = Enumerable.Range(0, 4096).Select(i => rng.Next(L0Cube.Count)).ToArray();
             // quantities: RH low / mid / high, the ten genera, total cover

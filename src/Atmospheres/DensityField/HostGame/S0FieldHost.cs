@@ -3,7 +3,7 @@ using System.IO;
 using System.Threading;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.CloudRender;
-using ReDefinition.Atmospheres.DensityField.I1Input;
+using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.Moisture;
 using ReDefinition.Atmospheres.Regime;
 using ReDefinition.Atmospheres.Sites;
@@ -88,6 +88,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private CelestialBody home, pendingBody;
         // GF-PKG-4 item 1: the lift the shell-wide bound added above the flat top in the last frame (m; NaN without the shell-wide bound)
         internal static double WideBoundLiftM { get; private set; } = double.NaN;
+        // the last drawn frame's body frame and the layers' middle height above the sea (m; the probe's drawable reference)
+        internal static BodyFrame LastBody { get; private set; }
+        internal static double LayerMidM { get; private set; } = double.NaN;
         // GF5 rows: the bound body's name and the rebinds since the game started
         internal static string BoundBody { get; private set; } = "";
         internal static int BodyRebinds { get; private set; }
@@ -104,8 +107,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // S0 P20b THE GENERATOR'S I1 ON THE GAME PATH (D-P20-1; GeneratorI1Host: keyframe plan + gridded RDF with the snapshot worker + the
         // regime pass): started once the host draws, stepped every Tick from I12 (TimeService), released when the host is switched off.
         // Off (the default, S0HostSwitch) nothing of it exists. Its compute shaders come from the bundle; without them it logs why and stays
-        // off. The field is BUILT from P03's stub (types, tables, ceiling: keyed and cached as before); its weather input (map and vertical
-        // map) then comes from the generator's I1 through FieldI1Feed (S0 P20, below).
+        // off. The field is BUILT from P03's stub (types, tables, ceiling: keyed and cached as before); its weather (covers, base offsets)
+        // then comes from the generator's I1 through the weather chain (GPF-1, RunChain).
         private GeneratorI1Host generator;
         private bool generatorTried;
         // [S0 stand-in] the generator's seed until I12 carries Seed (P10-v4 WP3); the player's scenes use the same
@@ -117,28 +120,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int GeneratorDispatches { get; private set; }
         // D-OPT-1: the generator's worker CPU since its start (ms; snapshot packs + key cell lists), the warp pass's per-frame row
         internal static double GeneratorWorkerMsTotal { get; private set; }
-        // D-OPT-1 THE SMOOTHNESS ROW: same-chart applies since ResetApplyJumps and the largest mean |cover change| of one (the field's only
-        // step between frames; between applies the map holds still)
-        // GF-PKG-2 item 3: ApplyJumpMax is the largest change in ONE FRAME: an unblended apply's whole step, a blended apply's step times
-        // each frame's weight step; beside it the blended applies, their largest whole step (spread over the blend), the blends the renderer
-        // could not start (their whole step counts in ApplyJumpMax) and the frames the swap waited for a running blend
-        internal static int ApplyJumpCount { get; private set; }
-        internal static double ApplyJumpMax { get; private set; } = double.NaN;
-        internal static int BlendedApplies { get; private set; }
-        internal static double ApplyJumpTotalMax { get; private set; } = double.NaN;
-        internal static int BlendRefused { get; private set; }
-        internal static int BlendHoldFrames { get; private set; }
-        private int lastApplyJumps;
-
-        internal static void ResetApplyJumps()
-        {
-            ApplyJumpCount = 0;
-            ApplyJumpMax = double.NaN;
-            BlendedApplies = 0;
-            ApplyJumpTotalMax = double.NaN;
-            BlendRefused = 0;
-            BlendHoldFrames = 0;
-        }
 
         private void RunGenerator()
         {
@@ -170,10 +151,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     }
                     // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
                     var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet));
+                    // the game reads only the packed state: no 120 B I1 records (D-GF-33)
+                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false);
                     regimeCompute = reg;
                     generatorBody = body;
                     generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
+                    // G6: the rate classes on this body's lattice
+                    TimeService.SetLattice(body.Lattice);
                     SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
                 }
                 catch (Exception e)
@@ -188,8 +172,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 StepOvercast();
                 TimeRecord t = TimeService.Current;
-                generator.Frame(t);
-                if (generator.LastDispatch != 0) GeneratorDispatches++;
+                // D-GF-35 (D-GF-15 for the generator): it dispatches only when the frame's producer budget min(b_gen, headroom) holds a
+                // dispatch, unless the bracket would end within GeneratorLeadRealS real seconds (cold start, cut, overcast force, warp: then
+                // at b_gen as before); at 1x a keyframe has 600 s of game time, so a deferred dispatch costs nothing visible
+                double lead = Math.Max(1.0, t.Rate) * GeneratorLeadRealS;
+                int la, lb;
+                double lal;
+                bool urgent = !generator.TryBracket(t.WeatherUt + lead, out la, out lb, out lal);
+                bool dispatch = urgent || producerBudgetMs >= GeneratorDispatchMs;
+                // GPF-1-ITEM1-CHECK F1: as many steps as the budget holds by their estimated ms (urgent: b_gen; else the frame's budget)
+                double budget = !dispatch ? -1.0 : urgent ? Math.Max(ChainBGenMs, producerBudgetMs) : producerBudgetMs;
+                double spent = generator.FrameWithin(t, budget);
+                if (generator.StepsLastFrame > 0)
+                {
+                    GeneratorDispatches++;
+                    GeneratorSteps += generator.StepsLastFrame;
+                    // an urgent generator runs on its own b_gen (D-GF-12 (3)) and does not starve the chain's bake (the fronts must move
+                    // under warp); a deferrable one shares the frame's producer budget with the chain
+                    generatorSpentMs = urgent ? 0.0 : spent;
+                    if (urgent) GeneratorUrgentDispatches++;
+                }
+                else if (!dispatch) GeneratorDeferredFrames++;
                 RunWarpTier(t);
                 if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
                     SayGenerator("first I1 keyframe ready (" + generator.SnapshotsBuilt + " snapshots on the worker, " + generator.PackOverflows + " overflowed)");
@@ -210,22 +213,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // are class W, RateClasses: R3's margin rate 529x; the full classes' plan builds nothing in W and the host had no tier). The tier
         // (WarpTierHost: its own worker and skeleton, the RDF host's tables, three I1 states on grid L0, 7 GPU slices per state) is made at
         // the first frame I12 names class W (its 3 x 47 MB of I1 only for a game that warps that fast) and stepped every frame from then
-        // on (a cut resets it; outside W it builds nothing); the field's feed reads its complete states while the full classes have no
-        // bracket (FieldI1Feed.Frame). Released with the generator. Rows: states built, the stride, the reader on the tier.
+        // on (a cut resets it; outside W it builds nothing); the weather chain reads its complete states while the full classes have no
+        // bracket (RunChain). Released with the generator. Rows: states built, the stride, the chain on the tier (ChainReadsWarpTier).
         private WarpTierHost warpTier;
         private ComputeShader regimeCompute;
         internal static int WarpTierStates { get; private set; }
         internal static double WarpTierStrideS { get; private set; } = double.NaN;
-        internal static bool FieldReadsWarpTier { get; private set; }
 
         // GF-BUGS-1 check F5: the tier's own failure path: a tier that throws is released and stays off (WarpTierStatus says why); the
-        // generator and the full classes run on (the field then falls back under W as before the tier)
+        // generator and the full classes run on (the field then has no bracket under W as before the tier)
         internal static string WarpTierStatus { get; private set; } = "off";
-        // GF-BUGS-1 check F3: builds of the tier's states the field has applied (FieldI1Feed.WarpBuildsShown) and whether the field shows one
-        internal static int WarpTierBuildsShown { get; private set; }
         private bool warpTierFailed;
-        // GF-BUGS-1 check F2: the least real seconds between two tier states the field reads: 3 s, or 1.5 x the last build's seconds
-        internal const double WarpStateMinRealS = 3.0, WarpStateBuildShare = 1.5;
+        // GF-BUGS-1 check F2: the least real seconds between two tier states the field reads (GPF-1: the CPU build's share is gone with the
+        // feed; the chain's bake is far below it)
+        internal const double WarpStateMinRealS = 3.0;
+        // GF-BUGS-1: the chain reads the tier's bracket only while its lag is at most this many strides (the feed's rule before GPF-1)
+        internal const double MaxWarpLagStrides = 2.0;
 
         private void RunWarpTier(TimeRecord t)
         {
@@ -235,12 +238,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (warpTier == null)
                 {
                     if (t.RateClass != RateClass.W || regimeCompute == null || generatorBody == null) return;
-                    warpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator);
+                    warpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator, false);
                     warpTier.Gpu.Forces = generator.Forces;
                     SayWarpTier("started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
                 }
-                double build = FieldI1BuildSeconds;
-                warpTier.MinStateRealS = Math.Max(WarpStateMinRealS, double.IsNaN(build) ? 0.0 : WarpStateBuildShare * build);
+                warpTier.MinStateRealS = WarpStateMinRealS;
                 warpTier.Frame(t);
                 WarpTierStates = warpTier.Frames;
                 WarpTierStrideS = warpTier.Plan.StrideS;
@@ -286,13 +288,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // GF5 THE REBIND (S0BodyBinding): everything of the bound body released (the renderer's GPU side, the generator with its warp tier,
-        // the feed, the CPU field and its build state), the chart's anchor reset at the next nadir, and the build started anew for the
+        // the chains, the CPU field and its build state), the chart's anchor reset at the next nadir, and the build started anew for the
         // next body from Idle (thermal probe, its raster gate, the field's tables keyed by its facts, its own generator)
         private void Rebind(CelestialBody next)
         {
             AtmospheresLog.Say("S0 field host: the active body is " + next.bodyName + " (bound: " + home.bodyName + "): rebinding (GF5)");
             Unhook();
-            StopFeed(false);
             if (generator != null) SayGenerator("off (rebinding to " + next.bodyName + ")");
             StopGenerator();
             generatorTried = false;
@@ -320,8 +321,381 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Say("on, rebinding to " + next.bodyName);
         }
 
+        // GPF-1 item 3 (a) THE WEATHER CHAIN (FieldChainFeed / FieldChainGpu; DESIGN-GPU-FIELD rev 3 2, 7.2; D-GF-18 (2)): made with the
+        // generator (its kernel warmed up at once), fed every frame from the bracket the field reads - the full classes' packed keyframes
+        // (RegimeI1Gpu.Packed), else the warp tier's packed states on its grid (WarpTierGpu.PackedOf) under the lag rule (MaxWarpLagStrides) - and
+        // rebaked only when that bracket or the shown UT moved on, in bands of <= 0.1 ms within the frame budget ChainBudgetMs. Released with
+        // the generator (a rebind binds another body's radius).
+        private FieldChainFeed chain;
+        private bool chainTried;
+        internal static string ChainStatus { get; private set; } = "off";
+        internal static int ChainBakes { get; private set; }
+        // D-GF-21: the field draws from a baked chain front this frame (false: no weather, no clouds)
+        internal static bool ChainBound { get; private set; }
+        internal static int ChainBakesStarted { get; private set; }
+        internal static int ChainDispatches { get; private set; }
+        internal static bool ChainReadsWarpTier { get; private set; }
+        internal static double ChainFrontUt { get; private set; } = double.NaN;
+        internal static double ChainLastSwapLagS { get; private set; } = double.NaN;
+        internal static double ChainLastDispatchMs { get; private set; } = double.NaN;
+        internal static double ChainBudgetMsLast { get; private set; } = double.NaN;
+        // [CLAUDE] D-GF-15 / D-GF-12 (3): the producers' cap b_gen; the frame window the headroom is measured over (frames); the frame-time
+        // target (20 ms = 50 fps, D-FPS-8) and the reserve (0 until GPF-1's step (4) fixes it from the measured saver surplus)
+        internal const double ChainBGenMs = 0.5, FrameTargetMs = 20.0;
+        internal static double ChainReserveMs = 0.0;
+        // D-GF-35: the producers share ONE budget per frame (computed once in Tick); a generator dispatch takes [CLAUDE] GeneratorDispatchMs
+        // of it (the sliced trace's ~0.45 ms, rdf-res-cost gpf1-512-rdfcost3); the bracket's lead that makes the generator urgent (real s)
+        internal const double GeneratorDispatchMs = 0.45, GeneratorLeadRealS = 40.0;
+        private double producerBudgetMs, generatorSpentMs;
+        internal static long GeneratorUrgentDispatches { get; private set; }
+        internal static long GeneratorDeferredFrames { get; private set; }
+        // GPF-1-ITEM1-CHECK F1: the generator's GPU steps (several per frame inside the budget)
+        internal static long GeneratorSteps { get; private set; }
+        private const int HeadroomFrames = 60;
+        private readonly double[] frameMs = new double[HeadroomFrames], frameMsSorted = new double[HeadroomFrames];
+        private int frameMsCount, frameMsAt;
+
+        // D-GF-28 rows: the shown pair's weight and its UT behind the weather UT (s game), the bake's expected time (s game), bakes dropped
+        // because their source slot was rewritten, the clock's swaps / jumps / largest weight step per frame (ChainClock; ResetRows)
+        internal static double ChainShownW { get; private set; } = double.NaN;
+        internal static double ChainShownLagS { get; private set; } = double.NaN;
+        internal static double ChainBakeGameS { get; private set; } = double.NaN;
+        // GPF-1 Done VRAM row: the weather's GPU memory by owner (MB; RunChain)
+        internal static double GeneratorVramMb { get; private set; }
+        internal static double WarpTierVramMb { get; private set; }
+        internal static double ChainVramMb { get; private set; }
+        internal static double TerrainChainVramMb { get; private set; }
+        internal static int ChainSourceLost { get; private set; }
+        internal static FieldChainClock ChainClock { get; private set; }
+        // the source of the bake in progress (the warp tier or the full classes, its two buffers)
+        private bool chainSrcTier;
+        private int chainSrcA = -1, chainSrcB = -1;
+
+        internal FieldChainGpu Chain { get { return chain != null ? chain.Gpu : null; } }
+        // the shown pair's cover (the probe's drawable reference; null before the first bake)
+        internal static RenderTexture ShownChainCover { get; private set; }
+        internal static int ShownChainN { get; private set; }
+
+        // the bracket of a weather UT: the full classes' packed keyframes, else the warp tier's states while its lag is at most
+        // MaxWarpLagStrides strides
+        private bool BracketAt(double ut, out ComputeBuffer a, out ComputeBuffer b, out int n, out int ba, out int bb, out double ta, out double tb,
+            out bool tier)
+        {
+            a = b = null;
+            n = L0Cube.N;
+            ta = tb = 0.0;
+            tier = false;
+            double alpha, lag;
+            if (generator.TryBracket(ut, out ba, out bb, out alpha))
+            {
+                a = generator.Regime.Packed(ba);
+                b = generator.Regime.Packed(bb);
+                ta = generator.KeyUtOf(ba);
+                tb = generator.KeyUtOf(bb);
+                return a != null && b != null && tb > ta;
+            }
+            if (warpTier != null && warpTier.TryBracket(ut, out ba, out bb, out alpha, out lag) && lag <= MaxWarpLagStrides * warpTier.Plan.StrideS)
+            {
+                a = warpTier.Gpu.PackedOf(ba);
+                b = warpTier.Gpu.PackedOf(bb);
+                n = warpTier.Gpu.GridN;
+                ta = warpTier.KeyUtOf(ba);
+                tb = warpTier.KeyUtOf(bb);
+                tier = true;
+                return a != null && b != null && tb > ta;
+            }
+            return false;
+        }
+
+        // the bake's source still holds its two keyframes (same buffers, same UTs, ready)
+        private bool ChainSourceHolds()
+        {
+            FieldChainGpu g = chain.Gpu;
+            return SourceHolds(chainSrcTier, chainSrcA, chainSrcB, g.BakeKeyA, g.BakeKeyB, g.BakeBufferA, g.BakeBufferB);
+        }
+
+        private bool SourceHolds(bool tier, int ia, int ib, double ta, double tb, ComputeBuffer a, ComputeBuffer b)
+        {
+            if (ia < 0 || ib < 0 || a == null || b == null) return false;
+            if (tier)
+                return warpTier != null && warpTier.KeyReady(ia) && warpTier.KeyReady(ib) && warpTier.KeyUtOf(ia) == ta && warpTier.KeyUtOf(ib) == tb
+                       && ReferenceEquals(warpTier.Gpu.PackedOf(ia), a) && ReferenceEquals(warpTier.Gpu.PackedOf(ib), b);
+            return generator != null && generator.KeyReady(ia) && generator.KeyReady(ib) && generator.KeyUtOf(ia) == ta && generator.KeyUtOf(ib) == tb
+                   && ReferenceEquals(generator.Regime.Packed(ia), a) && ReferenceEquals(generator.Regime.Packed(ib), b);
+        }
+
+        // the newer front's source (the position row): its slots, and whether they still hold its keyframes this frame
+        private bool newerSrcTier;
+        private int newerSrcA = -1, newerSrcB = -1;
+        internal static bool ChainNewerSourceHolds { get; private set; }
+        internal static FieldChainGpu ShownChain { get; private set; }
+
+        private void RunChain()
+        {
+            if (generator == null || !TimeService.Running) return;
+            if (chain == null)
+            {
+                if (chainTried) return;
+                chainTried = true;
+                string e;
+                ComputeShader cs = AtmosphereShaders.GetCompute(FieldChainGpu.ComputeName, out e);
+                if (cs == null)
+                {
+                    SayChain("not started: " + e);
+                    return;
+                }
+                try
+                {
+                    chain = new FieldChainFeed(cs, L0Cube.N, home.Radius);
+                    SayChain("started (VRAM " + (chain.Gpu.Bytes / 1048576.0).ToString("0") + " MB)");
+                }
+                catch (Exception ex)
+                {
+                    chain = null;
+                    SayChain("failed to start: " + ex.GetType().Name + ": " + ex.Message);
+                }
+                return;
+            }
+            try
+            {
+                TimeRecord t = TimeService.Current;
+                // D-GF-35: what the generator left of the frame's producer budget
+                double budget = Math.Max(0.0, producerBudgetMs - generatorSpentMs);
+                ChainBudgetMsLast = budget;
+                chain.Advance(t.WeatherUt, t.Rate, Time.unscaledDeltaTime, budget);
+                double target;
+                if (chain.WantsBake(out target))
+                {
+                    // D-GF-28: the bracket of the bake's TARGET UT (ahead of the weather UT by a window): the full classes' packed keyframes,
+                    // else the warp tier's states under the lag rule
+                    ComputeBuffer a, b;
+                    int n, ba, bb;
+                    double ta, tb;
+                    bool tier;
+                    if (BracketAt(target, out a, out b, out n, out ba, out bb, out ta, out tb, out tier) && chain.Start(a, b, n, ta, tb, target))
+                    {
+                        chainSrcTier = tier;
+                        chainSrcA = ba;
+                        chainSrcB = bb;
+                        ChainReadsWarpTier = tier;
+                    }
+                }
+                else if (chain.Gpu.Baking && !ChainSourceHolds())
+                {
+                    // the bake's keyframe slot was rewritten (the tier's ring moved on): drop it, the next frame starts on the new bracket
+                    chain.Gpu.Reset();
+                    ChainSourceLost++;
+                }
+                int swaps0 = chain.Gpu.Swaps;
+                chain.Run();
+                if (chain.Gpu.Swaps != swaps0)
+                {
+                    // the swapped-in front's source (no bake starts between a Start and its swap, so the recorded source is its own; the
+                    // position row's twin reads its keyframes)
+                    newerSrcTier = chainSrcTier;
+                    newerSrcA = chainSrcA;
+                    newerSrcB = chainSrcB;
+                }
+                ChainNewerSourceHolds = chain.Gpu.Ready && SourceHolds(newerSrcTier, newerSrcA, newerSrcB, chain.Gpu.NewerKeyA, chain.Gpu.NewerKeyB,
+                    chain.Gpu.NewerBufferA, chain.Gpu.NewerBufferB);
+                ShownChain = chain.Gpu;
+                ChainBakes = chain.Gpu.Bakes;
+                ChainBakesStarted = chain.BakesStarted;
+                ChainDispatches = chain.Dispatches;
+                ChainFrontUt = chain.Gpu.FrontUt;
+                ChainLastSwapLagS = chain.LastSwapLagS;
+                ChainLastDispatchMs = chain.LastDispatchMs;
+                // the weight the shown pair was last mixed at (D-GF-33: the mix skips steps below a 1/16 texel move)
+                ChainShownW = chain.Gpu.Ready ? chain.Gpu.MixW : double.NaN;
+                ChainShownLagS = chain.Clock.LagS(t.WeatherUt);
+                ChainBakeGameS = chain.BakeGameS;
+                ChainClock = chain.Clock;
+                // GPF-1 item 3 (c) / D-GF-28: the field reads the chain's SHOWN pair (no weather before the first bake)
+                if (renderer != null)
+                    renderer.SetChain(chain.Gpu.Ready ? chain.Gpu.Cover : null, chain.Gpu.Ready ? chain.Gpu.Height : null, chain.Gpu.N);
+                ChainBound = renderer != null && chain.Gpu.Ready;
+                ShownChainCover = chain.Gpu.Ready ? chain.Gpu.Cover : null;
+                ShownChainN = chain.Gpu.N;
+                RunTerrainChain();
+                // GPF-1 Done VRAM row (D-VRAM-1): the weather's GPU memory by owner (counted from the buffers' and textures' sizes)
+                GeneratorVramMb = generator != null ? generator.VramMb : 0.0;
+                WarpTierVramMb = warpTier != null ? warpTier.Gpu.VramMb : 0.0;
+                ChainVramMb = chain.Gpu.Bytes / 1048576.0;
+                // RGHalf: 4 B per texel
+                TerrainChainVramMb = terrainTex != null
+                    ? 4.0 * terrainTex.width * terrainTex.height * terrainTex.depth * (terrainTex.mipmapCount > 1 ? 4.0 / 3.0 : 1.0) / 1048576.0 : 0.0;
+            }
+            catch (Exception e)
+            {
+                SayChain("stopped: " + e.GetType().Name + ": " + e.Message);
+                ShownChainCover = null;
+                ShownChain = null;
+                ChainNewerSourceHolds = false;
+                ChainClock = null;
+                chain.Dispose();
+                chain = null;
+                ChainBound = false;
+                if (renderer != null) renderer.SetChain(null, null, 0);
+                StopTerrainChain();
+            }
+        }
+
+        // GPF-1 item 4 THE TERRAIN CHAIN (Chain.FieldTerrainChain.FromRasters on a worker from the bound body's P11 rasters, once per chain;
+        // uploaded as RGHalf; FieldChainGpu.SetTerrain starts the lift pass with the next bake) and the lift max chain handed to the renderer
+        // with the front pair. H_b range for the lift: FieldTerrainChain.HbRange over the raster's lowest h_eff.
+        private System.Threading.Tasks.Task<FieldTerrainChain> terrainBuild;
+        private Texture2DArray terrainTex;
+        private bool terrainFailed;
+        internal static string TerrainChainStatus { get; private set; } = "off";
+        internal static float LiftMaxM { get; private set; }
+        // D-GF-28: the front's types' offset spread S (m; a row since D-GF-30)
+        internal static float ChainSpreadM { get; private set; }
+
+        private void RunTerrainChain()
+        {
+            if (chain == null || field == null) return;
+            if (terrainTex == null && terrainBuild == null && !terrainFailed)
+            {
+                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                TerrainRaster raster = listed != null ? listed.Raster : null;
+                if (raster == null || raster.Heights == null || raster.HEff == null)
+                {
+                    TerrainChainStatus = "no raster (flat field)";
+                    return;
+                }
+                int n = chain.Gpu.N;
+                float[] h = raster.Heights, he = raster.HEff;
+                bool ocean = raster.Ocean;
+                terrainBuild = System.Threading.Tasks.Task.Run(() => FieldTerrainChain.FromRasters(n, h, he, ocean));
+                TerrainChainStatus = "building";
+                return;
+            }
+            if (terrainTex == null && terrainBuild != null && terrainBuild.IsCompleted)
+            {
+                if (terrainBuild.IsFaulted)
+                {
+                    // GPF-1-CODE-CHECK F8: not again every frame; the flat field until the next bind
+                    TerrainChainStatus = "failed: " + terrainBuild.Exception.GetBaseException().Message;
+                    terrainBuild = null;
+                    terrainFailed = true;
+                    return;
+                }
+                FieldTerrainChain g = terrainBuild.Result;
+                terrainTex = FieldChainBinding.UploadTerrain(g, false)[0];
+                float hMin = float.MaxValue;
+                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                if (listed != null && listed.Raster != null && listed.Raster.HEff != null)
+                {
+                    foreach (float v in listed.Raster.HEff) hMin = Math.Min(hMin, v);
+                    terrainHEff = listed.Raster.HEff;
+                }
+                terrainHEffMinM = hMin < float.MaxValue ? hMin : float.NaN;
+                hbChart = null;
+                float lo, hi;
+                FieldTerrainChain.HbRange(field.Types, hMin < float.MaxValue ? hMin : 0f, stub != null ? stub.Sheet.Sv : BodyWeather.DefaultSv, out lo, out hi);
+                chain.Gpu.SetTerrain(terrainTex, FieldTerrainChain.Params(field.Types, lo, hi).Packed());
+                // D-GF-28: the fronts have no lift chain yet: the next bake (with its lift pass) is shown as it lands
+                chain.Reset();
+                TerrainChainStatus = "bound (H_b range " + lo.ToString("0") + " .. " + hi.ToString("0") + " m)";
+                Debug.Log("[ReDefinition] S0 field host: terrain chain " + TerrainChainStatus + ", " + g.Note);
+            }
+            LiftMaxM = chain.Gpu.LiftMaxM;
+            ChainSpreadM = chain.Gpu.SpreadMaxM;
+            if (renderer != null)
+            {
+                // GPF-1-CODE-CHECK F4: the terrain transform only together with a lifted front (before the first lifted bake swaps in, the
+                // transform without its lift would clip the lifted cloud for ~1 s): the flat field until then
+                Texture lifted = chain.Gpu.Ready && terrainTex != null ? chain.Gpu.Lift : null;
+                renderer.SetTerrainChain(lifted != null ? terrainTex : null, lifted, chain.Gpu.LiftMaxM, BlendDepthM());
+                // D-GF-30: the light volume keeps the stub's z range (the global spread S widened it by ~2 x 2.2 km and darkened the coarse
+                // cascades: k20 K-S0-20261220-020133 flight_20km_overcast); S stays a row
+            }
+        }
+
+        // GPF-1 THE BLEND DEPTH H_b OF THE CHART'S PLACE (before GPF-1 the feed's per-build value; GF1 CODE-CHECK fix 5's rule): the stub's
+        // rule (P2-v4 4.T: BL depth above the local effective ground + 1 km Earth-eq / s_v, FieldVerticalMap.StubBlendDepthM) on the h_eff
+        // of P11's raster at the chart rect's centre (the camera's nadir follows it), with the body's s_v; the stub's chart keeps the
+        // stub's map value. Computed again only when the chart changes (one bilinear read).
+        private float[] terrainHEff;
+        private float terrainHEffMinM = float.NaN;
+        private FieldChart hbChart;
+        private float hbM;
+        internal static double BlendDepthNowM { get; private set; } = double.NaN;
+
+        private float BlendDepthM()
+        {
+            if (field == null || field.Vertical == null) return 0f;
+            if (chart == null || chart.Stub || terrainHEff == null) return field.Vertical.BlendDepthM;
+            if (!ReferenceEquals(chart, hbChart))
+            {
+                double cx, cy, lat, lon;
+                chart.Centre(field.Map, out cx, out cy);
+                chart.Place.LatLon(cx, cy, out lat, out lon);
+                hbM = Terrain.FieldVerticalMap.StubBlendDepthM(field.Types, (float)L0CubeSampler.Bilinear(terrainHEff, lat, lon),
+                    stub != null ? stub.Sheet.Sv : BodyWeather.DefaultSv);
+                hbChart = chart;
+                BlendDepthNowM = hbM;
+            }
+            return hbM;
+        }
+
+        private void StopTerrainChain()
+        {
+            terrainBuild = null;
+            terrainFailed = false;
+            if (terrainTex != null) UnityEngine.Object.Destroy(terrainTex);
+            terrainTex = null;
+            terrainHEff = null;
+            terrainHEffMinM = float.NaN;
+            hbChart = null;
+            BlendDepthNowM = double.NaN;
+            TerrainChainStatus = "off";
+            LiftMaxM = 0f;
+            if (renderer != null) renderer.SetTerrainChain(null, null, 0f, 0f);
+        }
+
+        // D-GF-15 THE PRODUCERS' FRAME BUDGET: min(b_gen, the measured headroom to 20 ms) + the reserve; the headroom from the p95 of the last
+        // HeadroomFrames frames' real time (a frame window, never one frame)
+        private double ChainBudgetMs()
+        {
+            frameMs[frameMsAt] = Time.unscaledDeltaTime * 1000.0;
+            frameMsAt = (frameMsAt + 1) % HeadroomFrames;
+            if (frameMsCount < HeadroomFrames) frameMsCount++;
+            Array.Copy(frameMs, frameMsSorted, frameMsCount);
+            Array.Sort(frameMsSorted, 0, frameMsCount);
+            double p95 = frameMsSorted[Math.Min(frameMsCount - 1, (int)Math.Ceiling(0.95 * frameMsCount) - 1)];
+            return Math.Max(0.0, Math.Min(ChainBGenMs, FrameTargetMs - p95)) + ChainReserveMs;
+        }
+
+        private static void SayChain(string status)
+        {
+            if (status == ChainStatus) return;
+            ChainStatus = status;
+            Debug.Log("[ReDefinition] S0 field host: weather chain " + status);
+        }
+
+        private void StopChain()
+        {
+            if (chain != null)
+            {
+                chain.Dispose();
+                SayChain("off");
+            }
+            chain = null;
+            chainTried = false;
+            ChainBound = false;
+            ShownChainCover = null;
+            ShownChain = null;
+            ChainNewerSourceHolds = false;
+            newerSrcA = newerSrcB = chainSrcA = chainSrcB = -1;
+            ChainClock = null;
+            if (renderer != null) renderer.SetChain(null, null, 0);
+            StopTerrainChain();
+        }
+
         private void StopGenerator()
         {
+            StopChain();
             if (warpTier != null)
             {
                 warpTier.Dispose();
@@ -329,10 +703,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             warpTier = null;
             warpTierFailed = false;
-            FieldReadsWarpTier = false;
+            ChainReadsWarpTier = false;
             if (generator != null) generator.Dispose();
             generator = null;
             generatorBody = null;
+            TimeService.SetLattice(null);
             // the forced deck goes with the generator (a solve still running is dropped; the request stays the probe's)
             overcastSolve = null;
             overcastFailed = false;
@@ -345,7 +720,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // regime, P20bI1ParityScene) centred on StubPlace, its weight-1 core covering the field's whole map, the requested cover 1 (beyond
         // the regime's reach the force holds x = 1 and reports the cover it reaches), active from UT 0, open-ended. OFF BY DEFAULT, no
         // player setting; the host never sets it itself. Applied: the generator's forces are set and its plan is reset, so every keyframe
-        // is rebuilt forced at the same UTs, and the field's input starts anew (a new FieldI1Feed: nothing read before the force is kept).
+        // is rebuilt forced at the same UTs, and the weather chain bakes the forced keyframes as they come (GPF-1; before, a new feed).
         // Removed: the request off does the same with no force; switching the host off releases the generator and with it the force.
         internal static volatile bool ForceOvercast;
         internal const double OvercastCover = 1.0;
@@ -465,7 +840,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             SayOvercast("solving");
         }
 
-        // The generator's forces set (null: the natural weather) and every keyframe rebuilt; the field's input starts anew on the stub.
+        // The generator's forces set (null: the natural weather) and every keyframe rebuilt; the chain follows the new keyframes.
         private void ApplyForces(I11Force[] forces)
         {
             generator.Forces = forces;
@@ -475,16 +850,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 warpTier.Gpu.Forces = forces;
                 warpTier.Reset();
             }
-            if (feed == null) return;
-            carriedBuilds += feed.Core.Builds;
-            carriedFallbacks += feed.Core.Fallbacks;
-            carriedReadbacks += feed.Readbacks;
-            carriedDecodeErrors += feed.Core.DecodeErrors;
-            carriedBuildErrors += feed.Core.BuildErrors;
-            carriedWarpBuilds += feed.WarpBuildsShown;
-            StopFeed(true);
-            NewFeed();
+            // GPF-1: the chain bakes the rebuilt keyframes as soon as their bracket is ready (same UTs, new content); the front stays drawn
+            // until then. ChainBakesAtForce: the bakes finished before (a later bake is the forced weather's)
+            if (chain != null) chain.Rebake();
+            ChainBakesAtForce = ChainBakes;
         }
+
+        internal static int ChainBakesAtForce { get; private set; }
 
         private static void SayOvercast(string status)
         {
@@ -493,88 +865,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             AtmospheresLog.Say("S0 field host: overcast force " + status);
         }
 
-        // S0 P20 THE FIELD READS THE GENERATOR'S I1 (D-P20-3 item (1); FieldI1Feed, FieldI1Reader): once bound, the field's weather map (Cu
-        // and Sc cover, the q_type inputs) and its vertical map (the Cu and Sc bases) come from the generator's I1 bracket with the O3 blend;
-        // without a bracket ready on the CPU (cold start, cut, pace miss, read back pending, the generator off or failed) the STUB comes back,
-        // and the row FieldInput says which and why (never silent). Switched off with the host: the stub is put back on the CPU before the
-        // renderer goes. FieldReadsGenerator false keeps the stub (the test DLL's comparison switch; default on).
-        internal static volatile bool FieldReadsGenerator = true;
-        private FieldI1Feed feed;
+        // GPF-1 THE FIELD'S WEATHER INPUT (D-P20-3 item (1); D-GF-21): since GPF-1 the field reads the generator's I1 only through the GPU
+        // weather chain (RunChain; the CPU feed with its readback, decode, map build, coarse cube, staging and swap is gone). FieldInput says
+        // whether the field draws from a baked chain front, and why not (never silent); WeatherSource is Generator while it does.
         internal static string FieldInput { get; private set; } = "off";
-        internal static int FieldI1Builds { get; private set; }
-        internal static int FieldI1Fallbacks { get; private set; }
-        internal static int FieldI1Readbacks { get; private set; }
-        internal static double FieldI1Alpha { get; private set; } = double.NaN;
-        internal static double FieldI1BuildSeconds { get; private set; } = double.NaN;
-        internal static int FieldI1BaseBelowShell { get; private set; }
-        internal static double FieldI1MeanCu { get; private set; } = double.NaN;
-        internal static double FieldI1MeanSc { get; private set; } = double.NaN;
-        // the last build's 10-degree band rows (FieldI1Reader.BandLines)
-        internal static string[] FieldI1Bands { get; private set; } = new string[0];
-        internal static int FieldI1DecodeErrors { get; private set; }
-        internal static int FieldI1BuildErrors { get; private set; }
 
-        // S0 P20 M1 (FIELD-I1-CHECK: "no hitch tied to the builds") THE FRAMES THAT APPLIED A BUILD of the generator's I1 (TakeApply +
-        // renderer.SwapWeather after the staging, or UpdateWeather; FieldI1Feed.ApplyFrame): their Stopwatch time (seconds, G0Sampler's
-        // clock; the probe matches them with its windows' frames) and their frame time, read one frame later (Time.unscaledDeltaTime of the
-        // next frame is the applied frame's length), with the frame after it (the upload's render-thread side and a GC pause may land there).
-        // Since the feed started. D-FPS-3: one record per apply (ApplyLog: time, weather UT, applied and after ms, the pose whose windows
-        // hold it or "outside", the bar) and the staging frames' times (left out of the pose's ordinary p99).
-        internal static readonly S0ApplyLog ApplyLog = new S0ApplyLog();
-        internal static int FieldI1Applies { get { return ApplyLog.Applies; } }
-        internal static int FieldI1ApplyFramesMeasured { get; private set; }
-        internal static double FieldI1ApplyFrameMsMax { get; private set; } = double.NaN;
-        internal static double FieldI1ApplyFrameMsMean { get { return FieldI1ApplyFramesMeasured > 0 ? applyMsSum / FieldI1ApplyFramesMeasured : double.NaN; } }
-        internal static double FieldI1AfterApplyFrameMsMax { get; private set; } = double.NaN;
-        // applied frames (or the frame after) longer than 1 000 / 48 ms ([SRC owner rule] the 48 fps floor, memory fps-48-always-ours)
-        internal static int FieldI1ApplyFramesOver48 { get; private set; }
-        private static double applyMsSum;
-        // APPLY HITCH: the staging frames (FieldI1Feed.ApplyFrame Staged; every staged change, also a stub restore): count, longest, mean,
-        // and those longer than 1 000 / 48 ms (a record: 33 staging frames per change meet the pose's ordinary frame-time tail); the
-        // longest stage step's main-thread ms, the applied frames' main-thread ms (TakeApply + swap or one-frame upload), and the changes
-        // applied in one frame (not staged)
-        internal static int FieldI1StageFramesMeasured { get; private set; }
-        internal static double FieldI1StageFrameMsMax { get; private set; } = double.NaN;
-        internal static double FieldI1StageFrameMsMean { get { return FieldI1StageFramesMeasured > 0 ? stageMsSum / FieldI1StageFramesMeasured : double.NaN; } }
-        internal static int FieldI1StageFramesOver48 { get; private set; }
-        private static double stageMsSum;
-        internal static double FieldI1StageCpuMsMax { get; private set; } = double.NaN;
-        internal static double FieldI1ApplyCpuMsMax { get; private set; } = double.NaN;
-        internal static int FieldI1OneFrameApplies { get; private set; }
-        // gf-pkg-6 fix 2b: the current feed's swaps that flipped the staged CPU map (FieldI1Feed.MapFlips)
-        internal static int FieldI1MapFlips { get; private set; }
-        // the kinds of the previous frame whose length is read now (a frame can be both the frame after an applied one and a staging frame)
-        private bool prevApplied, prevAfter, prevStaged;
-
-        // The apply times within [from, to] (Stopwatch seconds), into the list (oldest first).
-        internal static void ApplyTimesBetween(double from, double to, System.Collections.Generic.List<double> into)
+        private void PublishInput()
         {
-            ApplyLog.TimesBetween(from, to, into);
-        }
-
-        // The staging times within [from, to] (Stopwatch seconds), into the list (oldest first).
-        internal static void StageTimesBetween(double from, double to, System.Collections.Generic.List<double> into)
-        {
-            ApplyLog.StageTimesBetween(from, to, into);
-        }
-
-        private static void ResetApplyRows()
-        {
-            ApplyLog.Reset();
-            FieldI1ApplyFramesMeasured = 0;
-            FieldI1ApplyFrameMsMax = double.NaN;
-            FieldI1AfterApplyFrameMsMax = double.NaN;
-            FieldI1ApplyFramesOver48 = 0;
-            applyMsSum = 0.0;
-            FieldI1StageFramesMeasured = 0;
-            FieldI1StageFrameMsMax = double.NaN;
-            FieldI1StageFramesOver48 = 0;
-            stageMsSum = 0.0;
-            FieldI1StageCpuMsMax = double.NaN;
-            FieldI1ApplyCpuMsMax = double.NaN;
-            FieldI1OneFrameApplies = 0;
-            HitchHoldFrames = ProbeHoldFrames = 0;
-            CoarseUploadHoldFrames = 0;
+            string s;
+            if (ChainBound) s = "generator I1 through the weather chain" + (ChainReadsWarpTier ? " (warp tier W)" : "");
+            else if (chain == null) s = "no weather: the weather chain is " + ChainStatus + " (generator " + GeneratorStatus + ")";
+            else s = "no weather: no chain front baked yet (generator " + GeneratorStatus + ")";
+            SayInput(s);
+            WeatherSource = ChainBound ? WeatherStateSource.Generator : stub != null ? stub.Source : WeatherStateSource.Unknown;
         }
 
         private static double Max(double have, double v)
@@ -588,257 +891,61 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
         }
 
-        // GF-PKG-2 item 2: the field's work in a frame besides the apply (written into the apply records; space-separated): swap (the staged
-        // set swapped in), update (a one-frame upload), move (a chart move applied), fade (a re-anchor cross-fade drawn), blend (the W-state
-        // blend drawn), relay (a light re-lay filling), coarse_upload (a cube slice pending upload), warp (time warp above 1x); "probe" is
-        // added for the frames the test DLL marks as its own work (ProbeActionUntilFrame: pictures; GF-PKG-3 item 2: placements and orbit
-        // sets too, and a ready swap waits while it is set, S0ApplyLog.ProbeHold)
+        // The frames the test DLL marks as its own work (pictures, placements, orbit sets; a new re-lay waits while it is set, bounded:
+        // S0ApplyLog.ProbeHold)
         internal static volatile int ProbeActionUntilFrame = int.MinValue;
-        private string lastFrameFlags = "";
-        // GF-PKG-3 item 2: the frames a ready swap waited for a calm frame (S0ApplyLog.HitchHold) or for the test DLL's work (ProbeHold),
-        // since the bind; the frames held in a row now
-        internal static int HitchHoldFrames { get; private set; }
-        internal static int ProbeHoldFrames { get; private set; }
-        private int hitchHeldRow, probeHeldRow;
-        // GF-PKG-4 item 2: the frame of the last swap (a staged set, a one-frame update, a chart move), the frames a pending cube slice waited
-        // for its own calm frame (S0ApplyLog.UploadHold) since the bind, and the hitch / probe holds of it in a row now
+        // GF-PKG-4 item 2 / gf-pkg-6: the frame of the last chart move (GPF-1: the only swap left), and the hitch / probe holds of a new
+        // re-lay in a row now (S0ApplyLog.UploadHold's bounds)
         private int lastSwapFrame = int.MinValue / 2;
-        internal static int CoarseUploadHoldFrames { get; private set; }
-        private int uploadHitchRow, uploadProbeRow;
+        private int relayHitchRow, relayProbeRow;
         // GF-PKG-3 item 4: the scene of the last tick (a change resets the chart's anchor, as leaving the flight did)
         private GameScenes lastScene = GameScenes.LOADING;
 
-        private string FrameFlags(FieldI1Feed.ApplyStep step)
-        {
-            var b = new System.Text.StringBuilder();
-            if (step == FieldI1Feed.ApplyStep.Swapped) b.Append(" swap");
-            if (step == FieldI1Feed.ApplyStep.Updated) b.Append(" update");
-            if (prevMove) b.Append(" move");
-            if (renderer.Fading) b.Append(" fade");
-            if (renderer.CoarseBlendBusy) b.Append(" blend");
-            if (renderer.Relaying) b.Append(" relay");
-            // APPLY-COST-ANALYSIS: the first lay after a reset (no drawn light volume) and a worker job (a build or a decode) running
-            if (!renderer.Laid) b.Append(" lay");
-            if (feed != null && feed.JobRunning) b.Append(" job");
-            if (renderer.CoarseUploadPending) b.Append(" coarse_upload");
-            if (GameGlobals.WarpRate > 1f) b.Append(" warp");
-            if (Time.frameCount <= ProbeActionUntilFrame) b.Append(" probe");
-            return b.ToString();
-        }
-
-        private void MeasureApplyFrames()
-        {
-            // D-FPS-9: every ordinary frame's length into the log's ring (the window bar of the applies outside every pose window), and the
-            // records whose +-2 s have passed get that bar
-            if (!prevApplied && !prevAfter && !prevStaged)
-            {
-                double now = StopwatchSeconds();
-                // code check F1: the test DLL's own work frames (placements, warp exits, pictures) are no ordinary frames of the game:
-                // they never enter the pose p99 either, and their ~100 ms would lift the window bar over a real field stall
-                if (Time.frameCount - 1 <= ProbeActionUntilFrame) ApplyLog.ProbeFrameExcluded();
-                else ApplyLog.Ordinary(now, Time.unscaledDeltaTime * 1000.0);
-                ApplyLog.ResolveWindows(now);
-                return;
-            }
-            double ms = Time.unscaledDeltaTime * 1000.0;
-            bool over = ms > S0ApplyLog.FloorMs;
-            ApplyLog.FrameLength(ms, lastFrameFlags, Time.frameCount - 1 <= ProbeActionUntilFrame);
-            if (prevStaged)
-            {
-                FieldI1StageFramesMeasured++;
-                stageMsSum += ms;
-                FieldI1StageFrameMsMax = Max(FieldI1StageFrameMsMax, ms);
-                if (over) FieldI1StageFramesOver48++;
-            }
-            if (prevApplied)
-            {
-                FieldI1ApplyFramesMeasured++;
-                applyMsSum += ms;
-                FieldI1ApplyFrameMsMax = Max(FieldI1ApplyFrameMsMax, ms);
-                if (over) FieldI1ApplyFramesOver48++;
-            }
-            if (prevAfter)
-            {
-                FieldI1AfterApplyFrameMsMax = Max(FieldI1AfterApplyFrameMsMax, ms);
-                if (over) FieldI1ApplyFramesOver48++;
-            }
-            prevAfter = prevApplied;
-            prevApplied = false;
-            prevStaged = false;
-        }
-
-        private void RunFeed()
+        // GF1 THE CHART FOLLOWS THE CAMERA (D-GF-1; GPF-1: the target chart is applied in the frame it is made, no build to wait for: the
+        // chart is the noise / light / site frame only, the weather is the chain's on the body): the move frames' and fade frames' rows,
+        // the target from the last nadir, the follow.
+        private void RunChart()
         {
             FlushHeldLines();
-            if (feed == null || renderer == null) return;
+            if (renderer == null || field == null || chart == null) return;
             try
             {
-                MeasureApplyFrames();
                 MeasureMoveFrames();
                 MeasureFadeFrames();
-                feed.BuildCoarse = CoarseLevel || CoarseBuild;
-                double weatherUt = TimeService.Running ? TimeService.Current.WeatherUt : double.NaN;
-                GeneratorI1Host g = TimeService.Running ? generator : null;
-                // GF1: the chart the next build is made in
-                TargetChart();
-                feed.Frame(g, g != null ? warpTier : null, weatherUt, Time.realtimeSinceStartup, TimeService.Running ? "the generator is not running (" + GeneratorStatus + ")" : "I12 is not running");
-                // GF-BUGS-1 check F3: the row is the build SHOWN (latched at its apply), not the source selected
-                FieldReadsWarpTier = feed.ShowsWarpTier;
-                WarpTierBuildsShown = carriedWarpBuilds + feed.WarpBuildsShown;
-                // APPLY HITCH: staged over StageSteps frames, then applied and swapped in one frame (FieldI1Feed.ApplyFrame)
-                // GF-PKG-2 item 3: the swap waits while the W-state blend runs
-                // GF-PKG-3 item 2: and while the frame before was a hitch or the test DLL works (S0ApplyLog.HitchHold / ProbeHold, bounded)
-                // gf-pkg-6 (k20 #42/#57: frames 18.3-18.9 ms, swap ~0.6 ms, a running re-lay 1.2-2 ms per frame -> 20.07-20.39 ms): the
-                // field's work items never stack; the swap also waits while a light re-lay runs (bounded by the re-lay's own length,
-                // GridNz / SlicesPerFrame = 8 frames; a new re-lay does not start in the swap's two frames, FieldHostRenderer)
-                bool blendHold = renderer.CoarseBlendBusy || renderer.Relaying;
-                bool hitchHold = S0ApplyLog.SwapHold(Time.unscaledDeltaTime * 1000.0, hitchHeldRow);
-                bool probeHold = S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, probeHeldRow);
-                FieldI1Feed.ApplyStep step = feed.ApplyFrame(renderer, true, blendHold || hitchHold || probeHold);
-                // check F10: only the frames a ready change really waited
-                if (step == FieldI1Feed.ApplyStep.Held)
-                {
-                    if (blendHold) BlendHoldFrames++;
-                    else if (probeHold)
-                    {
-                        ProbeHoldFrames++;
-                        probeHeldRow++;
-                    }
-                    else
-                    {
-                        HitchHoldFrames++;
-                        hitchHeldRow++;
-                    }
-                    step = FieldI1Feed.ApplyStep.None;
-                }
-                else
-                {
-                    if (!hitchHold) hitchHeldRow = 0;
-                    if (!probeHold) probeHeldRow = 0;
-                }
-                // GF1: a build in another chart was applied in this frame: everything in chart metres follows now
+                FieldChart next = TargetChart();
                 lastFollowLogMs = 0.0;
                 long tf0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 bool moveBefore = prevMove;
-                FollowChart();
-                // GF-BUGS-1 item 2: the move frame's main-thread parts (the apply, the follow without and with its log line)
+                if (!ReferenceEquals(next, chart)) FollowChart(next);
+                // GF-BUGS-1 item 2: the move frame's main-thread parts (the follow without and with its log line)
                 if (prevMove && !moveBefore)
                 {
-                    // GF-PKG-4 item 2: a chart move's frame is a swap frame for the coarse upload
+                    // GF-PKG-4 item 2: a chart move's frame and the next are no start frames of a re-lay (RelayHold)
                     lastSwapFrame = Time.frameCount;
-                    MoveApplyCpuMsMax = Max(MoveApplyCpuMsMax, feed.LastApplyMs);
                     MoveFollowMsMax = Max(MoveFollowMsMax, (System.Diagnostics.Stopwatch.GetTimestamp() - tf0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency - lastFollowLogMs);
                     MoveLogMsMax = Max(MoveLogMsMax, lastFollowLogMs);
                 }
-                // D-OPT-1: the field's steps at its updates (same-chart applies)
-                if (feed.ApplyJumps != lastApplyJumps)
-                {
-                    lastApplyJumps = feed.ApplyJumps;
-                    ApplyJumpCount++;
-                    // GF-PKG-2 item 3: a blended apply's step is spread over the blend (counted per frame below); the swap frame itself
-                    // changes nothing of the covers (the blend starts at the old cube)
-                    if (!feed.LastApplyBlended) ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
-                    else
-                    {
-                        BlendedApplies++;
-                        ApplyJumpTotalMax = Max(ApplyJumpTotalMax, feed.LastApplyJump);
-                        // check F12: the swap frame's own step (the old chart's detail -> the old cube) counts as one frame's change
-                        if (!double.IsNaN(feed.LastSwapStep)) ApplyJumpMax = Max(ApplyJumpMax, feed.LastSwapStep);
-                    }
-                }
-                // the per-frame part of a blend: the cube step times this frame's weight step (the renderer's last CoarseFrame)
-                if (feed.LastApplyBlended && renderer.LastBlendStep > 0f && !double.IsNaN(feed.LastApplyJump))
-                    ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump * renderer.LastBlendStep);
-                ChartMoveBuilds = feed.Core.MoveBuilds;
-                ChartSettled = feed.Core.Shown != FieldI1Shown.Generator || (feed.Target == null || ReferenceEquals(feed.Target, feed.Applied)) && !renderer.Staging && renderer.Laid;
-                if (step == FieldI1Feed.ApplyStep.Staged)
-                {
-                    FieldI1StageCpuMsMax = Max(FieldI1StageCpuMsMax, renderer.LastStageStepMs);
-                    ApplyLog.Staged(StopwatchSeconds());
-                    prevStaged = true;
-                }
-                else if (step != FieldI1Feed.ApplyStep.None)
-                {
-                    // GF-PKG-4 item 2: the coarse upload keeps off this frame and the next (S0ApplyLog.UploadHold)
-                    lastSwapFrame = Time.frameCount;
-                    logSwapFrame = Time.frameCount;
-                    if (step == FieldI1Feed.ApplyStep.Updated) FieldI1OneFrameApplies++;
-                    if (feed.Source == WeatherStateSource.Generator)
-                    {
-                        ApplyLog.Applied(StopwatchSeconds(), weatherUt, Time.unscaledDeltaTime * 1000.0, feed.LastApplyMs, Time.frameCount, FrameFlags(step));
-                        FieldI1ApplyCpuMsMax = Max(FieldI1ApplyCpuMsMax, feed.LastApplyMs);
-                        prevApplied = true;
-                    }
-                }
-                // GF-PKG-2 item 2: the flags of the frame after an apply (no string in any other frame)
-                lastFrameFlags = prevAfter ? FrameFlags(step) : "";
+                // no move pending: the target is the chart shown (applied above) and the light volume is laid
+                ChartSettled = renderer.Laid;
             }
             catch (Exception e)
             {
-                AtmospheresLog.Say("S0 field host: the field's I1 input stopped: " + e.GetType().Name + ": " + e.Message);
-                StopFeed(true);
-                FieldInput = "stub fallback: the I1 input stopped (" + e.GetType().Name + ": " + e.Message + ")";
+                AtmospheresLog.Say("S0 field host: the chart follow stopped: " + e.GetType().Name + ": " + e.Message);
                 StubChart();
-                return;
             }
-            PublishFeed();
-        }
-
-        private FieldI1Reader.Result publishedBuild;
-
-        private void PublishFeed()
-        {
-            if (feed == null) return;
-            WeatherSource = feed.Source;
-            FieldI1MapFlips = feed.MapFlips;
-            SayInput(feed.ReadsWarpTier ? feed.Status + " (warp tier W)" : feed.Status);
-            // the counters over the bind, across the feeds the overcast force started anew (ApplyForces)
-            FieldI1Builds = carriedBuilds + feed.Core.Builds;
-            FieldI1Fallbacks = carriedFallbacks + feed.Core.Fallbacks;
-            FieldI1Readbacks = carriedReadbacks + feed.Readbacks;
-            FieldI1Alpha = feed.Core.ShownAlpha;
-            FieldI1DecodeErrors = carriedDecodeErrors + feed.Core.DecodeErrors;
-            FieldI1BuildErrors = carriedBuildErrors + feed.Core.BuildErrors;
-            FieldI1Reader.Result b = feed.LastBuild;
-            // M1: the build's rows once per build (BandLines makes strings: not every frame)
-            if (b == null || ReferenceEquals(b, publishedBuild)) return;
-            publishedBuild = b;
-            FieldI1BuildSeconds = b.Seconds;
-            FieldI1BaseBelowShell = b.BaseBelowShellTexels;
-            FieldI1MeanCu = b.MeanCu;
-            FieldI1MeanSc = b.MeanSc;
-            FieldI1Bands = FieldI1Reader.BandLines(b.Bands);
-        }
-
-        // the counters of the feeds the overcast force replaced since the bind (ApplyForces)
-        private int carriedBuilds, carriedFallbacks, carriedReadbacks, carriedDecodeErrors, carriedBuildErrors, carriedWarpBuilds;
-
-        // the field's I1 input over the bound field, starting on the stub
-        // GF1: the stub's place is the painted fallback's own (R9, named deviation: the stub is painted about StubPlace); the generator's
-        // builds follow the camera (FieldChart), on P11's rasters sampled per build
-        private void NewFeed()
-        {
-            publishedBuild = null;
-            // GF5: the bound body's raster
-            TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
-            TerrainRaster raster = listed != null ? listed.Raster : null;
-            FieldI1Reader.Ground ground = raster != null && raster.Heights != null && raster.HEff != null ? new FieldI1Reader.Ground(raster.Heights, raster.HEff, raster.Ocean, stub.Sheet.Sv) : null;
-            feed = new FieldI1Feed(field, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, home.Radius, CoverUnion.DecorrelationLengthM(stub.Sheet), ground);
-            // GF3: the coarse far level is built only while the switch CoarseLevel is on (RunFeed keeps it in step; code check 6)
-            feed.BuildCoarse = CoarseLevel || CoarseBuild;
-            SayInput(feed.Status);
         }
 
         // ---------------------------------------------------------------- GF1 FOLLOW (DECISIONS D-GF-1; FieldChart)
         //
         // THE FIELD FOLLOWS THE CAMERA over the generator's global I1 on the home body: every frame the camera's nadir and the active vessel's
-        // surface velocity (Camera 00's pre-cull) give the feed its target chart (FieldChart.Next of the chart shown); a target other than the
-        // one shown asks for a move build (FieldI1FeedCore: before the O3 builds), and the frame that applies it switches everything that
-        // holds chart metres at once (F4): the frame core's place and region (history forgotten), the renderer's place and the light volumes'
-        // windows (shifted), the map's rect (_FsMapRect with the swap) and the field's advection (the wind turned into the chart's axes, the
-        // noise kept on the body: the offsets below). Leaving the flight scene (a scene switch, a quickload) resets the anchor at the next
-        // nadir. The stub fallback shows the stub's own chart (R9).
+        // surface velocity (Camera 00's pre-cull) give the target chart (FieldChart.Next of the chart shown); a target other than the one
+        // shown is applied in the next tick (GPF-1: no build; RunChart), switching everything that holds chart metres at once (F4): the frame
+        // core's place and region (history forgotten), the renderer's place and the light volumes' windows (shifted), the CPU map's rect and
+        // the field's advection (the wind turned into the chart's axes, the noise kept on the body: the offsets below). Leaving the flight
+        // scene (a scene switch, a quickload) resets the anchor at the next nadir. The bind starts in the stub's own chart (R9).
         private FieldChart chart;
+        // the CPU map's rect as built (the stub's chart; Bind and StubChart put it back)
+        private float stubOriginXM, stubOriginYM;
         private Double3 lastNadir, lastVelocity;
         private bool haveNadir, chartResetWanted;
         private double[] advOffX, advOffY;
@@ -855,14 +962,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int ChartResets { get; private set; }
         // moves (not resets); a move may count in more than one of shifts / scrolls / re-anchors
         internal static int ChartMoves { get; private set; }
-        internal static int ChartMoveBuilds { get; private set; }
         // GF1 TEST SWITCH (S0Probe's gf1.reanchor cell; off by default, never set by the host): the chart shown is kept as the target (no
         // move), so a picture at a new pose shows the old chart; off, the move follows
         internal static volatile bool FollowHold;
         // the last applied move's shift (m; 0 for a reset)
         internal static double ChartLastShiftX { get; private set; }
         internal static double ChartLastShiftY { get; private set; }
-        // no move pending: the chart shown is the target (or the stub is shown) and no weather change is staging
+        // no move pending: the chart shown is the target and the light volume is laid
         internal static bool ChartSettled { get; private set; } = true;
         // frames drawn with the nadir outside the map's rect (the warp row; D-GF-1 F10) and all frames counted for it
         internal static long FramesNadirOutside { get; private set; }
@@ -873,10 +979,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double MoveAfterFrameMsMax { get; private set; } = double.NaN;
         private bool prevMoveAfter;
         // GF-BUGS-1 item 2 (k20 20261219-003809: field_i1_apply_frames_over_bar 2, the move frames 21.4 / 22.9 ms against the 20 ms bar,
-        // the apply's own main-thread part <= 1.36 ms): THE MOVE FRAME'S PARTS (main-thread ms, the longest since ResetChartRows): the
-        // apply (FieldI1Feed.ApplyFrame: TakeApply + swap), FollowChart without its log line, the log line, and the frame's pre-cull (the
-        // frame core's step and the renderer's recording: the relay's start, the constants)
-        internal static double MoveApplyCpuMsMax { get; private set; } = double.NaN;
+        // the apply's own main-thread part <= 1.36 ms): THE MOVE FRAME'S PARTS (main-thread ms, the longest since ResetChartRows):
+        // FollowChart without its log line, the log line, and the frame's pre-cull (the frame core's step and the renderer's recording: the
+        // relay's start, the constants); GPF-1: no apply part any more
         internal static double MoveFollowMsMax { get; private set; } = double.NaN;
         internal static double MoveLogMsMax { get; private set; } = double.NaN;
         internal static double MovePreCullMsMax { get; private set; } = double.NaN;
@@ -903,7 +1008,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FramesNadirOutside = FramesNadirCounted = 0;
             MoveFramesMeasured = 0;
             MoveFrameMsMax = MoveAfterFrameMsMax = double.NaN;
-            MoveApplyCpuMsMax = MoveFollowMsMax = MoveLogMsMax = MovePreCullMsMax = double.NaN;
+            MoveFollowMsMax = MoveLogMsMax = MovePreCullMsMax = double.NaN;
             FadesStarted = FadeFramesMeasured = FadeFramesSkipped = 0;
             FadeFrameMsMax = double.NaN;
             fadeMsSum = 0.0;
@@ -919,33 +1024,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // R3 PROBE SWITCH (global-feed DESIGN 5 R3, D-BATCH-1; off by default, never set by the host): the march bound widened to the whole
         // atmosphere shell (FieldHostFrame.WideBound), to measure the shell-wide cost on today's chart before GF3
         internal static volatile bool WideBound;
-        // GF3 THE COARSE FAR LEVEL (DESIGN 4 GF3): drawn (FieldHostRenderer.CoarseOn) over the whole shell (the shell-wide bound while a
-        // cube is on the GPU); its rows: whether a full cube is on the GPU, the last applied build's mean |chart - cube| in the rim (Done
-        // < 2/255) and the cube's build seconds on the worker. GF-BUGS-1 item 4: ON BY DEFAULT in the game host (k20b 20261219-005257: limb
-        // 119, orbit_slant 93-101, V5 72-87, V8 141-181 fps with it), so the chart's hard edge toward the horizon is gone in normal play;
-        // the switch stays for the comparison (the test DLL's k20b "off" state sets it false and puts CoarseLevelDefault back at the end)
-        internal const bool CoarseLevelDefault = true;
-        internal static volatile bool CoarseLevel = CoarseLevelDefault;
-        // the test DLL's k20b: the cube built with every build while the level is off too (no 15 s wait per switched-on state; its upload
-        // still waits for the level); off by default (with the level on by default the product builds the cube anyway)
-        internal static volatile bool CoarseBuild;
-        internal static bool CoarseReady { get; private set; }
-        internal static double CoarseRimDifference { get; private set; } = double.NaN;
-        internal static double CoarseBuildSeconds { get; private set; } = double.NaN;
-        // GF-BUGS-1 item 3: the planet's cover rows of the cube shown (FieldCoarseCube.GlobalRows; NaN without a cube) and the accumulated
-        // cloud picture of the last drawn frame (RGBA: colour, a the opacity; the probe's realised cover over the planet's disc)
-        internal static double CoarseGlobalI1Total { get; private set; } = double.NaN;
-        internal static double CoarseGlobalS0 { get; private set; } = double.NaN;
-        internal static double CoarseGlobalCu { get; private set; } = double.NaN;
-        internal static double CoarseGlobalDeck { get; private set; } = double.NaN;
+        // THE FAR LEVEL (GF3; GPF-1: the weather chain itself, global): while the chain is bound the march is bounded by the whole shell
+        // (the shell-wide bound; before GPF-1 while a coarse cube was on the GPU). ON BY DEFAULT (GF-BUGS-1 item 4); the switch stays for the
+        // comparison (the test DLL's k20b "off" state sets it false: the chart's region alone; FarLevelDefault back at the end)
+        internal const bool FarLevelDefault = true;
+        internal static volatile bool FarLevel = FarLevelDefault;
+        // GF-BUGS-1 item 3: the accumulated cloud picture of the last drawn frame (RGBA: colour, a the opacity; the probe's realised cover
+        // over the planet's disc)
         internal static RenderTexture AccumulatedColour { get; private set; }
         // GF-PKG-3 item 1 (diagnosis): the last march's lattice samples and stats (FieldHostRenderer.MarchColourLattice / MarchStatsLattice)
         internal static RenderTexture MarchColourLattice { get; private set; }
         internal static RenderTexture MarchStatsLattice { get; private set; }
-        // GF-PKG-2 item 1 (k20b 20261219-022205 V8: realised .14 against the body-wide drawable .46): the state the probe's disc rows read
-        // to give the drawable cover over the SAME disc pixels and to split the loss (the cube shown, the last pose's body frame, the chart
-        // shown and its rect, the flat march shell's top, the types' tops, the layers' middle height)
-        private int shownCoarseVersion = -1;
         // GF4: the field drawn from the map view's camera (default on; the test DLL's map cell may switch it off for its comparison) and
         // whether the last drawn frame was a map-view frame
         internal static volatile bool MapViewOn = true;
@@ -954,8 +1043,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static bool TrackingStationFrame { get; private set; }
         // GF-PKG-3 check F6: the field drawn in the tracking station (default on; independent of MapViewOn)
         internal static volatile bool TrackingStationOn = true;
-        internal static FieldCoarseCube ShownCube { get; private set; }
-        internal static double CoarseLiftM { get; private set; } = double.NaN;
         // GF5 (GF-PKG-4 code check F7): the renderer's GPU resources at the last drawn frame (FieldHostRenderer.GpuObjects / GpuBytes; 0 after
         // a release until the next body's renderer draws)
         internal static int FieldGpuObjects { get; private set; }
@@ -966,38 +1053,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static uint MarchNanPixelsMax { get; private set; }
         internal static long MarchNanPixelsSum { get; private set; }
         internal static int MarchNanFrames { get; private set; }
-        // GF-PKG-2 check F8: the W-state blend's weight of the last drawn frame (NaN: no blend drawn)
-        internal static double CoarseBlendWeight { get; private set; } = double.NaN;
-        internal static BodyFrame LastBody { get; private set; }
-        internal static bool LastBodyValid { get; private set; }
-        internal static PlaceFrame ShownPlace { get; private set; }
-        internal static readonly double[] ShownRect = new double[4];
-        internal static double FlatTopM { get; private set; } = double.NaN;
-        internal static readonly double[] TypeTopM = { double.NaN, double.NaN };
-        internal static double LayerMidM { get; private set; } = double.NaN;
-
-        // One disc point (a body-frame direction): the cube's drawable covers there, whether the chart shown holds it, and whether a type's
-        // top raised by its base offset (delta_t) lies above the flat march shell's top (the part beyond the chart has no lift tiles).
-        internal static bool DiscPoint(Double3 bodyDir, float[] vert, out double cu, out double deck, out bool inChart, out bool raised)
-        {
-            cu = deck = 0.0;
-            inChart = raised = false;
-            FieldCoarseCube c = ShownCube;
-            if (c == null) return false;
-            c.SampleMap(bodyDir, out cu, out deck);
-            c.SampleVert(bodyDir, vert);
-            double[] tops = TypeTopM;
-            if (tops != null) raised = (cu > 0.0 && tops[0] + vert[0] > FlatTopM) || (deck > 0.0 && tops[1] + vert[1] > FlatTopM);
-            PlaceFrame p = ShownPlace;
-            double[] r = ShownRect;
-            if (p != null && r != null)
-            {
-                double x, y;
-                p.ChartOf(bodyDir, out x, out y);
-                inChart = x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
-            }
-            return true;
-        }
 
         // the star the field is lit by (GameGlobals.StarOf of the home body; D-LIGHT-SRC-1)
         internal static string StarName { get; private set; } = "";
@@ -1085,36 +1140,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FadeFrameMsMax = Max(FadeFrameMsMax, ms);
         }
 
-        // GF1 (D-GF-1 F5) THE POSITION ROW: the field's map at the active vessel's chart point against the O3 blend at the vessel's latitude /
-        // longitude as KSP reports them (main thread; false without a shown generator bracket or a vessel).
-        internal static Func<PositionRow> PositionProbe;
-
-        internal struct PositionRow
-        {
-            internal bool Valid;
-            internal double LatDeg, LonDeg, ChartX, ChartY, MapCu, MapSc, I1Cu, I1Sc;
-        }
-
-        private PositionRow Position()
-        {
-            var r = new PositionRow();
-            Vessel v = GameGlobals.ActiveVessel;
-            if (feed == null || chart == null || v == null || home == null) return r;
-            BodyFrame body = BodyFrame.FromSurfacePoints(D(home.position), D(home.GetWorldSurfacePosition(0.0, 0.0, 0.0)),
-                D(home.GetWorldSurfacePosition(0.0, 90.0, 0.0)), D(home.GetWorldSurfacePosition(90.0, 0.0, 0.0)));
-            Double3 p = body.Point(D(v.GetWorldPos3D()));
-            chart.Place.ChartOf(p, out r.ChartX, out r.ChartY);
-            r.LatDeg = v.latitude;
-            r.LonDeg = v.longitude;
-            r.Valid = feed.PositionCheck(r.LatDeg, r.LonDeg, r.ChartX, r.ChartY, out r.MapCu, out r.MapSc, out r.I1Cu, out r.I1Sc);
-            return r;
-        }
-
-        // the stub's chart back without a feed (the field's map holds the stub: StopFeed(true))
+        // the stub's chart back (the bind's chart; the chart follow failed): the CPU map's rect back on the stub's
         private void StubChart()
         {
             if (field == null || frameCore == null || renderer == null || chart == null || chart.Stub) return;
             PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
+            field.Map.OriginXM = stubOriginXM;
+            field.Map.OriginYM = stubOriginYM;
             FieldChart next = FieldChart.OfStub(place, field.Map);
             frameCore.SetChart(place, FieldHostFrame.RegionOf(field, place, stub.HEffM));
             renderer.SetChart(place, 0f, 0f, false);
@@ -1126,7 +1158,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             ChartAnchorLonDeg = lon;
         }
 
-        // the chart-move frames' lengths, read one frame later (as MeasureApplyFrames)
+        // the chart-move frames' lengths, read one frame later (Time.unscaledDeltaTime of the next frame)
         private void MeasureMoveFrames()
         {
             if (!prevMove && !prevMoveAfter) return;
@@ -1141,16 +1173,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             prevMove = false;
         }
 
-        // the feed's target from the last nadir (RunFeed, before the feed's frame)
-        private void TargetChart()
+        // the target chart from the last nadir (RunChart; the chart shown while no nadir is known)
+        private FieldChart TargetChart()
         {
-            if (feed == null || field == null) return;
-            if (!haveNadir)
-            {
-                feed.Target = null;
-                return;
-            }
-            FieldChart shown = feed.Applied;
+            FieldChart shown = chart;
+            if (!haveNadir || field == null) return shown;
             // after a jump (teleport, orbit set, quickload nearby) with the track known again: a chart the track runs across is anchored
             // anew on the track (a reset, not a chain of cross-track re-anchors)
             if (jumpPending && trackSamples >= FieldChart.MinTrackSamples && !FollowHold)
@@ -1169,21 +1196,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (jumpPending && !FollowHold && !shown.Stub && !FieldChart.TrackKnown(trackSamples)) next = shown;
             // the test DLL's hold (the re-anchor cell's "before" picture in the old chart at the new pose)
             if (FollowHold && !shown.Stub) next = shown;
-            feed.Target = next;
+            return next;
         }
 
-        // the frame that applied a build in another chart: everything in chart metres switches now (F4)
-        private void FollowChart()
+        // the chart moved: everything in chart metres switches now (F4)
+        private void FollowChart(FieldChart next)
         {
-            if (feed == null || field == null || frameCore == null || renderer == null) return;
-            FieldChart next = feed.Applied;
-            if (ReferenceEquals(next, chart)) return;
+            if (field == null || frameCore == null || renderer == null) return;
             FieldChart prev = chart;
             bool related = prev != null && !prev.Stub && !next.Stub && next.Move != FieldChartMove.Reset;
-            // the region's ground: the stub's h_eff on the stub's chart, the build's lowest h_eff from P11's rasters on an anchor chart
-            // (CODE-CHECK fix 5; the shell's bottom never rises above the lowest ground of the rect)
-            FieldI1Reader.Result built = feed.LastBuild;
-            float ground = !next.Stub && built != null && !double.IsNaN(built.HEffMinM) ? (float)built.HEffMinM : stub.HEffM;
+            // the CPU map's rect is the chart's (RegionOf, the sun rows, the rect rows; whole texels, FieldChart). Its warp bytes are not
+            // rolled: the GPU keeps the bind's texture and rect (FieldHostRenderer.Bind: periodic warp, repeat sampler)
+            field.Map.OriginXM = (float)next.RectX0;
+            field.Map.OriginYM = (float)next.RectY0;
+            // the region's ground: the stub's h_eff on the stub's chart, else the lowest h_eff of P11's raster over the body (GPF-1: before,
+            // the build's lowest over the rect; CODE-CHECK fix 5: the shell's bottom never rises above the lowest ground under it)
+            float ground = !next.Stub && !float.IsNaN(terrainHEffMinM) ? terrainHEffMinM : stub.HEffM;
             // GF2 (D-GF-2 revised): a cross-track re-anchor keeps the history and fades the old chart's picture into the new one
             bool fade = related && next.Move == FieldChartMove.Reanchor;
             // GF-BUGS-1 item 2: every related move keeps the history (its reprojection is chart-free, FieldHostFrame.SetChart keepHistory;
@@ -1227,7 +1255,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             ChartAnchorLonDeg = lon;
             ChartKind = next.Stub ? "stub (P03's place, the painted fallback)" : "anchor";
             long tl0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            // gf-pkg-6 fix 2c: a chart change is an apply's (TakeApply changed the chart): its line waits for the frame after the swap's two
+            // gf-pkg-6 fix 2c: a chart change's line waits for the frame after the move's two
             logSwapFrame = Time.frameCount;
             SayAfterSwap("S0 field host: chart " + (next.Stub ? "stub" : next.Move.ToString().ToLowerInvariant()) + " -> anchor lat "
                                + lat.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " lon " + lon.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
@@ -1267,19 +1295,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             field.AdvectOffsetY = next.Stub ? null : advOffY;
         }
 
-        // restore: put the stub back into the CPU field (and the renderer, while it is bound)
-        private void StopFeed(bool restore)
+        // the field's input ends (the host off, failed or shut down): the held log lines out, the input row off
+        private void StopInput()
         {
-            if (feed == null) return;
             FlushHeldLines(true);
-            feed.Dispose();
-            if (restore && field != null)
-            {
-                bool wasGenerator = feed.Core.Shown == I1Input.FieldI1Shown.Generator;
-                feed.RestoreStub();
-                if (wasGenerator && renderer != null) renderer.UpdateWeather();
-            }
-            feed = null;
+            if (FieldInput != "off") SayInput("off");
+            FlushHeldLines(true);
             if (stub != null) WeatherSource = stub.Source;
         }
 
@@ -1290,9 +1311,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             SayAfterSwap("S0 field host: field input " + status);
         }
 
-        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 2c): the per-apply log lines (the input's status, the chart line; ~0.1 ms each) are not
-        // written in a swap's two frames (logSwapFrame, set with lastSwapFrame) but held and written from the frame after (FlushHeldLines,
-        // at the start of every RunFeed), in their order
+        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 2c): the log lines of a change (the input's status, the chart line; ~0.1 ms each) are not
+        // written in a chart move's two frames (logSwapFrame) but held and written from the frame after (FlushHeldLines, at the start of
+        // every RunChart), in their order
         private static readonly System.Collections.Generic.List<string> heldLines = new System.Collections.Generic.List<string>();
         private static int logSwapFrame = int.MinValue / 2;
 
@@ -1340,24 +1361,43 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         public void Tick(float dt)
         {
+            tickWatch.Restart();
             Step();
             Running = enabled && phase == Phase.Running;
             if (Running)
             {
+                // D-GF-35: one producer budget per frame for the generator and the chain (the headroom window takes one frame time)
+                producerBudgetMs = ChainBudgetMs();
+                generatorSpentMs = 0.0;
                 RunGenerator();
-                RunFeed();
+                RunChart();
+                RunChain();
+                PublishInput();
             }
             BufferAttached = renderer != null && renderer.Attached;
+            // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
+            // CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
+            if (Running)
+            {
+                double ms = tickWatch.Elapsed.TotalMilliseconds;
+                TickMsTotal += ms;
+                TickFrames++;
+                if (ms > TickMsMax) TickMsMax = ms;
+            }
         }
+
+        private readonly System.Diagnostics.Stopwatch tickWatch = new System.Diagnostics.Stopwatch();
+        internal static double TickMsTotal { get; private set; }
+        internal static long TickFrames { get; private set; }
+        internal static double TickMsMax { get; private set; }
 
         private void Step()
         {
             if (!enabled)
             {
                 Unhook();
-                // P20: off puts the stub back into the CPU field (the next bind starts from it) and ends the I1 input
-                if (feed != null) SayInput("off");
-                StopFeed(true);
+                // P20: off ends the input (the next bind starts on the stub's chart, Bind)
+                StopInput();
                 // P20b: off releases the generator (GPU buffers, the snapshot worker); switched on again it starts anew
                 if (generator != null) SayGenerator("off");
                 StopGenerator();
@@ -1494,6 +1534,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         Fail(workerError);
                         return;
                     }
+                    // the stub's rect of the CPU map as built (the chart moves it; every bind starts on it again)
+                    stubOriginXM = field.Map.OriginXM;
+                    stubOriginYM = field.Map.OriginYM;
                     phase = Phase.Binding;
                     break;
                 case Phase.Binding:
@@ -1589,18 +1632,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 Fail("the bundle's shaders: " + error);
                 return;
             }
-            // GF1: the bind draws the field as built, in the stub's chart (P03's place, R9); the generator's builds then follow the camera
+            // GF1: the bind starts in the stub's chart (P03's place, R9); the chart then follows the camera (RunChart)
             PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
             field.BodyRadiusM = home.Radius;
             field.AdvectCos = 1.0;
             field.AdvectSin = 0.0;
             field.AdvectOffsetX = field.AdvectOffsetY = null;
+            field.Map.OriginXM = stubOriginXM;
+            field.Map.OriginYM = stubOriginYM;
             chart = FieldChart.OfStub(place, field.Map);
+            hbChart = null;
             ChartKind = "stub (P03's place, the painted fallback)";
             ChartAnchorLatDeg = place.LatitudeDeg;
             ChartAnchorLonDeg = place.LongitudeDeg;
             prevMove = prevMoveAfter = false;
-            PositionProbe = Position;
             try
             {
                 renderer.Bind(field, place, noise, ceiling);
@@ -1619,21 +1664,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // at the next bind
             ReDefinition.Core.QualityTier tier = QualityProfile.Effective();
             frameCore = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings((int)tier), CoverUnion.DecorrelationLengthM(stub.Sheet));
-            // P20: the field's I1 input over the bound field (it starts on the stub, as built and bound, and says so)
-            StopFeed(false);
-            if (FieldReadsGenerator)
-            {
-                ResetApplyRows();
-                prevApplied = prevAfter = prevStaged = false;
-                // check F4: no probe mark carried into a new bind
-                ProbeActionUntilFrame = int.MinValue;
-                hitchHeldRow = probeHeldRow = 0;
-                uploadHitchRow = uploadProbeRow = 0;
-                lastSwapFrame = int.MinValue / 2;
-                carriedBuilds = carriedFallbacks = carriedReadbacks = carriedDecodeErrors = carriedBuildErrors = carriedWarpBuilds = 0;
-                NewFeed();
-            }
-            else SayInput("stub (FieldReadsGenerator off)");
+            // check F4: no probe mark carried into a new bind
+            ProbeActionUntilFrame = int.MinValue;
+            relayHitchRow = relayProbeRow = 0;
+            lastSwapFrame = int.MinValue / 2;
             phase = Phase.Running;
             Say("on, bound; drawing in flight over " + home.bodyName + "; tier " + tier + ", N_max " + frameCore.Settings.NMax.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
         }
@@ -1642,7 +1676,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             phase = Phase.Failed;
             Unhook();
-            StopFeed(true);
+            StopInput();
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
@@ -1731,28 +1765,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     DisplayHeight = Screen.height,
                     RenderUt = Planetarium.GetUniversalTime(),
                 };
-                // R3 (D-BATCH-1): the test DLL's shell-wide bound switch; GF3: the coarse far level draws over the whole shell
-                // GF-BUGS-1 item 4: the shell-wide bound only while a cube is drawn (without one, the chart's clamped edge texels would be
-                // drawn over the whole shell: the off state's stretched blocks in k20b 20261219-005257 v8)
-                frameCore.WideBound = WideBound || CoarseLevel && renderer.CoarseReady;
-                renderer.CoarseOn = CoarseLevel;
-                if (feed != null)
-                {
-                    // GF-PKG-2 item 3: the W-state blend for a cube the feed marked (its length: the last build job's seconds)
-                    bool blend = feed.BlendVersion == feed.CoarseVersion;
-                    int blendsBefore = renderer.CoarseBlends;
-                    bool fresh = feed.CoarseVersion != shownCoarseVersion;
-                    shownCoarseVersion = feed.CoarseVersion;
-                    renderer.SetCoarse(feed.Coarse, feed.CoarseVersion, blend, FieldHostRenderer.BlendLength(feed.LastJobSeconds));
-                    if (fresh && blend && renderer.CoarseBlends == blendsBefore)
-                    {
-                        BlendRefused++;
-                        ApplyJumpMax = Max(ApplyJumpMax, feed.LastApplyJump);
-                    }
-                }
-                else renderer.SetCoarse(null, -2);
-                CoarseReady = renderer.CoarseReady;
-                CoarseLiftM = renderer.CoarseLiftM;
+                // R3 (D-BATCH-1): the test DLL's shell-wide bound switch; the far level (GPF-1: the global weather chain) draws over the
+                // whole shell while the chain is bound (GF-BUGS-1 item 4: never without weather beyond the chart)
+                frameCore.WideBound = WideBound || FarLevel && renderer.ChainBound;
                 // gf-pkg-5 item 1: the march's NaN-zeroed pixels (FieldHostRenderer.NanPixels*), reset on the probe's request
                 if (ResetNanWanted)
                 {
@@ -1762,29 +1777,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 MarchNanPixelsMax = renderer.NanPixelsMax;
                 MarchNanPixelsSum = renderer.NanPixelsSum;
                 MarchNanFrames = renderer.NanFrames;
-                CoarseBlendWeight = renderer.BlendWeightNow;
-                CoarseRimDifference = feed != null ? feed.CoarseRimDifference : double.NaN;
-                CoarseBuildSeconds = feed != null ? feed.CoarseBuildSeconds : double.NaN;
-                FieldCoarseCube cube = feed != null ? feed.Coarse : null;
-                CoarseGlobalI1Total = cube != null ? cube.GlobalI1Total : double.NaN;
-                CoarseGlobalS0 = cube != null ? cube.GlobalS0 : double.NaN;
-                CoarseGlobalCu = cube != null ? cube.GlobalCu : double.NaN;
-                CoarseGlobalDeck = cube != null ? cube.GlobalDeck : double.NaN;
-                // GF-PKG-2 item 1: what the disc rows read (the cube shown, the body frame, the chart shown and its rect)
-                ShownCube = cube;
+                // GPF-1 (D-GF-28): what the probe's drawable reference reads: the body frame and the layers' middle height above the sea
                 LastBody = pose.Body;
-                LastBodyValid = true;
-                ShownPlace = feed != null && feed.Applied != null && !feed.Applied.Stub ? feed.Applied.Place : null;
-                ReDefinition.Atmospheres.DensityField.Stub.FieldWeatherMap sm = field.Map;
-                // check F6: fixed arrays, filled in place (no per-frame allocation)
-                ShownRect[0] = sm.OriginXM;
-                ShownRect[1] = sm.OriginYM;
-                ShownRect[2] = sm.OriginXM + sm.Nx * (double)sm.TexelM;
-                ShownRect[3] = sm.OriginYM + sm.Ny * (double)sm.TexelM;
-                FlatTopM = Math.Max(field.Types[0].TopM, field.Types[1].TopM);
-                TypeTopM[0] = field.Types[0].TopM;
-                TypeTopM[1] = field.Types[1].TopM;
-                LayerMidM = 0.5 * (Math.Min(field.Types[0].BaseM, field.Types[1].BaseM) + FlatTopM);
+                LayerMidM = 0.5 * (Math.Min(field.Types[0].BaseM, field.Types[1].BaseM) + Math.Max(field.Types[0].TopM, field.Types[1].TopM));
                 // GF-PKG-4 item 1: the shell-wide bound reaches the lifted top (the largest lift the shader draws), not the flat top
                 frameCore.WideLiftM = renderer.LiftMaxM;
                 WideBoundLiftM = frameCore.WideBound ? renderer.LiftMaxM : double.NaN;
@@ -1818,28 +1813,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF4: in the map view every depth of the map camera counts (its planet is the scaled body)
                 renderer.SceneDepthMaxM = DepthMaxM(home);
                 if (mapMode) renderer.SceneDepthMaxM = 0f;
-                // GF-PKG-4 item 2: a pending cube slice waits for its own calm frame (bounded as the swap's hold)
-                renderer.CoarseUploadHold = S0ApplyLog.UploadHold(Time.frameCount, lastSwapFrame, Time.unscaledDeltaTime * 1000.0, uploadHitchRow,
-                    ProbeActionUntilFrame, uploadProbeRow);
+                // gf-pkg-6: a new re-lay waits for a calm frame (a chart move's two frames, a hitch, the test DLL's work; the hitch and
+                // probe holds bounded in a row, S0ApplyLog.UploadHold)
+                bool relayHold = S0ApplyLog.UploadHold(Time.frameCount, lastSwapFrame, Time.unscaledDeltaTime * 1000.0, relayHitchRow,
+                    ProbeActionUntilFrame, relayProbeRow);
+                renderer.RelayHold = relayHold;
+                bool moveHeld = Time.frameCount - lastSwapFrame >= 0 && Time.frameCount - lastSwapFrame <= 1;
+                if (relayHold && !moveHeld)
+                {
+                    if (S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, relayProbeRow)) relayProbeRow++;
+                    else relayHitchRow++;
+                }
+                else if (!relayHold)
+                {
+                    relayHitchRow = 0;
+                    relayProbeRow = 0;
+                }
                 LastPasses = renderer.Frame(cam, f, true, true);
                 // GF5: the renderer's GPU resources (about 40 textures; sizes only, no GPU work), read AFTER Frame (code check F1: Frame
                 // rebuilds the targets on a cell change, so a read before it reports the previous cell's sizes)
                 FieldGpuObjects = renderer.GpuObjects;
                 FieldGpuBytes = renderer.GpuBytes;
-                if (renderer.CoarseUploadHeld)
-                {
-                    CoarseUploadHoldFrames++;
-                    bool swapHeld = Time.frameCount - lastSwapFrame <= 1;
-                    if (!swapHeld && S0ApplyLog.ProbeHold(Time.frameCount, ProbeActionUntilFrame, uploadProbeRow)) uploadProbeRow++;
-                    else if (!swapHeld) uploadHitchRow++;
-                }
-                else if (!renderer.CoarseUploadPending)
-                {
-                    // GF-PKG-4 code check F1: the holds are bounded PER CUBE, not per slice (reset only once the whole cube is up): with
-                    // every frame over the floor a per-slice reset made 12 slices x 30 frames, past the blend's busy time
-                    uploadHitchRow = 0;
-                    uploadProbeRow = 0;
-                }
                 if (FieldHostPlan.TouchesScreen(LastPasses))
                 {
                     DrawCount++;
@@ -1992,7 +1986,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         public void Shutdown()
         {
             Unhook();
-            StopFeed(false);
+            StopInput();
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;

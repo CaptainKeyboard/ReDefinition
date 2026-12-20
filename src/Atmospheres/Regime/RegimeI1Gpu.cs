@@ -139,8 +139,8 @@ namespace ReDefinition.Atmospheres.Regime
     // ByteAddressBuffers of L0Cube.Count records at I1Layout.StrideBytes), the keyframe snapshot's slot, the texel centres and P11's raster.
     // Dispatch: ONE slice per call (one call per frame), recorded in a CommandBuffer that a caller may bracket (the player's timestamps).
     // ALLOCATION-FREE per call: cached ids, a cached int[4], the slot converted into a reused Vector4[].
-    // VRAM: 3 x 47.2 MB I1 (the bracket plus the keyframe ahead, the RDF plan's Held = 3); P2-v4 8's VRAM row counts 2 keyframes (96 MB),
-    // the third is the one being built (named in P20B-REPORT).
+    // VRAM: 3 packed states of 16 B per texel (25 MB each at grid L0 512; the bracket plus the keyframe ahead, the RDF plan's Held = 3); the
+    // 120 B I1 records (189 MB each at 512) only with records (the player's parity scenes).
     internal sealed class RegimeI1Gpu : IDisposable
     {
         internal const string ComputeName = "ReDefinitionAtmospheresRegime";
@@ -181,6 +181,9 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition regime I1" };
         private ComputeBuffer slot, latLon, water, heff;
         private readonly ComputeBuffer[] i1 = new ComputeBuffer[RdfKeyframePlan.Held];
+        // GPF-1 item 2: the packed weather state per held keyframe (FieldChainState, 16 B per texel; the chain's bake reads it)
+        private readonly ComputeBuffer[] packed = new ComputeBuffer[RdfKeyframePlan.Held];
+        private static readonly int IdPacked = Shader.PropertyToID("_RegPacked");
         internal readonly RegimeSliceSequence Sequence;
 
         internal Action<CommandBuffer> BeforeDispatch, AfterDispatch;
@@ -222,17 +225,21 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly bool ownsTables;
 
         // tables: the RDF host of the same body, whose read-only tables the pass reads (GeneratorI1Host); null uploads its own
-        internal RegimeI1Gpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int slices = DefaultSlices, RdfGridGpu tables = null)
+        // records: the 120 B I1 records are kept besides the packed state (the player's parity scenes read them through I1); false in the
+        // game, which reads only the packed state (GPF-1 item 1, D-GF-33: 3 x 189 MB at grid L0 512)
+        internal RegimeI1Gpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int slices = DefaultSlices, RdfGridGpu tables = null,
+            bool records = true)
         {
             if (compute == null) throw new ArgumentNullException("compute");
             cs = compute;
             kernel = cs.FindKernel("RegimeI1");
             Sequence = new RegimeSliceSequence(L0Cube.Count, slices);
-            parameters = new Vector4(lvBodyM, 0f, 0f, 0f);
+            Records = records;
+            parameters = new Vector4(lvBodyM, records ? 1f : 0f, 0f, 0f);
             preparation = b.Climate.PrepareConvection();
             slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
             latLon = new ComputeBuffer(L0Cube.Count, 8);
-            latLon.SetData(RdfKeyframeGpu.ArrivalTable());
+            latLon.SetData(WarpTierGrid.LatLonTable(L0Cube.N));
             ownsTables = tables == null;
             if (ownsTables)
             {
@@ -262,7 +269,10 @@ namespace ReDefinition.Atmospheres.Regime
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
-                i1[k] = new ComputeBuffer((int)(I1Layout.KeyframeBytes() / 4), 4, ComputeBufferType.Raw);
+            {
+                i1[k] = new ComputeBuffer(records ? (int)(I1Layout.KeyframeBytes() / 4) : 1, 4, ComputeBufferType.Raw);
+                packed[k] = new ComputeBuffer(L0Cube.Count, DensityField.Chain.FieldChainState.Bytes);
+            }
             Cells = new CellSteeringGpu(b.RadiusM, L0Cube.N);
         }
 
@@ -277,7 +287,16 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         // the I1 keyframe of a buffer (ByteAddressBuffer, I1Record.cginc's layout)
-        internal ComputeBuffer I1(int buffer) { return i1[buffer]; }
+        internal ComputeBuffer I1(int buffer)
+        {
+            if (!Records) throw new InvalidOperationException("this regime pass keeps no I1 records (records: false)");
+            return i1[buffer];
+        }
+
+        internal readonly bool Records;
+
+        // the packed weather state of a buffer (StructuredBuffer<uint4>, FieldChainState's layout)
+        internal ComputeBuffer Packed(int buffer) { return packed[buffer]; }
 
         internal double VramMb
         {
@@ -288,7 +307,7 @@ namespace ReDefinition.Atmospheres.Regime
                 if (ownsTables)
                     n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
-                for (int k = 0; k < i1.Length; k++) n += (long)i1[k].count * 4;
+                for (int k = 0; k < i1.Length; k++) n += (long)i1[k].count * 4 + (long)packed[k].count * packed[k].stride;
                 return n / 1048576.0;
             }
         }
@@ -341,6 +360,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
             cb.SetComputeBufferParam(cs, kernel, IdRh, rh);
             cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Sequence.Buffer]);
+            cb.SetComputeBufferParam(cs, kernel, IdPacked, packed[Sequence.Buffer]);
             Cells.Bind(cb, cs, kernel);
             cb.DispatchCompute(cs, kernel, (count + GroupSize - 1) / GroupSize, 1, 1);
             if (AfterDispatch != null) AfterDispatch(cb);
@@ -392,7 +412,10 @@ namespace ReDefinition.Atmospheres.Regime
             foreach (ComputeBuffer x in ownsTables ? new[] { slot, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, latLon })
                 if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
+            {
                 if (i1[k] != null) i1[k].Release();
+                if (packed[k] != null) packed[k].Release();
+            }
             slot = latLon = water = heff = column = columnAxes = columnCells = null;
             Cells.Dispose();
             cb.Release();

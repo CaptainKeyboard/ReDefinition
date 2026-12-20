@@ -119,7 +119,7 @@ namespace ReDefinition.WeatherPlayer
             string us = WeatherPass.Argument("-t2Ut");
             double u0;
             if (us == null || !double.TryParse(us, NumberStyles.Float, CultureInfo.InvariantCulture, out u0)) u0 = 12445200.0;
-            double ut0 = Math.Floor(u0 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
+            double ut0 = Math.Floor(u0 / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds;
             int keys = Math.Max(2, ArgI("-t2Keys", 6));
             double[] rates = ArgList("-t2Rates", new[] { 1000.0, 10000.0, 100000.0 });
             int[] grids = ArgList("-t2Grids", new[] { 256.0, 128.0, 64.0 }).Select(x => (int)x).ToArray();
@@ -141,7 +141,7 @@ namespace ReDefinition.WeatherPlayer
                 var cellMs = new List<double>();
                 for (int k = 0; k <= keys; k++)
                 {
-                    double key = ut0 + k * RateClasses.LatticeSeconds;
+                    double key = ut0 + k * WeatherLattice.Reference.KeyframeSeconds;
                     var w = Stopwatch.StartNew();
                     SkeletonSnapshot snap = sk.At(key);
                     RdfPack.PackSnapshot(body, snap, pack, 0);
@@ -176,15 +176,15 @@ namespace ReDefinition.WeatherPlayer
                           + Fs(cold, "0.0") + " ms (cells " + Fs(coldCells, "0.0") + ")");
                 // R3: 8 new rasters per keyframe step + the list
                 var r3 = new List<double>();
-                double keyR3 = ut0 + (keys + 1) * RateClasses.LatticeSeconds;
+                double keyR3 = ut0 + (keys + 1) * WeatherLattice.Reference.KeyframeSeconds;
                 for (int k = 0; k < 3; k++)
                 {
-                    double key = keyR3 + (k + 1) * RateClasses.KeyframeStep(3);
+                    double key = keyR3 + (k + 1) * WeatherLattice.Reference.KeyframeStep(3);
                     var w = Stopwatch.StartNew();
                     SkeletonSnapshot snap = null;
                     for (int j = 7; j >= 0; j--)
                     {
-                        snap = sk.At(key - j * RdfGrid.RasterSpacing);
+                        snap = sk.At(key - j * WeatherLattice.Reference.KeyframeSeconds);
                         RdfPack.PackSnapshot(body, snap, pack, 0);
                     }
                     cl.At(key, snap);
@@ -254,7 +254,7 @@ namespace ReDefinition.WeatherPlayer
                     // keyframe 0 finishes the one ahead the cold phase began (not timed in full); keyframes 1..keys are timed
                     for (int k = 0; k <= keys; k++)
                     {
-                        t.WeatherUt = ut0 + 1.0 + k * RateClasses.LatticeSeconds;
+                        t.WeatherUt = ut0 + 1.0 + k * WeatherLattice.Reference.KeyframeSeconds;
                         int before = host.KeyframesReady;
                         var sums = new double[kinds.Length];
                         var counts = new int[kinds.Length];
@@ -700,7 +700,7 @@ namespace ReDefinition.WeatherPlayer
                 for (int n = 0; n < 4; n++)
                 {
                     double cn = keyGpu + ((1 << n) - 1) * rasterMs;
-                    double dk = RateClasses.LatticeSeconds * (1 << n);
+                    double dk = WeatherLattice.Reference.KeyframeSeconds * (1 << n);
                     double keep = dk * GpuMsPerRealSecond / cn;
                     Sink.Info("t2.class.r" + n + ".c_ms", cn);
                     Sink.Info("t2.class.r" + n + ".keep_pace", keep);

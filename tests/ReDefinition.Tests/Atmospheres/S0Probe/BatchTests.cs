@@ -175,6 +175,23 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
         }
 
+        // D-GF-39: k20m, the map and warp start: the map cell before and after one warp pass over every rate class (R1 50x, R2 100x, W),
+        // the host off last, inside the hard end with >= 30 s margin; k20b's own pass keeps the two W gate rates
+        [TestMethod]
+        public void K20mRunsEveryRateClassBetweenTheMapCellsAndFitsItsHardEnd()
+        {
+            List<S0Cell> cells = S0Cells.ForStart("k20m");
+            int warp = cells.FindIndex(x => x.Kind == S0CellKind.WarpPass);
+            Assert.IsTrue(warp > cells.FindIndex(x => x.Id == "gf4.map_300km_pre") && warp < cells.FindIndex(x => x.Id == "gf4.map_300km"));
+            CollectionAssert.AreEqual(S0Cells.WarpRates, cells[warp].Rates);
+            CollectionAssert.IsSubsetOf(new[] { 50.0, 100.0 }, cells[warp].Rates, "R1 and R2 under warp");
+            CollectionAssert.AreEqual(S0Cells.GateWarpRates, S0Cells.ForStart("k20b").Find(x => x.Kind == S0CellKind.WarpPass).Rates);
+            Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind);
+            double planned = S0Cells.PlannedTotal(cells), hard = S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds;
+            Console.WriteLine("k20m planned " + planned.ToString("0.0") + " s of " + hard + " s");
+            Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
+        }
+
         // gf-pkg-5 item 4: the lever's 4 x 4 slot order visits every slot once per 16 frames and each 2 x 2 quarter once per 4; the default
         // cell keeps its 9-slot order
         [TestMethod]

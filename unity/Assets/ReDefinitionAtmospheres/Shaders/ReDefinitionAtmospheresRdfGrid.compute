@@ -35,9 +35,9 @@
 #include "RdfTraceCommon.cginc"
 
 // ---- RdfGrid (C#: RdfGrid / RdfGridLayout / RdfGridRaster; P19's define test compares the RDF_Grid* defines)
-#define RDF_GridRasterN 64
+#define RDF_GridRasterN 128
 #define RDF_GridSubPoints 3
-#define RDF_GridNodeN 85
+#define RDF_GridNodeN 170
 #define RDF_GridTcFloat4 33
 #define RDF_GridStateFloat4 12
 #define RDF_GridPhaseDone 8
@@ -46,11 +46,9 @@
 #define GR_TEXELS (6 * GR_M * GR_M)
 #define GR_NODE_M (RDF_GridNodeN + 2)
 #define GR_NODES (6 * GR_NODE_M * GR_NODE_M)
-#define GR_SPACING 600.0
-// (float)(1 / 600), (float)(2 n / pi) for n = 64, 0.5 n - 0.5: exact float literals (9 digits)
-#define GR_INV_SPACING 0.00166666671
-#define GR_LOCATE_SCALE 40.7436638
-#define GR_LOCATE_OFFSET 31.5
+// (float)(2 n / pi) for n = 128, 0.5 n - 0.5: exact float literals (9 digits)
+#define GR_LOCATE_SCALE 81.4873276
+#define GR_LOCATE_OFFSET 63.5
 #define GR_SCALE_W 1000.0
 #define GR_SCALE_ZETA 10000.0
 #define GR_INV_SCALE_W 0.001
@@ -59,6 +57,8 @@
 // x: ring slot (raster) or the key's raster index mod the ring (trace); y: first item; z: items; w: iterations per trajectory (trace)
 int4 _GridDispatch;
 int _GridRing;
+// G6: the body's raster lattice (body s; Kerbin 600) and its reciprocal rounded once from double (RdfGridLayout.SpacingF / InvSpacingF)
+float4 _GridSpacing;
 int _GridSteps;
 StructuredBuffer<float4> _RdfSteps;
 StructuredBuffer<float2> _RdfArrival;
@@ -236,7 +236,7 @@ void GrStage(float age, float3 p, int m, out float2 wind, out float w, out float
 {
     float lat, lon;
     RdfLatLon(p, lat, lon);
-    float u = age * GR_INV_SPACING;
+    float u = age * _GridSpacing.y;
     int kA = (int)floor(u);
     float t = u - kA;
     float3 v = 0;
@@ -248,7 +248,7 @@ void GrStage(float age, float3 p, int m, out float2 wind, out float w, out float
         int k = kA + q;
         float wt = q == 0 ? (t > 0.0 ? 1.0 - t : 1.0) : t;
         int ring = GrRingOf(k);
-        float shift = GR_SPACING * k - age;
+        float shift = _GridSpacing.x * k - age;
         float3 wv;
         float ww, zz;
         GrRead(ring, m, p, wv, ww, zz);
@@ -390,9 +390,12 @@ void RdfGridInit(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void RdfGridTrace(uint3 id : SV_DispatchThreadID)
 {
-    // the item is entry id.x of the input work list (the active trajectories)
-    if (id.x >= _GridListCount[_GridList.x]) return;
-    int t = (int)_GridListIn[id.x];
+    // the item is entry _GridDispatch.y + id.x of the input work list (the active trajectories), id.x < _GridDispatch.z: one SLICE of the
+    // round (GPF-1 item 1, D-GF-33: at 532 512 trajectories a whole-list pass moves ~0.4 ms of state alone; slices keep a dispatch in
+    // b_gen and let a pass run several iterations per trajectory)
+    uint e = (uint)_GridDispatch.y + id.x;
+    if ((int)id.x >= _GridDispatch.z || e >= _GridListCount[_GridList.x]) return;
+    int t = (int)_GridListIn[e];
     if (t >= 3 * GR_NODES) return;
     int m = t / GR_NODES;
     GrState s = GrLoad(t);

@@ -10,7 +10,7 @@ namespace ReDefinition.Atmospheres.Moisture
     // THE GPU HOST OF THE GRIDDED RDF (D-RDF-1 / D-RDF-3; production; engine code, the sequence is RdfGridSequencer's). It owns the raster
     // ring (RdfGrid.RingSize rasters of IEEE halves), the per-raster TC records, one staging slot for the packed snapshot the raster kernel
     // evaluates, the trajectory states (the in-time split), the node results and the Held keyframe outputs (float4 RH low / mid / high per
-    // grid-L0 texel, as the analytic host RdfKeyframeGpu, which stays a test reference only). CLEAN-1 (DUPLICATION-AUDIT 1.6 / 4.5): the
+    // grid-L0 texel; the analytic per-texel host was removed, D-GF-38). CLEAN-1 (DUPLICATION-AUDIT 1.6 / 4.5): the
     // pattern velocity u_p is no output here (nothing read it; the regime pass computes RdfSteering itself), and the body's read-only tables
     // (water, h_eff, the generator column) are uploaded once here and shared with the regime pass (RegimeI1Gpu, 4.6).
     // Step(): at most ONE dispatch per call (one call per frame; P2-v4 8 "<= 0.5 ms any frame"), recorded in a CommandBuffer so a caller
@@ -26,7 +26,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const int GroupSize = 64;
         internal const int StateFloat4 = 12;
 
-        private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdRing = Shader.PropertyToID("_GridRing");
+        private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdRing = Shader.PropertyToID("_GridRing"),
+            IdSpacing = Shader.PropertyToID("_GridSpacing");
         private static readonly int IdSteps = Shader.PropertyToID("_GridSteps"), IdWindow = Shader.PropertyToID("_RdfWindow");
         private static readonly int IdWater = Shader.PropertyToID("_RdfWater"), IdHEff = Shader.PropertyToID("_RdfHEff");
         private static readonly int IdDispatch = Shader.PropertyToID("_GridDispatch"), IdSlots = Shader.PropertyToID("_RdfSlots");
@@ -267,6 +268,8 @@ namespace ReDefinition.Atmospheres.Moisture
             cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
             cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
             cb.SetComputeIntParam(cs, IdRing, Sequencer.Ring.Size);
+            // G6: the body's raster lattice and its reciprocal as the float twin reads them (RdfGridLayout)
+            cb.SetComputeVectorParam(cs, IdSpacing, new Vector4(RdfGridLayout.SpacingF(Schedule), RdfGridLayout.InvSpacingF(Schedule), 0f, 0f));
             cb.SetComputeIntParam(cs, IdSteps, Schedule.Steps);
             cb.SetComputeFloatParam(cs, IdWindow, (float)Schedule.Window);
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
@@ -319,7 +322,7 @@ namespace ReDefinition.Atmospheres.Moisture
             if (s.Kind == RdfGridStepKind.Raster && s.UploadPack) Upload(s.RingSlot);
             cb.Clear();
             if (BeforeDispatch != null) BeforeDispatch(cb, s);
-            int key = RdfGrid.RingSlot(RdfGrid.KeyIndex(w.KeyUt), Sequencer.Ring.Size);
+            int key = RdfGrid.RingSlot(RdfGrid.KeyIndex(w.KeyUt, Schedule), Sequencer.Ring.Size);
             switch (s.Kind)
             {
                 case RdfGridStepKind.Raster:
@@ -353,8 +356,9 @@ namespace ReDefinition.Atmospheres.Moisture
                         listGeneration = generation;
                     }
                     BindCommon(kTrace);
-                    // the items come from the work list (its count by the indirect arguments), not from a first / count range
-                    SetDispatch(key, 0, 0, s.Budget);
+                    // GPF-1 item 1 (D-GF-33): one slice [First, First + Count) of the round's input work list (entries past the list's
+                    // count end at once on the GPU); the lists swap after the round's last slice
+                    SetDispatch(key, s.First, s.Count, s.Budget);
                     SetList(listIn, 1 - listIn);
                     cb.SetComputeBufferParam(cs, kTrace, IdStepBuf, steps);
                     cb.SetComputeBufferParam(cs, kTrace, IdRasterRead, raster);
@@ -365,13 +369,15 @@ namespace ReDefinition.Atmospheres.Moisture
                     cb.SetComputeBufferParam(cs, kTrace, IdListIn, lists[listIn]);
                     cb.SetComputeBufferParam(cs, kTrace, IdListOut, lists[1 - listIn]);
                     cb.SetComputeBufferParam(cs, kTrace, IdListCount, listCount);
-                    // only the active trajectories (the input list's count, by the indirect arguments)
-                    cb.DispatchCompute(cs, kTrace, listArgs, 0);
-                    // the next round's arguments from the output list's count; the input list's count := 0
-                    cb.SetComputeBufferParam(cs, kListArgs, IdListCount, listCount);
-                    cb.SetComputeBufferParam(cs, kListArgs, IdArgs, listArgs);
-                    cb.DispatchCompute(cs, kListArgs, 1, 1, 1);
-                    listIn = 1 - listIn;
+                    cb.DispatchCompute(cs, kTrace, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
+                    if (s.RoundEnd)
+                    {
+                        // the round is done: the input list's count := 0 (it is the next round's output); the output list is the next input
+                        cb.SetComputeBufferParam(cs, kListArgs, IdListCount, listCount);
+                        cb.SetComputeBufferParam(cs, kListArgs, IdArgs, listArgs);
+                        cb.DispatchCompute(cs, kListArgs, 1, 1, 1);
+                        listIn = 1 - listIn;
+                    }
                     break;
                 case RdfGridStepKind.Upsample:
                     BindCommon(kUp);

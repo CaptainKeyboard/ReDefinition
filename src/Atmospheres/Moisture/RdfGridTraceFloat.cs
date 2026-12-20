@@ -23,10 +23,14 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly float[] steps; // per step: dt, start offset
         private readonly int n;
         private readonly float window;
+        // G6: the raster lattice and its reciprocal (RdfGridLayout; the kernel's _GridSpacing)
+        private readonly float spacingF, invSpacingF;
 
         internal RdfGridTraceFloat(SkeletonBody skeletonBody, float[] bodyConstants, RdfSchedule sch, double keyUt, Func<long, RdfGridRaster> rasters)
         {
             body = skeletonBody;
+            spacingF = RdfGridLayout.SpacingF(sch);
+            invSpacingF = RdfGridLayout.InvSpacingF(sch);
             S = skeletonBody.Ref;
             b = bodyConstants;
             n = sch.Steps;
@@ -37,7 +41,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 steps[2 * j + 1] = sch.StartOffset[j];
             }
             window = (float)sch.Window;
-            long key = RdfGrid.KeyIndex(keyUt);
+            long key = RdfGrid.KeyIndex(keyUt, sch);
             byK = new RdfGridRaster[RdfGrid.RastersPerKeyframe(sch)];
             for (int k = 0; k < byK.Length; k++)
             {
@@ -194,7 +198,7 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             float lat, lon;
             LatLon(p, out lat, out lon);
-            float u = age * RdfGridLayout.InvSpacingF;
+            float u = age * invSpacingF;
             int kA = (int)Fm.Floor(u);
             float t = u - kA;
             V v = new V(0f, 0f, 0f);
@@ -206,7 +210,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 int k = kA + q;
                 float wt = q == 0 ? (t > 0f ? 1f - t : 1f) : t;
                 RdfGridRaster r = byK[k];
-                float shift = RdfGridLayout.SpacingF * k - age;
+                float shift = spacingF * k - age;
                 float wx, wy, wz, ww, zz;
                 r.SampleF(p.X, p.Y, p.Z, m, out wx, out wy, out wz, out ww, out zz);
                 v = v + new V(wx, wy, wz) * wt;
@@ -250,7 +254,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal bool Advance(ref State s, int m, int budget)
         {
             float R = b[0], Sv = b[2], St = b[3], tau = b[27], lattice = b[25];
-            float texelM = 0.5f * Fm.Pi * R / 256f;
+            // grid L0's texel, as the HLSL (RDF_CUBE_N); D-GF-33: was a literal 256f, which doubled the tolerance at grid L0 512
+            float texelM = 0.5f * Fm.Pi * R / ReDefinition.Atmospheres.BodyParameters.L0Cube.N;
             for (int it = 0; it < budget; it++)
             {
                 if (s.Phase == PhaseDone) return true;
@@ -404,10 +409,11 @@ namespace ReDefinition.Atmospheres.Moisture
         }
     }
 
-    // the time constants of the raster stage in float (the HLSL's GR_SPACING / GR_INV_SPACING: a multiply by the reciprocal in both)
+    // the time constants of the raster stage in float (the HLSL's _GridSpacing x / y: a multiply by the reciprocal in both); G6: the
+    // schedule's raster lattice (Kerbin 600 s), the reciprocal rounded once from double
     internal static class RdfGridLayout
     {
-        internal const float SpacingF = 600f;
-        internal const float InvSpacingF = (float)(1.0 / 600.0);
+        internal static float SpacingF(RdfSchedule sch) { return (float)RdfGrid.RasterSpacing(sch); }
+        internal static float InvSpacingF(RdfSchedule sch) { return (float)(1.0 / RdfGrid.RasterSpacing(sch)); }
     }
 }

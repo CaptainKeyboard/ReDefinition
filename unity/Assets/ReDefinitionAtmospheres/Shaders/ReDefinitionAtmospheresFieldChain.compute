@@ -1,0 +1,338 @@
+// GPF-1 item 2 THE WEATHER CHAIN'S BAKE (DESIGN-GPU-FIELD rev 2 3.1, 7.2; D-GF-17 the L0Cube frame). Host: src/Atmospheres/DensityField/
+// Chain/FieldChainGpu.cs. CPU twin (the oracle): FieldChainBake.cs (double, FieldI1Reader's O3 blend and L0CubeSampler's ghost reads).
+//   ChainBake  item = output texel (i, j) of a band of rows of face z of the chain's level 0 (_ChainGrid.y texels a side: N interior + 2 x gutter): the
+//              texel's direction on the face's equal-angle plane continued past the edges into the gutter (L0Cube frame: y the north pole,
+//              x lat 0 / lon 0, z lat 0 / lon +90), its latitude and longitude, and THE ADVECTED BLEND of the two packed keyframes
+//              (FieldChainState) at the weather UT (bidirectional motion-compensated interpolation, 7.2 = P2-v4 6's O3 rule):
+//                value = (1 - a) A(x - u_A dtA) + a B(x + u_B dtB), each keyframe's own pattern velocity (u_p, v_p) read at x, the offsets
+//              moved on the sphere (north / R in latitude, east / (R cos lat) in longitude). Every read is L0CubeSampler's bilinear (texel
+//              centres at integers; a neighbour beyond the face edge is the field at the ghost centre's true direction, read bilinearly on
+//              the face that holds it, clamped). Writes _ChainCover (Cu, deck, total cover, precip rate) and _ChainHeight PREMULTIPLIED by
+//              the amounts (Cu x Cu base, deck x deck base, deck x deck top body m, 0), both RGBAHalf.
+// THE LEVELS (l >= 0): the texture's mip chain by GenerateMips (2 x 2 box): amounts by the box mean; the premultiplied heights' box mean
+// over the amounts' box mean IS the amount-weighted mean height (D17), divided at the read (FieldChainRead; the type's base where the
+// amount is 0). (SM 5.0 has no typed UAV loads of half / 8-bit textures, so no compute mip pass reads a level.)
+// THE GUTTER: _ChainGrid.w texels a side at level 0, a power of two that halves with every level, so the texture coordinate of a direction
+// is the same at every level (hardware trilinear between levels reads one uv; DEVIATION from rev 2 3.1's "1-texel gutter per mip", which
+// a mip chain of one texture cannot hold). ARCS: RdfAtan2 only (shader lint).
+#pragma kernel ChainBake
+
+#include "RdfSkeleton.cginc"
+
+StructuredBuffer<uint4> _ChainA;
+StructuredBuffer<uint4> _ChainB;
+// x source face texels n (the packed keyframes' cube), y output texels a side at level 0, z output interior N, w output gutter at level 0
+int4 _ChainGrid;
+// x a = (t - t_A) / (t_B - t_A), y dtA = t - t_A (s), z dtB = t_B - t (s), w the body radius (m)
+float4 _ChainBlend;
+// x the face this dispatch bakes, y its first output row, z its rows (a band of the face per dispatch: the host's slices), w 0
+int4 _ChainFace;
+RWTexture2DArray<float4> _ChainCover;
+RWTexture2DArray<float4> _ChainHeight;
+
+// L0Cube's faces (twin L0Cube / L0CubeSampler Axis, E1, E2)
+static const float3 CH_N[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
+static const float3 CH_E1[6] = { float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0), float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0) };
+static const float3 CH_E2[6] = { float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1), float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0) };
+
+struct ChainTexel
+{
+    float cu, deck, total, cuBase, deckBase, deckTop, precip, up, vp;
+};
+
+float ChainHalf(uint bits)
+{
+    float v = f16tof32(bits & 0xffffu);
+    // a NaN or infinite half never enters the field (FieldChainState.Safe)
+    return (v == v && abs(v) < 65505.0) ? v : 0.0;
+}
+
+ChainTexel ChainUnpack(uint4 p)
+{
+    ChainTexel t;
+    t.cu = (float)(p.x & 0xffu) * 0.00392156886;
+    t.deck = (float)((p.x >> 8) & 0xffu) * 0.00392156886;
+    t.total = (float)((p.x >> 16) & 0xffu) * 0.00392156886;
+    t.cuBase = ChainHalf(p.y);
+    t.deckBase = ChainHalf(p.y >> 16);
+    t.deckTop = ChainHalf(p.z);
+    t.precip = ChainHalf(p.z >> 16);
+    t.up = ChainHalf(p.w);
+    t.vp = ChainHalf(p.w >> 16);
+    return t;
+}
+
+ChainTexel ChainLerp(ChainTexel a, ChainTexel b, float f)
+{
+    ChainTexel o;
+    o.cu = lerp(a.cu, b.cu, f);
+    o.deck = lerp(a.deck, b.deck, f);
+    o.total = lerp(a.total, b.total, f);
+    o.cuBase = lerp(a.cuBase, b.cuBase, f);
+    o.deckBase = lerp(a.deckBase, b.deckBase, f);
+    o.deckTop = lerp(a.deckTop, b.deckTop, f);
+    o.precip = lerp(a.precip, b.precip, f);
+    o.up = lerp(a.up, b.up, f);
+    o.vp = lerp(a.vp, b.vp, f);
+    return o;
+}
+
+// the face of a direction and its texel coordinates on an n^2 face (texel centres at integers; twin L0CubeSampler.Locate)
+void ChainLocate(float3 d, int n, out int face, out float gx, out float gy)
+{
+    float3 ad = abs(d);
+    if (ad.x >= ad.y && ad.x >= ad.z) face = d.x >= 0.0 ? 0 : 1;
+    else if (ad.y >= ad.z) face = d.y >= 0.0 ? 2 : 3;
+    else face = d.z >= 0.0 ? 4 : 5;
+    float dn = dot(d, CH_N[face]);
+    float a = dot(d, CH_E1[face]) / dn, b = dot(d, CH_E2[face]) / dn;
+    gx = (RdfAtan2(a, 1.0) * 4.0 / RDF_PI + 1.0) * 0.5 * n - 0.5;
+    gy = (RdfAtan2(b, 1.0) * 4.0 / RDF_PI + 1.0) * 0.5 * n - 0.5;
+}
+
+uint4 ChainRead(bool second, int face, int row, int col, int n)
+{
+    uint t = (uint)((face * n + row) * n + col);
+    return second ? _ChainB[t] : _ChainA[t];
+}
+
+// a texel of the source cube; beyond the face: the ghost centre's true direction read bilinearly (clamped) on the face that holds it
+ChainTexel ChainTexelAt(bool second, int face, int row, int col, int n)
+{
+    if (row >= 0 && row < n && col >= 0 && col < n) return ChainUnpack(ChainRead(second, face, row, col, n));
+    float a = tan(RDF_PI / 4.0 * ((col + 0.5) / n * 2.0 - 1.0)), b = tan(RDF_PI / 4.0 * ((row + 0.5) / n * 2.0 - 1.0));
+    float3 d = CH_N[face] + a * CH_E1[face] + b * CH_E2[face];
+    int f2;
+    float gx, gy;
+    ChainLocate(d, n, f2, gx, gy);
+    gx = clamp(gx, 0.0, n - 1.0);
+    gy = clamp(gy, 0.0, n - 1.0);
+    int i0 = min((int)floor(gx), n - 2), j0 = min((int)floor(gy), n - 2);
+    float fx = gx - i0, fy = gy - j0;
+    ChainTexel v00 = ChainUnpack(ChainRead(second, f2, j0, i0, n)), v10 = ChainUnpack(ChainRead(second, f2, j0, i0 + 1, n));
+    ChainTexel v01 = ChainUnpack(ChainRead(second, f2, j0 + 1, i0, n)), v11 = ChainUnpack(ChainRead(second, f2, j0 + 1, i0 + 1, n));
+    return ChainLerp(ChainLerp(v00, v10, fx), ChainLerp(v01, v11, fx), fy);
+}
+
+// the bilinear read of a keyframe at located texel coordinates (twin L0CubeSampler.BilinearDir). GPF-1 item 3 (D-GF-18 (2)): the 2 x 2
+// texels inside the face (all but the edge ring) are four direct loads; only a cell that reaches past the face takes the ghost reads.
+ChainTexel ChainSampleAt(bool second, int face, float gx, float gy, int n)
+{
+    int i0 = (int)floor(gx), j0 = (int)floor(gy);
+    float fx = gx - i0, fy = gy - j0;
+    ChainTexel v00, v10, v01, v11;
+    [branch]
+    if (i0 >= 0 && j0 >= 0 && i0 < n - 1 && j0 < n - 1)
+    {
+        uint t = (uint)((face * n + j0) * n + i0);
+        v00 = ChainUnpack(second ? _ChainB[t] : _ChainA[t]);
+        v10 = ChainUnpack(second ? _ChainB[t + 1] : _ChainA[t + 1]);
+        v01 = ChainUnpack(second ? _ChainB[t + n] : _ChainA[t + n]);
+        v11 = ChainUnpack(second ? _ChainB[t + n + 1] : _ChainA[t + n + 1]);
+    }
+    else
+    {
+        v00 = ChainTexelAt(second, face, j0, i0, n);
+        v10 = ChainTexelAt(second, face, j0, i0 + 1, n);
+        v01 = ChainTexelAt(second, face, j0 + 1, i0, n);
+        v11 = ChainTexelAt(second, face, j0 + 1, i0 + 1, n);
+    }
+    return ChainLerp(ChainLerp(v00, v10, fx), ChainLerp(v01, v11, fx), fy);
+}
+
+// the pattern velocity (u_p, v_p) alone at located texel coordinates (the same bilinear; only the w word unpacked on the fast path)
+float2 ChainVelocityAt(bool second, int face, float gx, float gy, int n)
+{
+    int i0 = (int)floor(gx), j0 = (int)floor(gy);
+    float fx = gx - i0, fy = gy - j0;
+    [branch]
+    if (i0 >= 0 && j0 >= 0 && i0 < n - 1 && j0 < n - 1)
+    {
+        uint t = (uint)((face * n + j0) * n + i0);
+        uint w00 = second ? _ChainB[t].w : _ChainA[t].w, w10 = second ? _ChainB[t + 1].w : _ChainA[t + 1].w;
+        uint w01 = second ? _ChainB[t + n].w : _ChainA[t + n].w, w11 = second ? _ChainB[t + n + 1].w : _ChainA[t + n + 1].w;
+        float2 v00 = float2(ChainHalf(w00), ChainHalf(w00 >> 16)), v10 = float2(ChainHalf(w10), ChainHalf(w10 >> 16));
+        float2 v01 = float2(ChainHalf(w01), ChainHalf(w01 >> 16)), v11 = float2(ChainHalf(w11), ChainHalf(w11 >> 16));
+        return lerp(lerp(v00, v10, fx), lerp(v01, v11, fx), fy);
+    }
+    ChainTexel s = ChainSampleAt(second, face, gx, gy, n);
+    return float2(s.up, s.vp);
+}
+
+// the unit direction of (lat, lon) rad (the twin's read direction; FieldChainBake.Read)
+float3 ChainDirOf(float lat, float lon)
+{
+    float sp, cp, sl, cl;
+    sincos(lat, sp, cp);
+    sincos(lon, sl, cl);
+    return float3(cp * cl, sp, cp * sl);
+}
+
+ChainTexel ChainSample(bool second, float3 d)
+{
+    int n = _ChainGrid.x;
+    int face;
+    float gx, gy;
+    ChainLocate(d, n, face, gx, gy);
+    return ChainSampleAt(second, face, gx, gy, n);
+}
+
+// keyframe k's value at (lat, lon) moved by its own pattern velocity uv over dt (s; FieldI1Reader.Shift); c = max(1e-6, cos lat)
+ChainTexel ChainShifted(bool second, float lat, float lon, float c, float2 uv, float dt)
+{
+    float r = _ChainBlend.w;
+    float lat2 = clamp(lat + uv.y * dt / r, -0.5 * RDF_PI, 0.5 * RDF_PI);
+    float lon2 = lon + uv.x * dt / (r * c);
+    float s2, c2, sl, cl;
+    sincos(lat2, s2, c2);
+    sincos(lon2, sl, cl);
+    return ChainSample(second, float3(c2 * cl, s2, c2 * sl));
+}
+
+[numthreads(8, 8, 1)]
+void ChainBake(uint3 id : SV_DispatchThreadID)
+{
+    int g = _ChainGrid.y;
+    // GPF-1 item 3 (D-GF-18 (2)) THE SLICE: rows _ChainFace.y .. _ChainFace.y + _ChainFace.z - 1 of the face (one band per dispatch)
+    uint row = id.y + (uint)_ChainFace.y;
+    if ((int)id.x >= g || (int)row >= g || (int)id.y >= _ChainFace.z) return;
+    int face = _ChainFace.x, nOut = _ChainGrid.z, gut = _ChainGrid.w, n = _ChainGrid.x;
+    uint3 at = uint3(id.x, row, (uint)face);
+    // the equal-angle coordinate of the output texel, continued into the gutter
+    float u = ((int)id.x - gut + 0.5) / nOut * 2.0 - 1.0, v = ((int)row - gut + 0.5) / nOut * 2.0 - 1.0;
+    float3 d = normalize(CH_N[face] + tan(RDF_PI / 4.0 * u) * CH_E1[face] + tan(RDF_PI / 4.0 * v) * CH_E2[face]);
+    float lat = RdfAtan2(d.y, sqrt(d.x * d.x + d.z * d.z)), lon = RdfAtan2(d.z, d.x);
+    // SHARED DIRECTION MATH: the texel's own place is located once and both keyframes' velocities are read there (the first read of
+    // FieldI1Reader.Shift; same direction for A and B), then each keyframe is read once at its shifted place
+    float3 dr = ChainDirOf(lat, lon);
+    int f0;
+    float gx, gy;
+    ChainLocate(dr, n, f0, gx, gy);
+    float2 uvA = ChainVelocityAt(false, f0, gx, gy, n), uvB = ChainVelocityAt(true, f0, gx, gy, n);
+    float c = max(1e-6, cos(lat));
+    ChainTexel a = ChainShifted(false, lat, lon, c, uvA, -_ChainBlend.y);
+    ChainTexel b = ChainShifted(true, lat, lon, c, uvB, _ChainBlend.z);
+    ChainTexel o = ChainLerp(a, b, _ChainBlend.x);
+    float cu = saturate(o.cu), deck = saturate(o.deck);
+    _ChainCover[at] = float4(cu, deck, saturate(o.total), max(o.precip, 0.0));
+    _ChainHeight[at] = float4(cu * o.cuBase, deck * o.deckBase, deck * o.deckTop, 0.0);
+}
+
+// GPF-1 item 4 (D-GF-20 (2)) THE LIFT PASS (twin Chain/FieldTerrainChain.cs BakeLift / LiftTexel): item = texel (i, row) of a band of rows of
+// face _LiftFace.x at level _LiftFace.w of the lift max chain, after the bake's mips: the largest lift of a type's material above its flat
+// slab top over the texel's 3 x 3 neighbours of that level (the baked cover / height, the terrain chain), then the max with the four
+// children of the level below (_LiftPrev: a copy of that level; a UAV mip cannot be read while another mip of it is written). Padded up
+// before the R16F store.
+// D-GF-28 THE UNION: the deltas' max / min run over TWO states, the bake's (_LiftCover / _LiftHeight) and the front it is mixed with
+// (_LiftCover2 / _LiftHeight2, the same pair on the first bake): a mix of the two (ChainMix) has its every delta between the two states'
+// (the cover-weighted mean of premultiplied heights), so this lift bounds every mix of the pair.
+#pragma kernel ChainLift
+
+Texture2DArray<float4> _LiftCover;
+Texture2DArray<float4> _LiftHeight;
+Texture2DArray<float4> _LiftCover2;
+Texture2DArray<float4> _LiftHeight2;
+Texture2DArray<float2> _LiftTerrain;
+Texture2DArray<float2> _LiftPrev;
+// x the lift, y THE TYPES' OFFSET SPREAD S (D-GF-28; the light volume's frame): max(dMax1 - dMin0, dMax0 - dMin1) over the same texels where
+// both types hold cloud: every read's delta_t - the cover-weighted frame offset (FieldFrameOffset) lies within +-S
+RWTexture2DArray<float2> _LiftOut;
+// x the face, y the band's first row, z its rows, w the level
+int4 _LiftFace;
+// x, y the types' TopM, z, w their slab tops TopM + BandM / 2 (m)
+float4 _LiftTop;
+// x, y the types' BaseM, z, w the H_b range (m)
+float4 _LiftBase;
+#define LIFT_PAD 1.001     // twin FieldTerrainChain.LiftPad
+#define LIFT_PAD_M 1.0     // twin FieldTerrainChain.LiftPadM
+
+float LiftType(float top, float hi, float dMax, float dMin, float heMax, float dlMax)
+{
+    float x = hi + dMin - heMax;
+    // b <= 1 for any cloud material (D-GF-29): a top below h_eff (x < 0) lies in rock (TtRock) or, where Delta >= H_b, TtInverse is the
+    // identity; the uncapped 1 - x / H_b put k20 59fcaa5f's largest lift at 31.8 km
+    float bTop = saturate(1.0 - x / (x >= 0.0 ? _LiftBase.w : _LiftBase.z));
+    float shift = dMax + max(0.0, dlMax) * bTop;
+    return shift > 0.0 ? (hi - top) + shift : 0.0;
+}
+
+// one state's texel into the deltas' max / min (twin FieldTerrainChain.LiftAdd)
+void LiftAdd(float4 c, float4 h, inout float dMax0, inout float dMin0, inout float dMax1, inout float dMin1)
+{
+    if (c.x > 0.0)
+    {
+        float d = h.x / c.x - _LiftBase.x;
+        dMax0 = max(dMax0, d);
+        dMin0 = min(dMin0, d);
+    }
+    if (c.y > 0.0)
+    {
+        float d = h.y / c.y - _LiftBase.y;
+        dMax1 = max(dMax1, d);
+        dMin1 = min(dMin1, d);
+    }
+}
+
+[numthreads(8, 8, 1)]
+void ChainLift(uint3 id : SV_DispatchThreadID)
+{
+    int l = _LiftFace.w, s = _ChainGrid.y >> l;
+    int row = (int)id.y + _LiftFace.y;
+    if ((int)id.x >= s || row >= s || (int)id.y >= _LiftFace.z) return;
+    int face = _LiftFace.x;
+    float heMax = -1e30, dlMax = -1e30;
+    float dMax0 = -1e30, dMin0 = 1e30, dMax1 = -1e30, dMin1 = 1e30;
+    for (int dj = -1; dj <= 1; dj++)
+    for (int di = -1; di <= 1; di++)
+    {
+        int4 at = int4(clamp((int)id.x + di, 0, s - 1), clamp(row + dj, 0, s - 1), face, l);
+        float2 t = _LiftTerrain.Load(at);
+        heMax = max(heMax, t.x);
+        dlMax = max(dlMax, t.y);
+        LiftAdd(_LiftCover.Load(at), _LiftHeight.Load(at), dMax0, dMin0, dMax1, dMin1);
+        LiftAdd(_LiftCover2.Load(at), _LiftHeight2.Load(at), dMax0, dMin0, dMax1, dMin1);
+    }
+    float lift = 0.0;
+    if (dMax0 > -1e29) lift = max(lift, LiftType(_LiftTop.x, _LiftTop.z, dMax0, dMin0, heMax, dlMax));
+    if (dMax1 > -1e29) lift = max(lift, LiftType(_LiftTop.y, _LiftTop.w, dMax1, dMin1, heMax, dlMax));
+    lift = lift > 0.0 ? lift * LIFT_PAD + LIFT_PAD_M : 0.0;
+    float spread = dMax0 > -1e29 && dMax1 > -1e29 ? max(0.0, max(dMax1 - dMin0, dMax0 - dMin1)) * LIFT_PAD + LIFT_PAD_M : 0.0;
+    float2 o = float2(lift, spread);
+    if (l > 0)
+    {
+        int2 c0 = int2(2 * (int)id.x, 2 * row);
+        o = max(o, max(max(_LiftPrev.Load(int4(c0, face, l - 1)), _LiftPrev.Load(int4(c0 + int2(1, 0), face, l - 1))),
+                       max(_LiftPrev.Load(int4(c0 + int2(0, 1), face, l - 1)), _LiftPrev.Load(int4(c0 + int2(1, 1), face, l - 1)))));
+    }
+    _LiftOut[uint3(id.x, (uint)row, (uint)face)] = o;
+}
+
+// D-GF-28 THE MIX (DESIGN-GPU-FIELD rev 3 7.2 "no step jumps"; twin FieldChainMix.Texel): item = texel (i, j, face) of level _MixLevel.x of
+// the shown pair: cover and premultiplied height = older + (newer - older) x _MixW.x, the two baked fronts (UTs t_o < t_n) at the
+// shown weather UT's weight w = (t - t_o) / (t_n - t_o). Every level from the fronts' own levels (the mix of box means is the box mean
+// of the mix up to half rounding). w = 0 / 1 gives a front bit for bit; older = newer gives it for every w.
+#pragma kernel ChainMix
+
+Texture2DArray<float4> _MixCoverO;
+Texture2DArray<float4> _MixHeightO;
+Texture2DArray<float4> _MixCoverN;
+Texture2DArray<float4> _MixHeightN;
+RWTexture2DArray<float4> _MixCover;
+RWTexture2DArray<float4> _MixHeight;
+// x the level, y the level's side
+int4 _MixLevel;
+// x w
+float4 _MixW;
+
+[numthreads(8, 8, 1)]
+void ChainMix(uint3 id : SV_DispatchThreadID)
+{
+    int l = _MixLevel.x, s = _MixLevel.y;
+    if ((int)id.x >= s || (int)id.y >= s) return;
+    float w = _MixW.x;
+    int4 at = int4(id.x, id.y, id.z, l);
+    float4 co = _MixCoverO.Load(at), ho = _MixHeightO.Load(at), cn = _MixCoverN.Load(at), hn = _MixHeightN.Load(at);
+    // the ends exact (a + (b - a) x 1 is not b in float)
+    _MixCover[id] = w <= 0.0 ? co : (w >= 1.0 ? cn : co + (cn - co) * w);
+    _MixHeight[id] = w <= 0.0 ? ho : (w >= 1.0 ? hn : ho + (hn - ho) * w);
+}

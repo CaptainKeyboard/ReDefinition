@@ -345,29 +345,6 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         }
 
         [TestMethod]
-        public void TheStagedUploadsRowSlicesCoverEveryRowInsideTheTexture()
-        {
-            // APPLY HITCH: the back set receives every row (no row left at its old value), no slice reaches outside the texture; at the
-            // 1 024^2 grid 16 slices per texture, so 16 + 16 + 1 (the lift) = 33 staging frames
-            foreach (int ny in new[] { 1, 7, 63, 64, 65, 127, 128, 1000, 1024, 1025 })
-            {
-                int rows = WeatherStageSlices.Rows(ny, FieldHostRenderer.StageRows);
-                int steps = WeatherStageSlices.Steps(ny, FieldHostRenderer.StageRows);
-                Assert.AreEqual((ny + rows - 1) / rows, steps, "ny " + ny);
-                var hit = new bool[ny];
-                for (int k = 0; k < steps; k++)
-                {
-                    int y = WeatherStageSlices.FirstRow(k, ny, FieldHostRenderer.StageRows);
-                    Assert.IsTrue(y >= 0 && y + rows <= ny, "ny " + ny + " step " + k);
-                    for (int r = y; r < y + rows; r++) hit[r] = true;
-                }
-                Assert.IsTrue(Array.TrueForAll(hit, h => h), "ny " + ny + ": every row staged");
-            }
-            Assert.AreEqual(16, WeatherStageSlices.Steps(1024, FieldHostRenderer.StageRows));
-            Assert.AreEqual(960, WeatherStageSlices.FirstRow(15, 1024, FieldHostRenderer.StageRows));
-        }
-
-        [TestMethod]
         public void NMaxIsTheOnlyTierKnobAndLowAndMediumAre192()
         {
             // D-FPS-2 (owner 2026-12-14): L4-6 N_max 192 at Medium; Auto read as Medium (TierRows.For); Low 192 too (Claude (D-FPS-4), not

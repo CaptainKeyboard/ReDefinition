@@ -6,6 +6,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.Moisture;
 using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.TimeBase;
 using ReDefinition.Tests.Atmospheres.BodyParameters;
 
 namespace ReDefinition.Tests.Atmospheres.MoistureTests
@@ -96,8 +97,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             double keyUt = 12445800;
             double gate = Env("P19_GATE", RdfReference.StepGate);
             float[] slots = new float[RdfPackLayout.SlotCount * RdfPackLayout.SlotFloats];
-            long key = RdfKeyframePlan.LatticeOf(keyUt);
-            foreach (int off in sch.Offsets()) RdfPack.PackSnapshot(body, sk.At((key - off) * RdfReference.LatticeSeconds), slots, RdfPackLayout.SlotOf(key - off) * RdfPackLayout.SlotFloats);
+            long key = WeatherLattice.Reference.PackIndexOf(keyUt);
+            foreach (int off in sch.Offsets()) RdfPack.PackSnapshot(body, sk.At((key - off) * WeatherLattice.Reference.PackSeconds), slots, RdfPackLayout.SlotOf(key - off) * RdfPackLayout.SlotFloats);
             var dbl = new SkeletonRdfField(sk, sch, keyUt, false);
             dbl.Prepare();
             var flt = new PackedRdfField(body, slots, RdfPack.Body(body), sch, key);
@@ -249,13 +250,12 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 int mt, mh, mc, mm;
                 bool of;
                 float[] slots = P19RdfTests.PackKeyframe(s, sch, keyUt, out mt, out mh, out mc, out mm, out of);
-                long key = RdfKeyframePlan.LatticeOf(keyUt);
+                long key = WeatherLattice.Reference.PackIndexOf(keyUt);
                 var dbl = new SkeletonRdfField(s, sch, keyUt, false);
                 dbl.Prepare();
                 var pf = new PackedRdfField(body, slots, bc, sch, key);
-                var flt = new RdfTraceFloat(body, slots, bc, sch, key);
+                // D-GF-38: the analytic float trace is gone; the double trace over the packed float field stays
                 int[] texels = Enumerable.Range(0, 600).Select(i => rng.Next(L0Cube.Count)).ToArray();
-                var dd = new double[texels.Length * 3];
                 var dh = new double[texels.Length * 3];
                 System.Threading.Tasks.Parallel.For(0, texels.Length, i =>
                 {
@@ -264,31 +264,23 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                     for (int m = 0; m < 3; m++)
                     {
                         double a = RdfTrace.Trace(dbl, sch, body.Sv, body.St, body.RadiusM, lat, lon, m).Rh;
-                        float ola, olo;
-                        int ex;
-                        dd[i * 3 + m] = Math.Abs(flt.Trace((float)lat, (float)lon, m, out ola, out olo, out ex) - a);
                         dh[i * 3 + m] = Math.Abs(RdfTrace.Trace(pf, sch, body.Sv, body.St, body.RadiusM, lat, lon, m).Rh - a);
                     }
                 });
-                Console.WriteLine("key UT " + keyUt + ": float trace max " + F(dd.Max()) + " (> 0.01: " + dd.Count(v => v > 0.01) + "), double trace over float field max "
-                                  + F(dh.Max()) + " (> 0.01: " + dh.Count(v => v > 0.01) + ")");
-                foreach (int k in Enumerable.Range(0, dd.Length).OrderByDescending(k => dd[k]).Take(worstN))
+                Console.WriteLine("key UT " + keyUt + ": double trace over float field max " + F(dh.Max()) + " (> 0.01: " + dh.Count(v => v > 0.01) + ")");
+                foreach (int k in Enumerable.Range(0, dh.Length).OrderByDescending(k => dh[k]).Take(worstN))
                 {
                     int i = k / 3, m = k % 3;
                     double lat, lon;
                     P19RdfTests.Arrival(texels[i], out lat, out lon);
                     var ld = new List<double[]>();
-                    var lf = new List<double[]>();
                     var lh = new List<double[]>();
                     RdfResult a = RdfTrace.Trace(dbl, sch, body.Sv, body.St, body.RadiusM, lat, lon, m, null, RdfReference.StepTolTexel, RdfReference.StepGate, ld);
                     RdfResult hres = RdfTrace.Trace(pf, sch, body.Sv, body.St, body.RadiusM, lat, lon, m, null, RdfReference.StepTolTexel, RdfReference.StepGate, lh);
-                    float ola, olo;
-                    int ex;
-                    float rf = flt.Trace((float)lat, (float)lon, m, out ola, out olo, out ex, lf);
                     Console.WriteLine(" ARRIVAL level " + m + " at " + F(lat * 180 / Math.PI, "0.000") + " / " + F(lon * 180 / Math.PI, "0.000") + ": RH double " + F(a.Rh, "0.0000")
-                                      + ", float " + F(rf, "0.0000") + ", double-over-float-field " + F(hres.Rh, "0.0000") + "; nodes " + ld.Count + " / " + lf.Count + " / " + lh.Count);
-                    // node comparison double vs double-over-float-field (same substeps unless a count flipped) and vs float
-                    foreach (var pair in new[] { new KeyValuePair<string, List<double[]>>("dbl-over-float", lh), new KeyValuePair<string, List<double[]>>("float", lf) })
+                                      + ", double-over-float-field " + F(hres.Rh, "0.0000") + "; nodes " + ld.Count + " / " + lh.Count);
+                    // node comparison double vs double-over-float-field (same substeps unless a count flipped)
+                    foreach (var pair in new[] { new KeyValuePair<string, List<double[]>>("dbl-over-float", lh) })
                     {
                         List<double[]> lo = pair.Value;
                         int n = Math.Min(ld.Count, lo.Count);
@@ -351,7 +343,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             float[] slots = P19RdfTests.PackKeyframe(s, sch, keyUt, out mt, out mh, out mc, out mm, out of);
             var dbl = new SkeletonRdfField(s, sch, keyUt, false);
             dbl.Prepare();
-            var pf = new PackedRdfField(body, slots, bc, sch, RdfKeyframePlan.LatticeOf(keyUt));
+            var pf = new PackedRdfField(body, slots, bc, sch, WeatherLattice.Reference.PackIndexOf(keyUt));
             var rng = new Random(3);
             object sc = dbl.NewScratch();
             foreach (double frac in new[] { 0.0, 0.5, 0.25, 0.1, 0.75 })
@@ -377,7 +369,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             // the keyframe's slots against a fresh pack of the double field's own snapshot per step start
             {
-                long key = RdfKeyframePlan.LatticeOf(keyUt);
+                long key = WeatherLattice.Reference.PackIndexOf(keyUt);
                 var fresh = new float[RdfPackLayout.SlotFloats];
                 var o2 = new SkeletonSample();
                 foreach (int j in new[] { 0, 5, 20, 40, 60, sch.Steps - 1 })
@@ -478,7 +470,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             r.Derive(sheet);
             var body = new SkeletonBody(sheet, 600000.0, 0.0, 9203544.6, 0x5EEDUL, r, true, Modularity.StockBodies.Weather("Kerbin"));
             var sk = new Skeleton(body);
-            double lat = Env("P19_LAT", 29.09) * Math.PI / 180.0, lon = Env("P19_LON", -16.00) * Math.PI / 180.0, ut = Math.Floor(Env("P19_UT", 13868400) / RdfReference.LatticeSeconds) * RdfReference.LatticeSeconds;
+            double lat = Env("P19_LAT", 29.09) * Math.PI / 180.0, lon = Env("P19_LON", -16.00) * Math.PI / 180.0, ut = Math.Floor(Env("P19_UT", 13868400) / WeatherLattice.Reference.PackSeconds) * WeatherLattice.Reference.PackSeconds;
             int m = (int)Env("P19_LEVEL", 0);
             RdfSchedule s1 = RdfSchedule.GridL0(body.St), s2 = s1.Halved(), s4 = s2.Halved();
             var runs = new[]

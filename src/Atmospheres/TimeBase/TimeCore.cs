@@ -83,6 +83,14 @@ namespace ReDefinition.Atmospheres.TimeBase
         private double menuSince = double.NaN;
         private readonly RateClassTracker classes = new RateClassTracker();
 
+        // G6: the lattice of the body whose weather is bound (its class table; the reference lattice until a body binds). Set by the field
+        // host at a bind; the next Update classes the rate on it.
+        internal WeatherLattice Lattice
+        {
+            get { return classes.Lattice; }
+            set { classes.Lattice = value ?? WeatherLattice.Reference; }
+        }
+
         // Frames whose fixed steps ran with no step hook called (the hook lost with a scene's TimingManager): the time is taken over from
         // KSP's UT without a cut. Counted for the K5 rows.
         internal int UnhookedFrames { get; private set; }

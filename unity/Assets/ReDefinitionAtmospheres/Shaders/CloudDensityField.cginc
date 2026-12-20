@@ -79,191 +79,310 @@ float3 FieldLocalDir(float3 d)
     return float3(dot(d, _MarchPlaceE.xyz), dot(d, _MarchPlaceN.xyz), dot(d, _MarchPlaceU.xyz));
 }
 
-// GF3 THE COARSE FAR LEVEL (global-feed DESIGN 2.4; twin src/Atmospheres/DensityField/I1Input/FieldCoarseCube.cs): the same blended I1
-// on a cube of 6 equal-angle faces in the body frame, each face with a 1-texel gutter evaluated at its own direction (F9), so one bilinear
-// read is seamless. The chart is read inside its rect less a rim of _FsCoarse.y m, the cube outside, linearly blended in the rim
-// (FieldCoarseWeight); _FsCoarse.x 0: the chart alone (the clamped edge texels beyond it, as before GF3). The game host only; the CPU
-// field twin (DensityFieldSlice) has no far level.
-Texture2DArray<float4> _FsCoarseMap;     // RGBA8: Cu, deck, 128, 128
-Texture2DArray<float4> _FsCoarseVert;    // RGBAHalf: delta_0, delta_1, h_eff, Delta
-float4 _FsCoarse;                        // x 1 = on, y the rim (m), z N (face texels), w G = N + 2
-// GF-PKG-2 item 3 THE W-STATE BLEND (FieldHostRenderer's coarse section): the cube shown before the last state change and the weight of the
-// current field against it; y 1 = the old cube is drawn: covers and vertical channels are lerp(old cube, current field, x) everywhere
-Texture2DArray<float4> _FsCoarseMapOld;
-Texture2DArray<float4> _FsCoarseVertOld;
-float4 _FsCoarseBlend;                   // x the current field's weight (1: no blend), y 1 = blending
+// GPF-1 item 3 (b) THE WEATHER CHAIN READ (DESIGN-GPU-FIELD rev 3 3.1 / 3.3; D-GF-19; twin src/Atmospheres/DensityField/Chain/
+// FieldChainRead.cs): the covers and the types' base offsets come from the chain (FieldChainGpu: levels l >= 0 of the L0Cube faces, one
+// Texture2DArray pair with a gutter that halves per level, so one uv holds at every level) at the sample's body direction and the level
+// lambda = clamp(log2(8 wF / L0 texel), 0, Levels - 1), one hardware trilinear read per texture. The chart point (a, e, pz along the
+// place frame's Meridian / East / Pole) goes into the L0 frame by the rows _FsChainM0..2 (valid for the geographic and the anchor chart).
+// Heights are premultiplied by their amounts: delta_t = height_t / amount_t - BaseM_t (0 where the amount is 0), a convex combination of
+// the texels' own deltas, so the per-texel delta range bounds it. _FsChain.x 0 (no bake yet): no weather (covers 0).
+Texture2DArray<float4> _FsChainCover;    // RGBAHalf: Cu amount, deck amount, total cover, precip rate
+Texture2DArray<float4> _FsChainHeight;   // RGBAHalf: Cu amount x Cu base, deck amount x deck base, deck amount x deck top, 0 (body m)
+float4 _FsChain;                         // x 1 = bound, y N (level-0 interior texels a side), z levels, w 8 / L0 texel (1/m)
+float4 _FsChainSize;                     // x level-0 texels a side (gutter included), y level-0 gutter, z the level-0 texel's lower-bound
+                                         // length (m: R (pi / 2) / N x 0.7071), w R (m)
+float4 _FsChainM0, _FsChainM1, _FsChainM2;   // xyz the L0 frame's rows over (a, e, pz); w: R cos lat0, R, lat0 (the chart's own numbers,
+                                             // MarchConstants.PlaceLat's; the chain read does not depend on the march's uniforms)
+float4 _FsChainBase;                     // x, y the types' BaseM (m)
+Texture2DArray<float2> _FsChainTerrain;  // GPF-1 item 4: RGHalf h_eff, Delta (the terrain chain, FieldVertAt)
+float4 _FsTerrainInfo;                   // x on, y H_b (m), z the chart Jacobian on, w the largest lift (m)
+SamplerState fs_trilinear_clamp_sampler;
+#define FS_CHAIN_PROBE_M 100.0           // the ray's uv velocity from uv(p), uv(p + 100 m v) (twin FieldChainRead.ProbeM)
+#define FS_CHAIN_COVER_MIN 0.00196078    // half of 1 / 255 (twin FieldChainRead.CoverMin)
 
-bool FieldCoarseBlending()
-{
-    return _FsCoarse.x > 0.5 && _FsCoarseBlend.y > 0.5 && _FsCoarseBlend.x < 1.0;
-}
-
-// the cube's weight at chart point xy: 0 inside the rect less the rim, 1 outside the rect, linear in the distance to the rect's edge
-float FieldCoarseWeight(float2 xy)
-{
-    float2 size = 1.0 / _FsMapRect.zw;
-    float2 lo = xy - _FsMapRect.xy, hi = _FsMapRect.xy + size - xy;
-    float edge = min(min(lo.x, hi.x), min(lo.y, hi.y));
-    return saturate(1.0 - edge / max(_FsCoarse.y, 1.0));
-}
-
-// The body-frame direction of chart point xy (the chart's inverse: longitude x / (R cos lat0), latitude lat0 + y / R in the chart's
-// own frame; twin PlaceFrame.Inverse).
-float3 FieldChartDir(float2 xy)
+// the L0-frame direction of chart point xy (the chart's inverse, twin PlaceFrame.Inverse, then the rows)
+float3 FieldChainDir(float2 xy)
 {
     float sl, cl, sp, cp;
-    sincos(xy.x / max(_MarchPlaceLat.y, 1.0), sl, cl);
-    sincos(_MarchPlaceLat.x + xy.y / max(_MarchPlaceLat.z, 1.0), sp, cp);
-    return cp * (cl * _MarchPlaceA.xyz + sl * _MarchPlaceE.xyz) + sp * _MarchPlaceP.xyz;
+    sincos(xy.x / max(_FsChainM0.w, 1.0), sl, cl);
+    sincos(_FsChainM2.w + xy.y / max(_FsChainM1.w, 1.0), sp, cp);
+    float3 aep = float3(cp * cl, cp * sl, sp);
+    return float3(dot(_FsChainM0.xyz, aep), dot(_FsChainM1.xyz, aep), dot(_FsChainM2.xyz, aep));
 }
 
-// The cube's texture coordinates (u, v over the G texels, the slice) of a body-frame direction (twin FieldCoarseCube.Uv).
-float3 FieldCoarseUvw(float3 d)
+// the face of an L0-frame direction and its equal-angle coordinates in [-1, 1] (twin L0CubeSampler.Locate; L0Cube's faces)
+float2 FieldChainFace(float3 d, out float face)
 {
     float3 ad = abs(d);
-    float face, dn;
+    float dn;
     float2 ab;
     if (ad.x >= ad.y && ad.x >= ad.z)
     {
         face = d.x >= 0.0 ? 0.0 : 1.0;
         dn = ad.x;
-        ab = d.x >= 0.0 ? float2(d.y, d.z) : float2(-d.y, d.z);
+        ab = d.x >= 0.0 ? float2(-d.z, d.y) : float2(d.z, d.y);
     }
     else if (ad.y >= ad.z)
     {
         face = d.y >= 0.0 ? 2.0 : 3.0;
         dn = ad.y;
-        ab = d.y >= 0.0 ? float2(-d.x, d.z) : float2(d.x, d.z);
+        ab = d.y >= 0.0 ? float2(d.x, -d.z) : float2(d.x, d.z);
     }
     else
     {
         face = d.z >= 0.0 ? 4.0 : 5.0;
         dn = ad.z;
-        ab = d.z >= 0.0 ? float2(d.y, -d.x) : float2(d.y, d.x);
+        ab = d.z >= 0.0 ? float2(d.x, d.y) : float2(-d.x, d.y);
     }
-    float2 u = atan(ab / max(dn, 1e-6)) * (4.0 / FS_PI);
-    return float3(((u + 1.0) * 0.5 * _FsCoarse.z + 1.0) / _FsCoarse.w, face);
+    return atan(ab / max(dn, 1e-6)) * (4.0 / FS_PI);
 }
 
-// The map read: one hardware bilinear read; the twin emulates the hardware's 8-bit filter weights for parity
-// (DensityFieldSlice.SetFilterEmulation(8)). GF3: blended into the coarse level outside the chart.
-float4 FieldMap(float2 xy)
+// the chain's texture coordinates (u, v over the whole level, gutter included; the slice) of chart point xy (twin FieldChainBake.Uv)
+float3 FieldChainUvw(float2 xy)
 {
-    float4 m = _FsMap.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
+    float face;
+    float2 u = FieldChainFace(FieldChainDir(xy), face);
+    return float3((_FsChainSize.y + (u + 1.0) * 0.5 * _FsChain.y) / _FsChainSize.x, face);
+}
+
+// the level of footprint wF (m)
+float FieldChainLambda(float wF)
+{
+    return clamp(log2(max(wF * _FsChain.w, 1e-6)), 0.0, _FsChain.z - 1.0);
+}
+
+// D-GF-34 the BRILINEAR read level (twin FieldChainRead.ReadLevel): one level except in a band of FS_CHAIN_BRILINEAR_BAND levels
+// around the half step, where the two levels blend; inside floor .. ceil of lambda (the bound's levels hold)
+#define FS_CHAIN_BRILINEAR_BAND 0.25
+float FieldChainReadLevel(float lam)
+{
+    float f = floor(lam);
+    return f + saturate((lam - f - 0.5) / FS_CHAIN_BRILINEAR_BAND + 0.5);
+}
+
+// the weather at chart point xy and footprint wF: Cu cover, deck cover, delta_0, delta_1 (twin FieldChainRead.Sample)
+float4 FieldWeatherAt(float3 uvw, float wF)
+{
+    float4 r = 0.0;
     [branch]
-    if (_FsCoarse.x > 0.5)
+    if (_FsChain.x > 0.5)
     {
-        float wc = FieldCoarseWeight(xy);
-        bool blend = FieldCoarseBlending();
+        float l = FieldChainReadLevel(FieldChainLambda(wF));
+        float4 c = _FsChainCover.SampleLevel(fs_trilinear_clamp_sampler, uvw, l);
+        // the heights only where a type has an amount (the deltas are 0 elsewhere: the same result without the second read)
+        float4 h = 0.0;
         [branch]
-        if (wc > 0.0 || blend)
+        if (c.x > 0.0 || c.y > 0.0) h = _FsChainHeight.SampleLevel(fs_trilinear_clamp_sampler, uvw, l);
+        // a cover below half the state's 8-bit step is the trilinear tail of an empty texel: 0 (FS_CHAIN_COVER_MIN)
+        float2 a = saturate(c.xy);
+        a = a < FS_CHAIN_COVER_MIN ? 0.0 : a;
+        r = float4(a, c.x > 0.0 ? h.x / c.x - _FsChainBase.x : 0.0, c.y > 0.0 ? h.y / c.y - _FsChainBase.y : 0.0);
+    }
+    return r;
+}
+
+float4 FieldWeather(float2 xy, float wF)
+{
+    return FieldWeatherAt(FieldChainUvw(xy), wF);
+}
+
+// THE CHAIN CELL'S BOUNDS (empty-cell skip and slab ranges; twin FieldChainRead.Bound): every level a march sample within FS_EMPTY_CLEAR_MAX_M
+// of the ray can read (floor(lambda(wF)) .. ceil(lambda(wF + dw/dt x the cap))), at each the four texels of the bilinear cell around the
+// sample (4 loads; SM5 Gather has no mip): the covers' min / max per type, the deltas' min / max over the texels with amount > 0 (lo 1e30,
+// hi -1e30 where none), and the distance (m, a lower bound) the sample can move before it leaves any of those cells or its face.
+struct FsChainBound
+{
+    float2 hi, lo;      // Cu, deck cover
+    float2 dLo, dHi;    // delta_0, delta_1
+    float edge;         // m
+    float2 l;           // the first and last level
+    float2 tLo, tHi;    // GPF-1 item 4: the terrain chain's h_eff, Delta over the same texels (twin FieldTerrainChain.Range)
+};
+
+FsChainBound FieldChainBound(float3 uvw, float wF, float wFar)
+{
+    FsChainBound b;
+    b.hi = 0.0;
+    b.lo = 0.0;
+    b.dLo = 1e30;
+    b.dHi = -1e30;
+    b.edge = 1e4;   // no chain bound: no weather, the empty cell's clear cap (FS_EMPTY_CLEAR_MAX_M)
+    b.l = 0.0;
+    b.tLo = 1e30;
+    b.tHi = -1e30;
+    [branch]
+    if (_FsChain.x > 0.5)
+    {
+        int l0 = (int)floor(FieldChainLambda(wF)), l1 = (int)ceil(FieldChainLambda(wFar));
+        b.l = float2(l0, l1);
+        b.lo = 1.0;
+        // the face: the read leaves this face's texels where the direction changes face
+        float2 pos0 = uvw.xy * _FsChainSize.x - _FsChainSize.y;
+        float2 fd = min(pos0, _FsChain.y - pos0);
+        b.edge = max(min(fd.x, fd.y), 0.0) * _FsChainSize.z;
+        [loop]
+        for (int l = l0; l <= l1; l++)
         {
-            float3 uvw = FieldCoarseUvw(FieldChartDir(xy));
-            if (wc > 0.0) m = lerp(m, _FsCoarseMap.SampleLevel(fs_linear_clamp_sampler, uvw, 0), wc);
-            // GF-PKG-2 item 3: the covers from the old cube toward the current field (the warp channels stay the current ones)
-            if (blend) m.xy = lerp(_FsCoarseMapOld.SampleLevel(fs_linear_clamp_sampler, uvw, 0).xy, m.xy, _FsCoarseBlend.x);
+            float s = _FsChainSize.x / (float)(1 << l);
+            float2 g = uvw.xy * s - 0.5;
+            int2 i0 = (int2)floor(g);
+            float2 f = g - (float2)i0;
+            b.edge = min(b.edge, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * _FsChainSize.z * (float)(1 << l));
+            // level 0 (every flight view's samples nearer than ~430 km): the same four texels by four gathers instead of eight loads
+            // (SM5 gathers read mip 0 only); the texel order is the same in every gather, so cover and height stay paired
+            float4 g0x = 0.0, g0y = 0.0, g1x = 0.0, g1y = 0.0, g2x = 0.0, g2y = 0.0;
+            [branch]
+            if (l == 0)
+            {
+                float3 at0 = float3(((float2)i0 + 1.0) / _FsChainSize.x, uvw.z);
+                g0x = _FsChainCover.GatherRed(fs_point_clamp_sampler, at0);
+                g0y = _FsChainCover.GatherGreen(fs_point_clamp_sampler, at0);
+                g1x = _FsChainHeight.GatherRed(fs_point_clamp_sampler, at0);
+                g1y = _FsChainHeight.GatherGreen(fs_point_clamp_sampler, at0);
+                g2x = _FsChainTerrain.GatherRed(fs_point_clamp_sampler, at0);
+                g2y = _FsChainTerrain.GatherGreen(fs_point_clamp_sampler, at0);
+            }
+            [unroll]
+            for (int k = 0; k < 4; k++)
+            {
+                float4 c, h;
+                float2 tr;
+                [branch]
+                if (l == 0)
+                {
+                    c = float4(g0x[k], g0y[k], 0.0, 0.0);
+                    h = float4(g1x[k], g1y[k], 0.0, 0.0);
+                    tr = float2(g2x[k], g2y[k]);
+                }
+                else
+                {
+                    int4 at = int4(i0.x + (k & 1), i0.y + (k >> 1), (int)uvw.z, l);
+                    c = _FsChainCover.Load(at);
+                    h = _FsChainHeight.Load(at);
+                    tr = _FsChainTerrain.Load(at);
+                }
+                b.tLo = min(b.tLo, tr);
+                b.tHi = max(b.tHi, tr);
+                float2 a = saturate(c.xy);
+                b.hi = max(b.hi, a);
+                b.lo = min(b.lo, a);
+                if (c.x > 0.0)
+                {
+                    float d = h.x / c.x - _FsChainBase.x;
+                    b.dLo.x = min(b.dLo.x, d);
+                    b.dHi.x = max(b.dHi.x, d);
+                }
+                if (c.y > 0.0)
+                {
+                    float d = h.y / c.y - _FsChainBase.y;
+                    b.dLo.y = min(b.dLo.y, d);
+                    b.dHi.y = max(b.dHi.y, d);
+                }
+            }
         }
     }
-    return m;
+    return b;
 }
 
-// GF3 (D-GF-1 F9) THE NOISE'S FOOTPRINT BEYOND THE CHART: the chart's x is compressed by cos(lat) / cos(lat0) away from its equator
-// (the noise is read in chart metres), so where the coarse level draws the footprint grows by that Jacobian (weighted by the cube's
-// weight: inside the chart as before).
-float FieldCoarseFoot(float2 xy, float w)
+// GPF-1 item 4 THE TERRAIN CHAIN (twin Chain/FieldTerrainChain.cs; DESIGN-GPU-FIELD rev 3 3.1): h_eff and Delta = h_real - h_eff (RGHalf) on
+// the weather chain's layout (the same uvw at every level), box mips, read like the weather (trilinear at lambda). _FsTerrainInfo: x 1 =
+// on (0: the flat field of FS1-FS20, no read, ground _FqVertical.y), y the blend depth H_b (m), z 1 = the noise footprint's chart Jacobian
+// beyond the chart's rect (the game host; FieldChartFoot), w the largest lift of the lift max chain (m; FieldShellLift's extended sphere).
+// (_FsChainTerrain and _FsTerrainInfo are declared with the weather chain above: FieldChainBound reads the terrain's ranges.)
+#define FS_CHART_RIM_M 32000.0           // the rim inside the chart's rect over which the Jacobian ramps in (GF3's coarse rim)
+
+// GF3 (D-GF-1 F9) THE NOISE'S FOOTPRINT BEYOND THE CHART: the chart's x is compressed by cos(lat) / cos(lat0) away from its equator (the
+// noise is read in chart metres), so beyond the chart's rect (ramped in over FS_CHART_RIM_M inside it) the footprint grows by that Jacobian.
+// GPF-1: the weather and the terrain come from the chains everywhere; the noise stays in the chart until GPF-2.
+float FieldChartFoot(float2 xy, float w)
 {
     [branch]
-    if (_FsCoarse.x > 0.5)
+    if (_FsTerrainInfo.z > 0.5)
     {
-        float wc = FieldCoarseWeight(xy);
+        float2 size = 1.0 / _FsMapRect.zw;
+        float2 lo = xy - _FsMapRect.xy, hi = _FsMapRect.xy + size - xy;
+        float wc = saturate(1.0 - min(min(lo.x, hi.x), min(lo.y, hi.y)) / FS_CHART_RIM_M);
         float j = _MarchPlaceLat.y / max(_MarchPlaceLat.z * cos(_MarchPlaceLat.x + xy.y / max(_MarchPlaceLat.z, 1.0)), 1e-3 * _MarchPlaceLat.z);
         w *= lerp(1.0, max(j, 1.0), wc);
     }
     return w;
 }
 
-// S0 P17 THE VERTICAL MAP (twin src/Atmospheres/DensityField/FieldVerticalMap.cs; S0-PLAN P17): on the weather map's grid (_FsMapRect),
-// RGBAHalf (delta_0, delta_1: the types' base offsets; h_eff; Delta = h_real - h_eff), bilinear; _FsVertInfo x = 1 on (0: the flat field
-// of FS1-FS20, no read), y the blend depth H_b (m). Off: (0, 0, ground, 0), the identity.
-Texture2D<float4> _FsVert;
-float4 _FsVertInfo;
-
-float4 FieldVert(float2 xy)
+// S0 P17 THE VERTICAL CHANNELS (twin FieldVerticalMap / FieldTerrainChain.Sample; S0-PLAN P17) at chain point uvw and footprint wF with the
+// weather's deltas dl: (delta_0, delta_1, h_eff, Delta), the terrain chain read at lambda(wF) (GPF-1 item 4); off: (0, 0, ground, 0), the
+// identity.
+float4 FieldVertAt(float3 uvw, float wF, float2 dl)
 {
     float4 v = float4(0.0, 0.0, _FqVertical.y, 0.0);
     [branch]
-    if (_FsVertInfo.x > 0.5)
+    if (_FsTerrainInfo.x > 0.5)
     {
-        v = _FsVert.SampleLevel(fs_linear_clamp_sampler, (xy - _FsMapRect.xy) * _FsMapRect.zw, 0);
-        // GF3: blended into the coarse level's vertical channels outside the chart
-        [branch]
-        if (_FsCoarse.x > 0.5)
-        {
-            float wc = FieldCoarseWeight(xy);
-            bool blend = FieldCoarseBlending();
-            [branch]
-            if (wc > 0.0 || blend)
-            {
-                float3 uvw = FieldCoarseUvw(FieldChartDir(xy));
-                if (wc > 0.0) v = lerp(v, _FsCoarseVert.SampleLevel(fs_linear_clamp_sampler, uvw, 0), wc);
-                // GF-PKG-2 item 3: the W-state blend of the weather's vertical channels only (check F2: delta_0, delta_1; h_eff and Delta
-                // are terrain, the same in both states, and keep the chart's own texels)
-                if (blend) v.xy = lerp(_FsCoarseVertOld.SampleLevel(fs_linear_clamp_sampler, uvw, 0).xy, v.xy, _FsCoarseBlend.x);
-            }
-        }
+        v.zw = _FsChainTerrain.SampleLevel(fs_trilinear_clamp_sampler, uvw, FieldChainReadLevel(FieldChainLambda(wF)));
+        v.xy = dl;
     }
     return v;
 }
 
-// S0 P17 (P17-CHECK C1) THE LIFT TILES (twin FieldVerticalMap.PrepareLift / LiftAt; FieldRayMarch.ShellLift): _FsLift (RFloat, point
-// Load) holds per tile of _FsLiftInfo.x m (from the map's origin) the largest lift of the layer above its flat slab, dilated over the 3 x 3
-// neighbour tiles; _FsLiftInfo yz the tile counts, w the largest lift (0: no lift anywhere).
-Texture2D<float> _FsLift;
-float4 _FsLiftInfo;
+// GPF-1 item 4 THE LIFT MAX CHAIN (twin FieldTerrainChain.LiftBlock; D-GF-20 (2)): per texel of every level the largest lift of a type's
+// cloud material above its flat slab top that a read at that level or finer can give in the texel's area (R16F, written by the chain's
+// lift pass after every bake). The 2 x 2 texels at level l around uvw bound the lift of every point within marginM (m at R, a lower bound:
+// the point's distance to the block's edge, at least half a level-l texel, x the face-and-gutter metric FS_LIFT_METRIC).
+Texture2DArray<float> _FsChainLift;
 #define FS_LIFT_WALK 32                  // twin FieldRayMarch.LiftWalk
+#define FS_LIFT_STEP_LEVEL 2             // the in-march lift step's coarsest-of level (twin DensityFieldSlice.LiftStepLevel)
+#define FS_LIFT_METRIC 0.785642          // twin FieldTerrainChain.WalkMetric: 0.5555 / 0.7071 on _FsChainSize.z
 
-// GF-PKG-2 item 1 THE FAR LEVEL'S LIFT (twin FieldCoarseCube.PrepareLift; D-GF-3's recorded defect): _FsCoarseLift.x the cube's largest
-// lift (m), the lift of every point the cube draws (FieldCoarseWeight > 0; the chart's tiles clamp to its edge and say nothing there), so
-// the march segment beyond the chart reaches the raised cloud's top instead of cutting it at the flat shell
-float4 _FsCoarseLift;
-
-float FieldLiftAt(float2 xy)
+float FieldLiftBlock(float3 uvw, int l, out float marginM)
 {
-    int2 n = int2(_FsLiftInfo.yz + 0.5);
-    int2 tc = clamp((int2)floor((xy - _FsMapRect.xy) / _FsLiftInfo.x), int2(0, 0), n - 1);
-    float l = _FsLiftInfo.w > 0.0 ? _FsLift.Load(int3(tc, 0)) : 0.0;
-    [branch]
-    if (_FsCoarse.x > 0.5 && _FsCoarseLift.x > 0.0 && (FieldCoarseWeight(xy) > 0.0 || FieldCoarseBlending())) l = max(l, _FsCoarseLift.x);
-    return l;
+    int s = (int)_FsChainSize.x >> l;
+    float2 g = uvw.xy * (float)s - 0.5;
+    int2 i0 = (int2)floor(g);
+    float2 f = g - (float2)i0;
+    float m = 0.0;
+    [unroll]
+    for (int k = 0; k < 4; k++)
+        m = max(m, _FsChainLift.Load(int4(clamp(i0 + int2(k & 1, k >> 1), int2(0, 0), int2(s - 1, s - 1)), (int)uvw.z, l)));
+    float2 t = min(f + 0.5, 1.5 - f);
+    marginM = min(t.x, t.y) * (float)(1 << l) * (_FsChainSize.z * FS_LIFT_METRIC);
+    return m;
 }
 
-// the largest lift anywhere (the chart's tiles, the far level's)
+// the largest lift anywhere (0: none, or no chain / terrain)
 float FieldLiftMax()
 {
-    return max(_FsLiftInfo.w, _FsCoarse.x > 0.5 ? _FsCoarseLift.x : 0.0);
+    return _FsTerrainInfo.x > 0.5 && _FsChain.x > 0.5 ? _FsTerrainInfo.w : 0.0;
+}
+
+// the walk's level (twin FieldRayMarch.LiftLevel): the coarsest of the level whose half texel covers remM in the walk's remaining stretches
+// and ceil(lambda) at the walk's far end (a level-L texel bounds the reads at every level <= L)
+int FieldLiftLevel(float remM, int left, float lamFar)
+{
+    float need = remM / (max((float)left, 1.0) * 0.5 * _FsChainSize.z * FS_LIFT_METRIC);
+    int l = need > 1.0 ? (int)ceil(log2(need)) : 0;
+    return clamp(max(l, (int)ceil(lamFar)), 0, (int)_FsChain.z - 1);
 }
 
 // THE MARCH SEGMENT OVER LIFTED TILES (twin FieldRayMarch.ShellLift): the march shell stays the flat layer's (a0, a1 its top sphere's
 // roots; hitFlat whether the ray meets it). With the map on and a lift somewhere, the ray's first entry is searched from the extended top
-// sphere (flat top + the largest lift) forward to the flat entry, in stretches of half a lift tile (horizontal, the chart's rate at the
-// stretch start), each against the top sphere raised by the dilated lift at the stretch start; the last exit backward from the extended
-// exit to the flat exit the same way. A ray that meets no lifted tile keeps a0 / a1 bit for bit (sea views march as before); the walk's cap
-// takes the extended sphere's roots (conservative). Returns whether the ray has a segment.
+// sphere (flat top + the largest lift) forward to the flat entry, in stretches (GPF-1 item 4: the lift max chain's 2 x 2 block at the walk's
+// level, FieldLiftLevel; a stretch of marginM ray metres moves the point by at most marginM at R), each against the top sphere raised by
+// the block's lift; the last exit backward from the extended exit to the flat exit the same way. A ray that meets no lift keeps a0 / a1 bit
+// for bit (sea views march as before); the walk's cap takes the extended sphere's roots (conservative). Returns whether the ray has a segment.
 bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out float e0, out float e1)
 {
     e0 = a0;
     e1 = a1;
     [branch]
-    if (!(_FsVertInfo.x > 0.5) || !(FieldLiftMax() > 0.0)) return hitFlat;
+    if (!(FieldLiftMax() > 0.0)) return hitFlat;
     float r = _MarchShellR.x, c = _MarchShellC.x, lm = FieldLiftMax();
     float x0, x1;
     if (!MarchSphere(d, b, r + lm, c - lm * (2.0 * r + lm), x0, x1) || x1 < 0.0) return hitFlat;
     bool flatOk = hitFlat && a1 >= 0.0;
-    float half = 0.5 * _FsLiftInfo.x;
     // entry
     float stop = flatOk ? max(a0, 0.0) : x1;
     float t = max(x0, 0.0), ent = stop;
     bool done = false, any = flatOk;
+    float lamFar = FieldChainLambda(FieldChartFoot(FieldChart(stop, d, b).xy, MarchFootprint(stop)));
     [loop]
     for (int i = 0; i < FS_LIFT_WALK; i++)
     {
@@ -272,9 +391,9 @@ bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out flo
             done = true;
             break;
         }
-        float2 p0 = FieldChart(t, d, b).xy, p1 = FieldChart(t + 100.0, d, b).xy;
-        float tn = min(t + half / max(length(p1 - p0) * 0.01, 1e-4), stop);
-        float l = FieldLiftAt(p0);
+        float mg;
+        float l = FieldLiftBlock(FieldChainUvw(FieldChart(t, d, b).xy), FieldLiftLevel(stop - t, FS_LIFT_WALK - i, lamFar), mg);
+        float tn = min(t + mg, stop);
         float s0, s1;
         if (l > 0.0 && MarchSphere(d, b, r + l, c - l * (2.0 * r + l), s0, s1) && s1 >= t && s0 <= tn)
         {
@@ -297,6 +416,7 @@ bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out flo
     float ext = stopB;
     t = x1;
     done = false;
+    lamFar = FieldChainLambda(FieldChartFoot(FieldChart(x1, d, b).xy, MarchFootprint(x1)));
     [loop]
     for (int j = 0; j < FS_LIFT_WALK; j++)
     {
@@ -305,9 +425,9 @@ bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out flo
             done = true;
             break;
         }
-        float2 p0 = FieldChart(t, d, b).xy, p1 = FieldChart(t + 100.0, d, b).xy;
-        float tp = max(t - half / max(length(p1 - p0) * 0.01, 1e-4), stopB);
-        float l = FieldLiftAt(p0);
+        float mg;
+        float l = FieldLiftBlock(FieldChainUvw(FieldChart(t, d, b).xy), FieldLiftLevel(t - stopB, FS_LIFT_WALK - j, lamFar), mg);
+        float tp = max(t - mg, stopB);
         float s0, s1;
         if (l > 0.0 && MarchSphere(d, b, r + l, c - l * (2.0 * r + l), s0, s1) && s1 >= tp && s0 <= t)
         {
@@ -323,38 +443,59 @@ bool FieldShellLift(float3 d, float b, bool hitFlat, float a0, float a1, out flo
 }
 
 // S0 P20 R3 the light volume's frame offset: the cover-weighted offset of the types that hold cloud, (c_0 delta_0 + c_1 delta_1) /
-// (c_0 + c_1) with the map's bilinear covers, delta_0 where both are 0 (twin FieldVerticalMap.FrameOffset). Type 0's delta_0 alone made
-// the deck slide through the slices where only the deck holds cloud (rings around the k20 Ns core).
-float FieldFrameOffset(float2 xy, float4 vm)
+// (c_0 + c_1) with the weather's covers and deltas wx (the chain at level 0, GPF-1), delta_0 where both are 0 (twin
+// FieldVerticalMap.FrameOffset). Type 0's delta_0 alone made the deck slide through the slices where only the deck holds cloud.
+float FieldFrameOffset(float4 wx)
 {
-    float2 c = FieldMap(xy).xy;
-    float sum = c.x + c.y;
-    return sum > 0.0 ? (c.x * vm.x + c.y * vm.y) / sum : vm.x;
+    float sum = wx.x + wx.y;
+    return sum > 0.0 ? (wx.x * wx.z + wx.y * wx.w) / sum : wx.z;
 }
 
 // The light volume's frame (twin FieldVerticalMap.FrameZ / RealZ): z_v = TtInverse(z) - the frame offset, and back. Off: z.
+// GPF-1: the frame at a chart point (h_eff, Delta, the offset) costs one chain read (FieldWeather) and one terrain read; a caller that
+// carries several heights at ONE point takes it once (FieldFrameAt) and converts with FieldFrameZOf / FieldRealZOf (same results).
+struct FsFrame
+{
+    float hEff, dReal, off;
+};
+
+FsFrame FieldFrameAt(float2 xy)
+{
+    FsFrame f;
+    f.hEff = 0.0;
+    f.dReal = 0.0;
+    f.off = 0.0;
+    [branch]
+    if (_FsTerrainInfo.x > 0.5)
+    {
+        float3 uvw = FieldChainUvw(xy);
+        float4 wx = FieldWeatherAt(uvw, 0.0);
+        float4 vm = FieldVertAt(uvw, 0.0, wx.zw);
+        f.hEff = vm.z;
+        f.dReal = vm.w;
+        f.off = FieldFrameOffset(wx);
+    }
+    return f;
+}
+
+float FieldFrameZOf(FsFrame f, float z)
+{
+    return _FsTerrainInfo.x > 0.5 ? TtInverse(z, f.hEff, f.dReal, _FsTerrainInfo.y) - f.off : z;
+}
+
+float FieldRealZOf(FsFrame f, float zv)
+{
+    return _FsTerrainInfo.x > 0.5 ? TtForward(zv + f.off, f.hEff, f.dReal, _FsTerrainInfo.y) : zv;
+}
+
 float FieldFrameZ(float2 xy, float z)
 {
-    float r = z;
-    [branch]
-    if (_FsVertInfo.x > 0.5)
-    {
-        float4 vm = FieldVert(xy);
-        r = TtInverse(z, vm.z, vm.w, _FsVertInfo.y) - FieldFrameOffset(xy, vm);
-    }
-    return r;
+    return FieldFrameZOf(FieldFrameAt(xy), z);
 }
 
 float FieldRealZ(float2 xy, float zv)
 {
-    float r = zv;
-    [branch]
-    if (_FsVertInfo.x > 0.5)
-    {
-        float4 vm = FieldVert(xy);
-        r = TtForward(zv + FieldFrameOffset(xy, vm), vm.z, vm.w, _FsVertInfo.y);
-    }
-    return r;
+    return FieldRealZOf(FieldFrameAt(xy), zv);
 }
 
 float2 FieldRot(float2 q, float c, float s)

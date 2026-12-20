@@ -55,7 +55,8 @@ namespace ReDefinition.Atmospheres.Regime
     // Cost: one Skeleton.Sample per parent candidate (~340 per bucket at full drive on Kerbin), on the thread that owns the skeleton.
     internal sealed class WeatherCellList
     {
-        internal const double BucketS = RdfGrid.RasterSpacing;
+        // G6: the body's raster lattice (body s; Kerbin 600 s)
+        internal readonly double BucketS;
         // THE SOURCED CELL COUNT (D-P21-2; D-P20-3 (2) "the cell count gets a sourced density"; P2-v4 6 "Cap from WP0's sourced count"):
         // [SRC] Mezuman, Price & Galanti 2014, Environ. Res. Lett. 9, 124023 (doi:10.1088/1748-9326/9/12/124023), Abstract and section 3:
         // the mean number of thunderstorm cells active on Earth at any time is "around 1050 per hour" (2012; WWLLN lightning clusters on
@@ -121,6 +122,7 @@ namespace ReDefinition.Atmospheres.Regime
         internal WeatherCellList(Skeleton.Skeleton skeleton, Func<long, SkeletonSnapshot> bucketSnapshot = null)
         {
             sk = skeleton ?? throw new ArgumentNullException("skeleton");
+            BucketS = sk.Body.Lattice.KeyframeSeconds;
             body = sk.Body;
             tracks = new AdvectTracks(sk.Catalogue.Steering, body.RadiusM);
             this.bucketSnapshot = bucketSnapshot;

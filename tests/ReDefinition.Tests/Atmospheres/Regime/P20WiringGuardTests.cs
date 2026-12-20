@@ -12,7 +12,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
 {
     // S0 P20a THE CONDITIONS BEFORE GAME WIRING (S0-PLAN P20 ADDED 12-12; D-P19-3 addendum (c); D-P18-2): snapshots on a worker; the P18
     // fold bound over 240 UTs plus its runtime guard; the off-lattice guard and the overflow recovery of the GPU host (its engine-free slot
-    // table); the keyframe plan without per-call allocation. (The warm probe and the timed slice are the player's p20-rdf-timing.)
+    // table); the keyframe plan without per-call allocation. (The analytic scene p20-rdf-timing was removed with its kernel, D-GF-38.)
     [TestClass]
     public class P20WiringGuardTests
     {
@@ -81,7 +81,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             {
                 Assert.ThrowsException<InvalidOperationException>(() => own.At(ut), "At from the test thread while the worker owns the skeleton");
                 Assert.ThrowsException<InvalidOperationException>(() => new RdfSnapshotWorker(own), "a second owner");
-                w.Request(RdfKeyframePlan.LatticeOf(ut));
+                w.Request(WeatherLattice.Reference.PackIndexOf(ut));
                 w.WaitIdle();
             }
             Assert.IsNull(own.Owner, "released at Dispose");
@@ -95,7 +95,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         {
             Skeleton s = P19RdfTests.Kerbin();
             var own = new Skeleton(s.Body);
-            long key = RdfKeyframePlan.LatticeOf(P19RdfTests.KeyUts(1, 9)[0]);
+            long key = WeatherLattice.Reference.PackIndexOf(P19RdfTests.KeyUts(1, 9)[0]);
             var idx = Enumerable.Range(0, 24).Select(i => key - 3 * i).ToList();
             var expected = new Dictionary<long, float[]>();
             foreach (long li in idx)
@@ -133,51 +133,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             return new RdfPackedSnapshot { Lattice = li, Fits = fits, Templates = fits ? 10 : 60, Highs = 6, Tcs = 1, Mcs = 20 };
         }
 
-        // P19-FINAL-CHECK C3: the off-lattice guard in the GPU host; the sticky overflow replaced by per-slot marks with a log and recovery
-        [TestMethod]
-        public void TheSlotTableRefusesOffLatticeAndRecoversFromAnOverflow()
-        {
-            Skeleton s = P19RdfTests.Kerbin();
-            RdfSchedule sch = RdfSchedule.GridL0(s.Body.St);
-            var log = new List<string>();
-            var t = new RdfSlotTable(sch, log.Add);
-            double keyUt = P19RdfTests.KeyUts(1, 7)[0];
-            Assert.ThrowsException<ArgumentException>(() => t.Ready(keyUt + 50.0), "off the 150 s lattice");
-            Assert.ThrowsException<ArgumentException>(() => RdfSlotTable.CheckedLattice(keyUt + 0.001));
-            long key = RdfSlotTable.CheckedLattice(keyUt);
-            var missing = new List<long>();
-            t.Missing(keyUt, missing);
-            Assert.AreEqual(sch.Offsets().Length, missing.Count);
-            Assert.IsFalse(t.Ready(keyUt));
-            // fill the window; one snapshot overflows
-            long bad = key - sch.Offsets()[5];
-            foreach (long li in missing) t.Filled(Pack(li, li != bad));
-            Assert.IsTrue(t.KeyframeOverflows(keyUt));
-            Assert.IsFalse(t.Ready(keyUt), "a keyframe with an overflowed snapshot is not dispatched");
-            Assert.IsFalse(t.Ready(keyUt));
-            Assert.AreEqual(1, t.OverflowsLogged);
-            Assert.AreEqual(2, log.Count, "one line for the snapshot, one for the refused keyframe: " + string.Join(" | ", log));
-            StringAssert.Contains(log[0], "templates 60/" + RdfPackLayout.TemplateCap);
-            // a keyframe whose window does not hold the bad index is ready (the overflow is not sticky)
-            double later = keyUt + (sch.OriginOffset + 2) * RdfReference.LatticeSeconds;
-            t.Missing(later, missing);
-            foreach (long li in missing) t.Filled(Pack(li, true));
-            Assert.IsTrue(t.Ready(later), "later keyframes are built");
-            // the slot refilled with a fitting pack clears the mark
-            t.Filled(Pack(bad, true));
-            t.Missing(keyUt, missing);
-            foreach (long li in missing) t.Filled(Pack(li, true));
-            Assert.IsTrue(t.Ready(keyUt), "recovered");
-            Assert.IsFalse(t.AnyOverflow);
-            t.Reset();
-            Assert.IsFalse(t.Ready(keyUt));
-        }
-
         // P19-FINAL-CHECK 4d: RdfKeyframePlan.Update / TryBracket allocate nothing per call
         [TestMethod]
         public void TheKeyframePlanAllocatesNothingPerCall()
         {
-            var plan = new RdfKeyframePlan();
+            var plan = new RdfKeyframePlan(WeatherLattice.Reference);
             var rec = new TimeRecord { WeatherUt = 1e7 + 1.0, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
             int a, b;
             double alpha;

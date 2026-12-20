@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
 using UnityEngine;
 
@@ -11,8 +12,8 @@ namespace ReDefinition.Atmospheres
     //   off   every batch switch off (the chart alone, as before GF3; GF-BUGS-1 item 4: the coarse level is the product's default now,
     //         so "off" is the comparison state)
     //   wide  R3: the march bound widened to the whole shell (S0FieldHost.WideBound)
-    //   coarse  GF3: the coarse far level drawn over the whole shell (S0FieldHost.CoarseLevel, the product's draw); rows coarse_ready, rim_diff_mean
-    //         (Done < 2/255), the cube's and the chart's build seconds
+    //   coarse  GF3: the far level drawn over the whole shell (S0FieldHost.FarLevel, the product's draw; GPF-1: the weather chain, the
+    //         coarse cube is gone); row chain_bound (the chain front the far level draws)
     //   stubs  the budget gate (D-INTEG-1 (1)): MarchStub with the planned per-step work's stubs (FieldHostRenderer.BudgetStubs); the
     //         bg.* cells run both states on the plain March kernel
     // A cell without a view places the pod itself (S0Cell.PlaceLat ...: GF3's V8 at 5 000 km and the 300 km rim pose).
@@ -27,7 +28,7 @@ namespace ReDefinition.Atmospheres
         private static void ApplyState(string state)
         {
             S0FieldHost.WideBound = state == "wide";
-            S0FieldHost.CoarseLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine"
+            S0FieldHost.FarLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine"
                                       || state.StartsWith("coarse_t", System.StringComparison.Ordinal) || state == "coarse_sparse";
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
             FieldHostRenderer.DiagnosticOutputs = state == "coarse_diag" || state == "coarse_fine";
@@ -40,7 +41,7 @@ namespace ReDefinition.Atmospheres
         private static void RestoreDefaults()
         {
             S0FieldHost.WideBound = false;
-            S0FieldHost.CoarseLevel = S0FieldHost.CoarseLevelDefault;
+            S0FieldHost.FarLevel = S0FieldHost.FarLevelDefault;
             FieldHostRenderer.BudgetStubs = false;
             FieldHostRenderer.DiagnosticOutputs = false;
             FieldHostFrame.FineSteps = false;
@@ -48,11 +49,10 @@ namespace ReDefinition.Atmospheres
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
-        // timeWarpAltitudeLimits, x 1.1), the field drawing; per rails rate (S0Cells.WarpRates) a ramp wait and a WarpWindowSeconds window:
-        // fps, frame tail (1 % low, p99), the generator's worker CPU per frame (its summed ms over the window / the frames), the field's
-        // largest step at its updates (S0FieldHost.ApplyJumpMax: mean |cover change| of a same-chart apply) and the applies counted. Gate:
-        // the 48 fps floor only (rows); the worker ms is recorded.
-        private IEnumerable<ProbeWait> WarpPass(string p)
+        // timeWarpAltitudeLimits, x 1.1), the field drawing; per rails rate of the cell (S0Cell.Rates: k20m every class, k20b S0Cells.GateWarpRates) a ramp wait and a WarpWindowSeconds window:
+        // fps, frame tail (1 % low, p99), the generator's worker CPU per frame (its summed ms over the window / the frames) and the chain's
+        // bakes in the window (GPF-1; before, the CPU applies' largest step). Gate: the fps floor only (rows); the worker ms is recorded.
+        private IEnumerable<ProbeWait> WarpPass(double[] rates, string p)
         {
             if (!hostDrawing)
             {
@@ -67,15 +67,14 @@ namespace ReDefinition.Atmospheres
                 yield break;
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
-            // the product's path (GF-BUGS-1 item 4: the coarse level on by default; no extra build switch)
-            S0FieldHost.CoarseBuild = false;
+            // the product's path (GF-BUGS-1 item 4: the far level on by default)
             RestoreDefaults();
             TimeWarp.Modes mode = tw.Mode;
             try
             {
                 double limit = 0.0;
                 float[] limits = body.timeWarpAltitudeLimits;
-                int top = RateIndex(tw.warpRates, (float)S0Cells.WarpRates[S0Cells.WarpRates.Length - 1]);
+                int top = RateIndex(tw.warpRates, (float)rates[rates.Length - 1]);
                 if (limits != null && top < limits.Length) limit = limits[top];
                 double alt = System.Math.Max(limit * 1.1, body.atmosphereDepth * 1.5);
                 world.StopHold();
@@ -101,7 +100,7 @@ namespace ReDefinition.Atmospheres
                 float heading0 = world.CameraHeading;
                 yield return ProbeWait.Seconds(1.0);
                 tw.Mode = TimeWarp.Modes.HIGH;
-                foreach (double rate in S0Cells.WarpRates)
+                foreach (double rate in rates)
                 {
                     string q = p + "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ".";
                     Vessel v = GameGlobals.ActiveVessel;
@@ -112,14 +111,22 @@ namespace ReDefinition.Atmospheres
                     foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 6.0)) yield return w;
                     MarkProbeWork(false);
                     Emit(q + "rate", TimeWarp.CurrentRate);
-                    S0FieldHost.ResetApplyJumps();
                     double w0 = S0FieldHost.GeneratorWorkerMsTotal;
-                    int shown0 = S0FieldHost.WarpTierBuildsShown;
+                    int bakes0 = S0FieldHost.ChainBakes;
+                    // D-GF-28: the clock's rows over this rate's window
+                    FieldChainClock clock = S0FieldHost.ChainClock;
+                    int swaps0 = clock != null ? clock.Swaps : 0, jumps0 = clock != null ? clock.Jumps : 0, lost0 = S0FieldHost.ChainSourceLost;
+                    if (clock != null) clock.ResetRows();
+                    double lagMax = 0.0;
                     int f0 = Time.frameCount;
                     var list = new List<G0Window>();
                     sampler.BeginWindow();
                     double end = Time.realtimeSinceStartup + S0Cells.WarpWindowSeconds;
-                    while (Time.realtimeSinceStartup < end) yield return ProbeWait.Frames(10);
+                    while (Time.realtimeSinceStartup < end)
+                    {
+                        yield return ProbeWait.Frames(1);
+                        if (!double.IsNaN(S0FieldHost.ChainShownLagS)) lagMax = System.Math.Max(lagMax, S0FieldHost.ChainShownLagS);
+                    }
                     list.Add(sampler.EndWindow());
                     int frames = System.Math.Max(1, Time.frameCount - f0);
                     BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
@@ -128,21 +135,33 @@ namespace ReDefinition.Atmospheres
                     FrameTail(q, list);
                     Segments(q, list);
                     Emit(q + "worker_ms_per_frame", (S0FieldHost.GeneratorWorkerMsTotal - w0) / frames);
-                    Emit(q + "smooth.applies", S0FieldHost.ApplyJumpCount);
-                    Emit(q + "smooth.apply_jump_max", S0FieldHost.ApplyJumpMax);
-                    // GF-PKG-2 item 3: the W-state blend's rows (blended applies, their largest whole step, blends not started, swap waits)
-                    Emit(q + "smooth.blended_applies", S0FieldHost.BlendedApplies);
-                    Emit(q + "smooth.apply_total_max", S0FieldHost.ApplyJumpTotalMax);
-                    Emit(q + "smooth.blend_refused", S0FieldHost.BlendRefused);
-                    Emit(q + "smooth.blend_hold_frames", S0FieldHost.BlendHoldFrames);
+                    // GPF-1 (D-GF-28): the smoothness rows of the CPU applies and the W-state blend (smooth.applies, apply_jump_max,
+                    // blended_applies, apply_total_max, blend_refused, blend_hold_frames) are gone with the feed and the coarse cube. The
+                    // chain's rows instead: bakes and swaps in this rate's window (the shown weather moved on), jumps (a swap shown as it landed:
+                    // a step; 0 in a steady rate), the largest weight step in one frame (the mix spread over >= 1 / that frames), the shown
+                    // UT's largest lag behind the weather UT (s game), the bake's expected time (s game), bakes dropped for a rewritten source
+                    Emit(q + "smooth.chain_bakes", S0FieldHost.ChainBakes - bakes0);
+                    Emit(q + "smooth.chain_swaps", clock != null ? clock.Swaps - swaps0 : double.NaN);
+                    Emit(q + "smooth.chain_jumps", clock != null ? clock.Jumps - jumps0 : double.NaN);
+                    Emit(q + "smooth.max_step_w", clock != null ? clock.MaxStepW : double.NaN);
+                    // D-GF-31: the shortest cross-fade in frames (the span between two mixed fronts over the game seconds of a mean frame);
+                    // max_step_w follows the frame's own length (a hitch frame moves the weather by its time) and is a record
+                    // (GPF-1-CODE-CHECK F6: at the clock's catch-up speed, the shortest a span can be crossed)
+                    double gamePerFrame = FieldChainClock.CatchUp * TimeWarp.CurrentRate * frame.Mean / 1000.0;
+                    Emit(q + "smooth.min_window_frames", clock != null && !double.IsInfinity(clock.MinSpanS) && gamePerFrame > 0.0
+                        ? clock.MinSpanS / gamePerFrame : double.NaN);
+                    Emit(q + "smooth.window_s", clock != null ? clock.WindowS : double.NaN);
+                    Emit(q + "smooth.shown_lag_s_max", lagMax);
+                    Emit(q + "smooth.bake_game_s", S0FieldHost.ChainBakeGameS);
+                    Emit(q + "smooth.source_lost", S0FieldHost.ChainSourceLost - lost0);
                     Row(q + "field_input", S0FieldHost.FieldInput ?? "");
-                    // GF-BUGS-1 item 1: the warp tier on the game path (states built since its start, the stride, the field on it)
+                    // GF-BUGS-1 item 1: the warp tier on the game path (states built since its start, the stride, the chain on it)
                     Emit(q + "warp_tier.states", S0FieldHost.WarpTierStates);
                     Emit(q + "warp_tier.stride_s", S0FieldHost.WarpTierStrideS);
-                    Emit(q + "warp_tier.field_reads", S0FieldHost.FieldReadsWarpTier ? 1.0 : 0.0);
-                    // check F3: builds of the tier's states the field applied in this rate's window
-                    Emit(q + "warp_tier.builds_shown", S0FieldHost.WarpTierBuildsShown - shown0);
+                    Emit(q + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
                     Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
+                    // GPF-1 Done VRAM row with the tier bound (from 1 000x, class W)
+                    VramRows(q);
                     // GF-PKG-3 item 3 (k20b 20261219-035147: every x<rate> and _midblend picture showed only sky): the pictures from the
                     // body's lit side, after a settle for the reconstruction; the fps window above keeps the pass's own camera.
                     // GF-PKG-4 item 3 (k20b 20261219-062040: x100000 picture_sun_elevation_deg 8.2, bar 30): the flight camera's aim was an
@@ -182,15 +201,16 @@ namespace ReDefinition.Atmospheres
                         Emit(q + "picture_map_frame", S0FieldHost.MapFrame ? 1.0 : 0.0);
                         foreach (ProbeWait w in Picture(p, label, AimMapAtLitSide)) yield return w;
                         PictureSunRows(q);
-                        // GF-PKG-2 check F8 (the W-state blend is a cross-fade of covers, D7 "never the average"; recorded deviation): one
-                        // picture at mid-blend (weight .4-.6, waited for at most MidBlendWaitSeconds) to look for ghosting or a cloud-amount dip
+                        // GPF-1 Done "warp mid-blend pictures (one pattern)" (D-GF-28: the shown pair mixes two fronts, a cross-fade of
+                        // covers as the W-state blend was): one picture at mid-mix (weight .4-.6, waited for at most MidBlendWaitSeconds) to
+                        // look for ghosting or a cloud-amount dip
                         double midEnd = Time.realtimeSinceStartup + S0Cells.MidBlendWaitSeconds;
-                        while (Time.realtimeSinceStartup < midEnd && !(S0FieldHost.CoarseBlendWeight >= 0.4 && S0FieldHost.CoarseBlendWeight <= 0.6))
+                        while (Time.realtimeSinceStartup < midEnd && !(S0FieldHost.ChainShownW >= 0.4 && S0FieldHost.ChainShownW <= 0.6))
                         {
                             AimMapAtLitSide();
                             yield return ProbeWait.Frames(1);
                         }
-                        Emit(q + "smooth.midblend_w", S0FieldHost.CoarseBlendWeight);
+                        Emit(q + "smooth.midblend_w", S0FieldHost.ChainShownW);
                         foreach (ProbeWait w in Picture(p, label + "_midblend", AimMapAtLitSide)) yield return w;
                         // the map view's exit: the probe's own work as well
                         foreach (ProbeWait w in BeginProbeWork()) yield return w;
@@ -233,16 +253,14 @@ namespace ReDefinition.Atmospheres
         // GF-BUGS-1 item 3 THE PLANET'S REALISED COVER (k20b 20261219-005257 V8: a few cloud patches on a planet whose generator cover is
         // ~0.64): the last drawn frame's accumulated cloud opacity (FieldHostRenderer.AccumulatedColour .a) read back over the home body's
         // disc (its centre and angular radius on Camera 00, shrunk to 0.98 of the radius off the limb): the mean opacity and the share of
-        // disc pixels with opacity >= 0.5; beside them the cube's planet rows (FieldCoarseCube.GlobalRows): the generator's I1 total cover,
-        // the S0 column cover of what the field draws (Cu + deck), and the cube's Cu and deck means. NaN rows when nothing could be read.
+        // disc pixels with opacity >= 0.5. NaN rows when nothing could be read. GPF-1 (D-GF-28): THE DRAWABLE REFERENCE from the weather
+        // chain: level 0 of the shown cover read back once (FieldChainRead.CoverAt, the field's level-0 read) at every 2nd pixel's ray point
+        // at the layers' middle height, Cu and deck as a union 1 - (1 - Cu)(1 - deck); the coarse cube's loss classes inside / beyond the
+        // chart are retired with the cube (the chain has no chart edge).
         private const double PlanetDiscShare = 0.98;
 
         private IEnumerable<ProbeWait> PlanetCover(string q)
         {
-            Emit(q + "planet.i1_total", S0FieldHost.CoarseGlobalI1Total);
-            Emit(q + "planet.s0_cu_deck", S0FieldHost.CoarseGlobalS0);
-            Emit(q + "planet.cube_cu", S0FieldHost.CoarseGlobalCu);
-            Emit(q + "planet.cube_deck", S0FieldHost.CoarseGlobalDeck);
             // GF-PKG-4 item 1: the lift the shell-wide bound reaches above the flat top (the cause fix: it was 0, the flat top)
             Emit(q + "planet.wide_bound_lift_m", S0FieldHost.WideBoundLiftM);
             RenderTexture rt = S0FieldHost.AccumulatedColour;
@@ -250,15 +268,30 @@ namespace ReDefinition.Atmospheres
             CelestialBody body = GameGlobals.HomeBody;
             double mean = double.NaN, share = double.NaN;
             int pixels = 0;
-            // GF-PKG-2 item 1: the drawable cover over the SAME disc pixels (the cube shown at the ray's point at the layers' middle height,
-            // Cu and deck as a union 1 - (1 - Cu)(1 - deck)) and the loss split into four classes: inside / beyond the chart shown x a type's
-            // top raised above the flat march shell's top by its base offset or not (class index: 2 beyond + 1 raised)
-            var disc = new DiscSums();
-            float[] vert = new float[4];
             double hard = 0.0, pairs = 0.0;
-            // gf-pkg-6 (D-GF-6 (2)): the inner (nadir) ring of the disc, FieldHostFrame.DiscInnerShare of its radius: realised opacity on
-            // the sampled pixels against their drawable cover (the bar's reference; the whole disc's slant rays see the field's sides)
-            double innerRe = 0.0, innerDr = 0.0, innerN = 0.0;
+            // gf-pkg-6 (D-GF-6 (2)): the inner (nadir) ring of the disc, FieldHostFrame.DiscInnerShare of its radius: its realised opacity
+            double innerRe = 0.0, innerN = 0.0;
+            // D-GF-28: the drawable cover on the sampled pixels (all / inner ring) and their realised opacity
+            double drSum = 0.0, reSum = 0.0, drN = 0.0, innerDr = 0.0, innerRe2 = 0.0, innerN2 = 0.0;
+            double innerCu = 0.0, innerDeck = 0.0, innerSum = 0.0, innerTotal = 0.0;
+            ushort[] chain0 = null;
+            int chainN = S0FieldHost.ShownChainN;
+            RenderTexture chainTex = S0FieldHost.ShownChainCover;
+            DensityField.Host.BodyFrame frame = S0FieldHost.LastBody;
+            if (chainTex != null && frame != null)
+            {
+                int s = ReDefinition.Atmospheres.DensityField.Chain.FieldChainBake.Size(chainN);
+                UnityEngine.Rendering.AsyncGPUReadbackRequest cr = UnityEngine.Rendering.AsyncGPUReadback.Request(chainTex, 0, 0, s, 0, s, 0, 6,
+                    TextureFormat.RGBAHalf);
+                double untilC = Time.realtimeSinceStartup + 5.0;
+                while (!cr.done && Time.realtimeSinceStartup < untilC) yield return ProbeWait.Frames(1);
+                if (cr.done && !cr.hasError)
+                {
+                    int per = s * s * 4;
+                    chain0 = new ushort[6 * per];
+                    for (int f = 0; f < 6; f++) Unity.Collections.NativeArray<ushort>.Copy(cr.GetData<ushort>(f), 0, chain0, f * per, per);
+                }
+            }
             if (rt != null && cam != null && body != null)
             {
                 Vector3 c = cam.WorldToScreenPoint(body.position);
@@ -300,8 +333,14 @@ namespace ReDefinition.Atmospheres
                                     if (Mathf.Abs(a - au) > 0.5f) hard++;
                                 }
                             }
-                            // every 2nd pixel per axis: the drawable cover at the ray's point at the layers' middle height
-                            if ((x & 1) == 0 && (y & 1) == 0 && S0FieldHost.LastBodyValid)
+                            bool inner = dx * dx + dy * dy <= FieldHostFrame.DiscInnerShare * FieldHostFrame.DiscInnerShare * rPx * rPx;
+                            if (inner)
+                            {
+                                innerRe += a;
+                                innerN++;
+                            }
+                            // D-GF-28: every 2nd pixel per axis: the drawable cover at the ray's point at the layers' middle height
+                            if (chain0 != null && (x & 1) == 0 && (y & 1) == 0)
                             {
                                 Ray ray = cam.ScreenPointToRay(new Vector3((float)((x + 0.5) / sx), (float)((y + 0.5) / sy), 0f));
                                 Vector3d o = new Vector3d(ray.origin.x, ray.origin.y, ray.origin.z) - body.position;
@@ -309,21 +348,26 @@ namespace ReDefinition.Atmospheres
                                 double rr = body.Radius + S0FieldHost.LayerMidM, bq = Vector3d.Dot(o, d), cq = o.sqrMagnitude - rr * rr, disc2 = bq * bq - cq;
                                 if (disc2 >= 0.0)
                                 {
-                                    double t = -bq - System.Math.Sqrt(disc2);
-                                    Vector3d hit = o + d * t + body.position;
-                                    Double3 dir = S0FieldHost.LastBody.Point(new Double3(hit.x, hit.y, hit.z)).Normalized;
-                                    double cu, deck;
-                                    bool inChart, raised;
-                                    if (S0FieldHost.DiscPoint(dir, vert, out cu, out deck, out inChart, out raised))
+                                    Vector3d hit = o + d * (-bq - System.Math.Sqrt(disc2)) + body.position;
+                                    Double3 bd = frame.Point(new Double3(hit.x, hit.y, hit.z)).Normalized;
+                                    float cu, deck, total;
+                                    // the L0 frame: x lat 0 / lon 0, y the north pole, z lat 0 / lon 90 E = body (X, Z, Y)
+                                    ReDefinition.Atmospheres.DensityField.Chain.FieldChainRead.CoverAt(chain0, chainN, bd.X, bd.Z, bd.Y, out cu, out deck,
+                                        out total);
+                                    double u = 1.0 - (1.0 - cu) * (1.0 - deck);
+                                    drSum += u;
+                                    reSum += a;
+                                    drN++;
+                                    if (inner)
                                     {
-                                        double u = 1.0 - (1.0 - cu) * (1.0 - deck);
-                                        disc.Add((inChart ? 0 : 2) + (raised ? 1 : 0), u, cu, deck, a);
-                                        if (dx * dx + dy * dy <= FieldHostFrame.DiscInnerShare * FieldHostFrame.DiscInnerShare * rPx * rPx)
-                                        {
-                                            innerRe += a;
-                                            innerDr += u;
-                                            innerN++;
-                                        }
+                                        innerDr += u;
+                                        innerRe2 += a;
+                                        innerN2++;
+                                        // D-GF-31 V8 diagnosis: the two covers, their disjoint sum and the generator's total cover
+                                        innerCu += cu;
+                                        innerDeck += deck;
+                                        innerSum += System.Math.Min(1.0, cu + deck);
+                                        innerTotal += total;
                                     }
                                 }
                             }
@@ -340,23 +384,21 @@ namespace ReDefinition.Atmospheres
             Emit(q + "planet.realised_mean_opacity", mean);
             Emit(q + "planet.realised_share_a50", share);
             Emit(q + "planet.hard_edge_share", pairs > 0 ? hard / pairs : double.NaN);
-            double drawable = disc.Drawable(-1), realisedSampled = disc.Realised(-1);
-            Emit(q + "planet.drawable_disc", drawable);
-            Emit(q + "planet.drawable_disc_cu", disc.Cu(-1));
-            Emit(q + "planet.drawable_disc_deck", disc.Deck(-1));
-            Emit(q + "planet.realised_disc_sampled", realisedSampled);
-            Emit(q + "planet.realised_minus_drawable_abs", System.Math.Abs(realisedSampled - drawable));
             Emit(q + "planet.inner.pixels", innerN);
             Emit(q + "planet.inner.realised", innerN > 0 ? innerRe / innerN : double.NaN);
-            Emit(q + "planet.inner.drawable", innerN > 0 ? innerDr / innerN : double.NaN);
-            Emit(q + "planet.inner.realised_minus_drawable_abs", innerN > 0 ? System.Math.Abs(innerRe - innerDr) / innerN : double.NaN);
-            string[] names = { "chart_flat", "chart_raised", "beyond_flat", "beyond_raised" };
-            for (int c = 0; c < 4; c++)
-            {
-                Emit(q + "planet.class." + names[c] + ".share", disc.Share(c));
-                Emit(q + "planet.class." + names[c] + ".drawable", disc.Drawable(c));
-                Emit(q + "planet.class." + names[c] + ".realised", disc.Realised(c));
-            }
+            // D-GF-28: the drawable reference (the chain's shown cover) on the sampled pixels; the V8 bar is the inner ring's
+            double drawable = drN > 0 ? drSum / drN : double.NaN, realisedSampled = drN > 0 ? reSum / drN : double.NaN;
+            Emit(q + "planet.drawable_disc", drawable);
+            Emit(q + "planet.realised_disc_sampled", realisedSampled);
+            Emit(q + "planet.realised_minus_drawable_abs", System.Math.Abs(realisedSampled - drawable));
+            Emit(q + "planet.inner.drawable", innerN2 > 0 ? innerDr / innerN2 : double.NaN);
+            Emit(q + "planet.inner.realised_minus_drawable_abs", innerN2 > 0 ? System.Math.Abs(innerRe2 - innerDr) / innerN2 : double.NaN);
+            // D-GF-31 V8 diagnosis (records): the inner ring's Cu and deck covers, their disjoint sum min(1, cu + deck) (the union bound when
+            // the two types lie side by side) and the generator's total cover (chain channel z)
+            Emit(q + "planet.inner.cu", innerN2 > 0 ? innerCu / innerN2 : double.NaN);
+            Emit(q + "planet.inner.deck", innerN2 > 0 ? innerDeck / innerN2 : double.NaN);
+            Emit(q + "planet.inner.disjoint_sum", innerN2 > 0 ? innerSum / innerN2 : double.NaN);
+            Emit(q + "planet.inner.total_cover", innerN2 > 0 ? innerTotal / innerN2 : double.NaN);
             // GF-PKG-3 item 1 (diagnosis; states with the march's diagnostic outputs): the march's own lattice samples over the same disc
             // BEFORE the reconstruction (their mean opacity against realised_mean_opacity splits the loss into march and reconstruction),
             // and the march stats of those rays: the share that hit N_max (the remainder integrated in the cap's samples), the mean field
@@ -431,7 +473,6 @@ namespace ReDefinition.Atmospheres
                 Row(p + "state", "skipped: the host never drew (host.build)");
                 yield break;
             }
-            S0FieldHost.CoarseBuild = false;
             RestoreDefaults();
             S0FieldHost.MapViewOn = true;
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
@@ -446,7 +487,7 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
             double[] opacity = new double[3];
             string[] phases = { "flight", "map", "back" };
-            int moves0 = 0, applies0 = 0;
+            int moves0 = 0;
             try
             {
                 for (int k = 0; k < phases.Length; k++)
@@ -455,7 +496,6 @@ namespace ReDefinition.Atmospheres
                     if (k == 1)
                     {
                         moves0 = S0FieldHost.ChartMoves;
-                        applies0 = S0FieldHost.FieldI1Applies;
                         // GF-PKG-4 code check F5: map entry and exit are the probe's own work (lead mark, cleared after the switch time)
                         foreach (ProbeWait w in BeginProbeWork()) yield return w;
                         MapView.EnterMapView();
@@ -489,7 +529,8 @@ namespace ReDefinition.Atmospheres
                     if (k == 1)
                     {
                         Emit(p + "handover.chart_moves", S0FieldHost.ChartMoves - moves0);
-                        Emit(p + "handover.applies", S0FieldHost.FieldI1Applies - applies0);
+                        // GPF-1: no applies (no swap path); constant 0
+                        Emit(p + "handover.applies", 0);
                     }
                     foreach (ProbeWait w in Picture(p, phases[k])) yield return w;
                     if (k == 1) PictureSunRows(q);
@@ -516,7 +557,6 @@ namespace ReDefinition.Atmospheres
                 Row(p + "state", "skipped: the host never drew (host.build)");
                 yield break;
             }
-            S0FieldHost.CoarseBuild = false;
             RestoreDefaults();
             world.StopHold();
             try
@@ -627,44 +667,6 @@ namespace ReDefinition.Atmospheres
             return Mathf.Min(a, 1f);
         }
 
-        // the disc's sampled pixels per class (index -1: all): count, drawable union, Cu, deck, realised opacity
-        private sealed class DiscSums
-        {
-            private readonly double[] n = new double[4], dr = new double[4], cu = new double[4], dk = new double[4], re = new double[4];
-
-            internal void Add(int c, double drawable, double cuV, double deckV, double realised)
-            {
-                n[c]++;
-                dr[c] += drawable;
-                cu[c] += cuV;
-                dk[c] += deckV;
-                re[c] += realised;
-            }
-
-            private static double Of(double[] v, double[] cnt, int c)
-            {
-                double s = 0.0, k = 0.0;
-                for (int i = 0; i < 4; i++)
-                    if (c < 0 || c == i)
-                    {
-                        s += v[i];
-                        k += cnt[i];
-                    }
-                return k > 0 ? s / k : double.NaN;
-            }
-
-            internal double Drawable(int c) { return Of(dr, n, c); }
-            internal double Cu(int c) { return Of(cu, n, c); }
-            internal double Deck(int c) { return Of(dk, n, c); }
-            internal double Realised(int c) { return Of(re, n, c); }
-
-            internal double Share(int c)
-            {
-                double all = n[0] + n[1] + n[2] + n[3];
-                return all > 0 ? n[c] / all : double.NaN;
-            }
-        }
-
         private IEnumerable<ProbeWait> SwitchCompare(S0Cell cell, S0View view, string p)
         {
             if (!hostDrawing)
@@ -677,8 +679,6 @@ namespace ReDefinition.Atmospheres
             try
             {
                 FieldHostRenderer.LaneSetting = (int)FieldHostRenderer.LaneMode.Off;
-                // k20b keeps the coarse cube built with every build (S0FieldHost.CoarseBuild; the level itself only in its states)
-                S0FieldHost.CoarseBuild = true;
                 ApplyState("off");
                 foreach (ProbeWait w in SwitchClouds(true)) yield return w;
                 if (view != null)
@@ -711,13 +711,11 @@ namespace ReDefinition.Atmospheres
                     yield return ProbeWait.Seconds(S0Cells.SwitchSettleSeconds);
                     if (s.StartsWith("coarse", System.StringComparison.Ordinal))
                     {
-                        // GF3: a full cube on the GPU (built with the generator's builds, uploaded over 12 frames)
-                        foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.CoarseReady, S0Cells.CoarseWaitSeconds)) yield return w;
-                        Emit(q + "coarse_ready", S0FieldHost.CoarseReady);
-                        Emit(q + "rim_diff_mean", S0FieldHost.CoarseRimDifference);
-                        Emit(q + "coarse_build_s", S0FieldHost.CoarseBuildSeconds);
-                        Emit(q + "coarse_lift_m", S0FieldHost.CoarseLiftM);
-                        Emit(q + "build_s", S0FieldHost.FieldI1BuildSeconds);
+                        // GPF-1: the far level is the weather chain (a baked front); the cube's rows (coarse_ready, rim_diff_mean,
+                        // coarse_build_s, coarse_lift_m, build_s) are gone with the cube and the feed; the lift max chain's largest lift instead
+                        foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChainBound, S0Cells.CoarseWaitSeconds)) yield return w;
+                        Emit(q + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
+                        Emit(q + "lift_max_m", S0FieldHost.LiftMaxM);
                     }
                     var list = new List<G0Window>();
                     foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;

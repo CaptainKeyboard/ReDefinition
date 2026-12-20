@@ -153,7 +153,7 @@ namespace ReDefinition.WeatherPlayer
             string us = WeatherPass.Argument("-i1Ut");
             double u0;
             if (us == null || !double.TryParse(us, NumberStyles.Float, CultureInfo.InvariantCulture, out u0)) u0 = 12445200.0;
-            double ut0 = Math.Floor(u0 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
+            double ut0 = Math.Floor(u0 / WeatherLattice.Reference.KeyframeSeconds) * WeatherLattice.Reference.KeyframeSeconds;
             int n = Math.Max(64, Arg("-i1Texels", 4096));
             var table = new List<string>();
             table.Add("frequency " + System.Diagnostics.Stopwatch.Frequency);
@@ -184,7 +184,7 @@ namespace ReDefinition.WeatherPlayer
                     var loadMs = new List<double>();
                     var ms = new[] { new List<double>(), new List<double>() };
                     var lost = new int[2];
-                    var t = new TimeRecord { WeatherUt = ut0 + (phase == "cold" ? 1.0 : 1.0 + RateClasses.LatticeSeconds), RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
+                    var t = new TimeRecord { WeatherUt = ut0 + (phase == "cold" ? 1.0 : 1.0 + WeatherLattice.Reference.KeyframeSeconds), RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
                     int readyBefore = host.KeyframesReady;
                     int frames = 0;
                     var watch = phase == "cold" ? coldWatch : System.Diagnostics.Stopwatch.StartNew();
@@ -328,7 +328,7 @@ namespace ReDefinition.WeatherPlayer
                 int bufA = -1, bufB = -1;
                 double al = 0.0;
                 // the steady phase's bracket (its first keyframe was built cold, at ut0 + 600)
-                double tParity = ut0 + 1.0 + RateClasses.LatticeSeconds;
+                double tParity = ut0 + 1.0 + WeatherLattice.Reference.KeyframeSeconds;
                 bool bracket = !guard && host.TryBracket(tParity, out bufA, out bufB, out al);
                 Sink.Flag("i1.bracket_ready", bracket);
                 if (bracket)
@@ -342,7 +342,7 @@ namespace ReDefinition.WeatherPlayer
                     Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
                     var rh = new Vector4[L0Cube.Count];
                     host.Rdf.KeyframeRh(bufA).GetData(rh);
-                    float[] ll = RdfKeyframeGpu.ArrivalTable();
+                    float[] ll = WarpTierGrid.LatLonTable(L0Cube.N);
                     var rng = new System.Random(20);
                     var texels = new int[n];
                     for (int i = 0; i < n; i++) texels[i] = rng.Next(L0Cube.Count);
@@ -476,7 +476,7 @@ namespace ReDefinition.WeatherPlayer
                     // ---- I11-Force on the GPU (P9 T6): T6's Ns + Sc regime, radius 200 km, 250 km east of KSC, cover 0.8, active from the next
                     // keyframe ahead; the forced keyframe's I1 over the force's core (weight 1): mean total cover within 5 % absolute
                     // (keyUt + 1 200 s is already built unforced by the steady phase; the next new keyframe is keyUt + 1 800 s)
-                    double keyF = keyUt + 3.0 * RateClasses.LatticeSeconds;
+                    double keyF = keyUt + 3.0 * WeatherLattice.Reference.KeyframeSeconds;
                     var force = new I11Force
                     {
                         Kind = I11RegimeKind.NsSc, LatRad = -0.0972 * Math.PI / 180.0, LonRad = (-74.5577 + 250000.0 / KerbinRadius * 180.0 / Math.PI) * Math.PI / 180.0,
@@ -485,7 +485,7 @@ namespace ReDefinition.WeatherPlayer
                     force.Solve(sk, sk.At(keyF), lv);
                     Sink.Flag("i1.force.reachable", force.Reachable);
                     host.Forces = new[] { force };
-                    var tf = new TimeRecord { WeatherUt = keyF - 2.0 * RateClasses.LatticeSeconds + 1.0, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
+                    var tf = new TimeRecord { WeatherUt = keyF - 2.0 * WeatherLattice.Reference.KeyframeSeconds + 1.0, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
                     int readyF = host.KeyframesReady;
                     var fw = System.Diagnostics.Stopwatch.StartNew();
                     int fa = -1, fb = -1;

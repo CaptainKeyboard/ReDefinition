@@ -26,14 +26,17 @@
 #include "I1Shared.cginc"
 #include "I1Regime.cginc"
 
-// the grid-L0 texel centres (lat, lon rad; RdfKeyframeGpu.ArrivalTable, L0Cube index order)
+// the grid-L0 texel centres (lat, lon rad; WarpTierGrid.LatLonTable(L0Cube.N), L0Cube index order)
 StructuredBuffer<float2> _RegLatLon;
 // the RDF keyframe's arrival RH per grid-L0 texel (RdfGridGpu.KeyframeRh)
 StructuredBuffer<float4> _RegRh;
 RWByteAddressBuffer _RegI1;
+// GPF-1 item 2: the keyframe's packed weather state (16 B per texel, I1Regime.cginc RegPack; FieldChainState)
+RWStructuredBuffer<uint4> _RegPacked;
 // x first texel, y texel count
 int4 _RegDispatch;
-// x the overlap rule's decorrelation length (body m, CoverUnion.DecorrelationLengthM)
+// x the overlap rule's decorrelation length (body m, CoverUnion.DecorrelationLengthM); y > 0.5: the 120 B I1 records are written too
+// (the player's parity scenes; the game reads only the packed state, GPF-1 item 1 D-GF-33)
 float4 _RegParams;
 
 [numthreads(64, 1, 1)]
@@ -53,13 +56,16 @@ void RegimeI1(uint3 id : SV_DispatchThreadID)
     RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s, dForce, weights);
     RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, naturalRh, dForce, weights, s, RDF_B(2), RDF_B(5),
         RDF_B(4), RdfSteering(lat), _RegParams.x, RegGatherCells(pv, RegCellTile(t, RDF_CUBE_N)));
-    RegStore(_RegI1, t, r);
+    if (_RegParams.y > 0.5) RegStore(_RegI1, t, r);
+    RegPack(_RegPacked, t, r);
 }
 
 // ---- THE WARP TIER (P21)
 // the tier grid's texel centres (lat, lon rad; WarpTierGrid.LatLonTable)
 StructuredBuffer<float2> _WarpLatLon;
 RWByteAddressBuffer _WarpI1;
+// GPF-1 item 2: the tier state's packed weather state on its grid (RegPack)
+RWStructuredBuffer<uint4> _WarpPacked;
 
 // the skeleton's moisture template (SkeletonMoisture.Low / Mid / High): the RDF start value at the level's height, mid and high times
 // (1 - the template's drying aloft); hE reference m, w reference m/s
@@ -91,7 +97,8 @@ void WarpTierI1(uint3 id : SV_DispatchThreadID)
     RegApplyForces(pv, RDF_B(0), wf, rh, s, dForce, weights);
     RegRecord r = RegDiagnose(lat, water, heff, rh, naturalRh, dForce, weights, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x,
         RegGatherCells(pv, RegCellTile(t, (uint)_RegCellParams.z)));
-    RegStore(_WarpI1, t, r);
+    if (_RegParams.y > 0.5) RegStore(_WarpI1, t, r);
+    RegPack(_WarpPacked, t, r);
 }
 
 // THE SKELETON PROBE (P21C merge check item 3; test only): SkelRegime at _RegProbeIn[i] (lat, lon rad), i < _RegDispatch.y, for slot 0:

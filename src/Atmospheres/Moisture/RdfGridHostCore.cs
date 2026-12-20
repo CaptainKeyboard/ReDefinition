@@ -51,14 +51,18 @@ namespace ReDefinition.Atmospheres.Moisture
             if (worker != null) worker.Clear();
         }
 
-        internal static long LatticeOfRaster(long index) { return (long)Math.Round(index * RdfGrid.RasterSpacing / RdfReference.LatticeSeconds); }
+        // G6: a raster step is PacksPerKeyframe pack steps on every body
+        // the pack lattice index of a key UT (the schedule's lattice)
+        private long PackOf(double keyUt) { return (long)Math.Round(keyUt / Sequencer.Schedule.Lattice); }
+
+        internal static long LatticeOfRaster(long index) { return index * TimeBase.WeatherLattice.PacksPerKeyframe; }
 
         // Asks for the packs of the next `ahead` rasters of the keyframe at keyUt that the ring does not hold (the worker builds them before
         // the raster stage reaches them: no main-thread gap before a raster's first slice). No-op without a worker.
         internal void Prefetch(double keyUt, int ahead)
         {
             if (worker == null) return;
-            long key = RdfGrid.KeyIndex(keyUt);
+            long key = RdfGrid.KeyIndex(keyUt, Sequencer.Schedule);
             int asked = 0;
             for (int k = 0; k < Sequencer.RastersPerKeyframe && asked < ahead; k++)
             {
@@ -76,7 +80,7 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             var none = new RdfGridStep();
             if (!w.Any) return none;
-            long keyLattice = RdfKeyframePlan.LatticeOf(w.KeyUt);
+            long keyLattice = PackOf(w.KeyUt);
             if (KeyPackLattice != keyLattice) wantKey = keyLattice;
             Sequencer.Begin(w.KeyUt, w.Buffer);
             if (Sequencer.Complete) return none;
@@ -115,7 +119,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // pack table until the keyframe's newest raster uploads it (no second build).
         internal bool KeyPackReady(double keyUt)
         {
-            long li = RdfKeyframePlan.LatticeOf(keyUt);
+            long li = PackOf(keyUt);
             if (KeyPackLattice == li) return true;
             wantKey = li;
             if (!HavePack(li)) return false;

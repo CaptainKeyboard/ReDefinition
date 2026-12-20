@@ -79,11 +79,13 @@ namespace ReDefinition.Atmospheres.Regime
 
     // THE WARP TIER'S GRID (P2-v4 6 "on grid L0 ... other bodies on grid L0 at 128^2 or 64^2 by demand"; lever L-F2-7 "warp-tier grid
     // 256^2 -> 64^2 per face"): the grid-L0 cube at n^2 per face (L0Cube.LatLonOnGrid), texel centres (lat, lon) in rad rounded to float,
-    // interleaved, the order of RdfKeyframeGpu.ArrivalTable (n = 256 gives that table).
+    // interleaved, in L0Cube index order (n = L0Cube.N gives the grid-L0 table the regime pass reads).
     internal static class WarpTierGrid
     {
-        // [P2] the plan's tier grid for the active body (grid L0)
-        internal const int DefaultN = L0Cube.N;
+        // [P2] the plan's tier grid for the active body. GPF-1 item 1 (D-GF-33): stays 256 per face (3.7 km) when grid L0 goes to 512 - the
+        // tier serves rates above R3 (~450x), where one real second spans minutes of weather; the chain bakes a source of any face size
+        // (FieldChainGpu sourceN), so a 512 tier would only cost 4x per state for detail no one sees at those rates
+        internal const int DefaultN = 256;
 
         internal static int Count(int n) { return L0Cube.Faces * n * n; }
 
@@ -135,7 +137,8 @@ namespace ReDefinition.Atmospheres.Regime
     // the frames that need them (Prefetch), never on the main thread.
     internal sealed class WarpTierBuilder
     {
-        internal const double LatticeS = RdfGrid.RasterSpacing;
+        // G6: the body's raster lattice (body s; Kerbin 600 s)
+        internal readonly double LatticeS;
 
         private readonly Skeleton.Skeleton sk;
         private readonly WeatherCellList cells;
@@ -147,6 +150,7 @@ namespace ReDefinition.Atmospheres.Regime
         internal WarpTierBuilder(Skeleton.Skeleton skeleton, int gridN = WarpTierGrid.DefaultN)
         {
             sk = skeleton ?? throw new ArgumentNullException("skeleton");
+            LatticeS = sk.Body.Lattice.KeyframeSeconds;
             cells = new WeatherCellList(sk, LatticeSnapshot);
             GridN = gridN;
         }
@@ -285,7 +289,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal const int MaxStrideExp = 12;
         // [P2-v4 T2] F2's share in class W per body per frame; [P10-v4 2.2] the 48 fps base; one worker core = 1 000 ms per real s / 48
         internal const double WShareMs = 1.3, Fps = 48.0, KeepPaceMs = 1000.0 / 48.0;
-        internal const double LatticeS = WarpTierBuilder.LatticeS;
+        // G6: the body's raster lattice (body s; Kerbin 600 s), the stride's unit
+        internal readonly double LatticeS;
 
         private readonly double[] ut = { double.NaN, double.NaN, double.NaN };
         private readonly bool[] ready = new bool[Held];
@@ -295,27 +300,29 @@ namespace ReDefinition.Atmospheres.Regime
         internal double StrideS { get { return LatticeS * (1L << StrideExp); } }
         internal int SlicesMin { get; private set; }
 
-        internal WarpTierPlan(int slicesMin)
+        internal WarpTierPlan(int slicesMin, double latticeS)
         {
+            if (!(latticeS > 0.0)) throw new ArgumentOutOfRangeException("latticeS");
             SlicesMin = Math.Max(1, slicesMin);
+            LatticeS = latticeS;
         }
 
-        // the load per frame (ms) of a stride exponent m at a rate, for a state costing stateCpuMs
-        internal static double LoadPerFrame(double stateCpuMs, double rate, int m)
+        // the load per frame (ms) of a stride exponent m at a rate, for a state costing stateCpuMs, on a lattice of latticeS body s
+        internal static double LoadPerFrame(double stateCpuMs, double rate, int m, double latticeS)
         {
-            return stateCpuMs * rate / (Fps * LatticeS * (1L << m));
+            return stateCpuMs * rate / (Fps * latticeS * (1L << m));
         }
 
-        internal static int StrideFor(double rate, double stateCpuMs, int slicesMin, out bool withinShare)
+        internal static int StrideFor(double rate, double stateCpuMs, int slicesMin, double latticeS, out bool withinShare)
         {
             withinShare = false;
             if (!(rate > 0.0) || double.IsNaN(stateCpuMs)) return 0;
             int pace = -1;
             for (int m = 0; m <= MaxStrideExp; m++)
             {
-                double framesPerState = LatticeS * (1L << m) / (rate / Fps);
+                double framesPerState = latticeS * (1L << m) / (rate / Fps);
                 if (framesPerState < slicesMin) continue;
-                double load = LoadPerFrame(stateCpuMs, rate, m);
+                double load = LoadPerFrame(stateCpuMs, rate, m, latticeS);
                 if (load <= WShareMs)
                 {
                     withinShare = true;
@@ -569,11 +576,11 @@ namespace ReDefinition.Atmospheres.Regime
                     // the lattice points the next frames will need, in the direction time runs
                     double step = double.IsNaN(lastUt) ? 0.0 : ut - lastUt;
                     lastUt = ut;
-                    long k = (long)Math.Floor(ut / WarpTierBuilder.LatticeS) + 1;
+                    long k = (long)Math.Floor(ut / builder.LatticeS) + 1;
                     if (step > 0.0)
                     {
                         prefetchNext = Math.Max(prefetchNext, k + 1);
-                        prefetchTo = (long)Math.Floor((ut + PrefetchFrames * step) / WarpTierBuilder.LatticeS) + 1;
+                        prefetchTo = (long)Math.Floor((ut + PrefetchFrames * step) / builder.LatticeS) + 1;
                     }
                     if (ready != null) pool.Push(ready);
                     ready = f;

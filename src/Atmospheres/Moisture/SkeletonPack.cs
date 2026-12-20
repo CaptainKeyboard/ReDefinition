@@ -26,8 +26,9 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const int McsBase = TcBase + TcCap * TcStride;
         internal const int SlotFloat4 = McsBase + McsCap * McsStride;
         internal const int SlotFloats = SlotFloat4 * 4;
-        // slots on the GPU: lattice index mod SlotCount (the window spans 433 lattice units on Kerbin, + 32 for level 3's keyframe step)
-        internal const int SlotCount = 512;
+        // slots on the GPU: lattice index mod SlotCount. G6: the window spans ~446 pack steps on EVERY body (reference-equivalent lattice), + 2
+        // x 32 for two class-3 keyframe steps = ~510 (RdfSchedule.SlotNeed; Kerbin 510) (DESIGN-GPU-FIELD 7.1: 544)
+        internal const int SlotCount = 544;
         internal const int Phases = 13;
         // the body constants (float4 count)
         internal const int BodyFloat4 = 8;
@@ -211,7 +212,7 @@ namespace ReDefinition.Atmospheres.Moisture
             c[5] = (float)b.WFactor;
             c[6] = (float)b.MinWidthM;
             c[7] = (float)b.MinWidthL2M;
-            c[8] = (float)b.GridL0TexelM;
+            c[8] = (float)b.SkeletonTexelM;
             c[9] = (float)Belts.HighSemiAxisM(b);
             c[10] = (float)b.Ref.OmegaE;
             c[11] = (b.Water != null ? 1f : 0f) + (b.HEff != null ? 2f : 0f) + (b.OceanWithoutRaster ? 4f : 0f);
@@ -225,7 +226,7 @@ namespace ReDefinition.Atmospheres.Moisture
             c[22] = (float)(b.Ref.WHeightRefM(0) / b.Ref.TroposphereE);
             c[23] = (float)(b.Ref.WHeightRefM(1) / b.Ref.TroposphereE);
             c[24] = (float)(b.Ref.WHeightRefM(2) / b.Ref.TroposphereE);
-            c[25] = (float)RdfReference.LatticeSeconds;
+            c[25] = (float)b.Lattice.PackSeconds;
             c[26] = (float)RdfReference.MidWindShare;
             c[27] = (float)(RdfReference.EvapTauE / b.St);
             return c;

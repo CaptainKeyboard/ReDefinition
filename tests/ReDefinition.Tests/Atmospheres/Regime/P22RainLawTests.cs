@@ -347,7 +347,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 if (c.Kind != WeatherCellKind.DeepCell || !(c.Stage > 0.5)) continue;
                 on++;
                 CellSteer s = CellSteering.Gather(p, c.LatRad, c.LonRad);
-                Assert.IsTrue(s.Core > 0.0 && s.ConvMmH > 0.0 && s.StratMmH > 0.0 && s.TopM >= c.TopM - 1e-3);
+                Assert.IsTrue(s.Core > 0.0 && s.ConvMmH > 0.0 && s.TopM >= c.TopM - 1e-3, "core, rate and top on the cell's own texel");
+                // the stratiform ring reaches the centre texel only where the texel is wider than the core; at grid L0 512 (texel radius
+                // ~1.6 km on Kerbin) a texel inside the core has none and is all core (D-GF-39: the law is resolution-free, this bar was not)
+                Assert.IsTrue(s.StratMmH > 0.0 || Math.Abs(s.Core - c.Stage) < 1e-6 /* the pack holds the stage in float */,
+                    "a ring share, or the texel lies wholly in the core: strat " + F(s.StratMmH, "0.0000") + ", core " + F(s.Core, "0.0000") + " of stage " + F(c.Stage, "0.0000"));
                 var with = new I1Record();
                 var without = new I1Record();
                 var rain = new RainParts();
