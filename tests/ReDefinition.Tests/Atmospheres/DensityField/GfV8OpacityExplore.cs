@@ -7,6 +7,7 @@ using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.Sites;
+using VerticalMap = ReDefinition.Atmospheres.DensityField.Terrain.FieldVerticalMap;
 
 namespace ReDefinition.Tests.Atmospheres.DensityField
 {
@@ -311,6 +312,113 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             finally
             {
                 f.SetWeather(null);
+                f.ForcedCover = before;
+                f.UseCoverMap = mapBefore;
+                f.ClearFootSlope = 0f;
+            }
+        }
+
+        // GF-V8c: the V8 inner ring through the chain WITH the inputs the earlier twin lacked: the per-texel type base offsets (the
+        // generator's bases, delta_t = base_texel - BaseM) and the terrain chain (h_eff, the lift max chain), each case's realised against
+        // the drawable union; uniform Cu .415, deck .014. The march's shell is the flat layer's (MarchConstants.Build: bottom = the lowest
+        // type base - half a vertical cell); a lift raises the top (the lift walk), nothing lowers the bottom.
+        [TestMethod]
+        [TestCategory("Explore")]
+        public void ExploreV8BaseOffsetsAndTerrain()
+        {
+            DensityFieldSlice f = DensityFieldSliceTests.Field;
+            PlaceFrame place = FieldHostFrame.PlaceOn(StubPlace.HomeRadiusM);
+            double r = place.RadiusM, alt = 5.0e6;
+            var cam = new MarchCamera(place.Up * (r + alt), place.Up * -1.0, place.North, 60.0, 1920, 1080);
+            OccupiedRegion region = FieldHostFrame.RegionOf(f, place, f.GroundM);
+            MarchSettings s = FieldHostFrame.ProductSettings(FieldHostFrame.TierMedium);
+            MarchConstants k = MarchConstants.Build(cam, 1080, place, region, s, f.OverlapLengthM, 0);
+            double ang = Math.Asin(r / (r + alt));
+            double rInner = FieldHostFrame.DiscInnerShare * Math.Tan(ang) / cam.TanY * 0.5 * cam.Height;
+            float b0 = f.Types[0].BaseM, b1 = f.Types[1].BaseM;
+            Console.WriteLine("types: Cu base " + F(b0) + " top " + F(f.Types[0].TopM) + " lump " + F(f.Types[0].BaseLumpM) + " band " + F(f.Types[0].BandM) + "; deck base " + F(b1)
+                              + " top " + F(f.Types[1].TopM) + "; ground " + F(f.GroundM) + "; shell " + F(k.ShellR[1] - k.ShellR[2]) + " .. " + F(k.ShellR[0] - k.ShellR[2]) + " m");
+            float hb = VerticalMap.StubBlendDepthM(f.Types, f.GroundM, 3.5);
+            float[] before = f.ForcedCover;
+            bool mapBefore = f.UseCoverMap;
+            VerticalMap vBefore = f.Vertical;
+            // cases: name, Cu offset (x, y, z, texel hash) -> m, h_eff (x, y, z) -> m
+            Func<double, double, double, double> noise = (x, y, z) =>
+            {
+                // a per-texel-scale hash in [-1, 1) (~1.8 km cells at Kerbin's radius)
+                double q = Math.Sin(Math.Floor(x * 2000.0) * 12.9898 + Math.Floor(y * 2000.0) * 78.233 + Math.Floor(z * 2000.0) * 37.719) * 43758.5453;
+                return 2.0 * (q - Math.Floor(q)) - 1.0;
+            };
+            // the generator's bases (RegimeDiagnosis step 4: Cu 600 m ocean / 1100 m land, Sc 600 / 1000 m Earth-eq, / s_v, over h_eff)
+            double sv = 3.5, cuOcean = 600.0 / sv - b0, deckOcean = 600.0 / sv - b1, cuLand = 1100.0 / sv - b0, deckLand = 1000.0 / sv - b1;
+            Func<double, double, double, double> hLand = (x, y, z) => 500.0 + 500.0 * noise(x, y, z);
+            // name, Cu offset, h_eff (null: no terrain chain), deck offset, relief Delta
+            var cases = new Tuple<string, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>>[]
+            {
+                Tuple.Create<string, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>>(
+                    "flat, no offset", (x, y, z) => 0.0, null, (x, y, z) => 0.0, (x, y, z) => 0.0),
+                Tuple.Create<string, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>>(
+                    "flat ground chain, no offset", (x, y, z) => 0.0, (x, y, z) => 0.0, (x, y, z) => 0.0, (x, y, z) => 0.0),
+                Tuple.Create<string, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>>(
+                    "Cu offset +800 m", (x, y, z) => 800.0, (x, y, z) => 0.0, (x, y, z) => 0.0, (x, y, z) => 0.0),
+                Tuple.Create<string, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>>(
+                    "ocean bases (Cu " + F(cuOcean) + ", deck " + F(deckOcean) + ")", (x, y, z) => cuOcean, (x, y, z) => 0.0, (x, y, z) => deckOcean, (x, y, z) => 0.0),
+                Tuple.Create<string, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>>(
+                    "land: h_eff 0..1000 per texel, bases over it", (x, y, z) => hLand(x, y, z) + cuLand, hLand, (x, y, z) => hLand(x, y, z) + deckLand, (x, y, z) => 0.0),
+                Tuple.Create<string, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>, Func<double, double, double, double>>(
+                    "land + relief +-300 m", (x, y, z) => hLand(x, y, z) + cuLand, hLand, (x, y, z) => hLand(x, y, z) + deckLand, (x, y, z) => 300.0 * noise(y, z, x)),
+            };
+            try
+            {
+                f.ForcedCover = null;
+                f.UseCoverMap = mapBefore;
+                foreach (var cs in cases)
+                {
+                    FieldChainRead w = FieldChainRead.FromFunction(L0Cube.N, (x, y, z, c, h) =>
+                    {
+                        c[0] = 0.415;
+                        c[1] = 0.014;
+                        h[0] = c[0] * (b0 + cs.Item2(x, y, z));
+                        h[1] = c[1] * (b1 + cs.Item4(x, y, z));
+                    });
+                    w.SetFrame(place, b0, b1);
+                    float liftMax = 0f;
+                    if (cs.Item3 != null)
+                    {
+                        f.Vertical = VerticalMap.Identity(f.Map, f.GroundM, hb);
+                        FieldTerrainChain g = FieldTerrainChain.FromFunction(w.N, (x, y, z, o) =>
+                        {
+                            o[0] = (float)cs.Item3(x, y, z);
+                            o[1] = (float)cs.Item5(x, y, z);
+                            return true;
+                        }, cs.Item1);
+                        g.BakeLift(w, FieldTerrainChain.Params(f.Types, hb, hb));
+                        w.Ground = g;
+                        liftMax = g.LiftMaxM;
+                    }
+                    else f.Vertical = null;
+                    f.SetWeather(w);
+                    MarchConstants kc = MarchConstants.Build(cam, 1080, place, region, s, f.OverlapLengthM, 0);
+                    kc.WidenToShell(cam.Position, liftMax + 100.0);
+                    f.ClearFootSlope = FieldRayMarch.Footprint(kc, 1f);
+                    var rng = new Random(23);
+                    var counts = new FieldRayMarch.Counts();
+                    double re = 0.0;
+                    const int m = 400;
+                    for (int i = 0; i < m; i++)
+                    {
+                        double rho = rInner * Math.Sqrt(rng.NextDouble()), phi = 2.0 * Math.PI * rng.NextDouble();
+                        float px = (float)(0.5 * cam.Width + rho * Math.Cos(phi) - 0.5), py = (float)(0.5 * cam.Height + rho * Math.Sin(phi) - 0.5);
+                        re += FieldRayMarch.Pixel(f, cam, place, kc, px, py, (float)rng.NextDouble(), new FieldRayMarch.Rule(), counts);
+                    }
+                    Console.WriteLine(cs.Item1 + ": inner ring realised " + F(re / m) + " (drawable " + F(1.0 - (1.0 - 0.415) * (1.0 - 0.014)) + "), lift max " + F(liftMax)
+                                      + " m, queries/ray " + F(counts.Samples / (double)m) + ", cap hits " + counts.CapHits);
+                }
+            }
+            finally
+            {
+                f.SetWeather(null);
+                f.Vertical = vBefore;
                 f.ForcedCover = before;
                 f.UseCoverMap = mapBefore;
                 f.ClearFootSlope = 0f;
