@@ -331,30 +331,6 @@ float3 FieldLvSampleZ(int c, float3 q, float zv)
 
 // The volume's optical depths (up, down) at q at the level lambda: (1 - f) R(c0) + f R(c0 + 1), R(cascades) = 0; above z_top up = 0
 // (per cascade, in its frame; twin FieldLightVolume.Read). One fetch site.
-// GF-BLOCKS cost (k20 20261220-21xx: the frame per cascade read cost ~0.4 ms in the polar overcast pose): the frame of a cascade read at
-// its fill footprint is smooth over that footprint (the chain level read there has texels of about the footprint), so one thread keeps
-// the last frame per slot and reads it again only when the chain read level changes or the point has moved more than FS_LV_FRAME_REUSE
-// x the footprint. Static: per thread (one ray), reset per invocation. The twin reads the frame at every point (difference: the frame's
-// change over 1/8 footprint, below a slice where the frame is smooth; GfBlocksLightFrameTests bound the laid-vs-read frame).
-#define FS_LV_FRAME_REUSE 0.125
-static float2 g_lvFrameXY[2] = { float2(1e30, 1e30), float2(1e30, 1e30) };
-static float g_lvFrameRl[2] = { -1.0, -1.0 };
-static FsFrame g_lvFrame[2];
-
-FsFrame FieldLvFrameCached(int slot, float2 xy, float foot, float rl)
-{
-    float2 d = xy - g_lvFrameXY[slot];
-    float tol = FS_LV_FRAME_REUSE * foot;
-    [branch]
-    if (rl != g_lvFrameRl[slot] || dot(d, d) > tol * tol)
-    {
-        g_lvFrame[slot] = FieldFrameAtUvw(FieldChainUvw(xy), foot);
-        g_lvFrameXY[slot] = xy;
-        g_lvFrameRl[slot] = rl;
-    }
-    return g_lvFrame[slot];
-}
-
 float3 FieldLvRead(float3 q, float level)
 {
     int nc = FieldLvCascades();
@@ -362,8 +338,12 @@ float3 FieldLvRead(float3 q, float level)
     float f = level - (float)c0;
     float3 t = 0.0;
     // S0 P17: the slice coordinate in the volume's frame; GF-BLOCKS: per cascade the frame its columns were laid in, at its fill footprint
-    // (FieldLvFillFoot; twin FieldLightVolume.ReadStored), from the thread's frame cache (FieldLvFrameCached; slot = the cascade's parity,
-    // so the two cascades of a fade band keep their own frames)
+    // (FieldLvFillFoot; twin FieldLightVolume.ReadStored). The face projection once per read; a second chain read only where the two
+    // cascades' footprints read different chain levels (near c0-c2 all read level 0: one frame, as before GF-BLOCKS).
+    float3 uvw = 0.0;
+    [branch]
+    if (_FsTerrainInfo.x > 0.5) uvw = FieldChainUvw(q.xy);
+    float zvPrev = q.z, rlPrev = -1.0;
     [loop]
     for (int k = 0; k < 2; k++)
     {
@@ -371,14 +351,11 @@ float3 FieldLvRead(float3 q, float level)
         float wk = k == 0 ? 1.0 - f : f;
         if (c < nc && wk > 0.0)
         {
-            float zv = q.z;
-            [branch]
-            if (_FsTerrainInfo.x > 0.5)
-            {
-                float foot = FieldLvFillFoot(c, q.xy);
-                float rl = FieldChainReadLevel(FieldChainLambda(foot));
-                zv = FieldFrameZOf(FieldLvFrameCached(c & 1, q.xy, foot, rl), q.z);
-            }
+            float foot = FieldLvFillFoot(c, q.xy);
+            float rl = FieldChainReadLevel(FieldChainLambda(foot));
+            float zv = rl == rlPrev ? zvPrev : FieldFrameZOf(FieldFrameAtUvw(uvw, foot), q.z);
+            zvPrev = zv;
+            rlPrev = rl;
             t += wk * FieldLvSampleZ(c, q, zv);
         }
     }
