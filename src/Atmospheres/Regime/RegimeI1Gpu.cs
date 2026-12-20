@@ -146,7 +146,10 @@ namespace ReDefinition.Atmospheres.Regime
         internal const string ComputeName = "ReDefinitionAtmospheresRegime";
         internal const int GroupSize = 64;
         // [CLAUDE] the pass's slices per keyframe; none changes a result (each texel is a pure function); set from the gate's timing
-        internal const int DefaultSlices = 64;
+        // D-GF-49 (draft B4): 64 -> 96 so a slice (0.147 ms max measured at 64, gpf1-512-rdfcost3) is ~0.098 ms: <= B / 4 at B 0.5 ms and
+        // inside the lowest pose's B ~0.13 ms
+        internal const int DefaultSlices = 96;
+        internal const int MeasuredSlices = 64;
 
         private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdSlots = Shader.PropertyToID("_RdfSlots");
         private static readonly int IdWater = Shader.PropertyToID("_RdfWater"), IdHEff = Shader.PropertyToID("_RdfHEff");

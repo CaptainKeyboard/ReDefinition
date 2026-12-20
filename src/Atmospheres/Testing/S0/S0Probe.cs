@@ -5,6 +5,7 @@ using System.IO;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Atmospheres.TimeBase;
 using ReDefinition.Core;
 using UnityEngine;
 
@@ -842,6 +843,42 @@ namespace ReDefinition.Atmospheres
             Emit(p + "build_frame_ms_mean", t.BuildFrameMsMean);
             Emit(p + "build_after_frame_ms_max", t.AfterBuildFrameMsMax);
             Emit(p + "build_frames_over_48", t.BuildFramesOver48);
+            PotRows(p, windows);
+        }
+
+        // D-GF-49 THE POT ROWS of a window (the host's BackgroundGpuPot record over the windows' clock): B this view got (mean, min, p95), the
+        // realised background GPU ms per frame by the steps' estimates (mean, p95, max), frames that borrowed ahead (urgent), initial-build
+        // frames. Draft B8: pot.spent_ms_p95 <= pot.b_ms_p95 + 0.025 outside borrow / initial frames
+        private void PotRows(string p, List<G0Window> windows)
+        {
+            BackgroundGpuPot pot = S0FieldHost.Pot;
+            int frames = 0, borrow = 0, initial = 0;
+            double bMin = double.NaN, bP95 = double.NaN, sP95 = double.NaN, sMax = double.NaN, bSum = 0.0, sSum = 0.0;
+            if (pot != null)
+                foreach (G0Window w in windows)
+                {
+                    PotWindow x = pot.WindowOf(w.Start, w.End);
+                    if (x.Frames == 0) continue;
+                    frames += x.Frames;
+                    borrow += x.BorrowFrames;
+                    initial += x.InitialFrames;
+                    bSum += x.BMean * x.Frames;
+                    sSum += x.SpentMean * x.Frames;
+                    bMin = double.IsNaN(bMin) ? x.BMin : Math.Min(bMin, x.BMin);
+                    // over several windows: the largest window p95 (a record, not a pooled percentile)
+                    bP95 = double.IsNaN(bP95) ? x.BP95 : Math.Max(bP95, x.BP95);
+                    sP95 = double.IsNaN(sP95) ? x.SpentP95 : Math.Max(sP95, x.SpentP95);
+                    sMax = double.IsNaN(sMax) ? x.SpentMax : Math.Max(sMax, x.SpentMax);
+                }
+            Emit(p + "pot.frames", frames);
+            Emit(p + "pot.b_ms_mean", frames > 0 ? bSum / frames : double.NaN);
+            Emit(p + "pot.b_ms_min", bMin);
+            Emit(p + "pot.b_ms_p95", bP95);
+            Emit(p + "pot.spent_ms_mean", frames > 0 ? sSum / frames : double.NaN);
+            Emit(p + "pot.spent_ms_p95", sP95);
+            Emit(p + "pot.spent_ms_max", sMax);
+            Emit(p + "pot.borrow_frames", borrow);
+            Emit(p + "pot.initial_frames", initial);
         }
 
         // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
@@ -871,6 +908,16 @@ namespace ReDefinition.Atmospheres
             Emit(p + "generator_urgent_dispatches", S0FieldHost.GeneratorUrgentDispatches);
             Emit(p + "generator_deferred_frames", S0FieldHost.GeneratorDeferredFrames);
             Emit(p + "generator_steps", S0FieldHost.GeneratorSteps);
+            // D-GF-49: the shared pot over the host time: steps / tier slices / weight-only mixes held back for room, frames that borrowed
+            // one frame's B ahead, frames beyond the borrow limit (named exceptions: the chain's MinRows band, the first mix after a swap),
+            // initial builds started; draft B8 generator_urgent_beyond_budget = frames beyond the borrow limit
+            Emit(p + "generator_steps_deferred", S0FieldHost.GeneratorStepsDeferred);
+            Emit(p + "warp_tier_slices_held", S0FieldHost.WarpTierSlicesHeld);
+            Emit(p + "chain_mixes_held", S0FieldHost.ChainMixesHeld);
+            Emit(p + "pot_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.Frames : 0);
+            Emit(p + "pot_borrow_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.BorrowFrames : 0);
+            Emit(p + "pot_over_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.OverFrames : 0);
+            Emit(p + "pot_initial_builds", S0FieldHost.InitialBuilds);
             // GPF-1 Done "main-thread field ms below today": the host's main-thread time per running frame over the probe's host time
             Emit(p + "host_tick_ms_mean", S0FieldHost.TickFrames > 0 ? S0FieldHost.TickMsTotal / S0FieldHost.TickFrames : double.NaN);
             Emit(p + "host_tick_ms_max", S0FieldHost.TickMsMax);

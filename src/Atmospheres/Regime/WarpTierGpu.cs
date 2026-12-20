@@ -317,14 +317,30 @@ namespace ReDefinition.Atmospheres.Regime
         // the rate the class follows (FilteredRate, or s x FilteredRate under the viewer's speed control), as Advect.ClassRate
         private static double Rate(TimeRecord t) { return double.IsNaN(t.Speed) ? t.FilteredRate : t.Speed * t.FilteredRate; }
 
-        internal void Frame(TimeRecord t)
+        // [MEASURED] P21 p21-t2d: the whole state's GPU median 0.664 ms (the class comment above); one slice's estimate
+        internal const double StateGpuMs = 0.664;
+        internal double SliceMs { get { return StateGpuMs / Slices; } }
+        // D-GF-49: the last Frame dispatched a GPU slice (the host books SliceMs in its pot) / held one back (no room in the pot)
+        internal bool DispatchedSlice { get; private set; }
+        internal bool HeldSlice { get; private set; }
+
+        // gpuAllowed false: a GPU slice due now waits (the host's pot has no room); the worker hand-over and requests go on
+        internal void Frame(TimeRecord t, bool gpuAllowed = true)
         {
+            DispatchedSlice = false;
+            HeldSlice = false;
             if (t.Cut != CutReason.None) Reset();
             if (t.RateClass != RateClass.W) return;
             int b = Plan.Building;
             if (b >= 0 && uploaded)
             {
                 if (!Gpu.ClimateReady) return;
+                if (!gpuAllowed)
+                {
+                    HeldSlice = true;
+                    return;
+                }
+                DispatchedSlice = true;
                 // (1) one GPU slice of the state being built
                 int first = (int)((long)Gpu.Texels * sliceDone / Slices), count = (int)((long)Gpu.Texels * (sliceDone + 1) / Slices) - first;
                 Gpu.Target = b;
