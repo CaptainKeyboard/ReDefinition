@@ -973,6 +973,9 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
     FsChainBound cb0 = (FsChainBound)0;
     // the dome N's vertical overlap length (nested sections; twin DensityFieldSlice.OverlapLengthM); 0 = the march's global L_v
     g_fsLv = _FsBillowInfo.w > 0.0 ? _FsBillowInfo.w : _MarchOverlap.x;
+    // GF-V8b the body width with L_par's cover weights (FieldQueryCombine's), the cap of the march's horizontal overlap length (twin
+    // DensityFieldSlice.LastBodyWidthM)
+    float bodyC = 0.0, bodyCW = 0.0;
     if (clearWanted)
     {
         // GPF-1: the chain cell's bounds over every level a sample within the largest clear distance can read (FieldChainBound)
@@ -1038,6 +1041,8 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
                     float hh = length(v.xy);
                     float2 ab = float2(hh / g_fsBodyChord.x, v.z / g_fsBodyChord.y);
                     part.lPar = min(rsqrt(max(dot(ab, ab), 1e-12)), FieldSlabChord(c, g_fsSlabUnion, delta));
+                    bodyC += c;
+                    bodyCW += c * g_fsBodyChord.x;
                     if (qr.count == 0) qr.p0 = part;
                     else qr.p1 = part;
                     qr.count += 1;
@@ -1045,6 +1050,7 @@ float4 FieldSampleDome(float3 p, float wF, float delta, float3 v, bool clearWant
             }
         }
     }
+    g_fsLh = bodyC > 0.0 ? bodyCW / bodyC : 1e30;
     float4 s = FieldQueryCombine(qr, 0.0, 0.0);
     if (clearWanted && !(s.x > 0.0))
     {

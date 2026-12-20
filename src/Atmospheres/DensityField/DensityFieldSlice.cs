@@ -425,6 +425,10 @@ namespace ReDefinition.Atmospheres.DensityField
         internal int LastType = -1;
         // FS4 (2): the vertical union length of the last Sample (m; 0 = the march's global L_v)
         internal float LastUnionLvM;
+        // GF-V8b: the body width of the last Sample (m; the genera's 2 r_C with L_par's cover weights; GPU twin g_fsLh): the cap of the march's
+        // horizontal overlap length (FieldRayMarch.HorizontalOverlapM). NoBodyWidthM (no cap) for a clear sample and the knob forms.
+        internal float LastBodyWidthM = NoBodyWidthM;
+        internal const float NoBodyWidthM = 1e30f;
         // MEASUREMENT (the scene's parity gate): Sample uses this warped position instead of its own (the map warp's GPU filter differs by up
         // to one UNorm8 step, 2.35 m)
         internal bool UseForcedQ;
@@ -3068,6 +3072,8 @@ namespace ReDefinition.Atmospheres.DensityField
             clearM = 0f;
             LastType = -1;
             LastUnionLvM = OverlapLengthM;
+            LastBodyWidthM = NoBodyWidthM;
+            float bodyC = 0f, bodyCW = 0f;
             for (int li = 0; li < localOk.Length; li++) localOk[li] = false;
             Map.Sample(px, py, map4);
             // GPF-1: the chain's covers, deltas and cell bounds (Weather), else the chart map's (also the knob fs7form: its GPU dome keeps the
@@ -3183,10 +3189,18 @@ namespace ReDefinition.Atmospheres.DensityField
                 g.KIn = t.KappaPerM * fv;
                 // FS8 (3): the product dome's own body chord; the knob fs7form keeps the type's sheet chord
                 g.LPar = Fs7DomeForm ? t.ChordM(vx, vy, vz) : Math.Min(BodyChordM(BodyWidthM, BodyHeightM, vx, vy, vz), SlabChordM(c, SlabUnion, delta));
+                // GF-V8b: the body width with L_par's cover weights (ProceduralQuery.Combine); the knob fs7form keeps no cap (its GPU dome
+                // sets none)
+                if (!Fs7DomeForm)
+                {
+                    bodyC += c;
+                    bodyCW += c * BodyWidthM;
+                }
                 if (q.Count == 0) q.P0 = g;
                 else q.P1 = g;
                 q.Count++;
             }
+            if (bodyC > 0f) LastBodyWidthM = bodyCW / bodyC;
             CoverageSample x = ProceduralQuery.Combine(q, 0f, 0f);
             if (!(x.CVol > 0f))
             {
@@ -3382,6 +3396,7 @@ namespace ReDefinition.Atmospheres.DensityField
             clearM = 0f;
             LastType = -1;
             LastUnionLvM = 0f;
+            LastBodyWidthM = NoBodyWidthM;
             float lvCover = 0f;
             Map.Sample(px, py, map4);
             float wa = Warp ? FieldWeatherMap.WarpAmplitudeM : 0f;
