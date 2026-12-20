@@ -46,12 +46,15 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
 
         private double ut, rate, frameRealS, budgetMs;
 
-        internal FieldChainFeed(ComputeShader compute, int n, double radiusM)
+        // stage (GF-BIND, the field host's staged start): the chain's targets and its kernels' warm-up go through stage(name, step, MB) in
+        // order instead of running here (null: at once); the feed is used only after every staged step ran
+        internal FieldChainFeed(ComputeShader compute, int n, double radiusM, Action<string, Action, double> stage = null)
         {
-            Gpu = new FieldChainGpu(compute, n);
+            if (stage == null) stage = (s, a, mb) => a();
+            Gpu = new FieldChainGpu(compute, n, stage);
             this.radiusM = radiusM;
             Clock = new FieldChainClock(RebakeTexelShare * (0.5 * Math.PI * radiusM / n) / PatternSpeedMaxMs);
-            Gpu.WarmUp();
+            stage("chain.warm_up", () => Gpu.WarmUp(), 0.0);
         }
 
         // the dispatches per frame and the rows of each at a budget (ms): the budget less the mix in dispatches of at most SliceMsCap
