@@ -485,6 +485,16 @@ namespace ReDefinition.Atmospheres
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
             foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
+            // D-GF-36 map-view bug (k20b 115728: screen opacity .004 flight / .011 map after the warp pass): which side is empty - the
+            // generator (source, status, keyframes, the shown weather's lag behind the weather UT, the warp tier still read) or the drawing
+            // (PlanetCover's drawable cover from the shown chain under the pixels against the realised opacity, in the flight phases)
+            Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
+            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
+            Emit(p + "shown_lag_s", S0FieldHost.ChainShownLagS);
+            Emit(p + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1.0 : 0.0);
             double[] opacity = new double[3];
             string[] phases = { "flight", "map", "back" };
             int moves0 = 0;
@@ -526,6 +536,8 @@ namespace ReDefinition.Atmospheres
                     foreach (ProbeWait w in ScreenOpacity(holder)) yield return w;
                     opacity[k] = holder[0];
                     Emit(q + "screen_opacity", opacity[k]);
+                    // the data side under the flight camera (PlanetCover reads the flight camera; the map phase has its own camera)
+                    if (k != 1) foreach (ProbeWait w in PlanetCover(q)) yield return w;
                     if (k == 1)
                     {
                         Emit(p + "handover.chart_moves", S0FieldHost.ChartMoves - moves0);
