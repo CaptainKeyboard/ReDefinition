@@ -66,6 +66,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var metrics = new StringBuilder();
             var traj = new StringBuilder();
             var baseline = new Baseline();
+            var metrics0b = new StringBuilder();
+            var baseline0b = new Baseline();
             foreach (double day in days)
             {
                 var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -153,7 +155,18 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 summary.AppendLine(tag + ": step 0 metrics + trajectories " + F(w2.Elapsed.TotalSeconds, "0.0") + " s");
                 File.WriteAllText(Path.Combine(dir, "metrics-step0.txt"), metrics.ToString());
                 File.WriteAllText(Path.Combine(dir, "trajectories.txt"), traj.ToString());
+                var w3 = System.Diagnostics.Stopwatch.StartNew();
+                Step0b(s, cache, cpu, snap, ut, grid, nLon, nLat, deg, tag, dir, metrics0b, baseline0b);
+                summary.AppendLine(tag + ": step 0b " + F(w3.Elapsed.TotalSeconds, "0.0") + " s");
+                File.WriteAllText(Path.Combine(dir, "metrics-step0b.txt"), metrics0b.ToString());
             }
+            metrics0b.AppendLine();
+            metrics0b.AppendLine("## pooled over the keys");
+            Step0bStructure(null, metrics0b, baseline0b, sfSum, sfCnt, "pooled");
+            metrics0b.AppendLine();
+            metrics0b.Append(baseline0b.Table(days.Select(d => "day " + F(d)).ToArray()));
+            File.WriteAllText(Path.Combine(dir, "metrics-step0b.txt"), metrics0b.ToString());
+            Console.WriteLine(metrics0b.ToString());
             CatalogueLatitudes(s, base0, metrics, baseline);
             metrics.AppendLine();
             metrics.Append(baseline.Table(days.Select(d => "day " + F(d)).ToArray()));
