@@ -15,7 +15,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
     //   Delta = h_real - h_eff (halves, RGHalf), level 0 at the texel's direction from P11's rasters (L0CubeSampler, bilinear; h_real = max(h, 0)
     //   on an ocean body), every further level the box mean of the one below (rounded to half). Static per body: built once at bind and
     //   uploaded bit for bit, so GPU == CPU by construction. The field reads it as the weather (trilinear at the sample's lambda) and its
-    //   ranges as the chain's bound (four texels per level, floor(lambda(wF)) .. ceil(lambda(wFar))).
+    //   ranges as the chain's bound (four texels per level, the brilinear read's levels floor(ReadLevel(lambda(wF))) ..
+    //   ceil(ReadLevel(lambda(wFar))), FieldChainRead.Bound).
     //   LIFT: per texel of every level the largest lift of a type's cloud MATERIAL above its flat slab top hi_t = TopM + BandM / 2 that a read
     //   at that level can give inside the texel's area (the bilinear cells that touch it: its 3 x 3 neighbours), the P17 material bound
     //   (the formula of P17's lift tiles, which GPF-1 retired) on the chain's own per-texel values: shift = dMax + max(0, Delta max) bTop, bTop = max(0, 1 -

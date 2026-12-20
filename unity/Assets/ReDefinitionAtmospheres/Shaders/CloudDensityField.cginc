@@ -187,7 +187,7 @@ float4 FieldWeather(float2 xy, float wF)
 }
 
 // THE CHAIN CELL'S BOUNDS (empty-cell skip and slab ranges; twin FieldChainRead.Bound): every level a march sample within FS_EMPTY_CLEAR_MAX_M
-// of the ray can read (floor(lambda(wF)) .. ceil(lambda(wF + dw/dt x the cap))), at each the four texels of the bilinear cell around the
+// of the ray can read (floor(r(wF)) .. ceil(r(wF + dw/dt x the cap)), r the brilinear read level), at each the four texels of the bilinear cell around the
 // sample (4 loads; SM5 Gather has no mip): the covers' min / max per type, the deltas' min / max over the texels with amount > 0 (lo 1e30,
 // hi -1e30 where none), and the distance (m, a lower bound) the sample can move before it leaves any of those cells or its face.
 struct FsChainBound
@@ -213,7 +213,10 @@ FsChainBound FieldChainBound(float3 uvw, float wF, float wFar)
     [branch]
     if (_FsChain.x > 0.5)
     {
-        int l0 = (int)floor(FieldChainLambda(wF)), l1 = (int)ceil(FieldChainLambda(wFar));
+        // gf-overcast: the levels the brilinear read touches (FieldChainReadLevel is monotonic in wF), not floor .. ceil of lambda: one
+        // level instead of two wherever lambda's fraction lies outside the blend band (at grid L0 512 the footprints of 1/8 .. 1/4 L0 texel
+        // left the level-0 clamp and paid level 1's twelve loads in every bound)
+        int l0 = (int)floor(FieldChainReadLevel(FieldChainLambda(wF))), l1 = (int)ceil(FieldChainReadLevel(FieldChainLambda(wFar)));
         b.l = float2(l0, l1);
         b.lo = 1.0;
         // the face: the read leaves this face's texels where the direction changes face
