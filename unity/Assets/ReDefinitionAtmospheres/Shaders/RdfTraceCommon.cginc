@@ -1,7 +1,6 @@
 // THE RDF TRACE'S SHARED HLSL (S0 P19 / D-RDF-1): the RdfReference constants (RDF_* under the C# names; P19's define test compares them),
 // the saturation humidity, the arrival height, the start value, the quantised substep inputs and the sphere in float (P16's Sphere). Used
-// by the gridded production kernels (ReDefinitionAtmospheresRdfGrid.compute) and the analytic test-reference kernel
-// (ReDefinitionAtmospheresRdf.compute). Needs RdfSkeleton.cginc first (RDF_PI, RdfAtan2, RdfTanh). Arcs: RdfAtan2 only (shader lint).
+// by the gridded production kernels (ReDefinitionAtmospheresRdfGrid.compute) and the regime pass. Needs RdfSkeleton.cginc first (RDF_PI, RdfAtan2, RdfTanh). Arcs: RdfAtan2 only (shader lint).
 #ifndef RDF_TRACE_COMMON_INCLUDED
 #define RDF_TRACE_COMMON_INCLUDED
 

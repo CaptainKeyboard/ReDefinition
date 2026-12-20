@@ -56,7 +56,7 @@ namespace ReDefinition.WeatherPlayer
             string[] keys = WeatherPass.Argument("-p22Keys").Split(',');
             var words = new uint[(int)(I1Layout.KeyframeBytes() / 4)];
             var bytes = new byte[words.Length * 4];
-            var ll = RdfKeyframeGpu.ArrivalTable();
+            var ll = WarpTierGrid.LatLonTable(L0Cube.N);
             var coords = new byte[ll.Length * 4];
             Buffer.BlockCopy(ll, 0, coords, 0, coords.Length);
             int chunks = (keys.Length + Chunk - 1) / Chunk;

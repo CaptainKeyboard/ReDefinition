@@ -103,8 +103,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(Bits(RdfGrid.InvScaleW), Bits((float)Define(g, "GR_INV_SCALE_W")));
             Assert.AreEqual(Bits(RdfGrid.InvScaleZeta), Bits((float)Define(g, "GR_INV_SCALE_ZETA")));
             Assert.AreEqual(RdfPackLayout.TcCap * RdfPackLayout.TcStride + 1, RdfGridRaster.TcFloat4);
-            // the production path is the gridded kernel; the analytic one is marked as the test reference
-            StringAssert.Contains(Shader("ReDefinitionAtmospheresRdf.compute"), "test reference");
+            // the production path is the gridded kernel; the analytic GPU kernel is gone (D-GF-38)
+            Assert.IsFalse(File.Exists(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders",
+                "ReDefinitionAtmospheresRdf.compute")));
             foreach (string file in new[] { "RdfTraceCommon.cginc", "ReDefinitionAtmospheresRdfGrid.compute" })
             {
                 string code = Regex.Replace(Regex.Replace(Shader(file), @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");

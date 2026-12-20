@@ -342,7 +342,7 @@ namespace ReDefinition.WeatherPlayer
                     Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
                     var rh = new Vector4[L0Cube.Count];
                     host.Rdf.KeyframeRh(bufA).GetData(rh);
-                    float[] ll = RdfKeyframeGpu.ArrivalTable();
+                    float[] ll = WarpTierGrid.LatLonTable(L0Cube.N);
                     var rng = new System.Random(20);
                     var texels = new int[n];
                     for (int i = 0; i < n; i++) texels[i] = rng.Next(L0Cube.Count);

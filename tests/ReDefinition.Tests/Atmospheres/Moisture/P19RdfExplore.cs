@@ -254,9 +254,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 var dbl = new SkeletonRdfField(s, sch, keyUt, false);
                 dbl.Prepare();
                 var pf = new PackedRdfField(body, slots, bc, sch, key);
-                var flt = new RdfTraceFloat(body, slots, bc, sch, key);
+                // D-GF-38: the analytic float trace is gone; the double trace over the packed float field stays
                 int[] texels = Enumerable.Range(0, 600).Select(i => rng.Next(L0Cube.Count)).ToArray();
-                var dd = new double[texels.Length * 3];
                 var dh = new double[texels.Length * 3];
                 System.Threading.Tasks.Parallel.For(0, texels.Length, i =>
                 {
@@ -265,31 +264,23 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                     for (int m = 0; m < 3; m++)
                     {
                         double a = RdfTrace.Trace(dbl, sch, body.Sv, body.St, body.RadiusM, lat, lon, m).Rh;
-                        float ola, olo;
-                        int ex;
-                        dd[i * 3 + m] = Math.Abs(flt.Trace((float)lat, (float)lon, m, out ola, out olo, out ex) - a);
                         dh[i * 3 + m] = Math.Abs(RdfTrace.Trace(pf, sch, body.Sv, body.St, body.RadiusM, lat, lon, m).Rh - a);
                     }
                 });
-                Console.WriteLine("key UT " + keyUt + ": float trace max " + F(dd.Max()) + " (> 0.01: " + dd.Count(v => v > 0.01) + "), double trace over float field max "
-                                  + F(dh.Max()) + " (> 0.01: " + dh.Count(v => v > 0.01) + ")");
-                foreach (int k in Enumerable.Range(0, dd.Length).OrderByDescending(k => dd[k]).Take(worstN))
+                Console.WriteLine("key UT " + keyUt + ": double trace over float field max " + F(dh.Max()) + " (> 0.01: " + dh.Count(v => v > 0.01) + ")");
+                foreach (int k in Enumerable.Range(0, dh.Length).OrderByDescending(k => dh[k]).Take(worstN))
                 {
                     int i = k / 3, m = k % 3;
                     double lat, lon;
                     P19RdfTests.Arrival(texels[i], out lat, out lon);
                     var ld = new List<double[]>();
-                    var lf = new List<double[]>();
                     var lh = new List<double[]>();
                     RdfResult a = RdfTrace.Trace(dbl, sch, body.Sv, body.St, body.RadiusM, lat, lon, m, null, RdfReference.StepTolTexel, RdfReference.StepGate, ld);
                     RdfResult hres = RdfTrace.Trace(pf, sch, body.Sv, body.St, body.RadiusM, lat, lon, m, null, RdfReference.StepTolTexel, RdfReference.StepGate, lh);
-                    float ola, olo;
-                    int ex;
-                    float rf = flt.Trace((float)lat, (float)lon, m, out ola, out olo, out ex, lf);
                     Console.WriteLine(" ARRIVAL level " + m + " at " + F(lat * 180 / Math.PI, "0.000") + " / " + F(lon * 180 / Math.PI, "0.000") + ": RH double " + F(a.Rh, "0.0000")
-                                      + ", float " + F(rf, "0.0000") + ", double-over-float-field " + F(hres.Rh, "0.0000") + "; nodes " + ld.Count + " / " + lf.Count + " / " + lh.Count);
-                    // node comparison double vs double-over-float-field (same substeps unless a count flipped) and vs float
-                    foreach (var pair in new[] { new KeyValuePair<string, List<double[]>>("dbl-over-float", lh), new KeyValuePair<string, List<double[]>>("float", lf) })
+                                      + ", double-over-float-field " + F(hres.Rh, "0.0000") + "; nodes " + ld.Count + " / " + lh.Count);
+                    // node comparison double vs double-over-float-field (same substeps unless a count flipped)
+                    foreach (var pair in new[] { new KeyValuePair<string, List<double[]>>("dbl-over-float", lh) })
                     {
                         List<double[]> lo = pair.Value;
                         int n = Math.Min(ld.Count, lo.Count);

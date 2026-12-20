@@ -18,10 +18,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     using ReDefinition.Atmospheres.Advection;
 
     // S0 P20a THE REGIME DIAGNOSIS ON THE GENERATOR (S0-PLAN P20 Out "10 genera amount / base / top / tau_E, precipitation with rain / snow
-    // fraction, fog") AND P19'S TWO OPEN BARS WHERE THEY MATTER (S0-PLAN P20 ADDED 12-12, D-P19-3): parity CPU vs GPU <= 0.01 PER CLOUD
-    // AMOUNT (P2 T2), here as the float twin's prediction (the GPU run is the player's p20-amount-parity), and the step accuracy judged by its
-    // effect on the amounts. Kerbin with the home raster (P11), s_v 3.5. One fixture: 3 key UTs x 600 texels, the double RDF (production
-    // schedule), the float twin of the GPU trace, and the halved schedule at exact UTs (the step-doubling reference).
+    // fraction, fog") AND P19'S TWO OPEN BARS WHERE THEY MATTER (S0-PLAN P20 ADDED 12-12, D-P19-3): the step accuracy judged by its effect
+    // on the amounts (the per-amount parity of the analytic GPU trace went with that kernel, D-GF-38). Kerbin with the home raster (P11),
+    // s_v 3.5. One fixture: 3 key UTs x 600 texels, the double RDF (production schedule) and the halved schedule at exact UTs.
     [TestClass]
     public class P20RegimeTests
     {
@@ -31,8 +30,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         {
             internal double[] KeyUt;
             internal int[] Texel;
-            internal double[] Dbl, Flt, Half; // RH per (key x PerKey + i) x 3 + level
-            internal I1Record[] RecDbl, RecFlt, RecHalf;
+            internal double[] Dbl, Half; // RH per (key x PerKey + i) x 3 + level
+            internal I1Record[] RecDbl, RecHalf;
             internal RainParts[] RateDbl; // the rain breakdown (in-cloud rates per genus) of RecDbl
         }
 
@@ -47,15 +46,12 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 Skeleton s = P19RdfTests.Kerbin();
                 SkeletonBody b = s.Body;
                 RdfSchedule sch = RdfSchedule.GridL0(b.St), half = sch.Halved();
-                float[] bc = RdfPack.Body(b);
                 double lv = CoverUnion.DecorrelationLengthM(b.Sheet);
                 var f = new Fixture { KeyUt = P19RdfTests.KeyUts(KeyCount, 2020), Texel = new int[KeyCount * PerKey] };
                 int n = KeyCount * PerKey;
                 f.Dbl = new double[n * 3];
-                f.Flt = new double[n * 3];
                 f.Half = new double[n * 3];
                 f.RecDbl = new I1Record[n];
-                f.RecFlt = new I1Record[n];
                 f.RecHalf = new I1Record[n];
                 f.RateDbl = new RainParts[n];
                 var rng = new Random(2020);
@@ -63,15 +59,10 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 for (int k = 0; k < KeyCount; k++)
                 {
                     double keyUt = f.KeyUt[k];
-                    int mt, mh, mc, mm;
-                    bool of;
-                    float[] slots = P19RdfTests.PackKeyframe(s, sch, keyUt, out mt, out mh, out mc, out mm, out of);
-                    Assert.IsFalse(of);
                     var dbl = new SkeletonRdfField(s, sch, keyUt, false);
                     var refr = new SkeletonRdfField(s, half, keyUt, true);
                     dbl.Prepare();
                     refr.Prepare();
-                    var flt = new RdfTraceFloat(b, slots, bc, sch, b.Lattice.PackIndexOf(keyUt));
                     SkeletonSnapshot snap = s.At(keyUt);
                     int kk = k;
                     Parallel.For(0, PerKey, j =>
@@ -83,17 +74,12 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                         {
                             f.Dbl[i * 3 + m] = RdfTrace.Trace(dbl, sch, b.Sv, b.St, b.RadiusM, lat, lon, m).Rh;
                             f.Half[i * 3 + m] = RdfTrace.Trace(refr, half, b.Sv, b.St, b.RadiusM, lat, lon, m).Rh;
-                            float oLat, oLon;
-                            int extra;
-                            f.Flt[i * 3 + m] = flt.Trace((float)lat, (float)lon, m, out oLat, out oLon, out extra);
                         }
                         var scratch = new SkeletonSample();
                         f.RecDbl[i] = new I1Record();
-                        f.RecFlt[i] = new I1Record();
                         f.RecHalf[i] = new I1Record();
                         f.RateDbl[i] = new RainParts();
                         RegimeTexel.Diagnose(s, snap, lat, lon, f.Dbl[i * 3], f.Dbl[i * 3 + 1], f.Dbl[i * 3 + 2], scratch, f.RecDbl[i], lv, f.RateDbl[i]);
-                        RegimeTexel.Diagnose(s, snap, lat, lon, f.Flt[i * 3], f.Flt[i * 3 + 1], f.Flt[i * 3 + 2], scratch, f.RecFlt[i], lv);
                         RegimeTexel.Diagnose(s, snap, lat, lon, f.Half[i * 3], f.Half[i * 3 + 1], f.Half[i * 3 + 2], scratch, f.RecHalf[i], lv);
                     });
                 }
@@ -468,22 +454,6 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         }
 
         // ================================================================ P19's bars where they matter (D-P19-3)
-
-        // THE PARITY PER CLOUD AMOUNT, PREDICTED (P2 T2 "parity > 0.01 per amount"; D-P19-1: a MAXIMUM): the float twin of the GPU trace
-        // against the double twin, both diagnosed by the same double diagnosis (the diagnosis' own HLSL twin is P20b's). The real GPU
-        // half is the player's p20-amount-parity.
-        [TestMethod]
-        public void ThePredictedParityPerAmountIsWithinTheBar()
-        {
-            Fixture f = Build();
-            double max;
-            string t = Table(Differences(f.RecDbl, f.RecFlt), out max);
-            double rhMax = 0.0;
-            for (int i = 0; i < f.Dbl.Length; i++) rhMax = Math.Max(rhMax, Math.Abs(f.Dbl[i] - f.Flt[i]));
-            Console.WriteLine("predicted parity (float twin vs double), " + f.RecDbl.Length + " texels, RH max " + F(rhMax, "0.000000") + ":");
-            Console.WriteLine(t);
-            Assert.IsTrue(max <= 0.01, "every amount and the total cover within 0.01; max " + F(max));
-        }
 
         // THE STEP ACCURACY JUDGED BY ITS EFFECT ON THE AMOUNTS (D-P19-3; information, no plan bar on amounts): production schedule vs the
         // halved schedule at exact UTs. Asserted only: finite; the numbers go to the report.

@@ -10,7 +10,7 @@ namespace ReDefinition.Atmospheres.Moisture
     // THE GPU HOST OF THE GRIDDED RDF (D-RDF-1 / D-RDF-3; production; engine code, the sequence is RdfGridSequencer's). It owns the raster
     // ring (RdfGrid.RingSize rasters of IEEE halves), the per-raster TC records, one staging slot for the packed snapshot the raster kernel
     // evaluates, the trajectory states (the in-time split), the node results and the Held keyframe outputs (float4 RH low / mid / high per
-    // grid-L0 texel, as the analytic host RdfKeyframeGpu, which stays a test reference only). CLEAN-1 (DUPLICATION-AUDIT 1.6 / 4.5): the
+    // grid-L0 texel; the analytic per-texel host was removed, D-GF-38). CLEAN-1 (DUPLICATION-AUDIT 1.6 / 4.5): the
     // pattern velocity u_p is no output here (nothing read it; the regime pass computes RdfSteering itself), and the body's read-only tables
     // (water, h_eff, the generator column) are uploaded once here and shared with the regime pass (RegimeI1Gpu, 4.6).
     // Step(): at most ONE dispatch per call (one call per frame; P2-v4 8 "<= 0.5 ms any frame"), recorded in a CommandBuffer so a caller

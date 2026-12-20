@@ -21,8 +21,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
 
     // S0 P19 GPU RDF MOISTURE AND KEYFRAMES (S0-PLAN P19: "Out: back trajectories per texel and level (4.1 step rule); keyframes on the 600 s
     // lattice split over frames. Done: parity CPU vs GPU <= 0.01; step-doubling error <= 0.25 texel."). Kerbin with the home raster (P11),
-    // s_v 3.5 (product). The GPU half of the parity is the player's (p19-rdf-parity); here: the float twin of the GPU (PackedSkeleton, the
-    // HLSL's operations) against the double twin, which PREDICTS the GPU parity, and the step-doubling criterion on 10 000 arrivals per level.
+    // s_v 3.5 (product). The analytic GPU kernel and its float-twin parity were removed (D-GF-38); the production
+    // trace is the gridded one (GridRdfTests). Here: the skeleton packing, the HLSL constants and the analytic double reference.
     [TestClass]
     public class P19RdfTests
     {
@@ -122,7 +122,6 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             var d = Defines("RdfSkeleton.cginc");
             // D-RDF-3: the RdfReference defines moved into the include both RDF computes share
             foreach (var kv in Defines("RdfTraceCommon.cginc")) d[kv.Key] = kv.Value;
-            foreach (var kv in Defines("ReDefinitionAtmospheresRdf.compute")) d[kv.Key] = kv.Value;
             int n = 0;
             foreach (var kv in d)
             {
@@ -170,7 +169,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.IsTrue(names.Length <= 4 * DynamicsReferenceTable.GpuFloat4);
             float[] pack = DynamicsReferenceTable.Earth.GpuPack();
             for (int i = 0; i < names.Length; i++) Assert.AreEqual((float)DynamicsReferenceTable.Earth.GpuValue(names[i]), pack[i], names[i]);
-            foreach (string f in new[] { "RdfSkeleton.cginc", "I1Regime.cginc", "RdfTraceCommon.cginc", "ReDefinitionAtmospheresRdf.compute",
+            foreach (string f in new[] { "RdfSkeleton.cginc", "I1Regime.cginc", "RdfTraceCommon.cginc",
                          "ReDefinitionAtmospheresRdfGrid.compute", "ReDefinitionAtmospheresRegime.compute" })
             {
                 string text = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", f));
@@ -188,7 +187,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheRdfShadersCallNoBareArcIntrinsic()
         {
             int calls = 0;
-            foreach (string file in new[] { "RdfSkeleton.cginc", "RdfTraceCommon.cginc", "ReDefinitionAtmospheresRdf.compute", "ReDefinitionAtmospheresRdfGrid.compute" })
+            foreach (string file in new[] { "RdfSkeleton.cginc", "RdfTraceCommon.cginc", "ReDefinitionAtmospheresRdfGrid.compute" })
             {
                 string text = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", file));
                 string code = Regex.Replace(Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");
@@ -332,70 +331,14 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(0, over);
         }
 
-        // ================================================================ parity prediction (double twin vs the GPU's float twin)
-
+        // the double twin reads lattice UTs only: an off-lattice key UT is refused (P19 round 3). D-GF-38 (12-20): the float twin of the
+        // analytic GPU trace and its parity bar went with the analytic kernel; the production float parity is GridRdfTests' (gridded twin).
         [TestMethod]
-        public void TheGpuFloatTwinPredictsParityWithinTheBar()
+        public void AnOffLatticeKeyUtIsRefused()
         {
             Skeleton s = Kerbin();
             RdfSchedule sch = RdfSchedule.GridL0(s.Body.St);
-            float[] bc = RdfPack.Body(s.Body);
-            // both twins read the same lattice UTs: an off-lattice key UT is refused (P19 round 3)
             Assert.ThrowsException<ArgumentException>(() => new SkeletonRdfField(s, sch, KeyUts(1, 11)[0] + 100.0, false));
-            var rng = new Random(91);
-            double max = 0.0, sum = 0.0, maxOrigin = 0.0;
-            int n = 0, over = 0;
-            var all = new List<double>();
-            foreach (double keyUt in KeyUts(3, 11))
-            {
-                int mt, mh, mc, mm;
-                bool of;
-                float[] slots = PackKeyframe(s, sch, keyUt, out mt, out mh, out mc, out mm, out of);
-                Assert.IsFalse(of);
-                var dbl = new SkeletonRdfField(s, sch, keyUt, false);
-                dbl.Prepare();
-                var flt = new RdfTraceFloat(s.Body, slots, bc, sch, WeatherLattice.Reference.PackIndexOf(keyUt));
-                int[] texels = Enumerable.Range(0, 600).Select(i => rng.Next(L0Cube.Count)).ToArray();
-                var d = new double[texels.Length * 3];
-                var dO = new double[texels.Length * 3];
-                var info = new string[texels.Length * 3];
-                Parallel.For(0, texels.Length, i =>
-                {
-                    double lat, lon;
-                    Arrival(texels[i], out lat, out lon);
-                    for (int m = 0; m < 3; m++)
-                    {
-                        RdfResult a = RdfTrace.Trace(dbl, sch, s.Body.Sv, s.Body.St, s.Body.RadiusM, lat, lon, m);
-                        float oLat, oLon;
-                        int extra;
-                        float rhF = flt.Trace((float)lat, (float)lon, m, out oLat, out oLon, out extra);
-                        d[i * 3 + m] = Math.Abs(a.Rh - rhF);
-                        dO[i * 3 + m] = Sphere.Distance(a.Origin, RdfTrace.FromLatLonRad(oLat, oLon), s.Body.RadiusM);
-                        info[i * 3 + m] = "level " + m + " arrival " + (lat * 180 / Math.PI).ToString("0.00", CultureInfo.InvariantCulture) + " / "
-                                          + (lon * 180 / Math.PI).ToString("0.00", CultureInfo.InvariantCulture) + ", key UT " + keyUt + ": RH " + a.Rh.ToString("0.0000", CultureInfo.InvariantCulture)
-                                          + " vs " + rhF.ToString("0.0000", CultureInfo.InvariantCulture) + ", origins " + dO[i * 3 + m].ToString("0", CultureInfo.InvariantCulture)
-                                          + " m apart, substeps " + a.ExtraSubsteps + " / " + extra;
-                    }
-                });
-                foreach (int k in Enumerable.Range(0, d.Length).OrderByDescending(k => d[k]).Take(3))
-                    Console.WriteLine("   " + info[k]);
-                foreach (double v in d)
-                {
-                    all.Add(v);
-                    max = Math.Max(max, v);
-                    sum += v;
-                    if (v > 0.01) over++;
-                    n++;
-                }
-                foreach (double v in dO) maxOrigin = Math.Max(maxOrigin, v);
-            }
-            all.Sort();
-            Console.WriteLine("predicted parity (float twin vs double) over " + n + " arrivals x levels: |dRH| max " + max.ToString("0.000000", CultureInfo.InvariantCulture)
-                              + ", p99 " + all[(int)(0.99 * (all.Count - 1))].ToString("0.000000", CultureInfo.InvariantCulture) + ", mean "
-                              + (sum / n).ToString("0.0000000", CultureInfo.InvariantCulture) + ", > 0.01: " + over + "; origin distance max "
-                              + maxOrigin.ToString("0.0", CultureInfo.InvariantCulture) + " m");
-            // THE DONE BAR AS WRITTEN (parity <= 0.01, a maximum, D-P19-1): the float twin of the whole GPU trace against the double twin
-            Assert.IsTrue(max <= 0.01, "predicted parity: every arrival |dRH| <= 0.01; max " + max.ToString("0.0000", CultureInfo.InvariantCulture));
         }
 
         // ================================================================ the step criterion (P2-v4 4.1 / T2)

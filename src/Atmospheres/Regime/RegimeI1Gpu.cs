@@ -239,7 +239,7 @@ namespace ReDefinition.Atmospheres.Regime
             preparation = b.Climate.PrepareConvection();
             slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
             latLon = new ComputeBuffer(L0Cube.Count, 8);
-            latLon.SetData(RdfKeyframeGpu.ArrivalTable());
+            latLon.SetData(WarpTierGrid.LatLonTable(L0Cube.N));
             ownsTables = tables == null;
             if (ownsTables)
             {

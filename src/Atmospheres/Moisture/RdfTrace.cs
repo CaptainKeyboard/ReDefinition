@@ -40,8 +40,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal int Evaluations, ExtraSubsteps, Doubled;
     }
 
-    // THE RDF BACK TRAJECTORY WITH LAST-SATURATION MOISTURE (S0-PLAN P19; P2-v4 4.0 point 2, 4.1). Double reference = the CPU twin of the
-    // GPU kernel (ReDefinitionAtmospheresRdf.compute RdfTrace has the same steps in float).
+    // THE RDF BACK TRAJECTORY WITH LAST-SATURATION MOISTURE (S0-PLAN P19; P2-v4 4.0 point 2, 4.1). Double reference of the analytic
+    // trajectory (the gridded production RDF is measured against it; its own GPU kernel was removed, D-GF-38).
     // HORIZONTAL: RK2 midpoint on the sphere with parallel transport (P16's Trajectory.Step form), integrated BACKWARD from the arrival (age
     // 0) to the origin (age W) over the schedule; a step splits into n equal substeps, n the larger of the vortex rule ceil(dt |zeta| /
     // (0.1 x 4 pi)) (|zeta| the larger of the step's start and its full-step midpoint stage) and the step controller (ErrorSubsteps: step

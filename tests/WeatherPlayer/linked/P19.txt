@@ -1,6 +1,6 @@
 # S0 package P19 (GPU RDF moisture and keyframes): the skeleton of P18 (src/Atmospheres/Skeleton) with what it needs (Advect's tracks,
 # the I12 record and class table), the RDF code (src/Atmospheres/Moisture: reference, schedule, packing, CPU twin, keyframe plan, GPU host)
-# and the compute with its skeleton include. Run by the player's p19-rdf-parity (tests/WeatherPlayer/Assets/Runner/P19RdfParityScene.cs).
+# and the shared includes (the analytic compute and its scene p19-rdf-parity were removed, D-GF-38).
 # AtmoSim.Core (Hash, DMath) comes through C25.txt, BodyParameters through S0P04.txt / P11.txt, WeatherState through P17.txt.
 src/Atmospheres/Skeleton/*.cs
 src/Atmospheres/Advection/*.cs
@@ -10,6 +10,5 @@ src/Atmospheres/TimeBase/WeatherLattice.cs
 src/Atmospheres/Moisture/*.cs
 unity/Assets/ReDefinitionAtmospheres/**/RdfSkeleton.cginc
 unity/Assets/ReDefinitionAtmospheres/**/RdfTraceCommon.cginc
-unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresRdf.compute
 # D-RDF-3: the gridded production RDF (RdfGrid*.cs come with Moisture/*.cs); scene rdf-grid-gates
 unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresRdfGrid.compute

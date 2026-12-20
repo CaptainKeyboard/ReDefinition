@@ -44,7 +44,6 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 Assert.AreEqual(BitConverter.DoubleToInt64Bits(a), BitConverter.DoubleToInt64Bits(c), "lat " + i);
                 Assert.AreEqual(BitConverter.DoubleToInt64Bits(b), BitConverter.DoubleToInt64Bits(d), "lon " + i);
             }
-            CollectionAssert.AreEqual(RdfKeyframeGpu.ArrivalTable(), WarpTierGrid.LatLonTable(L0Cube.N));
             // n = 64: each coarse texel centre lies in the fine texel block it covers (the (N / 64)^2 block of the same face)
             const int block = L0Cube.N / 64;
             for (int s = 0; s < 500; s++)

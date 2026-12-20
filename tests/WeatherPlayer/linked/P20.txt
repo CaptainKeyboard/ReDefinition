@@ -1,7 +1,6 @@
 # S0 package P20a (regime diagnosis, P19's bars per amount, the conditions before game wiring): the double regime diagnosis
-# (src/Atmospheres/Regime) on top of P19's links (P19.txt: skeleton, moisture incl. RdfSnapshotWorker and RdfSlotTable, the compute).
-# Run by the player's p20-rdf-timing (warm probe, timed slice, worker window) and p20-amount-parity (GPU RH -> amounts vs the CPU twin):
-# tests/WeatherPlayer/Assets/Runner/P20RdfTimingScene.cs, P20AmountParityScene.cs. Sites (CoverUnion, Genus) come through S0P04.txt,
+# (src/Atmospheres/Regime) on top of P19's links (P19.txt: skeleton, moisture incl. RdfSnapshotWorker). The analytic scenes
+# p20-rdf-timing and p20-amount-parity were removed with the analytic kernel (D-GF-38). Sites (CoverUnion, Genus) come through S0P04.txt,
 # WeatherState (I1Layout, OverlapRule) through P17.txt.
 src/Atmospheres/Regime/*.cs
 # P20b: the regime diagnosis' HLSL twin and the GPU keyframe pass writing I1 (scene p20b-i1-parity; RegimeI1Gpu, GeneratorI1Host)

@@ -133,46 +133,6 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             return new RdfPackedSnapshot { Lattice = li, Fits = fits, Templates = fits ? 10 : 60, Highs = 6, Tcs = 1, Mcs = 20 };
         }
 
-        // P19-FINAL-CHECK C3: the off-lattice guard in the GPU host; the sticky overflow replaced by per-slot marks with a log and recovery
-        [TestMethod]
-        public void TheSlotTableRefusesOffLatticeAndRecoversFromAnOverflow()
-        {
-            Skeleton s = P19RdfTests.Kerbin();
-            RdfSchedule sch = RdfSchedule.GridL0(s.Body.St);
-            var log = new List<string>();
-            var t = new RdfSlotTable(sch, log.Add);
-            double keyUt = P19RdfTests.KeyUts(1, 7)[0];
-            Assert.ThrowsException<ArgumentException>(() => t.Ready(keyUt + 50.0), "off the 150 s lattice");
-            Assert.ThrowsException<ArgumentException>(() => t.CheckedLattice(keyUt + 0.001));
-            long key = t.CheckedLattice(keyUt);
-            var missing = new List<long>();
-            t.Missing(keyUt, missing);
-            Assert.AreEqual(sch.Offsets().Length, missing.Count);
-            Assert.IsFalse(t.Ready(keyUt));
-            // fill the window; one snapshot overflows
-            long bad = key - sch.Offsets()[5];
-            foreach (long li in missing) t.Filled(Pack(li, li != bad));
-            Assert.IsTrue(t.KeyframeOverflows(keyUt));
-            Assert.IsFalse(t.Ready(keyUt), "a keyframe with an overflowed snapshot is not dispatched");
-            Assert.IsFalse(t.Ready(keyUt));
-            Assert.AreEqual(1, t.OverflowsLogged);
-            Assert.AreEqual(2, log.Count, "one line for the snapshot, one for the refused keyframe: " + string.Join(" | ", log));
-            StringAssert.Contains(log[0], "templates 60/" + RdfPackLayout.TemplateCap);
-            // a keyframe whose window does not hold the bad index is ready (the overflow is not sticky)
-            double later = keyUt + (sch.OriginOffset + 2) * sch.Lattice;
-            t.Missing(later, missing);
-            foreach (long li in missing) t.Filled(Pack(li, true));
-            Assert.IsTrue(t.Ready(later), "later keyframes are built");
-            // the slot refilled with a fitting pack clears the mark
-            t.Filled(Pack(bad, true));
-            t.Missing(keyUt, missing);
-            foreach (long li in missing) t.Filled(Pack(li, true));
-            Assert.IsTrue(t.Ready(keyUt), "recovered");
-            Assert.IsFalse(t.AnyOverflow);
-            t.Reset();
-            Assert.IsFalse(t.Ready(keyUt));
-        }
-
         // P19-FINAL-CHECK 4d: RdfKeyframePlan.Update / TryBracket allocate nothing per call
         [TestMethod]
         public void TheKeyframePlanAllocatesNothingPerCall()
