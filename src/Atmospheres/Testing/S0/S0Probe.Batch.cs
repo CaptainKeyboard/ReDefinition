@@ -495,6 +495,8 @@ namespace ReDefinition.Atmospheres
             Emit(p + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1.0 : 0.0);
+            // D-GF-40: the source upgrades from the warp tier back to the generator since the start
+            Emit(p + "chain_tier_upgrades", S0FieldHost.ChainTierUpgrades);
             double[] opacity = new double[3];
             string[] phases = { "flight", "map", "back" };
             int moves0 = 0;

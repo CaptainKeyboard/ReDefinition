@@ -407,6 +407,32 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return false;
         }
 
+        // D-GF-40 THE SOURCE UPGRADE AFTER A WARP (D-GF-36 map bug; k20m 20261220-151628: after the warp pass the field still read the warp
+        // tier at 1x, field_input "(warp tier W)", screen opacity .069 -> .008). Under W every bake aims one bake time ahead (up to ~1.8e5 s
+        // game at 100 000x) on the tier's coarse states; back in a full class the clock bakes again only when the shown UT nears that far
+        // newer front - days at 1x - so the shown pair stayed the tier's. Outside W, once the generator brackets the next bake's target, a
+        // front from the tier is replaced: a tier bake in progress or waiting is dropped and the next bake (the generator's) is shown as it
+        // lands (one counted jump, the rate change's own; a cross-fade from coarse tier states would show their coarseness for its window).
+        internal static int ChainTierUpgrades { get; private set; }
+
+        private void UpgradeFromTier(TimeRecord t)
+        {
+            bool tierShown = newerSrcTier || chainSrcTier;
+            if (!tierShown || t.RateClass == RateClass.W || !chain.Clock.HasFront || chain.Clock.ForceNext) return;
+            int ga, gb;
+            double alpha;
+            if (!generator.TryBracket(t.WeatherUt + chain.BakeGameS * FieldChainClock.Margin, out ga, out gb, out alpha)) return;
+            if (chainSrcTier && (chain.Gpu.Baking || chain.Gpu.Done))
+            {
+                chain.Gpu.Reset();
+                chainSrcTier = false;
+            }
+            // the shown newer front stays the tier's until the jump swaps the generator's in (newerSrcTier follows that swap); ForceNext
+            // keeps this from firing again before it
+            chain.Clock.Force();
+            ChainTierUpgrades++;
+        }
+
         // the bake's source still holds its two keyframes (same buffers, same UTs, ready)
         private bool ChainSourceHolds()
         {
@@ -463,6 +489,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double budget = Math.Max(0.0, producerBudgetMs - generatorSpentMs);
                 ChainBudgetMsLast = budget;
                 chain.Advance(t.WeatherUt, t.Rate, Time.unscaledDeltaTime, budget);
+                UpgradeFromTier(t);
                 double target;
                 if (chain.WantsBake(out target))
                 {
