@@ -17,12 +17,23 @@ namespace ReDefinition.Atmospheres.TimeBase
         // GPF-1 item 1 (DESIGN-GPU-FIELD 7.3, D-GF-11, D-GF-33): the generator at raster 128 / nodes 170 / grid L0 512 - KeyframeGpuMs and
         // RasterGpuMs [MEASURED] rdf-res-cost on the GPF-1 build (gpf1-512-rdfcost3, 2026-12-20: median of 4 steady R0 keyframes, the trace in
         // slices of RdfGridSequencer.DefaultTraceSlice, records off; D-GF-11's variant D2 measured 199 ms without slices), the budget b_gen
-        // 0.5 ms per frame x 50 fps (D-GF-15): keep-pace 93 / 184 / 360 / 689x, with the margin 75 / 148 / 288 / 551x (stock 50x R0, 100x R1,
-        // 1 000x W)
+        // 0.5 ms per frame x 50 fps (D-GF-15): GPU-ms keep-pace 93 / 184 / 360 / 689x; the step bound (below) is lower: 46 / 92 / 180 / 347x,
+        // with the margin 37 / 73 / 144 / 278x (stock 50x R1, 100x R2, 1 000x W; the owner's D-GF-12 (3) figures were R0 39x / R1 77x)
         internal const double KeyframeGpuMs = 160.727;
         internal const double RasterGpuMs = 1.917;
         internal const double GpuMsPerRealSecond = 25.0;
         internal const double Margin = 1.25;
+        // GPF-1-ITEM1-CHECK F1: a keyframe is also bound by its GPU STEPS (a full trace slice ~0.5 ms fills b_gen alone, so ~one step per
+        // frame): [MEASURED] 649 steps per R0 keyframe (gpf1-512-rdfcost3: 6 raster + 1 init + 576 trace + 2 upsample + 64 regime) plus
+        // RasterSteps per further raster of a class-n keyframe, at the floor of StepFps frames per real second (D-FPS-8 50 fps)
+        internal const double StepsPerKeyframe = 649.0, RasterSteps = 6.0, StepFps = 50.0;
+
+        // the steps of a class-n keyframe
+        internal static double ClassKeyframeSteps(int n)
+        {
+            if (n < 0 || n >= FullLevels) throw new ArgumentOutOfRangeException("n", "R0..R3 only");
+            return StepsPerKeyframe + ((1 << n) - 1) * RasterSteps;
+        }
 
         // C_n: one class-n keyframe's GPU time (ms)
         internal static double ClassKeyframeGpuMs(int n)
@@ -34,7 +45,9 @@ namespace ReDefinition.Atmospheres.TimeBase
         // G6: the keep-pace rate on a body's lattice (dk_n is the body's: a slow rotator keeps pace to a higher rate)
         internal static double KeepPaceRate(int n, WeatherLattice lattice)
         {
-            return lattice.KeyframeStep(n) * GpuMsPerRealSecond / ClassKeyframeGpuMs(n);
+            // the smaller of the GPU-ms bound and the step bound (GPF-1-ITEM1-CHECK F1)
+            return Math.Min(lattice.KeyframeStep(n) * GpuMsPerRealSecond / ClassKeyframeGpuMs(n),
+                lattice.KeyframeStep(n) * StepFps / ClassKeyframeSteps(n));
         }
 
         internal static double MarginRate(int n, WeatherLattice lattice)

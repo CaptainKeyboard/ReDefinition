@@ -870,6 +870,7 @@ namespace ReDefinition.Atmospheres
             // D-GF-35: dispatches made urgent by the bracket's lead (cold start, cut, force, warp) and frames the generator waited for room
             Emit(p + "generator_urgent_dispatches", S0FieldHost.GeneratorUrgentDispatches);
             Emit(p + "generator_deferred_frames", S0FieldHost.GeneratorDeferredFrames);
+            Emit(p + "generator_steps", S0FieldHost.GeneratorSteps);
             // GPF-1 Done "main-thread field ms below today": the host's main-thread time per running frame over the probe's host time
             Emit(p + "host_tick_ms_mean", S0FieldHost.TickFrames > 0 ? S0FieldHost.TickMsTotal / S0FieldHost.TickFrames : double.NaN);
             Emit(p + "host_tick_ms_max", S0FieldHost.TickMsMax);

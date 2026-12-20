@@ -118,7 +118,32 @@ namespace ReDefinition.Atmospheres.Moisture
         // gpf1-512-rdfcost3): 90 000 [CLAUDE] keeps the maximum under 0.5 ms (linear: ~0.49 ms) and amortises the state
         internal const int DefaultTraceSlice = 90000;
         internal int TraceSlice = DefaultTraceSlice;
-        private int roundSlice, roundSlices, roundBudget;
+        // the round's slice size and active upper bound, latched at its first slice (GPF-1-ITEM1-CHECK F3: a TraceSlice changed mid-round
+        // must not skip or double list entries)
+        private int roundSlice, roundSlices, roundBudget, roundSliceSize = 1;
+        internal int RoundActive { get; private set; }
+
+        // GPF-1-ITEM1-CHECK F1: the ESTIMATED GPU ms of a step, so the host can dispatch several steps per frame inside its budget (one step per
+        // frame made a 512 keyframe ~650 frames: R0 kept pace only to ~46x at 50 fps). [MEASURED] rdf-res-cost gpf1-512-rdfcost3 (512):
+        // raster slice max 0.37, init 0.33, upsample 0.04 ms; trace: a full slice of 100 000 entries x 4 iterations reached 0.546 ms ->
+        // 1.4e-6 ms per entry-iteration (state traffic included); entries past the round's active upper bound cost nothing
+        internal const double RasterStepMs = 0.37, InitStepMs = 0.33, UpsampleStepMs = 0.04, TraceMsPerEntryIteration = 1.4e-6;
+
+        internal double EstimateMs(RdfGridStep s)
+        {
+            switch (s.Kind)
+            {
+                case RdfGridStepKind.Raster: return RasterStepMs;
+                case RdfGridStepKind.Init: return InitStepMs;
+                case RdfGridStepKind.Upsample: return UpsampleStepMs;
+                case RdfGridStepKind.Trace:
+                {
+                    int entries = Math.Max(0, Math.Min(s.Count, RoundActive - s.First));
+                    return entries * (double)s.Budget * TraceMsPerEntryIteration;
+                }
+                default: return 0.0;
+            }
+        }
 
         private enum Stage
         {
@@ -249,12 +274,14 @@ namespace ReDefinition.Atmospheres.Moisture
                         // finished counter can only be higher); slices past the list's count end at once on the GPU
                         int active = Math.Max(1, RdfGrid.Trajectories - finished);
                         int slice = Math.Max(1, TraceSlice);
+                        roundSliceSize = slice;
+                        RoundActive = active;
                         roundSlices = (active + slice - 1) / slice;
                         roundBudget = Math.Max(1, Math.Min(MaxIterations, IterationBudget / Math.Min(active, slice)));
                     }
                     w.Kind = RdfGridStepKind.Trace;
-                    w.First = roundSlice * Math.Max(1, TraceSlice);
-                    w.Count = Math.Max(1, TraceSlice);
+                    w.First = roundSlice * roundSliceSize;
+                    w.Count = roundSliceSize;
                     w.Budget = roundBudget;
                     w.RoundEnd = roundSlice >= roundSlices - 1;
                     return w;

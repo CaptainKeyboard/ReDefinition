@@ -23,6 +23,9 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // [CLAUDE] D-GF-28: the mix's GPU cost per frame, ESTIMATED from its bytes (every level's 6 x Size^2 x 4/3 texels, 2 x 2 RGBAHalf
         // reads + 2 writes = 48 B, at ~600 GB/s: 0.065 ms at N 256) until the parity scene measures it; taken off the bake's budget
         internal const double MixMsEstimate = 0.065;
+
+        // GPF-1-ITEM1-CHECK F2: the estimate scales with the texels (N^2): ~0.26 ms at N 512
+        internal double MixMs { get { double k = Gpu.N / 256.0; return MixMsEstimate * k * k; } }
         // [CLAUDE] frames between a bake's last band and its swap (the lift readback's latency)
         internal const int ReadbackFrames = 3;
 
@@ -54,12 +57,12 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the dispatches per frame and the rows of each at a budget (ms): the budget less the mix in dispatches of at most SliceMsCap
         internal int DispatchesFor(double budget)
         {
-            return Math.Max(1, (int)Math.Floor(Math.Max(0.0, budget - MixMsEstimate) / SliceMsCap + 1e-9));
+            return Math.Max(1, (int)Math.Floor(Math.Max(0.0, budget - MixMs) / SliceMsCap + 1e-9));
         }
 
         internal int RowsFor(double budget)
         {
-            double ms = Math.Min(SliceMsCap, Math.Max(0.0, budget - MixMsEstimate));
+            double ms = Math.Min(SliceMsCap, Math.Max(0.0, budget - MixMs));
             return Math.Max(MinRows, (int)(ms * 1e6 / Math.Max(NsPerTexel, 1e-3) / Gpu.Size));
         }
 

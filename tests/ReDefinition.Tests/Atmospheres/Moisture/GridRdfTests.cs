@@ -185,6 +185,44 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
         }
 
+        // GPF-1-ITEM1-CHECK F1 / F3: a trace step's estimate counts only the entries below the round's active upper bound (no-op slices ~0),
+        // and the slice size is latched per round (a TraceSlice changed mid-round neither skips nor doubles entries)
+        [TestMethod]
+        public void TheTraceSliceIsLatchedPerRoundAndItsEstimateCountsLiveEntries()
+        {
+            RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
+            var seq = new RdfGridSequencer(sch, 4, 1, 2, 400000, 32);
+            seq.Begin(3e8, 0);
+            RdfGridStep s;
+            do
+            {
+                s = seq.Next(i => true);
+                seq.Dispatched(s);
+            } while (s.Kind != RdfGridStepKind.Trace);
+            int t3 = RdfGrid.Trajectories, sl = RdfGridSequencer.DefaultTraceSlice;
+            Assert.AreEqual(0, s.First);
+            Assert.AreEqual(sl, s.Count);
+            Assert.AreEqual(sl * 4.0 * RdfGridSequencer.TraceMsPerEntryIteration, seq.EstimateMs(s), 1e-12, "a full slice x 4 iterations");
+            // mid-round change: the round keeps its latched size
+            seq.TraceSlice = 1000;
+            var covered = new List<int> { s.First };
+            for (int k = 0; k < 20; k++)
+            {
+                s = seq.Next(i => true);
+                Assert.AreEqual(sl, s.Count, "latched slice size");
+                covered.Add(s.First);
+                double est = seq.EstimateMs(s);
+                int live = Math.Max(0, Math.Min(s.Count, t3 - s.First));
+                Assert.AreEqual(live * (double)s.Budget * RdfGridSequencer.TraceMsPerEntryIteration, est, 1e-12, "live entries only");
+                seq.Dispatched(s);
+                if (s.RoundEnd) break;
+            }
+            CollectionAssert.AreEqual(Enumerable.Range(0, (t3 + sl - 1) / sl).Select(k => k * sl).ToArray(), covered.ToArray(), "every entry once");
+            // the next round takes the new size
+            s = seq.Next(i => true);
+            Assert.AreEqual(1000, s.Count);
+        }
+
         [TestMethod]
         public void TheKeyframeSequenceIsRastersInitTraceUpsample()
         {

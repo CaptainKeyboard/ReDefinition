@@ -180,11 +180,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double lal;
                 bool urgent = !generator.TryBracket(t.WeatherUt + lead, out la, out lb, out lal);
                 bool dispatch = urgent || producerBudgetMs >= GeneratorDispatchMs;
-                generator.Frame(t, dispatch);
-                if (generator.LastDispatch != 0)
+                // GPF-1-ITEM1-CHECK F1: as many steps as the budget holds by their estimated ms (urgent: b_gen; else the frame's budget)
+                double budget = !dispatch ? -1.0 : urgent ? Math.Max(ChainBGenMs, producerBudgetMs) : producerBudgetMs;
+                double spent = generator.FrameWithin(t, budget);
+                if (generator.StepsLastFrame > 0)
                 {
                     GeneratorDispatches++;
-                    generatorSpentMs = GeneratorDispatchMs;
+                    GeneratorSteps += generator.StepsLastFrame;
+                    // an urgent generator runs on its own b_gen (D-GF-12 (3)) and does not starve the chain's bake (the fronts must move
+                    // under warp); a deferrable one shares the frame's producer budget with the chain
+                    generatorSpentMs = urgent ? 0.0 : spent;
                     if (urgent) GeneratorUrgentDispatches++;
                 }
                 else if (!dispatch) GeneratorDeferredFrames++;
@@ -344,6 +349,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private double producerBudgetMs, generatorSpentMs;
         internal static long GeneratorUrgentDispatches { get; private set; }
         internal static long GeneratorDeferredFrames { get; private set; }
+        // GPF-1-ITEM1-CHECK F1: the generator's GPU steps (several per frame inside the budget)
+        internal static long GeneratorSteps { get; private set; }
         private const int HeadroomFrames = 60;
         private readonly double[] frameMs = new double[HeadroomFrames], frameMsSorted = new double[HeadroomFrames];
         private int frameMsCount, frameMsAt;
