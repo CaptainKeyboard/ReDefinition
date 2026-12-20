@@ -878,6 +878,19 @@ namespace ReDefinition.Atmospheres
             for (int k = 0; k < S0FieldHost.TickPartMaxMs.Length; k++)
                 Emit(p + "host_tick_part_ms_max." + S0FieldHost.TickPartNames[k], S0FieldHost.TickPartMaxMs[k]);
             Row(p + "host_tick_step_max_phase", S0FieldHost.StepMaxPhase ?? "");
+            // GF-BIND: the staged starts (the bind, the generator, the chain): the longest start frame (one start's steps; all starts of one
+            // host tick), the start frames, and per step group the longest step, the sum and the steps (ms)
+            StartLog sl = S0FieldHost.StartSteps;
+            Emit(p + "host_tick_start_frame_ms_max", sl.FrameMaxMs);
+            Emit(p + "host_tick_start_tick_ms_max", sl.FrameSpanMaxMs);
+            Emit(p + "host_tick_start_frames", sl.Frames);
+            foreach (string g in sl.Groups)
+            {
+                StartLog.Group r = sl.Of(g);
+                Emit(p + "host_tick_start_step_ms_max." + g, r.MaxMs);
+                Emit(p + "host_tick_start_step_ms_sum." + g, r.SumMs);
+                Emit(p + "host_tick_start_steps." + g, r.Steps);
+            }
             Emit(p + "host_tick_frames", S0FieldHost.TickFrames);
             // S0 P20: the field's input over the probe's host time
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");

@@ -121,10 +121,68 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // D-OPT-1: the generator's worker CPU since its start (ms; snapshot packs + key cell lists), the warp pass's per-frame row
         internal static double GeneratorWorkerMsTotal { get; private set; }
 
+        // GF-BIND: the generator being started (its GPU objects and uploads staged; the host uses it once its start is done)
+        private GeneratorI1Host pendingGenerator;
+        private StagedStart generatorStart;
+        private SkeletonBody pendingGenBody;
+        private float pendingLv;
+        private ComputeShader pendingRegime;
+
+        // one frame of the staged generator start; at its end the host takes the generator (or drops it on a failed step)
+        private void RunGeneratorStart()
+        {
+            try
+            {
+                RunStart(generatorStart);
+            }
+            catch (Exception e)
+            {
+                DropPendingGenerator();
+                SayGenerator("failed to start: " + e.GetType().Name + ": " + e.Message);
+                return;
+            }
+            if (!generatorStart.Done) return;
+            generator = pendingGenerator;
+            regimeCompute = pendingRegime;
+            generatorBody = pendingGenBody;
+            generatorLv = pendingLv;
+            pendingGenerator = null;
+            generatorStart = null;
+            pendingGenBody = null;
+            pendingRegime = null;
+            // G6: the rate classes on this body's lattice
+            TimeService.SetLattice(generatorBody.Lattice);
+            SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
+        }
+
+        private void DropPendingGenerator()
+        {
+            if (pendingGenerator != null)
+            {
+                try
+                {
+                    pendingGenerator.Dispose();
+                }
+                catch (Exception)
+                {
+                    // a half-made host's release failed; nothing of it is used
+                }
+            }
+            pendingGenerator = null;
+            generatorStart = null;
+            pendingGenBody = null;
+            pendingRegime = null;
+        }
+
         private void RunGenerator()
         {
             if (generator == null)
             {
+                if (generatorStart != null)
+                {
+                    RunGeneratorStart();
+                    return;
+                }
                 if (generatorTried) return;
                 string e1, e2;
                 ComputeShader rdf = AtmosphereShaders.GetCompute(RdfGridGpu.ComputeName, out e1);
@@ -162,17 +220,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         return;
                     }
                     SkeletonBody body = prep.Body;
-                    // the game reads only the packed state: no 120 B I1 records (D-GF-33)
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false, prep.Skeletons);
-                    regimeCompute = reg;
-                    generatorBody = body;
-                    generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
-                    // G6: the rate classes on this body's lattice
-                    TimeService.SetLattice(body.Lattice);
-                    SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
+                    // the game reads only the packed state: no 120 B I1 records (D-GF-33); GF-BIND: its GPU objects and uploads staged
+                    // (RunGeneratorStart from the next frame on)
+                    var start = new StagedStart();
+                    long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    pendingGenerator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false, prep.Skeletons,
+                        (n, a, mb) => start.Add("generator." + n, a, mb));
+                    // the constructor's own part (kernels, schedule, plan, the snapshot worker's threads, the body's small tables)
+                    StartSteps.Record("generator.construct", (System.Diagnostics.Stopwatch.GetTimestamp() - c0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                    generatorStart = start;
+                    pendingRegime = reg;
+                    pendingGenBody = body;
+                    pendingLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
+                    SayGenerator("starting (" + start.Count + " staged steps)");
                 }
                 catch (Exception e)
                 {
+                    DropPendingGenerator();
                     generator = null;
                     Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
                     SayGenerator("failed to start: " + inner.GetType().Name + ": " + inner.Message);
@@ -331,6 +395,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             generatorTried = false;
             generatorPrep = null;
+            bindStart = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
             FieldGpuObjects = 0;
@@ -362,6 +427,26 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the generator (a rebind binds another body's radius).
         private FieldChainFeed chain;
         private bool chainTried;
+        // GF-BIND: the chain being started (its targets and warm-up staged)
+        private FieldChainFeed pendingChain;
+        private StagedStart chainStart;
+
+        private void DropPendingChain()
+        {
+            if (pendingChain != null)
+            {
+                try
+                {
+                    pendingChain.Dispose();
+                }
+                catch (Exception)
+                {
+                    // a half-made chain's release failed; nothing of it is used
+                }
+            }
+            pendingChain = null;
+            chainStart = null;
+        }
         internal static string ChainStatus { get; private set; } = "off";
         internal static int ChainBakes { get; private set; }
         // D-GF-21: the field draws from a baked chain front this frame (false: no weather, no clouds)
@@ -497,6 +582,26 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (generator == null || !TimeService.Running) return;
             if (chain == null)
             {
+                if (chainStart != null)
+                {
+                    // GF-BIND: the chain's targets and its warm-up staged; the feed is taken once its start is done
+                    try
+                    {
+                        RunStart(chainStart);
+                    }
+                    catch (Exception ex)
+                    {
+                        DropPendingChain();
+                        SayChain("failed to start: " + ex.GetType().Name + ": " + ex.Message);
+                        return;
+                    }
+                    if (!chainStart.Done) return;
+                    chain = pendingChain;
+                    pendingChain = null;
+                    chainStart = null;
+                    SayChain("started (VRAM " + (chain.Gpu.Bytes / 1048576.0).ToString("0") + " MB)");
+                    return;
+                }
                 if (chainTried) return;
                 chainTried = true;
                 string e;
@@ -508,12 +613,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 try
                 {
-                    chain = new FieldChainFeed(cs, L0Cube.N, home.Radius);
-                    SayChain("started (VRAM " + (chain.Gpu.Bytes / 1048576.0).ToString("0") + " MB)");
+                    var start = new StagedStart();
+                    pendingChain = new FieldChainFeed(cs, L0Cube.N, home.Radius, (n, a, mb) => start.Add(n, a, mb));
+                    chainStart = start;
                 }
                 catch (Exception ex)
                 {
-                    chain = null;
+                    DropPendingChain();
                     SayChain("failed to start: " + ex.GetType().Name + ": " + ex.Message);
                 }
                 return;
@@ -646,7 +752,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     return;
                 }
                 FieldTerrainChain g = terrainBuild.Result;
+                long u0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 terrainTex = FieldChainBinding.UploadTerrain(g, false)[0];
+                // GF-BIND: the terrain chain's one upload (RGHalf with its mips), a row of its own
+                StartSteps.Record("chain.terrain_upload", (System.Diagnostics.Stopwatch.GetTimestamp() - u0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
                 float hMin = float.MaxValue;
                 TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
                 if (listed != null && listed.Raster != null && listed.Raster.HEff != null)
@@ -747,6 +856,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 SayChain("off");
             }
             chain = null;
+            DropPendingChain();
             chainTried = false;
             ChainBound = false;
             ShownChainCover = null;
@@ -761,6 +871,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void StopGenerator()
         {
             StopChain();
+            // GF-BIND: a generator start in progress is released with what its steps made
+            DropPendingGenerator();
             if (warpTier != null)
             {
                 warpTier.Dispose();
@@ -1428,6 +1540,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         public void Tick(float dt)
         {
             tickWatch.Restart();
+            // GF-BIND: this tick's start budget (the bind, the generator's and the chain's starts share it)
+            startBudgetLeftMs = StartBudgetMs;
             Phase phaseBefore = phase;
             Step();
             double tStep = tickWatch.Elapsed.TotalMilliseconds;
@@ -1453,6 +1567,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 TickPartMaxMs[3] = Math.Max(TickPartMaxMs[3], tChain - tChart);
             }
             else TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
+            StartSteps.EndTick();
             BufferAttached = renderer != null && renderer.Attached;
             // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
             // CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
@@ -1487,6 +1602,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 StopGenerator();
                 generatorTried = false;
                 generatorPrep = null;
+                // GF-BIND: a bind in progress starts again from its first step when switched on
+                bindStart = null;
                 if (renderer != null)
                 {
                     // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
@@ -1712,38 +1829,79 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Say("on, building the field on a worker thread");
         }
 
+        // GF-BIND THE STAGED START (k20b 20261220-203639: the bind 114.7 ms, the generator's start 125.4 ms, the chain's targets 49.0 ms in
+        // one frame each): the renderer's creation, each texture upload and the bind's uniforms, the generator's GPU objects and uploads (in
+        // chunks) and the weather chain's targets run as StagedStart steps within StartBudgetMs per host tick (shared by the starts of a
+        // tick). The field stays unhooked (phase Binding) until the bind's last step, so no half-bound frame is drawn; the generator and
+        // the chain are used only once their starts are done. Rows: StartSteps (per step group: the longest step, sum, steps), the longest
+        // start frame and the start frames (S0Probe host_tick_start_*).
+        internal const double StartBudgetMs = StagedStart.DefaultFrameBudgetMs;
+        internal static readonly StartLog StartSteps = new StartLog();
+        private StagedStart bindStart;
+        private PlaceFrame bindPlace;
+        private string bindCreateError;
+        private double startBudgetLeftMs;
+
+        private double RunStart(StagedStart s)
+        {
+            double spent = s.RunFrame(Math.Max(0.0, startBudgetLeftMs), StartSteps);
+            startBudgetLeftMs -= spent;
+            return spent;
+        }
+
         private void Bind()
         {
-            string error;
-            renderer = FieldHostRenderer.Create(out error);
-            if (renderer == null)
+            if (bindStart == null)
             {
-                Fail("the bundle's shaders: " + error);
+                bindStart = new StagedStart();
+                // GF1: the bind starts in the stub's chart (P03's place, R9); the chart then follows the camera (RunChart)
+                PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
+                bindPlace = place;
+                bindStart.Add("renderer.create", () =>
+                {
+                    string error;
+                    renderer = FieldHostRenderer.Create(out error);
+                    if (renderer == null)
+                    {
+                        bindCreateError = "the bundle's shaders: " + error;
+                        throw new InvalidOperationException(bindCreateError);
+                    }
+                    field.BodyRadiusM = home.Radius;
+                    field.AdvectCos = 1.0;
+                    field.AdvectSin = 0.0;
+                    field.AdvectOffsetX = field.AdvectOffsetY = null;
+                    field.Map.OriginXM = stubOriginXM;
+                    field.Map.OriginYM = stubOriginYM;
+                    renderer.BindSteps(bindStart, field, place, noise, ceiling);
+                });
+            }
+            try
+            {
+                RunStart(bindStart);
+            }
+            catch (Exception e)
+            {
+                bindStart = null;
+                string why = bindCreateError ?? "the bind failed: " + e.GetType().Name + ": " + e.Message;
+                bindCreateError = null;
+                Fail(why);
                 return;
             }
-            // GF1: the bind starts in the stub's chart (P03's place, R9); the chart then follows the camera (RunChart)
-            PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
-            field.BodyRadiusM = home.Radius;
-            field.AdvectCos = 1.0;
-            field.AdvectSin = 0.0;
-            field.AdvectOffsetX = field.AdvectOffsetY = null;
-            field.Map.OriginXM = stubOriginXM;
-            field.Map.OriginYM = stubOriginYM;
+            if (!bindStart.Done) return;
+            bindStart = null;
+            long f0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            FinishBind(bindPlace);
+            StartSteps.Record("bind.finish", (System.Diagnostics.Stopwatch.GetTimestamp() - f0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+        }
+
+        private void FinishBind(PlaceFrame place)
+        {
             chart = FieldChart.OfStub(place, field.Map);
             hbChart = null;
             ChartKind = "stub (P03's place, the painted fallback)";
             ChartAnchorLatDeg = place.LatitudeDeg;
             ChartAnchorLonDeg = place.LongitudeDeg;
             prevMove = prevMoveAfter = false;
-            try
-            {
-                renderer.Bind(field, place, noise, ceiling);
-            }
-            catch (Exception e)
-            {
-                Fail("the bind failed: " + e.GetType().Name + ": " + e.Message);
-                return;
-            }
             OccupiedRegion region = FieldHostFrame.RegionOf(field, place, stub.HEffM);
             // the layer's top over the sea (the limb view's dip; P17: not the shell top the vertical map widens over land, so the views stay
             // where they were)
@@ -1767,6 +1925,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Unhook();
             StopInput();
             StopGenerator();
+            bindStart = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
             FieldGpuObjects = 0;

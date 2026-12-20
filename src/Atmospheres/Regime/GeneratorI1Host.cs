@@ -42,7 +42,7 @@ namespace ReDefinition.Atmospheres.Regime
         // the keyframe's alive cell list (P22 round 2; P2-v4 4.0 point 4: identical in every class): built off the main thread by a worker
         // that owns its own Skeleton of the body (the sole-owner rule), a frame per key UT (WarpTierBuilder: the snapshot at the key UT, the
         // list WeatherCellList.At, its pack at grid L0)
-        private readonly WarpTierWorker cellWorker;
+        private WarpTierWorker cellWorker;
         private WarpTierFrame cellFrame;
         private double cellRequested = double.NaN, cellRefusedUt = double.NaN;
         internal int SnapshotsBuilt { get { return worker.Built; } }
@@ -64,12 +64,16 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         // prepared: PrepareSkeletons(body) made earlier (null: made here)
+        // stage (GF-BIND, the field host's staged start): the RDF host's and the regime pass's GPU objects and uploads and the key-cell
+        // worker go through stage(name, step, MB) in order instead of running here (null: at once); the host is used only after every
+        // staged step ran, and Dispose releases what the steps made so far
         internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, bool records = true,
-            Skeleton.Skeleton[] prepared = null)
+            Skeleton.Skeleton[] prepared = null, Action<string, Action, double> stage = null)
         {
             if (body == null) throw new ArgumentNullException("body");
             if (prepared == null) prepared = PrepareSkeletons(body);
             if (prepared.Length != RdfSnapshotWorker.PoolThreads + 1) throw new ArgumentException("PoolThreads + 1 skeletons", "prepared");
+            if (stage == null) stage = (n, a, mb) => a();
             Plan = new RdfKeyframePlan(body.Lattice, ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
             workerSkeleton = prepared[0];
             // the pack pool (P10-v4 2.2: cold start on 4 workers; D-P21-1 item 4): one skeleton per worker thread
@@ -78,12 +82,13 @@ namespace ReDefinition.Atmospheres.Regime
             worker = new RdfSnapshotWorker(sks);
             try
             {
-                Rdf = new RdfGridGpu(rdfCompute, body, null, worker);
+                Rdf = new RdfGridGpu(rdfCompute, body, null, worker, stage: stage);
                 // CLEAN-1: the regime pass reads the RDF host's upload of the body's tables (one copy; the RDF host releases them, after
                 // the regime pass in Dispose)
-                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf, records);
-                cellWorker = new WarpTierWorker(prepared[RdfSnapshotWorker.PoolThreads], ReDefinition.Atmospheres.BodyParameters.L0Cube.N, "ReDefinition key cells")
-                    { Prefetching = false, CellsOnly = true };
+                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf, records, stage);
+                Skeleton.Skeleton cellSkeleton = prepared[RdfSnapshotWorker.PoolThreads];
+                stage("generator.cell_worker", () => cellWorker = new WarpTierWorker(cellSkeleton, ReDefinition.Atmospheres.BodyParameters.L0Cube.N,
+                    "ReDefinition key cells") { Prefetching = false, CellsOnly = true }, 0.0);
             }
             catch
             {
@@ -264,7 +269,7 @@ namespace ReDefinition.Atmospheres.Regime
             Regime.Dispose();
             Rdf.Dispose();
             worker.Dispose();
-            cellWorker.Dispose();
+            if (cellWorker != null) cellWorker.Dispose();
         }
     }
 }

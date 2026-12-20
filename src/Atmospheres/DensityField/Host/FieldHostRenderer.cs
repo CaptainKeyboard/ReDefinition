@@ -502,62 +502,83 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // ceiling: the dome ceiling's bake (DensityFieldSlice.CeilingTexels, from FieldTables on the worker thread; review S6).
         internal void Bind(DensityFieldSlice f, PlaceFrame placeFrame, SpatioTemporalBlueNoise noise, float[] ceiling)
         {
-            field = f;
-            place = placeFrame;
-            chainBoundCover = chainBoundHeight = null;
+            var s = new StagedStart();
+            BindSteps(s, f, placeFrame, noise, ceiling);
+            s.RunAll();
+        }
+
+        private static double Mb(long bytes) { return bytes / 1048576.0; }
+
+        // GF-BIND: the bind as staged steps (S0FieldHost runs them over frames within its start budget; Bind runs them at once), in the
+        // order the one-frame bind ran them: the STBN, the dome's textures (the footprint field in tiles where CopyTexture allows), the
+        // threshold and ceiling tables, the map, the light volumes, then the uniforms. The renderer draws nothing before the host hooks
+        // it (after the last step).
+        internal void BindSteps(StagedStart s, DensityFieldSlice f, PlaceFrame placeFrame, SpatioTemporalBlueNoise noise, float[] ceiling)
+        {
             var kl = new List<int>(MarchKernels) { kFill };
             int[] kernels = kl.ToArray();
-            var stbn = new Texture3D(noise.Size, noise.Size, noise.Slices, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Repeat };
-            stbn.SetPixelData(noise.Values, 0);
-            stbn.Apply(false, true);
-            owned.Add(stbn);
-            foreach (int k in MarchKernels) cs.SetTexture(k, "_MarchStbn", stbn);
-            cs.SetVector("_MarchStbnSize", new Vector4(noise.Size, noise.Size, noise.Slices, 0f));
-            cs.SetVector("_MarchMeasure", Vector4.zero);
-            cs.SetVector("_FsStrip", Vector4.zero);
-            cs.SetVector("_FsMeasure", Vector4.zero);
-
-            BindDome(f, kernels, ceiling);
-            cs.SetVector("_FqVertical", new Vector4(f.VerticalFilterMaxM, f.GroundM, 0f, 0f));
-            FieldWeatherMap m = f.Map;
-            // the map's warp channels (B, A; GPF-2 moves them into the noise), uploaded once: since GPF-1 nothing rewrites the map. Its rect
-            // stays the bind's on the GPU: the warp is periodic over the map and read with the repeat sampler, so the host moving the CPU
-            // map's rect with the chart (whole texels) reads the same warp at every chart point as a rolled map at the new rect would.
-            mapTex = MapTexture(m);
-            owned.Add(mapTex);
-            cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
-            cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
-            foreach (int kern in MapKernels)
-                cs.SetTexture(kern, "_FsMap", mapTex);
-            // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
-            vertApplied = !(VerticalMapOn && f.Vertical != null);
-            ApplyVerticalSwitch();
-            ChainFrame();
-            int nt = f.Types.Length;
-            var layer = new Vector4[nt];
-            var shape = new Vector4[nt];
-            for (int t = 0; t < nt; t++)
+            s.Add("renderer.stbn", () =>
             {
-                FieldType ty = f.Types[t];
-                layer[t] = new Vector4(ty.BaseM, ty.TopM, ty.KappaPerM, ty.Plateau);
-                shape[t] = new Vector4(ty.WidthM, ty.DepthM, ty.LipschitzA, ty.DetailBound);
-            }
-            cs.SetVectorArray("_FsLayer", layer);
-            cs.SetVectorArray("_FsShape", shape);
-            SetTime(0.0);
-            cs.SetVector("_FsClear", new Vector4(DensityFieldSlice.ClearCoverMargin, DensityFieldSlice.ClearMaxM, 0f, 0f));
-            cs.SetVector("_FsPhase", new Vector4(FieldLight.G, 0f, 0f, 0f));
-            cs.SetVector("_FsLightReuse", new Vector4(FieldLight.ReuseM, FieldCost.LightCutW, FieldCost.LightCutAccum ? 1f : 0f, 0f));
-            cs.SetVector("_FsCost", new Vector4(FieldCost.BillowLodCut, FieldCost.BillowTCut, FieldCost.BillowTCutFirst, 0f));
-            cs.SetVector("_FsSunColour", SunColour);
-            cs.SetVector("_FsAmbient", Ambient);
-            cs.SetVector("_FsCloudShift", Vector4.zero);
-            cs.SetVector("_FsCloudShiftSc", Vector4.zero);
-            cs.SetVector("_FsProbeDir", Vector4.zero);
-            cs.SetVector("_MarchStep2", Vector4.zero);
-            cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
-            cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
-            BindLight(f);
+                field = f;
+                place = placeFrame;
+                chainBoundCover = chainBoundHeight = null;
+                var stbn = new Texture3D(noise.Size, noise.Size, noise.Slices, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Repeat };
+                stbn.SetPixelData(noise.Values, 0);
+                stbn.Apply(false, true);
+                owned.Add(stbn);
+                foreach (int k in MarchKernels) cs.SetTexture(k, "_MarchStbn", stbn);
+                cs.SetVector("_MarchStbnSize", new Vector4(noise.Size, noise.Size, noise.Slices, 0f));
+                cs.SetVector("_MarchMeasure", Vector4.zero);
+                cs.SetVector("_FsStrip", Vector4.zero);
+                cs.SetVector("_FsMeasure", Vector4.zero);
+            }, Mb(4L * noise.Size * noise.Size * noise.Slices));
+            BindDomeSteps(s, f, kernels, ceiling);
+            FieldWeatherMap m = f.Map;
+            s.Add("renderer.map", () =>
+            {
+                cs.SetVector("_FqVertical", new Vector4(f.VerticalFilterMaxM, f.GroundM, 0f, 0f));
+                // the map's warp channels (B, A; GPF-2 moves them into the noise), uploaded once: since GPF-1 nothing rewrites the map. Its rect
+                // stays the bind's on the GPU: the warp is periodic over the map and read with the repeat sampler, so the host moving the CPU
+                // map's rect with the chart (whole texels) reads the same warp at every chart point as a rolled map at the new rect would.
+                mapTex = MapTexture(m);
+                owned.Add(mapTex);
+                cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
+                cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
+                foreach (int kern in MapKernels)
+                    cs.SetTexture(kern, "_FsMap", mapTex);
+            }, Mb(4L * m.Nx * m.Ny));
+            s.Add("renderer.uniforms", () =>
+            {
+                // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
+                vertApplied = !(VerticalMapOn && f.Vertical != null);
+                ApplyVerticalSwitch();
+                ChainFrame();
+                int nt = f.Types.Length;
+                var layer = new Vector4[nt];
+                var shape = new Vector4[nt];
+                for (int t = 0; t < nt; t++)
+                {
+                    FieldType ty = f.Types[t];
+                    layer[t] = new Vector4(ty.BaseM, ty.TopM, ty.KappaPerM, ty.Plateau);
+                    shape[t] = new Vector4(ty.WidthM, ty.DepthM, ty.LipschitzA, ty.DetailBound);
+                }
+                cs.SetVectorArray("_FsLayer", layer);
+                cs.SetVectorArray("_FsShape", shape);
+                SetTime(0.0);
+                cs.SetVector("_FsClear", new Vector4(DensityFieldSlice.ClearCoverMargin, DensityFieldSlice.ClearMaxM, 0f, 0f));
+                cs.SetVector("_FsPhase", new Vector4(FieldLight.G, 0f, 0f, 0f));
+                cs.SetVector("_FsLightReuse", new Vector4(FieldLight.ReuseM, FieldCost.LightCutW, FieldCost.LightCutAccum ? 1f : 0f, 0f));
+                cs.SetVector("_FsCost", new Vector4(FieldCost.BillowLodCut, FieldCost.BillowTCut, FieldCost.BillowTCutFirst, 0f));
+                cs.SetVector("_FsSunColour", SunColour);
+                cs.SetVector("_FsAmbient", Ambient);
+                cs.SetVector("_FsCloudShift", Vector4.zero);
+                cs.SetVector("_FsCloudShiftSc", Vector4.zero);
+                cs.SetVector("_FsProbeDir", Vector4.zero);
+                cs.SetVector("_MarchStep2", Vector4.zero);
+                cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
+                cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
+            });
+            BindLightSteps(s, f);
         }
 
         // ---------------------------------------------------------------- GPF-1 item 3 (c) THE WEATHER CHAIN (Chain.FieldChainBinding)
@@ -752,30 +773,118 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             historyWritten = false;
         }
 
-        private void BindDome(DensityFieldSlice f, int[] kernels, float[] ceil)
+        // GF-BIND the footprint field's tile edge (texels; 512^2 RGBAHalf = 2 MB per tile step)
+        internal const int FootTile = 512;
+
+        // the footprint field's mip levels of a size (the full chain down to 1 x 1)
+        internal static int FullChain(int size)
+        {
+            int n = 1;
+            while (size > 1)
+            {
+                size >>= 1;
+                n++;
+            }
+            return n;
+        }
+
+        // the tiles of mip level k of a size-texel square at FootTile: (x, y, edge) per tile, row-major
+        internal static List<int[]> FootTiles(int size, int k)
+        {
+            int s = Math.Max(1, size >> k), e = Math.Min(FootTile, s);
+            var t = new List<int[]>();
+            for (int y = 0; y < s; y += e)
+                for (int x = 0; x < s; x += e) t.Add(new[] { x, y, e });
+            return t;
+        }
+
+        // the texels of a tile (x, y, edge) of a level's RGBA interleaved rows (side s), copied into tile (4 x edge^2)
+        internal static void CopyTile(ushort[] level, int s, int x, int y, int edge, ushort[] tile)
+        {
+            for (int r = 0; r < edge; r++) Array.Copy(level, ((y + r) * s + x) * 4, tile, r * edge * 4, edge * 4);
+        }
+
+        private void BindDomeSteps(StagedStart s, DensityFieldSlice f, int[] kernels, float[] ceil)
         {
             FootprintField ff = f.Foot;
-            var foot = new Texture2D(ff.Size, ff.Size, TextureFormat.RGBAHalf, true, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
-            for (int k = 0; k < ff.Levels && k < foot.mipmapCount; k++) foot.SetPixelData(ff.Mips[k], k);
-            foot.Apply(false, true);
-            owned.Add(foot);
-            if (ff.ModMips == null) throw new InvalidOperationException("the footprint field has no modulation texture (size dome off)");
-            var mod = new Texture2D(FootprintField.ModTexSize, FootprintField.ModTexSize, TextureFormat.RHalf, true, true)
-                { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
-            for (int k = 0; k < ff.ModLevels && k < mod.mipmapCount; k++) mod.SetPixelData(ff.ModMips[k], k);
-            mod.Apply(false, true);
-            owned.Add(mod);
-            BillowVolume bv = f.Billow;
-            var billow = new Texture3D(bv.Size, bv.Size, bv.Size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
-            for (int k = 0; k < bv.Levels; k++) billow.SetPixelData(bv.Mips[k], k);
-            billow.Apply(false, true);
-            owned.Add(billow);
-            foreach (int kern in kernels)
+            Texture foot = null;
+            // GF-BIND: the footprint field (2048^2 RGBAHalf with its mips, 45 MB: the bind's largest upload) into a GPU-only target in
+            // 2 MB tiles copied on the GPU (Graphics.CopyTexture), where the platform copies textures into render textures and the field
+            // has its full mip chain; the same texels, format, filter and wrap as the one-step Texture2D (kept as the fallback)
+            bool tiles = (SystemInfo.copyTextureSupport & CopyTextureSupport.TextureToRT) != 0 && ff.Levels == FullChain(ff.Size);
+            if (tiles)
             {
-                cs.SetTexture(kern, "_FsFoot", foot);
-                cs.SetTexture(kern, "_FsModTex", mod);
-                cs.SetTexture(kern, "_FsBillow", billow);
+                s.Add("renderer.foot_target", () =>
+                {
+                    var d = new RenderTextureDescriptor(ff.Size, ff.Size, RenderTextureFormat.ARGBHalf, 0)
+                        { useMipMap = true, autoGenerateMips = false, mipCount = ff.Levels, sRGB = false };
+                    var rt = new RenderTexture(d) { name = "S0 footprint field", wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+                    rt.Create();
+                    owned.Add(rt);
+                    foot = rt;
+                }, Mb(8L * ff.Size * ff.Size * 4 / 3));
+                var buf = new ushort[4 * FootTile * FootTile];
+                for (int k = 0; k < ff.Levels; k++)
+                {
+                    int level = k, side = Math.Max(1, ff.Size >> k);
+                    foreach (int[] t in FootTiles(ff.Size, k))
+                    {
+                        int x = t[0], y = t[1], e = t[2];
+                        s.Add("renderer.foot#" + level + "." + x + "." + y, () =>
+                        {
+                            var tile = new Texture2D(e, e, TextureFormat.RGBAHalf, false, true);
+                            ushort[] px = e == FootTile ? buf : new ushort[4 * e * e];
+                            CopyTile(ff.Mips[level], side, x, y, e, px);
+                            tile.SetPixelData(px, 0);
+                            tile.Apply(false, true);
+                            Graphics.CopyTexture(tile, 0, 0, 0, 0, e, e, foot, 0, level, x, y);
+                            UnityEngine.Object.Destroy(tile);
+                        }, Mb(8L * e * e));
+                    }
+                }
             }
+            else
+            {
+                s.Add("renderer.foot", () =>
+                {
+                    var t2 = new Texture2D(ff.Size, ff.Size, TextureFormat.RGBAHalf, true, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+                    for (int k = 0; k < ff.Levels && k < t2.mipmapCount; k++) t2.SetPixelData(ff.Mips[k], k);
+                    t2.Apply(false, true);
+                    owned.Add(t2);
+                    foot = t2;
+                }, Mb(8L * ff.Size * ff.Size * 4 / 3));
+            }
+            Texture2D mod = null;
+            s.Add("renderer.mod", () =>
+            {
+                if (ff.ModMips == null) throw new InvalidOperationException("the footprint field has no modulation texture (size dome off)");
+                mod = new Texture2D(FootprintField.ModTexSize, FootprintField.ModTexSize, TextureFormat.RHalf, true, true)
+                    { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+                for (int k = 0; k < ff.ModLevels && k < mod.mipmapCount; k++) mod.SetPixelData(ff.ModMips[k], k);
+                mod.Apply(false, true);
+                owned.Add(mod);
+            }, Mb(2L * FootprintField.ModTexSize * FootprintField.ModTexSize * 4 / 3));
+            BillowVolume bv = f.Billow;
+            s.Add("renderer.billow", () =>
+            {
+                var billow = new Texture3D(bv.Size, bv.Size, bv.Size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+                for (int k = 0; k < bv.Levels; k++) billow.SetPixelData(bv.Mips[k], k);
+                billow.Apply(false, true);
+                owned.Add(billow);
+                foreach (int kern in kernels)
+                {
+                    cs.SetTexture(kern, "_FsFoot", foot);
+                    cs.SetTexture(kern, "_FsModTex", mod);
+                    cs.SetTexture(kern, "_FsBillow", billow);
+                }
+            }, Mb(4L * bv.Size * bv.Size * bv.Size * 8 / 7));
+            s.Add("renderer.tables", () => BindDomeTables(f, kernels, ceil));
+        }
+
+        private void BindDomeTables(DensityFieldSlice f, int[] kernels, float[] ceil)
+        {
+            FootprintField ff = f.Foot;
+            BillowVolume bv = f.Billow;
             cs.SetVector("_FsModInfo", new Vector4(1f / ff.ModPeriodM, ff.ModLodShift, 0f, 0f));
             cs.SetVector("_FsSizeLaw", new Vector4(DensityFieldSlice.SizeAspectK * (float)ff.LambdaMinM, (float)ff.LambdaMinM, ff.AMean, 0f));
             float rfc, rfs;
@@ -844,19 +953,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return v;
         }
 
-        private void BindLight(DensityFieldSlice f)
+        private void BindLightSteps(StagedStart s, DensityFieldSlice f)
         {
             // two volumes (LightLaySchedule: the drawn one and the one a re-lay fills); bound per dispatch in the command buffer
-            for (int i = 0; i < 2; i++)
+            for (int n = 0; n < 2; n++)
             {
-                volumes[i] = new RenderTexture(FieldLightVolume.GridN, FieldLightVolume.GridN, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                int i = n;
+                s.Add("renderer.light_volume#" + i, () =>
                 {
-                    name = "S0 field light volume " + i, dimension = TextureDimension.Tex3D, volumeDepth = FieldLightVolume.GridNz * FieldLightVolume.Cascades,
-                    enableRandomWrite = true, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
-                };
-                volumes[i].Create();
-                owned.Add(volumes[i]);
+                    volumes[i] = new RenderTexture(FieldLightVolume.GridN, FieldLightVolume.GridN, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                    {
+                        name = "S0 field light volume " + i, dimension = TextureDimension.Tex3D, volumeDepth = FieldLightVolume.GridNz * FieldLightVolume.Cascades,
+                        enableRandomWrite = true, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
+                    };
+                    volumes[i].Create();
+                    owned.Add(volumes[i]);
+                }, Mb(8L * FieldLightVolume.GridN * FieldLightVolume.GridN * FieldLightVolume.GridNz * FieldLightVolume.Cascades));
             }
+            s.Add("renderer.light", () => BindLightUniforms(f));
+        }
+
+        private void BindLightUniforms(DensityFieldSlice f)
+        {
             foreach (int k in MarchKernels) cs.SetTexture(k, "_FsLv", volumes[0]);
             cs.SetTexture(kFill, "_FsLvOut", volumes[0]);
             FieldLightVolume.ShellRange(f, out zBase, out zTop);
