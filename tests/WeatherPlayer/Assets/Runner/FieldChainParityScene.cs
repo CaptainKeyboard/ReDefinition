@@ -346,6 +346,88 @@ namespace ReDefinition.WeatherPlayer
                         table.Add("lift (" + total + " texels, 6 levels): above bar " + over + ", max diff " + Fs(maxD, "0.00") + " m, lifted share "
                                   + Fs(lifted / (double)total, "0.000") + ", largest lift GPU " + Fs(chain.LiftMaxM, "0.0") + " / CPU " + Fs(ground.LiftMaxM, "0.0")
                                   + " m; lift steps " + (steps - 6) + ", total " + Fs(liftSum, "0.000") + " ms");
+
+                        // ---- D-GF-28 / GPF-1-CODE-CHECK F3: a SECOND bake at another blend (the union lift against a different partner: the
+                        // first bake, now the newer front) and the shown pair's MIX at w = MixW, both against their CPU twins on the GPU's own
+                        // read-back states
+                        double ut2 = ta + (weatherUt - ta < 0.5 * (tb - ta) ? 0.8 : 0.2) * (tb - ta);
+                        chain.Begin(host.Regime.Packed(a), host.Regime.Packed(b), L0Cube.N, ta, tb, ut2, body.RadiusM);
+                        while (chain.Baking)
+                        {
+                            chain.Step();
+                            yield return null;
+                        }
+                        Sink.Flag("fc.union.done", chain.Done);
+                        chain.Swap(false);
+                        var c2 = new ushort[FieldChainBake.Levels][];
+                        var h2 = new ushort[FieldChainBake.Levels][];
+                        var l2Bits = new ushort[FieldChainBake.Levels][];
+                        var sc = new ushort[FieldChainBake.Levels][];
+                        var sh = new ushort[FieldChainBake.Levels][];
+                        chain.Mix(MixW);
+                        yield return null;
+                        for (int l = 0; l < FieldChainBake.Levels; l++)
+                        {
+                            int l3 = l;
+                            IEnumerator q1 = ReadBits(chain.NewerCover, l, size >> l, 4, TextureFormat.RGBAHalf, x => c2[l3] = x);
+                            while (q1.MoveNext()) yield return q1.Current;
+                            IEnumerator q2 = ReadBits(chain.NewerHeight, l, size >> l, 4, TextureFormat.RGBAHalf, x => h2[l3] = x);
+                            while (q2.MoveNext()) yield return q2.Current;
+                            IEnumerator q3 = ReadBits(chain.Lift, l, size >> l, 2, TextureFormat.RGHalf, x => l2Bits[l3] = x);
+                            while (q3.MoveNext()) yield return q3.Current;
+                            IEnumerator q4 = ReadBits(chain.Cover, l, size >> l, 4, TextureFormat.RGBAHalf, x => sc[l3] = x);
+                            while (q4.MoveNext()) yield return q4.Current;
+                            IEnumerator q5 = ReadBits(chain.Height, l, size >> l, 4, TextureFormat.RGBAHalf, x => sh[l3] = x);
+                            while (q5.MoveNext()) yield return q5.Current;
+                        }
+                        bool got2 = true;
+                        for (int l = 0; l < FieldChainBake.Levels; l++) got2 &= c2[l] != null && h2[l] != null && l2Bits[l] != null && sc[l] != null && sh[l] != null;
+                        Sink.Flag("fc.union.readback", got2);
+                        if (got2)
+                        {
+                            FieldChainRead second = FieldChainRead.FromTexels(L0Cube.N, c2, h2);
+                            // the union twin: the second bake with the first (the older front) as its partner
+                            ground.BakeLift(second, LiftP, twin);
+                            long overU = 0, overM = 0, totalU = 0, totalM = 0;
+                            double maxU = 0.0, maxM = 0.0;
+                            string worst = "";
+                            for (int l = 0; l < FieldChainBake.Levels; l++)
+                            {
+                                for (int k = 0; k < ground.Lift[l].Length; k++)
+                                {
+                                    float gv = Mathf.HalfToFloat(l2Bits[l][2 * k]), cv = ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(ground.Lift[l][k]);
+                                    double d = Math.Abs(gv - cv);
+                                    maxU = Math.Max(maxU, d);
+                                    if (d > LiftBarM + LiftBarRel * Math.Abs(cv)) overU++;
+                                    totalU++;
+                                }
+                                // the mix twin per texel (half in, half out): the GPU's float lerp rounds once more than the twin's
+                                for (int k = 0; k < sc[l].Length; k++)
+                                {
+                                    float tc = FieldChainMix.Texel(Mathf.HalfToFloat(cBits[l][k]), Mathf.HalfToFloat(c2[l][k]), MixW);
+                                    float th = FieldChainMix.Texel(Mathf.HalfToFloat(hBits[l][k]), Mathf.HalfToFloat(h2[l][k]), MixW);
+                                    double dc = Math.Abs(Mathf.HalfToFloat(sc[l][k]) - tc), dh = Math.Abs(Mathf.HalfToFloat(sh[l][k]) - th);
+                                    // every channel relative to max(1, |value|): channel 3 of the cover is the precip rate (not in [0, 1])
+                                    double rel = Math.Max(dc / Math.Max(1.0, Math.Abs(tc)), dh / Math.Max(1.0, Math.Abs(th)));
+                                    if (rel > maxM)
+                                        worst = "level " + l + " texel " + (k / 4) + " ch " + (k % 4) + ": older c " + Mathf.HalfToFloat(cBits[l][k]) + " h "
+                                                + Mathf.HalfToFloat(hBits[l][k]) + ", newer c " + Mathf.HalfToFloat(c2[l][k]) + " h " + Mathf.HalfToFloat(h2[l][k])
+                                                + ", shown c " + Mathf.HalfToFloat(sc[l][k]) + " h " + Mathf.HalfToFloat(sh[l][k]) + ", twin c " + tc + " h " + th;
+                                    maxM = Math.Max(maxM, rel);
+                                    if (rel > MixBar) overM++;
+                                    totalM++;
+                                }
+                            }
+                            Sink.AtMost("fc.union.texels_above_bar", overU, 0);
+                            Sink.Info("fc.union.max_diff_m", maxU);
+                            Sink.Info("fc.union.max_m_gpu", chain.LiftMaxM);
+                            Sink.Info("fc.union.max_m_cpu", ground.LiftMaxM);
+                            Sink.AtMost("fc.mix.texels_above_bar", overM, 0);
+                            Sink.Info("fc.mix.max_diff_rel", maxM);
+                            table.Add("mix worst: " + worst);
+                            table.Add("union lift (second bake at " + Fs(ut2, "0") + " with the first): above bar " + overU + " of " + totalU + ", max diff "
+                                      + Fs(maxU, "0.00") + " m; mix w " + Fs(MixW, "0.00") + ": above bar " + overM + " of " + totalM + ", max diff " + Fs(maxM, "0.0000"));
+                        }
                     }
                 }
                 if (terrTex != null) UnityEngine.Object.Destroy(terrTex);
@@ -360,6 +442,10 @@ namespace ReDefinition.WeatherPlayer
         private static readonly FieldTerrainChain.LiftParams LiftP = new FieldTerrainChain.LiftParams
             { Top0 = 2000f, Top1 = 1500f, Hi0 = 2100f, Hi1 = 1600f, Base0 = 600f, Base1 = 800f, HbLo = 1000f, HbHi = 3000f };
         private const double LiftBarM = 1.0, LiftBarRel = 0.002;
+        // [CLAUDE] D-GF-28 the mix's check: the weight, and the bar relative to max(1, |value|) on every channel: one half step (2^-10;
+        // gpf1-check-parity2: the GPU's float -> half store truncates, precip 8.99992 stored 8.9921875, one step below)
+        private const float MixW = 0.37f;
+        private const double MixBar = 0.001;
 
         // one level of a Tex2DArray texture read back as half bits (slice-major, then rows, ch channels)
         private static IEnumerator ReadBits(RenderTexture rt, int level, int s, int ch, TextureFormat format, Action<ushort[]> done)

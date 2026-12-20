@@ -110,6 +110,66 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.IsTrue(r.MaxLagS <= 2.0 * 3000.0, "behind by at most two states: " + r.MaxLagS);
         }
 
+        // GPF-1-CODE-CHECK F9: a rate change (1x -> 1000x -> 1x, KSP steps the rate within a few frames, here at once) and a source gap
+        // (no keyframe for 20 s real) stay without a jump; the bake keeps 30 frames
+        private static Run SimulateVarying(Func<double, double> rateAt, Func<double, bool> sourceAt, double seconds)
+        {
+            var c = new FieldChainClock(MinWindowS);
+            double ut = 1e6, dt = 1.0 / 60.0, real = 0.0;
+            int left = -1;
+            double bakeUt = double.NaN;
+            var r = new Run();
+            int start = c.Jumps;
+            for (int k = 0; k < (int)(seconds * 60.0); k++)
+            {
+                real += dt;
+                double rate = rateAt(real), d = 30 * dt * rate;
+                ut += rate * dt;
+                c.Frame(ut, d);
+                double target;
+                if (left < 0 && sourceAt(real) && c.WantsBake(ut, d, out target) && (!c.HasFront || c.ForceNext || target > c.NewerUt))
+                {
+                    bakeUt = target;
+                    left = 30;
+                }
+                if (left > 0) left--;
+                if (left == 0 && c.CanSwap(bakeUt))
+                {
+                    c.Swapped(bakeUt, ut);
+                    left = -1;
+                }
+                if (c.HasFront) r.MaxLagS = Math.Max(r.MaxLagS, c.LagS(ut));
+            }
+            r.Jumps = c.Jumps - start;
+            r.Swaps = c.Swaps;
+            return r;
+        }
+
+        [TestMethod]
+        public void ARateChangeAndASourceGapStayWithoutAJump()
+        {
+            Run rate = SimulateVarying(t => t < 20.0 ? 1.0 : (t < 40.0 ? 1000.0 : 1.0), t => true, 60.0);
+            Console.WriteLine("rate change: swaps " + rate.Swaps + ", jumps " + rate.Jumps + ", max lag " + rate.MaxLagS + " s");
+            Assert.AreEqual(0, rate.Jumps, "1x -> 1000x -> 1x without a jump");
+            Run gap = SimulateVarying(t => 100.0, t => t < 10.0 || t > 30.0, 60.0);
+            Console.WriteLine("source gap: swaps " + gap.Swaps + ", jumps " + gap.Jumps + ", max lag " + gap.MaxLagS + " s");
+            Assert.AreEqual(0, gap.Jumps, "a 20 s gap of the source: the shown weather waits and catches up, no jump");
+            Assert.IsTrue(gap.Swaps > 5, "the fronts move on after the gap");
+        }
+
+        [TestMethod]
+        public void ATimeSkipIsACut()
+        {
+            var c = new FieldChainClock(MinWindowS);
+            double target;
+            c.Frame(1000.0, 0.5);
+            Assert.IsTrue(c.WantsBake(1000.0, 0.5, out target));
+            c.Swapped(target, 1000.6);
+            Assert.IsFalse(c.Frame(1001.0, 0.5), "a frame's step is no cut");
+            Assert.IsTrue(c.Frame(1001.0 + 4.0 * c.Window(0.5), 0.5), "a step beyond MaxStepWindows windows is a cut");
+            Assert.IsTrue(c.ForceNext, "the next front jumps in");
+        }
+
         [TestMethod]
         public void ARevertDropsTheBakeAndTheNextFrontIsShownAsItLands()
         {

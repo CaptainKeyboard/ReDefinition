@@ -503,6 +503,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // with the front pair. H_b range for the lift: FieldTerrainChain.HbRange over the raster's lowest h_eff.
         private System.Threading.Tasks.Task<FieldTerrainChain> terrainBuild;
         private Texture2DArray terrainTex;
+        private bool terrainFailed;
         internal static string TerrainChainStatus { get; private set; } = "off";
         internal static float LiftMaxM { get; private set; }
         // D-GF-28: the front's types' offset spread S (m; a row since D-GF-30)
@@ -511,7 +512,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void RunTerrainChain()
         {
             if (chain == null || field == null) return;
-            if (terrainTex == null && terrainBuild == null)
+            if (terrainTex == null && terrainBuild == null && !terrainFailed)
             {
                 TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
                 TerrainRaster raster = listed != null ? listed.Raster : null;
@@ -531,8 +532,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 if (terrainBuild.IsFaulted)
                 {
+                    // GPF-1-CODE-CHECK F8: not again every frame; the flat field until the next bind
                     TerrainChainStatus = "failed: " + terrainBuild.Exception.GetBaseException().Message;
                     terrainBuild = null;
+                    terrainFailed = true;
                     return;
                 }
                 FieldTerrainChain g = terrainBuild.Result;
@@ -558,7 +561,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             ChainSpreadM = chain.Gpu.SpreadMaxM;
             if (renderer != null)
             {
-                renderer.SetTerrainChain(terrainTex, chain.Gpu.Ready && terrainTex != null ? chain.Gpu.Lift : null, chain.Gpu.LiftMaxM, BlendDepthM());
+                // GPF-1-CODE-CHECK F4: the terrain transform only together with a lifted front (before the first lifted bake swaps in, the
+                // transform without its lift would clip the lifted cloud for ~1 s): the flat field until then
+                Texture lifted = chain.Gpu.Ready && terrainTex != null ? chain.Gpu.Lift : null;
+                renderer.SetTerrainChain(lifted != null ? terrainTex : null, lifted, chain.Gpu.LiftMaxM, BlendDepthM());
                 // D-GF-30: the light volume keeps the stub's z range (the global spread S widened it by ~2 x 2.2 km and darkened the coarse
                 // cascades: k20 K-S0-20261220-020133 flight_20km_overcast); S stays a row
             }
@@ -594,6 +600,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void StopTerrainChain()
         {
             terrainBuild = null;
+            terrainFailed = false;
             if (terrainTex != null) UnityEngine.Object.Destroy(terrainTex);
             terrainTex = null;
             terrainHEff = null;

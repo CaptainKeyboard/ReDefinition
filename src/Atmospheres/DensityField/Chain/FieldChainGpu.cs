@@ -134,8 +134,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the sets whose lift pass ran (a set baked before SetTerrain has no lift chain)
         private readonly bool[] lifted = new bool[3];
         internal float LiftMaxM { get; private set; }
-        // D-GF-28: the newer front's largest types' offset spread S (m; the lift chain's G channel at its top level): the light volume's
-        // frame holds every delta_t - frame offset within +-S (FieldLightVolume.ShellRange)
+        // D-GF-28: the newer front's largest types' offset spread S (m; the lift chain's G channel at its top level): every delta_t - the
+        // cover-weighted frame offset lies within +-S; a row only (D-GF-30: widening the light volume by it darkened the coarse cascades)
         internal float SpreadMaxM { get; private set; }
         // the newer front's own textures (the bake's parity reads)
         internal RenderTexture NewerCover { get { return newer >= 0 ? cover[newer] : null; } }
@@ -167,6 +167,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             bakeRow = 0;
             liftLevel = liftSlice = liftRow = 0;
             readback = null;
+            readbackFails = 0;
         }
 
         // a set that is neither front
@@ -230,20 +231,26 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 AsyncGPUReadbackRequest r = readback.Value;
                 if (!r.done) return false;
                 float max = 0f, spread = 0f;
-                if (!r.hasError)
-                    for (int f = 0; f < Slices; f++)
-                    {
-                        Unity.Collections.NativeArray<ushort> d = r.GetData<ushort>(f);
-                        for (int k = 0; k + 1 < d.Length; k += 2)
-                        {
-                            max = Math.Max(max, FieldQuery.HalfPrecision.FromBits(d[k]));
-                            spread = Math.Max(spread, FieldQuery.HalfPrecision.FromBits(d[k + 1]));
-                        }
-                    }
-                else
+                if (r.hasError)
                 {
-                    max = LiftMaxM;
-                    spread = SpreadMaxM;
+                    // GPF-1-CODE-CHECK F5: the front's largest lift must be its own (an older, smaller one would cut the extended shell):
+                    // the readback again, and after ReadbackTries failures the front counts as unlifted (the field draws it flat)
+                    if (++readbackFails < ReadbackTries)
+                    {
+                        int top = FieldChainBake.Levels - 1, s = Size >> top;
+                        readback = AsyncGPUReadback.Request(lift[back], top, 0, s, 0, s, 0, Slices, TextureFormat.RGHalf);
+                        return false;
+                    }
+                    return Finish(0f, 0f, false);
+                }
+                for (int f = 0; f < Slices; f++)
+                {
+                    Unity.Collections.NativeArray<ushort> d = r.GetData<ushort>(f);
+                    for (int k = 0; k + 1 < d.Length; k += 2)
+                    {
+                        max = Math.Max(max, FieldQuery.HalfPrecision.FromBits(d[k]));
+                        spread = Math.Max(spread, FieldQuery.HalfPrecision.FromBits(d[k + 1]));
+                    }
                 }
                 return Finish(max, spread);
             }
@@ -299,11 +306,16 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             return true;
         }
 
-        private bool Finish(float liftMax, float spreadMax)
+        // [CLAUDE] lift readbacks tried before a front counts as unlifted
+        private const int ReadbackTries = 3;
+        private int readbackFails;
+
+        private bool Finish(float liftMax, float spreadMax, bool liftOk = true)
         {
             doneLiftMax = liftMax;
             doneSpreadMax = spreadMax;
-            lifted[back] = Lifting;
+            lifted[back] = Lifting && liftOk;
+            readbackFails = 0;
             readback = null;
             Bakes++;
             bakeSlice = -1;
