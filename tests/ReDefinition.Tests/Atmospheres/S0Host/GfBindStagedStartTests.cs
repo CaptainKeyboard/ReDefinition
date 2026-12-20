@@ -187,42 +187,11 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         }
 
         [TestMethod]
-        public void FootTilesCoverEveryTexelOfEveryLevelOnce()
+        public void FullChainCountsTheLevels()
         {
-            const int size = 2048;
-            int levels = FieldHostRenderer.FullChain(size);
-            Assert.AreEqual(12, levels);
+            Assert.AreEqual(12, FieldHostRenderer.FullChain(2048));
+            Assert.AreEqual(8, FieldHostRenderer.FullChain(128));
             Assert.AreEqual(1, FieldHostRenderer.FullChain(1));
-            int steps = 0;
-            for (int k = 0; k < levels; k++)
-            {
-                int s = Math.Max(1, size >> k);
-                var hit = new int[s * s];
-                foreach (int[] t in FieldHostRenderer.FootTiles(size, k))
-                {
-                    steps++;
-                    Assert.IsTrue(t[2] <= FieldHostRenderer.FootTile);
-                    for (int y = t[1]; y < t[1] + t[2]; y++)
-                        for (int x = t[0]; x < t[0] + t[2]; x++) hit[y * s + x]++;
-                }
-                Assert.IsTrue(hit.All(h => h == 1), "level " + k);
-            }
-            // 16 + 4 + 10 single tiles
-            Assert.AreEqual(30, steps);
-        }
-
-        [TestMethod]
-        public void CopyTileTakesTheTilesRgbaRows()
-        {
-            const int s = 8, e = 4;
-            var level = new ushort[4 * s * s];
-            for (int i = 0; i < level.Length; i++) level[i] = (ushort)i;
-            var tile = new ushort[4 * e * e];
-            FieldHostRenderer.CopyTile(level, s, 4, 2, e, tile);
-            for (int r = 0; r < e; r++)
-                for (int x = 0; x < e; x++)
-                    for (int c = 0; c < 4; c++)
-                        Assert.AreEqual(level[((2 + r) * s + 4 + x) * 4 + c], tile[(r * e + x) * 4 + c]);
         }
     }
 }

@@ -725,9 +725,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 GeneratorVramMb = generator != null ? generator.VramMb : 0.0;
                 WarpTierVramMb = warpTier != null ? warpTier.Gpu.VramMb : 0.0;
                 ChainVramMb = chain.Gpu.Bytes / 1048576.0;
-                // RGHalf: 4 B per texel
-                TerrainChainVramMb = terrainTex != null
-                    ? 4.0 * terrainTex.width * terrainTex.height * terrainTex.depth * (terrainTex.mipmapCount > 1 ? 4.0 / 3.0 : 1.0) / 1048576.0 : 0.0;
+                // RGHalf, its six layers and levels (a staged render texture or the one-step array)
+                TerrainChainVramMb = FieldHostRenderer.TextureBytes(terrainTex) / 1048576.0;
             }
             catch (Exception e)
             {
@@ -748,7 +747,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // uploaded as RGHalf; FieldChainGpu.SetTerrain starts the lift pass with the next bake) and the lift max chain handed to the renderer
         // with the front pair. H_b range for the lift: FieldTerrainChain.HbRange over the raster's lowest h_eff.
         private System.Threading.Tasks.Task<FieldTerrainChain> terrainBuild;
-        private Texture2DArray terrainTex;
+        private Texture terrainTex;
         private bool terrainFailed;
         internal static string TerrainChainStatus { get; private set; } = "off";
         internal static float LiftMaxM { get; private set; }
@@ -758,7 +757,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void RunTerrainChain()
         {
             if (chain == null || field == null) return;
-            if (terrainTex == null && terrainBuild == null && !terrainFailed)
+            // a staged upload pending (RunTerrainStart): no new build; the flat field until it is bound
+            if (terrainTex == null && terrainBuild == null && terrainStart == null && !terrainFailed)
             {
                 TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
                 TerrainRaster raster = listed != null ? listed.Raster : null;
@@ -785,28 +785,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     return;
                 }
                 FieldTerrainChain g = terrainBuild.Result;
-                long u0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                terrainTex = FieldChainBinding.UploadTerrain(g, false)[0];
-                // GF-BIND: the terrain chain's one upload (RGHalf with its mips), a row of its own
-                double uploadMs = (System.Diagnostics.Stopwatch.GetTimestamp() - u0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                StartSteps.Record("chain.terrain_upload", uploadMs);
-                NoteStartMs(uploadMs);
-                float hMin = float.MaxValue;
-                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
-                if (listed != null && listed.Raster != null && listed.Raster.HEff != null)
-                {
-                    foreach (float v in listed.Raster.HEff) hMin = Math.Min(hMin, v);
-                    terrainHEff = listed.Raster.HEff;
-                }
-                terrainHEffMinM = hMin < float.MaxValue ? hMin : float.NaN;
-                hbChart = null;
-                float lo, hi;
-                FieldTerrainChain.HbRange(field.Types, hMin < float.MaxValue ? hMin : 0f, stub != null ? stub.Sheet.Sv : BodyWeather.DefaultSv, out lo, out hi);
-                chain.Gpu.SetTerrain(terrainTex, FieldTerrainChain.Params(field.Types, lo, hi).Packed());
-                // D-GF-28: the fronts have no lift chain yet: the next bake (with its lift pass) is shown as it lands
-                chain.Reset();
-                TerrainChainStatus = "bound (H_b range " + lo.ToString("0") + " .. " + hi.ToString("0") + " m)";
-                Debug.Log("[ReDefinition] S0 field host: terrain chain " + TerrainChainStatus + ", " + g.Note);
+                // GF-BUGS-4 rebind fix: the upload staged (RunTerrainStart, before the producers like the other starts; rows chain.terrain*)
+                terrainBuild = null;
+                terrainStart = new StagedStart();
+                terrainKeep.Clear();
+                FieldChainBinding.StageTerrain(g, terrainStart, terrainKeep, t => terrainReady = t);
+                terrainChain = g;
+                TerrainChainStatus = "uploading (" + terrainStart.Count + " staged steps)";
+                return;
             }
             LiftMaxM = chain.Gpu.LiftMaxM;
             ChainSpreadM = chain.Gpu.SpreadMaxM;
@@ -816,9 +802,75 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // transform without its lift would clip the lifted cloud for ~1 s): the flat field until then
                 Texture lifted = chain.Gpu.Ready && terrainTex != null ? chain.Gpu.Lift : null;
                 renderer.SetTerrainChain(lifted != null ? terrainTex : null, lifted, chain.Gpu.LiftMaxM, BlendDepthM());
-                // D-GF-30: the light volume keeps the stub's z range (the global spread S widened it by ~2 x 2.2 km and darkened the coarse
-                // cascades: k20 K-S0-20261220-020133 flight_20km_overcast); S stays a row
             }
+        }
+
+        // GF-BUGS-4 rebind fix: the terrain chain's staged upload (StageTerrain) and what it made so far (released if it is dropped)
+        private StagedStart terrainStart;
+        private readonly System.Collections.Generic.List<UnityEngine.Object> terrainKeep = new System.Collections.Generic.List<UnityEngine.Object>();
+        private Texture terrainReady;
+        private FieldTerrainChain terrainChain;
+
+        // runs the terrain chain's pending start within the start budget (Tick, before the producers); binds it once done
+        private void RunTerrainStart()
+        {
+            if (terrainStart == null || chain == null || field == null) return;
+            try
+            {
+                RunStart(terrainStart);
+            }
+            catch (Exception e)
+            {
+                DropTerrainStart();
+                TerrainChainStatus = "failed: " + e.GetType().Name + ": " + e.Message;
+                terrainFailed = true;
+                return;
+            }
+            if (!terrainStart.Done) return;
+            terrainStart = null;
+            terrainKeep.Clear();
+            terrainTex = terrainReady;
+            terrainReady = null;
+            FieldTerrainChain g = terrainChain;
+            terrainChain = null;
+            long f0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            BindTerrainChain(g);
+            double finishMs = (System.Diagnostics.Stopwatch.GetTimestamp() - f0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            StartSteps.Record("chain.terrain_finish", finishMs);
+            NoteStartMs(finishMs);
+        }
+
+        private void DropTerrainStart()
+        {
+            foreach (UnityEngine.Object o in terrainKeep)
+                if (o != null) UnityEngine.Object.Destroy(o);
+            terrainKeep.Clear();
+            terrainStart = null;
+            terrainReady = null;
+            terrainChain = null;
+        }
+
+        // the uploaded terrain chain bound: the H_b range, the chain's lift pass from the next bake
+        // (RunTerrainChain hands it to the renderer with the lifted front; D-GF-30: the light volume keeps the stub's z range - the global
+        // spread S widened it by ~2 x 2.2 km and darkened the coarse cascades, k20 K-S0-20261220-020133 flight_20km_overcast; S stays a row)
+        private void BindTerrainChain(FieldTerrainChain g)
+        {
+            float hMin = float.MaxValue;
+            TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+            if (listed != null && listed.Raster != null && listed.Raster.HEff != null)
+            {
+                foreach (float v in listed.Raster.HEff) hMin = Math.Min(hMin, v);
+                terrainHEff = listed.Raster.HEff;
+            }
+            terrainHEffMinM = hMin < float.MaxValue ? hMin : float.NaN;
+            hbChart = null;
+            float lo, hi;
+            FieldTerrainChain.HbRange(field.Types, hMin < float.MaxValue ? hMin : 0f, stub != null ? stub.Sheet.Sv : BodyWeather.DefaultSv, out lo, out hi);
+            chain.Gpu.SetTerrain(terrainTex, FieldTerrainChain.Params(field.Types, lo, hi).Packed());
+            // D-GF-28: the fronts have no lift chain yet: the next bake (with its lift pass) is shown as it lands
+            chain.Reset();
+            TerrainChainStatus = "bound (H_b range " + lo.ToString("0") + " .. " + hi.ToString("0") + " m)";
+            Debug.Log("[ReDefinition] S0 field host: terrain chain " + TerrainChainStatus + ", " + g.Note);
         }
 
         // GPF-1 THE BLEND DEPTH H_b OF THE CHART'S PLACE (before GPF-1 the feed's per-build value; GF1 CODE-CHECK fix 5's rule): the stub's
@@ -852,6 +904,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             terrainBuild = null;
             terrainFailed = false;
+            DropTerrainStart();
             if (terrainTex != null) UnityEngine.Object.Destroy(terrainTex);
             terrainTex = null;
             terrainHEff = null;
@@ -1600,6 +1653,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 BeginPotFrame();
                 // GF-BUGS-4 check F6: the chain's pending start before the producers (it takes the frame's headroom first)
                 bool chainStartTick = RunChainStart();
+                // GF-BUGS-4 rebind fix: the terrain chain's staged upload, a start like the others
+                RunTerrainStart();
                 double tChainStart = tickWatch.Elapsed.TotalMilliseconds;
                 RunGenerator();
                 double tGen = tickWatch.Elapsed.TotalMilliseconds;
@@ -1906,8 +1961,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return spent;
         }
 
-        // start work outside a StagedStart's steps (the generator's constructor, the bind's finish, the terrain chain's upload): off the
-        // frame's headroom and out of the pot's frame time like the staged steps (check F7 / F8)
+        // start work outside a StagedStart's steps (the generator's constructor, the bind's finish, the terrain chain's bind after its
+        // staged upload): off the frame's headroom and out of the pot's frame time like the staged steps (check F7 / F8)
         private void NoteStartMs(double ms)
         {
             pot.NoteStart(ms);
@@ -1932,7 +1987,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 bindStart.Add("renderer.create", () =>
                 {
                     string error;
-                    renderer = FieldHostRenderer.Create(out error);
+                    renderer = FieldHostRenderer.Create(out error, StartSteps);
                     if (renderer == null)
                     {
                         bindCreateError = "the bundle's shaders: " + error;
