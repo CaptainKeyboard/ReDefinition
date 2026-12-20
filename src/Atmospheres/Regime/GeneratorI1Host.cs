@@ -54,15 +54,27 @@ namespace ReDefinition.Atmospheres.Regime
         internal int LastDispatch { get; private set; }
 
         // records: RegimeI1Gpu's 120 B I1 records besides the packed state (false in the game)
-        internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, bool records = true)
+        // D-GF-41: the host's skeletons (the pack pool's, one per worker thread, then the key-cell worker's) - pure C#, built off the main
+        // thread (S0FieldHost builds them on a pool thread before it makes the host; the GPU objects stay on the main thread)
+        internal static Skeleton.Skeleton[] PrepareSkeletons(SkeletonBody body)
+        {
+            var all = new Skeleton.Skeleton[RdfSnapshotWorker.PoolThreads + 1];
+            for (int i = 0; i < all.Length; i++) all[i] = new Skeleton.Skeleton(body);
+            return all;
+        }
+
+        // prepared: PrepareSkeletons(body) made earlier (null: made here)
+        internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, bool records = true,
+            Skeleton.Skeleton[] prepared = null)
         {
             if (body == null) throw new ArgumentNullException("body");
+            if (prepared == null) prepared = PrepareSkeletons(body);
+            if (prepared.Length != RdfSnapshotWorker.PoolThreads + 1) throw new ArgumentException("PoolThreads + 1 skeletons", "prepared");
             Plan = new RdfKeyframePlan(body.Lattice, ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
-            workerSkeleton = new Skeleton.Skeleton(body);
+            workerSkeleton = prepared[0];
             // the pack pool (P10-v4 2.2: cold start on 4 workers; D-P21-1 item 4): one skeleton per worker thread
             var sks = new Skeleton.Skeleton[RdfSnapshotWorker.PoolThreads];
-            sks[0] = workerSkeleton;
-            for (int i = 1; i < sks.Length; i++) sks[i] = new Skeleton.Skeleton(body);
+            for (int i = 0; i < sks.Length; i++) sks[i] = prepared[i];
             worker = new RdfSnapshotWorker(sks);
             try
             {
@@ -70,7 +82,7 @@ namespace ReDefinition.Atmospheres.Regime
                 // CLEAN-1: the regime pass reads the RDF host's upload of the body's tables (one copy; the RDF host releases them, after
                 // the regime pass in Dispose)
                 Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf, records);
-                cellWorker = new WarpTierWorker(new Skeleton.Skeleton(body), ReDefinition.Atmospheres.BodyParameters.L0Cube.N, "ReDefinition key cells")
+                cellWorker = new WarpTierWorker(prepared[RdfSnapshotWorker.PoolThreads], ReDefinition.Atmospheres.BodyParameters.L0Cube.N, "ReDefinition key cells")
                     { Prefetching = false, CellsOnly = true };
             }
             catch

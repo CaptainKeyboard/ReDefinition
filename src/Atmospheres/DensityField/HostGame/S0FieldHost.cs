@@ -126,33 +126,44 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (generator == null)
             {
                 if (generatorTried) return;
-                generatorTried = true;
                 string e1, e2;
                 ComputeShader rdf = AtmosphereShaders.GetCompute(RdfGridGpu.ComputeName, out e1);
                 ComputeShader reg = AtmosphereShaders.GetCompute(RegimeI1Gpu.ComputeName, out e2);
                 if (rdf == null || reg == null)
                 {
+                    generatorTried = true;
                     SayGenerator("not started: " + (rdf == null ? e1 : e2));
                     return;
                 }
-                // GF5: the bound body's raster
-                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
-                TerrainRaster raster = listed != null ? listed.Raster : null;
-                double year = home.orbit != null ? home.orbit.period : 0.0;
+                // D-GF-41: the CPU part (the body's record, its SkeletonBody, the host's six skeletons) on a pool thread; this frame and the
+                // next ones only ask whether it is done (k20b 173748: the generator's start held a 234 ms main-thread frame)
+                if (generatorPrep == null)
+                {
+                    // GF5: the bound body's raster; the KSP reads here on the main thread
+                    TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                    TerrainRaster raster = listed != null ? listed.Raster : null;
+                    double year = home.orbit != null ? home.orbit.period : 0.0, radius = home.Radius;
+                    GeneratorFacts facts = Facts();
+                    generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius));
+                    return;
+                }
+                if (!generatorPrep.IsCompleted) return;
+                generatorTried = true;
+                System.Threading.Tasks.Task<GeneratorPrep> prepTask = generatorPrep;
+                generatorPrep = null;
                 try
                 {
-                    // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
-                    BodyWeather weather = BodyWeather.Resolve(Facts());
+                    GeneratorPrep prep = prepTask.Result;
+                    BodyWeather weather = prep.Weather;
                     // G3 (composition / dynamics) and D-MOD-2 (the GPU slot ring): refused by name, the status row says why
-                    if (weather.Refusal != null || weather.GpuRefusal != null)
+                    if (prep.Body == null)
                     {
                         SayGenerator(weather.StatusRow);
                         return;
                     }
-                    // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
-                    var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
+                    SkeletonBody body = prep.Body;
                     // the game reads only the packed state: no 120 B I1 records (D-GF-33)
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false);
+                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false, prep.Skeletons);
                     regimeCompute = reg;
                     generatorBody = body;
                     generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
@@ -163,7 +174,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 catch (Exception e)
                 {
                     generator = null;
-                    SayGenerator("failed to start: " + e.GetType().Name + ": " + e.Message);
+                    Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
+                    SayGenerator("failed to start: " + inner.GetType().Name + ": " + inner.Message);
                 }
                 return;
             }
@@ -270,6 +282,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             AtmospheresLog.Say("S0 field host: warp tier " + status);
         }
 
+        // D-GF-41: the generator's CPU part, made on a pool thread (no KSP or Unity call inside)
+        private sealed class GeneratorPrep
+        {
+            internal BodyWeather Weather;
+            internal SkeletonBody Body;
+            internal ReDefinition.Atmospheres.Skeleton.Skeleton[] Skeletons;
+        }
+
+        private System.Threading.Tasks.Task<GeneratorPrep> generatorPrep;
+
+        private static GeneratorPrep PrepareGenerator(GeneratorFacts facts, TerrainRaster raster, double year, double radius)
+        {
+            // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
+            var p = new GeneratorPrep { Weather = BodyWeather.Resolve(facts) };
+            if (p.Weather.Refusal != null || p.Weather.GpuRefusal != null) return p;
+            // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
+            p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather);
+            p.Skeletons = GeneratorI1Host.PrepareSkeletons(p.Body);
+            return p;
+        }
+
         // the bound body's generator facts (D-MOD-1 G2; GF5: whichever body is bound)
         private GeneratorFacts Facts()
         {
@@ -297,6 +330,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (generator != null) SayGenerator("off (rebinding to " + next.bodyName + ")");
             StopGenerator();
             generatorTried = false;
+            generatorPrep = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
             FieldGpuObjects = 0;
@@ -1442,6 +1476,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (generator != null) SayGenerator("off");
                 StopGenerator();
                 generatorTried = false;
+                generatorPrep = null;
                 if (renderer != null)
                 {
                     // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
