@@ -26,7 +26,7 @@
 #include "I1Shared.cginc"
 #include "I1Regime.cginc"
 
-// the grid-L0 texel centres (lat, lon rad; RdfKeyframeGpu.ArrivalTable, L0Cube index order)
+// the grid-L0 texel centres (lat, lon rad; WarpTierGrid.LatLonTable(L0Cube.N), L0Cube index order)
 StructuredBuffer<float2> _RegLatLon;
 // the RDF keyframe's arrival RH per grid-L0 texel (RdfGridGpu.KeyframeRh)
 StructuredBuffer<float4> _RegRh;
