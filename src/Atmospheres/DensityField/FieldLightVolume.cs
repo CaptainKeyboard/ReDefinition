@@ -87,25 +87,33 @@ namespace ReDefinition.Atmospheres.DensityField
         // 0's delta_0 before), so the volume follows the terrain-following, base-shifted layer that holds the cloud; null: the flat frame.
         internal Terrain.FieldVerticalMap Vertical;
 
-        internal float FrameZ(float x, float y, float z)
+        // GF-BLOCKS (k20b 20261220-180602 gf4.map_300km: grey blocks with stepped hard edges over land in the far level): footM the frame's
+        // footprint on the chains (FieldVerticalMap.FrameZ). A coarse cascade's column was laid in the frame read at level 0 at its voxel
+        // centre - one point of the level-0 terrain and cloud offsets standing for a voxel of up to 17 km - and every read between voxels
+        // took the level-0 frame at its own point, so a far sample landed slices away from the height its column was laid for (GfBlocksExplore
+        // on the home raster, |frame(q) - frame(voxel centre)| of a cloud top over land, p90: c3 49 m, c4 140 m, c5 587 m at 8.3 m slices):
+        // per voxel a lit or a shadowed column, and the exp store's blend drew the voxel mosaic's outline as hard steps. Now cascade c lays
+        // and reads in the frame at its fill footprint (FillFootM: smooth at its voxel's scale; p90 4 / 5 / 11 m); c0 - c2 (footprint <= 268 m,
+        // level 0) unchanged.
+        internal float FrameZ(float x, float y, float z, float footM = 0f)
         {
-            return Vertical == null ? z : Vertical.FrameZ(x, y, z);
+            return Vertical == null ? z : Vertical.FrameZ(x, y, z, footM);
         }
 
-        internal float RealZ(float x, float y, float zv)
+        internal float RealZ(float x, float y, float zv, float footM = 0f)
         {
-            return Vertical == null ? zv : Vertical.RealZ(x, y, zv);
+            return Vertical == null ? zv : Vertical.RealZ(x, y, zv, footM);
         }
 
-        // the volume's top and base as real heights above (x, y)
-        internal float TopRealM(float x, float y)
+        // the volume's top and base as real heights above (x, y) (in the frame at footprint footM)
+        internal float TopRealM(float x, float y, float footM = 0f)
         {
-            return RealZ(x, y, ZTopM);
+            return RealZ(x, y, ZTopM, footM);
         }
 
-        internal float BaseRealM(float x, float y)
+        internal float BaseRealM(float x, float y, float footM = 0f)
         {
-            return RealZ(x, y, ZBaseM);
+            return RealZ(x, y, ZBaseM, footM);
         }
 
         // FS12 (3) THE WINDOWS' CENTRE FOR A VIEW. A camera at or below the volume's top (ground, near and in-layer views): its own chart
@@ -189,8 +197,8 @@ namespace ReDefinition.Atmospheres.DensityField
             float v = VoxelOf(c);
             x = OriginX[c] + (i + 0.5f) * v;
             y = OriginY[c] + (j + 0.5f) * v;
-            // P17: the slice's real height above (x, y)
-            z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM);
+            // P17: the slice's real height above (x, y); GF-BLOCKS: in the frame at the cascade's fill footprint
+            z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM, FillFootM(c, x, y));
         }
 
         // The fill of one voxel of cascade c (the LightFill kernel): the optical depths up and down from the centre.
@@ -211,8 +219,8 @@ namespace ReDefinition.Atmospheres.DensityField
             DensityFieldSlice.FillQuery = true;
             try
             {
-                up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y), z, LightZ), footM, stepM);
-                down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y), z, LightZ), footM, stepM);
+                up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y, footM), z, LightZ), footM, stepM);
+                down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y, footM), z, LightZ), footM, stepM);
             }
             finally
             {
@@ -259,8 +267,9 @@ namespace ReDefinition.Atmospheres.DensityField
             DensityFieldSlice.FillQuery = true;
             try
             {
-                up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y), z, LightZ), footM, stepM, out uu);
-                down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y), z, LightZ), footM, stepM, out ud);
+                up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y, footM), z, LightZ), footM, stepM, out uu);
+                down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y, footM), z, LightZ), footM, stepM,
+                    out ud);
             }
             finally
             {
@@ -420,7 +429,9 @@ namespace ReDefinition.Atmospheres.DensityField
             float v = VoxelOf(c);
             float gx = Math.Max(0f, Math.Min(GridN - 1f, (x - OriginX[c]) / v - 0.5f));
             float gy = Math.Max(0f, Math.Min(GridN - 1f, (y - OriginY[c]) / v - 0.5f));
-            float gz = Math.Max(0f, Math.Min(GridNz - 1f, (FrameZ(x, y, z) - ZBaseM) / DzM - 0.5f));
+            // GF-BLOCKS: the slice in the frame the cascade's columns were laid in (its fill footprint); above the top no depth up
+            float zv = FrameZ(x, y, z, FillFootM(c, x, y));
+            float gz = Math.Max(0f, Math.Min(GridNz - 1f, (zv - ZBaseM) / DzM - 0.5f));
             int i0 = Math.Min((int)gx, GridN - 2), j0 = Math.Min((int)gy, GridN - 2), k0 = Math.Min((int)gz, GridNz - 2);
             float fx = gx - i0, fy = gy - j0, fz = gz - k0;
             float su = 0f, sd = 0f, sn = 0f;
@@ -435,7 +446,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 sd += wgt * s[1];
                 sn += wgt * (s.Length > 2 ? s[2] : 1f);
             }
-            up = Decode(su);
+            up = zv >= ZTopM ? 0f : Decode(su);
             down = Decode(sd);
             lastUnion = sn;
         }
@@ -469,7 +480,6 @@ namespace ReDefinition.Atmospheres.DensityField
                 union += f * lastUnion;
                 fetches++;
             }
-            if (FrameZ(x, y, z) >= ZTopM) up = 0f;
         }
 
         // The volume's optical depths (up, down) at q at the level lambda (Level): (1 - f) R(c0) + f R(c0 + 1), R(Cascades) = 0. Above z_top:
@@ -496,7 +506,6 @@ namespace ReDefinition.Atmospheres.DensityField
                 down += f * d;
                 fetches++;
             }
-            if (FrameZ(x, y, z) >= ZTopM) up = 0f;
         }
     }
 }
