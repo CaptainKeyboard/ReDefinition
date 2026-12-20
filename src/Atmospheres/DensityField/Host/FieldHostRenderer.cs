@@ -811,7 +811,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF-BIND: the footprint field (2048^2 RGBAHalf with its mips, 45 MB: the bind's largest upload) into a GPU-only target in
             // 2 MB tiles copied on the GPU (Graphics.CopyTexture), where the platform copies textures into render textures and the field
             // has its full mip chain; the same texels, format, filter and wrap as the one-step Texture2D (kept as the fallback)
-            bool tiles = (SystemInfo.copyTextureSupport & CopyTextureSupport.TextureToRT) != 0 && ff.Levels == FullChain(ff.Size);
+            // GF-BUGS-4 check F9: the tiles assume a power-of-two size (FootTiles / CopyTile); any other size takes the fallback
+            bool tiles = (SystemInfo.copyTextureSupport & CopyTextureSupport.TextureToRT) != 0 && Mathf.IsPowerOfTwo(ff.Size) && ff.Levels == FullChain(ff.Size);
             if (tiles)
             {
                 s.Add("renderer.foot_target", () =>

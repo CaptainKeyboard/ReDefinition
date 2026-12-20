@@ -852,7 +852,7 @@ namespace ReDefinition.Atmospheres
         private void PotRows(string p, List<G0Window> windows)
         {
             BackgroundGpuPot pot = S0FieldHost.Pot;
-            int frames = 0, borrow = 0, initial = 0;
+            int frames = 0, borrow = 0, initial = 0, guard = 0;
             double bMin = double.NaN, bP95 = double.NaN, sP95 = double.NaN, sMax = double.NaN, bSum = 0.0, sSum = 0.0;
             if (pot != null)
                 foreach (G0Window w in windows)
@@ -862,6 +862,7 @@ namespace ReDefinition.Atmospheres
                     frames += x.Frames;
                     borrow += x.BorrowFrames;
                     initial += x.InitialFrames;
+                    guard += x.GuardFrames;
                     bSum += x.BMean * x.Frames;
                     sSum += x.SpentMean * x.Frames;
                     bMin = double.IsNaN(bMin) ? x.BMin : Math.Min(bMin, x.BMin);
@@ -879,6 +880,8 @@ namespace ReDefinition.Atmospheres
             Emit(p + "pot.spent_ms_max", sMax);
             Emit(p + "pot.borrow_frames", borrow);
             Emit(p + "pot.initial_frames", initial);
+            // GF-BUGS-4 check F3: frames under the rev 4 B1 guard (real p95 above 20 ms: B = 0)
+            Emit(p + "pot.guard_frames", guard);
         }
 
         // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
@@ -917,6 +920,8 @@ namespace ReDefinition.Atmospheres
             Emit(p + "pot_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.Frames : 0);
             Emit(p + "pot_borrow_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.BorrowFrames : 0);
             Emit(p + "pot_over_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.OverFrames : 0);
+            // GF-BUGS-4 check F3: the guard's trigger count (rev 4 B8)
+            Emit(p + "pot_guard_triggers", S0FieldHost.Pot != null ? S0FieldHost.Pot.GuardTriggers : 0);
             Emit(p + "pot_initial_builds", S0FieldHost.InitialBuilds);
             // GPF-1 Done "main-thread field ms below today": the host's main-thread time per running frame over the probe's host time
             Emit(p + "host_tick_ms_mean", S0FieldHost.TickFrames > 0 ? S0FieldHost.TickMsTotal / S0FieldHost.TickFrames : double.NaN);

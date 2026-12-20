@@ -2,37 +2,46 @@ using System;
 
 namespace ReDefinition.Atmospheres.TimeBase
 {
-    // D-GF-49 THE ONE BACKGROUND GPU POT PER FRAME (engine-free; DESIGN-GPU-FIELD rev 4 draft B1-B4, check R1/R13; D-GF-35 / D-GF-15 before).
+    // D-GF-49 THE ONE BACKGROUND GPU POT PER FRAME (engine-free; DESIGN-GPU-FIELD rev 4 B1-B7; D-GF-52 the GF-BUGS-4 check fixes).
     // Every background GPU producer (the generator's raster / init / trace / upsample / regime steps, urgent or not, the warp tier's slices,
     // the chain's bake bands and its mix) is charged here. Per frame:
     //   B = min(cap, h) [ms], h = 20 ms - m - p95 of the view's own frame time, m = MarginMs;
-    //   the view's own frame time = each of the last Window frames' real time LESS the pot's estimated GPU ms of the frame before. Taken with
-    //           the pot's work in it, B would halve itself and, with the p95's slow release (4 frames up, 60 down), duty-cycle far below the
-    //           headroom. Where the real cost is k x the estimates the subtraction leaves (k - 1) x the spend in the frame time, so in a
-    //           steady state B = h_true / k and the frame lands at 20 ms - m: the estimates' error moves B, not the 50 fps bar;
-    //   cap = clamp(h / 2, 0.5, 1.0): 0.5 ms normally, up to 1.0 ms where the view's own headroom is at least twice that (half of the
-    //           headroom stays free); no list of views, the frame time decides (owner D-GF-49: the size and split are Claude's, 50 fps the bar).
+    //   the view's own frame time = each of the last Window frames' real time LESS the pot's estimated GPU ms of the frame before (and less
+    //           the host's staged-start ms of that frame, NoteStart: check F7). Taken with the pot's work in it, B would halve itself; where the real cost is k x the estimates the subtraction leaves (k - 1) x the spend in the frame time, so
+    //           in a steady state B = h_true / k and the frame lands at 20 ms - m: the estimates' error moves B, not the 50 fps bar;
+    //   cap = clamp(h / 2, 0.5, 4.0) (rev 4 B1: half of a large headroom stays free for scene changes inside the window; check F2);
+    //   B rises by at most RiseMsPerFrame per frame and falls at once (builder's addition, fps-safe: D-GF-52);
+    //   GUARD (rev 4 B1, check F3): the REAL p95 (producers included) above 20.0 ms -> B = 0 for the next Window frames; only the chain's
+    //           named exceptions (MinRows band, the first mix after a swap: Charge) run. Not evaluated while an initial-build frame is in
+    //           the window (those frames aim at 45 fps by the owner's allowance);
     //   INITIAL BUILD (I3 events only, StartInitial): for at most InitialRealS real seconds B = max(B, min(InitialCapMs, 1000 / 45 - m -
-    //           p95 base)) (owner D-GF-49 Q3 "only the first load of a body may dip to ~45 fps for <= 3 s"; draft B3 / check R3 2.31 ms).
-    // Spending: a NORMAL step is dispatched only when its estimate fits what is left of this frame's pot (never over budget; the producer
-    // splits its steps to <= B / 4 where it can, StepCapMs, or defers them). An URGENT step (the bracket would end, the warp tier's state,
-    // the chain's mix) may borrow at most ONE frame's B ahead: the debt is paid from the next frames' B first. Charge records work the
-    // caller had to do anyway (the chain's MinRows band, the first mix after a swap: named exceptions); work beyond the borrow limit counts
-    // in OverFrames (a row, never silent). A reserve (SetReserve) keeps a share of the pot for the shown weather's chain (priority 1, B5).
+    //           p95 base)) (owner D-GF-49 Q3 "only the first load of a body may dip to ~45 fps for <= 3 s"; rev 4 B3).
+    // Spending (rev 4 B4 / B7, check F4): NO step goes beyond B - there is no borrowing ahead. Urgency is priority, not extra time. The
+    // RESERVE (SetReserve, rev 4 B5 priority 1, check F1) is booked off B FIRST for its owner, the weather chain: every other spender sees
+    // it taken off, it is not clamped to what a carried debt left, and the owner may also use whatever the others left. Charge records the
+    // owner's work done anyway (the MinRows band, the first mix after a swap); work beyond what the frame had becomes a debt paid from the
+    // next frames' B first (OverFrames counts frames whose booked spend went beyond B: a row, never silent).
+    // STAGED STARTS (check F6): the host's starts take the frame's headroom first (NoteStart, StartBudgetMs) and the producers get what is
+    // left, so start + producers stay within h (the 45 fps frame only in a body's first load, StartFirstLoad, <= 3 s).
     internal sealed class BackgroundGpuPot
     {
-        // [OWNER D-FPS-8] 50 fps; [CLAUDE] the margin (draft B1, check R14), the caps (D-GF-49), the window (frames), the step share (B4)
-        internal const double FrameTargetMs = 20.0, MarginMs = 0.05, BaseCapMs = 0.5, HighCapMs = 1.0, StepShare = 0.25;
+        // [OWNER D-FPS-8] 50 fps; [CLAUDE] the margin (rev 4 B1), the caps (rev 4 B1), the window (frames), the step share (rev 4 B4)
+        internal const double FrameTargetMs = 20.0, MarginMs = 0.05, BaseCapMs = 0.5, HighCapMs = 4.0, StepShare = 0.25;
         internal const int Window = 60;
         // [OWNER D-GF-49 Q3] the first load of a body: ~45 fps for <= 3 s; [CLAUDE] 2.31 ms from 313.7 ms of cold work in 3 s at a 19.82 ms
-        // frame (draft B3, check R3)
+        // frame (rev 4 B3)
         internal const double InitialCapMs = 2.31, InitialFrameMs = 1000.0 / 45.0, InitialRealS = 3.0;
+        // [CLAUDE] the reserve's largest share of B (D-GF-52): at B 0.5 it holds the chain's mix at N 512 (0.26 ms) plus one 0.1 ms band;
+        // the others keep >= B / 4 (one step), and a carried debt is paid by >= B / 4 per frame
+        internal const double MaxReserveShare = 0.75;
         // [CLAUDE] the record of B and the realised ms per frame for the probe's windows (2^15 frames: ~11 min at 50 fps)
         internal const int RecordFrames = 1 << 15;
 
         private readonly double[] frameMs = new double[Window], baseMs = new double[Window], sort = new double[Window];
         private int count, at;
-        private double initialUntil = double.NegativeInfinity, ramp;
+        private double initialUntil = double.NegativeInfinity, firstLoadUntil = double.NegativeInfinity, ramp;
+        private int guardLeft;
+        private long lastInitialFrame = long.MinValue / 2;
         // [CLAUDE] the most B rises per frame (0 -> 0.5 ms in 50 frames, ~1 s at 50 fps)
         internal const double RiseMsPerFrame = 0.01;
 
@@ -40,33 +49,47 @@ namespace ReDefinition.Atmospheres.TimeBase
         private readonly byte[] recFlags = new byte[RecordFrames];
         private long recorded;
         private bool frameOpen;
+        private double othersSpent, ownerSpent;
 
         // this frame: the pot B, what is available after the carried debt, the debt carried in, the reserve, the ms spent so far
         internal double B { get; private set; }
         internal double Available { get; private set; }
         internal double Debt { get; private set; }
         internal double Reserve { get; private set; }
-        internal double Spent { get; private set; }
+        internal double Spent { get { return othersSpent + ownerSpent; } }
         internal bool Initial { get; private set; }
+        internal bool Guard { get; private set; }
         // the parts of the last B: headroom from the base and raw p95, the cap
         internal double HeadroomBase { get; private set; } = double.NaN;
         internal double HeadroomRaw { get; private set; } = double.NaN;
         internal double Cap { get; private set; } = double.NaN;
 
-        // rows: frames whose spend borrowed ahead (urgent), frames whose spend went beyond the borrow limit (named exceptions), the frames
+        // rows: frames whose spend went beyond what the frame had (a Charge or the reserve over a carried debt), frames whose spend went
+        // beyond B itself (the named exceptions), the frames, the guard's triggers
         internal long BorrowFrames { get; private set; }
         internal long OverFrames { get; private set; }
         internal long Frames { get; private set; }
+        internal long GuardTriggers { get; private set; }
 
         // I3: an initial build starts now (nowS real seconds); EndInitial ends it early
         internal void StartInitial(double nowS) { initialUntil = nowS + InitialRealS; }
         internal void EndInitial() { initialUntil = double.NegativeInfinity; }
 
+        // the first load of a body starts its staged starts now (check F6: only then may a start frame use the 45 fps frame, <= 3 s)
+        internal void StartFirstLoad(double nowS)
+        {
+            firstLoadUntil = nowS + InitialRealS;
+            FirstLoad = true;
+            SetFrameHeadroom();
+        }
+        internal bool FirstLoad { get; private set; }
+
         // A NEW FRAME: lastFrameMs the frame that just ended (real ms), nowS the real clock (s). Closes the last frame's books (its spend is
-        // the base's correction of the frame just measured and the debt's growth), then sets this frame's B.
+        // the base's correction of the frame just measured and the debt's growth; its staged-start ms, NoteStart, come off the base AND the
+        // raw frame: check F7), then sets this frame's B.
         internal void BeginFrame(double lastFrameMs, double nowS)
         {
-            double lastSpent = 0.0;
+            double lastSpent = 0.0, lastStart = startSpent;
             if (frameOpen)
             {
                 lastSpent = Spent;
@@ -74,29 +97,45 @@ namespace ReDefinition.Atmospheres.TimeBase
                 if (beyond > 1e-9)
                 {
                     BorrowFrames++;
-                    // the borrow limit: one frame's B ahead in total debt
-                    if (Debt + beyond > B + 1e-9) OverFrames++;
                     Debt += beyond;
                 }
+                if (Spent > B + 1e-9) OverFrames++;
                 Record(nowS);
             }
             frameOpen = true;
             Frames++;
             if (!(lastFrameMs >= 0.0) || double.IsInfinity(lastFrameMs)) lastFrameMs = 0.0;
-            frameMs[at] = lastFrameMs;
-            baseMs[at] = Math.Max(0.0, lastFrameMs - lastSpent);
+            frameMs[at] = Math.Max(0.0, lastFrameMs - lastStart);
+            baseMs[at] = Math.Max(0.0, lastFrameMs - lastStart - lastSpent);
             at = (at + 1) % Window;
             if (count < Window) count++;
             double pBase = P95(baseMs), pRaw = P95(frameMs);
             HeadroomBase = FrameTargetMs - MarginMs - pBase;
             HeadroomRaw = FrameTargetMs - MarginMs - pRaw;
             Cap = Math.Max(BaseCapMs, Math.Min(HighCapMs, 0.5 * HeadroomBase));
-            // B falls at once and rises by at most RiseMsPerFrame: the p95 sees a rise within ~4 frames, so where the real cost is above the
-            // estimates (k > 1) the overshoot stays ~(k - 1) x 4 x the rise, inside the margin (a step to the full headroom would put
-            // k x h on the frame for those frames, then idle for the window's 60)
-            ramp = Math.Max(0.0, Math.Min(Math.Min(Cap, HeadroomBase), ramp + RiseMsPerFrame));
-            double b = ramp;
             Initial = nowS < initialUntil;
+            FirstLoad = nowS < firstLoadUntil;
+            if (Initial) lastInitialFrame = Frames;
+            // the guard (rev 4 B1): the real p95 over 20 ms outside initial windows -> B = 0 for Window frames
+            Guard = false;
+            if (!Initial)
+            {
+                if (guardLeft > 0)
+                {
+                    guardLeft--;
+                    Guard = true;
+                }
+                else if (Frames - lastInitialFrame >= Window && pRaw > FrameTargetMs)
+                {
+                    GuardTriggers++;
+                    guardLeft = Window - 1;
+                    Guard = true;
+                }
+            }
+            // B falls at once and rises by at most RiseMsPerFrame: the p95 sees a rise within ~4 frames, so where the real cost is above the
+            // estimates (k > 1) the overshoot stays ~(k - 1) x 4 x the rise, inside the margin
+            ramp = Guard ? 0.0 : Math.Max(0.0, Math.Min(Math.Min(Cap, HeadroomBase), ramp + RiseMsPerFrame));
+            double b = ramp;
             if (Initial) b = Math.Max(b, Math.Min(InitialCapMs, InitialFrameMs - MarginMs - pBase));
             B = b;
             // the debt is paid first; what B cannot pay is carried on
@@ -111,8 +150,33 @@ namespace ReDefinition.Atmospheres.TimeBase
                 Debt = 0.0;
                 Available = avail;
             }
-            Spent = 0.0;
+            othersSpent = ownerSpent = startSpent = 0.0;
             Reserve = 0.0;
+            SetFrameHeadroom();
+        }
+
+        // the frame's whole headroom for producers AND starts (check F6): the view's h (the 45 fps frame 1000 / 45 - m - p95 base = 1000 / 45
+        // - 20 + h in a first load), never below B (the initial build's B_init), 0 under the guard
+        private void SetFrameHeadroom()
+        {
+            if (double.IsNaN(HeadroomBase)) return;
+            FrameHeadroomMs = Guard ? 0.0 : Math.Max(0.0, Math.Max(B, FirstLoad ? InitialFrameMs - FrameTargetMs + HeadroomBase : HeadroomBase));
+        }
+
+        // this frame's headroom (ms) for the producers and the staged starts together
+        internal double FrameHeadroomMs { get; private set; }
+        // the staged-start main-thread ms booked this frame (NoteStart)
+        internal double StartSpent { get { return startSpent; } }
+        private double startSpent;
+
+        // what is left of the frame's headroom after the starts and the producers' spend (a producer's Left never exceeds it)
+        private double Room() { return FrameHeadroomMs - startSpent - Spent; }
+
+        // a staged start's main-thread ms of this frame (the host runs its starts BEFORE the producers, so a start takes the headroom first
+        // and the producers get what is left; check F6 / F7)
+        internal void NoteStart(double ms)
+        {
+            if (ms > 0.0) startSpent += ms;
         }
 
         private double P95(double[] ring)
@@ -122,34 +186,58 @@ namespace ReDefinition.Atmospheres.TimeBase
             return sort[Math.Min(count - 1, Math.Max(0, (int)Math.Ceiling(0.95 * count) - 1))];
         }
 
-        // the share of this frame's pot kept for the shown weather's chain (priority 1); lower-priority spenders see it taken off
-        internal void SetReserve(double ms) { Reserve = Math.Max(0.0, Math.Min(ms, Available)); }
+        // the share of this frame's B booked first for the shown weather's chain (priority 1, rev 4 B5): at most MaxReserveShare x B, NOT
+        // clamped to what a carried debt left (check F1: a debt must not starve priority 1)
+        internal void SetReserve(double ms) { Reserve = Math.Max(0.0, Math.Min(ms, MaxReserveShare * B)); }
 
-        // what a step may still take this frame: normal = the available rest; urgent = plus one frame's B ahead less the carried debt.
-        // owner: the reserve's owner (the chain) may use the reserve, everyone else sees it taken off
-        internal double Left(bool urgent, bool owner = false)
+        // THE CHAIN'S RESERVE (check F1): what it NEEDS, not only what it got last frame (a starved chain would shrink its own reserve): one
+        // band while it bakes, plus its mix while the shown pair moves (mixed or held last frame) when the mix fits the reserve at all (at
+        // a smaller B only MinRows and the first mix after a swap run, rev 4 E5); at least its last frame's spend; at most MaxReserveShare x B
+        internal static double ChainReserveMs(double b, bool baking, bool mixWanted, double mixMs, double bandMs, double spentLastMs)
         {
-            double left = Available - Spent + (urgent ? Math.Max(0.0, B - Debt) : 0.0) - (owner ? 0.0 : Reserve);
-            return Math.Max(0.0, left);
+            double cap = MaxReserveShare * Math.Max(0.0, b);
+            double need = (baking ? bandMs : 0.0) + (mixWanted && mixMs <= cap ? mixMs : 0.0);
+            return Math.Min(cap, Math.Max(need, Math.Max(0.0, spentLastMs)));
         }
 
-        // the size a producer cuts its next step to (<= B / 4: >= 4 steps fill a frame, draft B4), never above what is left
-        internal double StepCapMs(bool urgent, bool owner = false) { return Math.Min(Left(urgent, owner), StepShare * B); }
+        // what a step may still take this frame. Others: the available rest less the reserve (or what the owner already took beyond it).
+        // The owner: its reserve, or what the others left if more. Both never beyond what a staged start left of the frame's headroom
+        internal double Left(bool owner = false)
+        {
+            double left = owner
+                ? Math.Max(Reserve, Available - othersSpent) - ownerSpent
+                : Available - Math.Max(Reserve, ownerSpent) - othersSpent;
+            return Math.Max(0.0, Math.Min(left, Room()));
+        }
+
+        // a spender's whole share of a frame free of debt (others: B less the reserve; the owner: B): the trace floor never exceeds it (F5)
+        internal double ShareMs(bool owner = false) { return Math.Max(0.0, owner ? B : B - Reserve); }
+
+        // the size a producer cuts its next step to (<= B / 4: >= 4 steps fill a frame, rev 4 B4), never above what is left
+        internal double StepCapMs(bool owner = false) { return Math.Min(Left(owner), StepShare * B); }
 
         // a step of estimated ms: spent and true when it fits, else nothing (the producer defers or splits it)
-        internal bool TrySpend(double ms, bool urgent, bool owner = false)
+        internal bool TrySpend(double ms, bool owner = false)
         {
             if (!(ms >= 0.0)) return false;
-            if (ms > Left(urgent, owner) + 1e-9) return false;
-            Spent += ms;
+            if (ms > Left(owner) + 1e-9) return false;
+            if (owner) ownerSpent += ms;
+            else othersSpent += ms;
             return true;
         }
 
-        // work done anyway (estimated ms): always booked; beyond the borrow limit it counts in OverFrames at the frame's end
+        // the owner's work done anyway (estimated ms: the chain's bands and mix after Run): always booked; beyond what the frame had it
+        // becomes a debt, beyond B it counts in OverFrames at the frame's end
         internal void Charge(double ms)
         {
-            if (ms > 0.0) Spent += ms;
+            if (ms > 0.0) ownerSpent += ms;
         }
+
+        // CHECK F6: the main-thread ms the staged starts may still take this frame: what is left of the frame's headroom (h = 20 ms - m -
+        // p95 base outside a first load, so start + producers keep the frame at 20 ms - m by the estimates; in a first load, StartFirstLoad
+        // <= 3 s, the 45 fps frame 1000 / 45 - m - p95 base; 0 under the guard). The tick's first start step runs regardless (StagedStart
+        // firstAlways), so 0 means one step.
+        internal double StartBudgetMs() { return Math.Max(0.0, Room()); }
 
         private void Record(double nowS)
         {
@@ -160,12 +248,13 @@ namespace ReDefinition.Atmospheres.TimeBase
             byte f = 0;
             if (Spent > Available + 1e-9) f |= 1;
             if (Initial) f |= 2;
+            if (Guard) f |= 4;
             recFlags[k] = f;
             recorded++;
         }
 
         // THE PROBE'S WINDOW ROWS over the frames closed in [startS, endS] (real seconds of the BeginFrame clock): frames, B mean / min / p95,
-        // the realised (estimated) background ms per frame p95 / max, the frames that borrowed, the initial-build frames
+        // the realised (estimated) background ms per frame p95 / max, the frames beyond what they had, the initial-build and guard frames
         internal PotWindow WindowOf(double startS, double endS)
         {
             var w = new PotWindow { BMean = double.NaN, BMin = double.NaN, BP95 = double.NaN, SpentP95 = double.NaN, SpentMax = double.NaN, SpentMean = double.NaN };
@@ -185,6 +274,7 @@ namespace ReDefinition.Atmospheres.TimeBase
                 s[j] = recSpent[k];
                 if ((recFlags[k] & 1) != 0) w.BorrowFrames++;
                 if ((recFlags[k] & 2) != 0) w.InitialFrames++;
+                if ((recFlags[k] & 4) != 0) w.GuardFrames++;
                 j++;
             }
             w.Frames = n;
@@ -209,7 +299,7 @@ namespace ReDefinition.Atmospheres.TimeBase
 
     internal struct PotWindow
     {
-        internal int Frames, BorrowFrames, InitialFrames;
+        internal int Frames, BorrowFrames, InitialFrames, GuardFrames;
         internal double BMean, BMin, BP95, SpentMean, SpentP95, SpentMax;
     }
 }

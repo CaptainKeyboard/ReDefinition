@@ -12,9 +12,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // host keeps the field unhooked, so no half-bound frame is drawn).
     internal sealed class StagedStart
     {
-        // [CLAUDE] the main-thread ms a start may take per frame (several producers' starts share it through the host); [MEASURED-derived]
-        // the upload rate from k20b 203639 (step 114.7 ms for the bind's ~115 MB: foot 45, light volumes 2 x 25, billow 9.6, map 4, ...)
-        internal const double DefaultFrameBudgetMs = 8.0, MsPerMb = 1.0, StepBaseMs = 0.05;
+        // [MEASURED-derived] the upload rate from k20b 203639 (step 114.7 ms for the bind's ~115 MB: foot 45, light volumes 2 x 25, billow
+        // 9.6, map 4, ...). The frame budget comes from the host (GF-BUGS-4 check F6: the view's headroom, BackgroundGpuPot.StartBudgetMs;
+        // the fixed 8 ms is gone)
+        internal const double MsPerMb = 1.0, StepBaseMs = 0.05;
 
         private struct Item
         {
@@ -46,13 +47,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             items.Add(new Item { Name = name, Run = run, EstMs = EstimateMs(mb) });
         }
 
-        // Runs this frame's steps within budgetMs (the first pending step always). Records each step's ms in log (may be null). Returns the
-        // ms spent. A step that throws stops the start there (the exception reaches the caller; the step stays pending).
-        internal double RunFrame(double budgetMs, StartLog log)
+        // Runs this frame's steps within budgetMs (the first pending step always when firstAlways: the start always moves on; false - another
+        // start already ran a step this tick, GF-BUGS-4 check F8 - a step runs only when its estimate fits). Records each step's ms in log
+        // (may be null). Returns the ms spent. A step that throws stops the start there (the exception reaches the caller; the step stays
+        // pending).
+        internal double RunFrame(double budgetMs, StartLog log, bool firstAlways = true)
         {
             if (Done) return 0.0;
             double t0 = NowMs(), spent = 0.0;
-            bool first = true;
+            bool first = firstAlways;
+            if (!first && items[next].EstMs > budgetMs) return 0.0;
             while (!Done && (first || spent + items[next].EstMs <= budgetMs))
             {
                 Item it = items[next];

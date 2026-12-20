@@ -159,18 +159,29 @@ namespace ReDefinition.Atmospheres.Regime
         // D-GF-49: steps held back because their estimate did not fit what the pot had left (a row; the next frame takes them)
         internal long StepsDeferred { get; private set; }
 
-        // D-GF-49 ONE FRAME INSIDE THE SHARED POT: as many steps as fit what the pot has left for this spender (urgent: with one frame's B
-        // borrowed ahead), each trace step cut to the pot's step cap (<= B / 4), every step booked by its estimate (TrySpend) BEFORE it is
-        // dispatched; a step that does not fit is held back, never dispatched over the pot. Returns the estimated GPU ms dispatched.
-        internal double FrameWithin(TimeRecord t, BackgroundGpuPot pot, bool urgent)
+        // GF-BUGS-4 check F2: the most steps one pot frame dispatches - enough for B at the smallest step (the trace floor) so the step limit
+        // never caps the spend below B (rev 4 B1 cap 4.0 ms: 176 steps), plus the player path's 16 for no-op slices
+        internal static int MaxStepsFor(double b)
+        {
+            if (!(b > 0.0)) return MaxStepsPerFrame;
+            return MaxStepsPerFrame + (int)Math.Ceiling(Math.Min(b, 1e3) / RdfGridSequencer.MinTraceStepMs - 1e-9);
+        }
+
+        // D-GF-49 ONE FRAME INSIDE THE SHARED POT: as many steps as fit what the pot has left for this spender (never beyond B: no borrowing,
+        // rev 4 B4 / B7; urgency is the host's priority, not extra time), each trace step cut to the pot's step cap (<= B / 4) with its floor
+        // inside the generator's share of B (check F5), every step booked by its estimate (TrySpend) BEFORE it is dispatched; a step that does
+        // not fit is held back, never dispatched over the pot. Returns the estimated GPU ms dispatched.
+        internal double FrameWithin(TimeRecord t, BackgroundGpuPot pot)
         {
             RdfSliceWork w;
             if (!Prepare(t, out w)) return 0.0;
             double spent = 0.0;
-            while (StepsLastFrame < MaxStepsPerFrame)
+            Rdf.Sequencer.TraceStepFloorMs = Math.Min(RdfGridSequencer.MinTraceStepMs, pot.ShareMs());
+            int maxSteps = MaxStepsFor(pot.B);
+            while (StepsLastFrame < maxSteps)
             {
-                double left = pot.Left(urgent);
-                double cap = Math.Max(pot.StepCapMs(urgent), 0.0);
+                double left = pot.Left();
+                double cap = Math.Max(pot.StepCapMs(), 0.0);
                 bool completed, deferred;
                 double est = StepOnce(w, left, cap, out completed, out deferred);
                 if (est < 0.0)
@@ -179,7 +190,7 @@ namespace ReDefinition.Atmospheres.Regime
                     break;
                 }
                 // the step's estimate fit `left` (checked before the dispatch): booked
-                pot.TrySpend(Math.Min(est, left), urgent);
+                pot.TrySpend(Math.Min(est, left));
                 StepsLastFrame++;
                 spent += est;
                 if (completed) break;
