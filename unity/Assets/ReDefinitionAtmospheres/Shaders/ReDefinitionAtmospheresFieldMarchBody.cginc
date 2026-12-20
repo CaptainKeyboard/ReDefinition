@@ -313,13 +313,14 @@ void FieldLightFillBody(uint3 id)
     float vox = o.z;
     float dz = (_FsLvZ.y - _FsLvZ.x) / nz;
     float3 p = float3(o.xy + (float2(id.xy) + 0.5) * vox, 0.0);
-    // S0 P17: the slice's real height above the voxel (the volume's frame, FieldRealZ; twin FieldLightVolume.VoxelCentre)
-    // GPF-1: the column's frame once (one chain read), shared with the fill's paths up and down
-    FsFrame fr = FieldFrameAt(p.xy);
-    p.z = FieldRealZOf(fr, _FsLvZ.x + (k + 0.5) * dz);
     // FS14 phase E (2) THE CASCADE HANDOVER (twin FieldLightVolume.FillFootM): c >= 1 fills with the finer cascade's footprint inside its
     // window and blends to its own over FS_LV_HANDOVER_VOXELS of its voxels outside it (geometric, CascadeRatio 4 = exp2(2 t))
     float foot = FieldLvFillFoot(c, p.xy);
+    // S0 P17: the slice's real height above the voxel (the volume's frame, FieldRealZ; twin FieldLightVolume.VoxelCentre)
+    // GPF-1: the column's frame once (one chain read), shared with the fill's paths up and down; GF-BLOCKS: at the fill's footprint (the
+    // frame every read of this cascade takes, FieldLvSample)
+    FsFrame fr = FieldFrameAtFoot(p.xy, foot);
+    p.z = FieldRealZOf(fr, _FsLvZ.x + (k + 0.5) * dz);
     // (FS14 phase F (1) built and REMOVED: a box mean of the finer cascade's fills did not change the read jump and cost +0.23 ms)
     float3 tau = FieldLvFillTauAt(p, foot, fr);
     // FS13 (b): z the column's union cover, stored linear (twin FieldLightVolume.FillStored)

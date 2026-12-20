@@ -464,7 +464,11 @@ struct FsFrame
     float hEff, dReal, off;
 };
 
-FsFrame FieldFrameAt(float2 xy)
+// GF-BLOCKS (twin FieldVerticalMap.FrameZ / RealZ with footM): the frame read at footprint w (m) on the chains; the light volume's
+// cascade c lays and reads its columns at its fill footprint (CloudFieldLight.cginc FieldLvFillFoot), so a coarse column and every read
+// between its voxels share one frame smooth at the voxel's scale (the level-0 frame of one point stood for a voxel of up to 17 km: grey
+// blocks with stepped edges over land, k20b 20261220-180602). w 0: the level-0 frame (the near tap's paths).
+FsFrame FieldFrameAtFoot(float2 xy, float w)
 {
     FsFrame f;
     f.hEff = 0.0;
@@ -474,13 +478,18 @@ FsFrame FieldFrameAt(float2 xy)
     if (_FsTerrainInfo.x > 0.5)
     {
         float3 uvw = FieldChainUvw(xy);
-        float4 wx = FieldWeatherAt(uvw, 0.0);
-        float4 vm = FieldVertAt(uvw, 0.0, wx.zw);
+        float4 wx = FieldWeatherAt(uvw, w);
+        float4 vm = FieldVertAt(uvw, w, wx.zw);
         f.hEff = vm.z;
         f.dReal = vm.w;
         f.off = FieldFrameOffset(wx);
     }
     return f;
+}
+
+FsFrame FieldFrameAt(float2 xy)
+{
+    return FieldFrameAtFoot(xy, 0.0);
 }
 
 float FieldFrameZOf(FsFrame f, float z)

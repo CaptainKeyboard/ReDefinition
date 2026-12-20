@@ -53,6 +53,9 @@ namespace ReDefinition.Atmospheres.DensityField
             // GF-V8b MEASUREMENT: non-null replaces the horizontal overlap length of a cloudy sample by Horizontal(x, w, W) (the sample, its
             // footprint, its body width DensityFieldSlice.LastBodyWidthM); null = the product's HorizontalOverlapM
             internal Func<CoverageSample, float, float, float> Horizontal;
+            // GF-BLOCKS MEASUREMENT (the reference march of the far level's blocks): true = no clear skip (every step at most the clear-air
+            // floor after a clear sample) and the segment over lifted ground the extended sphere's whole chord (no lift walk)
+            internal bool NoSkip;
         }
 
         internal sealed class Counts
@@ -123,7 +126,14 @@ namespace ReDefinition.Atmospheres.DensityField
             double a0, a1, g0, g1;
             bool hitTop = Sphere(o, d, rTop, out a0, out a1);
             // S0 P17 (P17-CHECK C1): the segment through lifted tiles (twin CloudDensityField.cginc FieldShellLift)
-            if (!ShellLift(f, place, o, d, rTop, hitTop, ref a0, ref a1, k)) return 0f;
+            if (rule.NoSkip && f.Vertical != null && f.Weather != null && f.Weather.Ground != null && f.Weather.Ground.LiftMaxM > 0f)
+            {
+                double x0, x1;
+                if (!Sphere(o, d, rTop + f.Weather.Ground.LiftMaxM, out x0, out x1) || x1 < 0.0) return 0f;
+                a0 = x0;
+                a1 = x1;
+            }
+            else if (!ShellLift(f, place, o, d, rTop, hitTop, ref a0, ref a1, k)) return 0f;
             bool below = Sphere(o, d, rBot, out g0, out g1);
             // the occupied region's sphere and the ground (the merged distance of the S0 poses over the sea)
             Double3 bc = new Double3(k.Bounds[0], k.Bounds[1], k.Bounds[2]);
@@ -360,7 +370,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 CoverageSample x = Query(f, place, k, o, d, ts, dl, out clear, out h, out cosZ, rule, out qx, out qy, rayT);
                 st.N++;
                 bool any = x.CVol > 0f;
-                float clearHere = any ? 0f : clear;
+                float clearHere = any || rule.NoSkip ? 0f : clear;
                 if (!any && rule.OracleStepM > 0f) clearHere = Math.Max(clearHere, Oracle(f, place, k, o, d, ts, clearFloor, rule.OracleStepM));
                 if (!any && rule.CheckEmptySkips && clearHere > 0f) CheckEmptySkip(f, place, o, d, ts, clearHere, qx, qy, rule.CheckStepM, c);
                 if (!any && rule.CheckSkipStepM > 0f && clearHere > 0f) CheckSkip(f, place, k, o, d, ts, clearHere, clearFloor, rule.CheckSkipStepM, c);
