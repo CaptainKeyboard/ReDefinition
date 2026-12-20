@@ -877,6 +877,7 @@ namespace ReDefinition.Atmospheres
             // D-GF-41: the longest frame per part of the host's tick (which part holds the remaining start hitch)
             for (int k = 0; k < S0FieldHost.TickPartMaxMs.Length; k++)
                 Emit(p + "host_tick_part_ms_max." + S0FieldHost.TickPartNames[k], S0FieldHost.TickPartMaxMs[k]);
+            Row(p + "host_tick_step_max_phase", S0FieldHost.StepMaxPhase ?? "");
             Emit(p + "host_tick_frames", S0FieldHost.TickFrames);
             // S0 P20: the field's input over the probe's host time
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");

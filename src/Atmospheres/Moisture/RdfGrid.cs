@@ -260,7 +260,40 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // THE NODE ARRIVAL TABLE: (lat, lon) rad per node, double rounded to float (the GPU's _RdfArrival in the trace; the float twin starts
         // from the same values)
+        // D-GF-41 (the remaining start frame): the nodes' table (532 512 nodes, a gnomonic split and two arcs each) is built once on a pool
+        // thread - PrewarmNodeArrivalTable at the host's worker start - and shared read-only (4.3 MB); before, every generator start built
+        // it on the main thread
+        private static readonly object nodeTableGate = new object();
+        private static System.Threading.Tasks.Task<float[]> nodeTable;
+
+        internal static void PrewarmNodeArrivalTable() { NodeTableTask(); }
+
+        private static System.Threading.Tasks.Task<float[]> NodeTableTask()
+        {
+            lock (nodeTableGate)
+            {
+                if (nodeTable == null || nodeTable.IsFaulted || nodeTable.IsCanceled)
+                    nodeTable = System.Threading.Tasks.Task.Run(() => BuildNodeArrivalTable());
+                return nodeTable;
+            }
+        }
+
+        // the shared table (read only); a failed build is not kept: the next call builds again, the caller sees the build's own exception
         internal static float[] NodeArrivalTable()
+        {
+            System.Threading.Tasks.Task<float[]> t = NodeTableTask();
+            try
+            {
+                return t.Result;
+            }
+            catch (System.AggregateException e) when (e.InnerException != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw();
+                throw;
+            }
+        }
+
+        private static float[] BuildNodeArrivalTable()
         {
             var a = new float[2 * NodeCount];
             for (int i = 0; i < NodeCount; i++)
