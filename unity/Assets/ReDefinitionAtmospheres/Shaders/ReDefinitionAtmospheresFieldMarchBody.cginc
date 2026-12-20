@@ -318,7 +318,7 @@ void FieldLightFillBody(uint3 id)
     float foot = FieldLvFillFoot(c, p.xy);
     // S0 P17: the slice's real height above the voxel (the volume's frame, FieldRealZ; twin FieldLightVolume.VoxelCentre)
     // GPF-1: the column's frame once (one chain read), shared with the fill's paths up and down; GF-BLOCKS: at the fill's footprint (the
-    // frame every read of this cascade takes, FieldLvRead)
+    // frame every read of this cascade takes, FieldLvSample)
     FsFrame fr = FieldFrameAtFoot(p.xy, foot);
     p.z = FieldRealZOf(fr, _FsLvZ.x + (k + 0.5) * dz);
     // (FS14 phase F (1) built and REMOVED: a box mean of the finer cascade's fills did not change the read jump and cost +0.23 ms)

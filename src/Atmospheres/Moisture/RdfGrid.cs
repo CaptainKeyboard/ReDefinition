@@ -272,26 +272,13 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             lock (nodeTableGate)
             {
-                if (nodeTable == null || nodeTable.IsFaulted || nodeTable.IsCanceled)
-                    nodeTable = System.Threading.Tasks.Task.Run(() => BuildNodeArrivalTable());
+                if (nodeTable == null) nodeTable = System.Threading.Tasks.Task.Run(() => BuildNodeArrivalTable());
                 return nodeTable;
             }
         }
 
-        // the shared table (read only); a failed build is not kept: the next call builds again, the caller sees the build's own exception
-        internal static float[] NodeArrivalTable()
-        {
-            System.Threading.Tasks.Task<float[]> t = NodeTableTask();
-            try
-            {
-                return t.Result;
-            }
-            catch (System.AggregateException e) when (e.InnerException != null)
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw();
-                throw;
-            }
-        }
+        // the shared table (read only)
+        internal static float[] NodeArrivalTable() { return NodeTableTask().Result; }
 
         private static float[] BuildNodeArrivalTable()
         {
