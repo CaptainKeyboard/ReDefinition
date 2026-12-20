@@ -259,7 +259,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         private static float TypeLift(float top, float hi, float dMax, float dMin, float heMax, float dlMax, float hbLo, float hbHi)
         {
             float x = hi + dMin - heMax;
-            float bTop = Math.Max(0f, 1f - x / (x >= 0f ? hbHi : hbLo));
+            // b <= 1 for any cloud material (D-GF-29; twin of the kernel's saturate)
+            float bTop = Math.Min(1f, Math.Max(0f, 1f - x / (x >= 0f ? hbHi : hbLo)));
             float shift = dMax + Math.Max(0f, dlMax) * bTop;
             return shift > 0f ? (hi - top) + shift : 0f;
         }

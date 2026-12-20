@@ -249,7 +249,9 @@ float4 _LiftBase;
 float LiftType(float top, float hi, float dMax, float dMin, float heMax, float dlMax)
 {
     float x = hi + dMin - heMax;
-    float bTop = max(0.0, 1.0 - x / (x >= 0.0 ? _LiftBase.w : _LiftBase.z));
+    // b <= 1 for any cloud material (D-GF-29): a top below h_eff (x < 0) lies in rock (TtRock) or, where Delta >= H_b, TtInverse is the
+    // identity; the uncapped 1 - x / H_b put k20 59fcaa5f's largest lift at 31.8 km
+    float bTop = saturate(1.0 - x / (x >= 0.0 ? _LiftBase.w : _LiftBase.z));
     float shift = dMax + max(0.0, dlMax) * bTop;
     return shift > 0.0 ? (hi - top) + shift : 0.0;
 }

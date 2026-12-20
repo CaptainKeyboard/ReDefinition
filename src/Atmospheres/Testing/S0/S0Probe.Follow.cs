@@ -100,8 +100,23 @@ namespace ReDefinition.Atmospheres
         // covers within PositionTolerance and the texels agree. Not measured (valid 0) when the front's keyframes left the source's slots.
         internal const double PositionTolerance = 2.0 / 255.0 + 0.02;
 
+        // [CLAUDE] a swap during the readback (a front every ~31 s at 1x) spoils one try: up to PositionTries (k20 59fcaa5f: eq90e)
+        private const int PositionTries = 3;
+        private bool positionDone;
+
         private IEnumerable<ProbeWait> PositionRows(string p)
         {
+            for (int k = 0; k < PositionTries; k++)
+            {
+                positionDone = false;
+                foreach (ProbeWait w in PositionTry(p, k == PositionTries - 1)) yield return w;
+                if (positionDone) yield break;
+            }
+        }
+
+        private IEnumerable<ProbeWait> PositionTry(string p, bool last)
+        {
+            positionDone = true;
             DensityField.Chain.FieldChainGpu g = S0FieldHost.ShownChain;
             Vessel v = GameGlobals.ActiveVessel;
             DensityField.Host.BodyFrame frame = S0FieldHost.LastBody;
@@ -124,6 +139,11 @@ namespace ReDefinition.Atmospheres
             if (!(ra.done && rb.done && rc.done) || ra.hasError || rb.hasError || rc.hasError || !S0FieldHost.ChainNewerSourceHolds
                 || !ReferenceEquals(g.NewerBufferA, a) || !ReferenceEquals(g.NewerBufferB, b) || g.NewerBlend != blend)
             {
+                if (!last)
+                {
+                    positionDone = false;
+                    yield break;
+                }
                 Emit(p + "position.valid", false);
                 Row(p + "position.state", "not measured: the readback failed or the front changed during it");
                 yield break;
