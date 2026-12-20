@@ -52,7 +52,7 @@ namespace ReDefinition.Atmospheres
         // timeWarpAltitudeLimits, x 1.1), the field drawing; per rails rate (S0Cells.WarpRates) a ramp wait and a WarpWindowSeconds window:
         // fps, frame tail (1 % low, p99), the generator's worker CPU per frame (its summed ms over the window / the frames) and the chain's
         // bakes in the window (GPF-1; before, the CPU applies' largest step). Gate: the fps floor only (rows); the worker ms is recorded.
-        private IEnumerable<ProbeWait> WarpPass(string p)
+        private IEnumerable<ProbeWait> WarpPass(double[] rates, string p)
         {
             if (!hostDrawing)
             {
@@ -74,7 +74,7 @@ namespace ReDefinition.Atmospheres
             {
                 double limit = 0.0;
                 float[] limits = body.timeWarpAltitudeLimits;
-                int top = RateIndex(tw.warpRates, (float)S0Cells.WarpRates[S0Cells.WarpRates.Length - 1]);
+                int top = RateIndex(tw.warpRates, (float)rates[rates.Length - 1]);
                 if (limits != null && top < limits.Length) limit = limits[top];
                 double alt = System.Math.Max(limit * 1.1, body.atmosphereDepth * 1.5);
                 world.StopHold();
@@ -100,7 +100,7 @@ namespace ReDefinition.Atmospheres
                 float heading0 = world.CameraHeading;
                 yield return ProbeWait.Seconds(1.0);
                 tw.Mode = TimeWarp.Modes.HIGH;
-                foreach (double rate in S0Cells.WarpRates)
+                foreach (double rate in rates)
                 {
                     string q = p + "x" + rate.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ".";
                     Vessel v = GameGlobals.ActiveVessel;

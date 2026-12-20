@@ -227,7 +227,7 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.FollowReanchor: return FollowReanchor(p);
                 case S0CellKind.FollowTerminator: return FollowTerminator(cell, p);
                 case S0CellKind.SwitchCompare: return SwitchCompare(cell, view, p);
-                case S0CellKind.WarpPass: return WarpPass(p);
+                case S0CellKind.WarpPass: return WarpPass(cell.Rates ?? S0Cells.WarpRates, p);
                 case S0CellKind.MapView: return MapViewCell(cell, p);
                 case S0CellKind.TrackingStation: return TrackingStationCell(p);
                 case S0CellKind.BodyRebind: return BodyRebindCell(p);
