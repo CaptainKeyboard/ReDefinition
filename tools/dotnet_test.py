@@ -80,6 +80,50 @@ def default_filter(include=()):
     return "&".join("TestCategory!=" + c for c in EXCLUDED if c not in include)
 
 
+# 2026-12-20 (owner: an hour lost on one stalled run): a --filter of its own used to REPLACE the category exclusions, so a targeted run
+# took the Explore / Bench probes in (P19RdfExplore at grid L0 512: 47 000 CPU s without a result line). Since then a filter of its own is
+# AND-ed with them, the KNOWN-RED tests are left out (their result does not count for "no new red"), every test that runs longer than
+# HANG_MINUTES is killed and named (vstest blame-hang), and every finished test prints a line (a stall is visible in the log).
+HANG_MINUTES = 10
+
+
+def known_red_names():
+    """The test method names of .local/work/s0/KNOWN-RED.txt in the main checkout (also from a worktree); empty if it is missing."""
+    try:
+        common = subprocess.run(["git", "-C", HERE, "rev-parse", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return []
+    if not common:
+        return []
+    root = os.path.dirname(os.path.abspath(os.path.join(HERE, common)))
+    path = os.path.join(root, ".local", "work", "s0", "KNOWN-RED.txt")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return [line.strip() for line in f if re.match(r"^[A-Za-z_]\w*$", line.strip())]
+
+
+def guarded_filter(own, include=(), with_known_red=False):
+    """A filter of its own AND the category exclusions AND not the KNOWN-RED names."""
+    parts = ["(" + own + ")"] if own else []
+    base = default_filter(include)
+    if base:
+        parts.append(base)
+    if not with_known_red:
+        parts.extend("Name!=" + n for n in known_red_names())
+    return "&".join(parts)
+
+
+def guard_extra(extra):
+    """The hang guard and the per-test progress line, unless the caller set its own."""
+    out = list(extra)
+    if not any(a.startswith("--blame") for a in out):
+        out += ["--blame-hang", "--blame-hang-timeout", "%dmin" % HANG_MINUTES]
+    if not any(a.startswith("--logger") and "console" in a for a in out) and not any("console" in a for a in out):
+        out += ["--logger", "console;verbosity=normal"]
+    return out
+
+
 def halves_of(filt):
     """The two halves of the suite under a filter: the tests of Atmospheres, then all the others."""
     return ((filt + "&" if filt else "") + "FullyQualifiedName~Atmospheres", (filt + "&" if filt else "") + "FullyQualifiedName!~Atmospheres")
@@ -143,7 +187,7 @@ def build_command(dotnet, project, filt, smoke, extra, configuration="Release"):
         command.append(NO_DEPLOY)
     if not any(a in ("-c", "--configuration") or a.startswith("--configuration=") for a in extra):
         command += ["-c", configuration]
-    if not any(a == "--logger" or a.startswith("--logger") or a == "-l" for a in extra):
+    if not any("trx" in a for a in extra):
         command += ["--logger", "trx"]
     return command + list(extra)
 
@@ -151,6 +195,14 @@ def build_command(dotnet, project, filt, smoke, extra, configuration="Release"):
 def scan(lines):
     """(crashed, counts, no_match) of the output lines of one dotnet test."""
     crashed, counts, no_match = False, None, False
+    # the console logger at normal verbosity (guard_extra) prints the summary as "Total tests: N" / "Passed: N" / "Failed: N" / "Skipped: N"
+    total = {}
+    for line in lines:
+        mt = re.match(r"^\s*(Total tests|Passed|Failed|Skipped):\s*(\d+)\s*$", line)
+        if mt:
+            total[mt.group(1)] = int(mt.group(2))
+    if "Total tests" in total:
+        counts = (total.get("Failed", 0), total.get("Passed", 0), total.get("Skipped", 0), total["Total tests"])
     for line in lines:
         low = line.lower()
         if any(c in low for c in CRASH):
@@ -176,15 +228,42 @@ def judge(code, crashed, counts):
     return code
 
 
-def run_checked(command):
+MAX_MINUTES = 60.0  # the whole run's wall cap (--max-minutes); the run's tree is killed past it
+
+
+def kill_tree(pid):
+    """Kills a process and all its children (Windows taskkill /T; elsewhere the process alone)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        else:
+            os.kill(pid, 9)
+    except OSError:
+        pass
+
+
+def watchdog(proc, minutes, label):
+    """A timer that kills proc's tree after `minutes` and says so; returns it started (cancel() when the run ends)."""
+    def fire():
+        print("dotnet_test: WALL CAP: %s ran past %.0f min; its process tree is killed (--max-minutes)" % (label, minutes), flush=True)
+        kill_tree(proc.pid)
+    t = threading.Timer(minutes * 60.0, fire)
+    t.daemon = True
+    t.start()
+    return t
+
+
+def run_checked(command, max_minutes=MAX_MINUTES):
     """Runs one dotnet test, echoing its output. Returns (exit code, crashed, (failed, passed, skipped, total) or None).
     A crash or a missing summary line makes the code non-zero even where dotnet itself returned 0."""
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    dog = watchdog(proc, max_minutes, "the run")
     seen = []
     for line in proc.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
         seen.append(line)
+    dog.cancel()
     crashed, counts, _ = scan(seen)
     code = judge(proc.wait(), crashed, counts)
     return code, crashed, counts
@@ -223,7 +302,7 @@ def run_shards(dotnet, project, shards, extra, configuration, workers):
     results_dir = os.path.join(os.path.dirname(os.path.abspath(project)), "TestResults")
     log_dir = os.path.join(results_dir, "shards", stamp)
     os.makedirs(log_dir, exist_ok=True)
-    own_logger = any(a == "--logger" or a.startswith("--logger") or a == "-l" for a in extra)
+    own_logger = any("trx" in a for a in extra)
     printing = threading.Lock()
 
     def one(name, filt):
@@ -236,7 +315,10 @@ def run_shards(dotnet, project, shards, extra, configuration, workers):
         with open(log, "w", encoding="utf-8", errors="replace") as out:
             out.write(" ".join(command) + "\n")
             out.flush()
-            code = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT).returncode
+            proc = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT)
+            dog = watchdog(proc, MAX_MINUTES, "shard " + name)
+            code = proc.wait()
+            dog.cancel()
         with open(log, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
         crashed, counts, no_match = scan(lines)
@@ -284,6 +366,8 @@ def main(argv):
     p.add_argument("--debug", action="store_true", help="build and run the Debug configuration (default: Release)")
     p.add_argument("--include", action="append", default=[], choices=EXCLUDED, metavar="CATEGORY",
                    help="take a category the default filter leaves out (%s) back in; repeatable" % ", ".join(EXCLUDED))
+    p.add_argument("--with-known-red", action="store_true", help="also run the tests of KNOWN-RED.txt (left out by default)")
+    p.add_argument("--max-minutes", type=float, default=MAX_MINUTES, help="wall cap of the run (each shard); the tree is killed past it")
     p.add_argument("--dotnet", default=DEFAULT_DOTNET if os.path.exists(DEFAULT_DOTNET) else "dotnet")
     p.add_argument("--poll", type=float, default=5.0)
     p.add_argument("--selftest", action="store_true", help="allows --lock-path and --print-command")
@@ -296,7 +380,11 @@ def main(argv):
     wait_while_exclusive(gpu_lock.lock_path("gpu", args.lock_path), args.poll)
     configuration = "Debug" if args.debug else "Release"
     own_filter = args.filter is not None or any(a.startswith("--filter") for a in extra)
-    base = default_filter(args.include)
+    extra = guard_extra(extra)
+    globals()["MAX_MINUTES"] = args.max_minutes
+    base = guarded_filter(None, args.include, args.with_known_red)
+    if args.filter is not None:
+        args.filter = guarded_filter(args.filter, args.include, args.with_known_red)
     default_run = not own_filter and not args.smoke
     halves = list(args.halves) if args.halves else (list(halves_of(base)) if default_run and args.serial else None)
     shards = shard_filters(base) if default_run and not halves else None
@@ -315,7 +403,7 @@ def main(argv):
         return run_shards(args.dotnet, args.project, shards, extra, configuration, max(1, min(args.workers, len(shards))))
     if halves:
         return run_halves(args.dotnet, args.project, halves, extra, configuration)
-    code, _, _ = run_checked(build_command(args.dotnet, args.project, args.filter or base, args.smoke, extra, configuration))
+    code, _, _ = run_checked(build_command(args.dotnet, args.project, args.filter or base, args.smoke, extra, configuration), MAX_MINUTES)
     return code
 
 
