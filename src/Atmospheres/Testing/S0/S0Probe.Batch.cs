@@ -160,6 +160,8 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "warp_tier.stride_s", S0FieldHost.WarpTierStrideS);
                     Emit(q + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
                     Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
+                    // GPF-1 Done VRAM row with the tier bound (from 1 000x, class W)
+                    VramRows(q);
                     // GF-PKG-3 item 3 (k20b 20261219-035147: every x<rate> and _midblend picture showed only sky): the pictures from the
                     // body's lit side, after a settle for the reconstruction; the fps window above keeps the pass's own camera.
                     // GF-PKG-4 item 3 (k20b 20261219-062040: x100000 picture_sun_elevation_deg 8.2, bar 30): the flight camera's aim was an

@@ -636,12 +636,13 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
         [TestMethod]
         public void TheClassTableIsP10sComputedFromTheKeyframeBound()
         {
-            // P21 (C4): C = 28.407 ms, raster 0.923 ms measured (p21-t2b); C_n = C + (2^n - 1) raster; margin = 600 2^n 4.8 / C_n / 1.25
-            double[] expected = { 81.10, 157.11, 295.60, 528.65 };
+            // GPF-1 item 1 (D-GF-33, DESIGN-GPU-FIELD 7.3): C = 160.727 ms, raster 1.917 ms measured at raster 128 / nodes 170 / grid L0 512
+            // (gpf1-512-rdfcost3); C_n = C + (2^n - 1) raster; margin = 600 2^n 25 / C_n / 1.25 (b_gen 0.5 ms per frame x 50 fps)
+            double[] expected = { 74.66, 147.56, 288.33, 551.26 };
             for (int n = 0; n < 4; n++)
             {
                 Assert.AreEqual(600.0 * (1 << n), WeatherLattice.Reference.KeyframeStep(n));
-                Assert.AreEqual(28.407 + ((1 << n) - 1) * 0.923, RateClasses.ClassKeyframeGpuMs(n), 1e-9, "C_" + n);
+                Assert.AreEqual(160.727 + ((1 << n) - 1) * 1.917, RateClasses.ClassKeyframeGpuMs(n), 1e-9, "C_" + n);
                 Assert.AreEqual(expected[n], RateClasses.MarginRate(n, WeatherLattice.Reference), 0.05, "R" + n + " margin rate");
             }
             Assert.ThrowsException<ArgumentOutOfRangeException>(() => WeatherLattice.Reference.KeyframeStep(4), "no R4 (fails O3)");
@@ -650,15 +651,15 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
         [TestMethod]
         public void RatesMapToP10sClasses()
         {
-            // P10-v4 2.2 on the P21 measurement: stock 1-50x R0, 100x R1 (R0's 81x margin is below it), 1 000x W (R3's 529x is below it)
+            // P10-v4 2.2 on the GPF-1 costs (D-GF-33): stock 1-50x R0 (R0's margin 75x), 100x R1 (148x), 1 000x W (R3's 551x is below it)
             WeatherLattice k = WeatherLattice.Reference;
             foreach (double r in new[] { 1.0, 4.0, 5.0, 10.0, 50.0 }) Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(r, k), r + "x");
             Assert.AreEqual(RateClass.R1, RateClasses.ClassFor(100.0, k), "stock 100x");
-            Assert.AreEqual(RateClass.R1, RateClasses.ClassFor(150.0, k), "modded 150x");
+            Assert.AreEqual(RateClass.R2, RateClasses.ClassFor(150.0, k), "modded 150x: above R1's 148x");
             Assert.AreEqual(RateClass.R2, RateClasses.ClassFor(200.0, k), "modded 200x");
-            Assert.AreEqual(RateClass.R3, RateClasses.ClassFor(300.0, k), "modded 300x: above R2's 296x (plan text 12-13 said R2 on 324x)");
+            Assert.AreEqual(RateClass.R3, RateClasses.ClassFor(300.0, k), "modded 300x: above R2's 288x");
             Assert.AreEqual(RateClass.R3, RateClasses.ClassFor(500.0, k), "modded 500x");
-            foreach (double r in new[] { 700.0, 1000.0, 10000.0, 100000.0, 1000000.0 }) Assert.AreEqual(RateClass.W, RateClasses.ClassFor(r, k), r + "x");
+            foreach (double r in new[] { 600.0, 700.0, 1000.0, 10000.0, 100000.0, 1000000.0 }) Assert.AreEqual(RateClass.W, RateClasses.ClassFor(r, k), r + "x");
             Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(0.0, k), "paused");
             Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(double.NaN, k));
         }
@@ -677,7 +678,7 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.AreEqual(368.0, slow.PackSeconds, "Laythe-like s_t 1.63: 600 / 1.63 = 368.1 -> 368 s");
             Assert.AreEqual(1472.0, slow.KeyframeSeconds);
             Assert.AreEqual(RateClasses.MarginRate(0, WeatherLattice.Reference) * 1472.0 / 600.0, RateClasses.MarginRate(0, slow), 1e-9);
-            Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(150.0, slow), "150x is R0 on the slow body (R0 margin ~199x)");
+            Assert.AreEqual(RateClass.R0, RateClasses.ClassFor(140.0, slow), "140x is R0 on the slow body (R0 margin ~148x; Kerbin's 60x)");
             Assert.ThrowsException<ArgumentOutOfRangeException>(() => new WeatherLattice(0.0));
         }
 
@@ -699,15 +700,15 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             t.Update(1.6, 1.0);
             Assert.IsFalse(t.Changed);
 
-            // modded 250x is R2 in the P21 table (R2 margin 296x; 1 000x is W)
-            t.Update(2.0, 250.0);
+            // modded 200x is R2 in the GPF-1 table (R1 margin 119x, R2 235x; 1 000x is W)
+            t.Update(2.0, 200.0);
             Assert.AreEqual(RateClass.R0, t.Prefetch, "toward a faster class nothing is prefetched early");
-            t.Update(2.5, 250.0);
+            t.Update(2.5, 200.0);
             Assert.AreEqual(RateClass.R2, t.Current);
             Assert.IsFalse(t.ChangeNeedsBlend, "R0 -> R2 stays inside R0..R3: no blend (class-n keyframes are level 0's)");
 
             t.Update(3.0, 100000.0);
-            t.Update(3.3, 250.0);
+            t.Update(3.3, 200.0);
             t.Update(3.4, 100000.0);
             t.Update(3.8, 100000.0);
             Assert.AreEqual(RateClass.R2, t.Current, "a target that flapped restarts its 0.5 s");

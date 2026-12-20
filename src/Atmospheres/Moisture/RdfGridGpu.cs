@@ -356,8 +356,9 @@ namespace ReDefinition.Atmospheres.Moisture
                         listGeneration = generation;
                     }
                     BindCommon(kTrace);
-                    // the items come from the work list (its count by the indirect arguments), not from a first / count range
-                    SetDispatch(key, 0, 0, s.Budget);
+                    // GPF-1 item 1 (D-GF-33): one slice [First, First + Count) of the round's input work list (entries past the list's
+                    // count end at once on the GPU); the lists swap after the round's last slice
+                    SetDispatch(key, s.First, s.Count, s.Budget);
                     SetList(listIn, 1 - listIn);
                     cb.SetComputeBufferParam(cs, kTrace, IdStepBuf, steps);
                     cb.SetComputeBufferParam(cs, kTrace, IdRasterRead, raster);
@@ -368,13 +369,15 @@ namespace ReDefinition.Atmospheres.Moisture
                     cb.SetComputeBufferParam(cs, kTrace, IdListIn, lists[listIn]);
                     cb.SetComputeBufferParam(cs, kTrace, IdListOut, lists[1 - listIn]);
                     cb.SetComputeBufferParam(cs, kTrace, IdListCount, listCount);
-                    // only the active trajectories (the input list's count, by the indirect arguments)
-                    cb.DispatchCompute(cs, kTrace, listArgs, 0);
-                    // the next round's arguments from the output list's count; the input list's count := 0
-                    cb.SetComputeBufferParam(cs, kListArgs, IdListCount, listCount);
-                    cb.SetComputeBufferParam(cs, kListArgs, IdArgs, listArgs);
-                    cb.DispatchCompute(cs, kListArgs, 1, 1, 1);
-                    listIn = 1 - listIn;
+                    cb.DispatchCompute(cs, kTrace, (s.Count + GroupSize - 1) / GroupSize, 1, 1);
+                    if (s.RoundEnd)
+                    {
+                        // the round is done: the input list's count := 0 (it is the next round's output); the output list is the next input
+                        cb.SetComputeBufferParam(cs, kListArgs, IdListCount, listCount);
+                        cb.SetComputeBufferParam(cs, kListArgs, IdArgs, listArgs);
+                        cb.DispatchCompute(cs, kListArgs, 1, 1, 1);
+                        listIn = 1 - listIn;
+                    }
                     break;
                 case RdfGridStepKind.Upsample:
                     BindCommon(kUp);

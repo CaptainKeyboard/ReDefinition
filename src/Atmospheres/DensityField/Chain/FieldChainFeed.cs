@@ -121,7 +121,18 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 Clock.Swapped(Gpu.FrontUt, ut);
                 LastSwapLagS = ut - Gpu.FrontUt;
             }
-            if (Gpu.Ready) Gpu.Mix(Clock.W);
+            if (Gpu.Ready) Gpu.Mix(Clock.W, MixStepW());
+        }
+
+        // [CLAUDE] D-GF-33: the shown pair is mixed again once it would move by this share of a level-0 texel of pattern motion
+        // (PatternSpeedMaxMs over the fronts' span): 1/16 texel = 115 m at N 512 - at 1x every ~4 s, under warp every frame
+        internal const double MixStepTexelShare = 1.0 / 16.0;
+
+        internal double MixStepW()
+        {
+            double span = Gpu.FrontUt - Gpu.OlderUt;
+            if (!(span > 0.0)) return 0.0;
+            return MixStepTexelShare * (0.5 * Math.PI * radiusM / Gpu.N) / (span * PatternSpeedMaxMs);
         }
 
         // a cut / rebind: the bake in progress is dropped; the next front is shown as it lands

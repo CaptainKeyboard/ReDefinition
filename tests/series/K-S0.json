@@ -63,6 +63,14 @@
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
     },
     {
+      "id": "k20t",
+      "description": "FILL START (GPF-1 item 1, D-GF-33): a build at another grid-L0 size than 256 has no terrain rasters (store .local/work/s0/terrain-<N>) and no field tables of its definition hash; the scenes, the menu's raster build, the S0 field host's cold tables calibration in host.build (<= 420 s), field.i1_wait (the generator's cold bracket at grid L0 512, the VRAM rows), host.off_check (S0Cells.K20t). The runner keeps the rasters and tables in its stores; k20 / k20b after it run warm. Built in RELEASE.",
+      "configuration": "Release",
+      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
+                     "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
+    },
+    {
       "id": "k5",
       "description": "K5 WARP (S0-PLAN 5), P15's PART so far: the Space Center and the flight with the held pod, then I12's line fit (RenderUt on a least-squares line in Time.time, largest residual <= 2 % of the mean per-frame increment in every 1 s real-time window) at physics 1x and 4x in the flight and at rails 1x, 1 000x and 100 000x in the tracking station (last), the classes per rate (R0, R0, R0, R2, W), zero cuts over each ramp, the W -> R0 prefetch lead on the way down and exactly one TimeJump cut when the UT is put back. P16 and P21 add their K5 cells (A6/A9 subsets, warp levers) and the start's dummy spread before the tracking-station cell; the k1 rows without a start key are then to be tagged k1 by whoever bundles K5. About 1.8 min of scenario for P15's cells",
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],

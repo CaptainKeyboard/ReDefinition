@@ -188,7 +188,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal float Trace(float latA, float lonA, int m, out float oLat, out float oLon, out int extra, System.Collections.Generic.List<double[]> log = null)
         {
             float R = b[0], Sv = b[2], St = b[3], tau = b[27];
-            float texelM = 0.5f * Fm.Pi * R / 256f;
+            // grid L0's texel, as the HLSL (RDF_CUBE_N); D-GF-33: was a literal 256f
+            float texelM = 0.5f * Fm.Pi * R / ReDefinition.Atmospheres.BodyParameters.L0Cube.N;
             var p = new V(Fm.Cos(latA) * Fm.Cos(lonA), Fm.Cos(latA) * Fm.Sin(lonA), Fm.Sin(latA));
             float lat = latA, lon = lonA;
             float h0 = Math.Max(HEff(lat, lon) * Sv, 0f);

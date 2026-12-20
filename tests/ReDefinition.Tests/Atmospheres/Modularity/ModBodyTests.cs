@@ -244,7 +244,9 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
         {
             long rasterBytes = 3L * RdfGrid.RasterTexels * 8 + (long)RdfGridRaster.TcFloat4 * 16;
             long fixedBytes = (long)RdfGrid.Trajectories * RdfGridGpu.StateFloat4 * 16 + (long)RdfGrid.Trajectories * 4
-                              + (long)RdfKeyframePlan.Held * L0Cube.Count * (16 + 8) + (long)RdfKeyframePlan.Held * I1Layout.KeyframeBytes();
+                              + (long)RdfKeyframePlan.Held * L0Cube.Count * (16 + 8)
+                              // GPF-1 (D-GF-33): the game holds the packed states, not the 120 B I1 records
+                              + (long)RdfKeyframePlan.Held * L0Cube.Count * ReDefinition.Atmospheres.DensityField.Chain.FieldChainState.Bytes;
             Console.WriteLine("| body | dynamics ref | s_t | window body s | steps | snapshots | slot ring need / " + RdfPackLayout.SlotCount
                               + " | rasters per keyframe | ring | ring VRAM MB | + fixed MB | cold-start packs | generator |");
             foreach (string name in StockBodies.WithAtmosphere)
@@ -261,6 +263,9 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                 Assert.IsFalse(double.IsNaN(ringMb) || ring <= 0);
                 // G6 (DESIGN-GPU-FIELD 7.1): the reference-equivalent lattice fits EVERY stock atmospheric body into one slot ring (~510 of 544)
                 Assert.IsTrue(need < RdfPackLayout.SlotCount, name + "'s keyframe fits the slot ring: " + need);
+                // GPF-1 Done "SlotNeed rows for all stock bodies" (DESIGN-GPU-FIELD 7.1: 259 200 / 600 + 64 = 496, + the rounding of the
+                // body's lattice to whole seconds)
+                Assert.IsTrue(need >= 496 && need <= 496 + 16, name + "'s slot need is the reference window's 496 (+ rounding): " + need);
                 if (name == "Kerbin") Assert.AreEqual(600.0, RdfGrid.RasterSpacing(sch), "Kerbin keeps its 600 s keyframe lattice");
             }
         }

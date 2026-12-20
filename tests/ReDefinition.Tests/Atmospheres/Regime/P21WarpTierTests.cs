@@ -45,7 +45,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 Assert.AreEqual(BitConverter.DoubleToInt64Bits(b), BitConverter.DoubleToInt64Bits(d), "lon " + i);
             }
             CollectionAssert.AreEqual(RdfKeyframeGpu.ArrivalTable(), WarpTierGrid.LatLonTable(L0Cube.N));
-            // n = 64: each coarse texel centre lies in the fine texel block it covers (the 4 x 4 block of the same face)
+            // n = 64: each coarse texel centre lies in the fine texel block it covers (the (N / 64)^2 block of the same face)
+            const int block = L0Cube.N / 64;
             for (int s = 0; s < 500; s++)
             {
                 int i = rng.Next(WarpTierGrid.Count(64));
@@ -56,8 +57,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 int ff, fr, fc;
                 L0Cube.Split(fine, out ff, out fr, out fc);
                 Assert.AreEqual(face, ff, "face " + i);
-                Assert.AreEqual(row, fr / 4, "row " + i);
-                Assert.AreEqual(col, fc / 4, "col " + i);
+                Assert.AreEqual(row, fr / block, "row " + i);
+                Assert.AreEqual(col, fc / block, "col " + i);
             }
         }
 

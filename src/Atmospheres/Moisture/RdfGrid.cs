@@ -23,7 +23,8 @@ namespace ReDefinition.Atmospheres.Moisture
     // Manual bilinear everywhere (the GPU and the twins do the same arithmetic; no hardware filtering).
     internal static class RdfGrid
     {
-        internal const int RasterN = 64, RasterM = RasterN + 2;
+        // GPF-1 item 1 (D-GF-11): raster 128 (7.4 km on Kerbin), nodes 170 (5.5 km), grid L0 512 (1.84 km); was 64 / 85 / 256
+        internal const int RasterN = 128, RasterM = RasterN + 2;
         // per level: 6 faces x RasterM^2 texels (with the ghost ring)
         internal const int RasterTexels = 6 * RasterM * RasterM;
         // halves per raster: 3 levels x texels x 4
@@ -35,7 +36,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // the slowest full class (R3) and the held keyframes set the ring
         internal const int MaxClassLevel = 3;
 
-        internal const int NodeN = 85, NodeM = NodeN + 2;
+        internal const int NodeN = 170, NodeM = NodeN + 2;
         internal const int NodeCount = 6 * NodeM * NodeM;
         // one trajectory per node and level, level-major: t = m x NodeCount + node
         internal const int Trajectories = 3 * NodeCount;

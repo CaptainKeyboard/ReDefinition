@@ -160,11 +160,16 @@ namespace ReDefinition.WeatherPlayer
             var body = new SkeletonBody(sheet, KerbinRadius, 0.0, KerbinYear, Seed, raster, true, P20SceneCommon.HomeWeather(sheet));
             float lv = CoverUnion.DecorrelationLengthM(sheet);
             double u0 = ArgD("-rcUt", 12445200.0);
-            double ut0 = Math.Floor(u0 / RateClasses.LatticeSeconds) * RateClasses.LatticeSeconds;
+            // G6: Kerbin's keyframe lattice (the reference lattice, 600 s)
+            double lat0 = WeatherLattice.Reference.KeyframeSeconds;
+            double ut0 = Math.Floor(u0 / lat0) * lat0;
             int keys = Math.Max(2, ArgI("-rcKeys", 4));
             int calls = Math.Max(1, ArgI("-rcCalls", 32));
             double budgetScale = ArgD("-rcBudgetScale", 0.0);
-            if (!(budgetScale > 0.0)) budgetScale = Math.Max(1.0, RdfGrid.Trajectories / (double)BaseTrajectories);
+            // GPF-1 item 1: the production budget by default (the split per dispatch is now the question too); -rcBudgetScale 0 scales as
+            // the D-GF-9 variants did
+            if (budgetScale == 0.0 && WeatherPass.Argument("-rcBudgetScale") != null) budgetScale = Math.Max(1.0, RdfGrid.Trajectories / (double)BaseTrajectories);
+            if (!(budgetScale > 0.0)) budgetScale = 1.0;
             var table = new List<string>();
             bool timer = WeatherGpuTimer.Start();
             Sink.Info("rc.gpu_timer_available", timer ? 1 : 0);
@@ -184,7 +189,8 @@ namespace ReDefinition.WeatherPlayer
             Sink.Info("rc.i1_keyframe_mb", I1Layout.KeyframeBytes() / 1048576.0);
             Sink.Info("rc.budget_scale", budgetScale);
 
-            using (var host = new GeneratorI1Host(rdfCs, regCs, body, lv))
+            // the game's generator: packed state only, no 120 B records (D-GF-33)
+            using (var host = new GeneratorI1Host(rdfCs, regCs, body, lv, false))
             {
                 host.Rdf.Sequencer.IterationBudget = (int)Math.Min(int.MaxValue, RdfGridSequencer.DefaultIterationBudget * budgetScale);
                 Sink.Info("rc.iteration_budget", host.Rdf.Sequencer.IterationBudget);
@@ -221,8 +227,9 @@ namespace ReDefinition.WeatherPlayer
                 if (ready)
                 {
                     host.TryBracket(t.WeatherUt, out a, out b, out alpha);
-                    var one = new uint[1];
-                    host.I1(b).GetData(one, 0, 0, 1);
+                    // the GPU idle sync on the keyframe's output: the packed state (the game's generator keeps no 120 B records)
+                    var one = new uint[4];
+                    host.Regime.Packed(b).GetData(one, 0, 0, 4);
                 }
                 Sink.Flag("rc.cold.bracket_ready", ready);
                 Sink.Info("rc.cold.wall_s", cw.Elapsed.TotalSeconds);
@@ -247,7 +254,7 @@ namespace ReDefinition.WeatherPlayer
                     var seg = new double[1];
                     for (int k = 0; k <= keys; k++)
                     {
-                        t.WeatherUt = ut0 + 1.0 + k * RateClasses.LatticeSeconds;
+                        t.WeatherUt = ut0 + 1.0 + k * lat0;
                         int before = host.KeyframesReady;
                         var sums = new double[kinds.Length];
                         var counts = new int[kinds.Length];
@@ -325,7 +332,7 @@ namespace ReDefinition.WeatherPlayer
                     for (int n = 0; n < 4; n++)
                     {
                         double cn = keyGpu + ((1 << n) - 1) * rasterMs;
-                        double keep = RateClasses.LatticeSeconds * (1 << n) * RateClasses.GpuMsPerRealSecond / cn;
+                        double keep = lat0 * (1 << n) * RateClasses.GpuMsPerRealSecond / cn;
                         Sink.Info("rc.class.r" + n + ".c_ms", cn);
                         Sink.Info("rc.class.r" + n + ".keep_pace", keep);
                         table.Add("   R" + n + ": C_n " + Fs(cn, "0.000") + " ms, keep-pace at 0.1 ms/frame " + Fs(keep, "0.0") + "x");

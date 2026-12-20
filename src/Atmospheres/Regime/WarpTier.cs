@@ -82,8 +82,10 @@ namespace ReDefinition.Atmospheres.Regime
     // interleaved, the order of RdfKeyframeGpu.ArrivalTable (n = 256 gives that table).
     internal static class WarpTierGrid
     {
-        // [P2] the plan's tier grid for the active body (grid L0)
-        internal const int DefaultN = L0Cube.N;
+        // [P2] the plan's tier grid for the active body. GPF-1 item 1 (D-GF-33): stays 256 per face (3.7 km) when grid L0 goes to 512 - the
+        // tier serves rates above R3 (~450x), where one real second spans minutes of weather; the chain bakes a source of any face size
+        // (FieldChainGpu sourceN), so a 512 tier would only cost 4x per state for detail no one sees at those rates
+        internal const int DefaultN = 256;
 
         internal static int Count(int n) { return L0Cube.Faces * n * n; }
 

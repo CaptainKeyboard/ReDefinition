@@ -97,6 +97,20 @@ FIELD_TABLES_TEST = "FullyQualifiedName~S0TablesWarmUp"
 TERRAIN_REL = "GameData/ReDefinition/Atmospheres/PluginData/terrain"
 TERRAIN_STORE_REL = (".local", "work", "s0", "terrain")
 TERRAIN_VAR = "REDEFINITION_S0_TERRAIN_DIR"
+# GPF-1 item 1 (D-GF-33): the raster's face size is compile-time (L0Cube.N); a build at another N than 256 keeps its rasters in its own
+# store (terrain-<N>), so that branches at 256 and at 512 never overwrite each other's files (the game rejects another layout and rebuilds)
+L0CUBE_SRC = ("src", "Atmospheres", "BodyParameters", "Raster", "L0Cube.cs")
+
+
+def terrain_store_rel(repo):
+    """The terrain store of the worktree's L0Cube.N: (.local, work, s0, terrain) at 256, (..., terrain-<N>) otherwise."""
+    try:
+        with open(os.path.join(repo, *L0CUBE_SRC), encoding="utf-8") as f:
+            m = re.search(r"internal const int N = (\d+);", f.read())
+        n = int(m.group(1)) if m else 256
+    except OSError:
+        n = 256
+    return TERRAIN_STORE_REL if n == 256 else TERRAIN_STORE_REL[:-1] + ("terrain-%d" % n,)
 
 # What a build deploys and what the worktree built: (worktree file, file in the KSP folder).
 BUILD_ARTIFACTS = [
@@ -1134,7 +1148,7 @@ class Runner:
         # S0: the tables warm-up (D-TABLES-1), its store, and the free disk space of the game's drive (S0-PLAN 3: >= 40 GB).
         self.tables_store = h.get("tables_store", os.path.join(mainrepo, *FIELD_TABLES_STORE_REL))
         # S0 P11: the terrain store (the game's raster cache between starts); the warm-up reads the home raster's hash from it.
-        self.terrain_store = h.get("terrain_store", os.path.join(mainrepo, *TERRAIN_STORE_REL))
+        self.terrain_store = h.get("terrain_store", os.path.join(mainrepo, *terrain_store_rel(repo)))
         self.warm_tables = h.get("warm_tables", lambda store: warm_tables(repo, dotnet, store, terrain_store=self.terrain_store))
         self.free_disk = h.get("free_disk", lambda: free_disk_gb(ksp))
         # The phases before the runner (lock wait, preflight), set by cmd_run: seconds each.

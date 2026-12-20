@@ -290,7 +290,29 @@ namespace ReDefinition.Atmospheres
             if (start == "k20") return K20();
             if (start == "k20b") return K20b();
             if (start == "k20c") return K20c();
+            if (start == "k20t") return K20t();
             return start == "k5" ? K5() : K1();
+        }
+
+        // THE FILL START (GPF-1 item 1, D-GF-33): a build at another grid-L0 size has no terrain rasters and no field tables of its
+        // definition hash yet; one short start builds the rasters in the menu (the runner keeps them in the store terrain-<N>), calibrates
+        // the tables in host.build (cold, <= HostBuildTimeoutS; kept in the tables store) and measures the generator's cold bracket
+        // (field.i1_wait). The k20 / k20b starts after it run warm.
+        // the host's cold build bound (S0Probe.HostBuildTimeoutS: ~255 s calibration + bakes with margin)
+        internal const double ColdHostBuildSeconds = 420.0;
+
+        internal static List<S0Cell> K20t()
+        {
+            return new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + ColdHostBuildSeconds,
+                    "place + the cold tables calibration (~255 s, P07-REPORT 4) + bind + first lay"),
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
+                    "the generator's cold bracket at grid L0 512"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
         }
 
         // THE P17 CELL LIST (P17-CHECK C2 / section 4: "map on vs off ... in ONE start"): the scenes and the host as in K1, then per gated
@@ -374,7 +396,9 @@ namespace ReDefinition.Atmospheres
         // 20.9 / 20.9 / 21.0 s in the three k20 runs of 12-18 21:34 / 22:19 / 22:36, of which ~9 s the wait); field.overcast keeps 60 s
         // (its 45 s wait row). Planned total 969.3 s, 35.7 s before the 1 005 s.
         internal const double FollowPlaceSeconds = 12.0, FollowOrbitSeconds = 120.0, FollowReanchorSeconds = 26.0, FollowTerminatorSeconds = 12.0;
-        internal const double FieldI1FirstWaitSeconds = 45.0;
+        // GPF-1 item 1 (D-GF-33): 45 -> 75 s (wait 60 s): at grid L0 512 a cold keyframe's trace takes ~4x the dispatches of 256's (~485 at
+        // the 0.5 ms budget, +~8 s per keyframe); k20 023338 ended at 732 of 1 005 s
+        internal const double FieldI1FirstWaitSeconds = 75.0;
 
         // THE SECOND K20 START (D-BATCH-1: R3, GF3 and the budget gate measured in one start beside k20, which keeps its cells and its
         // margin): the scenes, the host and the generator's I1 as in k20, then per weather pass (natural, then under the overcast force) the
@@ -384,8 +408,9 @@ namespace ReDefinition.Atmospheres
         // end with >= 30 s of margin
         internal const int CompareFrames = 200;
 
-        // D-OPT-1 the time-warp pass: KSP's rails rates and the window per rate (s, real time)
-        internal static readonly double[] WarpRates = { 1000.0, 10000.0, 100000.0 };
+        // D-OPT-1 the time-warp pass: KSP's rails rates and the window per rate (s, real time). GPF-1 Done (D-GF-33): + 50x (class R0) and
+        // 100x (R1), the full classes' generator at grid L0 512 under warp (k20b 024811 ended at 617 of 1 005 s: room for both)
+        internal static readonly double[] WarpRates = { 50.0, 100.0, 1000.0, 10000.0, 100000.0 };
         internal const double WarpWindowSeconds = 10.0;
         // GF-PKG-2 check F8 / D-GF-28: per rate a wait for a mid-mix frame of the chain's shown pair and its picture
         internal const double MidBlendWaitSeconds = 3.0;

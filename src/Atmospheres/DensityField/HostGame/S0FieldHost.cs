@@ -151,7 +151,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     }
                     // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
                     var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet));
+                    // the game reads only the packed state: no 120 B I1 records (D-GF-33)
+                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false);
                     regimeCompute = reg;
                     generatorBody = body;
                     generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
@@ -218,7 +219,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (warpTier == null)
                 {
                     if (t.RateClass != RateClass.W || regimeCompute == null || generatorBody == null) return;
-                    warpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator);
+                    warpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator, false);
                     warpTier.Gpu.Forces = generator.Forces;
                     SayWarpTier("started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
                 }
@@ -332,6 +333,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double ChainShownW { get; private set; } = double.NaN;
         internal static double ChainShownLagS { get; private set; } = double.NaN;
         internal static double ChainBakeGameS { get; private set; } = double.NaN;
+        // GPF-1 Done VRAM row: the weather's GPU memory by owner (MB; RunChain)
+        internal static double GeneratorVramMb { get; private set; }
+        internal static double WarpTierVramMb { get; private set; }
+        internal static double ChainVramMb { get; private set; }
+        internal static double TerrainChainVramMb { get; private set; }
         internal static int ChainSourceLost { get; private set; }
         internal static FieldChainClock ChainClock { get; private set; }
         // the source of the bake in progress (the warp tier or the full classes, its two buffers)
@@ -471,7 +477,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 ChainFrontUt = chain.Gpu.FrontUt;
                 ChainLastSwapLagS = chain.LastSwapLagS;
                 ChainLastDispatchMs = chain.LastDispatchMs;
-                ChainShownW = chain.Gpu.Ready ? chain.Clock.W : double.NaN;
+                // the weight the shown pair was last mixed at (D-GF-33: the mix skips steps below a 1/16 texel move)
+                ChainShownW = chain.Gpu.Ready ? chain.Gpu.MixW : double.NaN;
                 ChainShownLagS = chain.Clock.LagS(t.WeatherUt);
                 ChainBakeGameS = chain.BakeGameS;
                 ChainClock = chain.Clock;
@@ -482,6 +489,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 ShownChainCover = chain.Gpu.Ready ? chain.Gpu.Cover : null;
                 ShownChainN = chain.Gpu.N;
                 RunTerrainChain();
+                // GPF-1 Done VRAM row (D-VRAM-1): the weather's GPU memory by owner (counted from the buffers' and textures' sizes)
+                GeneratorVramMb = generator != null ? generator.VramMb : 0.0;
+                WarpTierVramMb = warpTier != null ? warpTier.Gpu.VramMb : 0.0;
+                ChainVramMb = chain.Gpu.Bytes / 1048576.0;
+                // RGHalf: 4 B per texel
+                TerrainChainVramMb = terrainTex != null
+                    ? 4.0 * terrainTex.width * terrainTex.height * terrainTex.depth * (terrainTex.mipmapCount > 1 ? 4.0 / 3.0 : 1.0) / 1048576.0 : 0.0;
             }
             catch (Exception e)
             {
@@ -1319,6 +1333,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         public void Tick(float dt)
         {
+            tickWatch.Restart();
             Step();
             Running = enabled && phase == Phase.Running;
             if (Running)
@@ -1329,7 +1344,21 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 PublishInput();
             }
             BufferAttached = renderer != null && renderer.Attached;
+            // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
+            // CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
+            if (Running)
+            {
+                double ms = tickWatch.Elapsed.TotalMilliseconds;
+                TickMsTotal += ms;
+                TickFrames++;
+                if (ms > TickMsMax) TickMsMax = ms;
+            }
         }
+
+        private readonly System.Diagnostics.Stopwatch tickWatch = new System.Diagnostics.Stopwatch();
+        internal static double TickMsTotal { get; private set; }
+        internal static long TickFrames { get; private set; }
+        internal static double TickMsMax { get; private set; }
 
         private void Step()
         {

@@ -53,7 +53,8 @@ namespace ReDefinition.Atmospheres.Regime
         // the last frame's dispatch: 0 none, 1 RDF, 2 regime
         internal int LastDispatch { get; private set; }
 
-        internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM)
+        // records: RegimeI1Gpu's 120 B I1 records besides the packed state (false in the game)
+        internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, bool records = true)
         {
             if (body == null) throw new ArgumentNullException("body");
             Plan = new RdfKeyframePlan(body.Lattice, ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
@@ -68,7 +69,7 @@ namespace ReDefinition.Atmospheres.Regime
                 Rdf = new RdfGridGpu(rdfCompute, body, null, worker);
                 // CLEAN-1: the regime pass reads the RDF host's upload of the body's tables (one copy; the RDF host releases them, after
                 // the regime pass in Dispose)
-                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf);
+                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf, records);
                 cellWorker = new WarpTierWorker(new Skeleton.Skeleton(body), ReDefinition.Atmospheres.BodyParameters.L0Cube.N, "ReDefinition key cells")
                     { Prefetching = false, CellsOnly = true };
             }

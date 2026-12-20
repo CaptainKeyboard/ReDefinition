@@ -197,8 +197,10 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(RdfGridStepKind.WaitPack, s.Kind);
             Assert.AreEqual(WeatherLattice.Reference.KeyIndex(key), s.RasterIndex);
             var kinds = new List<RdfGridStepKind>();
-            int rasterSteps = 0, traceSteps = 0;
+            int rasterSteps = 0, traceSteps = 0, rounds = 0, slicesInRound = 0;
             var budgets = new List<int>();
+            var roundSlices = new List<int>();
+            int t3 = RdfGrid.Trajectories, sl = RdfGridSequencer.DefaultTraceSlice;
             for (int f = 0; f < 100000 && !seq.Complete; f++)
             {
                 s = seq.Next(i => true);
@@ -213,20 +215,45 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 {
                     traceSteps++;
                     budgets.Add(s.Budget);
-                    Assert.AreEqual(0, s.First);
-                    Assert.AreEqual(RdfGrid.Trajectories, s.Count);
-                    // the asynchronous read: a third finished per read
-                    seq.Observed(Math.Min(RdfGrid.Trajectories, traceSteps * RdfGrid.Trajectories / 3));
-                    seq.Observed(5); // an older (lower) read changes nothing
+                    // GPF-1 item 1 (D-GF-33): slice k of a round covers list entries [k x TraceSlice, (k + 1) x TraceSlice)
+                    Assert.AreEqual(slicesInRound * sl, s.First, "slice " + slicesInRound + " of round " + rounds);
+                    Assert.AreEqual(sl, s.Count);
+                    slicesInRound++;
+                    if (s.RoundEnd)
+                    {
+                        roundSlices.Add(slicesInRound);
+                        slicesInRound = 0;
+                        rounds++;
+                        // the asynchronous read: a third finished after each round
+                        seq.Observed(Math.Min(t3, rounds * t3 / 3));
+                        seq.Observed(5); // an older (lower) read changes nothing
+                    }
                 }
             }
             Assert.IsTrue(seq.Complete);
             CollectionAssert.AreEqual(new[] { RdfGridStepKind.Raster, RdfGridStepKind.Init, RdfGridStepKind.Trace, RdfGridStepKind.Upsample }, kinds.ToArray());
             Assert.AreEqual(4 * RdfGrid.RastersPerKeyframe(sch), rasterSteps);
-            Assert.AreEqual(3, traceSteps);
-            Assert.AreEqual(7, budgets[0], "budget = iteration budget / active trajectories (1e6 / 136 242)");
-            Assert.AreEqual(11, budgets[1], "a third finished: 1e6 / 90 828");
-            Assert.AreEqual(15, budgets[2], "capped by the per-dispatch maximum (1e6 / 45 414 = 22)");
+            // the rounds' slices cover the active upper bound: ceil(active / TraceSlice) with a third finished per round
+            CollectionAssert.AreEqual(new[] { (t3 + sl - 1) / sl, (t3 - t3 / 3 + sl - 1) / sl, (t3 - 2 * t3 / 3 + sl - 1) / sl }, roundSlices.ToArray());
+            Assert.AreEqual(roundSlices.Sum(), traceSteps);
+            // budget = clamp(iteration budget / min(active, TraceSlice), 1, 15): 1e6 / 100 000 = 10 in every full round
+            foreach (int b in budgets) Assert.AreEqual(Math.Max(1, Math.Min(15, 1000000 / sl)), b, "budget per trajectory and slice");
+            // a slice larger than the list: one dispatch per round over the whole list (the pre-GPF-1 pattern), budget 1e6 / active
+            var whole = new RdfGridSequencer(sch, 4, 1, 2, 1000000, 15) { TraceSlice = int.MaxValue / 2 };
+            whole.Begin(key, 0);
+            var wholeBudgets = new List<int>();
+            for (int f = 0; f < 100000 && !whole.Complete; f++)
+            {
+                RdfGridStep w = whole.Next(i => true);
+                whole.Dispatched(w);
+                if (w.Kind != RdfGridStepKind.Trace) continue;
+                Assert.IsTrue(w.RoundEnd, "one slice per round");
+                Assert.AreEqual(0, w.First);
+                wholeBudgets.Add(w.Budget);
+                whole.Observed(Math.Min(t3, wholeBudgets.Count * t3 / 3));
+            }
+            CollectionAssert.AreEqual(new[] { Math.Max(1, Math.Min(15, 1000000 / t3)), Math.Max(1, Math.Min(15, 1000000 / (t3 - t3 / 3))),
+                Math.Max(1, Math.Min(15, 1000000 / (t3 - 2 * t3 / 3))) }, wholeBudgets.ToArray());
             // the slices cover every item once
             int total = 0;
             for (int k = 0; k < 4; k++)

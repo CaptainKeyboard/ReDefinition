@@ -72,6 +72,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal double OlderUt { get; private set; } = double.NaN;
         internal double FrontAlpha { get; private set; } = double.NaN;
         internal double MixW { get; private set; } = double.NaN;
+        // D-GF-33: mixes dispatched and skipped (the probe's row); the fronts of the last mix
+        internal long Mixes { get; private set; }
+        internal long MixesSkipped { get; private set; }
+        private long mixedSwaps = -1;
+        private int mixedOlder = -1, mixedNewer = -1;
         internal bool Ready { get { return newer >= 0; } }
         internal bool Baking { get { return bakeSlice >= 0; } }
         // a finished bake waits for Swap; its weather UT
@@ -361,10 +366,22 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Swaps++;
         }
 
-        // D-GF-28: the shown pair at weight w between the fronts (every level; one dispatch per level, the six faces in z)
-        internal void Mix(double w)
+        // D-GF-28: the shown pair at weight w between the fronts (every level; one dispatch per level, the six faces in z). D-GF-33: skipped
+        // while the fronts are the last mix's and w moved less than minStepW from the last mixed w (the caller's step: a fixed share of a
+        // texel of pattern motion, so at 1x the mix runs every few seconds, under warp every frame); the ends 0 and 1 are always mixed exactly.
+        internal void Mix(double w, double minStepW = 0.0)
         {
             if (newer < 0) return;
+            bool atEnd = (w <= 0.0 || w >= 1.0) && w != MixW;
+            if (mixedSwaps == Swaps && mixedOlder == older && mixedNewer == newer && !double.IsNaN(MixW) && !atEnd && Math.Abs(w - MixW) < minStepW)
+            {
+                MixesSkipped++;
+                return;
+            }
+            mixedSwaps = Swaps;
+            mixedOlder = older;
+            mixedNewer = newer;
+            Mixes++;
             MixW = w;
             mixCb.Clear();
             mixCb.SetComputeVectorParam(cs, IdMixW, new Vector4((float)w, 0f, 0f, 0f));

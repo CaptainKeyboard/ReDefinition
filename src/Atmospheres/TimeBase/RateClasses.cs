@@ -4,9 +4,8 @@ namespace ReDefinition.Atmospheres.TimeBase
 {
     // THE CLASS TABLE (P10-v4 2.2, computed ONCE from P2's T2 per C4; S0-PLAN P15, P21). Class Rn uses every 2^n-th lattice keyframe
     // (dk_n = 2^n dk_0 on the body's lattice, G6 WeatherLattice; Kerbin 600 x 2^n s); a class-n keyframe builds 2^n new skeleton rasters, so its GPU time is C_n = KeyframeGpuMs + (2^n - 1) x
-    // RasterGpuMs (P10-v4 2.2); a body keeps pace while C_n fits into F2's GPU budget per real second (GpuMsPerRealSecond = 0.1 ms per frame
-    // x 48 fps): keep-pace rate = dk_n x 4.8 / C_n = 101 / 196 / 370 / 661x; with the 1.25 margin 81 / 157 / 296 / 529x (stock 1-50x R0,
-    // 100x R1, 1 000x and above W; R_full ~529x). No R4: its residual position error (2 027 m) fails O3's 0.5 grid-L0 texel (P10-v4 2.2
+    // RasterGpuMs (P10-v4 2.2); a body keeps pace while C_n fits into the generator's GPU budget per real second (GpuMsPerRealSecond; GPF-1
+    // item 1: b_gen 0.5 ms per frame x 50 fps, D-GF-15): keep-pace rate = dk_n x GpuMsPerRealSecond / C_n (Kerbin: see the constants). No R4: its residual position error (2 027 m) fails O3's 0.5 grid-L0 texel (P10-v4 2.2
     // table). The class rule: the smallest Rn whose margin rate >= the rate, above R3 the warp tier W.
     // KeyframeGpuMs and RasterGpuMs [MEASURED] P21 T2 (player scene p21-t2, run p21-t2b 2026-12-14, RTX A4500, proxy GPU timestamps, exclusive
     // GPU lock): the median of 6 steady production keyframes (GeneratorI1Host: raster + init + trace + upsample + regime pass; lost
@@ -15,9 +14,14 @@ namespace ReDefinition.Atmospheres.TimeBase
     internal static class RateClasses
     {
         internal const int FullLevels = WeatherLattice.FullLevels;
-        internal const double KeyframeGpuMs = 28.407;
-        internal const double RasterGpuMs = 0.923;
-        internal const double GpuMsPerRealSecond = 4.8;
+        // GPF-1 item 1 (DESIGN-GPU-FIELD 7.3, D-GF-11, D-GF-33): the generator at raster 128 / nodes 170 / grid L0 512 - KeyframeGpuMs and
+        // RasterGpuMs [MEASURED] rdf-res-cost on the GPF-1 build (gpf1-512-rdfcost3, 2026-12-20: median of 4 steady R0 keyframes, the trace in
+        // slices of RdfGridSequencer.DefaultTraceSlice, records off; D-GF-11's variant D2 measured 199 ms without slices), the budget b_gen
+        // 0.5 ms per frame x 50 fps (D-GF-15): keep-pace 93 / 184 / 360 / 689x, with the margin 75 / 148 / 288 / 551x (stock 50x R0, 100x R1,
+        // 1 000x W)
+        internal const double KeyframeGpuMs = 160.727;
+        internal const double RasterGpuMs = 1.917;
+        internal const double GpuMsPerRealSecond = 25.0;
         internal const double Margin = 1.25;
 
         // C_n: one class-n keyframe's GPU time (ms)

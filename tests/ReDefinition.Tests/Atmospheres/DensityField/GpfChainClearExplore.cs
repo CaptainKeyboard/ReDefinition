@@ -77,7 +77,9 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         [TestCategory("Explore")]
         public void ClearBallsOnTheTerrainChain()
         {
-            string dir = Environment.GetEnvironmentVariable("RD_TERRAIN_DIR") ?? "C:/Users/franz/IdeaProjects/ReDefinition/.local/work/s0/terrain";
+            // the store of this build's grid L0 (atmo_series.terrain_store_rel: terrain at 256, terrain-<N> otherwise)
+            string dir = Environment.GetEnvironmentVariable("RD_TERRAIN_DIR")
+                         ?? "C:/Users/franz/IdeaProjects/ReDefinition/.local/work/s0/terrain" + (L0Cube.N == 256 ? "" : "-" + L0Cube.N);
             ScaleSheet sheet = ScaleSheet.ForHomeBody(600000.0, 21549.425183089825, true, true, 101.324996948242, ScaleSheet.ProductVariant);
             double[] k =
             {

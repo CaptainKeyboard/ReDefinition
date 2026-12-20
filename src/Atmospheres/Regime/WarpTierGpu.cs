@@ -69,8 +69,9 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly bool ownsTables;
 
         // tables: the RDF host of the same body (GeneratorI1Host.Rdf), whose read-only tables the tier reads; null uploads its own
+        // records: the 120 B I1 records besides the packed state (the player's scenes; false in the game, D-GF-33)
         internal WarpTierGpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int buffers = 1,
-            RdfGridGpu tables = null)
+            RdfGridGpu tables = null, bool records = true)
         {
             if (buffers < 1) throw new ArgumentOutOfRangeException("buffers");
             i1 = new ComputeBuffer[buffers];
@@ -80,7 +81,8 @@ namespace ReDefinition.Atmospheres.Regime
             kernel = cs.FindKernel(KernelName);
             GridN = gridN;
             Texels = WarpTierGrid.Count(gridN);
-            parameters = new Vector4(lvBodyM, 0f, 0f, 0f);
+            Records = records;
+            parameters = new Vector4(lvBodyM, records ? 1f : 0f, 0f, 0f);
             preparation = b.Climate.PrepareConvection();
             slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
             heads = new ComputeBuffer(RdfPackLayout.TemplateCap, 16);
@@ -117,7 +119,7 @@ namespace ReDefinition.Atmospheres.Regime
             packed = new ComputeBuffer[buffers];
             for (int k = 0; k < buffers; k++)
             {
-                i1[k] = new ComputeBuffer((int)((long)Texels * I1Layout.StrideBytes / 4), 4, ComputeBufferType.Raw);
+                i1[k] = new ComputeBuffer(records ? (int)((long)Texels * I1Layout.StrideBytes / 4) : 1, 4, ComputeBufferType.Raw);
                 packed[k] = new ComputeBuffer(Texels, DensityField.Chain.FieldChainState.Bytes);
             }
             Cells = new CellSteeringGpu(b.RadiusM, gridN);
@@ -131,8 +133,15 @@ namespace ReDefinition.Atmospheres.Regime
         // the uploaded state's steered deep cells (P22 round 2; WarpTierFrame.CellPack at the tier grid)
         internal readonly CellSteeringGpu Cells;
 
-        internal ComputeBuffer I1 { get { return i1[Target]; } }
-        internal ComputeBuffer I1Of(int buffer) { return i1[buffer]; }
+        internal ComputeBuffer I1 { get { return I1Of(Target); } }
+
+        internal ComputeBuffer I1Of(int buffer)
+        {
+            if (!Records) throw new InvalidOperationException("this warp tier keeps no I1 records (records: false)");
+            return i1[buffer];
+        }
+
+        internal readonly bool Records;
 
         internal double VramMb
         {
@@ -277,7 +286,7 @@ namespace ReDefinition.Atmospheres.Regime
 
         // generator: the same body's GeneratorI1Host, whose RDF host's tables the tier reads (D-P21-6 (2)); null: the tier uploads its own
         internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices,
-            GeneratorI1Host generator = null)
+            GeneratorI1Host generator = null, bool records = true)
         {
             if (body == null) throw new ArgumentNullException("body");
             Slices = Math.Max(1, slices);
@@ -286,7 +295,7 @@ namespace ReDefinition.Atmospheres.Regime
             worker = new WarpTierWorker(workerSkeleton, gridN) { Prefetching = false };
             try
             {
-                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null);
+                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null, records);
             }
             catch
             {

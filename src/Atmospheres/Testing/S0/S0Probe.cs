@@ -738,9 +738,23 @@ namespace ReDefinition.Atmospheres
             // D-GF-28: the front's largest lift and its types' offset spread S (m)
             Emit(p + "lift_max_m", S0FieldHost.LiftMaxM);
             Emit(p + "chain_spread_m", S0FieldHost.ChainSpreadM);
+            // GPF-1 Done VRAM row (D-VRAM-1, Medium 1.5 GB for clouds and atmosphere): the weather's GPU memory by owner and the total with
+            // the renderer's own (FieldGpuBytes: textures, targets, buffers); the warp tier is counted in the warp pass (it starts at class W)
+            VramRows(p);
             bool reached = scenes.Waited;
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in Picture(p, reached ? "generator" : "no_weather")) yield return w;
+        }
+
+        internal void VramRows(string p)
+        {
+            Emit(p + "vram.generator_mb", S0FieldHost.GeneratorVramMb);
+            Emit(p + "vram.warp_tier_mb", S0FieldHost.WarpTierVramMb);
+            Emit(p + "vram.chain_mb", S0FieldHost.ChainVramMb);
+            Emit(p + "vram.terrain_chain_mb", S0FieldHost.TerrainChainVramMb);
+            Emit(p + "vram.renderer_mb", S0FieldHost.FieldGpuBytes / 1048576.0);
+            Emit(p + "vram.weather_total_mb", S0FieldHost.GeneratorVramMb + S0FieldHost.WarpTierVramMb + S0FieldHost.ChainVramMb
+                                             + S0FieldHost.TerrainChainVramMb + S0FieldHost.FieldGpuBytes / 1048576.0);
         }
 
         // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast), the wait until it is
@@ -853,6 +867,10 @@ namespace ReDefinition.Atmospheres
             Emit(p + "generator_snapshots", S0FieldHost.GeneratorSnapshots);
             Emit(p + "generator_pack_overflows", S0FieldHost.GeneratorPackOverflows);
             Emit(p + "generator_dispatch_frames", S0FieldHost.GeneratorDispatches);
+            // GPF-1 Done "main-thread field ms below today": the host's main-thread time per running frame over the probe's host time
+            Emit(p + "host_tick_ms_mean", S0FieldHost.TickFrames > 0 ? S0FieldHost.TickMsTotal / S0FieldHost.TickFrames : double.NaN);
+            Emit(p + "host_tick_ms_max", S0FieldHost.TickMsMax);
+            Emit(p + "host_tick_frames", S0FieldHost.TickFrames);
             // S0 P20: the field's input over the probe's host time
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             // the weather chain over the host time (GPF-1: the feed's build / fallback / decode / build-error counters are gone with it)

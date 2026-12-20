@@ -254,7 +254,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal bool Advance(ref State s, int m, int budget)
         {
             float R = b[0], Sv = b[2], St = b[3], tau = b[27], lattice = b[25];
-            float texelM = 0.5f * Fm.Pi * R / 256f;
+            // grid L0's texel, as the HLSL (RDF_CUBE_N); D-GF-33: was a literal 256f, which doubled the tolerance at grid L0 512
+            float texelM = 0.5f * Fm.Pi * R / ReDefinition.Atmospheres.BodyParameters.L0Cube.N;
             for (int it = 0; it < budget; it++)
             {
                 if (s.Phase == PhaseDone) return true;

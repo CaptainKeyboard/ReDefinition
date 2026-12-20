@@ -26,6 +26,9 @@ namespace ReDefinition.Atmospheres.Moisture
         internal int First, Count;
         // Trace: loop iterations per trajectory in this dispatch
         internal int Budget;
+        // Trace (GPF-1 item 1, D-GF-33): [First, First + Count) is a slice of the round's input work list (entries, not trajectory ids);
+        // RoundEnd: the round's last slice (the host swaps the lists after it)
+        internal bool RoundEnd;
     }
 
     // THE RASTER RING (engine-free): slot = raster index mod Size; per slot the index it holds and the raster slices dispatched for it. A
@@ -108,6 +111,14 @@ namespace ReDefinition.Atmospheres.Moisture
         // 0.517 ms; the budget is scaled by 28.1 / 33.8 (416 000) and rounded down to 400 000 [CLAUDE] for margin under 0.5 ms
         internal const int DefaultRasterSlices = 6, DefaultInitSlices = 1, DefaultUpsampleSlices = 2;
         internal const int DefaultIterationBudget = 400000, DefaultMaxIterations = 32;
+        // GPF-1 item 1 (D-GF-33): a round over the active work list runs in SLICES of at most TraceSlice list entries; the budget per
+        // trajectory is IterationBudget / min(active, TraceSlice) (4 at full slices). Measured at 532 512 trajectories (rdf-res-cost,
+        // gpf1-512-rdfcost2): one whole-list pass of one iteration per trajectory took up to 1.42 ms (the 192 B state read and written per
+        // pass); slices of 100 000 x 4 iterations measured keyframe 160.7 ms (trace 149.8 ms in 576 dispatches, max 0.546 ms;
+        // gpf1-512-rdfcost3): 90 000 [CLAUDE] keeps the maximum under 0.5 ms (linear: ~0.49 ms) and amortises the state
+        internal const int DefaultTraceSlice = 90000;
+        internal int TraceSlice = DefaultTraceSlice;
+        private int roundSlice, roundSlices, roundBudget;
 
         private enum Stage
         {
@@ -232,11 +243,20 @@ namespace ReDefinition.Atmospheres.Moisture
                         slice = 0;
                         goto case Stage.Upsample;
                     }
-                    int active = RdfGrid.Trajectories - finished;
+                    if (roundSlice == 0)
+                    {
+                        // a new round: its slices cover the active upper bound (the GPU's list count is at most that: a later read of the
+                        // finished counter can only be higher); slices past the list's count end at once on the GPU
+                        int active = Math.Max(1, RdfGrid.Trajectories - finished);
+                        int slice = Math.Max(1, TraceSlice);
+                        roundSlices = (active + slice - 1) / slice;
+                        roundBudget = Math.Max(1, Math.Min(MaxIterations, IterationBudget / Math.Min(active, slice)));
+                    }
                     w.Kind = RdfGridStepKind.Trace;
-                    w.First = 0;
-                    w.Count = RdfGrid.Trajectories;
-                    w.Budget = Math.Max(1, Math.Min(MaxIterations, IterationBudget / Math.Max(1, active)));
+                    w.First = roundSlice * Math.Max(1, TraceSlice);
+                    w.Count = Math.Max(1, TraceSlice);
+                    w.Budget = roundBudget;
+                    w.RoundEnd = roundSlice >= roundSlices - 1;
                     return w;
                 }
                 case Stage.Upsample:
@@ -267,7 +287,12 @@ namespace ReDefinition.Atmospheres.Moisture
                     {
                         stage = Stage.Trace;
                         finished = 0;
+                        roundSlice = 0;
                     }
+                    break;
+                case RdfGridStepKind.Trace:
+                    if (stage != Stage.Trace) return;
+                    roundSlice = w.RoundEnd ? 0 : roundSlice + 1;
                     break;
                 case RdfGridStepKind.Upsample:
                     if (stage != Stage.Upsample) return;
