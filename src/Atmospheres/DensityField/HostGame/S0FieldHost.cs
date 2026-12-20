@@ -1583,6 +1583,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             string dir = CacheDir;
             workerDone = false;
             workerError = null;
+            // D-GF-41: the generator's and the warp tier's lat/lon tables on pool threads now, off the main thread's generator start
+            WarpTierGrid.Prewarm(L0Cube.N);
+            WarpTierGrid.Prewarm(WarpTierGrid.DefaultN);
             worker = new Thread(() =>
             {
                 try

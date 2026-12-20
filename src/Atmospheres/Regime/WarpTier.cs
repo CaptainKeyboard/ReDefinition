@@ -89,7 +89,31 @@ namespace ReDefinition.Atmospheres.Regime
 
         internal static int Count(int n) { return L0Cube.Faces * n * n; }
 
-        internal static float[] LatLonTable(int n)
+        // D-GF-41 (the 668 ms host-start hitch, GPF-1 row): the table of grid L0 512 (1.57 M texels, a gnomonic split and two arcs each) was
+        // built on the main thread when the generator started. It is now built ONCE per face size on a pool thread - Prewarm at the host's
+        // worker start, long before the generator starts - and kept (12.6 MB at 512, 3.1 MB for the tier's 256; reused at a rebind).
+        // LatLonTable waits for that build (or starts it) and returns the shared array: callers only read it (SetData).
+        private static readonly Dictionary<int, System.Threading.Tasks.Task<float[]>> tables = new Dictionary<int, System.Threading.Tasks.Task<float[]>>();
+
+        internal static void Prewarm(int n) { TableTask(n); }
+
+        private static System.Threading.Tasks.Task<float[]> TableTask(int n)
+        {
+            lock (tables)
+            {
+                System.Threading.Tasks.Task<float[]> t;
+                if (!tables.TryGetValue(n, out t))
+                {
+                    t = System.Threading.Tasks.Task.Run(() => BuildTable(n));
+                    tables[n] = t;
+                }
+                return t;
+            }
+        }
+
+        internal static float[] LatLonTable(int n) { return TableTask(n).Result; }
+
+        private static float[] BuildTable(int n)
         {
             int count = Count(n);
             var a = new float[2 * count];
