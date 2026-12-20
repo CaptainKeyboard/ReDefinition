@@ -68,13 +68,14 @@ RWByteAddressBuffer _WarpI1;
 RWStructuredBuffer<uint4> _WarpPacked;
 
 // the skeleton's moisture template (SkeletonMoisture.Low / Mid / High): the RDF start value at the level's height, mid and high times
-// (1 - the template's drying aloft); hE reference m, w reference m/s
+// (1 - the template's drying aloft); hE reference m, w reference m/s. Then the emulator calibration toward the full gridded RDF
+// (RdfTierRh; WarpTierTexel / ClimateTable.TierRh)
 float3 WarpTemplateRh(float lat, float hE, float water, float wL, float wM, float wH, float dryMid, float dryHigh)
 {
     float low = RdfClimateRh(lat, hE + RdfLevelRef(0), water, wL);
     float mid = RdfClimateRh(lat, max(RdfLevelRef(1), hE + RDF_LevelGroundClearE), water, wM) * (1.0 - saturate(dryMid));
     float high = RdfClimateRh(lat, max(RdfLevelRef(2), hE + RDF_LevelGroundClearE), water, wH) * (1.0 - saturate(dryHigh));
-    return float3(low, mid, high);
+    return float3(RdfTierRh(lat, water, 0, low), RdfTierRh(lat, water, 1, mid), RdfTierRh(lat, water, 2, high));
 }
 
 [numthreads(64, 1, 1)]

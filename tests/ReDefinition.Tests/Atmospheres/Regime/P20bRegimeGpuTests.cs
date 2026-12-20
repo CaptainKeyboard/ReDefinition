@@ -82,6 +82,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                          new KeyValuePair<string, double[]>("RDF_SurfaceLand", ClimateTable.SurfaceLandPct),
                          new KeyValuePair<string, double[]>("RDF_ZiOcean", ClimateTable.ZiOceanM), new KeyValuePair<string, double[]>("RDF_ZiLand", ClimateTable.ZiLandM),
                          new KeyValuePair<string, double[]>("RDF_CoverB", ClimateTable.CoverBDerived),
+                         // the warp tier's emulator calibration
+                         new KeyValuePair<string, double[]>("RDF_TierOcean", ClimateTable.TierRhOcean),
+                         new KeyValuePair<string, double[]>("RDF_TierLand", ClimateTable.TierRhLand),
                          // P21D: the trigger's spread and the Gauss-Legendre nodes
                          new KeyValuePair<string, double[]>("RDF_TriggerOcean", ClimateTable.TriggerOceanDerived),
                          new KeyValuePair<string, double[]>("RDF_TriggerLand", ClimateTable.TriggerLandDerived),
