@@ -23,10 +23,13 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     // quantisation). Sampled on a lat-lon grid (GENLOOK_DEG, default 0.5 deg) at three key UTs (base, +2 d, +5 d). Writes per UT raw float
     // grids (.f32, row-major north to south, west to east), the system catalogue (.csv) and PNGs (equirectangular per type, discs from
     // 5 000 km) into GENLOOK_OUT (default <main>/.local/work/s0/global-feed/genlook). Runs only with GENLOOK=1.
+    // STEP 0 of GENERATOR-DESIGN (GenLookExplore.Step0.cs): the band classes and the MCS anvil w per texel, the new metrics and the
+    // back-trajectory diagnostic per key, the catalogue's storm latitudes over 60 keys and the baseline table.
     [TestClass]
-    public class GenLookExplore
+    public partial class GenLookExplore
     {
-        private static readonly string[] Fields = { "total", "low_strat", "cu", "ns", "mid", "high", "cb", "water", "w_mid", "p_anom", "cold_front", "warm_front", "rh_low", "rh_mid", "rh_high" };
+        private static readonly string[] Fields = { "total", "low_strat", "cu", "ns", "mid", "high", "cb", "water", "w_mid", "p_anom", "cold_front", "warm_front", "rh_low", "rh_mid", "rh_high",
+            "band_class", "w_mcs_high" };
 
         private static string OutDir()
         {
@@ -60,12 +63,15 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             int nLat = (int)Math.Round(180.0 / deg), nLon = (int)Math.Round(360.0 / deg);
             var summary = new StringBuilder();
             summary.AppendLine("genlook: grid " + nLon + " x " + nLat + " (" + F(deg) + " deg), body lattice keyframe " + F(k) + " s, s_h " + F(b.Sheet.Sh) + ", s_v " + F(b.Sv));
+            var metrics = new StringBuilder();
+            var traj = new StringBuilder();
+            var baseline = new Baseline();
             foreach (double day in days)
             {
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 double ut = base0 + Math.Round(day * 21600.0 / k) * k;
                 string tag = "ut" + F(ut, "0");
-                var cache = new RdfGridRasterCache(s);
+                var cache = new SnapRasterCache(s);
                 var cpu = new RdfGridCpu(s, ut, cache.Get);
                 double tRaster = watch.Elapsed.TotalSeconds;
                 SkeletonSnapshot snap = s.At(ut);
@@ -102,6 +108,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     grid[12][i] = (float)rh[0];
                     grid[13][i] = (float)rh[1];
                     grid[14][i] = (float)rh[2];
+                    grid[15][i] = BandClass(snap, b.RadiusM, la, lo, sc.ColdFront);
+                    grid[16][i] = (float)sc.WMcs[2];
                     return sc;
                 }, sc => { });
                 double tAll = watch.Elapsed.TotalSeconds;
@@ -139,7 +147,20 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 summary.AppendLine(tag + " (day " + F(day) + "): rasters " + F(tRaster, "0.0") + " s, all " + F(tAll, "0.0") + " s, systems " + snap.Systems.Count + " (cyclones " + cyc + "), cells " + pack.Count + (pack.Fits ? "" : " (pack overflow: cells off)")
                                    + ", declination lag " + F(snap.DeclinationLag));
                 Console.WriteLine(summary.ToString().TrimEnd().Split('\n').Last());
+                var w2 = System.Diagnostics.Stopwatch.StartNew();
+                Step0Metrics(s, snap, grid, nLon, nLat, deg, tag, metrics, baseline, out int[] streakLabel, out int[] streakIds);
+                Step0Trajectories(s, cache, cpu, snap, ut, grid, nLon, nLat, deg, tag, dir, streakLabel, streakIds, traj, baseline);
+                summary.AppendLine(tag + ": step 0 metrics + trajectories " + F(w2.Elapsed.TotalSeconds, "0.0") + " s");
+                File.WriteAllText(Path.Combine(dir, "metrics-step0.txt"), metrics.ToString());
+                File.WriteAllText(Path.Combine(dir, "trajectories.txt"), traj.ToString());
             }
+            CatalogueLatitudes(s, base0, metrics, baseline);
+            metrics.AppendLine();
+            metrics.Append(baseline.Table(days.Select(d => "day " + F(d)).ToArray()));
+            File.WriteAllText(Path.Combine(dir, "metrics-step0.txt"), metrics.ToString());
+            File.WriteAllText(Path.Combine(dir, "trajectories.txt"), traj.ToString());
+            Console.WriteLine(metrics.ToString());
+            Console.WriteLine(traj.ToString());
             File.WriteAllText(Path.Combine(dir, "summary.txt"), summary.ToString());
             Console.WriteLine(summary.ToString());
         }
