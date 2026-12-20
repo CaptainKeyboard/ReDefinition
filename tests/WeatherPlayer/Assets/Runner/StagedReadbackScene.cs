@@ -23,12 +23,18 @@ namespace ReDefinition.WeatherPlayer
     //   sr.<t>.l<k>.bytes                         the level's bytes compared (all slices)
     //   sr.<t>.format_same / sr.<t>.levels_same   graphics format (the billow sRGB question) and mip count equal
     //   sr.<t>.readback_ok                        every readback of both textures came back without error
-    //   sr.textures                               the staged textures seen (6, 7 with the terrain chain)
+    //   sr.textures               (gate: >= 6, >= 7 with the terrain chain) the staged textures seen
+    //   sr.start_frames / sr.staging_made / sr.staging_reused   the Unity frames of the starts and the staging pool's use
+    // The starts run as in the game (split check rev 2 R1): BindSteps / StageTerrain on a StagedStart, one piece per RunFrame(0), 8 per frame.
     // Table staged-readback.txt: one row per texture and level (size, bytes, differing bytes, the first differing byte).
     // -mode scene -scene staged-readback -atmoBundle <atmospheres.shaders> -tablesDir <folder> [-terrainDir <folder>]
     [WeatherScene("staged-readback")]
     public sealed class StagedReadbackScene : WeatherSceneBase
     {
+        // [CLAUDE] the pieces (RunFrame(0) calls, one 64 KiB piece or one whole step each) per Unity frame: several, so pooled staging
+        // textures are reused inside a frame, and few enough that the start spans many frames (reuse across frames too)
+        private const int PiecesPerFrame = 8;
+
         public override IEnumerator Run()
         {
             string bundle = WeatherPass.Argument("-atmoBundle");
@@ -50,29 +56,51 @@ namespace ReDefinition.WeatherPlayer
             var keep = new List<UnityEngine.Object>();
             StagedTextures.ForceOneStep = false;
             StagedTextures.Witness = seen.Add;
+            bool rasterLoaded = false;
+            int frames = 0;
             try
             {
                 FieldBuildInputs inputs = P09Player.HomeInputs();
                 FieldBuild build = inputs.Build(WeatherPass.Argument("-tablesDir") ?? Path.Combine(Output, "field-tables"));
                 Sink.Info("sr.field_build_s", build.Seconds);
-                renderer.Bind(build.Field, build.Place(), build.Noise, build.Ceiling);
+                // split check rev 2 R1: the game's piece path, not RunAll's whole-level copies - the host's start (BindSteps) run one piece per
+                // RunFrame(0) (h 0.13: row copies at dstY > 0, several copies per level, partial slice stacks), PiecesPerFrame of them per Unity
+                // frame, so pooled staging textures are written again after a queued CopyTexture within and across frames (the L3 hazard)
+                var s = new StagedStart { Costs = new UploadCostModel() };
+                renderer.BindSteps(s, build.Field, build.Place(), build.Noise, build.Ceiling);
+                while (!s.Done)
+                {
+                    for (int i = 0; i < PiecesPerFrame && !s.Done; i++) s.RunFrame(0.0, null);
+                    frames++;
+                    yield return null;
+                }
                 ScaleSheet sheet = ScaleSheet.ForHomeBody(S0FieldQueryCostScene.HomeRadiusM, S0FieldQueryCostScene.HomeSiderealDayS, true, true,
                     S0FieldQueryCostScene.HomeSurfacePressureKpa, ScaleSheet.ProductVariant);
                 TerrainRaster raster = P20SceneCommon.Raster(sheet);
-                Sink.Info("sr.raster_loaded", raster != null && raster.HEff != null ? 1 : 0);
-                if (raster != null && raster.Heights != null && raster.HEff != null)
+                rasterLoaded = raster != null && raster.Heights != null && raster.HEff != null;
+                Sink.Info("sr.raster_loaded", rasterLoaded ? 1 : 0);
+                if (rasterLoaded)
                 {
                     FieldTerrainChain g = FieldTerrainChain.FromRasters(L0Cube.N, raster.Heights, raster.HEff, raster.Ocean);
-                    var s = new StagedStart();
-                    FieldChainBinding.StageTerrain(g, s, keep, t => { });
-                    s.RunAll();
+                    var t = new StagedStart { Costs = new UploadCostModel() };
+                    FieldChainBinding.StageTerrain(g, t, keep, x => { });
+                    while (!t.Done)
+                    {
+                        for (int i = 0; i < PiecesPerFrame && !t.Done; i++) t.RunFrame(0.0, null);
+                        frames++;
+                        yield return null;
+                    }
                 }
             }
             finally
             {
                 StagedTextures.Witness = null;
             }
-            Sink.Info("sr.textures", seen.Count);
+            Sink.Info("sr.start_frames", frames);
+            Sink.Info("sr.staging_made", StagedTextures.StagingMade);
+            Sink.Info("sr.staging_reused", StagedTextures.StagingReused);
+            // split check rev 2 R6: the scene cannot pass checking nothing (CanStage false or no witness: no differ rows)
+            Sink.AtLeast("sr.textures", seen.Count, rasterLoaded ? 7 : 6);
             var table = new List<string> { "texture | level | size | bytes | differing bytes | first differing byte" };
             foreach (StagedTextures.Staged w in seen)
             {

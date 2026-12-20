@@ -59,7 +59,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             slots.Clear();
         }
 
-        // rows: the cached textures, their bytes (all levels), the hits since the session started
+        // rows (S0Probe vram.session_cache_*, split check rev 2 R3): the cached textures, their bytes (all levels), the hits since the
+        // session started
         internal static int Count { get { return slots.Count; } }
         internal static int Hits { get; private set; }
 

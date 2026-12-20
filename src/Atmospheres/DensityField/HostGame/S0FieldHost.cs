@@ -413,7 +413,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (renderer != null) renderer.Dispose();
             renderer = null;
             FieldGpuObjects = 0;
-            FieldGpuBytes = 0;
+            FieldGpuBytes = FieldSharedBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
             LastPasses = new string[0];
@@ -1320,6 +1320,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // a release until the next body's renderer draws)
         internal static int FieldGpuObjects { get; private set; }
         internal static long FieldGpuBytes { get; private set; }
+        // GF-BUGS-4 split check rev 2 R3: the session-cached part of FieldGpuBytes (FieldHostRenderer.SharedBytes; 0 with FieldGpuBytes), and
+        // the session cache's bytes NOT in FieldGpuBytes (all of it during a BodyOff stay or before the home renderer draws again: ~108 MB)
+        internal static long FieldSharedBytes { get; private set; }
+        internal static long SessionCacheOutsideBytes { get { return Math.Max(0L, BindTextureCache.Bytes - FieldSharedBytes); } }
         // gf-pkg-5 item 1: the march pixels MarchWrite zeroed for a NaN colour or opacity since the last reset (ResetNanWanted), the largest
         // per frame and the frames read back
         internal static volatile bool ResetNanWanted;
@@ -1715,7 +1719,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     renderer = null;
                     // code check F5: the GPU rows follow the release
                     FieldGpuObjects = 0;
-                    FieldGpuBytes = 0;
+                    FieldGpuBytes = FieldSharedBytes = 0;
                     AccumulatedColour = null;
                     MarchColourLattice = MarchStatsLattice = null;
                     if (phase == Phase.Running) phase = Phase.Binding;
@@ -2063,7 +2067,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF-BUGS-4 split check L1: a failure starts the next bind from fresh textures
             FieldHostRenderer.ReleaseSessionCache();
             FieldGpuObjects = 0;
-            FieldGpuBytes = 0;
+            FieldGpuBytes = FieldSharedBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
             Say("FAILED: " + why);
@@ -2216,6 +2220,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // rebuilds the targets on a cell change, so a read before it reports the previous cell's sizes)
                 FieldGpuObjects = renderer.GpuObjects;
                 FieldGpuBytes = renderer.GpuBytes;
+                FieldSharedBytes = renderer.SharedBytes;
                 if (FieldHostPlan.TouchesScreen(LastPasses))
                 {
                     DrawCount++;
@@ -2374,7 +2379,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             renderer = null;
             FieldHostRenderer.ReleaseSessionCache();
             FieldGpuObjects = 0;
-            FieldGpuBytes = 0;
+            FieldGpuBytes = FieldSharedBytes = 0;
         }
     }
 }

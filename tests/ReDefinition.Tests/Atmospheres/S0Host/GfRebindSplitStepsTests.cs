@@ -272,7 +272,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             // a further start in the tick (firstAlways false) takes units only within the budget; the first start always one
             var clock = new double[1];
             var ranges = new List<int[]>();
-            var s = new StagedStart { NowMs = () => clock[0] };
+            var s = new StagedStart { NowMs = () => clock[0], Costs = new UploadCostModel() };
             s.AddUnits("u", 10, StagedUpload.UnitMb, (a, c) =>
             {
                 clock[0] += StagedStart.StepBaseMs + c * u;
@@ -385,14 +385,14 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             m.Estimate("g", u0, out f, out u);
             Assert.AreEqual(StagedStart.StepBaseMs, f, 1e-12, "no runs: the static estimate");
             Assert.AreEqual(u0, u, 1e-12);
-            // varied counts: fixed 0.2 ms (a native create per piece, F5's worry), 0.03 ms per unit
+            // varied counts: fixed 0.2 ms (a native create per piece, F5's worry), 0.1 ms per unit (above the static 0.0625: R4 learns upward only)
             for (int i = 0; i < 60; i++)
             {
                 int n = 1 + i % 7;
-                m.Observe("g", u0, n, 0.2 + 0.03 * n);
+                m.Observe("g", u0, n, 0.2 + 0.1 * n);
             }
             m.Estimate("g", u0, out f, out u);
-            Assert.AreEqual(0.03, u, 1e-6);
+            Assert.AreEqual(0.1, u, 1e-6);
             Assert.AreEqual(0.2, f, 1e-6);
             Assert.AreEqual(0, StagedStart.UnitsThatFit(0.13, f, u, 100), "a run that costs more than h fits nowhere: only a start's owed first run takes one");
             // one count only (h 0.13: one piece per frame): the per-unit ms stays static, the fixed part takes the measured rest
@@ -401,11 +401,14 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             one.Estimate("g", u0, out f, out u);
             Assert.AreEqual(u0, u, 1e-12);
             Assert.AreEqual(0.3, f + u, 1e-9, "the measured one-piece run");
-            // bounds: per unit within [0.25, 4] x static, fixed within [0, 1] ms
+            // bounds: per unit within [1, 4] x static (split check rev 2 R4: never below the static rate until k20b frame ms show it safe),
+            // fixed within [0, 1] ms
+            Assert.AreEqual(1.0, UploadCostModel.UnitFactorMin, "R4: the learned per-unit ms never goes below the static rate");
             var cheap = new UploadCostModel();
             for (int i = 0; i < 60; i++) cheap.Observe("g", u0, 1 + i % 9, 0.001 * (1 + i % 9));
             cheap.Estimate("g", u0, out f, out u);
             Assert.AreEqual(UploadCostModel.UnitFactorMin * u0, u, 1e-12);
+            Assert.AreEqual(u0, u, 1e-12);
             Assert.AreEqual(0.0, f, 1e-12);
             var dear = new UploadCostModel();
             for (int i = 0; i < 200; i++) dear.Observe("g", u0, 1 + i % 9, 5.0 + 2.0 * (1 + i % 9));
@@ -423,6 +426,23 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.IsTrue(f < f0 + 0.1);
             // groups are separate
             Assert.AreEqual(0, calm.Runs("other"));
+        }
+
+        // split check rev 2 R5: RunAll (the player's binds, the capture replay) does not feed the cost model; framed runs do
+        [TestMethod]
+        public void RunAllDoesNotFeedTheCostModel()
+        {
+            var clock = new double[1];
+            var costs = new UploadCostModel();
+            var all = new StagedStart { NowMs = () => clock[0], Costs = costs };
+            all.AddUnits("r5_upload#0", 700, StagedUpload.UnitMb, (a, c) => clock[0] += 0.01 * c);
+            all.RunAll();
+            Assert.IsTrue(all.Done);
+            Assert.AreEqual(0, costs.Runs("r5_upload"), "RunAll observed nothing");
+            var framed = new StagedStart { NowMs = () => clock[0], Costs = costs };
+            framed.AddUnits("r5_upload#1", 3, StagedUpload.UnitMb, (a, c) => clock[0] += 0.1 * c);
+            while (!framed.Done) framed.RunFrame(0.0, null);
+            Assert.AreEqual(3, costs.Runs("r5_upload"), "each framed run observed once");
         }
 
         // F5 / L3 in the scheduler: runs cheaper or dearer than the static estimate are learned; once learned no run goes above h (except a

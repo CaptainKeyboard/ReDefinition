@@ -754,8 +754,26 @@ namespace ReDefinition.Atmospheres
             Emit(p + "vram.chain_mb", S0FieldHost.ChainVramMb);
             Emit(p + "vram.terrain_chain_mb", S0FieldHost.TerrainChainVramMb);
             Emit(p + "vram.renderer_mb", S0FieldHost.FieldGpuBytes / 1048576.0);
+            // GF-BUGS-4 split check rev 2 R3: the session cache (its part in the renderer's rows and the rest outside them, e.g. a BodyOff
+            // stay) and the staging pool; the total counts the renderer, the cache's rest and the pool once each
+            double cacheOutsideMb = S0FieldHost.SessionCacheOutsideBytes / 1048576.0, poolMb = StagedTextures.PoolBytes / 1048576.0;
+            SessionCacheRows(p + "vram.");
             Emit(p + "vram.weather_total_mb", S0FieldHost.GeneratorVramMb + S0FieldHost.WarpTierVramMb + S0FieldHost.ChainVramMb
-                                             + S0FieldHost.TerrainChainVramMb + S0FieldHost.FieldGpuBytes / 1048576.0);
+                                             + S0FieldHost.TerrainChainVramMb + S0FieldHost.FieldGpuBytes / 1048576.0 + cacheOutsideMb + poolMb);
+        }
+
+        // the session cache's and the staging pool's rows (split check rev 2 R3)
+        internal void SessionCacheRows(string q)
+        {
+            Emit(q + "session_cache_mb", BindTextureCache.Bytes / 1048576.0);
+            Emit(q + "session_cache_in_renderer_mb", S0FieldHost.FieldSharedBytes / 1048576.0);
+            Emit(q + "session_cache_outside_mb", S0FieldHost.SessionCacheOutsideBytes / 1048576.0);
+            Emit(q + "session_cache_count", BindTextureCache.Count);
+            Emit(q + "session_cache_hits", BindTextureCache.Hits);
+            Emit(q + "staging_pool_mb", StagedTextures.PoolBytes / 1048576.0);
+            Emit(q + "staging_pool_count", StagedTextures.PoolCount);
+            Emit(q + "staging_made", StagedTextures.StagingMade);
+            Emit(q + "staging_reused", StagedTextures.StagingReused);
         }
 
         // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast), the wait until it is

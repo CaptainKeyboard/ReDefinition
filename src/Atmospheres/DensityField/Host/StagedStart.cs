@@ -95,8 +95,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // Runs this frame's steps within budgetMs (the first pending step always when firstAlways: the start always moves on; false - another
         // start already ran a step this tick, GF-BUGS-4 check F8 - a step runs only when its estimate fits). Records each step's ms in log
         // (may be null). Returns the ms spent (0 when nothing ran). A step that throws stops the start there (the exception reaches the
-        // caller; the step stays pending). A divisible step's runs feed Costs (fixed + per unit, split check F5).
-        internal double RunFrame(double budgetMs, StartLog log, bool firstAlways = true)
+        // caller; the step stays pending). A divisible step's runs feed Costs (fixed + per unit, split check F5) when observe is set (split
+        // check rev 2 R5: RunAll's whole-level runs - the player, the capture replay - are no evidence for the game's frame runs).
+        internal double RunFrame(double budgetMs, StartLog log, bool firstAlways = true, bool observe = true)
         {
             if (Done) return 0.0;
             double t0 = NowMs(), spent = 0.0;
@@ -137,7 +138,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     next++;
                 }
                 double ms = NowMs() - s0;
-                if (it.RunUnits != null) Costs.Observe(it.Group, it.UnitMs, count, ms);
+                if (it.RunUnits != null && observe) Costs.Observe(it.Group, it.UnitMs, count, ms);
                 Progress++;
                 ran = true;
                 if (log != null) log.Record(it.Name, ms);
@@ -162,10 +163,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return spent;
         }
 
-        // runs every step now (the synchronous path: the player's scenes, tests)
+        // runs every step now (the synchronous path: the player's scenes, the capture replay, tests); its runs do not feed Costs (R5)
         internal void RunAll()
         {
-            while (!Done) RunFrame(double.PositiveInfinity, null);
+            while (!Done) RunFrame(double.PositiveInfinity, null, true, false);
         }
     }
 
@@ -178,9 +179,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // Main-thread ms only (the GPU's copy time is not seen here).
     internal sealed class UploadCostModel
     {
-        // [CLAUDE] bounds and memory of the fit: a factor 4 either way of the k20b rate (1 ms per MB), at most 1 ms fixed per run, a run's
-        // weight halves after ~35 runs, at least 8 runs before the fit is used, a run above 4 x its estimate is cut there
-        internal const double UnitFactorMin = 0.25, UnitFactorMax = 4.0, FixedMsMax = 1.0, Decay = 0.98, OutlierFactor = 4.0;
+        // [CLAUDE] bounds and memory of the fit: per unit 1 to 4 x the k20b rate (1 ms per MB), at most 1 ms fixed per run, a run's weight
+        // halves after ~35 runs, at least 8 runs before the fit is used, a run above 4 x its estimate is cut there. Split check rev 2 R4: the
+        // floor is 1.0 x static (learn upward only) - the model sees main-thread ms only, not the render thread's driver upload or the GPU
+        // copy; lowering it is a lever to measure first (k20b frame-ms rows at the heaviest pose staying within h with the learned rate).
+        internal const double UnitFactorMin = 1.0, UnitFactorMax = 4.0, FixedMsMax = 1.0, Decay = 0.98, OutlierFactor = 4.0;
         internal const int MinRuns = 8;
 
         // the game's model (StagedStart's default); tests make their own

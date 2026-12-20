@@ -747,6 +747,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
         }
 
+        // split check rev 2 R3: the part of GpuBytes held by the session cache (BindTextureCache); the probe counts the cache's rest beside
+        // the renderer so no texture is counted twice
+        internal long SharedBytes
+        {
+            get
+            {
+                long b = 0;
+                foreach (Texture t in shared)
+                    if (t != null) b += TextureBytes(t);
+                return b;
+            }
+        }
+
         // a texture's bytes over its mip levels (array slices and 3D depth included; a 3D level halves its depth, an array keeps it)
         internal static long TextureBytes(Texture t)
         {

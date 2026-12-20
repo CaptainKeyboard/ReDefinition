@@ -96,6 +96,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static long StagingMade { get; private set; }
         internal static long StagingReused { get; private set; }
         internal static int PoolCount { get { return pool.Count; } }
+        // the pooled staging textures' bytes (GPU; each holds the same again as its CPU copy). S0Probe rows (split check rev 2 R3)
+        internal static long PoolBytes { get { return poolBytes; } }
 
         private static Staging Acquire(TextureDimension dim, TextureFormat f, int w, int h, int n, int texelBytes)
         {

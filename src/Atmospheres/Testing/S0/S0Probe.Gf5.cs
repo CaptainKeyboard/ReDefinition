@@ -164,6 +164,8 @@ namespace ReDefinition.Atmospheres
             Emit(q + "gpu_objects", S0FieldHost.FieldGpuObjects);
             Emit(q + "gpu_bytes", S0FieldHost.FieldGpuBytes);
             Emit(q + "gpu_mb", S0FieldHost.FieldGpuBytes / 1048576.0);
+            // split check rev 2 R3: the session cache held over another body (outside gpu_bytes) and the staging pool
+            SessionCacheRows(q);
             Emit(q + "texture_memory_mb", TextureMemoryMb());
         }
 
