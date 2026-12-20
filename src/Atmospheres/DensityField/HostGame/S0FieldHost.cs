@@ -1390,6 +1390,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             tickWatch.Restart();
             Step();
+            double tStep = tickWatch.Elapsed.TotalMilliseconds;
             Running = enabled && phase == Phase.Running;
             if (Running)
             {
@@ -1397,10 +1398,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 producerBudgetMs = ChainBudgetMs();
                 generatorSpentMs = 0.0;
                 RunGenerator();
+                double tGen = tickWatch.Elapsed.TotalMilliseconds;
                 RunChart();
+                double tChart = tickWatch.Elapsed.TotalMilliseconds;
                 RunChain();
+                double tChain = tickWatch.Elapsed.TotalMilliseconds;
                 PublishInput();
+                // D-GF-41: the longest frame per part (the 310 ms host frame of k20b 162246 left after the tables moved off the thread)
+                TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
+                TickPartMaxMs[1] = Math.Max(TickPartMaxMs[1], tGen - tStep);
+                TickPartMaxMs[2] = Math.Max(TickPartMaxMs[2], tChart - tGen);
+                TickPartMaxMs[3] = Math.Max(TickPartMaxMs[3], tChain - tChart);
             }
+            else TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
             BufferAttached = renderer != null && renderer.Attached;
             // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
             // CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
@@ -1417,6 +1427,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double TickMsTotal { get; private set; }
         internal static long TickFrames { get; private set; }
         internal static double TickMsMax { get; private set; }
+        // the longest main-thread ms per part of Tick: step (build phases, binds), generator, chart, chain (with the terrain chain)
+        internal static readonly double[] TickPartMaxMs = new double[4];
+        internal static readonly string[] TickPartNames = { "step", "generator", "chart", "chain" };
 
         private void Step()
         {

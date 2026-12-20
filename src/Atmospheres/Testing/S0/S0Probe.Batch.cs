@@ -485,6 +485,16 @@ namespace ReDefinition.Atmospheres
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
             foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
+            // D-GF-40 (k20m): after a warp pass, wait until the field reads the generator again (the catch-up after the weather jump)
+            if (cell.CatchUpWaitS > 0.0)
+            {
+                double c0 = Time.realtimeSinceStartup;
+                foreach (ProbeWait w in scenes.WaitFor(() => !S0FieldHost.ChainReadsWarpTier, cell.CatchUpWaitS)) yield return w;
+                Emit(p + "catch_up_s", Time.realtimeSinceStartup - c0);
+                Emit(p + "caught_up", S0FieldHost.ChainReadsWarpTier ? 0.0 : 1.0);
+                MarkDraws();
+                yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            }
             // D-GF-36 map-view bug (k20b 115728: screen opacity .004 flight / .011 map after the warp pass): which side is empty - the
             // generator (source, status, keyframes, the shown weather's lag behind the weather UT, the warp tier still read) or the drawing
             // (PlanetCover's drawable cover from the shown chain under the pixels against the realised opacity, in the flight phases)

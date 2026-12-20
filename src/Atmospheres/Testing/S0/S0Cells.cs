@@ -215,6 +215,8 @@ namespace ReDefinition.Atmospheres
         internal string[] States;
         // WarpPass: the rails rates of this pass (S0Cells.WarpRates or GateWarpRates)
         internal double[] Rates;
+        // MapView after a warp pass (k20m): the longest wait for the field to read the generator again (the catch-up after the weather jump)
+        internal double CatchUpWaitS;
         internal double PlaceLat = double.NaN, PlaceLon, PlaceAltM, PlacePitchDeg, PlaceHeadingDeg;
 
         internal bool Built
@@ -322,12 +324,19 @@ namespace ReDefinition.Atmospheres
             Placed(pre, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
             list.Add(pre);
             list.Add(Warp(WarpRates, "every rate class: R1 50x, R2 100x, W 1000x / 10000x / 100000x"));
-            S0Cell post = Cell("gf4.map_300km", S0CellKind.MapView, null, "GF4", MapViewSeconds, "the map cell after the warp pass (as k20b)");
+            // D-GF-40: after the pass the cell waits (<= CatchUpWaitSeconds) until the field reads the generator again and records the time
+            S0Cell post = Cell("gf4.map_300km", S0CellKind.MapView, null, "GF4", MapViewSeconds + CatchUpWaitSeconds,
+                "the map cell after the warp pass, after the generator's catch-up");
+            post.CatchUpWaitS = CatchUpWaitSeconds;
             Placed(post, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
             list.Add(post);
             list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
             return list;
         }
+
+        // [CLAUDE] D-GF-40: the bound of k20m's wait for the generator after the warp pass (a cold bracket after the ~1e6 s weather jump; the
+        // start's own cold bracket took 15-21 s, k20b 162246 read 4 keyframes ~20 s after the pass)
+        internal const double CatchUpWaitSeconds = 90.0;
 
         // the host's cold build bound (S0Probe.HostBuildTimeoutS: ~255 s calibration + bakes with margin)
         internal const double ColdHostBuildSeconds = 420.0;
