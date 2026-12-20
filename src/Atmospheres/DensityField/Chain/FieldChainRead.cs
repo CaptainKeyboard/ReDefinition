@@ -342,15 +342,17 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // ---------------------------------------------------------------- the cell's bounds (twin FieldChainBound)
 
         // hi / lo the covers' max / min per type, dLo / dHi the deltas' over the texels with amount > 0 (+-infinity where none), edgeM the
-        // ball the sample can move in, l0 / l1 the levels: every level floor(lambda(wF)) .. ceil(lambda(wFar)), four texels each.
+        // ball the sample can move in, l0 / l1 the levels: every level the read can touch, floor(ReadLevel(lambda(wF))) ..
+        // ceil(ReadLevel(lambda(wFar))) (ReadLevel is monotonic; gf-overcast: was floor .. ceil of lambda, one level more outside the band),
+        // four texels each.
         internal void Bound(float x, float y, float wF, float wFar, float[] hi, float[] lo, float[] dLo, float[] dHi, out float edgeM, out int l0,
             out int l1)
         {
             float u, v;
             int face;
             Uvw(x, y, out u, out v, out face);
-            l0 = (int)Math.Floor(Lambda(wF));
-            l1 = (int)Math.Ceiling(Lambda(wFar));
+            l0 = (int)Math.Floor(ReadLevel(Lambda(wF)));
+            l1 = (int)Math.Ceiling(ReadLevel(Lambda(wFar)));
             for (int t = 0; t < 2; t++)
             {
                 hi[t] = 0f;
