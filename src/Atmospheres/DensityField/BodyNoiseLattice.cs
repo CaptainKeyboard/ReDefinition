@@ -29,7 +29,9 @@ namespace ReDefinition.Atmospheres.DensityField
     // on the canonical face: every triangle's three phases ~1/3 apart, so sum sin^2 = 3/2 up to the jitter); its age a_v = frac(phi -
     // t0_v / tau) with phi = (UT mod tau) / tau reduced in DOUBLE on the CPU (PhaseOfUt), so the result is a pure function of (place, UT):
     // no accumulator, no camera or warp history. The read is displaced by u_v a_v tau (u_v the wind projected into the vertex frame) and
-    // weighted by sin(pi a_v); the variance-preserving renormalisation follows.
+    // weighted by sin(pi a_v); the variance-preserving renormalisation follows. Method: phased regeneration of advected texture (Fabrice
+    // Neyret, "Advected Textures", SCA 2003) with the variance-preserving blend of Heitz and Neyret 2018; the vertex hash is pcg3d (Mark
+    // Jarzynski, Marc Olano, "Hash Functions for GPU Rendering", JCGT 9(3), 2020).
     internal static class BodyNoiseLattice
     {
         internal const int Faces = 6;
