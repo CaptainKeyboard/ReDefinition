@@ -8,7 +8,6 @@
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.i1_wait.chain_bound", "equals": 1, "note": "GPF-1: the field draws the chain" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.i1_wait.lift_max_m", "note": "record (GPF-1 item 4): the front's largest lift (m)" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.i1_wait.chain_spread_m", "note": "record (D-GF-28): the front's types' offset spread S (m; the lift pass's G channel)" },
-    { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.i1_wait.light_spread_m", "note": "record (D-GF-28): the light volume's z range widened by S (rounded up to 250 m; before GPF-1 the CPU vertical map's per-chart spread)" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.pose.V5_stub_nadir.fps", "min": 50, "note": "50 fps floor (D-FPS-8) (memory fps-48-always-ours; FIELD-I1-CHECK M1)" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.pose.orbit_slant.fps", "min": 50, "note": "50 fps floor (D-FPS-8)" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.pose.limb.fps", "min": 50, "note": "50 fps floor (D-FPS-8)" },

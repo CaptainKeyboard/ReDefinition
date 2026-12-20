@@ -505,9 +505,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private Texture2DArray terrainTex;
         internal static string TerrainChainStatus { get; private set; } = "off";
         internal static float LiftMaxM { get; private set; }
-        // D-GF-28: the front's types' offset spread S (m) and the light volume's widening applied (m, rounded up)
+        // D-GF-28: the front's types' offset spread S (m; a row since D-GF-30)
         internal static float ChainSpreadM { get; private set; }
-        internal static float LightSpreadAppliedM { get; private set; }
 
         private void RunTerrainChain()
         {
@@ -560,10 +559,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (renderer != null)
             {
                 renderer.SetTerrainChain(terrainTex, chain.Gpu.Ready && terrainTex != null ? chain.Gpu.Lift : null, chain.Gpu.LiftMaxM, BlendDepthM());
-                // D-GF-28: the light volume's z range widens by the front's types' offset spread (the lift pass computes it; no lift pass
-                // without a terrain raster: the flat field keeps the stub's range)
-                if (chain.Gpu.Lift != null) renderer.SetLightSpread(chain.Gpu.SpreadMaxM);
-                LightSpreadAppliedM = renderer.LightSpreadM;
+                // D-GF-30: the light volume keeps the stub's z range (the global spread S widened it by ~2 x 2.2 km and darkened the coarse
+                // cascades: k20 K-S0-20261220-020133 flight_20km_overcast); S stays a row
             }
         }
 

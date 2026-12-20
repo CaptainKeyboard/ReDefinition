@@ -735,10 +735,9 @@ namespace ReDefinition.Atmospheres
             Emit(p + "chain_bakes", S0FieldHost.ChainBakes);
             Row(p + "chain_status", S0FieldHost.ChainStatus ?? "");
             Row(p + "terrain_chain_status", S0FieldHost.TerrainChainStatus ?? "");
-            // D-GF-28: the front's largest lift, its types' offset spread S and the light volume's widening by it (m)
+            // D-GF-28: the front's largest lift and its types' offset spread S (m)
             Emit(p + "lift_max_m", S0FieldHost.LiftMaxM);
             Emit(p + "chain_spread_m", S0FieldHost.ChainSpreadM);
-            Emit(p + "light_spread_m", S0FieldHost.LightSpreadAppliedM);
             bool reached = scenes.Waited;
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in Picture(p, reached ? "generator" : "no_weather")) yield return w;

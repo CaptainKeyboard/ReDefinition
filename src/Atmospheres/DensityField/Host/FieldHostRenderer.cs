@@ -586,24 +586,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             blendDepthM = hb;
         }
 
-        // GPF-1 (D-GF-28) THE LIGHT VOLUME'S Z RANGE FROM THE CHAIN: the types' offset spread S of the front (FieldChainGpu.SpreadMaxM)
-        // widens the range (FieldLightVolume.ShellRange); rounded up to LightSpreadStepM and changed only when it grows or falls by two steps
-        // (each change re-lays the volume, as a weather change did before GPF-1)
-        internal const float LightSpreadStepM = 250f;
-        private float lightSpread;
-        internal float LightSpreadM { get { return lightSpread; } }
-
-        internal void SetLightSpread(float spreadM)
-        {
-            if (field == null || float.IsNaN(spreadM)) return;
-            float s = (float)Math.Ceiling(Math.Max(0f, spreadM) / LightSpreadStepM) * LightSpreadStepM;
-            if (!(s > lightSpread || s < lightSpread - 2f * LightSpreadStepM)) return;
-            lightSpread = s;
-            FieldLightVolume.ShellRange(field, s, out zBase, out zTop);
-            cs.SetVector("_FsLvZ", new Vector4(zBase, zTop, FieldLightVolume.FadeVoxels, FieldLightVolume.StoreK));
-            lay.RequestRelay();
-        }
-
         internal bool ChainBound { get { return chainBoundCover != null && !ReferenceEquals(chainBoundCover, chainStandIn); } }
 
         private void ChainFrame()
@@ -877,7 +859,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             foreach (int k in MarchKernels) cs.SetTexture(k, "_FsLv", volumes[0]);
             cs.SetTexture(kFill, "_FsLvOut", volumes[0]);
-            FieldLightVolume.ShellRange(f, lightSpread, out zBase, out zTop);
+            FieldLightVolume.ShellRange(f, out zBase, out zTop);
             lay.Reset();
             cs.SetVector("_FsLvGrid", new Vector4(FieldLightVolume.VoxelM0, FieldLightVolume.Cascades, FieldLightVolume.GridN, FieldLightVolume.GridNz));
             cs.SetVector("_FsLvZ", new Vector4(zBase, zTop, FieldLightVolume.FadeVoxels, FieldLightVolume.StoreK));
