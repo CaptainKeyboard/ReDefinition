@@ -259,12 +259,14 @@ namespace ReDefinition.Atmospheres
         // chart are retired with the cube (the chain has no chart edge).
         private const double PlanetDiscShare = 0.98;
 
-        private IEnumerable<ProbeWait> PlanetCover(string q)
+        private IEnumerable<ProbeWait> PlanetCover(string q, Camera mapCam = null)
         {
             // GF-PKG-4 item 1: the lift the shell-wide bound reaches above the flat top (the cause fix: it was 0, the flat top)
             Emit(q + "planet.wide_bound_lift_m", S0FieldHost.WideBoundLiftM);
             RenderTexture rt = S0FieldHost.AccumulatedColour;
-            Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            // D-GF-43: the map phase reads with the map's own camera (the renderer is attached to it); its rays are built in scaled space
+            // and their origin taken back to world metres below, as the host's pose does (GameGlobals.ScaledToWorld)
+            Camera cam = mapCam != null ? mapCam : FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
             CelestialBody body = GameGlobals.HomeBody;
             double mean = double.NaN, share = double.NaN;
             int pixels = 0;
@@ -294,9 +296,12 @@ namespace ReDefinition.Atmospheres
             }
             if (rt != null && cam != null && body != null)
             {
-                Vector3 c = cam.WorldToScreenPoint(body.position);
-                double dist = Vector3d.Distance(body.position, cam.transform.position);
-                double ang = System.Math.Asin(System.Math.Min(1.0, body.Radius / dist));
+                // the body in the camera's own space (scaled space for the map camera)
+                Vector3d bodyCam = mapCam != null ? ScaledSpace.LocalToScaledSpace(body.position) : body.position;
+                double radiusCam = mapCam != null ? body.Radius / GameGlobals.ScaledFactor : body.Radius;
+                Vector3 c = cam.WorldToScreenPoint(bodyCam);
+                double dist = Vector3d.Distance(bodyCam, cam.transform.position);
+                double ang = System.Math.Asin(System.Math.Min(1.0, radiusCam / dist));
                 double rPx = System.Math.Tan(ang) / System.Math.Tan(0.5 * cam.fieldOfView * System.Math.PI / 180.0) * 0.5 * cam.pixelHeight * PlanetDiscShare;
                 double sx = rt.width / (double)System.Math.Max(1, cam.pixelWidth), sy = rt.height / (double)System.Math.Max(1, cam.pixelHeight);
                 UnityEngine.Rendering.AsyncGPUReadbackRequest req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt);
@@ -343,7 +348,9 @@ namespace ReDefinition.Atmospheres
                             if (chain0 != null && (x & 1) == 0 && (y & 1) == 0)
                             {
                                 Ray ray = cam.ScreenPointToRay(new Vector3((float)((x + 0.5) / sx), (float)((y + 0.5) / sy), 0f));
-                                Vector3d o = new Vector3d(ray.origin.x, ray.origin.y, ray.origin.z) - body.position;
+                                Vector3d rayOrigin = new Vector3d(ray.origin.x, ray.origin.y, ray.origin.z);
+                                if (mapCam != null) rayOrigin = GameGlobals.ScaledToWorld(ray.origin);
+                                Vector3d o = rayOrigin - body.position;
                                 Vector3d d = new Vector3d(ray.direction.x, ray.direction.y, ray.direction.z).normalized;
                                 double rr = body.Radius + S0FieldHost.LayerMidM, bq = Vector3d.Dot(o, d), cq = o.sqrMagnitude - rr * rr, disc2 = bq * bq - cq;
                                 if (disc2 >= 0.0)
@@ -548,8 +555,9 @@ namespace ReDefinition.Atmospheres
                     foreach (ProbeWait w in ScreenOpacity(holder)) yield return w;
                     opacity[k] = holder[0];
                     Emit(q + "screen_opacity", opacity[k]);
-                    // the data side under the flight camera (PlanetCover reads the flight camera; the map phase has its own camera)
-                    if (k != 1) foreach (ProbeWait w in PlanetCover(q)) yield return w;
+                    // the data side under the camera of the phase (D-GF-43: the map phase with the map's camera): the drawable cover of the
+                    // shown chain under the disc's pixels against the field's realised opacity there
+                    foreach (ProbeWait w in PlanetCover(q, k == 1 ? GameGlobals.MapCamera : null)) yield return w;
                     if (k == 1)
                     {
                         Emit(p + "handover.chart_moves", S0FieldHost.ChartMoves - moves0);
