@@ -282,7 +282,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             float u, v;
             int face;
             r.Uvw(x, y, out u, out v, out face);
-            float lam = r.Lambda(wF);
+            float lam = FieldChainRead.ReadLevel(r.Lambda(wF));
             int l0 = (int)Math.Floor(lam);
             float fl = r.WeightBits > 0 ? WaveletNoiseTile.Quantise(lam - l0, r.WeightBits, r.WeightRound) : lam - l0;
             hEff = 0f;

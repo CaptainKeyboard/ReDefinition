@@ -287,6 +287,18 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             return (float)Math.Max(0.0, Math.Min(Levels - 1, l));
         }
 
+        // D-GF-34 BRILINEAR READ (DESIGN-GPU-FIELD risk 2 lever "brilinear band"): the sample reads ONE level except in a band of
+        // BrilinearBand levels around the half step between two levels, where it blends linearly (the read stays inside floor .. ceil of
+        // lambda, so the bound's levels still hold); at grid L0 512 most samples sat between two levels and paid two fetches per texture
+        internal const float BrilinearBand = 0.25f;
+
+        internal static float ReadLevel(float lam)
+        {
+            float f = (float)Math.Floor(lam);
+            float t = (lam - f - 0.5f) / BrilinearBand + 0.5f;
+            return f + (t < 0f ? 0f : (t > 1f ? 1f : t));
+        }
+
         // ---------------------------------------------------------------- the read
 
         // Cu cover, deck cover, delta_0, delta_1 at chart (x, y) and footprint wF (twin FieldWeather)
@@ -295,7 +307,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             float u, v;
             int face;
             Uvw(x, y, out u, out v, out face);
-            float lam = Lambda(wF);
+            float lam = ReadLevel(Lambda(wF));
             int l0 = (int)Math.Floor(lam);
             float fl = WeightBits > 0 ? WaveletNoiseTile.Quantise(lam - l0, WeightBits, WeightRound) : lam - l0;
             float c0 = 0f, c1 = 0f, h0 = 0f, h1 = 0f;

@@ -100,8 +100,11 @@ namespace ReDefinition.Atmospheres
         // covers within PositionTolerance and the texels agree. Not measured (valid 0) when the front's keyframes left the source's slots.
         internal const double PositionTolerance = 2.0 / 255.0 + 0.02;
 
-        // [CLAUDE] a swap during the readback (a front every ~31 s at 1x) spoils one try: up to PositionTries (k20 59fcaa5f: eq90e)
-        private const int PositionTries = 3;
+        // [CLAUDE] a swap during the readback (a front every ~31 s at 1x) spoils one try: up to PositionTries (k20 59fcaa5f: eq90e).
+        // D-GF-33: at grid L0 512 the 1x window is 15.3 s and the readback 4x larger; the first cell after the overcast force (its rebakes)
+        // spoiled all three tries (k20 20261220-101040 stub_overcast; the other 7 cells within 5e-4): 6 tries, a second apart
+        private const int PositionTries = 6;
+        private const double PositionRetrySeconds = 1.0;
         private bool positionDone;
 
         private IEnumerable<ProbeWait> PositionRows(string p)
@@ -111,6 +114,7 @@ namespace ReDefinition.Atmospheres
                 positionDone = false;
                 foreach (ProbeWait w in PositionTry(p, k == PositionTries - 1)) yield return w;
                 if (positionDone) yield break;
+                yield return ProbeWait.Seconds(PositionRetrySeconds);
             }
         }
 

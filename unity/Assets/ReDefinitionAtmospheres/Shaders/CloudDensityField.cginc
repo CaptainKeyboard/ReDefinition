@@ -151,6 +151,15 @@ float FieldChainLambda(float wF)
     return clamp(log2(max(wF * _FsChain.w, 1e-6)), 0.0, _FsChain.z - 1.0);
 }
 
+// D-GF-34 the BRILINEAR read level (twin FieldChainRead.ReadLevel): one level except in a band of FS_CHAIN_BRILINEAR_BAND levels
+// around the half step, where the two levels blend; inside floor .. ceil of lambda (the bound's levels hold)
+#define FS_CHAIN_BRILINEAR_BAND 0.25
+float FieldChainReadLevel(float lam)
+{
+    float f = floor(lam);
+    return f + saturate((lam - f - 0.5) / FS_CHAIN_BRILINEAR_BAND + 0.5);
+}
+
 // the weather at chart point xy and footprint wF: Cu cover, deck cover, delta_0, delta_1 (twin FieldChainRead.Sample)
 float4 FieldWeatherAt(float3 uvw, float wF)
 {
@@ -158,7 +167,7 @@ float4 FieldWeatherAt(float3 uvw, float wF)
     [branch]
     if (_FsChain.x > 0.5)
     {
-        float l = FieldChainLambda(wF);
+        float l = FieldChainReadLevel(FieldChainLambda(wF));
         float4 c = _FsChainCover.SampleLevel(fs_trilinear_clamp_sampler, uvw, l);
         // the heights only where a type has an amount (the deltas are 0 elsewhere: the same result without the second read)
         float4 h = 0.0;
@@ -308,7 +317,7 @@ float4 FieldVertAt(float3 uvw, float wF, float2 dl)
     [branch]
     if (_FsTerrainInfo.x > 0.5)
     {
-        v.zw = _FsChainTerrain.SampleLevel(fs_trilinear_clamp_sampler, uvw, FieldChainLambda(wF));
+        v.zw = _FsChainTerrain.SampleLevel(fs_trilinear_clamp_sampler, uvw, FieldChainReadLevel(FieldChainLambda(wF)));
         v.xy = dl;
     }
     return v;
