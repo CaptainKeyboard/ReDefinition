@@ -63,11 +63,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             return Math.Max(MinRows, (int)(ms * 1e6 / Math.Max(NsPerTexel, 1e-3) / Gpu.Size));
         }
 
-        // the frames a whole bake takes at a budget (its readback included)
+        // the frames a whole bake takes at a budget: its dispatches (FieldChainGpu.StepsPerBake, the bands Step cuts) over the dispatches
+        // per frame, and the readback's latency
         internal double FramesPerBake(double budget)
         {
-            double perFrame = (double)DispatchesFor(budget) * Math.Min(RowsFor(budget), Gpu.Size) * Gpu.Size;
-            return Math.Ceiling(Gpu.TexelsPerBake / perFrame) + ReadbackFrames;
+            return Math.Ceiling(Gpu.StepsPerBake(RowsFor(budget)) / (double)DispatchesFor(budget)) + ReadbackFrames;
         }
 
         // One frame's clock: weatherUt the shown UT's target, rate the warp rate (game s per real s), frameRealS the frame's real seconds,

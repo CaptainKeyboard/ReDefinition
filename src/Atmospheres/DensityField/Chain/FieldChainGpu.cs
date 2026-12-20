@@ -195,20 +195,26 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         private bool Lifting { get { return terrain != null; } }
 
         // [CLAUDE] the lift kernel's cost per texel over the bake kernel's: 1.5 measured (field-chain-parity 2026-12-19: 0.79 vs 0.56 ms per
-        // level-0 face) for one state; D-GF-28's union reads two states (18 more loads of 45): 2.2 ESTIMATED until the parity scene's
-        // fc.lift.total_ms measures it
-        internal const double LiftCostRatio = 2.2;
+        // level-0 face, one state); D-GF-28's union (two states) measured 2026-12-20 (gpf1-d28-parity): 0.853 vs 0.586 ms = 1.46
+        internal const double LiftCostRatio = 1.5;
 
-        // the texels of one whole bake, the lift pass's included (the feed's look-ahead)
-        internal double TexelsPerBake
+        // The dispatches (Step calls) of one whole bake at maxRows rows per bake band (the same bands Step cuts: the bake's faces, then every
+        // lift level's faces at least one band each) and the readback's: the feed's look-ahead counts these, not texels (the small levels
+        // cost a band per face whatever their size)
+        internal int StepsPerBake(int maxRows)
         {
-            get
+            long want = Math.Max(Group, ((long)Math.Max(maxRows, 1) + Group - 1) / Group * Group);
+            int steps = Slices * (int)((Size + want - 1) / want);
+            if (Lifting)
             {
-                double t = 6.0 * Size * Size;
-                if (Lifting)
-                    for (int l = 0; l < FieldChainBake.Levels; l++) t += LiftCostRatio * 6.0 * (Size >> l) * (Size >> l);
-                return t;
+                long wantL = Math.Max(Group, (long)(want / LiftCostRatio) / Group * Group);
+                for (int l = 0; l < FieldChainBake.Levels; l++)
+                {
+                    int s = Size >> l;
+                    steps += Slices * (int)((s + wantL - 1) / wantL);
+                }
             }
+            return steps + 1;
         }
 
         // ONE dispatch of the bake: at most maxRows rows (rounded up to the group height) of the current face (int.MaxValue: the rest of the
