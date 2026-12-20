@@ -270,6 +270,7 @@ namespace ReDefinition.Atmospheres
             double innerRe = 0.0, innerN = 0.0;
             // D-GF-28: the drawable cover on the sampled pixels (all / inner ring) and their realised opacity
             double drSum = 0.0, reSum = 0.0, drN = 0.0, innerDr = 0.0, innerRe2 = 0.0, innerN2 = 0.0;
+            double innerCu = 0.0, innerDeck = 0.0, innerSum = 0.0, innerTotal = 0.0;
             ushort[] chain0 = null;
             int chainN = S0FieldHost.ShownChainN;
             RenderTexture chainTex = S0FieldHost.ShownChainCover;
@@ -346,9 +347,10 @@ namespace ReDefinition.Atmospheres
                                 {
                                     Vector3d hit = o + d * (-bq - System.Math.Sqrt(disc2)) + body.position;
                                     Double3 bd = frame.Point(new Double3(hit.x, hit.y, hit.z)).Normalized;
-                                    float cu, deck;
+                                    float cu, deck, total;
                                     // the L0 frame: x lat 0 / lon 0, y the north pole, z lat 0 / lon 90 E = body (X, Z, Y)
-                                    ReDefinition.Atmospheres.DensityField.Chain.FieldChainRead.CoverAt(chain0, chainN, bd.X, bd.Z, bd.Y, out cu, out deck);
+                                    ReDefinition.Atmospheres.DensityField.Chain.FieldChainRead.CoverAt(chain0, chainN, bd.X, bd.Z, bd.Y, out cu, out deck,
+                                        out total);
                                     double u = 1.0 - (1.0 - cu) * (1.0 - deck);
                                     drSum += u;
                                     reSum += a;
@@ -358,6 +360,11 @@ namespace ReDefinition.Atmospheres
                                         innerDr += u;
                                         innerRe2 += a;
                                         innerN2++;
+                                        // D-GF-31 V8 diagnosis: the two covers, their disjoint sum and the generator's total cover
+                                        innerCu += cu;
+                                        innerDeck += deck;
+                                        innerSum += System.Math.Min(1.0, cu + deck);
+                                        innerTotal += total;
                                     }
                                 }
                             }
@@ -383,6 +390,12 @@ namespace ReDefinition.Atmospheres
             Emit(q + "planet.realised_minus_drawable_abs", System.Math.Abs(realisedSampled - drawable));
             Emit(q + "planet.inner.drawable", innerN2 > 0 ? innerDr / innerN2 : double.NaN);
             Emit(q + "planet.inner.realised_minus_drawable_abs", innerN2 > 0 ? System.Math.Abs(innerRe2 - innerDr) / innerN2 : double.NaN);
+            // D-GF-31 V8 diagnosis (records): the inner ring's Cu and deck covers, their disjoint sum min(1, cu + deck) (the union bound when
+            // the two types lie side by side) and the generator's total cover (chain channel z)
+            Emit(q + "planet.inner.cu", innerN2 > 0 ? innerCu / innerN2 : double.NaN);
+            Emit(q + "planet.inner.deck", innerN2 > 0 ? innerDeck / innerN2 : double.NaN);
+            Emit(q + "planet.inner.disjoint_sum", innerN2 > 0 ? innerSum / innerN2 : double.NaN);
+            Emit(q + "planet.inner.total_cover", innerN2 > 0 ? innerTotal / innerN2 : double.NaN);
             // GF-PKG-3 item 1 (diagnosis; states with the march's diagnostic outputs): the march's own lattice samples over the same disc
             // BEFORE the reconstruction (their mean opacity against realised_mean_opacity splits the loss into march and reconstruction),
             // and the march stats of those rays: the share that hit N_max (the remainder integrated in the cap's samples), the mean field

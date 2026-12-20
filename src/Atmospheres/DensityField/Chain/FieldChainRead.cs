@@ -252,13 +252,20 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the read (FieldWeather at lambda 0)
         internal static void CoverAt(ushort[] level0, int n, double dx, double dy, double dz, out float cu, out float deck)
         {
+            float total;
+            CoverAt(level0, n, dx, dy, dz, out cu, out deck, out total);
+        }
+
+        // the same and the generator's total cover (channel z, every genus under the overlap rule; D-GF-31 V8 diagnosis)
+        internal static void CoverAt(ushort[] level0, int n, double dx, double dy, double dz, out float cu, out float deck, out float total)
+        {
             float u, v;
             int face;
             DirUvw(n, (float)dx, (float)dy, (float)dz, out u, out v, out face);
             int s = FieldChainBake.Size(n);
             float gx = u * s - 0.5f, gy = v * s - 0.5f;
             int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy);
-            float fx = gx - i0, fy = gy - j0, c0 = 0f, c1 = 0f;
+            float fx = gx - i0, fy = gy - j0, c0 = 0f, c1 = 0f, c2 = 0f;
             for (int dj = 0; dj < 2; dj++)
             for (int di = 0; di < 2; di++)
             {
@@ -267,9 +274,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 int k = ((face * s + j) * s + i) * 4;
                 c0 += w * HalfPrecision.FromBits(level0[k]);
                 c1 += w * HalfPrecision.FromBits(level0[k + 1]);
+                c2 += w * HalfPrecision.FromBits(level0[k + 2]);
             }
             cu = Cut(Clamp01(c0));
             deck = Cut(Clamp01(c1));
+            total = Clamp01(c2);
         }
 
         internal float Lambda(float wF)
