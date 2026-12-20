@@ -1428,8 +1428,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         public void Tick(float dt)
         {
             tickWatch.Restart();
+            Phase phaseBefore = phase;
             Step();
             double tStep = tickWatch.Elapsed.TotalMilliseconds;
+            // D-GF-41: which build phase holds the longest step frame
+            if (tStep > TickPartMaxMs[0]) StepMaxPhase = phaseBefore + " -> " + phase;
             Running = enabled && phase == Phase.Running;
             if (Running)
             {
@@ -1469,6 +1472,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the longest main-thread ms per part of Tick: step (build phases, binds), generator, chart, chain (with the terrain chain)
         internal static readonly double[] TickPartMaxMs = new double[4];
         internal static readonly string[] TickPartNames = { "step", "generator", "chart", "chain" };
+        // the build phase (before -> after) of the longest step frame
+        internal static string StepMaxPhase { get; private set; } = "";
 
         private void Step()
         {
@@ -1639,6 +1644,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // D-GF-41: the generator's and the warp tier's lat/lon tables on pool threads now, off the main thread's generator start
             WarpTierGrid.Prewarm(L0Cube.N);
             WarpTierGrid.Prewarm(WarpTierGrid.DefaultN);
+            RdfGrid.PrewarmNodeArrivalTable();
             worker = new Thread(() =>
             {
                 try
