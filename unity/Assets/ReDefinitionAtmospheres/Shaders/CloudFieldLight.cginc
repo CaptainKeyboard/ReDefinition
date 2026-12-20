@@ -244,8 +244,7 @@ float3 FieldLvFillTauAt(float3 p, float vox, FsFrame fr)
 
 float3 FieldLvFillTau(float3 p, float vox)
 {
-    // GF-BLOCKS: the frame at the fill's footprint (twin FieldLightVolume.DirectTau's TopRealM / BaseRealM at footM)
-    return FieldLvFillTauAt(p, vox, FieldFrameAtFoot(p.xy, vox));
+    return FieldLvFillTauAt(p, vox, FieldFrameAt(p.xy));
 }
 
 int FieldLvCascades()
@@ -315,37 +314,36 @@ float FieldLvVoxelAt(float level)
 }
 
 // ONE trilinear fetch of cascade c, decoded (twin FieldLightVolume.ReadStored); the slice coordinate is clamped to the cascade's slice
-// centres; above z_top no depth up.
-float3 FieldLvSample(int c, float3 q)
+// centres.
+float3 FieldLvSample(int c, float3 q, float zv)
 {
     float4 o = _FsLvOrigin[c];
     float nz = _FsLvGrid.w;
     float2 uv = (q.xy - o.xy) / (o.z * _FsLvGrid.z);
     float dz = (_FsLvZ.y - _FsLvZ.x) / nz;
-    // S0 P17: the slice coordinate in the volume's frame; GF-BLOCKS: the frame the cascade's columns were laid in, at its fill footprint
-    // (FieldLvFillFoot; one chain read per cascade read; twin FieldLightVolume.ReadStored)
-    float zv = FieldFrameZOf(FieldFrameAtFoot(q.xy, FieldLvFillFoot(c, q.xy)), q.z);
+    // S0 P17: the slice coordinate in the volume's frame (zv = FieldFrameZ(q.xy, q.z), taken once by FieldLvRead; twin
+    // FieldLightVolume.ReadStored)
     float gz = clamp((zv - _FsLvZ.x) / dz - 0.5, 0.0, nz - 1.0);
     float4 s = _FsLv.SampleLevel(fs_linear_clamp_sampler, float3(uv, ((float)c * nz + gz + 0.5) / (nz * _FsLvGrid.y)), 0);
-    float3 t = float3(-_FsLvZ.w * log(max(s.xy, FS_LV_MIN_STORED)), s.z);
-    if (zv >= _FsLvZ.y) t.x = 0.0;
-    return t;
+    return float3(-_FsLvZ.w * log(max(s.xy, FS_LV_MIN_STORED)), s.z);
 }
 
 // The volume's optical depths (up, down) at q at the level lambda: (1 - f) R(c0) + f R(c0 + 1), R(cascades) = 0; above z_top up = 0
-// (per cascade, in its frame; twin FieldLightVolume.Read). One fetch site.
+// (twin FieldLightVolume.Read). One fetch site.
 float3 FieldLvRead(float3 q, float level)
 {
     int nc = FieldLvCascades();
     int c0 = min((int)floor(level), nc);
     float f = level - (float)c0;
     float3 t = 0.0;
+    // GPF-1: the frame height once per read (one chain read at q, not one per cascade and one for the top test)
+    float zv = FieldFrameZ(q.xy, q.z);
     [loop]
     for (int k = 0; k < 2; k++)
     {
         int c = c0 + k;
         float wk = k == 0 ? 1.0 - f : f;
-        if (c < nc && wk > 0.0) t += wk * FieldLvSample(c, q);
+        if (c < nc && wk > 0.0) t += wk * FieldLvSample(c, q, zv);
     }
 #if defined(FS_LIGHT_COUNT)
     int cc = min(c0, FS_LV_CASCADES - 1);
@@ -353,6 +351,7 @@ float3 FieldLvRead(float3 q, float level)
                         (f > 0.0 && c0 + 1 < nc) ? 1.0 : 0.0);
     if (c0 < nc) g_lightCascade += one;
 #endif
+    if (zv >= _FsLvZ.y) t.x = 0.0;
     return t;
 }
 

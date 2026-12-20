@@ -395,41 +395,37 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
         [ThreadStatic] private static float[] frameBuf;
         [ThreadStatic] private static float[] coverBuf;
 
-        // GF-BLOCKS: footM the frame's footprint (m) on the chains (twin CloudDensityField.cginc FieldFrameAtFoot): 0 the level-0 read; the
-        // light volume's cascade c lays and reads its columns at its fill footprint (FieldLightVolume.FillFootM), so a column and every read
-        // between its voxels share one frame smooth at the voxel's scale. Without the chain (the map's own frame) footM has no effect.
-        internal float FrameZ(float x, float y, float zReal, float footM = 0f)
+        internal float FrameZ(float x, float y, float zReal)
         {
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             float[] c = coverBuf ?? (coverBuf = new float[4]);
-            SampleFrame(x, y, s, footM);
-            return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - FrameOffsetOf(x, y, s, c, footM);
+            SampleFrame(x, y, s);
+            return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - FrameOffsetOf(x, y, s, c);
         }
 
-        // the frame's terrain: GPF-1 item 4 the terrain chain at footprint footM with the chain (twin FieldFrameAtFoot), else this map's
-        private void SampleFrame(float x, float y, float[] s, float footM)
+        // the frame's terrain: GPF-1 item 4 the terrain chain at level 0 with the chain (twin FieldFrameAt), else this map's
+        private void SampleFrame(float x, float y, float[] s)
         {
             Sample(x, y, s);
-            if (Weather != null && Weather.Ground != null) Weather.Ground.Sample(Weather, x, y, footM, out s[ChH], out s[ChD]);
+            if (Weather != null && Weather.Ground != null) Weather.Ground.Sample(Weather, x, y, 0f, out s[ChH], out s[ChD]);
         }
 
-        internal float RealZ(float x, float y, float zFrame, float footM = 0f)
+        internal float RealZ(float x, float y, float zFrame)
         {
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             float[] c = coverBuf ?? (coverBuf = new float[4]);
-            SampleFrame(x, y, s, footM);
-            return TerrainTransform.Forward(zFrame + FrameOffsetOf(x, y, s, c, footM), s[ChH], s[ChD], BlendDepthM);
+            SampleFrame(x, y, s);
+            return TerrainTransform.Forward(zFrame + FrameOffsetOf(x, y, s, c), s[ChH], s[ChD], BlendDepthM);
         }
 
         // GPF-1 THE WEATHER SOURCE OF THE FRAME (DensityFieldSlice.SetWeather; twin CloudDensityField.cginc FieldFrameZ / FieldRealZ): with
-        // the chain the covers and deltas are its read at the frame's footprint (FieldWeather(xy, footM)); null: this map's deltas and the
-        // Covers map.
+        // the chain the covers and deltas are its level-0 read (FieldWeather(xy, 0)); null: this map's deltas and the Covers map.
         internal Chain.FieldChainRead Weather;
 
-        private float FrameOffsetOf(float x, float y, float[] s, float[] c, float footM)
+        private float FrameOffsetOf(float x, float y, float[] s, float[] c)
         {
             if (Weather == null) return FrameOffset(x, y, s, c);
-            Weather.Sample(x, y, footM, c);
+            Weather.Sample(x, y, 0f, c);
             float sum = c[0] + c[1];
             return sum > 0f ? (c[0] * c[2] + c[1] * c[3]) / sum : c[2];
         }

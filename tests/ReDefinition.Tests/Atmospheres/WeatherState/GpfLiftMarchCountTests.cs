@@ -32,12 +32,6 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
 
         private static DensityFieldSlice Field(out FieldTerrainChain g, out FieldTerrainChain.LiftParams p)
         {
-            return BuildField(out g, out p);
-        }
-
-        // the field with the game's terrain chain and lift pass (GfBlocksExplore's too)
-        internal static DensityFieldSlice BuildField(out FieldTerrainChain g, out FieldTerrainChain.LiftParams p)
-        {
             ScaleSheet sheet = ScaleSheet.ForHomeBody(600000.0, 21549.425183089825, true, true, 101.324996948242, ScaleSheet.ProductVariant);
             TerrainRaster raster = P11TerrainRasterTests.HomeRaster();
             raster.Derive(sheet);
