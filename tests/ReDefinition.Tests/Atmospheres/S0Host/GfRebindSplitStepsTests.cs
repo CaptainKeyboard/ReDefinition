@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
@@ -144,9 +145,28 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             // what ran in the frame (alloc, step, units)
             internal readonly List<string> Ran = new List<string>();
 
+            // the run cost of a divisible step's frame run (fixed + per unit; default the static estimate)
+            internal double RunFixedMs = StagedStart.StepBaseMs, RunUnitMs = StagedUpload.UnitMb * StagedStart.MsPerMb;
+
             internal Model()
             {
-                Start = new StagedStart { NowMs = () => Clock[0] };
+                Start = new StagedStart { NowMs = () => Clock[0], Costs = new UploadCostModel() };
+            }
+
+            // L1: a session-cache hit - the target step finds the texture (its estimate stays the allocation's, its run ~0), the pieces are
+            // skipped, the bind step binds it
+            internal void AddCachedTexture(Tex t)
+            {
+                List<StagedUpload.Piece> plan = StagedUpload.Plan(t.W, t.H, t.D, t.Volume, t.Levels, t.TexelBytes);
+                Start.Add("hit." + t.Name, () => Ran.Add("hit"), FieldHostRenderer.LevelBytes(t.W, t.H, t.D, t.Volume, t.Levels, t.TexelBytes) / 1048576.0);
+                Start.AddUnits(t.Name + "_upload", plan.Count, StagedUpload.UnitMb, (a, c) => Assert.Fail("a cached texture's pieces ran"), () => true);
+                AddStep(t.Name, 0.0);
+            }
+
+            // L1: a cached light volume (an allocation step's estimate, run ~0)
+            internal void AddCachedAlloc(string name, double mb)
+            {
+                Start.Add("hit." + name, () => Ran.Add("hit"), mb);
             }
 
             // an allocation step of mb (its run takes its estimate)
@@ -182,7 +202,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
                 Pieces += plan.Count;
                 Start.AddUnits(t.Name + "_upload", plan.Count, StagedUpload.UnitMb, (a, c) =>
                 {
-                    Clock[0] += StagedStart.StepBaseMs + c * StagedUpload.UnitMb * StagedStart.MsPerMb;
+                    Clock[0] += RunFixedMs + c * RunUnitMs;
                     Ranges.Add(new[] { offset + a, c });
                     Ran.Add("units");
                 });
@@ -268,6 +288,259 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.AreEqual(2, ranges[2][1]);
             Assert.IsTrue(s.Done);
             Assert.AreEqual(1, s.Count, "a divisible step is one step");
+        }
+
+        // ---------------------------------------------------------------- GF-BUGS-4 split check fixes
+
+        // F1: two starts in one tick (the host's order terrain -> generator); the first stops inside a divisible step (Next stands still), so
+        // the second is a FURTHER start and runs only within the budget left - before the fix it took its first step regardless
+        [TestMethod]
+        public void TwoStartsInOneTickTheSecondNeedsTheBudgetWhileTheFirstIsInsideAnUpload()
+        {
+            const double h = 0.13;
+            var clock = new double[1];
+            double u = StagedUpload.UnitMb * StagedStart.MsPerMb;
+            var terrain = new StagedStart { NowMs = () => clock[0], Costs = new UploadCostModel() };
+            terrain.AddUnits("chain.terrain_upload", 130, StagedUpload.UnitMb, (a, c) => clock[0] += StagedStart.StepBaseMs + c * u);
+            var gen = new StagedStart { NowMs = () => clock[0], Costs = new UploadCostModel() };
+            int genRan = 0;
+            for (int i = 0; i < 5; i++)
+                gen.Add("generator.rdf.water#" + i, () =>
+                {
+                    clock[0] += StagedStart.EstimateMs(StagedUpload.UnitMb);
+                    genRan++;
+                }, StagedUpload.UnitMb);
+            int ticks = 0;
+            while (!terrain.Done || !gen.Done)
+            {
+                bool ran = false;
+                double budget = h;
+                int nextBefore = terrain.Next;
+                double a = StagedStart.RunInTick(terrain, budget, null, ref ran);
+                budget = Math.Max(0.0, budget - a);
+                if (!terrain.Done && a > 0.0)
+                {
+                    Assert.AreEqual(nextBefore, terrain.Next, "inside the upload Next stands still");
+                    Assert.IsTrue(ran, "but the tick knows a start ran (Progress)");
+                }
+                int genBefore = genRan;
+                double b = StagedStart.RunInTick(gen, budget, null, ref ran);
+                Assert.IsTrue(a + b <= h + 1e-9, "tick " + ticks + ": " + a.ToString("0.000") + " + " + b.ToString("0.000") + " ms above h");
+                if (a > 0.0) Assert.AreEqual(genBefore, genRan, "a further start's 0.11 ms step does not fit the 0.0175 ms left");
+                ticks++;
+                Assert.IsTrue(ticks < 1000);
+            }
+            Assert.AreEqual(5, genRan);
+            Assert.AreEqual(130 + 5, ticks, "the generator moves on once the terrain upload is done");
+            // the old judgement (Next) would have let the generator run in the first tick: Next did not move
+            var probe = new StagedStart { NowMs = () => clock[0], Costs = new UploadCostModel() };
+            probe.AddUnits("x", 3, StagedUpload.UnitMb, (a, c) => clock[0] += StagedStart.StepBaseMs + c * u);
+            long p0 = probe.Progress;
+            probe.RunFrame(h, null);
+            Assert.AreEqual(0, probe.Next);
+            Assert.AreEqual(p0 + 1, probe.Progress);
+        }
+
+        // F3: a divisible step whose units have nothing to do (one-step fallback or a cache hit) ends at once: no frames of no-op units, the
+        // frame's run goes to the next step
+        [TestMethod]
+        public void ASkippedUploadEndsAtOnce()
+        {
+            var clock = new double[1];
+            var s = new StagedStart { NowMs = () => clock[0], Costs = new UploadCostModel() };
+            bool oneStep = false;
+            var ran = new List<string>();
+            s.Add("target", () =>
+            {
+                oneStep = true;
+                ran.Add("target");
+            });
+            s.AddUnits("upload", 690, StagedUpload.UnitMb, (a, c) => Assert.Fail("no-op units ran"), () => oneStep);
+            s.Add("bind", () =>
+            {
+                clock[0] += 0.05;
+                ran.Add("bind");
+            });
+            s.RunFrame(0.13, null);
+            CollectionAssert.AreEqual(new[] { "target", "bind" }, ran, "one frame: target, the skipped upload, the bind");
+            Assert.IsTrue(s.Done);
+            Assert.AreEqual(1, s.Frames);
+            Assert.AreEqual(3, s.Progress);
+            // a skip as the frame's first item keeps the frame's first run owed: the next step runs even without budget
+            var t = new StagedStart { NowMs = () => clock[0], Costs = new UploadCostModel() };
+            int bound = 0;
+            t.AddUnits("upload", 10, StagedUpload.UnitMb, (a, c) => Assert.Fail(), () => true);
+            t.Add("bind", () => bound++, 5.0);
+            t.RunFrame(0.0, null);
+            Assert.AreEqual(1, bound);
+        }
+
+        // F5: the upload runs' fixed and per-unit ms are learned from the measured runs (decaying least squares per group), within bounds
+        [TestMethod]
+        public void TheUploadCostIsLearnedFromMeasuredRunsWithinBounds()
+        {
+            double u0 = StagedUpload.UnitMb * StagedStart.MsPerMb;
+            var m = new UploadCostModel();
+            double f, u;
+            m.Estimate("g", u0, out f, out u);
+            Assert.AreEqual(StagedStart.StepBaseMs, f, 1e-12, "no runs: the static estimate");
+            Assert.AreEqual(u0, u, 1e-12);
+            // varied counts: fixed 0.2 ms (a native create per piece, F5's worry), 0.03 ms per unit
+            for (int i = 0; i < 60; i++)
+            {
+                int n = 1 + i % 7;
+                m.Observe("g", u0, n, 0.2 + 0.03 * n);
+            }
+            m.Estimate("g", u0, out f, out u);
+            Assert.AreEqual(0.03, u, 1e-6);
+            Assert.AreEqual(0.2, f, 1e-6);
+            Assert.AreEqual(0, StagedStart.UnitsThatFit(0.13, f, u, 100), "a run that costs more than h fits nowhere: only a start's owed first run takes one");
+            // one count only (h 0.13: one piece per frame): the per-unit ms stays static, the fixed part takes the measured rest
+            var one = new UploadCostModel();
+            for (int i = 0; i < 20; i++) one.Observe("g", u0, 1, 0.3);
+            one.Estimate("g", u0, out f, out u);
+            Assert.AreEqual(u0, u, 1e-12);
+            Assert.AreEqual(0.3, f + u, 1e-9, "the measured one-piece run");
+            // bounds: per unit within [0.25, 4] x static, fixed within [0, 1] ms
+            var cheap = new UploadCostModel();
+            for (int i = 0; i < 60; i++) cheap.Observe("g", u0, 1 + i % 9, 0.001 * (1 + i % 9));
+            cheap.Estimate("g", u0, out f, out u);
+            Assert.AreEqual(UploadCostModel.UnitFactorMin * u0, u, 1e-12);
+            Assert.AreEqual(0.0, f, 1e-12);
+            var dear = new UploadCostModel();
+            for (int i = 0; i < 200; i++) dear.Observe("g", u0, 1 + i % 9, 5.0 + 2.0 * (1 + i % 9));
+            dear.Estimate("g", u0, out f, out u);
+            Assert.AreEqual(UploadCostModel.UnitFactorMax * u0, u, 1e-12);
+            Assert.IsTrue(f <= UploadCostModel.FixedMsMax + 1e-12);
+            // one hitch (a 30 ms GC pause) moves the model by at most its clip (4 x the estimate) at weight ~1/50
+            var calm = new UploadCostModel();
+            for (int i = 0; i < 100; i++) calm.Observe("g", u0, 1 + i % 5, 0.05 + u0 * (1 + i % 5));
+            double f0, uu0;
+            calm.Estimate("g", u0, out f0, out uu0);
+            calm.Observe("g", u0, 3, 30.0);
+            calm.Estimate("g", u0, out f, out u);
+            Assert.IsTrue(f + 3 * u < 1.2 * (f0 + 3 * uu0), "a hitch: " + (f + 3 * u).ToString("0.000") + " vs " + (f0 + 3 * uu0).ToString("0.000") + " ms");
+            Assert.IsTrue(f < f0 + 0.1);
+            // groups are separate
+            Assert.AreEqual(0, calm.Runs("other"));
+        }
+
+        // F5 / L3 in the scheduler: runs cheaper or dearer than the static estimate are learned; once learned no run goes above h (except a
+        // start's first run that alone costs more than h)
+        [TestMethod]
+        public void TheSchedulerFollowsTheLearnedCost()
+        {
+            Tex foot = Textures().First(t => t.Name == "foot");
+            foreach (double h in new[] { 0.13, 0.5, 2.0 })
+                foreach (double[] cost in new[] { new[] { 0.02, 0.02 }, new[] { 0.05, 0.0625 }, new[] { 0.09, 0.1 } })
+                {
+                    var m = new Model { RunFixedMs = cost[0], RunUnitMs = cost[1] };
+                    m.AddTexture(foot);
+                    int frames = 0, over = 0, learnedOver = 0;
+                    while (!m.Start.Done)
+                    {
+                        m.Ran.Clear();
+                        double spent = m.Start.RunFrame(h, null);
+                        frames++;
+                        if (spent > h + 1e-9)
+                        {
+                            over++;
+                            bool single = m.Ranges.Count > 0 && m.Ranges[m.Ranges.Count - 1][1] == 1 && m.Ran.Count == 1;
+                            bool alloc = m.Ran.Count == 1 && m.Ran[0] == "alloc";
+                            // after the first MinRuns runs: only a lone allocation or a lone piece dearer than h stands above h
+                            if (m.Start.Costs.Runs("foot_upload") > UploadCostModel.MinRuns + 1 && !alloc && !(single && cost[0] + cost[1] > h))
+                                learnedOver++;
+                        }
+                    }
+                    Console.WriteLine("h " + h.ToString("0.00") + ", run " + cost[0] + " + " + cost[1] + " ms/piece: " + frames + " frames (" + over + " above h)");
+                    Assert.AreEqual(0, learnedOver, "h " + h + " cost " + cost[0] + "/" + cost[1] + ": frames above h after learning");
+                }
+        }
+
+        // L1: the fingerprint keys the session cache: the same bake the same key; another parameter, another level count or other data
+        // another key
+        [TestMethod]
+        public void TheFingerprintFollowsTheData()
+        {
+            var rnd = new Random(7);
+            ushort[][] a = { new ushort[4 * 64 * 64], new ushort[4 * 32 * 32], new ushort[4] };
+            foreach (ushort[] l in a)
+                for (int i = 0; i < l.Length; i++) l[i] = (ushort)rnd.Next(65536);
+            ushort[][] b = { (ushort[])a[0].Clone(), (ushort[])a[1].Clone(), (ushort[])a[2].Clone() };
+            int n = StagedUpload.FingerprintSamples;
+            long ka = StagedUpload.Fingerprint(a, n, 64, 3, 1.5);
+            Assert.AreEqual(ka, StagedUpload.Fingerprint(b, n, 64, 3, 1.5), "equal data and parameters: equal key");
+            Assert.AreNotEqual(ka, StagedUpload.Fingerprint(b, n, 64, 3, 1.25), "a bake parameter");
+            Assert.AreNotEqual(ka, StagedUpload.Fingerprint(new[] { b[0], b[1] }, n, 64, 3, 1.5), "the level count");
+            b[2][1] ^= 1;
+            Assert.AreNotEqual(ka, StagedUpload.Fingerprint(b, n, 64, 3, 1.5), "a small level is read whole");
+            b[2][1] ^= 1;
+            // a re-bake with another seed changes every texel of level 0
+            for (int i = 0; i < b[0].Length; i++) b[0][i] = (ushort)(b[0][i] * 31 + 7);
+            Assert.AreNotEqual(ka, StagedUpload.Fingerprint(b, n, 64, 3, 1.5), "another bake");
+            // the light volumes' key: no data, the size only
+            Assert.AreEqual(StagedUpload.Fingerprint<byte>(null, 0, 128, 64, 4.0), StagedUpload.Fingerprint<byte>(null, 0, 128, 64, 4.0));
+            Assert.AreNotEqual(StagedUpload.Fingerprint<byte>(null, 0, 128, 64, 4.0), StagedUpload.Fingerprint<byte>(null, 0, 128, 32, 4.0));
+            // the cost: the session-cached textures' fingerprints read ~30 000 elements
+            var foot = new ushort[12][];
+            for (int k = 0; k < 12; k++) foot[k] = new ushort[4 * Math.Max(1, 2048 >> k) * Math.Max(1, 2048 >> k)];
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            for (int r = 0; r < 10; r++) StagedUpload.Fingerprint(foot, n, 2048, 12);
+            Console.WriteLine("footprint field fingerprint: " + (w.Elapsed.TotalMilliseconds / 10).ToString("0.000") + " ms");
+        }
+
+        // THE REBIND AFTER L1 + L3 (the report's numbers): the body-independent textures (STBN, footprint field, modulation, billow) and the
+        // light volumes come from the session cache; the body-dependent ones (map, ceiling, terrain chain) and the generator's 64 KiB steps
+        // (the split check's ~270 chunks) repeat. Rows per h: start frames before (no cache) and after, at the static estimate and at a
+        // learned cheaper piece (L3: no native create per piece; 0.02 + 0.03 ms is an ASSUMED value - the k20b rows measure the real one).
+        // The cache cases: none; ANOTHER BODY (a rebind always goes to another body, S0BodyBinding; the footprint field and its modulation are
+        // baked from the body's sheet - DensityFieldSlice: SingleCellWidthM, OrganisedLengthM - so only the billow volume, the STBN and the
+        // light volumes hit); SAME BAKES (all four body-independent-by-key textures hit: a body whose sheet gives the same bakes).
+        [TestMethod]
+        public void RebindFramesAfterTheSessionCache()
+        {
+            var cases = new[]
+            {
+                new KeyValuePair<string, HashSet<string>>("no cache", null),
+                new KeyValuePair<string, HashSet<string>>("L1 another body", new HashSet<string> { "billow", "stbn" }),
+                new KeyValuePair<string, HashSet<string>>("L1 same bakes", new HashSet<string> { "foot", "mod", "billow", "stbn" }),
+            };
+            foreach (double h in new[] { 0.13, 0.5, 2.0 })
+            {
+                var rows = new List<string>();
+                foreach (KeyValuePair<string, HashSet<string>> cs in cases)
+                    foreach (double[] cost in new[] { new[] { StagedStart.StepBaseMs, StagedUpload.UnitMb * StagedStart.MsPerMb }, new[] { 0.02, 0.03 } })
+                    {
+                        HashSet<string> cached = cs.Value;
+                        bool cache = cached != null;
+                        var m = new Model { RunFixedMs = cost[0], RunUnitMs = cost[1] };
+                        m.AddStep("renderer.begin", 0.0);
+                        foreach (Tex t in Textures())
+                        {
+                            if (t.Name == "odd volume" || t.Name == "wide rows") continue;
+                            if (cache && cached.Contains(t.Name)) m.AddCachedTexture(t);
+                            else m.AddTexture(t);
+                        }
+                        for (int i = 0; i < 2; i++)
+                            if (cache) m.AddCachedAlloc("light_volume#" + i, 24.0);
+                            else m.AddAlloc("light_volume#" + i, 24.0);
+                        m.AddStep("renderer.light", 0.0);
+                        for (int i = 0; i < 270; i++) m.AddStep("generator.chunk#" + i, StagedUpload.UnitMb);
+                        int frames = 0;
+                        double frameMax = 0.0;
+                        while (!m.Start.Done)
+                        {
+                            m.Ran.Clear();
+                            double spent = m.Start.RunFrame(h, null);
+                            frames++;
+                            if (!(m.Ran.Count == 1 && m.Ran[0] == "alloc")) frameMax = Math.Max(frameMax, spent);
+                        }
+                        Assert.IsTrue(frameMax <= h + 1e-9 || cost[0] + cost[1] > h, "h " + h + ": a frame of " + frameMax.ToString("0.000") + " ms");
+                        rows.Add(cs.Key + ", run " + cost[0].ToString("0.00") + " + " + cost[1].ToString("0.0000") + " ms/piece: " + frames
+                                 + " frames = " + (frames / 50.0).ToString("0.0") + " s at 50 fps");
+                    }
+                Console.WriteLine("h " + h.ToString("0.00") + " ms: " + string.Join(" | ", rows));
+            }
         }
     }
 }

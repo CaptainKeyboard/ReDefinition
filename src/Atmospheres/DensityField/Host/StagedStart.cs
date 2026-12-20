@@ -22,21 +22,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // frame takes as many units as fit its budget, at least one when the step must move on)
         private sealed class Item
         {
-            internal string Name;
+            internal string Name, Group;
             internal Action Run;
             internal double EstMs;
             internal Action<int, int> RunUnits;
             internal int Units, UnitsDone;
             internal double UnitMs;
-
-            // the estimate of the smallest piece that can run next (a whole step, or one unit)
-            internal double NextEstMs { get { return RunUnits != null ? StepBaseMs + UnitMs : EstMs; } }
+            // GF-BUGS-4 split check F3: true when the step's units have nothing left to do (the target fell back to the one-step texture, or
+            // the texture came from the session cache): the step ends at once, no frame waits on no-op units
+            internal Func<bool> Skip;
         }
 
         private readonly List<Item> items = new List<Item>();
         private int next;
         // the clock in ms (tests inject one; default the stopwatch)
         internal Func<double> NowMs = DefaultNow;
+        // GF-BUGS-4 split check F5: the divisible steps' cost model, learned from their measured ms (tests inject their own)
+        internal UploadCostModel Costs = UploadCostModel.Shared;
 
         private static readonly System.Diagnostics.Stopwatch Watch = System.Diagnostics.Stopwatch.StartNew();
         private static double DefaultNow() { return Watch.Elapsed.TotalMilliseconds; }
@@ -46,6 +48,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal bool Done { get { return next >= items.Count; } }
         // the frames that ran at least one step
         internal int Frames { get; private set; }
+        // GF-BUGS-4 split check F1: every run (a whole step, a range of units, a skipped step) counts once; unlike Next it moves inside a
+        // divisible step, so the host sees that a start ran this tick while an upload is still part done
+        internal long Progress { get; private set; }
 
         internal static double EstimateMs(double mb) { return StepBaseMs + Math.Max(0.0, mb) * MsPerMb; }
 
@@ -57,19 +62,31 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // GF-BUGS-4 rebind fix: a divisible step of `units` units of unitMb each (an upload in pieces: StagedUpload); run(first, count) does
-        // units [first, first + count). A frame runs as many units as its budget holds (StepBaseMs + count x unitMb x MsPerMb), at least one
+        // units [first, first + count). A frame runs as many units as its budget holds (Costs: fixed + count x per unit, at first StepBaseMs +
+        // count x unitMb x MsPerMb, then learned from the measured runs), at least one
         // when the start must move on; each frame's range is one row of the step's group. No units: nothing is added.
-        internal void AddUnits(string name, int units, double unitMb, Action<int, int> run)
+        // skip (may be null): asked when the step comes up and before each further range; true ends the step at once (split check F3)
+        internal void AddUnits(string name, int units, double unitMb, Action<int, int> run, Func<bool> skip = null)
         {
             if (run == null) throw new ArgumentNullException("run");
             if (units <= 0) return;
-            items.Add(new Item { Name = name, RunUnits = run, Units = units, UnitMs = Math.Max(0.0, unitMb) * MsPerMb, EstMs = EstimateMs(units * Math.Max(0.0, unitMb)) });
+            items.Add(new Item
+            {
+                Name = name, Group = StartLog.GroupOf(name), RunUnits = run, Units = units, UnitMs = Math.Max(0.0, unitMb) * MsPerMb,
+                EstMs = EstimateMs(units * Math.Max(0.0, unitMb)), Skip = skip,
+            });
         }
 
         // the units of a divisible step that fit `room` ms (StepBaseMs once, then UnitMs each), at most left
         internal static int UnitsThatFit(double room, double unitMs, int left)
         {
-            double r = room - StepBaseMs;
+            return UnitsThatFit(room, StepBaseMs, unitMs, left);
+        }
+
+        // the units that fit `room` ms at fixedMs once per run plus unitMs each, at most left
+        internal static int UnitsThatFit(double room, double fixedMs, double unitMs, int left)
+        {
+            double r = room - fixedMs;
             if (r <= 0.0) return 0;
             if (unitMs <= 0.0 || double.IsInfinity(r) || r / unitMs >= left) return left;
             return Math.Min(left, (int)Math.Floor(r / unitMs + 1e-9));
@@ -77,21 +94,29 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // Runs this frame's steps within budgetMs (the first pending step always when firstAlways: the start always moves on; false - another
         // start already ran a step this tick, GF-BUGS-4 check F8 - a step runs only when its estimate fits). Records each step's ms in log
-        // (may be null). Returns the ms spent. A step that throws stops the start there (the exception reaches the caller; the step stays
-        // pending).
+        // (may be null). Returns the ms spent (0 when nothing ran). A step that throws stops the start there (the exception reaches the
+        // caller; the step stays pending). A divisible step's runs feed Costs (fixed + per unit, split check F5).
         internal double RunFrame(double budgetMs, StartLog log, bool firstAlways = true)
         {
             if (Done) return 0.0;
             double t0 = NowMs(), spent = 0.0;
-            bool first = firstAlways;
-            if (!first && items[next].NextEstMs > budgetMs) return 0.0;
+            bool first = firstAlways, ran = false;
             while (!Done)
             {
                 Item it = items[next];
                 int count = 0;
                 if (it.RunUnits != null)
                 {
-                    count = UnitsThatFit(budgetMs - spent, it.UnitMs, it.Units - it.UnitsDone);
+                    if (it.Skip != null && it.Skip())
+                    {
+                        // split check F3: nothing left to upload; the step ends without a run (no ms, the frame's first run stays owed)
+                        next++;
+                        Progress++;
+                        continue;
+                    }
+                    double f, u;
+                    Costs.Estimate(it.Group, it.UnitMs, out f, out u);
+                    count = UnitsThatFit(budgetMs - spent, f, u, it.Units - it.UnitsDone);
                     if (count < 1)
                     {
                         if (!first) break;
@@ -112,12 +137,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     next++;
                 }
                 double ms = NowMs() - s0;
+                if (it.RunUnits != null) Costs.Observe(it.Group, it.UnitMs, count, ms);
+                Progress++;
+                ran = true;
                 if (log != null) log.Record(it.Name, ms);
                 spent = NowMs() - t0;
                 first = false;
             }
+            if (!ran) return 0.0;
             Frames++;
             if (log != null) log.Frame(spent);
+            return spent;
+        }
+
+        // One start's frame inside a host tick shared by several starts (S0FieldHost.RunStart): the tick's first start always moves on, a
+        // further one runs only within the budget (GF-BUGS-4 check F8). GF-BUGS-4 split check F1: whether this start ran is judged by
+        // Progress, which moves inside a divisible step too (Next did not, so a further start took its first step regardless of the budget).
+        internal static double RunInTick(StagedStart s, double budgetMs, StartLog log, ref bool startRanThisTick)
+        {
+            if (startRanThisTick && budgetMs <= 0.0) return 0.0;
+            long before = s.Progress;
+            double spent = s.RunFrame(budgetMs, log, !startRanThisTick);
+            if (s.Progress != before) startRanThisTick = true;
             return spent;
         }
 
@@ -125,6 +166,77 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void RunAll()
         {
             while (!Done) RunFrame(double.PositiveInfinity, null);
+        }
+    }
+
+    // GF-BUGS-4 SPLIT CHECK F5 - THE MEASURED COST OF AN UPLOAD RUN (engine-free). A divisible step's frame run costs a fixed part (the
+    // staging copy's set-up: CopyTexture call, Apply, before L3 also the native texture's create and release) plus a part per 64 KiB unit;
+    // the static estimate (StepBaseMs + MsPerMb x MB) knew neither. Per step group a decaying least-squares fit of the measured run ms on the
+    // unit count gives fixed and per-unit ms; with too few runs (MinRuns) or too little spread in the counts the per-unit ms stays at its
+    // static value and the fixed part takes the measured rest. Bounded: per unit within [UnitFactorMin, UnitFactorMax] x the static value,
+    // fixed within [0, FixedMsMax]; a single run counts at most OutlierFactor x its estimate (a GC pause or a hitch does not move the model).
+    // Main-thread ms only (the GPU's copy time is not seen here).
+    internal sealed class UploadCostModel
+    {
+        // [CLAUDE] bounds and memory of the fit: a factor 4 either way of the k20b rate (1 ms per MB), at most 1 ms fixed per run, a run's
+        // weight halves after ~35 runs, at least 8 runs before the fit is used, a run above 4 x its estimate is cut there
+        internal const double UnitFactorMin = 0.25, UnitFactorMax = 4.0, FixedMsMax = 1.0, Decay = 0.98, OutlierFactor = 4.0;
+        internal const int MinRuns = 8;
+
+        // the game's model (StagedStart's default); tests make their own
+        internal static readonly UploadCostModel Shared = new UploadCostModel();
+
+        private sealed class Fit
+        {
+            internal double W, Sn, Sm, Snn, Snm;
+            internal int Runs;
+        }
+
+        private readonly Dictionary<string, Fit> fits = new Dictionary<string, Fit>();
+
+        // the fixed and per-unit ms of a run of the group (unitMs0: the step's static per-unit ms)
+        internal void Estimate(string group, double unitMs0, out double fixedMs, out double unitMs)
+        {
+            fixedMs = StagedStart.StepBaseMs;
+            unitMs = unitMs0;
+            Fit q;
+            if (group == null || !fits.TryGetValue(group, out q) || q.Runs < MinRuns || q.W <= 0.0) return;
+            double nBar = q.Sn / q.W, mBar = q.Sm / q.W;
+            double var = q.Snn / q.W - nBar * nBar;
+            double u = unitMs0;
+            // counts spread over at least ~1 unit: the slope is the per-unit ms
+            if (var > 0.25) u = (q.Snm / q.W - nBar * mBar) / var;
+            double lo = UnitFactorMin * unitMs0, hi = UnitFactorMax * unitMs0;
+            unitMs = Math.Min(hi, Math.Max(lo, u));
+            fixedMs = Math.Min(FixedMsMax, Math.Max(0.0, mBar - unitMs * nBar));
+        }
+
+        // a measured run of n units in ms
+        internal void Observe(string group, double unitMs0, int n, double ms)
+        {
+            if (group == null || n < 1 || double.IsNaN(ms) || ms < 0.0) return;
+            double f, u;
+            Estimate(group, unitMs0, out f, out u);
+            double est = f + u * n;
+            ms = Math.Min(ms, OutlierFactor * Math.Max(est, StagedStart.StepBaseMs));
+            Fit q;
+            if (!fits.TryGetValue(group, out q))
+            {
+                q = new Fit();
+                fits.Add(group, q);
+            }
+            q.W = q.W * Decay + 1.0;
+            q.Sn = q.Sn * Decay + n;
+            q.Sm = q.Sm * Decay + ms;
+            q.Snn = q.Snn * Decay + (double)n * n;
+            q.Snm = q.Snm * Decay + n * ms;
+            q.Runs++;
+        }
+
+        internal int Runs(string group)
+        {
+            Fit q;
+            return fits.TryGetValue(group, out q) ? q.Runs : 0;
         }
     }
 

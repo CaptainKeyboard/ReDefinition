@@ -1720,6 +1720,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     MarchColourLattice = MarchStatsLattice = null;
                     if (phase == Phase.Running) phase = Phase.Binding;
                 }
+                // N3 / GF-BUGS-4 split check L1: off releases the session cache too (nothing of the field stays on the GPU)
+                FieldHostRenderer.ReleaseSessionCache();
                 wasEnabled = false;
                 // P08-CHECK B1: off draws nothing, so the published pass list is empty (no stale list of the last drawn frame)
                 LastPasses = new string[0];
@@ -1952,11 +1954,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private double RunStart(StagedStart s)
         {
-            double budget = pot.StartBudgetMs();
-            if (startRanThisTick && budget <= 0.0) return 0.0;
-            int before = s.Next;
-            double spent = s.RunFrame(budget, StartSteps, !startRanThisTick);
-            if (s.Next != before) startRanThisTick = true;
+            // GF-BUGS-4 split check F1: StagedStart.RunInTick judges "a start ran this tick" by Progress (Next stands still while a divisible
+            // upload is part done)
+            double spent = StagedStart.RunInTick(s, pot.StartBudgetMs(), StartSteps, ref startRanThisTick);
             pot.NoteStart(spent);
             return spent;
         }
@@ -1999,6 +1999,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     field.AdvectOffsetX = field.AdvectOffsetY = null;
                     field.Map.OriginXM = stubOriginXM;
                     field.Map.OriginYM = stubOriginYM;
+                    // GF-BUGS-4 split check L1: the body-independent textures and the light volumes through the session cache (a rebind
+                    // with the same bakes uploads only the body-dependent textures)
+                    renderer.SessionCache = true;
                     renderer.BindSteps(bindStart, field, place, noise, ceiling);
                 });
             }
@@ -2057,6 +2060,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             bindStart = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            // GF-BUGS-4 split check L1: a failure starts the next bind from fresh textures
+            FieldHostRenderer.ReleaseSessionCache();
             FieldGpuObjects = 0;
             FieldGpuBytes = 0;
             AccumulatedColour = null;
@@ -2367,6 +2372,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            FieldHostRenderer.ReleaseSessionCache();
             FieldGpuObjects = 0;
             FieldGpuBytes = 0;
         }

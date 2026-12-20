@@ -86,6 +86,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cs.SetTexture(kStub, "_FsStubJ", StubTexture("S0 stub J_cont", 64, 8, new Color(0.5f, 0.5f, 0.5f, 1f)));
         }
         private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
+        // GF-BUGS-4 split check L1: the session-cached textures this renderer uses (BindTextureCache; counted in the GPU rows, never released
+        // here). SessionCache: the game host's renderer binds through the cache (set before BindSteps); the player's scenes bind uncached.
+        private readonly List<Texture> shared = new List<Texture>();
+        internal bool SessionCache;
+
+        private StagedTextures.CacheUse Cached(string slot, Func<long> key)
+        {
+            return SessionCache ? new StagedTextures.CacheUse { Slot = "renderer." + slot, Key = key, Shared = shared } : null;
+        }
+
+        // releases the bind's session cache and the staging pool (the game host: off, failure, shutdown)
+        internal static void ReleaseSessionCache()
+        {
+            BindTextureCache.Clear();
+            StagedTextures.ReleaseStaging();
+        }
         private readonly List<RenderTexture> targets = new List<RenderTexture>();
         private RenderTexture merged, cloud, stats, steps, accumA, accumB, distA, distB, reject;
         // S0 P20 L4-2 each march pixel's loop iterations (March / MarchQueue write it, LaneCount reads it)
@@ -560,7 +576,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     cs.SetVector("_MarchMeasure", Vector4.zero);
                     cs.SetVector("_FsStrip", Vector4.zero);
                     cs.SetVector("_FsMeasure", Vector4.zero);
-                }, owned, "S0 march STBN");
+                }, owned, "S0 march STBN", Cached("stbn", () => StagedUpload.Fingerprint(new[] { noise.Values }, StagedUpload.FingerprintSamples,
+                    noise.Size, noise.Slices, (double)TextureFormat.RFloat)));
             BindDomeSteps(s, f, kernels, ceiling);
             FieldWeatherMap m = f.Map;
             // the map's warp channels (B, A; GPF-2 moves them into the noise), uploaded once: since GPF-1 nothing rewrites the map. Its rect
@@ -704,6 +721,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 int n = laneBuf != null ? 1 : 0;
                 foreach (UnityEngine.Object o in owned)
                     if (o is Texture) n++;
+                foreach (Texture t in shared)
+                    if (t != null) n++;
                 foreach (RenderTexture t in targets)
                     if (t != null) n++;
                 return n;
@@ -720,6 +739,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     var t = o as Texture;
                     if (t != null) b += TextureBytes(t);
                 }
+                foreach (Texture t in shared)
+                    if (t != null) b += TextureBytes(t);
                 foreach (RenderTexture t in targets)
                     if (t != null) b += TextureBytes(t);
                 return b;
@@ -831,7 +852,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     for (int k = 0; k < ff.Levels && k < t2.mipmapCount; k++) t2.SetPixelData(ff.Mips[k], k);
                     t2.Apply(false, true);
                     return t2;
-                }, t => foot = t, owned, "S0 footprint field");
+                }, t => foot = t, owned, "S0 footprint field", Cached("foot", () => StagedUpload.Fingerprint(ff.Mips, StagedUpload.FingerprintSamples,
+                    ff.Size, ff.Levels, ff.PeriodM, ff.GradMax, (double)TextureFormat.RGBAHalf)));
             const int ms = FootprintField.ModTexSize;
             StagedTextures.Stage(s, "renderer.mod", ff.ModLevels == FullChain(ms), TextureDimension.Tex2D, ms, ms, 1, ff.ModLevels, TextureFormat.RHalf,
                 FilterMode.Trilinear, TextureWrapMode.Repeat, ff.ModMips, 1, 2, Mb(2L * ms * ms * 4 / 3), () =>
@@ -840,7 +862,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     for (int k = 0; k < ff.ModLevels && k < t2.mipmapCount; k++) t2.SetPixelData(ff.ModMips[k], k);
                     t2.Apply(false, true);
                     return t2;
-                }, t => mod = t, owned, "S0 footprint modulation");
+                }, t => mod = t, owned, "S0 footprint modulation", Cached("mod", () => StagedUpload.Fingerprint(ff.ModMips, StagedUpload.FingerprintSamples,
+                    ms, ff.ModLevels, ff.ModPeriodM, (double)TextureFormat.RHalf)));
             BillowVolume bv = f.Billow;
             // the billow volume (128^3 RGBA32 with its mips, 9.6 MB): a 64 KiB piece is one level-0 slice
             StagedTextures.Stage(s, "renderer.billow", bv.Levels == FullChain(bv.Size), TextureDimension.Tex3D, bv.Size, bv.Size, bv.Size, bv.Levels,
@@ -850,7 +873,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     for (int k = 0; k < bv.Levels; k++) t3.SetPixelData(bv.Mips[k], k);
                     t3.Apply(false, true);
                     return t3;
-                }, t => billow = t, owned, "S0 billow volume");
+                }, t => billow = t, owned, "S0 billow volume", Cached("billow", () => StagedUpload.Fingerprint(bv.Mips, StagedUpload.FingerprintSamples,
+                    bv.Size, bv.Levels, (double)TextureFormat.RGBA32)));
             s.Add("renderer.dome", () =>
             {
                 foreach (int kern in kernels)
@@ -962,13 +986,30 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 int i = n;
                 s.Add("renderer.light_volume#" + i, () =>
                 {
-                    volumes[i] = new RenderTexture(FieldLightVolume.GridN, FieldLightVolume.GridN, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                    // GF-BUGS-4 split check L1: the allocation is kept across rebinds in the session cache (its content is laid anew by every
+                    // bind: lay.Reset in BindLightUniforms), keyed by its size
+                    string slot = "renderer.light_volume#" + i;
+                    long key = StagedUpload.Fingerprint<byte>(null, 0, FieldLightVolume.GridN, FieldLightVolume.GridNz, FieldLightVolume.Cascades,
+                        (double)RenderTextureFormat.ARGBHalf);
+                    RenderTexture v = SessionCache ? BindTextureCache.Get(slot, key) as RenderTexture : null;
+                    if (v == null)
                     {
-                        name = "S0 field light volume " + i, dimension = TextureDimension.Tex3D, volumeDepth = FieldLightVolume.GridNz * FieldLightVolume.Cascades,
-                        enableRandomWrite = true, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
-                    };
-                    volumes[i].Create();
-                    owned.Add(volumes[i]);
+                        v = new RenderTexture(FieldLightVolume.GridN, FieldLightVolume.GridN, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                        {
+                            name = "S0 field light volume " + i, dimension = TextureDimension.Tex3D, volumeDepth = FieldLightVolume.GridNz * FieldLightVolume.Cascades,
+                            enableRandomWrite = true, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
+                        };
+                        // split check F4: an uncreated volume fails the bind (no dispatch into a texture that does not exist)
+                        if (!v.Create())
+                        {
+                            UnityEngine.Object.DestroyImmediate(v);
+                            throw new InvalidOperationException("the light volume " + i + " could not be created");
+                        }
+                        if (SessionCache) BindTextureCache.Put(slot, key, v);
+                        else owned.Add(v);
+                    }
+                    if (SessionCache) shared.Add(v);
+                    volumes[i] = v;
                 }, Mb(8L * FieldLightVolume.GridN * FieldLightVolume.GridN * FieldLightVolume.GridNz * FieldLightVolume.Cascades));
             }
             s.Add("renderer.light", () => BindLightUniforms(f));
@@ -1526,6 +1567,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             foreach (UnityEngine.Object o in owned)
                 if (o != null) UnityEngine.Object.Destroy(o);
             owned.Clear();
+            // L1: the session-cached textures stay (BindTextureCache owns them)
+            shared.Clear();
             if (comp != null) UnityEngine.Object.Destroy(comp);
             if (laneBuf != null) laneBuf.Release();
             cmd.Release();

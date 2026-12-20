@@ -63,6 +63,48 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return p;
         }
 
+        // [CLAUDE] GF-BUGS-4 split check L1: the elements a fingerprint reads per level (all of a smaller level): ~30 000 reads over the
+        // session-cached textures (~0.1 ms), in their target steps
+        internal const int FingerprintSamples = 1024;
+
+        // GF-BUGS-4 split check L1 THE DATA'S FINGERPRINT (the session cache's key, BindTextureCache): an FNV-1a-style 64-bit hash over the level count, each
+        // level's length, up to `samples` elements per level spread evenly over it (rotating through 4 channels), and the given scalars (size,
+        // levels, format, bake parameters). The cached textures are bakes of a few parameters, so a changed parameter changes nearly every
+        // texel and the sampled elements with them; an identical bake gives the same key. Not a proof of equal data: a change of a few texels
+        // only would not be seen (no such writer exists: the arrays are not written after their bake).
+        internal static long Fingerprint<T>(T[][] levels, int samples, params double[] scalars) where T : struct
+        {
+            ulong hsh = 14695981039346656037UL;
+            EqualityComparer<T> eq = EqualityComparer<T>.Default;
+            hsh = Mix(hsh, levels != null ? (ulong)levels.Length : ulong.MaxValue);
+            if (levels != null)
+                foreach (T[] lv in levels)
+                {
+                    long n = lv != null ? lv.LongLength : -1;
+                    hsh = Mix(hsh, (ulong)n);
+                    if (n <= 0) continue;
+                    if (n <= samples)
+                        for (long i = 0; i < n; i++) hsh = Mix(hsh, (uint)eq.GetHashCode(lv[i]));
+                    else
+                        for (int i = 0; i < samples; i++)
+                        {
+                            long idx = Math.Min(n - 1, i * n / samples + (i & 3));
+                            hsh = Mix(hsh, (uint)eq.GetHashCode(lv[idx]));
+                        }
+                }
+            if (scalars != null)
+                foreach (double v in scalars) hsh = Mix(hsh, (ulong)BitConverter.DoubleToInt64Bits(v));
+            return (long)hsh;
+        }
+
+        // FNV-1a over a whole 64-bit word, with a fold so the high bits reach the low ones
+        private static ulong Mix(ulong h, ulong v)
+        {
+            h ^= v;
+            h *= 1099511628211UL;
+            return h ^ (h >> 29);
+        }
+
         // the bytes of a plan's pieces (= the texture's bytes over its levels)
         internal static long Bytes(IList<Piece> plan, int texelBytes)
         {

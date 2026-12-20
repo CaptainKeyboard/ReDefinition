@@ -216,8 +216,9 @@ namespace ReDefinition.Atmospheres.Moisture
             }, RdfGrid.Trajectories * 4 / mib);
             StageTable(stage, "rdf.water", b.Water, x => water = x);
             StageTable(stage, "rdf.heff", b.HEff, x => heff = x);
-            // GF-BUGS-4 rebind fix: the node arrival table (1.4 MB) created in one step, uploaded in 64 KiB chunks of whole nodes (a Vector2
-            // per node: the managed element is the buffer's stride)
+            // GF-BUGS-4 rebind fix: the node arrival table (NodeCount 6 x 172^2 = 177 504 nodes x 8 B = 1.4 MB, 22 chunks; the 532 512 of the
+            // split check's F7, taken from RdfGrid's stale comment, is Trajectories = 3 x NodeCount) created in one step, uploaded in 64 KiB
+            // chunks of whole nodes (a Vector2 per node: the managed element is the buffer's stride)
             stage("rdf.arrival_create", () => arrival = new ComputeBuffer(RdfGrid.NodeCount, 8), RdfGrid.NodeCount * 8 / mib);
             const int nodesPerChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 8);
             Vector2[] arrivalChunk = null;
@@ -254,7 +255,7 @@ namespace ReDefinition.Atmospheres.Moisture
             }
         }
 
-        // a body table (null: one zero) into a new buffer of floats, created in one step and uploaded in chunks of at most 2 MB (float into
+        // a body table (null: one zero) into a new buffer of floats, created in one step and uploaded in chunks of at most 64 KiB (float into
         // a 4 B stride: the managed element is the buffer's stride)
         private static void StageTable(Action<string, Action, double> stage, string name, float[] table, Action<ComputeBuffer> set)
         {
