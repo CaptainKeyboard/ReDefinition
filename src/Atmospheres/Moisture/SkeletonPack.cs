@@ -212,7 +212,7 @@ namespace ReDefinition.Atmospheres.Moisture
             c[5] = (float)b.WFactor;
             c[6] = (float)b.MinWidthM;
             c[7] = (float)b.MinWidthL2M;
-            c[8] = (float)b.GridL0TexelM;
+            c[8] = (float)b.SkeletonTexelM;
             c[9] = (float)Belts.HighSemiAxisM(b);
             c[10] = (float)b.Ref.OmegaE;
             c[11] = (b.Water != null ? 1f : 0f) + (b.HEff != null ? 2f : 0f) + (b.OceanWithoutRaster ? 4f : 0f);

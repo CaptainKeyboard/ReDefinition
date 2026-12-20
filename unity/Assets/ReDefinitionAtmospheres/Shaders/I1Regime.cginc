@@ -1418,9 +1418,10 @@ void RegStore(RWByteAddressBuffer dst, uint texel, RegRecord r)
 // GPF-1 item 2 THE PACKED WEATHER STATE (twin src/Atmospheres/DensityField/Chain/FieldChainState.cs Pack, which decodes the stored record):
 // from the record's QUANTISED values (RegStore's bytes and halves), so CPU and GPU agree bit for bit; the deck's weighted base / top in
 // float in FieldChainState's order (Sc, St, Ns), `precise` (no contraction into mad)
-#define REG_HALF_U_P 15
-#define REG_HALF_V_P 16
-#define REG_HALF_PRECIP 21
+// the record's half index of a scalar: its I1 byte offset past the first half (h_eff), the order RegStore writes the halves in
+#define REG_HALF_U_P ((I1_OFF_U_P - I1_OFF_H_EFF) / 2)
+#define REG_HALF_V_P ((I1_OFF_V_P - I1_OFF_H_EFF) / 2)
+#define REG_HALF_PRECIP ((I1_OFF_PRECIP_RATE - I1_OFF_H_EFF) / 2)
 
 void RegPack(RWStructuredBuffer<uint4> dst, uint texel, RegRecord r)
 {

@@ -320,7 +320,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double h0 = Body.HEffAt(latRad, lonRad);
                 if (h0 > 0.0)
                 {
-                    double dM = Body.GridL0TexelM, a = Body.RadiusM;
+                    double dM = Body.SkeletonTexelM, a = Body.RadiusM;
                     double dLon = dM / (a * DMath.Max(cosLat, 1e-6)), dLat = dM / a;
                     double dhdx = (Body.HEffAt(latRad, lonRad + dLon) - Body.HEffAt(latRad, lonRad - dLon)) / (2.0 * dM);
                     double dhdy = (Body.HEffAt(latRad + dLat, lonRad) - Body.HEffAt(latRad - dLat, lonRad)) / (2.0 * dM);

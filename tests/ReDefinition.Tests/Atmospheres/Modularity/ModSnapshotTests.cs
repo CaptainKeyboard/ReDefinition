@@ -116,18 +116,14 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                 }
             }
 
-            // the RDF and the regime at one key UT, 96 texels x 3 levels (P20's fixture path: SkeletonRdfField, RdfTraceFloat, RegimeTexel)
+            // the RDF and the regime at one key UT, 96 texels x 3 levels (P20's fixture path: SkeletonRdfField, RegimeTexel; the analytic
+            // float trace's digest went with that kernel, D-GF-38)
             var rdfD = new Digest();
-            var rdfF = new Digest();
             var reg = new Digest();
             double keyUt = P19RdfTests.KeyUts(1, 2020)[0];
             RdfSchedule sch = RdfSchedule.GridL0(b.St);
-            int mt, mh, mc, mm;
-            bool of;
-            float[] slots = P19RdfTests.PackKeyframe(s, sch, keyUt, out mt, out mh, out mc, out mm, out of);
             var dbl = new SkeletonRdfField(s, sch, keyUt, false);
             dbl.Prepare();
-            var flt = new RdfTraceFloat(b, slots, bc, sch, b.Lattice.PackIndexOf(keyUt));
             SkeletonSnapshot ks = s.At(keyUt);
             double lv = CoverUnion.DecorrelationLengthM(b.Sheet);
             var trng = new Random(97);
@@ -135,29 +131,18 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             var tex = new int[texels];
             for (int i = 0; i < texels; i++) tex[i] = trng.Next(L0Cube.Count);
             var rh = new double[texels * 3];
-            var rhf = new float[texels * 3];
             Parallel.For(0, texels, i =>
             {
                 double lat, lon;
                 P19RdfTests.Arrival(tex[i], out lat, out lon);
-                for (int m = 0; m < 3; m++)
-                {
-                    rh[i * 3 + m] = RdfTrace.Trace(dbl, sch, b.Sv, b.St, b.RadiusM, lat, lon, m).Rh;
-                    float oLat, oLon;
-                    int extra;
-                    rhf[i * 3 + m] = flt.Trace((float)lat, (float)lon, m, out oLat, out oLon, out extra);
-                }
+                for (int m = 0; m < 3; m++) rh[i * 3 + m] = RdfTrace.Trace(dbl, sch, b.Sv, b.St, b.RadiusM, lat, lon, m).Rh;
             });
             var sc = new SkeletonSample();
             for (int i = 0; i < texels; i++)
             {
                 double lat, lon;
                 P19RdfTests.Arrival(tex[i], out lat, out lon);
-                for (int m = 0; m < 3; m++)
-                {
-                    rdfD.Add(rh[i * 3 + m]);
-                    rdfF.Add(rhf[i * 3 + m]);
-                }
+                for (int m = 0; m < 3; m++) rdfD.Add(rh[i * 3 + m]);
                 var r = new I1Record();
                 var rain = new RainParts();
                 RegimeTexel.Diagnose(s, ks, lat, lon, rh[i * 3], rh[i * 3 + 1], rh[i * 3 + 2], sc, r, lv, rain);
@@ -167,7 +152,7 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             return new Dictionary<string, string>
             {
                 { "skeleton", skel.Text }, { "pack", pack.Text }, { "float_skeleton", twin.Text }, { "rdf_double", rdfD.Text },
-                { "rdf_float", rdfF.Text }, { "regime", reg.Text },
+                { "regime", reg.Text },
             };
         }
 

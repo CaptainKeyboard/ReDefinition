@@ -56,8 +56,15 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly TimeBase.WeatherLattice Lattice;
         // the minimum feature width (PRE-P18 C6): three texels of the grid level that carries the skeleton, grid L0 256^2 per face; its
         // largest equal-angle step (face centre) is (pi / 2) / 256 x R: 3.68 km on Kerbin, so 11.0 km (old: three texels of the 512 x 256
-        // map, 22 km)
+        // map, 22 km).
+        // D-GF-39 (12-20): THE SKELETON'S OWN TEXEL. The skeleton's lengths (this width and the orographic slope's difference step,
+        // Skeleton.Sample / RdfSkeleton.cginc / I1Regime.cginc via RdfPack c[8]) stay on the calibrated 256 grid (SkeletonGridN) when grid L0
+        // goes to 512 (D-GF-33): a resolution switch is no physics change. Measured: the 512 slope step moved the cell balance to its fold
+        // bound (240 UTs: guard acted 4 times, smallest coefficient -0.01320 vs fold -0.01333; with the 256 step: 0 times).
         internal readonly double MinWidthM;
+        internal const int SkeletonGridN = 256;
+        internal readonly double SkeletonTexelM;
+        // the real grid-L0 texel (the RDF step tolerance, the regime's texels)
         internal readonly double GridL0TexelM;
         // THE TC BAND WIDTH RULE (P18 fix C3): P2 R14 / 4.1 resolve TC bands as "grid L1/L2 realised detail", so the TC band forcing uses
         // three texels of grid L2 (1024^2 per face): 3 x (pi / 2) / 1024 x R = 2.76 km on Kerbin
@@ -95,7 +102,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             SpeedFactor = St / Sh;
             WFactor = St / Sv;
             GridL0TexelM = 0.5 * Math.PI / L0Cube.N * radiusM;
-            MinWidthM = 3.0 * GridL0TexelM;
+            SkeletonTexelM = 0.5 * Math.PI / SkeletonGridN * radiusM;
+            MinWidthM = 3.0 * SkeletonTexelM;
             MinWidthL2M = 3.0 * 0.5 * Math.PI / GridL2N * radiusM;
             if (raster != null && raster.Water != null)
             {
