@@ -315,14 +315,53 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 double hE = Math.Max(0.0, sk.Body.HEffAt(lat, lon) * sk.Body.Sv), water = sk.Body.WaterAt(lat, lon), wf = sk.Body.WFactor;
                 BodyWeather bw = sk.Body.RequiredWeather;
                 ClimateTable c = sk.Body.Climate;
-                double rl = SkeletonMoisture.Low(bw, c, lat, hE, water, sc2.W[0] / wf), rm = SkeletonMoisture.Mid(bw, c, lat, hE, water, sc2.W[1] / wf, sc2.DryMid);
-                double rh = SkeletonMoisture.High(bw, c, lat, hE, water, sc2.W[2] / wf, sc2.DryHigh);
+                // the template, then the emulator calibration (ClimateTable.TierRh)
+                double rl = ClimateTable.TierRh(ClimateTable.TierRhOcean, ClimateTable.TierRhLand, lat, water, 0, SkeletonMoisture.Low(bw, c, lat, hE, water, sc2.W[0] / wf));
+                double rm = ClimateTable.TierRh(ClimateTable.TierRhOcean, ClimateTable.TierRhLand, lat, water, 1,
+                    SkeletonMoisture.Mid(bw, c, lat, hE, water, sc2.W[1] / wf, sc2.DryMid));
+                double rh = ClimateTable.TierRh(ClimateTable.TierRhOcean, ClimateTable.TierRhLand, lat, water, 2,
+                    SkeletonMoisture.High(bw, c, lat, hE, water, sc2.W[2] / wf, sc2.DryHigh));
                 Assert.AreEqual((float)Math.Max(0.0, Math.Min(1.0, rl)), o["rh_low"], 1e-6, "rh low");
                 Assert.AreEqual((float)Math.Max(0.0, Math.Min(1.0, rm)), o["rh_mid"], 1e-6, "rh mid");
                 Assert.AreEqual((float)Math.Max(0.0, Math.Min(1.0, rh)), o["rh_high"], 1e-6, "rh high");
                 for (int g = 0; g < I1Layout.Genera; g++) Assert.IsTrue(o.Amount[g] >= 0f && o.Amount[g] <= 1f, "amount " + g);
                 Assert.IsFalse(float.IsNaN(o["total_cover"]));
             }
+        }
+
+        // THE EMULATOR CALIBRATION (ClimateTable.TierRhOcean / TierRhLand): on Kerbin key UTs outside the derivation's sample, the tier's mean
+        // total cover per 10-degree band against the full classes' (the double gridded RDF + the same diagnosis) on the same texels. Bars
+        // [CLAUDE, from the derivation's validation: global gap 0.050, largest band gap 0.110 on 4 key UTs]: the area-weighted global gap
+        // <= 0.07 and every band's <= 0.20 (2 key UTs here: a band mean of 80 texels of two synoptic states); without the calibration the
+        // global gap is >= 0.15 (measured 0.22: the miss the table repairs)
+        [TestMethod]
+        public void TheCalibratedTierCoverMatchesTheFullClasses()
+        {
+            Skel k = P19RdfTests.Kerbin();
+            double[] uts = P19RdfTests.KeyUts(2, 3434);
+            var tx = P21TierCalibrateExplore.Sample(k, uts, 3434, "kerbin", Console.WriteLine, 20);
+            int nb = P21TierCalibrateExplore.Bands;
+            double[] idO = new double[6 * nb];
+            for (int i = 0; i < 3 * nb; i++) idO[i] = 1.0;
+            P21TierCalibrateExplore.Tier(k, uts, tx, idO, idO, true);
+            double[] before = P21TierCalibrateExplore.Report("tier (template) / full", tx, false, Console.WriteLine);
+            P21TierCalibrateExplore.Tier(k, uts, tx, null, null, false);
+            double[] after = P21TierCalibrateExplore.Report("tier (calibrated) / full", tx, true, Console.WriteLine);
+            Func<double[], double> global = g =>
+            {
+                double s = 0.0, w = 0.0;
+                for (int b = 0; b < nb; b++)
+                {
+                    double wb = Math.Sin((b + 1) * 10.0 * Math.PI / 180.0) - Math.Sin(b * 10.0 * Math.PI / 180.0);
+                    s += wb * g[b];
+                    w += wb;
+                }
+                return s / w;
+            };
+            Console.WriteLine("global gap before " + global(before).ToString("0.000") + ", after " + global(after).ToString("0.000"));
+            Assert.IsTrue(Math.Abs(global(before)) >= 0.15, "the template alone misses the full cover");
+            Assert.IsTrue(Math.Abs(global(after)) <= 0.07, "global cover gap");
+            for (int b = 0; b < nb; b++) Assert.IsTrue(Math.Abs(after[b]) <= 0.20, "band " + b + " cover gap " + after[b].ToString("0.000"));
         }
 
         // the HLSL twin's text: the tier kernel exists, reads the head spirals only in the warp branch, the moisture template uses the RDF's
@@ -335,6 +374,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             StringAssert.Contains(comp, "SkelRegime(0, pv, lat, lon, false)");
             StringAssert.Contains(comp, "SkelRegime(0, pv, lat, lon, true)");
             StringAssert.Contains(comp, "RdfClimateRh(lat, hE + RdfLevelRef(0), water, wL)");
+            // the emulator calibration on each level (WarpTierTexel's ClimateTable.TierRh)
+            StringAssert.Contains(comp, "float3(RdfTierRh(lat, water, 0, low), RdfTierRh(lat, water, 1, mid), RdfTierRh(lat, water, 2, high))");
             StringAssert.Contains(inc, "if (warpTier)");
             StringAssert.Contains(inc, "_RegTierHeads[i]");
             StringAssert.Contains(map, "#pragma kernel AdvectMapNodes");

@@ -350,6 +350,40 @@ float RdfZiE(float lat, float water)
     return RdfZiEW(i4, w4, water);
 }
 
+// THE WARP TIER'S EMULATOR CALIBRATION (ClimateTable.TierRhOcean / TierRhLand / TierRh): rows [row x 9 + band], rows 0-2 the gain of
+// level 0 / 1 / 2, rows 3-5 the offset; ocean / land blended by the water share
+static const float RDF_TierOcean[54] = {
+    2.0259, 2.1543, 2.9650, 2.5096, 1.6543, 1.5774, 1.8260, 3.3347, 1.6501,
+    5.0725, 3.6788, 2.7879, 2.8447, 2.8098, 2.9194, 3.8373, 3.9832, 4.6819,
+    3.6560, 2.7351, 1.9035, 2.5428, 2.1363, 2.6602, 3.9400, 6.5877, 9.0430,
+    -0.6023, -0.5279, -0.9754, -0.8079, -0.3197, -0.3821, -0.5967, -1.6586, -0.2996,
+    -1.3286, -0.6759, -0.4889, -0.7438, -0.9792, -1.2465, -1.8868, -1.9010, -1.7161,
+    -1.1237, -0.7711, -0.6085, -1.0321, -0.7029, -0.7387, -1.0183, -1.6057, -1.3628 };
+static const float RDF_TierLand[54] = {
+    1.1790, 1.3315, 1.5098, 1.4525, 1.0876, 1.3131, 1.4096, 1.6569, 1.6501,
+    2.9012, 2.5368, 2.4867, 2.6673, 2.4397, 3.1653, 4.0130, 4.3494, 4.6819,
+    3.0962, 3.1263, 2.4596, 2.6149, 2.3275, 3.0662, 3.8191, 6.3224, 9.0430,
+    0.0992, 0.0261, 0.0286, 0.0210, 0.1419, -0.1283, -0.2387, -0.3183, -0.2996,
+    -0.6457, -0.4478, -0.4047, -0.5335, -0.6609, -1.3228, -1.8169, -1.6948, -1.7161,
+    -0.9011, -0.6898, -0.5374, -0.7404, -0.6291, -0.9383, -0.8670, -1.1900, -1.3628 };
+
+float RdfTierTable(int i, float w) { return RDF_TierLand[i] + (RDF_TierOcean[i] - RDF_TierLand[i]) * w; }
+
+float RdfTierBands(int o, int4 i4, float4 w4, float w)
+{
+    return w4.x * RdfTierTable(o + i4.x, w) + w4.y * RdfTierTable(o + i4.y, w) + w4.z * RdfTierTable(o + i4.z, w) + w4.w * RdfTierTable(o + i4.w, w);
+}
+
+// the tier's RH of level m (0..1) from the template's: gain x RH + offset, clamped to [0, 1]
+float RdfTierRh(float lat, float water, int m, float rh)
+{
+    int4 i4;
+    float4 w4;
+    RdfBandWeights(lat, i4, w4);
+    float w = saturate(water);
+    return saturate(RdfTierBands(m * 9, i4, w4, w) * rh + RdfTierBands((3 + m) * 9, i4, w4, w));
+}
+
 // the boundary layer's source target q: the surface air's q (RdfTraceFloat.SurfaceQ)
 float RdfSurfaceQ(float lat, float hE, float water)
 {

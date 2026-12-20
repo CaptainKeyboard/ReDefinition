@@ -302,6 +302,50 @@ namespace ReDefinition.Atmospheres.Moisture
             return b.W0 * coverB[o + b.I0] + b.W1 * coverB[o + b.I1] + b.W2 * coverB[o + b.I2] + b.W3 * coverB[o + b.I3];
         }
 
+        // THE WARP TIER'S EMULATOR CALIBRATION (P2-v4 6 "EMULATOR CALIBRATION of the full gridded RDF"; WarpTier.cs SkeletonMoisture OPEN):
+        // the tier's RH is the skeleton's moisture template (no trajectories), whose distribution per band and level is too DRY and too
+        // NARROW against the full classes' gridded RDF: measured on Kerbin (8 key UTs, 4 320 grid-L0 texels) the template's mean RH lay
+        // 0.10-0.25 below the RDF's at the low level, its spread was 1/2-1/9 of the RDF's at mid and high, and the tier's total cover was
+        // 0.44 against the full classes' 0.66 (0-10 deg: 0.05 against 0.59, Cu 0.02 against 0.40). THE CORRECTION: VARIANCE SCALING of
+        // the template onto the full method's distribution per band, level and surface, RH' = gain RH + offset with gain = sd_full /
+        // sd_tier and offset = mean_full - gain mean_tier, so mean and variance of the corrected RH equal the RDF's [SRC method: Teutschbein
+        // and Seibert 2012, J. Hydrol. 456-457, 12-29, "variance scaling"; the values are fitted against the double gridded RDF
+        // (RdfGridCpu) by the derivation script P21TierCalibrateExplore (seed 3131, 8 key UTs, 30 area-uniform points per band and
+        // hemisphere; ocean = water share >= 0.5; a surface class under 20 texels takes the band's pooled fit: 80-90 deg ocean)]. Clamped
+        // to [0, 1]. Validated on 4 other Kerbin key UTs (global cover 0.42 -> 0.59 against 0.64) and on Laythe (0.61 -> 0.78 against
+        // 0.82). Rows [row x Bands + band]: rows 0-2 the gain of level 0 / 1 / 2, rows 3-5 the offset; ocean and land blended by the water
+        // share like every table here. Only the tier reads it (the cell list's deep drive keeps the plain template, SkeletonMoisture).
+        // HLSL twin: RdfTraceCommon.cginc RDF_TierOcean / RDF_TierLand / RdfTierRh.
+        internal static readonly double[] TierRhOcean =
+        {
+            2.0259, 2.1543, 2.9650, 2.5096, 1.6543, 1.5774, 1.8260, 3.3347, 1.6501,
+            5.0725, 3.6788, 2.7879, 2.8447, 2.8098, 2.9194, 3.8373, 3.9832, 4.6819,
+            3.6560, 2.7351, 1.9035, 2.5428, 2.1363, 2.6602, 3.9400, 6.5877, 9.0430,
+            -0.6023, -0.5279, -0.9754, -0.8079, -0.3197, -0.3821, -0.5967, -1.6586, -0.2996,
+            -1.3286, -0.6759, -0.4889, -0.7438, -0.9792, -1.2465, -1.8868, -1.9010, -1.7161,
+            -1.1237, -0.7711, -0.6085, -1.0321, -0.7029, -0.7387, -1.0183, -1.6057, -1.3628,
+        };
+
+        internal static readonly double[] TierRhLand =
+        {
+            1.1790, 1.3315, 1.5098, 1.4525, 1.0876, 1.3131, 1.4096, 1.6569, 1.6501,
+            2.9012, 2.5368, 2.4867, 2.6673, 2.4397, 3.1653, 4.0130, 4.3494, 4.6819,
+            3.0962, 3.1263, 2.4596, 2.6149, 2.3275, 3.0662, 3.8191, 6.3224, 9.0430,
+            0.0992, 0.0261, 0.0286, 0.0210, 0.1419, -0.1283, -0.2387, -0.3183, -0.2996,
+            -0.6457, -0.4478, -0.4047, -0.5335, -0.6609, -1.3228, -1.8169, -1.6948, -1.7161,
+            -0.9011, -0.6898, -0.5374, -0.7404, -0.6291, -0.9383, -0.8670, -1.1900, -1.3628,
+        };
+
+        // the tier's RH of level m (0..1) from the template's: gain x RH + offset at the latitude and water share, clamped to [0, 1]
+        internal static double TierRh(double[] ocean, double[] land, double latRad, double water, int m, double rh)
+        {
+            BandW b = BandWeights(latRad);
+            double r = Bands4(ocean, land, m * Bands, b, water) * rh + Bands4(ocean, land, (Levels3 + m) * Bands, b, water);
+            return r < 0.0 ? 0.0 : (r > 1.0 ? 1.0 : r);
+        }
+
+        private const int Levels3 = 3;
+
         // the float twin of the derived table (HLSL RdfCoverB)
         internal static float CoverBF(float latRad, int cls)
         {
