@@ -7,9 +7,9 @@ namespace ReDefinition.Atmospheres
     // THE FRAME-TIME TAIL of a pose's windows, from every frame (not the batch means of the fps row): the 99th percentile frame time
     // (nearest rank, G0UnitTable.Quantile, as the player's ms_p99 rows), the 1 % LOW (1 000 / the mean of the slowest 1 % of the frames,
     // at least one frame), the longest frame; and THE FRAMES THAT APPLIED A FIELD I1 BUILD: a frame whose interval [start, start + length)
-    // holds an apply time (S0FieldHost.ApplyTimesBetween, the same Stopwatch clock as G0Sampler), with the frame after it.
+    // holds an apply time (the same Stopwatch clock as G0Sampler; GPF-1: none, the probe passes empty lists), with the frame after it.
     // D-FPS-3 (with its ADDENDUM): THE ORDINARY TAIL, the p99 of the frames that are neither an applied frame, nor the frame after one, nor a
-    // staging frame (a frame whose interval holds a staging time, S0FieldHost.StageTimesBetween), so that the bar does not grow with what it
+    // staging frame (a frame whose interval holds a staging time), so that the bar does not grow with what it
     // judges; the pose's APPLY BAR max(1 000 / 48 ms, ordinary p99) (S0ApplyLog.BarOf), and the applied frames over it (the applied frame
     // or the frame after it longer than the bar, on the windows' clock). Engine-free.
     internal sealed class S0FrameTail

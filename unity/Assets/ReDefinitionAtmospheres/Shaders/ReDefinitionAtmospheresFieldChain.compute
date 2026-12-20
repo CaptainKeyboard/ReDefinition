@@ -223,13 +223,20 @@ void ChainBake(uint3 id : SV_DispatchThreadID)
 // slab top over the texel's 3 x 3 neighbours of that level (the baked cover / height, the terrain chain), then the max with the four
 // children of the level below (_LiftPrev: a copy of that level; a UAV mip cannot be read while another mip of it is written). Padded up
 // before the R16F store.
+// D-GF-28 THE UNION: the deltas' max / min run over TWO states, the bake's (_LiftCover / _LiftHeight) and the front it is mixed with
+// (_LiftCover2 / _LiftHeight2, the same pair on the first bake): a mix of the two (ChainMix) has its every delta between the two states'
+// (the cover-weighted mean of premultiplied heights), so this lift bounds every mix of the pair.
 #pragma kernel ChainLift
 
 Texture2DArray<float4> _LiftCover;
 Texture2DArray<float4> _LiftHeight;
+Texture2DArray<float4> _LiftCover2;
+Texture2DArray<float4> _LiftHeight2;
 Texture2DArray<float2> _LiftTerrain;
-Texture2DArray<float> _LiftPrev;
-RWTexture2DArray<float> _LiftOut;
+Texture2DArray<float2> _LiftPrev;
+// x the lift, y THE TYPES' OFFSET SPREAD S (D-GF-28; the light volume's frame): max(dMax1 - dMin0, dMax0 - dMin1) over the same texels where
+// both types hold cloud: every read's delta_t - the cover-weighted frame offset (FieldFrameOffset) lies within +-S
+RWTexture2DArray<float2> _LiftOut;
 // x the face, y the band's first row, z its rows, w the level
 int4 _LiftFace;
 // x, y the types' TopM, z, w their slab tops TopM + BandM / 2 (m)
@@ -245,6 +252,23 @@ float LiftType(float top, float hi, float dMax, float dMin, float heMax, float d
     float bTop = max(0.0, 1.0 - x / (x >= 0.0 ? _LiftBase.w : _LiftBase.z));
     float shift = dMax + max(0.0, dlMax) * bTop;
     return shift > 0.0 ? (hi - top) + shift : 0.0;
+}
+
+// one state's texel into the deltas' max / min (twin FieldTerrainChain.LiftAdd)
+void LiftAdd(float4 c, float4 h, inout float dMax0, inout float dMin0, inout float dMax1, inout float dMin1)
+{
+    if (c.x > 0.0)
+    {
+        float d = h.x / c.x - _LiftBase.x;
+        dMax0 = max(dMax0, d);
+        dMin0 = min(dMin0, d);
+    }
+    if (c.y > 0.0)
+    {
+        float d = h.y / c.y - _LiftBase.y;
+        dMax1 = max(dMax1, d);
+        dMin1 = min(dMin1, d);
+    }
 }
 
 [numthreads(8, 8, 1)]
@@ -263,30 +287,50 @@ void ChainLift(uint3 id : SV_DispatchThreadID)
         float2 t = _LiftTerrain.Load(at);
         heMax = max(heMax, t.x);
         dlMax = max(dlMax, t.y);
-        float4 c = _LiftCover.Load(at);
-        float4 h = _LiftHeight.Load(at);
-        if (c.x > 0.0)
-        {
-            float d = h.x / c.x - _LiftBase.x;
-            dMax0 = max(dMax0, d);
-            dMin0 = min(dMin0, d);
-        }
-        if (c.y > 0.0)
-        {
-            float d = h.y / c.y - _LiftBase.y;
-            dMax1 = max(dMax1, d);
-            dMin1 = min(dMin1, d);
-        }
+        LiftAdd(_LiftCover.Load(at), _LiftHeight.Load(at), dMax0, dMin0, dMax1, dMin1);
+        LiftAdd(_LiftCover2.Load(at), _LiftHeight2.Load(at), dMax0, dMin0, dMax1, dMin1);
     }
     float lift = 0.0;
     if (dMax0 > -1e29) lift = max(lift, LiftType(_LiftTop.x, _LiftTop.z, dMax0, dMin0, heMax, dlMax));
     if (dMax1 > -1e29) lift = max(lift, LiftType(_LiftTop.y, _LiftTop.w, dMax1, dMin1, heMax, dlMax));
     lift = lift > 0.0 ? lift * LIFT_PAD + LIFT_PAD_M : 0.0;
+    float spread = dMax0 > -1e29 && dMax1 > -1e29 ? max(0.0, max(dMax1 - dMin0, dMax0 - dMin1)) * LIFT_PAD + LIFT_PAD_M : 0.0;
+    float2 o = float2(lift, spread);
     if (l > 0)
     {
         int2 c0 = int2(2 * (int)id.x, 2 * row);
-        lift = max(lift, max(max(_LiftPrev.Load(int4(c0, face, l - 1)), _LiftPrev.Load(int4(c0 + int2(1, 0), face, l - 1))),
-                             max(_LiftPrev.Load(int4(c0 + int2(0, 1), face, l - 1)), _LiftPrev.Load(int4(c0 + int2(1, 1), face, l - 1)))));
+        o = max(o, max(max(_LiftPrev.Load(int4(c0, face, l - 1)), _LiftPrev.Load(int4(c0 + int2(1, 0), face, l - 1))),
+                       max(_LiftPrev.Load(int4(c0 + int2(0, 1), face, l - 1)), _LiftPrev.Load(int4(c0 + int2(1, 1), face, l - 1)))));
     }
-    _LiftOut[uint3(id.x, (uint)row, (uint)face)] = lift;
+    _LiftOut[uint3(id.x, (uint)row, (uint)face)] = o;
+}
+
+// D-GF-28 THE MIX (DESIGN-GPU-FIELD rev 3 7.2 "no step jumps"; twin FieldChainMix.Texel): item = texel (i, j, face) of level _MixLevel.x of
+// the shown pair: cover and premultiplied height = older + (newer - older) x _MixW.x, the two baked fronts (UTs t_o < t_n) at the
+// shown weather UT's weight w = (t - t_o) / (t_n - t_o). Every level from the fronts' own levels (the mix of box means is the box mean
+// of the mix up to half rounding). w = 0 / 1 gives a front bit for bit; older = newer gives it for every w.
+#pragma kernel ChainMix
+
+Texture2DArray<float4> _MixCoverO;
+Texture2DArray<float4> _MixHeightO;
+Texture2DArray<float4> _MixCoverN;
+Texture2DArray<float4> _MixHeightN;
+RWTexture2DArray<float4> _MixCover;
+RWTexture2DArray<float4> _MixHeight;
+// x the level, y the level's side
+int4 _MixLevel;
+// x w
+float4 _MixW;
+
+[numthreads(8, 8, 1)]
+void ChainMix(uint3 id : SV_DispatchThreadID)
+{
+    int l = _MixLevel.x, s = _MixLevel.y;
+    if ((int)id.x >= s || (int)id.y >= s) return;
+    float w = _MixW.x;
+    int4 at = int4(id.x, id.y, id.z, l);
+    float4 co = _MixCoverO.Load(at), ho = _MixHeightO.Load(at), cn = _MixCoverN.Load(at), hn = _MixHeightN.Load(at);
+    // the ends exact (a + (b - a) x 1 is not b in float)
+    _MixCover[id] = w <= 0.0 ? co : (w >= 1.0 ? cn : co + (cn - co) * w);
+    _MixHeight[id] = w <= 0.0 ? ho : (w >= 1.0 ? hn : ho + (hn - ho) * w);
 }

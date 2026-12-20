@@ -387,7 +387,7 @@ namespace ReDefinition.Atmospheres
         // D-OPT-1 the time-warp pass: KSP's rails rates and the window per rate (s, real time)
         internal static readonly double[] WarpRates = { 1000.0, 10000.0, 100000.0 };
         internal const double WarpWindowSeconds = 10.0;
-        // GF-PKG-2 check F8: per rate a wait for a mid-blend frame (the blend lasts >= 2 s, BlendLength) and its picture
+        // GF-PKG-2 check F8 / D-GF-28: per rate a wait for a mid-mix frame of the chain's shown pair and its picture
         internal const double MidBlendWaitSeconds = 3.0;
         // [CLAUDE] GF-PKG-3 item 3: the warp pictures from the lit side: the camera LitSideRadii body radii from the body's centre toward
         // its star (3: 1 200 km above the subsolar point on Kerbin, the disc ~40 deg wide), and a settle there for the reconstruction's
@@ -403,9 +403,8 @@ namespace ReDefinition.Atmospheres
         // 512 km from the anchored nadir, lies about there)
         internal const double V8AltitudeM = 5000000.0, V8PitchDeg = 89.0, RimAltitudeM = 300000.0, RimPitchDeg = 30.0, RimHeadingDeg = 90.0;
 
-        // a state with the coarse level waits up to CoarseWaitSeconds for a full cube on the GPU: k20b keeps the cube built with every build
-        // (S0FieldHost.CoarseBuild), so only its 12-frame upload is left (the first cell of the start waits for a build as well, inside the
-        // bound); the plan counts 1 s per cell
+        // a state with the far level waits up to CoarseWaitSeconds for a baked chain front (GPF-1; before, a full coarse cube on the GPU);
+        // the plan counts 1 s per cell
         internal const double CoarseWaitSeconds = 15.0, CoarsePlanSeconds = 1.0;
 
         // [CLAUDE] GF4's map cell: the map view's switch settle (the scaled camera takes over, the renderer re-attaches and its history

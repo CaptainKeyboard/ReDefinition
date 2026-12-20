@@ -3,7 +3,7 @@
   "package": "GF1",
   "rows": [
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.stub.anchored", "equals": 1, "note": "GF1 (D-GF-1): the chart anchored at the place on the generator's I1"},
-    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.stub.position.ok", "equals": 1, "note": "GF1 F5: map at the vessel's chart point vs the O3 blend at its KSP lat/lon, |diff| <= 2/255 + 0.02"},
+    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.stub.position.ok", "equals": 1, "note": "GF1 F5 (GPF-1 parity row, D-GF-28): the chain's newer front (GPU bake) at the vessel's level-0 texel vs its CPU twin from the same packed keyframes, |diff| <= 2/255 + 0.02, and the texel by KSP lat/lon within one texel of the body frame's (before GPF-1: the CPU map at the vessel's chart point vs the O3 blend)"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.stub.position.diff_max", "note": "record"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.stub.draw_count", "min": 1, "note": "the field drew at the place"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.stub.fps", "min": 50, "note": "50 fps floor (D-FPS-8)"},
@@ -50,7 +50,6 @@
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.shifts", "min": 3, "note": "GF1: the chart followed the ground track (moves with an exact along-track shift; ~480 km at 4x for 60 s, a move per 128 km)"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.frame_p99_ordinary_ms", "note": "record: the 4x leg's ordinary p99, against leg.move_frame_ms_max"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.move.frame_ms_1x", "required": false, "note": "record: the move applied at 1x between the before / after pictures"},
-    {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.move_part.apply_cpu_ms", "note": "record (GF-BUGS-1 item 2): the move frames' apply (TakeApply + swap), main-thread ms"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.move_part.follow_ms", "note": "record (GF-BUGS-1 item 2): FollowChart without its log line"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.move_part.log_ms", "note": "record (GF-BUGS-1 item 2): the chart's log line"},
     {"series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.gf1.orbit.leg.move_part.precull_ms", "note": "record (GF-BUGS-1 item 2): the move frame's pre-cull (frame core step + the renderer's recording)"},

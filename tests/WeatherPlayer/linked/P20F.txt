@@ -1,5 +1,0 @@
-# S0 package P20, the field-side I1 reader (D-P20-3 item (1)): FieldI1Reader and FieldI1FeedCore (engine-free,
-# src/Atmospheres/DensityField/I1Input). The engine side FieldI1Feed comes through P07.txt (src/Atmospheres/DensityField/Host/*.cs), the
-# generator (GeneratorI1Host, RegimeI1Gpu) through P20.txt, the field through FS1.txt, I1Layout / OverlapRule through P17.txt. The scene
-# is tests/WeatherPlayer/Assets/Runner/FieldI1Scene.cs (field-i1).
-src/Atmospheres/DensityField/I1Input/*.cs

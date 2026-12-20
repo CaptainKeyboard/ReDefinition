@@ -67,6 +67,16 @@ namespace ReDefinition.Atmospheres.DensityField
 
         // The vertical range in which the field can hold cloud: from the lowest lowered base (BaseM - LumpClamp BaseLumpM) to the highest
         // top, each widened by half the type's band (DensityFieldSlice.ShareN6's layer test at delta 0).
+        // GPF-1 (D-GF-28): the weather chain's types' offset spread S (the lift chain's G channel, FieldChainGpu.SpreadMaxM): every type's
+        // delta_t - the cover-weighted frame offset lies within +-S, so each slab widens by S on both sides (the CPU vertical map's
+        // FrameLoM / FrameHiM did this per chart before GPF-1; the game's field keeps the stub's vertical map, whose spreads are 0)
+        internal static void ShellRange(DensityFieldSlice f, float spreadM, out float zBaseM, out float zTopM)
+        {
+            ShellRange(f, out zBaseM, out zTopM);
+            zBaseM -= Math.Max(0f, spreadM);
+            zTopM += Math.Max(0f, spreadM);
+        }
+
         internal static void ShellRange(DensityFieldSlice f, out float zBaseM, out float zTopM)
         {
             zBaseM = float.MaxValue;
@@ -83,7 +93,7 @@ namespace ReDefinition.Atmospheres.DensityField
         }
 
         // S0 P17 THE VOLUME'S VERTICAL FRAME: with a vertical map (DensityFieldSlice.Vertical, set by whoever fills on the CPU; the GPU reads
-        // _FsVert) the slices stand in the frame z_v = Inverse(z) - the cover-weighted type offset (FieldVerticalMap.FrameZ; S0 P20 R3: type
+        // the chains) the slices stand in the frame z_v = Inverse(z) - the cover-weighted type offset (FieldVerticalMap.FrameZ; S0 P20 R3: type
         // 0's delta_0 before), so the volume follows the terrain-following, base-shifted layer that holds the cloud; null: the flat frame.
         internal Terrain.FieldVerticalMap Vertical;
 

@@ -28,7 +28,6 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             DensityFieldSlice f = DensityFieldSlice.Build(stub);
             f.Vertical = ReDefinition.Atmospheres.DensityField.Terrain.FieldVerticalMap.TwoBase(f.Map, 0, 0f, 150f, -10000f, f.GroundM,
                 ReDefinition.Atmospheres.DensityField.Terrain.FieldVerticalMap.StubBlendDepthM(f.Types, f.GroundM, sheet.Sv));
-            f.Vertical.PrepareLift(f.Types);
             f.SetWeather(FieldChainRead.FromChart(f.Map, f.Vertical, S0MarchPoses.Place, L0Cube.N, f.Types[0].BaseM, f.Types[1].BaseM));
             f.SetFilterEmulation(8, true);
             var rng = new Random(4);
@@ -107,7 +106,7 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                 float shellTop = 0f;
                 foreach (FieldType ty0 in f.Types) shellTop = Math.Max(shellTop, ty0.TopM + 0.5f * ty0.BandM);
                 f.LiftShellTopM = st != null ? float.Parse(st, System.Globalization.CultureInfo.InvariantCulture) : shellTop;
-                Console.WriteLine("shell top " + f.LiftShellTopM + " m, chain lift max " + (chain ? f.Weather.Ground.LiftMaxM : 0f) + ", map lift max " + f.Vertical.MaxLiftM);
+                Console.WriteLine("shell top " + f.LiftShellTopM + " m, chain lift max " + (chain ? f.Weather.Ground.LiftMaxM : 0f));
                 // the fs8 parity's points (FieldScene.Parity: Random(17), per type its box, the four footprints)
                 var r17 = new Random(17);
                 float[] ws = { 0.2f, 4f, 64f, 512f };

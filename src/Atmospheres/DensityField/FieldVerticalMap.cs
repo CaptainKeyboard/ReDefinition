@@ -11,8 +11,8 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
     // S0 P17 THE FIELD'S VERTICAL MAP (S0-PLAN P17 "Varying cloud base between I1 texels: the field's per-type profile reads the base
     // interpolated per sample" and "terrain transform on P11's cached raster"; P2-v4 4.T; P3-v4 2.4 "Heights through F2's terrain transform
     // twin on P1's h_eff"). On the weather map's grid (the same texels, origin and size as FieldWeatherMap, so a map cell is one cell of both),
-    // four channels per texel, stored as halves (the GPU's _FsVert, RGBAHalf, bilinear; the twin reads the same halves with the map's filter
-    // weight emulation):
+    // four channels per texel, stored as halves (the CPU twin's map; since GPF-1 the GPU reads the terrain chain and the weather chain's
+    // base offsets instead; the twin reads the halves with the map's filter weight emulation):
     //   R  delta_0: the Cu type's base offset (m): the type's I1 base at the texel minus the type's BaseM (FieldType)
     //   G  delta_1: the Sc type's base offset (m)
     //   B  h_eff (m, P1's effective ground)
@@ -36,14 +36,14 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
 
         internal readonly int Nx, Ny;
         internal readonly float TexelM;
-        // GF1: the rect follows the weather map's (MoveOrigin, only on a map nobody reads while the feed rewrites it)
+        // the rect (fixed at the build; GPF-1: the field's terrain and base offsets come from the chains, not from a moved map)
         internal float OriginXM { get; private set; }
         internal float OriginYM { get; private set; }
         // RGBA halves per texel, row-major, x fastest (the GPU's texels)
         internal readonly ushort[] Half;
         // the same values decoded (the twin's reads)
         private readonly float[] v;
-        // BlendDepthM, SpreadLoM / SpreadHiM and Note change only through Rewrite (S0 P20 M1: the feed's reused maps)
+        // BlendDepthM, SpreadLoM / SpreadHiM and Note are set once (Fill, at the build)
         internal float BlendDepthM { get; private set; }
         // min / max over the texels of delta_1 - delta_0 (the light volume's widening for type 1)
         internal float SpreadLoM { get; private set; }
@@ -68,34 +68,10 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             Fill(values, blendDepthM, note);
         }
 
-        // Whether this map lies on the grid of the weather map (the same texels, origin and size): Rewrite may then reuse it.
+        // Whether this map lies on the grid of the weather map (the same texels, origin and size).
         internal bool SameGrid(FieldWeatherMap grid)
         {
             return grid != null && Nx == grid.Nx && Ny == grid.Ny && TexelM == grid.TexelM && OriginXM == grid.OriginXM && OriginYM == grid.OriginYM;
-        }
-
-        // GF1: the same texels and size as the weather map (the rect may lie elsewhere): Rewrite may reuse it after MoveTo.
-        internal bool SameSize(FieldWeatherMap grid)
-        {
-            return grid != null && Nx == grid.Nx && Ny == grid.Ny && TexelM == grid.TexelM;
-        }
-
-        // GF1: the rect onto the weather map's (the values are rewritten by the caller; FieldI1Reader.Build).
-        internal void MoveTo(FieldWeatherMap grid)
-        {
-            if (!SameSize(grid)) throw new ArgumentException("the vertical map has another size than the weather map", "grid");
-            OriginXM = grid.OriginXM;
-            OriginYM = grid.OriginYM;
-        }
-
-        // S0 P20 M1 (FIELD-I1-CHECK deviation 10): the map's values, blend depth and note anew IN PLACE (the arrays are kept; the result equals
-        // a new map of the same values bit for bit). The lift tiles are stale until PrepareLift runs again. Only for a map nobody reads while it
-        // is rewritten (FieldI1Feed: never the map the field holds).
-        internal void Rewrite(float[] values, float blendDepthM, string note)
-        {
-            if (values == null || values.Length != v.Length)
-                throw new ArgumentException("a vertical map holds " + Channels + " values per texel", "values");
-            Fill(values, blendDepthM, note);
         }
 
         private void Fill(float[] values, float blendDepthM, string note)
@@ -144,21 +120,13 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             return frameHi[type];
         }
 
-        // Weights the frame by the covers of `covers` (the same grid); its R, G must be written before (FieldI1Reader.Build writes them first).
+        // Weights the frame by the covers of `covers` (the same grid; its R, G written before).
         internal FieldVerticalMap FrameWith(FieldWeatherMap covers)
         {
             if (covers != null && !SameGrid(covers)) throw new ArgumentException("the covers' map lies on another grid", "covers");
             Covers = covers;
             ComputeFrameSpreads();
             return this;
-        }
-
-        // Points the frame at another map holding the SAME covers (FieldI1Feed's apply copies the scratch map's bytes into the field's map,
-        // which the GPU binds; the scratch is rewritten by the next build): no recompute of the spreads.
-        internal void RebindCovers(FieldWeatherMap sameCovers)
-        {
-            if (sameCovers == null || !SameGrid(sameCovers)) throw new ArgumentException("the covers' map lies on another grid", "sameCovers");
-            Covers = sameCovers;
         }
 
         // The frame offset at (x, y) from the sample s (Sample's channels) and the covers there (c4: a 4-float scratch, filled here).
@@ -460,90 +428,6 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
             Weather.Sample(x, y, 0f, c);
             float sum = c[0] + c[1];
             return sum > 0f ? (c[0] * c[2] + c[1] * c[3]) / sum : c[2];
-        }
-
-        // ---------------------------------------------------------------- the lift tiles (P17-CHECK C1)
-        //
-        // THE MARCH SHELL STAYS THE FLAT LAYER'S (FieldHostFrame.RegionOf, as before P17); where the map lifts the layer above it, the march
-        // extends the ray's segment through LIFT TILES (twin CloudDensityField.cginc FieldShellLift): tiles of LiftTileTexels map texels,
-        // each holding the largest lift of any type's cloud MATERIAL (not inside rock) above its flat slab top hi_t = TopM + BandM / 2
-        // (FieldLightVolume.ShellRange's slab) in any of its cells (the bound in PrepareLift), DILATED over the
-        // 3 x 3 neighbour tiles, so a lift read at a point bounds the lift anywhere within one tile of it. Over the sea the lift is 0 and the
-        // ray's segment is the flat shell's, bit for bit; the extra empty air above the flat shell is marched only above lifted tiles.
-        // RealRange over every cell runs here, on the build worker (P17-CHECK F4: not in Bind on the main thread).
-        internal const int LiftTileTexels = 32;
-        internal int LiftNx, LiftNy;
-        internal float LiftTileM, MaxLiftM;
-        // dilated lift per tile, row-major, x fastest (the GPU's _FsLift, RFloat, point read)
-        internal float[] Lift;
-
-        internal void PrepareLift(FieldType[] types)
-        {
-            LiftNx = (Nx + LiftTileTexels - 1) / LiftTileTexels;
-            LiftNy = (Ny + LiftTileTexels - 1) / LiftTileTexels;
-            LiftTileM = LiftTileTexels * TexelM;
-            var raw = new float[LiftNx * LiftNy];
-            float h = Math.Max(BlendDepthM, TerrainTransform.MinBlendDepthM);
-            for (int j = 0; j < Ny; j++)
-            for (int i = 0; i < Nx; i++)
-            {
-                // THE MATERIAL TOP of type t over the cell (fix round: SlabBound's top is far too loose for a shell, 6.8 km on the home
-                // raster): cloud material is never inside rock, so a material point is either on the identity (z_real = z_eff <= hi +
-                // delta) or in the band with slope s > 0 (T increasing: T(z) <= T(hi + delta)); with Delta b <= max(0, Delta_max) b_top and
-                // b_top = b at the slab top, read with the per-texel (delta_t - h_eff) (bilinear like both, so its cell minimum bounds it):
-                //   real top <= hi + delta_max + max(0, Delta_max) max(0, 1 - (hi + min(delta_t - h_eff)) / H_b)
-                float lift = 0f;
-                foreach (FieldType t in types)
-                {
-                    if (t.Index >= Types) continue;
-                    float hi = t.TopM + 0.5f * t.BandM, dMax = float.MinValue, dhMin = float.MaxValue, dlMax = float.MinValue;
-                    for (int dj = 0; dj < 2; dj++)
-                    for (int di = 0; di < 2; di++)
-                    {
-                        float dt = Value(i + di, j + dj, t.Index), he = Value(i + di, j + dj, ChH), dl = Value(i + di, j + dj, ChD);
-                        dMax = Math.Max(dMax, dt);
-                        dhMin = Math.Min(dhMin, dt - he);
-                        dlMax = Math.Max(dlMax, dl);
-                    }
-                    float bTop = Math.Max(0f, 1f - (hi + dhMin) / h);
-                    // relative to TopM (the flat shell's top is >= every TopM): where the layer is shifted up the band's half is part of
-                    // the lift; an unshifted cell (every sea cell) has none, so its rays keep the flat shell
-                    float shift = dMax + Math.Max(0f, dlMax) * bTop;
-                    if (shift > 0f) lift = Math.Max(lift, (hi - t.TopM) + shift);
-                }
-                // the cell (i, j) reaches the texel centres i .. i + 1: it belongs to the tiles of both corners
-                int k = (j / LiftTileTexels) * LiftNx + i / LiftTileTexels;
-                int k2 = (Math.Min(j + 1, Ny - 1) / LiftTileTexels) * LiftNx + Math.Min(i + 1, Nx - 1) / LiftTileTexels;
-                raw[k] = Math.Max(raw[k], lift);
-                raw[k2] = Math.Max(raw[k2], lift);
-            }
-            var dil = new float[raw.Length];
-            float max = 0f;
-            for (int ty = 0; ty < LiftNy; ty++)
-            for (int tx = 0; tx < LiftNx; tx++)
-            {
-                float m = 0f;
-                for (int dy = -1; dy <= 1; dy++)
-                for (int dx = -1; dx <= 1; dx++)
-                {
-                    int x = Math.Max(0, Math.Min(LiftNx - 1, tx + dx)), y = Math.Max(0, Math.Min(LiftNy - 1, ty + dy));
-                    m = Math.Max(m, raw[y * LiftNx + x]);
-                }
-                dil[ty * LiftNx + tx] = m;
-                max = Math.Max(max, m);
-            }
-            Lift = dil;
-            MaxLiftM = max;
-        }
-
-        // The dilated lift at a chart point (the tile that holds it, clamped to the map, as the map reads clamp to their edge texels).
-        internal float LiftAt(float x, float y)
-        {
-            if (Lift == null) return 0f;
-            int tx = (int)Math.Floor((x - OriginXM) / LiftTileM), ty = (int)Math.Floor((y - OriginYM) / LiftTileM);
-            tx = Math.Max(0, Math.Min(LiftNx - 1, tx));
-            ty = Math.Max(0, Math.Min(LiftNy - 1, ty));
-            return Lift[ty * LiftNx + tx];
         }
 
         // The share of map texels (and of land texels, Delta != 0) where type t's base (type frame BaseM) lies inside rock (P17-REPORT's

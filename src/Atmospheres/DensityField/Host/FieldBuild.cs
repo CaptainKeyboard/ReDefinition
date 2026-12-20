@@ -156,8 +156,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             float hb = Terrain.FieldVerticalMap.StubBlendDepthM(field.Types, stub.HEffM, sheet.Sv);
             Terrain.FieldVerticalMap vm = Terrain.FieldVerticalMap.FromTerrain(field.Map, raster.Heights, raster.HEff, raster.Ocean, StubPlace.LatitudeDeg,
                 StubPlace.LongitudeDeg, radiusM, stub.HEffM, hb);
-            // P17-CHECK C1 / F4: the lift tiles (every cell's real slab) here, on the build worker
-            vm.PrepareLift(field.Types);
             return vm;
         }
 

@@ -18,7 +18,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
     //   ranges as the chain's bound (four texels per level, floor(lambda(wF)) .. ceil(lambda(wFar))).
     //   LIFT: per texel of every level the largest lift of a type's cloud MATERIAL above its flat slab top hi_t = TopM + BandM / 2 that a read
     //   at that level can give inside the texel's area (the bilinear cells that touch it: its 3 x 3 neighbours), the P17 material bound
-    //   (FieldVerticalMap.PrepareLift's formula) on the chain's own per-texel values: shift = dMax + max(0, Delta max) bTop, bTop = max(0, 1 -
+    //   (the formula of P17's lift tiles, which GPF-1 retired) on the chain's own per-texel values: shift = dMax + max(0, Delta max) bTop, bTop = max(0, 1 -
     //   (hi + dMin - h_eff max) / H_b), the deltas over the neighbours with amount > 0 only (the read's delta is their convex combination), H_b
     //   the end of [HbLo, HbHi] that maximises bTop (the field's H_b follows the camera; the chain must not). Then the MAX of the level below's
     //   four children (a level-L texel bounds every read at levels <= L in its area). Padded up (x LiftPad + LiftPadM) before the half
@@ -32,10 +32,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal const float LiftPad = 1.001f, LiftPadM = 1f;
 
         internal readonly int N, Levels;
-        // per level: 6 slices of Side(l)^2 texels; Terrain 2 halves (h_eff, Delta), Lift 1 half
-        internal readonly ushort[][] Terrain, Lift;
-        // the largest lift of the top level (m): the walk's extended sphere (_FsTerrainInfo.w)
-        internal float LiftMaxM;
+        // per level: 6 slices of Side(l)^2 texels; Terrain 2 halves (h_eff, Delta), Lift 1 half, Spread 1 half (D-GF-28: the GPU's lift
+        // chain is RG, lift and spread)
+        internal readonly ushort[][] Terrain, Lift, Spread;
+        // the largest lift of the top level (m): the walk's extended sphere (_FsTerrainInfo.w); the largest types' offset spread S (m)
+        internal float LiftMaxM, SpreadMaxM;
         internal string Note = "";
 
         private FieldTerrainChain(int n)
@@ -44,11 +45,13 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Levels = FieldChainBake.Levels;
             Terrain = new ushort[Levels][];
             Lift = new ushort[Levels][];
+            Spread = new ushort[Levels][];
             for (int l = 0; l < Levels; l++)
             {
                 int s = Side(l);
                 Terrain[l] = new ushort[6 * s * s * 2];
                 Lift[l] = new ushort[6 * s * s];
+                Spread[l] = new ushort[6 * s * s];
             }
         }
 
@@ -169,10 +172,13 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         }
 
         // The lift of every level from the weather chain w's texels (Cover / Height, the same layout and N) and this chain's terrain.
-        internal void BakeLift(FieldChainRead w, LiftParams p)
+        // D-GF-28: with a second chain w2 (the front the bake is mixed with) the deltas run over both states (the kernel's union; null: w).
+        internal void BakeLift(FieldChainRead w, LiftParams p, FieldChainRead w2 = null)
         {
             if (w == null) throw new ArgumentNullException("w");
             if (w.N != N) throw new ArgumentException("the weather chain has another N", "w");
+            if (w2 == null) w2 = w;
+            if (w2.N != N) throw new ArgumentException("the weather chain has another N", "w2");
             for (int l = 0; l < Levels; l++)
             {
                 int s = Side(l), lv = l;
@@ -181,19 +187,36 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                     int f = row / s, j = row % s;
                     for (int i = 0; i < s; i++)
                     {
-                        float v = LiftTexel(w.Cover[lv], w.Height[lv], Terrain[lv], s, f, i, j, p);
-                        if (lv > 0) v = Math.Max(v, Children(Lift[lv - 1], s * 2, f, i, j));
+                        float sp;
+                        float v = LiftTexel(w.Cover[lv], w.Height[lv], w2.Cover[lv], w2.Height[lv], Terrain[lv], s, f, i, j, p, out sp);
+                        if (lv > 0)
+                        {
+                            v = Math.Max(v, Children(Lift[lv - 1], s * 2, f, i, j));
+                            sp = Math.Max(sp, Children(Spread[lv - 1], s * 2, f, i, j));
+                        }
                         Lift[lv][(f * s + j) * s + i] = HalfPrecision.ToBits(v);
+                        Spread[lv][(f * s + j) * s + i] = HalfPrecision.ToBits(sp);
                     }
                 });
             }
-            float max = 0f;
+            float max = 0f, smax = 0f;
             foreach (ushort b in Lift[Levels - 1]) max = Math.Max(max, HalfPrecision.FromBits(b));
+            foreach (ushort b in Spread[Levels - 1]) smax = Math.Max(smax, HalfPrecision.FromBits(b));
             LiftMaxM = max;
+            SpreadMaxM = smax;
         }
 
-        // the kernel's formula at texel (f, i, j) of a level of side s (float, the GPU's operations in its order)
-        internal static float LiftTexel(ushort[] cover, ushort[] height, ushort[] terrain, int s, int f, int i, int j, LiftParams p)
+        // the kernel's formula at texel (f, i, j) of a level of side s (float, the GPU's operations in its order); spread the types' offset
+        // spread S (D-GF-28: max(dMax1 - dMin0, dMax0 - dMin1) where both types hold cloud among the texels, padded)
+        internal static float LiftTexel(ushort[] cover, ushort[] height, ushort[] cover2, ushort[] height2, ushort[] terrain, int s, int f, int i,
+            int j, LiftParams p)
+        {
+            float sp;
+            return LiftTexel(cover, height, cover2, height2, terrain, s, f, i, j, p, out sp);
+        }
+
+        internal static float LiftTexel(ushort[] cover, ushort[] height, ushort[] cover2, ushort[] height2, ushort[] terrain, int s, int f, int i,
+            int j, LiftParams p, out float spread)
         {
             float heMax = -1e30f, dlMax = -1e30f;
             float dMax0 = -1e30f, dMin0 = 1e30f, dMax1 = -1e30f, dMin1 = 1e30f;
@@ -204,24 +227,33 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 int k = (f * s + jj) * s + ii;
                 heMax = Math.Max(heMax, HalfPrecision.FromBits(terrain[2 * k]));
                 dlMax = Math.Max(dlMax, HalfPrecision.FromBits(terrain[2 * k + 1]));
-                float c0 = HalfPrecision.FromBits(cover[4 * k]), c1 = HalfPrecision.FromBits(cover[4 * k + 1]);
-                if (c0 > 0f)
-                {
-                    float d = HalfPrecision.FromBits(height[4 * k]) / c0 - p.Base0;
-                    dMax0 = Math.Max(dMax0, d);
-                    dMin0 = Math.Min(dMin0, d);
-                }
-                if (c1 > 0f)
-                {
-                    float d = HalfPrecision.FromBits(height[4 * k + 1]) / c1 - p.Base1;
-                    dMax1 = Math.Max(dMax1, d);
-                    dMin1 = Math.Min(dMin1, d);
-                }
+                LiftAdd(cover, height, k, p, ref dMax0, ref dMin0, ref dMax1, ref dMin1);
+                LiftAdd(cover2, height2, k, p, ref dMax0, ref dMin0, ref dMax1, ref dMin1);
             }
             float lift = 0f;
             if (dMax0 > -1e29f) lift = Math.Max(lift, TypeLift(p.Top0, p.Hi0, dMax0, dMin0, heMax, dlMax, p.HbLo, p.HbHi));
             if (dMax1 > -1e29f) lift = Math.Max(lift, TypeLift(p.Top1, p.Hi1, dMax1, dMin1, heMax, dlMax, p.HbLo, p.HbHi));
+            spread = dMax0 > -1e29f && dMax1 > -1e29f ? Math.Max(0f, Math.Max(dMax1 - dMin0, dMax0 - dMin1)) * LiftPad + LiftPadM : 0f;
             return lift > 0f ? lift * LiftPad + LiftPadM : 0f;
+        }
+
+        // one state's texel k into the deltas' max / min (twin LiftAdd)
+        private static void LiftAdd(ushort[] cover, ushort[] height, int k, LiftParams p, ref float dMax0, ref float dMin0, ref float dMax1,
+            ref float dMin1)
+        {
+            float c0 = HalfPrecision.FromBits(cover[4 * k]), c1 = HalfPrecision.FromBits(cover[4 * k + 1]);
+            if (c0 > 0f)
+            {
+                float d = HalfPrecision.FromBits(height[4 * k]) / c0 - p.Base0;
+                dMax0 = Math.Max(dMax0, d);
+                dMin0 = Math.Min(dMin0, d);
+            }
+            if (c1 > 0f)
+            {
+                float d = HalfPrecision.FromBits(height[4 * k + 1]) / c1 - p.Base1;
+                dMax1 = Math.Max(dMax1, d);
+                dMin1 = Math.Min(dMin1, d);
+            }
         }
 
         private static float TypeLift(float top, float hi, float dMax, float dMin, float heMax, float dlMax, float hbLo, float hbHi)

@@ -35,7 +35,6 @@ namespace ReDefinition.Atmospheres
                 Row(p + "state", "not run: " + (home == null ? "no home body" : other == null ? "no other atmospheric body" : "no vessel"));
                 yield break;
             }
-            S0FieldHost.CoarseBuild = false;
             // the start's overcast force (item 4's cells) off: the other body and the home body again run their natural weather
             S0FieldHost.ForceOvercast = false;
             RestoreDefaults();

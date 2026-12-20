@@ -212,6 +212,12 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             float sl = (float)Math.Sin(lon), cl = (float)Math.Cos(lon), sp = (float)Math.Sin(lat), cp = (float)Math.Cos(lat);
             float a = cp * cl, e = cp * sl, pz = sp;
             float dx = M[0] * a + M[1] * e + M[2] * pz, dy = M[3] * a + M[4] * e + M[5] * pz, dz = M[6] * a + M[7] * e + M[8] * pz;
+            DirUvw(N, dx, dy, dz, out u, out v, out face);
+        }
+
+        // an L0-frame direction's texture coordinates on a chain of n interior texels (the second half of FieldChainUvw)
+        internal static void DirUvw(int n, float dx, float dy, float dz, out float u, out float v, out int face)
+        {
             float ax = Math.Abs(dx), ay = Math.Abs(dy), az = Math.Abs(dz), dn, p, q;
             if (ax >= ay && ax >= az)
             {
@@ -236,9 +242,34 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             }
             dn = Math.Max(dn, 1e-6f);
             float fu = (float)Math.Atan(p / dn) * (4f / (float)Math.PI), fv = (float)Math.Atan(q / dn) * (4f / (float)Math.PI);
-            float size = FieldChainBake.Size(N);
-            u = (FieldChainBake.Gutter + (fu + 1f) * 0.5f * N) / size;
-            v = (FieldChainBake.Gutter + (fv + 1f) * 0.5f * N) / size;
+            float size = FieldChainBake.Size(n);
+            u = (FieldChainBake.Gutter + (fu + 1f) * 0.5f * n) / size;
+            v = (FieldChainBake.Gutter + (fv + 1f) * 0.5f * n) / size;
+        }
+
+        // GPF-1 (D-GF-28) THE PROBE'S POINT READ: the Cu and deck covers at an L0-frame direction from level 0 of a read-back cover texture
+        // (6 slices of Size(n)^2 RGBAHalf texels, [((slice * s + y) * s + x) * 4 + c]): the field's bilinear at level 0, clamped, cut as
+        // the read (FieldWeather at lambda 0)
+        internal static void CoverAt(ushort[] level0, int n, double dx, double dy, double dz, out float cu, out float deck)
+        {
+            float u, v;
+            int face;
+            DirUvw(n, (float)dx, (float)dy, (float)dz, out u, out v, out face);
+            int s = FieldChainBake.Size(n);
+            float gx = u * s - 0.5f, gy = v * s - 0.5f;
+            int i0 = (int)Math.Floor(gx), j0 = (int)Math.Floor(gy);
+            float fx = gx - i0, fy = gy - j0, c0 = 0f, c1 = 0f;
+            for (int dj = 0; dj < 2; dj++)
+            for (int di = 0; di < 2; di++)
+            {
+                int i = Math.Max(0, Math.Min(s - 1, i0 + di)), j = Math.Max(0, Math.Min(s - 1, j0 + dj));
+                float w = (di == 0 ? 1f - fx : fx) * (dj == 0 ? 1f - fy : fy);
+                int k = ((face * s + j) * s + i) * 4;
+                c0 += w * HalfPrecision.FromBits(level0[k]);
+                c1 += w * HalfPrecision.FromBits(level0[k + 1]);
+            }
+            cu = Cut(Clamp01(c0));
+            deck = Cut(Clamp01(c1));
         }
 
         internal float Lambda(float wF)

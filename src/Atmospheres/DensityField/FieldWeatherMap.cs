@@ -28,19 +28,11 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
         internal readonly int Nx, Ny;
         internal readonly float TexelM;
         // GF1 (D-GF-1 F3): the map's rect in the chart follows the camera; MoveOrigin changes it (whole texels) and rolls the warp channels
+        // (GPF-1: the game host sets the rect without the roll, the GPU keeps the bind's warp texture: periodic, the same warp at every
+        // chart point, FieldChartTests' warp roll check)
         internal float OriginXM, OriginYM;
-        // row-major, x fastest. gf-pkg-6 (D-FPS-9 fix 2b): not readonly: the I1 feed flips it with its CPU back map at a swap
-        // (ExchangeBytes); read it anew each time, never keep the array across frames
+        // row-major, x fastest
         internal byte[] Rgba;
-
-        // gf-pkg-6 (APPLY-COST-ANALYSIS fix 2b): the map's bytes become next (same length); returns the old array (main thread only)
-        internal byte[] ExchangeBytes(byte[] next)
-        {
-            if (next == null || next.Length != Rgba.Length) throw new ArgumentException("the map's bytes (" + (next == null ? "null" : next.Length.ToString()) + ")", "next");
-            byte[] old = Rgba;
-            Rgba = next;
-            return old;
-        }
 
         private FieldWeatherMap(int nx, int ny, float texelM, float x0, float y0, byte[] rgba)
         {
@@ -109,8 +101,7 @@ namespace ReDefinition.Atmospheres.DensityField.Stub
             return new FieldWeatherMap(size, size, texelM, x0, y0, rgba);
         }
 
-        // S0 P20 (FieldI1Reader): a map on the same grid with a copy of the bytes (the reader's scratch; the field's own map is written
-        // only on the main thread).
+        // A map on the same grid with a copy of the bytes.
         internal FieldWeatherMap Copy()
         {
             return new FieldWeatherMap(Nx, Ny, TexelM, OriginXM, OriginYM, (byte[])Rgba.Clone());

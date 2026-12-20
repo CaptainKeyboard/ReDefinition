@@ -181,6 +181,8 @@ namespace ReDefinition.WeatherPlayer
                 foreach (double m in liftMs) liftSum += m;
                 Sink.Info("fc.lift.total_ms", liftSum);
                 chain.BeforeDispatch = chain.AfterDispatch = null;
+                // D-GF-28: the finished bake waits for its swap (the game's clock); here it is shown at once
+                if (chain.Done) chain.Swap(true);
                 Sink.Flag("fc.bake.ready", chain.Ready);
                 faceMs.Sort();
                 Sink.Info("fc.bake.face_ms_median", faceMs.Count > 0 ? faceMs[faceMs.Count / 2] : double.NaN);
@@ -193,9 +195,9 @@ namespace ReDefinition.WeatherPlayer
                 foreach (int l in new[] { 0, 1, 2, 3 })
                 {
                     float[] cv = null, ht = null;
-                    IEnumerator rc = ReadLevel(chain.Cover, l, size >> l, x => cv = x);
+                    IEnumerator rc = ReadLevel(chain.NewerCover, l, size >> l, x => cv = x);
                     while (rc.MoveNext()) yield return rc.Current;
-                    IEnumerator rh = ReadLevel(chain.Height, l, size >> l, x => ht = x);
+                    IEnumerator rh = ReadLevel(chain.NewerHeight, l, size >> l, x => ht = x);
                     while (rh.MoveNext()) yield return rh.Current;
                     cover[l] = cv;
                     height[l] = ht;
@@ -298,11 +300,12 @@ namespace ReDefinition.WeatherPlayer
                     for (int l = 0; l < FieldChainBake.Levels; l++)
                     {
                         int l2 = l;
-                        IEnumerator r1 = ReadBits(chain.Cover, l, size >> l, 4, TextureFormat.RGBAHalf, x => cBits[l2] = x);
+                        IEnumerator r1 = ReadBits(chain.NewerCover, l, size >> l, 4, TextureFormat.RGBAHalf, x => cBits[l2] = x);
                         while (r1.MoveNext()) yield return r1.Current;
-                        IEnumerator r2 = ReadBits(chain.Height, l, size >> l, 4, TextureFormat.RGBAHalf, x => hBits[l2] = x);
+                        IEnumerator r2 = ReadBits(chain.NewerHeight, l, size >> l, 4, TextureFormat.RGBAHalf, x => hBits[l2] = x);
                         while (r2.MoveNext()) yield return r2.Current;
-                        IEnumerator r3 = ReadBits(chain.Lift, l, size >> l, 1, TextureFormat.RHalf, x => lBits[l2] = x);
+                        // D-GF-28: the lift chain is RG (the lift, the types' offset spread)
+                        IEnumerator r3 = ReadBits(chain.Lift, l, size >> l, 2, TextureFormat.RGHalf, x => lBits[l2] = x);
                         while (r3.MoveNext()) yield return r3.Current;
                     }
                     bool got = true;
@@ -312,19 +315,29 @@ namespace ReDefinition.WeatherPlayer
                     {
                         FieldChainRead twin = FieldChainRead.FromTexels(L0Cube.N, cBits, hBits);
                         ground.BakeLift(twin, LiftP);
-                        long over = 0, lifted = 0, total = 0;
-                        double maxD = 0.0;
+                        long over = 0, lifted = 0, total = 0, overS = 0;
+                        double maxD = 0.0, maxDS = 0.0;
                         for (int l = 0; l < FieldChainBake.Levels; l++)
-                            for (int k = 0; k < lBits[l].Length; k++)
+                            for (int k = 0; k < ground.Lift[l].Length; k++)
                             {
-                                float gv = Mathf.HalfToFloat(lBits[l][k]), cv = ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(ground.Lift[l][k]);
+                                float gv = Mathf.HalfToFloat(lBits[l][2 * k]), cv = ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(ground.Lift[l][k]);
                                 double d = Math.Abs(gv - cv);
                                 maxD = Math.Max(maxD, d);
                                 if (d > LiftBarM + LiftBarRel * Math.Abs(cv)) over++;
                                 if (cv > 0f) lifted++;
                                 total++;
+                                float gs = Mathf.HalfToFloat(lBits[l][2 * k + 1]), cs = ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(ground.Spread[l][k]);
+                                double ds = Math.Abs(gs - cs);
+                                maxDS = Math.Max(maxDS, ds);
+                                if (ds > LiftBarM + LiftBarRel * Math.Abs(cs)) overS++;
                             }
                         Sink.AtMost("fc.lift.texels_above_bar", over, 0);
+                        // D-GF-28: the types' offset spread against its twin, and the largest from the readback against the twin's
+                        Sink.AtMost("fc.spread.texels_above_bar", overS, 0);
+                        Sink.Info("fc.spread.max_diff_m", maxDS);
+                        Sink.Info("fc.spread.max_m_gpu", chain.SpreadMaxM);
+                        Sink.Info("fc.spread.max_m_cpu", ground.SpreadMaxM);
+                        Sink.AtMost("fc.spread.max_m_diff", Math.Abs(chain.SpreadMaxM - ground.SpreadMaxM), LiftBarM + LiftBarRel * ground.SpreadMaxM);
                         Sink.Info("fc.lift.max_diff_m", maxD);
                         Sink.Info("fc.lift.lifted_share", lifted / (double)total);
                         Sink.Info("fc.lift.max_m_gpu", chain.LiftMaxM);

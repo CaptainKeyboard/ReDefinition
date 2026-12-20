@@ -273,7 +273,6 @@ namespace ReDefinition.WeatherPlayer
             {
                 field.Vertical = ReDefinition.Atmospheres.DensityField.Terrain.FieldVerticalMap.TwoBase(field.Map, 0, 0f, 150f, -10000f, field.GroundM,
                     ReDefinition.Atmospheres.DensityField.Terrain.FieldVerticalMap.StubBlendDepthM(field.Types, field.GroundM, sheet.Sv));
-                field.Vertical.PrepareLift(field.Types);
             }
             else if (!string.IsNullOrEmpty(terrainDir))
             {

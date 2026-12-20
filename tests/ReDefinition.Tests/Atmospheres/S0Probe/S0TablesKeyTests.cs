@@ -140,7 +140,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         // D-GF-11 (gf-pkg-7, 2026-12-19): renewed for TablesVersion 3. The key's only changed inputs are FieldTables.TablesVersion (2 -> 3) and
         // the new DensityFieldSlice.ThresholdCalNearColumns (8000); the computed-state digest is unchanged (FieldTablesDigestTests). Before:
         // 0xd4981ae625719206.
-        private const ulong KeyBeforeGf1 = 0x43a5bb63a8eced7dUL;
+        // GPF-1 (2026-12-20): renewed for the terrain chain's DensityFieldSlice.LiftStepLevel const (64b6e84d); the key hashes every const
+        // of the field namespaces, so the tables re-bake once. The part-2 removals leave the key unchanged. Before: 0x43a5bb63a8eced7d.
+        private const ulong KeyBeforeGf1 = 0x6715210b1eb93a8cUL;
 
         [TestMethod]
         public void TheTablesKeyIsTheOneBeforeTheFollowWork()

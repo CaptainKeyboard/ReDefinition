@@ -5,6 +5,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField;
+using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.DensityField.I1Input;
 using ReDefinition.Atmospheres.DensityField.Terrain;
@@ -76,11 +77,41 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             return FieldI1Keyframe.FromBytes(raw, ut);
         }
 
+        // The I1 state's map and vertical map as the reader's CPU build wrote them before GPF-1 (FieldI1Reader.Build is gone; this test keeps
+        // the twin's material-top bound under I1 bases): per texel of the map's geographic chart about StubPlace the O3 blend of the bracket
+        // (FieldI1Reader.Blend): R, G the Cu and deck covers, the vertical map's deltas the I1 bases minus the types' BaseM over the terrain
+        // map's h_eff / Delta and blend depth, the light frame weighted by the written covers.
+        private static FieldVerticalMap I1Vertical(ReDefinition.Atmospheres.DensityField.Stub.FieldWeatherMap map, FieldVerticalMap terrain, FieldType[] types,
+            double radiusM, FieldI1Keyframe a, FieldI1Keyframe b, double weatherUt)
+        {
+            double dk = b.Ut - a.Ut, alpha = Math.Max(0.0, Math.Min(1.0, (weatherUt - a.Ut) / dk));
+            var chart = new PlaceFrame(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, radiusM);
+            var vals = FieldVerticalMap.NewValues(map);
+            var s = new float[4];
+            for (int j = 0; j < map.Ny; j++)
+            for (int i = 0; i < map.Nx; i++)
+            {
+                double lat, lon;
+                chart.LatLon(map.OriginXM + (i + 0.5) * map.TexelM, map.OriginYM + (j + 0.5) * map.TexelM, out lat, out lon);
+                FieldI1Reader.Blend(a, b, alpha, alpha * dk, (1.0 - alpha) * dk, lat, lon, radiusM, s);
+                int k = (j * map.Nx + i) * 4;
+                map.Rgba[k] = I1Layout.UNorm8(Math.Max(0f, Math.Min(1f, s[0])));
+                map.Rgba[k + 1] = I1Layout.UNorm8(Math.Max(0f, Math.Min(1f, s[1])));
+                int v = (j * map.Nx + i) * FieldVerticalMap.Channels;
+                vals[v] = s[2] - types[0].BaseM;
+                vals[v + 1] = s[3] - types[1].BaseM;
+                vals[v + FieldVerticalMap.ChH] = terrain.Value(i, j, FieldVerticalMap.ChH);
+                vals[v + FieldVerticalMap.ChD] = terrain.Value(i, j, FieldVerticalMap.ChD);
+            }
+            return new FieldVerticalMap(map.Nx, map.Ny, map.TexelM, map.OriginXM, map.OriginYM, vals, terrain.BlendDepthM, "I1 state (test)").FrameWith(map);
+        }
+
         [TestMethod]
         public void TheCellsMaterialTopHoldsNoDensityAboveIt()
         {
             DensityFieldSlice f = DensityFieldSliceTests.Field;
             FieldVerticalMap before = f.Vertical;
+            FieldChainRead weatherBefore = f.Weather;
             float slope0 = f.ClearFootSlope;
             byte[] mapBefore = (byte[])f.Map.Rgba.Clone();
             ScaleSheet sheet = ScaleSheet.ForHomeBody(600000.0, 21549.425183089825, true, true, 101.324996948242, ScaleSheet.ProductVariant);
@@ -101,11 +132,18 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
                 foreach (string state in new[] { "stub", "I1 UT 12445200 (regime heights, MCS Ns core)" })
                 {
                     f.Vertical = terrain;
+                    f.SetWeather(null);
                     if (state != "stub")
                     {
                         SkeletonBody body = P19RdfTests.Kerbin().Body;
-                        f.Vertical = FieldI1Reader.Build(f.Map, terrain, f.Types, f.GroundM, StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, place.RadiusM,
-                            Keyframe(600.0, body, place), Keyframe(1200.0, body, place), 900.0, f.OverlapLengthM).Vertical;
+                        f.Vertical = I1Vertical(f.Map, terrain, f.Types, place.RadiusM, Keyframe(600.0, body, place), Keyframe(1200.0, body, place), 900.0);
+                        // GPF-1: the march's lifted segments come from the lift max chain only (the map's lift tiles are gone): the I1
+                        // state's chain from its chart (weather and terrain) with the chain's lift, as the game binds it
+                        FieldChainRead w = FieldChainRead.FromChart(f.Map, f.Vertical, place, L0Cube.N, f.Types[0].BaseM, f.Types[1].BaseM);
+                        f.SetWeather(w);
+                        FieldTerrainChain g = FieldTerrainChain.FromChart(f.Vertical, place, w.N, 0f);
+                        g.BakeLift(w, FieldTerrainChain.Params(f.Types, f.Vertical.BlendDepthM, f.Vertical.BlendDepthM));
+                        w.Ground = g;
                     }
                     var rng = new Random(2026);
                     long stateBaseHits = 0;
@@ -197,6 +235,7 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             {
                 Buffer.BlockCopy(mapBefore, 0, f.Map.Rgba, 0, mapBefore.Length);
                 f.Vertical = before;
+                f.SetWeather(weatherBefore);
                 f.ClearFootSlope = slope0;
             }
             Assert.AreEqual(0, fails.Count, string.Join("; ", fails));

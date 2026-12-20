@@ -446,7 +446,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         internal bool Bound { get { return field != null; } }
 
-        // GF1 (D-GF-1 F4) THE CHART MOVED (main thread, in the frame whose weather swap applied the moved map): the place of the new chart
+        // GF1 (D-GF-1 F4) THE CHART MOVED (main thread, in the frame the host applies the move): the place of the new chart
         // (the wind's cloud shift, the lays) and the light volumes' windows moved by the chart's shift (p_new = p_old - (dx, dy)).
         // related false (a reset, the stub <-> an anchor; GF1 CODE-CHECK fix 4): the drawn volume belongs to another chart and is dropped;
         // nothing is drawn until the new lay is complete (FieldHostPlan: laid false).
@@ -520,36 +520,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             BindDome(f, kernels, ceiling);
             cs.SetVector("_FqVertical", new Vector4(f.VerticalFilterMaxM, f.GroundM, 0f, 0f));
             FieldWeatherMap m = f.Map;
-            // readable (S0 P20 M1): UpdateWeather refills these three textures in place; a staged change (StageWeather) fills the back set
-            CancelStage();
-            DropBackSet();
-            mapTex = MapTexture(m, true);
+            // the map's warp channels (B, A; GPF-2 moves them into the noise), uploaded once: since GPF-1 nothing rewrites the map. Its rect
+            // stays the bind's on the GPU: the warp is periodic over the map and read with the repeat sampler, so the host moving the CPU
+            // map's rect with the chart (whole texels) reads the same warp at every chart point as a rolled map at the new rect would.
+            mapTex = MapTexture(m);
             owned.Add(mapTex);
             cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
             cs.SetVector("_FsMapInfo", new Vector4(m.TexelM, m.Nx, m.Ny, FieldWeatherMap.WarpAmplitudeM));
             foreach (int kern in MapKernels)
                 cs.SetTexture(kern, "_FsMap", mapTex);
-            // S0 P17 the vertical map (_FsVert, _FsVertInfo; a 1 x 1 stand-in with the map off when the field has none)
-            vertTex = VerticalTexture(f, out vertInfo, true);
-            owned.Add(vertTex);
-            Vector4 liftInfo;
-            liftTex = LiftTexture(f, out liftInfo, true);
-            owned.Add(liftTex);
-            // APPLY HITCH: the back set at the bind (its one upload lands here, not in the first staged change)
-            MakeBackSet();
-            liftBack = Like(liftBack, liftTex, liftTex.height);
-            foreach (int kern in MapKernels)
-            {
-                cs.SetTexture(kern, "_FsVert", vertTex);
-                cs.SetTexture(kern, "_FsLift", liftTex);
-            }
-            cs.SetVector("_FsLiftInfo", liftInfo);
-            chartLiftM = liftInfo.w;
-            BindCoarse();
-            ChainFrame();
             // the live switch (VerticalMapOn) is applied per frame (ApplyVerticalSwitch); the bind starts in the switch's state
             vertApplied = !(VerticalMapOn && f.Vertical != null);
             ApplyVerticalSwitch();
+            ChainFrame();
             int nt = f.Types.Length;
             var layer = new Vector4[nt];
             var shape = new Vector4[nt];
@@ -603,6 +586,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             blendDepthM = hb;
         }
 
+        // GPF-1 (D-GF-28) THE LIGHT VOLUME'S Z RANGE FROM THE CHAIN: the types' offset spread S of the front (FieldChainGpu.SpreadMaxM)
+        // widens the range (FieldLightVolume.ShellRange); rounded up to LightSpreadStepM and changed only when it grows or falls by two steps
+        // (each change re-lays the volume, as a weather change did before GPF-1)
+        internal const float LightSpreadStepM = 250f;
+        private float lightSpread;
+        internal float LightSpreadM { get { return lightSpread; } }
+
+        internal void SetLightSpread(float spreadM)
+        {
+            if (field == null || float.IsNaN(spreadM)) return;
+            float s = (float)Math.Ceiling(Math.Max(0f, spreadM) / LightSpreadStepM) * LightSpreadStepM;
+            if (!(s > lightSpread || s < lightSpread - 2f * LightSpreadStepM)) return;
+            lightSpread = s;
+            FieldLightVolume.ShellRange(field, s, out zBase, out zTop);
+            cs.SetVector("_FsLvZ", new Vector4(zBase, zTop, FieldLightVolume.FadeVoxels, FieldLightVolume.StoreK));
+            lay.RequestRelay();
+        }
+
         internal bool ChainBound { get { return chainBoundCover != null && !ReferenceEquals(chainBoundCover, chainStandIn); } }
 
         private void ChainFrame()
@@ -623,8 +624,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             Vector4[] u = Chain.FieldChainBinding.Uniforms(on, on ? chainN : 0, place, field.Types[0].BaseM, field.Types.Length > 1 ? field.Types[1].BaseM : 0f);
             for (int i = 0; i < u.Length; i++) SetCs(Chain.FieldChainBinding.UniformNames[i], u[i]);
-            // GPF-1 item 4: the terrain chain and the lift max chain (stand-ins without them: the flat field, no lift)
-            bool tOn = terrainTex != null && field.Vertical != null;
+            // GPF-1 item 4: the terrain chain and the lift max chain (stand-ins without them: the flat field, no lift); P17's live switch
+            // (VerticalMapOn, applied as vertApplied) turns the terrain off as it turned the vertical map off before
+            bool tOn = terrainTex != null && vertApplied;
             Texture t = tOn ? terrainTex : chainStandIn, l = tOn && liftChainTex != null ? liftChainTex : chainStandIn;
             if (!ReferenceEquals(t, terrainBound) || !ReferenceEquals(l, liftBound))
             {
@@ -636,378 +638,32 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 terrainBound = t;
                 liftBound = l;
             }
-            SetCs(Chain.FieldChainBinding.TerrainInfoName, Chain.FieldChainBinding.TerrainInfo(tOn, blendDepthM, true, liftChainTex != null ? liftMaxM : 0f));
+            liftDrawnM = tOn && liftChainTex != null ? liftMaxM : 0f;
+            SetCs(Chain.FieldChainBinding.TerrainInfoName, Chain.FieldChainBinding.TerrainInfo(tOn, blendDepthM, true, liftDrawnM));
         }
 
-        // ---------------------------------------------------------------- GF3 THE COARSE FAR LEVEL (DESIGN 2.4; I1Input.FieldCoarseCube)
-        //
-        // Two Texture2DArrays of 6 slices of G^2 texels (the cube's faces with their gutters): RGBA8 covers, RGBAHalf vertical channels,
-        // bilinear, clamped. A new cube (the feed's front cube after an applied build) is uploaded ONE SLICE PER FRAME (a staging texture's
-        // upload, then a GPU copy into the slice: 12 frames, 266 / 532 KB each), so no frame uploads the whole 4.8 MB; until the first full
-        // upload the level is off (_FsCoarse.x 0). Between two cubes the slices of the old and the new cube may mix for those frames (both
-        // valid far levels of neighbouring builds). CoarseOn (the host: S0FieldHost.CoarseLevel) switches the shader's branch.
-        //
-        // GF-PKG-2 item 3 THE W-STATE BLEND (D7 "continuous blend between W states like the O3 blend between keyframes"; D-P21-3 "clouds
-        // move smoothly under warp, a lag is fine, jumps are not"): under time warp every build is a new W state (k20b 20261219-022205:
-        // apply_jump_max .19 of cover in one step at 1 000x). A build marked for the blend (SetCoarse blend: the feed's apply from or into
-        // the warp tier) keeps the cube shown so far as the OLD set (_FsCoarseMapOld / _FsCoarseVertOld; the two sets swap roles, no copy),
-        // uploads the new cube into the other set and, once it is complete, blends old -> new over blendSeconds (the feed's last build time:
-        // the next state is ready about then, so the blend ends as it arrives). The shader shows lerp(old cube, the current field, w) for the
-        // covers and the vertical channels everywhere, the chart included (CloudDensityField.cginc FieldMap / FieldVert): w 0 in the swap
-        // frame (the chart's own detail gives way to the old cube of the same I1 source: the rim difference, < 2/255 in k20b), then a ramp.
-        // A blend runs to its end before the next apply swaps (CoarseBlendBusy holds the feed's swap), so the old set is never rewritten
-        // while drawn.
-        internal bool CoarseOn;
-        private Texture2DArray coarseMapTex, coarseVertTex, coarseMapOld, coarseVertOld;
-        private Texture2D coarseMapStage, coarseVertStage;
-        private I1Input.FieldCoarseCube coarseCube;
-        private int coarseVersion = -1, coarseUploaded = -1, coarseStep;
-        private bool coarseReady;
-        // the blend: old set drawn, waiting for the upload, its start (real s) and length, the last frame's weight and its step
-        private bool blendOld, blendWaitUpload;
-        private double blendStart = double.NaN, blendSeconds = 1.0;
-        private float blendW = 1f, coarseLiftOld;
-        internal float LastBlendStep { get; private set; }
-        // check F8: the last frame's blend weight while a blend is drawn (NaN otherwise; the warp pass's mid-blend picture)
-        internal float BlendWeightNow { get { return blendOld && !blendWaitUpload ? blendW : float.NaN; } }
-        internal int CoarseBlends { get; private set; }
+        private float liftDrawnM;
 
-        // the feed's front cube and its version (null: no far level)
-        internal void SetCoarse(I1Input.FieldCoarseCube cube, int version)
-        {
-            SetCoarse(cube, version, false, 0.0);
-        }
+        // GF-PKG-4 item 1 THE LARGEST LIFT THE SHADER CAN DRAW (m; the lift max chain's largest lift while it is bound, else 0): the
+        // shell-wide bound's margin above the flat top (MarchConstants.WidenToShell). The last ChainFrame's.
+        internal float LiftMaxM { get { return liftDrawnM; } }
 
-        // blend: blend from the cube shown into this one over seconds (only with a complete cube shown and the level on)
-        internal void SetCoarse(I1Input.FieldCoarseCube cube, int version, bool blend, double seconds)
-        {
-            if (version == coarseVersion) return;
-            coarseVersion = version;
-            coarseCube = cube;
-            coarseStep = 0;
-            // GF2/GF3 fix (k20 20261218-235535: two apply frames 21.4 / 21.5 ms over the 20 ms bar): never upload in the frame whose weather
-            // swap brought the new cube
-            coarseHold = true;
-            if (cube == null)
-            {
-                coarseReady = false;
-                EndBlend();
-                return;
-            }
-            if (blend && CoarseOn && coarseReady && coarseUploaded >= 0 && !blendOld && seconds > 0.0)
-            {
-                Texture2DArray m = coarseMapTex, v = coarseVertTex;
-                coarseMapTex = coarseMapOld;
-                coarseVertTex = coarseVertOld;
-                coarseMapOld = m;
-                coarseVertOld = v;
-                BindCoarseTextures();
-                blendOld = true;
-                blendWaitUpload = true;
-                blendSeconds = seconds;
-                blendSetAt = Time.realtimeSinceStartup;
-                blendW = 0f;
-                coarseLiftOld = coarseLift;
-                CoarseBlends++;
-            }
-            else if (blendOld)
-            {
-                // a new cube while a blend still runs (its hold released): the old set is drawn, so the new cube goes into the current set
-                // in place (slices of two neighbouring states may mix for those frames, as before GF-PKG-2) and the blend ends
-                EndBlend();
-            }
-        }
-
-        // a blend is drawn or waits for its upload: the feed's next swap waits. Never longer than two blend lengths after the blend was set
-        // (a frame path that stops drawing, e.g. the map view, never runs CoarseFrame: the feed must not stall on it)
-        internal bool CoarseBlendBusy
-        {
-            get { return blendOld && CoarseOn && Time.realtimeSinceStartup - blendSetAt < 2.0 * blendSeconds; }
-        }
-
-        private double blendSetAt = double.NegativeInfinity;
-
-        private void EndBlend()
-        {
-            blendOld = false;
-            blendWaitUpload = false;
-            blendStart = double.NaN;
-            blendW = 1f;
-        }
-
-        private void BindCoarseTextures()
-        {
-            foreach (int kern in MapKernels)
-            {
-                cs.SetTexture(kern, "_FsCoarseMap", coarseMapTex);
-                cs.SetTexture(kern, "_FsCoarseVert", coarseVertTex);
-                cs.SetTexture(kern, "_FsCoarseMapOld", coarseMapOld);
-                cs.SetTexture(kern, "_FsCoarseVertOld", coarseVertOld);
-            }
-        }
-
-        // GF-PKG-2 check F9 THE BLEND'S LENGTH: the last build job's seconds, but never under the feed's least time between two builds
-        // (FieldI1FeedCore.MinRebuildRealS: the next state is at least that far away) nor under D7's least blend ([SRC D7 ">= 0.5 s blend
-        // when warp stops"]); a NaN job (none timed yet) counts 0.
-        internal const double MinBlendSeconds = 0.5;
-
-        internal static double BlendLength(double jobSeconds)
-        {
-            double job = double.IsNaN(jobSeconds) ? 0.0 : jobSeconds;
-            return Math.Max(job, Math.Max(I1Input.FieldI1FeedCore.MinRebuildRealS, MinBlendSeconds));
-        }
-
-        // The blend's weight at elapsed real seconds of a blend of length seconds (engine-free; 0 before, 1 from the end on).
-        internal static float BlendWeight(double elapsedS, double seconds)
-        {
-            if (!(seconds > 0.0)) return 1f;
-            return (float)Math.Max(0.0, Math.Min(1.0, elapsedS / seconds));
-        }
-
-        private bool coarseHold;
-        private float coarseLift;
-
-        internal bool CoarseReady { get { return coarseReady; } }
-        // GF-PKG-2 item 2 (the apply records' flags): a cube slice still to upload, a light re-lay filling
-        internal bool CoarseUploadPending { get { return CoarseOn && coarseCube != null && coarseUploaded != coarseVersion; } }
+        // a light re-lay filling (the host's frame flags)
         internal bool Relaying { get { return lay.Relaying; } }
-        // GF-PKG-2 item 1: the lift of the cube on the GPU (m; the row coarse_lift_m)
-        internal float CoarseLiftM { get { return coarseReady ? coarseLift : float.NaN; } }
-        // GF-PKG-4 item 1 THE LARGEST LIFT THE SHADER CAN DRAW (CloudDensityField.cginc FieldLiftMax: the chart's tiles, the cube's while the
-        // level draws, the old cube's while the W-state blend draws; m): the shell-wide bound's margin above the flat top
-        // (MarchConstants.WidenToShell). The coarse part is the last CoarseFrame's (a new cube's lift enters the frame after its upload).
-        private float chartLiftM;
-        internal float LiftMaxM
-        {
-            get
-            {
-                float l = Math.Max(chartLiftM, 0f);
-                if (CoarseOn && coarseReady) l = Math.Max(l, coarseLift);
-                if (CoarseOn && blendOld) l = Math.Max(l, coarseLiftOld);
-                // GF-PKG-4 code check F3: a pending cube's lift counts already (its last slice may upload in this frame's CoarseFrame)
-                if (CoarseUploadPending) l = Math.Max(l, coarseCube.MaxLiftM);
-                return l;
-            }
-        }
-        internal int CoarseUploads { get; private set; }
-        // GF-PKG-4 item 2 THE COARSE UPLOAD'S OWN CALM FRAME: set by the game host before each frame (S0ApplyLog.UploadHold; false: the
-        // upload runs as before, the weather player's scenes); whether the last frame held a pending slice for it
-        internal bool CoarseUploadHold;
-        internal bool CoarseUploadHeld { get; private set; }
+        // gf-pkg-6 / GF-PKG-4 item 2 THE RE-LAY'S CALM FRAME: set by the game host before each frame (S0ApplyLog.UploadHold on the chart
+        // move frames, hitches and the test DLL's work; false: a re-lay starts at once, the weather player's scenes)
+        internal bool RelayHold;
 
-        private void BindCoarse()
-        {
-            const int g = I1Input.FieldCoarseCube.G;
-            coarseMapTex = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBA32, false, true)
-                { name = "S0 field coarse map", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-            coarseVertTex = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBAHalf, false, true)
-                { name = "S0 field coarse vertical", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-            // GF-PKG-2 item 3: the second set (the blend's old cube; +4.8 MB)
-            coarseMapOld = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBA32, false, true)
-                { name = "S0 field coarse map (second)", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-            coarseVertOld = new Texture2DArray(g, g, I1Input.FieldCoarseCube.Faces, TextureFormat.RGBAHalf, false, true)
-                { name = "S0 field coarse vertical (second)", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-            coarseMapStage = new Texture2D(g, g, TextureFormat.RGBA32, false, true) { name = "S0 field coarse map stage" };
-            coarseVertStage = new Texture2D(g, g, TextureFormat.RGBAHalf, false, true) { name = "S0 field coarse vertical stage" };
-            owned.Add(coarseMapTex);
-            owned.Add(coarseVertTex);
-            owned.Add(coarseMapOld);
-            owned.Add(coarseVertOld);
-            owned.Add(coarseMapStage);
-            owned.Add(coarseVertStage);
-            BindCoarseTextures();
-            coarseReady = false;
-            coarseUploaded = -1;
-            coarseStep = 0;
-            EndBlend();
-            cs.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, g));
-            cs.SetVector("_FsCoarseBlend", new Vector4(1f, 0f, 0f, 0f));
-        }
-
-        // GF3: 1 x 1 x 1 stand-ins of the coarse level's arrays and the level off, for a scene that binds the product compute itself (the
-        // weather player's FieldScene): a kernel with an unbound texture would be dropped.
-        internal static void BindCoarseStandIns(ComputeShader shader, int[] kernels, List<UnityEngine.Object> keep)
-        {
-            var map = new Texture2DArray(1, 1, 1, TextureFormat.RGBA32, false, true) { name = "coarse map stand-in" };
-            var vert = new Texture2DArray(1, 1, 1, TextureFormat.RGBAHalf, false, true) { name = "coarse vertical stand-in" };
-            map.Apply(false, true);
-            vert.Apply(false, true);
-            if (keep != null)
-            {
-                keep.Add(map);
-                keep.Add(vert);
-            }
-            foreach (int k in kernels)
-            {
-                if (k < 0) continue;
-                shader.SetTexture(k, "_FsCoarseMap", map);
-                shader.SetTexture(k, "_FsCoarseVert", vert);
-                shader.SetTexture(k, "_FsCoarseMapOld", map);
-                shader.SetTexture(k, "_FsCoarseVertOld", vert);
-            }
-            shader.SetVector("_FsCoarse", new Vector4(0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
-            shader.SetVector("_FsCoarseBlend", new Vector4(1f, 0f, 0f, 0f));
-            shader.SetVector("_FsCoarseLift", Vector4.zero);
-        }
-
-        // One slice of the pending cube per frame (map slices 0..5, then the vertical slices), and the shader's switch.
-        private void CoarseFrame()
-        {
-            if (coarseMapTex == null) return;
-            // the upload only while the level is drawn (off: no cost in the product's frames), never in the swap frame; GF-PKG-4 item 2: nor
-            // while the host's calm-frame rule holds it (CoarseUploadHold: the frame after a swap, a hitch, the test DLL's work)
-            bool hold = coarseHold;
-            coarseHold = false;
-            bool pending = CoarseOn && coarseCube != null && coarseUploaded != coarseVersion;
-            CoarseUploadHeld = pending && !hold && CoarseUploadHold;
-            if (pending && !hold && !CoarseUploadHold)
-            {
-                const int faces = I1Input.FieldCoarseCube.Faces, texels = I1Input.FieldCoarseCube.TexelsPerFace;
-                int s = coarseStep;
-                if (s < faces)
-                {
-                    coarseMapStage.SetPixelData(coarseCube.Map, 0, s * texels * 4);
-                    coarseMapStage.Apply(false, false);
-                    Graphics.CopyTexture(coarseMapStage, 0, 0, coarseMapTex, s, 0);
-                }
-                else
-                {
-                    coarseVertStage.SetPixelData(coarseCube.Vert, 0, (s - faces) * texels * 4);
-                    coarseVertStage.Apply(false, false);
-                    Graphics.CopyTexture(coarseVertStage, 0, 0, coarseVertTex, s - faces, 0);
-                }
-                coarseStep++;
-                if (coarseStep >= 2 * faces)
-                {
-                    coarseUploaded = coarseVersion;
-                    coarseReady = true;
-                    CoarseUploads++;
-                    // GF-PKG-2 item 1: the far level's lift belongs to the cube on the GPU
-                    coarseLift = coarseCube.MaxLiftM;
-                    // GF-PKG-2 item 3: the new set is complete: the blend's ramp starts
-                    if (blendWaitUpload)
-                    {
-                        blendWaitUpload = false;
-                        blendStart = Time.realtimeSinceStartup;
-                    }
-                }
-            }
-            // GF-PKG-2 item 3: the blend's weight this frame and its step since the last frame (the smoothness row's per-frame part)
-            float wPrev = blendW;
-            if (blendOld && !blendWaitUpload) blendW = BlendWeight(Time.realtimeSinceStartup - blendStart, blendSeconds);
-            LastBlendStep = blendOld ? Math.Max(0f, blendW - wPrev) : 0f;
-            bool oldOn = blendOld && CoarseOn;
-            if (blendOld && blendW >= 1f) EndBlend();
-            if (!CoarseOn && blendOld) EndBlend();
-            SetCs("_FsCoarse", new Vector4(CoarseOn && coarseReady ? 1f : 0f, FieldI1Feed.CoarseRimM, I1Input.FieldCoarseCube.N, I1Input.FieldCoarseCube.G));
-            SetCs("_FsCoarseBlend", new Vector4(oldOn ? blendW : 1f, oldOn ? 1f : 0f, 0f, 0f));
-            float lift = coarseReady ? coarseLift : 0f;
-            if (oldOn) lift = Math.Max(lift, coarseLiftOld);
-            SetCs("_FsCoarseLift", new Vector4(lift, 0f, 0f, 0f));
-        }
-
-        // S0 P17 THE VERTICAL MAP'S TEXTURE (twin Terrain.FieldVerticalMap; CloudDensityField.cginc _FsVert): RGBAHalf on the weather map's
-        // grid, bilinear, clamped; info x = 1 on, y = H_b (m). Without a vertical map a 1 x 1 texture and x = 0 (the shader reads nothing; a
-        // kernel with an unbound texture would be dropped). The player's FieldScene binds the same.
         // S0 P17 (P17-CHECK C2) THE MAP'S LIVE SWITCH: the S0 test DLL's cell (S0Probe's vertical on/off cell) sets it; the renderer applies it
-        // in the next frame: _FsVertInfo.x on / off, the lay schedule's map, and a fresh lay and history (the light volume's frame changes).
-        // Default on. With no map in the field the switch has nothing to switch.
+        // in the next frame: since GPF-1 the terrain chain on / off (ChainFrame) and a fresh lay and history (the light volume's frame
+        // changes). Default on. With no vertical map in the field (no raster) the switch has nothing to switch.
         internal static volatile bool VerticalMapOn = true;
-        private Vector4 vertInfo;
         private bool vertApplied;
-        // the weather input's textures (Bind; replaced by UpdateWeather)
-        private Texture2D mapTex, vertTex, liftTex;
-
-        // S0 P20 THE WEATHER INPUT CHANGED (FieldI1Reader on the generator's I1, or the stub back as the fallback; S0FieldHost's FieldI1Feed):
-        // the bound field's map (field.Map bytes) and vertical map (field.Vertical, with its lift tiles) were rewritten on the CPU; their
-        // textures are refilled in place (M1, FIELD-I1-CHECK deviation 10: SetPixelData into the readable textures of the bind, one upload
-        // each, no new texture; made anew only where the size or format changed) and bound, the light volume's z range (FieldLightVolume.ShellRange: type 1's slab widens by the map's spread
-        // of delta_1 - delta_0) and its frame follow, and a re-lay is asked for (the drawn volume stays drawn until the new lay is complete;
-        // until then the drawn volume's round-robin refresh already reads the new map). The march shell (FieldHostFrame.RegionOf) is the flat
-        // layer's and does not change; the lift tiles extend it where the new bases lift the layer. Main thread only.
-        // APPLY HITCH: this path uploads all three textures in one frame (about 12 MB at the 1 024^2 grid); the feed's normal apply goes
-        // through the staged back set instead (StageWeather / SwapWeather). Still used where a change cannot be staged (a size or format
-        // change, a field without a vertical map, a failed build's stub, the host switched off) and by the player's sync comparison.
-        internal int WeatherUpdates { get; private set; }
-
-        // APPLY HITCH (task 1) THE MAIN-THREAD COST OF A WEATHER CHANGE (Stopwatch, no allocation): of the last UpdateWeather the CPU
-        // copies (SetPixelData), the uploads' main-thread side (Apply) and the whole call; of the last SwapWeather the whole call; of the
-        // last stage step the whole step. Milliseconds.
-        internal double LastSetPixelMs { get; private set; }
-        internal double LastUploadMs { get; private set; }
-        internal double LastWeatherMs { get; private set; }
-        internal double LastSwapMs { get; private set; }
-        internal double LastStageStepMs { get; private set; }
-        private long setTicks, uploadTicks;
-
-        private static double Ms(long ticks)
-        {
-            return ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-        }
-
-        internal void UpdateWeather()
-        {
-            if (field == null) return;
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            setTicks = uploadTicks = 0;
-            CancelStage();
-            FieldWeatherMap m = field.Map;
-            if (!Refill(mapTex, m.Nx, m.Ny, TextureFormat.RGBA32, m.Rgba)) Replace(ref mapTex, MapTexture(m, true));
-            Vector4 liftInfo;
-            Terrain.FieldVerticalMap vm = field.Vertical;
-            if (vm != null && Refill(vertTex, vm.Nx, vm.Ny, TextureFormat.RGBAHalf, vm.Half)) vertInfo = VerticalInfo(vm);
-            else Replace(ref vertTex, VerticalTexture(field, out vertInfo, true));
-            if (vm != null && vm.Lift != null && Refill(liftTex, vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, vm.Lift)) liftInfo = LiftInfo(vm);
-            else Replace(ref liftTex, LiftTexture(field, out liftInfo, true));
-            BindWeather(liftInfo);
-            LastSetPixelMs = Ms(setTicks);
-            LastUploadMs = Ms(uploadTicks);
-            LastWeatherMs = Ms(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
-        }
-
-        // APPLY HITCH THE STAGED WEATHER CHANGE (double buffer). The pending change (FieldI1Feed.PendingWeather: the build's map bytes and
-        // vertical map, or the stub's) is copied into a BACK SET of the three textures (same size and format as the drawn ones, made at the
-        // bind), ONE SLICE PER CALL: StageRows rows of the map or of the vertical map go through a small readable slice texture
-        // (SetPixelData from the row offset, Apply: one upload of the slice) and Graphics.CopyTexture into the back texture at those rows
-        // (a bit copy: the back set ends up with exactly the texels a whole upload gives); the last step refills the small lift texture.
-        // The drawn set is never written while staging, so the field never reads a half-updated map. Once every slice is in, the call
-        // returns Ready (no work that frame); the caller then puts the same bytes into the CPU field (FieldI1Feed.TakeApply) and calls
-        // SwapWeather in that frame: the back set becomes the drawn set and everything else follows as in UpdateWeather. Two slice textures
-        // per format take turns, so a slice texture is rewritten only two calls after its upload was issued. Main thread only.
-        internal enum Stage { Unstageable, Staging, Ready }
-
-        // [CLAUDE] rows per slice: 64 rows of the 1 024-texel grid are 256 KB of the map or 512 KB of the vertical map, 1/16 of each
-        // texture per frame; with the lift step 33 staging frames, then the swap frame
-        internal const int StageRows = 64;
-        private Texture2D mapBack, vertBack, liftBack;
-        private readonly Texture2D[] mapSlice = new Texture2D[2], vertSlice = new Texture2D[2];
-        private int sliceTurn;
-        private byte[] stageRgba;
-        private Terrain.FieldVerticalMap stageVm;
-        private int stageSerial, stageStep = -1, mapSteps, vertSteps;
-
-        internal bool Staging { get { return stageStep >= 0; } }
-
-        // the stage's calls until Ready (the slices and the lift step), valid while staging
-        internal int StageSteps { get { return mapSteps + vertSteps + 1; } }
-
-        // gf-pkg-6 code check F2: the stage's calls left until Ready (0 when not staging or Ready)
-        internal int StageStepsLeft { get { return Staging ? Math.Max(0, StageSteps - stageStep) : 0; } }
-
-        // the back set's and the slice textures' bytes on the GPU (the double buffer's extra VRAM; 0 before the bind)
-        internal long BackSetBytes
-        {
-            get
-            {
-                long b = 0;
-                foreach (Texture2D t in new[] { mapBack, vertBack, liftBack, mapSlice[0], mapSlice[1], vertSlice[0], vertSlice[1] })
-                    if (t != null) b += (long)t.width * t.height * BytesPerTexel(t.format);
-                return b;
-            }
-        }
+        // the weather map's texture (its warp channels; Bind)
+        private Texture2D mapTex;
 
         // GF5 (GF-PKG-4 code check F7, the leak row home -> other body -> home): the renderer's GPU resources now, counted from their sizes
-        // and formats (Unity's driver counter reads 0 in KSP's release player, G0Memory): every owned texture (maps, cube, back set, light
+        // and formats (Unity's driver counter reads 0 in KSP's release player, G0Memory): every owned texture (the map, the chain stand-in, light
         // volumes, noise and tables), every screen target, each with all its mip levels and slices, and the lane gate's buffer
         internal int GpuObjects
         {
@@ -1091,218 +747,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return f == RenderTextureFormat.ARGBFloat ? 16 : f == RenderTextureFormat.ARGBHalf ? 8 : f == RenderTextureFormat.RFloat ? 4 : 0;
         }
 
-        private static int BytesPerTexel(TextureFormat f)
-        {
-            return f == TextureFormat.RGBA32 || f == TextureFormat.RFloat ? 4 : f == TextureFormat.RGBAHalf ? 8 : 0;
-        }
-
-        // One call per frame while a change is pending. serial: the feed's number of the pending change (a new number restarts the stage).
-        internal Stage StageWeather(byte[] rgba, Terrain.FieldVerticalMap vm, int serial)
-        {
-            if (field == null) return Stage.Unstageable;
-            if (stageStep < 0 || serial != stageSerial || !ReferenceEquals(rgba, stageRgba) || !ReferenceEquals(vm, stageVm))
-            {
-                CancelStage();
-                if (!CanStage(rgba, vm)) return Stage.Unstageable;
-                stageRgba = rgba;
-                stageVm = vm;
-                stageSerial = serial;
-                stageStep = 0;
-                mapSteps = Steps(field.Map.Ny);
-                vertSteps = Steps(vm.Ny);
-            }
-            if (stageStep >= StageSteps) return Stage.Ready;
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            int k = stageStep++;
-            FieldWeatherMap m = field.Map;
-            if (k < mapSteps) CopyRows(mapSlice, mapBack, rgba, m.Nx, m.Ny, k);
-            else if (k < mapSteps + vertSteps) CopyRows(vertSlice, vertBack, vm.Half, vm.Nx, vm.Ny, k - mapSteps);
-            else
-            {
-                liftBack.SetPixelData(vm.Lift, 0);
-                liftBack.Apply(false, false);
-            }
-            LastStageStepMs = Ms(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
-            return Stage.Staging;
-        }
-
-        internal void CancelStage()
-        {
-            stageStep = -1;
-            stageRgba = null;
-            stageVm = null;
-        }
-
-        // The staged set becomes the drawn set (the frame StageWeather returned Ready, after the CPU field took the same change). A field
-        // that does not hold the staged vertical map takes the one-frame path instead (never a drawn set the field does not hold).
-        internal void SwapWeather()
-        {
-            if (field == null) return;
-            if (stageStep < StageSteps || stageVm == null || !ReferenceEquals(field.Vertical, stageVm))
-            {
-                UpdateWeather();
-                return;
-            }
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            Terrain.FieldVerticalMap vm = stageVm;
-            Texture2D t = mapTex;
-            mapTex = mapBack;
-            mapBack = t;
-            t = vertTex;
-            vertTex = vertBack;
-            vertBack = t;
-            t = liftTex;
-            liftTex = liftBack;
-            liftBack = t;
-            vertInfo = VerticalInfo(vm);
-            CancelStage();
-            BindWeather(LiftInfo(vm));
-            LastSwapMs = Ms(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
-        }
-
-        private static int Steps(int ny)
-        {
-            return WeatherStageSlices.Steps(ny, StageRows);
-        }
-
-        // the change fits the drawn set (same sizes and formats), and the back set is there (made anew if a one-frame change replaced a
-        // drawn texture with another size)
-        private bool CanStage(byte[] rgba, Terrain.FieldVerticalMap vm)
-        {
-            if (SystemInfo.copyTextureSupport == CopyTextureSupport.None) return false;
-            FieldWeatherMap m = field.Map;
-            if (rgba == null || rgba.Length != m.Rgba.Length || vm == null || vm.Half == null || vm.Lift == null) return false;
-            if (vm.Nx != m.Nx || vm.Ny != m.Ny || vm.Half.Length != 4 * vm.Nx * vm.Ny || vm.Lift.Length != vm.LiftNx * vm.LiftNy) return false;
-            if (!Fits(mapTex, m.Nx, m.Ny, TextureFormat.RGBA32) || !Fits(vertTex, vm.Nx, vm.Ny, TextureFormat.RGBAHalf)) return false;
-            MakeBackSet();
-            // the lift tiles' back texture at the change's tile counts (small; the drawn one may be the 1 x 1 stand-in of a bind without lift)
-            if (!Fits(liftBack, vm.LiftNx, vm.LiftNy, TextureFormat.RFloat))
-            {
-                if (liftBack != null)
-                {
-                    owned.Remove(liftBack);
-                    UnityEngine.Object.Destroy(liftBack);
-                }
-                liftBack = new Texture2D(vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
-                liftBack.Apply(false, false);
-                owned.Add(liftBack);
-            }
-            return true;
-        }
-
-        private static bool Fits(Texture2D t, int w, int h, TextureFormat f)
-        {
-            return t != null && t.width == w && t.height == h && t.format == f;
-        }
-
-        // The map's and the vertical map's back textures and the slice textures at the drawn set's sizes (kept when they fit; the bind
-        // makes them, so the first stage uploads nothing extra; CanStage sizes the lift's back texture). Readable, as the drawn set
-        // (UpdateWeather refills whichever set is drawn).
-        private void MakeBackSet()
-        {
-            mapBack = Like(mapBack, mapTex, mapTex.height);
-            vertBack = Like(vertBack, vertTex, vertTex.height);
-            for (int i = 0; i < 2; i++)
-            {
-                mapSlice[i] = Like(mapSlice[i], mapTex, WeatherStageSlices.Rows(mapTex.height, StageRows));
-                vertSlice[i] = Like(vertSlice[i], vertTex, WeatherStageSlices.Rows(vertTex.height, StageRows));
-            }
-        }
-
-        private Texture2D Like(Texture2D have, Texture2D front, int height)
-        {
-            if (have != null && have.width == front.width && have.height == height && have.format == front.format) return have;
-            if (have != null)
-            {
-                owned.Remove(have);
-                UnityEngine.Object.Destroy(have);
-            }
-            var t = new Texture2D(front.width, height, front.format, false, true) { filterMode = front.filterMode, wrapMode = front.wrapMode };
-            t.Apply(false, false);
-            owned.Add(t);
-            return t;
-        }
-
-        private void DropBackSet()
-        {
-            foreach (Texture2D t in new[] { mapBack, vertBack, liftBack, mapSlice[0], mapSlice[1], vertSlice[0], vertSlice[1] })
-            {
-                if (t == null) continue;
-                owned.Remove(t);
-                UnityEngine.Object.Destroy(t);
-            }
-            mapBack = vertBack = liftBack = null;
-            mapSlice[0] = mapSlice[1] = vertSlice[0] = vertSlice[1] = null;
-        }
-
-        // one slice: rows [y, y + rows) of data (4 elements per texel, rows of nx texels) into dst; the last slice ends at the top row
-        // (its first rows were copied before and carry the same values)
-        private void CopyRows<T>(Texture2D[] slices, Texture2D dst, T[] data, int nx, int ny, int step) where T : struct
-        {
-            int rows = WeatherStageSlices.Rows(ny, StageRows);
-            int y = WeatherStageSlices.FirstRow(step, ny, StageRows);
-            Texture2D s = slices[sliceTurn & 1];
-            sliceTurn++;
-            s.SetPixelData(data, 0, y * nx * 4);
-            s.Apply(false, false);
-            Graphics.CopyTexture(s, 0, 0, 0, 0, nx, rows, dst, 0, 0, 0, y);
-        }
-
-        // the bind of the drawn set and what follows a weather change (UpdateWeather, SwapWeather)
-        private void BindWeather(Vector4 liftInfo)
-        {
-            foreach (int kern in MapKernels)
-            {
-                cs.SetTexture(kern, "_FsMap", mapTex);
-                cs.SetTexture(kern, "_FsVert", vertTex);
-                cs.SetTexture(kern, "_FsLift", liftTex);
-            }
-            cs.SetVector("_FsLiftInfo", liftInfo);
-            chartLiftM = liftInfo.w;
-            // GF1: the map's rect follows the camera (FieldI1Feed sets the field map's origin with its bytes)
-            FieldWeatherMap m = field.Map;
-            cs.SetVector("_FsMapRect", new Vector4(m.OriginXM, m.OriginYM, 1f / (m.Nx * m.TexelM), 1f / (m.Ny * m.TexelM)));
-            // the switch's state with the new map (a field that gained or lost its vertical map switches here)
-            bool on = VerticalMapOn && field.Vertical != null;
-            if (on && vertApplied)
-            {
-                cs.SetVector("_FsVertInfo", vertInfo);
-                Rec("_FsVertInfo", vertInfo);
-                lay.Vertical = field.Vertical;
-            }
-            else ApplyVerticalSwitch();
-            FieldLightVolume.ShellRange(field, out zBase, out zTop);
-            cs.SetVector("_FsLvZ", new Vector4(zBase, zTop, FieldLightVolume.FadeVoxels, FieldLightVolume.StoreK));
-            lay.RequestRelay();
-            WeatherUpdates++;
-        }
-
-        private void Replace(ref Texture2D slot, Texture2D fresh)
-        {
-            if (slot != null)
-            {
-                owned.Remove(slot);
-                UnityEngine.Object.Destroy(slot);
-            }
-            slot = fresh;
-            owned.Add(fresh);
-        }
-
-        // M1: a readable texture of the same size and format takes the new texels in place (its CPU copy, then one upload); false: the caller
-        // makes a new one.
-        private bool Refill<T>(Texture2D tex, int width, int height, TextureFormat format, T[] data) where T : struct
-        {
-            if (tex == null || !tex.isReadable || tex.width != width || tex.height != height || tex.format != format) return false;
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            tex.SetPixelData(data, 0);
-            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
-            tex.Apply(false, false);
-            setTicks += t1 - t0;
-            uploadTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t1;
-            return true;
-        }
-
-        // readable: keep the CPU copy (the bound host's textures, refilled by UpdateWeather; 4 MB for the map at 1 024^2), else released.
+        // readable: keep the CPU copy (4 MB for the map at 1 024^2), else released.
         internal static Texture2D MapTexture(FieldWeatherMap m, bool readable = false)
         {
             var map = new Texture2D(m.Nx, m.Ny, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
@@ -1318,60 +763,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             bool on = VerticalMapOn && field != null && field.Vertical != null;
             if (on == vertApplied) return;
             vertApplied = on;
-            Vector4 v = on ? vertInfo : Vector4.zero;
-            cs.SetVector("_FsVertInfo", v);
-            Rec("_FsVertInfo", v);
-            lay.Vertical = on ? field.Vertical : null;
+            // GPF-1: the lays compare the camera with the FLAT volume top (LayCentre without a vertical map): the field's CPU vertical map
+            // lies on the stub's rect and no longer follows the chart (the feed that rebuilt it per chart is gone)
+            lay.Vertical = null;
             lay.Reset();
             historyWritten = false;
-        }
-
-        // the lift tiles' texture (RFloat, point read; twin FieldVerticalMap.Lift); info x tile (m), y z tile counts, w the largest lift (0:
-        // none, a 1 x 1 stand-in)
-        internal static Texture2D LiftTexture(DensityFieldSlice f, out Vector4 info, bool readable = false)
-        {
-            Terrain.FieldVerticalMap vm = f.Vertical;
-            if (vm == null || vm.Lift == null)
-            {
-                var none = new Texture2D(1, 1, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
-                none.SetPixelData(new float[1], 0);
-                none.Apply(false, true);
-                info = new Vector4(1f, 1f, 1f, 0f);
-                return none;
-            }
-            var tex = new Texture2D(vm.LiftNx, vm.LiftNy, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
-            tex.SetPixelData(vm.Lift, 0);
-            tex.Apply(false, !readable);
-            info = LiftInfo(vm);
-            return tex;
-        }
-
-        private static Vector4 LiftInfo(Terrain.FieldVerticalMap vm)
-        {
-            return new Vector4(vm.LiftTileM, vm.LiftNx, vm.LiftNy, vm.MaxLiftM);
-        }
-
-        internal static Texture2D VerticalTexture(DensityFieldSlice f, out Vector4 info, bool readable = false)
-        {
-            Terrain.FieldVerticalMap vm = f.Vertical;
-            if (vm == null)
-            {
-                var none = new Texture2D(1, 1, TextureFormat.RGBAHalf, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-                none.SetPixelData(new ushort[4], 0);
-                none.Apply(false, true);
-                info = Vector4.zero;
-                return none;
-            }
-            var tex = new Texture2D(vm.Nx, vm.Ny, TextureFormat.RGBAHalf, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-            tex.SetPixelData(vm.Half, 0);
-            tex.Apply(false, !readable);
-            info = VerticalInfo(vm);
-            return tex;
-        }
-
-        private static Vector4 VerticalInfo(Terrain.FieldVerticalMap vm)
-        {
-            return new Vector4(1f, vm.BlendDepthM, 0f, 0f);
         }
 
         private void BindDome(DensityFieldSlice f, int[] kernels, float[] ceil)
@@ -1481,7 +877,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             foreach (int k in MarchKernels) cs.SetTexture(k, "_FsLv", volumes[0]);
             cs.SetTexture(kFill, "_FsLvOut", volumes[0]);
-            FieldLightVolume.ShellRange(f, out zBase, out zTop);
+            FieldLightVolume.ShellRange(f, lightSpread, out zBase, out zTop);
             lay.Reset();
             cs.SetVector("_FsLvGrid", new Vector4(FieldLightVolume.VoxelM0, FieldLightVolume.Cascades, FieldLightVolume.GridN, FieldLightVolume.GridNz));
             cs.SetVector("_FsLvZ", new Vector4(zBase, zTop, FieldLightVolume.FadeVoxels, FieldLightVolume.StoreK));
@@ -1567,17 +963,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (SceneOverride != null) cmd.Blit(SceneOverride, BuiltinRenderTextureType.CameraTarget);
             Upload(f, cam);
             SetSun(f.SunEast, f.SunNorth, f.SunUp, f.SunSinRadius);
-            // GF3: one slice of a new coarse cube, the far level's switch
-            CoarseFrame();
+            // P17: the map's live switch (a change re-lays the light volume in the new frame; ChainFrame binds the terrain by it)
+            ApplyVerticalSwitch();
             // GPF-1: the chain's front pair and frame
             ChainFrame();
-            // P17: the map's live switch (a change re-lays the light volume in the new frame)
-            ApplyVerticalSwitch();
             // the light volumes' work of this frame (a re-lay fills the other volume; the drawn one stays drawn)
             // gf-pkg-6 (k20 apply #43: the frame after a swap+move 20.96 ms with a re-lay starting in it, frames around 17.9 ms): a NEW
-            // re-lay starts under the same calm-frame rule as the cube slice (not in a swap's two frames, not after a hitch, not during the
-            // test DLL's work; bounded by the host's rule), so the swap's two frames stay the swap's
-            lay.HoldStart = CoarseUploadHold;
+            // re-lay starts under a calm-frame rule (since GPF-1: not in a chart move's two frames, not after a hitch, not during the test
+            // DLL's work; bounded by the host's rule, RelayHold)
+            lay.HoldStart = RelayHold;
             lay.Next(f.Camera, place, zBase, zTop, f.SunEast, f.SunNorth, f.SunUp);
             plan = FieldHostPlan.Passes(enabled, Bound, lay.Laid, homeBody, true);
             Mark(SegStart);
