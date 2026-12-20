@@ -496,9 +496,11 @@ namespace ReDefinition.Atmospheres
             if (cell.CatchUpWaitS > 0.0)
             {
                 double c0 = Time.realtimeSinceStartup;
-                foreach (ProbeWait w in scenes.WaitFor(() => !S0FieldHost.ChainReadsWarpTier, cell.CatchUpWaitS)) yield return w;
+                // check F1: wait on the SHOWN front's source (the swap), not the bake's
+                foreach (ProbeWait w in scenes.WaitFor(() => !S0FieldHost.ChainReadsWarpTier && !S0FieldHost.ChainShowsWarpTier, cell.CatchUpWaitS))
+                    yield return w;
                 Emit(p + "catch_up_s", Time.realtimeSinceStartup - c0);
-                Emit(p + "caught_up", S0FieldHost.ChainReadsWarpTier ? 0.0 : 1.0);
+                Emit(p + "caught_up", S0FieldHost.ChainReadsWarpTier || S0FieldHost.ChainShowsWarpTier ? 0.0 : 1.0);
                 MarkDraws();
                 yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             }
@@ -510,6 +512,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
             Emit(p + "shown_lag_s", S0FieldHost.ChainShownLagS);
             Emit(p + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
+            Emit(p + "warp_tier.shown", S0FieldHost.ChainShowsWarpTier ? 1.0 : 0.0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1.0 : 0.0);
             // D-GF-40: the source upgrades from the warp tier back to the generator since the start

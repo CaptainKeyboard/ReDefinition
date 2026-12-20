@@ -142,7 +142,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         // 0xd4981ae625719206.
         // GPF-1 (2026-12-20): renewed for the terrain chain's DensityFieldSlice.LiftStepLevel const (64b6e84d); the key hashes every const
         // of the field namespaces, so the tables re-bake once. The part-2 removals leave the key unchanged. Before: 0x43a5bb63a8eced7d.
-        private const ulong KeyBeforeGf1 = 0x6715210b1eb93a8cUL;
+        // gf-bugs-2 (2026-12-20, D-GF-44): renewed for the V8 march's DensityFieldSlice.NoBodyWidthM const (the march's horizontal overlap
+        // cap, no table input; FieldTablesDigestTests unchanged), the tables re-bake once. Before: 0x6715210b1eb93a8c.
+        private const ulong KeyBeforeGf1 = 0xba8b43082664d768UL;
 
         [TestMethod]
         public void TheTablesKeyIsTheOneBeforeTheFollowWork()

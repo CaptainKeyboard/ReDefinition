@@ -103,7 +103,9 @@ namespace ReDefinition.Atmospheres
         // [CLAUDE] a swap during the readback (a front every ~31 s at 1x) spoils one try: up to PositionTries (k20 59fcaa5f: eq90e).
         // D-GF-33: at grid L0 512 the 1x window is 15.3 s and the readback 4x larger; the first cell after the overcast force (its rebakes)
         // spoiled all three tries (k20 20261220-101040 stub_overcast; the other 7 cells within 5e-4): 6 tries, a second apart
-        private const int PositionTries = 6;
+        // k20 20261220-181937 (eq90e): all 6 tries spoiled - the newer front's keyframe slots were rewritten for longer than 6 s. The tries
+        // now span one whole 1x front window (15.3 s at grid L0 512) so a new front with held keyframes comes within them; the bar unchanged
+        private const int PositionTries = 16;
         private const double PositionRetrySeconds = 1.0;
         private bool positionDone;
 
@@ -126,6 +128,12 @@ namespace ReDefinition.Atmospheres
             DensityField.Host.BodyFrame frame = S0FieldHost.LastBody;
             if (g == null || !g.Ready || v == null || frame == null || !S0FieldHost.ChainNewerSourceHolds)
             {
+                // a front whose keyframes left their slots is retried as well (the next front holds its own)
+                if (!last)
+                {
+                    positionDone = false;
+                    yield break;
+                }
                 Emit(p + "position.valid", false);
                 Row(p + "position.state", "not measured: no chain front with its keyframes still held, or no vessel");
                 yield break;

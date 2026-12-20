@@ -369,6 +369,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int ChainBakesStarted { get; private set; }
         internal static int ChainDispatches { get; private set; }
         internal static bool ChainReadsWarpTier { get; private set; }
+        // the shown pair's newer front comes from the warp tier (D-GF-40 check F1)
+        internal static bool ChainShowsWarpTier { get; private set; }
         internal static double ChainFrontUt { get; private set; } = double.NaN;
         internal static double ChainLastSwapLagS { get; private set; } = double.NaN;
         internal static double ChainLastDispatchMs { get; private set; } = double.NaN;
@@ -557,6 +559,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     newerSrcA = chainSrcA;
                     newerSrcB = chainSrcB;
                 }
+                // D-GF-40 check F1: the SHOWN newer front's source (ChainReadsWarpTier is the bake's, set when a bake starts)
+                ChainShowsWarpTier = chain.Gpu.Ready && newerSrcTier;
                 ChainNewerSourceHolds = chain.Gpu.Ready && SourceHolds(newerSrcTier, newerSrcA, newerSrcB, chain.Gpu.NewerKeyA, chain.Gpu.NewerKeyB,
                     chain.Gpu.NewerBufferA, chain.Gpu.NewerBufferB);
                 ShownChain = chain.Gpu;
@@ -765,6 +769,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             warpTier = null;
             warpTierFailed = false;
             ChainReadsWarpTier = false;
+            ChainShowsWarpTier = false;
             if (generator != null) generator.Dispose();
             generator = null;
             generatorBody = null;

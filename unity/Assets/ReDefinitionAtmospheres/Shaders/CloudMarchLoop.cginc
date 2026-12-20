@@ -20,9 +20,10 @@
 #ifndef MARCH_OVERLAP_LV
 #define MARCH_OVERLAP_LV (_MarchOverlap.x)
 #endif
-// GF-V8b the body width of the last query, the cap of the horizontal overlap length (the field sets its own value); default no cap
+// GF-V8b the body width of the last query, the cap of the horizontal overlap length (the field sets its own value). Default 0: a march
+// without the field's body width (the unbundled P05 march, no CPU twin) keeps L_par alone, its behaviour before V8 (check finding 4)
 #ifndef MARCH_OVERLAP_LH
-#define MARCH_OVERLAP_LH (MARCH_FAR)
+#define MARCH_OVERLAP_LH (0.0)
 #endif
 
 struct MarchOut
