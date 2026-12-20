@@ -17,8 +17,10 @@ namespace ReDefinition.Atmospheres.Regime
     // high levels times (1 - the template's drying aloft) (CycloneTemplates.Evaluate DryMid / DryHigh). Heights: the low level at the BL top
     // above h_eff, mid and high at their reference height, at least LevelGroundClearE above h_eff (WeatherCellList's heights, unchanged).
     // hE: h_eff in reference m; wE: the level's w in reference m/s (body w / WFactor). No constant of its own.
-    // OPEN (P2-v4 6 "EMULATOR CALIBRATION of the full gridded RDF ... judged by T4's pop criterion at the W switch"; P21-REPORT): the template
-    // is not yet calibrated against the full method's mean cover per band and regime; T4 / K5 judge it.
+    // THE EMULATOR CALIBRATION (P2-v4 6 "EMULATOR CALIBRATION of the full gridded RDF ... judged by T4's pop criterion at the W switch") is
+    // the TIER's, not this law's: WarpTierTexel maps the template's RH onto the full gridded RDF's distribution per band, level and surface
+    // (ClimateTable.TierRh, variance scaling; derivation P21TierCalibrateExplore). The cell list's deep drive reads the plain template.
+    // T4's pop criterion at the W switch stays the in-game judge.
     internal static class SkeletonMoisture
     {
         // bw / c / latRad: the body's column and climate table at the place (the RDF start value per band and level, P21C)
@@ -46,8 +48,9 @@ namespace ReDefinition.Atmospheres.Regime
     // (RegimeDiagnosis.Diagnose; the same closure, no RH spread in any class: MOISTURE-RESEARCH-CHECK C11). u_p = the climatological steering.
     internal static class WarpTierTexel
     {
+        // tierOcean / tierLand: a candidate emulator calibration (the derivation script only); null = ClimateTable.TierRhOcean / TierRhLand
         internal static void Diagnose(Skeleton.Skeleton sk, SkeletonSnapshot snap, double latRad, double lonRad, SkeletonSample scratch, I1Record o,
-            double lvBodyM, I11Force[] forces = null, CellSteeringPack cells = null)
+            double lvBodyM, I11Force[] forces = null, CellSteeringPack cells = null, double[] tierOcean = null, double[] tierLand = null)
         {
             SkeletonBody b = sk.Body;
             sk.Sample(snap, latRad, lonRad, scratch, true);
@@ -55,9 +58,14 @@ namespace ReDefinition.Atmospheres.Regime
             double hE = Math.Max(0.0, heff * b.Sv);
             double wf = b.WFactor > 0.0 ? b.WFactor : 1.0;
             BodyWeather bw = b.RequiredWeather;
-            double rhLow = SkeletonMoisture.Low(bw, b.Climate, latRad, hE, water, scratch.W[0] / wf);
-            double rhMid = SkeletonMoisture.Mid(bw, b.Climate, latRad, hE, water, scratch.W[1] / wf, scratch.DryMid);
-            double rhHigh = SkeletonMoisture.High(bw, b.Climate, latRad, hE, water, scratch.W[2] / wf, scratch.DryHigh);
+            double[] co = tierOcean ?? ClimateTable.TierRhOcean, cl = tierLand ?? ClimateTable.TierRhLand;
+            // the template's RH, then the emulator calibration toward the full gridded RDF's distribution (ClimateTable.TierRh): the tier's
+            // only moisture step that the cell list's SkeletonMoisture does not take
+            double rhLow = ClimateTable.TierRh(co, cl, latRad, water, 0, SkeletonMoisture.Low(bw, b.Climate, latRad, hE, water, scratch.W[0] / wf));
+            double rhMid = ClimateTable.TierRh(co, cl, latRad, water, 1,
+                SkeletonMoisture.Mid(bw, b.Climate, latRad, hE, water, scratch.W[1] / wf, scratch.DryMid));
+            double rhHigh = ClimateTable.TierRh(co, cl, latRad, water, 2,
+                SkeletonMoisture.High(bw, b.Climate, latRad, hE, water, scratch.W[2] / wf, scratch.DryHigh));
             double dValue = 0.0, dWeight = 0.0, eValue = 0.0, eWeight = 0.0;
             I11Force.Blend blend = I11Force.Apply(forces, b, latRad, lonRad, snap.Ut, ref rhLow, ref rhMid, ref rhHigh, scratch,
                 ref dValue, ref dWeight, ref eValue, ref eWeight);
@@ -89,7 +97,31 @@ namespace ReDefinition.Atmospheres.Regime
 
         internal static int Count(int n) { return L0Cube.Faces * n * n; }
 
-        internal static float[] LatLonTable(int n)
+        // D-GF-41 (the 668 ms host-start hitch, GPF-1 row): the table of grid L0 512 (1.57 M texels, a gnomonic split and two arcs each) was
+        // built on the main thread when the generator started. It is now built ONCE per face size on a pool thread - Prewarm at the host's
+        // worker start, long before the generator starts - and kept (12.6 MB at 512, 3.1 MB for the tier's 256; reused at a rebind).
+        // LatLonTable waits for that build (or starts it) and returns the shared array: callers only read it (SetData).
+        private static readonly Dictionary<int, System.Threading.Tasks.Task<float[]>> tables = new Dictionary<int, System.Threading.Tasks.Task<float[]>>();
+
+        internal static void Prewarm(int n) { TableTask(n); }
+
+        private static System.Threading.Tasks.Task<float[]> TableTask(int n)
+        {
+            lock (tables)
+            {
+                System.Threading.Tasks.Task<float[]> t;
+                if (!tables.TryGetValue(n, out t))
+                {
+                    t = System.Threading.Tasks.Task.Run(() => BuildTable(n));
+                    tables[n] = t;
+                }
+                return t;
+            }
+        }
+
+        internal static float[] LatLonTable(int n) { return TableTask(n).Result; }
+
+        private static float[] BuildTable(int n)
         {
             int count = Count(n);
             var a = new float[2 * count];

@@ -126,33 +126,44 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (generator == null)
             {
                 if (generatorTried) return;
-                generatorTried = true;
                 string e1, e2;
                 ComputeShader rdf = AtmosphereShaders.GetCompute(RdfGridGpu.ComputeName, out e1);
                 ComputeShader reg = AtmosphereShaders.GetCompute(RegimeI1Gpu.ComputeName, out e2);
                 if (rdf == null || reg == null)
                 {
+                    generatorTried = true;
                     SayGenerator("not started: " + (rdf == null ? e1 : e2));
                     return;
                 }
-                // GF5: the bound body's raster
-                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
-                TerrainRaster raster = listed != null ? listed.Raster : null;
-                double year = home.orbit != null ? home.orbit.period : 0.0;
+                // D-GF-41: the CPU part (the body's record, its SkeletonBody, the host's six skeletons) on a pool thread; this frame and the
+                // next ones only ask whether it is done (k20b 173748: the generator's start held a 234 ms main-thread frame)
+                if (generatorPrep == null)
+                {
+                    // GF5: the bound body's raster; the KSP reads here on the main thread
+                    TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                    TerrainRaster raster = listed != null ? listed.Raster : null;
+                    double year = home.orbit != null ? home.orbit.period : 0.0, radius = home.Radius;
+                    GeneratorFacts facts = Facts();
+                    generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius));
+                    return;
+                }
+                if (!generatorPrep.IsCompleted) return;
+                generatorTried = true;
+                System.Threading.Tasks.Task<GeneratorPrep> prepTask = generatorPrep;
+                generatorPrep = null;
                 try
                 {
-                    // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
-                    BodyWeather weather = BodyWeather.Resolve(Facts());
+                    GeneratorPrep prep = prepTask.Result;
+                    BodyWeather weather = prep.Weather;
                     // G3 (composition / dynamics) and D-MOD-2 (the GPU slot ring): refused by name, the status row says why
-                    if (weather.Refusal != null || weather.GpuRefusal != null)
+                    if (prep.Body == null)
                     {
                         SayGenerator(weather.StatusRow);
                         return;
                     }
-                    // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
-                    var body = new SkeletonBody(weather.Sheet, home.Radius, 0.0, year, GeneratorSeed, raster, true, weather);
+                    SkeletonBody body = prep.Body;
                     // the game reads only the packed state: no 120 B I1 records (D-GF-33)
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false);
+                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false, prep.Skeletons);
                     regimeCompute = reg;
                     generatorBody = body;
                     generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
@@ -163,7 +174,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 catch (Exception e)
                 {
                     generator = null;
-                    SayGenerator("failed to start: " + e.GetType().Name + ": " + e.Message);
+                    Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
+                    SayGenerator("failed to start: " + inner.GetType().Name + ": " + inner.Message);
                 }
                 return;
             }
@@ -270,6 +282,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             AtmospheresLog.Say("S0 field host: warp tier " + status);
         }
 
+        // D-GF-41: the generator's CPU part, made on a pool thread (no KSP or Unity call inside)
+        private sealed class GeneratorPrep
+        {
+            internal BodyWeather Weather;
+            internal SkeletonBody Body;
+            internal ReDefinition.Atmospheres.Skeleton.Skeleton[] Skeletons;
+        }
+
+        private System.Threading.Tasks.Task<GeneratorPrep> generatorPrep;
+
+        private static GeneratorPrep PrepareGenerator(GeneratorFacts facts, TerrainRaster raster, double year, double radius)
+        {
+            // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
+            var p = new GeneratorPrep { Weather = BodyWeather.Resolve(facts) };
+            if (p.Weather.Refusal != null || p.Weather.GpuRefusal != null) return p;
+            // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
+            p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather);
+            p.Skeletons = GeneratorI1Host.PrepareSkeletons(p.Body);
+            return p;
+        }
+
         // the bound body's generator facts (D-MOD-1 G2; GF5: whichever body is bound)
         private GeneratorFacts Facts()
         {
@@ -297,6 +330,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (generator != null) SayGenerator("off (rebinding to " + next.bodyName + ")");
             StopGenerator();
             generatorTried = false;
+            generatorPrep = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
             FieldGpuObjects = 0;
@@ -335,6 +369,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static int ChainBakesStarted { get; private set; }
         internal static int ChainDispatches { get; private set; }
         internal static bool ChainReadsWarpTier { get; private set; }
+        // the shown pair's newer front comes from the warp tier (D-GF-40 check F1)
+        internal static bool ChainShowsWarpTier { get; private set; }
         internal static double ChainFrontUt { get; private set; } = double.NaN;
         internal static double ChainLastSwapLagS { get; private set; } = double.NaN;
         internal static double ChainLastDispatchMs { get; private set; } = double.NaN;
@@ -407,6 +443,32 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return false;
         }
 
+        // D-GF-40 THE SOURCE UPGRADE AFTER A WARP (D-GF-36 map bug; k20m 20261220-151628: after the warp pass the field still read the warp
+        // tier at 1x, field_input "(warp tier W)", screen opacity .069 -> .008). Under W every bake aims one bake time ahead (up to ~1.8e5 s
+        // game at 100 000x) on the tier's coarse states; back in a full class the clock bakes again only when the shown UT nears that far
+        // newer front - days at 1x - so the shown pair stayed the tier's. Outside W, once the generator brackets the next bake's target, a
+        // front from the tier is replaced: a tier bake in progress or waiting is dropped and the next bake (the generator's) is shown as it
+        // lands (one counted jump, the rate change's own; a cross-fade from coarse tier states would show their coarseness for its window).
+        internal static int ChainTierUpgrades { get; private set; }
+
+        private void UpgradeFromTier(TimeRecord t)
+        {
+            bool tierShown = newerSrcTier || chainSrcTier;
+            if (!tierShown || t.RateClass == RateClass.W || !chain.Clock.HasFront || chain.Clock.ForceNext) return;
+            int ga, gb;
+            double alpha;
+            if (!generator.TryBracket(t.WeatherUt + chain.BakeGameS * FieldChainClock.Margin, out ga, out gb, out alpha)) return;
+            if (chainSrcTier && (chain.Gpu.Baking || chain.Gpu.Done))
+            {
+                chain.Gpu.Reset();
+                chainSrcTier = false;
+            }
+            // the shown newer front stays the tier's until the jump swaps the generator's in (newerSrcTier follows that swap); ForceNext
+            // keeps this from firing again before it
+            chain.Clock.Force();
+            ChainTierUpgrades++;
+        }
+
         // the bake's source still holds its two keyframes (same buffers, same UTs, ready)
         private bool ChainSourceHolds()
         {
@@ -463,6 +525,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double budget = Math.Max(0.0, producerBudgetMs - generatorSpentMs);
                 ChainBudgetMsLast = budget;
                 chain.Advance(t.WeatherUt, t.Rate, Time.unscaledDeltaTime, budget);
+                UpgradeFromTier(t);
                 double target;
                 if (chain.WantsBake(out target))
                 {
@@ -496,6 +559,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     newerSrcA = chainSrcA;
                     newerSrcB = chainSrcB;
                 }
+                // D-GF-40 check F1: the SHOWN newer front's source (ChainReadsWarpTier is the bake's, set when a bake starts)
+                ChainShowsWarpTier = chain.Gpu.Ready && newerSrcTier;
                 ChainNewerSourceHolds = chain.Gpu.Ready && SourceHolds(newerSrcTier, newerSrcA, newerSrcB, chain.Gpu.NewerKeyA, chain.Gpu.NewerKeyB,
                     chain.Gpu.NewerBufferA, chain.Gpu.NewerBufferB);
                 ShownChain = chain.Gpu;
@@ -704,6 +769,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             warpTier = null;
             warpTierFailed = false;
             ChainReadsWarpTier = false;
+            ChainShowsWarpTier = false;
             if (generator != null) generator.Dispose();
             generator = null;
             generatorBody = null;
@@ -1363,6 +1429,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             tickWatch.Restart();
             Step();
+            double tStep = tickWatch.Elapsed.TotalMilliseconds;
             Running = enabled && phase == Phase.Running;
             if (Running)
             {
@@ -1370,10 +1437,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 producerBudgetMs = ChainBudgetMs();
                 generatorSpentMs = 0.0;
                 RunGenerator();
+                double tGen = tickWatch.Elapsed.TotalMilliseconds;
                 RunChart();
+                double tChart = tickWatch.Elapsed.TotalMilliseconds;
                 RunChain();
+                double tChain = tickWatch.Elapsed.TotalMilliseconds;
                 PublishInput();
+                // D-GF-41: the longest frame per part (the 310 ms host frame of k20b 162246 left after the tables moved off the thread)
+                TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
+                TickPartMaxMs[1] = Math.Max(TickPartMaxMs[1], tGen - tStep);
+                TickPartMaxMs[2] = Math.Max(TickPartMaxMs[2], tChart - tGen);
+                TickPartMaxMs[3] = Math.Max(TickPartMaxMs[3], tChain - tChart);
             }
+            else TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
             BufferAttached = renderer != null && renderer.Attached;
             // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
             // CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
@@ -1390,6 +1466,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double TickMsTotal { get; private set; }
         internal static long TickFrames { get; private set; }
         internal static double TickMsMax { get; private set; }
+        // the longest main-thread ms per part of Tick: step (build phases, binds), generator, chart, chain (with the terrain chain)
+        internal static readonly double[] TickPartMaxMs = new double[4];
+        internal static readonly string[] TickPartNames = { "step", "generator", "chart", "chain" };
 
         private void Step()
         {
@@ -1402,6 +1481,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (generator != null) SayGenerator("off");
                 StopGenerator();
                 generatorTried = false;
+                generatorPrep = null;
                 if (renderer != null)
                 {
                     // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
@@ -1556,6 +1636,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             string dir = CacheDir;
             workerDone = false;
             workerError = null;
+            // D-GF-41: the generator's and the warp tier's lat/lon tables on pool threads now, off the main thread's generator start
+            WarpTierGrid.Prewarm(L0Cube.N);
+            WarpTierGrid.Prewarm(WarpTierGrid.DefaultN);
             worker = new Thread(() =>
             {
                 try

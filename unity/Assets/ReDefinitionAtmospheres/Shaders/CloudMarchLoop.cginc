@@ -20,6 +20,11 @@
 #ifndef MARCH_OVERLAP_LV
 #define MARCH_OVERLAP_LV (_MarchOverlap.x)
 #endif
+// GF-V8b the body width of the last query, the cap of the horizontal overlap length (the field sets its own value). Default 0: a march
+// without the field's body width (the unbundled P05 march, no CPU twin) keeps L_par alone, its behaviour before V8 (check finding 4)
+#ifndef MARCH_OVERLAP_LH
+#define MARCH_OVERLAP_LH (0.0)
+#endif
 
 struct MarchOut
 {
@@ -52,7 +57,9 @@ void MarchApply(inout MarchLoop L, CoverageSample x, bool any, float ts, float h
         float dt = ts - L.tLast;
         float dz = h - L.hLast;
         float dxPerp = sqrt(max(dt * dt - dz * dz, 0.0));
-        alpha = CoverageMarchOverlapAlpha(dz, MARCH_OVERLAP_LV, dxPerp, x.lPar);
+        // GF-V8: a far sample is a footprint box; two boxes decorrelate over max(L_par, w), not L_par alone; GF-V8b: the box's pencils
+        // leave their body after a body width W, so over max(L_par, min(w, W)) (twin FieldRayMarch.HorizontalOverlapM)
+        alpha = CoverageMarchOverlapAlpha(dz, MARCH_OVERLAP_LV, dxPerp, max(x.lPar, min(MarchFootprint(ts), MARCH_OVERLAP_LH)));
     }
     float tBefore = CoverageMarchExpectedTransmittance(L.s);
     float3 J = MARCH_J(x, ts, d, b);

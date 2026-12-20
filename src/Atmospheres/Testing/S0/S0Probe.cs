@@ -874,6 +874,9 @@ namespace ReDefinition.Atmospheres
             // GPF-1 Done "main-thread field ms below today": the host's main-thread time per running frame over the probe's host time
             Emit(p + "host_tick_ms_mean", S0FieldHost.TickFrames > 0 ? S0FieldHost.TickMsTotal / S0FieldHost.TickFrames : double.NaN);
             Emit(p + "host_tick_ms_max", S0FieldHost.TickMsMax);
+            // D-GF-41: the longest frame per part of the host's tick (which part holds the remaining start hitch)
+            for (int k = 0; k < S0FieldHost.TickPartMaxMs.Length; k++)
+                Emit(p + "host_tick_part_ms_max." + S0FieldHost.TickPartNames[k], S0FieldHost.TickPartMaxMs[k]);
             Emit(p + "host_tick_frames", S0FieldHost.TickFrames);
             // S0 P20: the field's input over the probe's host time
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");

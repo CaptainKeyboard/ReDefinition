@@ -1367,14 +1367,23 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // The buffer at the census event of cam (appended after the buffers already there, as G0's census saw them), with the camera's
         // depth texture switched on for the merged distance.
+        // D-GF-43 (the map-view bug: k20m 151628 / k20b 173748 pictures - the flight camera shows dense clouds, the map camera at the same
+        // time an almost clear, strongly blue-veiled disc): in flight the buffer runs on Camera 00, after the scaled-space camera drew the
+        // planet AND its transparent atmosphere shell, so the clouds lie over the air glow. In the map view the renderer attaches to the
+        // scaled-space (planetarium) camera itself; at BeforeForwardAlpha the scaled planet's transparent atmosphere is drawn AFTER the
+        // clouds and veils them. On a scaled camera (DepthScale != 1) the buffer runs at AfterForwardAlpha: the same order as in flight.
+        private CameraEvent attachedEvent = CameraEvent.BeforeForwardAlpha;
+
         private void Attach(Camera cam)
         {
-            if (attached == cam) return;
+            CameraEvent ev = DepthScale != 1f ? CameraEvent.AfterForwardAlpha : CameraEvent.BeforeForwardAlpha;
+            if (attached == cam && attachedEvent == ev) return;
             Detach();
             attached = cam;
+            attachedEvent = ev;
             depthAdded = (cam.depthTextureMode & DepthTextureMode.Depth) == 0;
             cam.depthTextureMode |= DepthTextureMode.Depth;
-            cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cmd);
+            cam.AddCommandBuffer(ev, cmd);
         }
 
         // Removes the buffer and only the Depth flag the host added (S3: flags other modules set meanwhile stay): the game's frame as
@@ -1383,7 +1392,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             historyWritten = false;
             if (attached == null) return;
-            attached.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cmd);
+            attached.RemoveCommandBuffer(attachedEvent, cmd);
             if (depthAdded) attached.depthTextureMode &= ~DepthTextureMode.Depth;
             depthAdded = false;
             attached = null;

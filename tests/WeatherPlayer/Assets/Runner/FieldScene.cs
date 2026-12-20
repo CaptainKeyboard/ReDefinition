@@ -381,6 +381,15 @@ namespace ReDefinition.WeatherPlayer
             {
                 foreach (string kname in knobsArg.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
                 {
+                    // gf-overcast: "chain<N>" rebuilds the stub chart's weather and terrain chains at N texels a face (the same chart
+                    // content, e.g. chain256 against the product's L0Cube.N 512), runs the views, then rebinds the product's chain
+                    int chainN;
+                    if (kname.StartsWith("chain") && int.TryParse(kname.Substring(5), out chainN) && chainN >= 16)
+                    {
+                        IEnumerator gc = ChainKnob(kname, chainN, views, stub, sheet);
+                        while (gc.MoveNext()) yield return gc.Current;
+                        continue;
+                    }
                     Action apply;
                     if (!CostKnobs.TryGetValue(kname, out apply))
                     {
@@ -1301,6 +1310,30 @@ namespace ReDefinition.WeatherPlayer
 
         // The texture creation of a Bind (RawFootTexture, the billow volume, the light volume) inside a guard: an exception
         // is logged and stops the run instead of ending it unlogged (F5).
+        // gf-overcast THE CHAIN RESOLUTION KNOB (timing-only run): the product field's weather and terrain chains rebuilt from the same stub
+        // chart at n texels a face (FieldChainRead.FromChart; Bind builds the terrain and lift chains on it), the views timed (base and
+        // recon_9, keys fs8.knob.<name>.<view>.*), then the product's chain (L0Cube.N) rebound
+        private IEnumerator ChainKnob(string kname, int n, string[] views, StubI1 stub, ScaleSheet sheet)
+        {
+            Sink.Info("fs8.knob." + kname + ".chain_n", n);
+            field.SetWeather(ReDefinition.Atmospheres.DensityField.Chain.FieldChainRead.FromChart(field.Map, field.Vertical, S0MarchPoses.Place, n,
+                field.Types[0].BaseM, field.Types.Length > 1 ? field.Types[1].BaseM : 0f));
+            bool ok = TryBind(field, "fs8.knob." + kname);
+            lightDirty = true;
+            if (ok)
+            {
+                foreach (string view in views)
+                {
+                    IEnumerator g = Guarded("fs8.knob." + kname + "." + view, View("fs8.knob." + kname + "." + view, view, Region(stub),
+                        CoverUnion.DecorrelationLengthM(sheet), new[] { "base", "recon_9" }));
+                    while (g.MoveNext()) yield return g.Current;
+                }
+            }
+            field.SetWeather(null);
+            TryBind(field, "fs8.knob." + kname + ".restore");
+            lightDirty = true;
+        }
+
         private bool TryBind(DensityFieldSlice f, string key)
         {
             try

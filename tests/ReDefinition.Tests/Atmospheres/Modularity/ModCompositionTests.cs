@@ -129,7 +129,8 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             }
             // the host asks for both refusals before it starts the GPU generator
             string host = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
-            StringAssert.Contains(host, "weather.Refusal != null || weather.GpuRefusal != null");
+            // D-GF-41: asked in PrepareGenerator (the generator's CPU part on a pool thread)
+            StringAssert.Contains(host, "p.Weather.Refusal != null || p.Weather.GpuRefusal != null");
         }
 
         // the water path reads the same numbers as before, now from the record (Bolton 1980; textbook air and latent heat)
