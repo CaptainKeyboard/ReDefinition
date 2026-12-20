@@ -2,7 +2,7 @@ using System;
 
 namespace ReDefinition.Atmospheres.TimeBase
 {
-    // D-GF-49 THE ONE BACKGROUND GPU POT PER FRAME (engine-free; DESIGN-GPU-FIELD rev 4 B1-B7; D-GF-52 the GF-BUGS-4 check fixes).
+    // D-GF-49 THE ONE BACKGROUND GPU POT PER FRAME (engine-free; DESIGN-GPU-FIELD rev 4 B1-B7; D-GF-53 the GF-BUGS-4 check fixes).
     // Every background GPU producer (the generator's raster / init / trace / upsample / regime steps, urgent or not, the warp tier's slices,
     // the chain's bake bands and its mix) is charged here. Per frame:
     //   B = min(cap, h) [ms], h = 20 ms - m - p95 of the view's own frame time, m = MarginMs;
@@ -10,7 +10,7 @@ namespace ReDefinition.Atmospheres.TimeBase
     //           the host's staged-start ms of that frame, NoteStart: check F7). Taken with the pot's work in it, B would halve itself; where the real cost is k x the estimates the subtraction leaves (k - 1) x the spend in the frame time, so
     //           in a steady state B = h_true / k and the frame lands at 20 ms - m: the estimates' error moves B, not the 50 fps bar;
     //   cap = clamp(h / 2, 0.5, 4.0) (rev 4 B1: half of a large headroom stays free for scene changes inside the window; check F2);
-    //   B rises by at most RiseMsPerFrame per frame and falls at once (builder's addition, fps-safe: D-GF-52);
+    //   B rises by at most RiseMsPerFrame per frame and falls at once (builder's addition, fps-safe: D-GF-53);
     //   GUARD (rev 4 B1, check F3): the REAL p95 (producers included) above 20.0 ms -> B = 0 for the next Window frames; only the chain's
     //           named exceptions (MinRows band, the first mix after a swap: Charge) run. Not evaluated while an initial-build frame is in
     //           the window (those frames aim at 45 fps by the owner's allowance);
@@ -31,7 +31,7 @@ namespace ReDefinition.Atmospheres.TimeBase
         // [OWNER D-GF-49 Q3] the first load of a body: ~45 fps for <= 3 s; [CLAUDE] 2.31 ms from 313.7 ms of cold work in 3 s at a 19.82 ms
         // frame (rev 4 B3)
         internal const double InitialCapMs = 2.31, InitialFrameMs = 1000.0 / 45.0, InitialRealS = 3.0;
-        // [CLAUDE] the reserve's largest share of B (D-GF-52): at B 0.5 it holds the chain's mix at N 512 (0.26 ms) plus one 0.1 ms band;
+        // [CLAUDE] the reserve's largest share of B (D-GF-53): at B 0.5 it holds the chain's mix at N 512 (0.26 ms) plus one 0.1 ms band;
         // the others keep >= B / 4 (one step), and a carried debt is paid by >= B / 4 per frame
         internal const double MaxReserveShare = 0.75;
         // [CLAUDE] the record of B and the realised ms per frame for the probe's windows (2^15 frames: ~11 min at 50 fps)

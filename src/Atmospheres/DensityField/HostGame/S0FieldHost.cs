@@ -475,7 +475,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double ChainLastDispatchMs { get; private set; } = double.NaN;
         internal static double ChainBudgetMsLast { get; private set; } = double.NaN;
         // D-GF-49 THE ONE BACKGROUND POT PER FRAME (BackgroundGpuPot: B = min(cap, headroom to 20 ms - 0.05 ms), cap clamp(h / 2, 0.5, 4.0)
-        // ms, the guard, the initial build's B_init for <= 3 s; D-GF-52): the generator (urgent or not), the warp tier and the chain's bake
+        // ms, the guard, the initial build's B_init for <= 3 s; D-GF-53): the generator (urgent or not), the warp tier and the chain's bake
         // and mix are booked in it (replaces D-GF-35's producer budget, whose urgent generator ran at b_gen outside it); the chain's reserve
         // is booked first. The bracket's lead that makes the generator urgent (real s)
         internal const double GeneratorLeadRealS = 40.0;
