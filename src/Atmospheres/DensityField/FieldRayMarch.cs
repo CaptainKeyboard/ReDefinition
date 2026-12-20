@@ -48,6 +48,8 @@ namespace ReDefinition.Atmospheres.DensityField
             // MEASUREMENT (S0 P20 R3 descent fix, P20TopBoundTests): every kept march sample of the step phase as { ts, dl, c_vol } in march
             // order; null = no log
             internal System.Collections.Generic.List<float[]> Log;
+            // GF-V8 MEASUREMENT: false = the horizontal overlap over L_par alone (before GF-V8); true = max(L_par, w) (HorizontalOverlapM)
+            internal bool FootprintOverlap = true;
         }
 
         internal sealed class Counts
@@ -380,7 +382,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 c.Steps++;
                 if (afterClear) c.StepsAfterClear++;
                 float lv = f.LastUnionLvM > 0f ? f.LastUnionLvM : k.Overlap[0];
-                Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts, x, dl) : 0f);
+                Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts, x, dl) : 0f, rule);
                 if (rule.Log != null) rule.Log.Add(new[] { ts, dl, x.CVol });
                 if (ts + clearHere > t + dl) c.SkipSteps++;
                 t = Math.Max(t + dl, ts + clearHere);
@@ -406,7 +408,7 @@ namespace ReDefinition.Atmospheres.DensityField
                     c.CapSteps++;
                     bool any = x.CVol > 0f;
                     float lv = f.LastUnionLvM > 0f ? f.LastUnionLvM : k.Overlap[0];
-                    Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts, x, dl) : 0f);
+                    Apply(ref st, x, any, ts, h, dl, lv, k, any ? J(ref st, rule, k, place, d, qx, qy, h, ts, x, dl) : 0f, rule);
                     t += dl;
                     if (!(CoverageMarch.ExpectedTransmittance(st.S) >= tMin)) break;
                 }
@@ -499,9 +501,22 @@ namespace ReDefinition.Atmospheres.DensityField
             return st.LightJ;
         }
 
-        // MarchApply + MarchQuietUpdate with the sample's J (J above).
-        private static void Apply(ref State st, CoverageSample x, bool any, float ts, float h, float dl, float lv, MarchConstants k, float j)
+        // GF-V8 THE HORIZONTAL OVERLAP LENGTH of two cloudy samples of one ray (twin CloudMarchLoop.cginc MarchApply): a far sample stands
+        // for the field over its footprint box (side w); the next sample's box is shifted by dx_perp, and the two boxes hold the same
+        // sub-footprint clouds until the shift is a footprint, so they decorrelate over max(L_par, w) (w << L_par: the pencil ray's chord,
+        // the near views unchanged; w >> L_par: the box). With L_par alone a slant ray at an orbit footprint (w ~5 km, shift ~25 m per step,
+        // L_par the far slab's chord, tens of m) made every step a new random draw. CPU twin, uniform Cu .415 (GfV8OpacityExplore): V8 inner
+        // ring .547 -> .401 against the fine march's .428 along the same rays; 300 km nadir .592 -> .420 (fine .425); 100 km pitch 60 .561 ->
+        // .484 (fine .467); 20 km pitch 45 .569 -> .559 (fine .570); 3 km and 1.5 km unchanged within .001. (L_par + w: 20 km .549.)
+        internal static float HorizontalOverlapM(float lPar, float w)
         {
+            return Math.Max(lPar, w);
+        }
+
+        // MarchApply + MarchQuietUpdate with the sample's J (J above).
+        private static void Apply(ref State st, CoverageSample x, bool any, float ts, float h, float dl, float lv, MarchConstants k, float j, Rule rule)
+        {
+            float wOverlap = rule.FootprintOverlap ? Footprint(k, ts) : 0f;
             float mBefore = st.M;
             if (any)
             {
@@ -509,7 +524,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 if (st.CloudBefore)
                 {
                     float dt = ts - st.TLast, dz = h - st.HLast;
-                    alpha = CoverageMarch.OverlapAlpha(dz, lv, (float)Math.Sqrt(Math.Max(dt * dt - dz * dz, 0f)), x.LPar);
+                    alpha = CoverageMarch.OverlapAlpha(dz, lv, (float)Math.Sqrt(Math.Max(dt * dt - dz * dz, 0f)), HorizontalOverlapM(x.LPar, wOverlap));
                 }
                 CoverageStepResult r = CoverageMarch.Step(ref st.S, x, dl, alpha, MarchRgb.Grey(j), ContinuousMedia.None);
                 st.M += r.Ci * r.D;

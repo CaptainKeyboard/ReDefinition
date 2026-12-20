@@ -52,7 +52,9 @@ void MarchApply(inout MarchLoop L, CoverageSample x, bool any, float ts, float h
         float dt = ts - L.tLast;
         float dz = h - L.hLast;
         float dxPerp = sqrt(max(dt * dt - dz * dz, 0.0));
-        alpha = CoverageMarchOverlapAlpha(dz, MARCH_OVERLAP_LV, dxPerp, x.lPar);
+        // GF-V8: a far sample is a footprint box; two boxes decorrelate over max(L_par, w), not L_par alone (twin
+        // FieldRayMarch.HorizontalOverlapM)
+        alpha = CoverageMarchOverlapAlpha(dz, MARCH_OVERLAP_LV, dxPerp, max(x.lPar, MarchFootprint(ts)));
     }
     float tBefore = CoverageMarchExpectedTransmittance(L.s);
     float3 J = MARCH_J(x, ts, d, b);
