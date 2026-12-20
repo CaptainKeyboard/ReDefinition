@@ -116,6 +116,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             {
                 OlderUt = NewerUt;
                 NewerUt = t;
+                MinSpanS = Math.Min(MinSpanS, NewerUt - OlderUt);
             }
             Swaps++;
         }
@@ -123,9 +124,13 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the keyframes' content changed at the same UTs (a force) or the body was rebound: the next bake is shown as it lands
         internal void Force() { ForceNext = true; }
 
+        // the shortest span between two fronts mixed (s game) since ResetRows: the cross-fade's length (D-GF-31)
+        internal double MinSpanS { get; private set; } = double.PositiveInfinity;
+
         internal void ResetRows()
         {
             MaxStepW = 0.0;
+            MinSpanS = double.PositiveInfinity;
         }
     }
 
