@@ -150,6 +150,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             generatorStart = null;
             pendingGenBody = null;
             pendingRegime = null;
+            // D-GF-49 / draft B3: the first build of a body this session is the initial build (the pot's B_init for <= 3 s real), counted
+            // from the frame the staged start completes; a body built before (SOI return, host off / on) builds at the ordinary B
+            if (InitialBodies.Add(home.bodyName))
+            {
+                pot.StartInitial(PotClockS());
+                InitialBuilds++;
+            }
             // G6: the rate classes on this body's lattice
             TimeService.SetLattice(generatorBody.Lattice);
             SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
@@ -248,27 +255,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 StepOvercast();
                 TimeRecord t = TimeService.Current;
-                // D-GF-35 (D-GF-15 for the generator): it dispatches only when the frame's producer budget min(b_gen, headroom) holds a
-                // dispatch, unless the bracket would end within GeneratorLeadRealS real seconds (cold start, cut, overcast force, warp: then
-                // at b_gen as before); at 1x a keyframe has 600 s of game time, so a deferred dispatch costs nothing visible
+                // D-GF-49 (replaces D-GF-35's urgent b_gen outside the budget): the generator's steps are booked in the frame's ONE pot
+                // (BackgroundGpuPot) by their estimates before dispatch; urgent - the bracket would end within GeneratorLeadRealS real
+                // seconds (cold start, cut, overcast force, warp) - may borrow one frame's B ahead, never more; steps are cut to <= B / 4
+                // (trace) or sliced finer (raster / init / regime) so they fit; a step that does not fit waits for the next frame
                 double lead = Math.Max(1.0, t.Rate) * GeneratorLeadRealS;
                 int la, lb;
                 double lal;
                 bool urgent = !generator.TryBracket(t.WeatherUt + lead, out la, out lb, out lal);
-                bool dispatch = urgent || producerBudgetMs >= GeneratorDispatchMs;
-                // GPF-1-ITEM1-CHECK F1: as many steps as the budget holds by their estimated ms (urgent: b_gen; else the frame's budget)
-                double budget = !dispatch ? -1.0 : urgent ? Math.Max(ChainBGenMs, producerBudgetMs) : producerBudgetMs;
-                double spent = generator.FrameWithin(t, budget);
+                long held0 = generator.StepsDeferred;
+                generator.FrameWithin(t, pot, urgent);
                 if (generator.StepsLastFrame > 0)
                 {
                     GeneratorDispatches++;
                     GeneratorSteps += generator.StepsLastFrame;
-                    // an urgent generator runs on its own b_gen (D-GF-12 (3)) and does not starve the chain's bake (the fronts must move
-                    // under warp); a deferrable one shares the frame's producer budget with the chain
-                    generatorSpentMs = urgent ? 0.0 : spent;
                     if (urgent) GeneratorUrgentDispatches++;
                 }
-                else if (!dispatch) GeneratorDeferredFrames++;
+                else if (generator.StepsDeferred != held0) GeneratorDeferredFrames++;
+                GeneratorStepsDeferred = generator.StepsDeferred;
                 RunWarpTier(t);
                 if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
                     SayGenerator("first I1 keyframe ready (" + generator.SnapshotsBuilt + " snapshots on the worker, " + generator.PackOverflows + " overflowed)");
@@ -319,7 +323,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     SayWarpTier("started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
                 }
                 warpTier.MinStateRealS = WarpStateMinRealS;
-                warpTier.Frame(t);
+                // D-GF-49: the tier's slice is the W weather's source: booked in the pot as urgent (may borrow one frame's B ahead)
+                warpTier.Frame(t, pot.Left(true) >= warpTier.SliceMs);
+                if (warpTier.DispatchedSlice) pot.TrySpend(warpTier.SliceMs, true);
+                if (warpTier.HeldSlice) WarpTierSlicesHeld++;
                 WarpTierStates = warpTier.Frames;
                 WarpTierStrideS = warpTier.Plan.StrideS;
             }
@@ -460,21 +467,29 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double ChainLastSwapLagS { get; private set; } = double.NaN;
         internal static double ChainLastDispatchMs { get; private set; } = double.NaN;
         internal static double ChainBudgetMsLast { get; private set; } = double.NaN;
-        // [CLAUDE] D-GF-15 / D-GF-12 (3): the producers' cap b_gen; the frame window the headroom is measured over (frames); the frame-time
-        // target (20 ms = 50 fps, D-FPS-8) and the reserve (0 until GPF-1's step (4) fixes it from the measured saver surplus)
-        internal const double ChainBGenMs = 0.5, FrameTargetMs = 20.0;
-        internal static double ChainReserveMs = 0.0;
-        // D-GF-35: the producers share ONE budget per frame (computed once in Tick); a generator dispatch takes [CLAUDE] GeneratorDispatchMs
-        // of it (the sliced trace's ~0.45 ms, rdf-res-cost gpf1-512-rdfcost3); the bracket's lead that makes the generator urgent (real s)
-        internal const double GeneratorDispatchMs = 0.45, GeneratorLeadRealS = 40.0;
-        private double producerBudgetMs, generatorSpentMs;
+        // D-GF-49 THE ONE BACKGROUND POT PER FRAME (BackgroundGpuPot: B = min(cap, headroom to 20 ms - 0.05 ms), cap 0.5 .. 1.0 ms by the
+        // view's own headroom, the initial build's B_init for <= 3 s): the generator (urgent or not), the warp tier and the chain's bake and
+        // mix are booked in it (replaces D-GF-35's producer budget, whose urgent generator ran at b_gen outside it). The bracket's lead that
+        // makes the generator urgent (real s)
+        internal const double GeneratorLeadRealS = 40.0;
+        // [CLAUDE] the share of B kept for the chain (priority 1, draft B5): its last frame's spend, at most this share of B
+        internal const double ChainReserveShare = 0.5;
+        private readonly BackgroundGpuPot pot = new BackgroundGpuPot();
+        private double chainSpentLastMs;
+        // the pot of the running host (the probe's window rows; null while off)
+        internal static BackgroundGpuPot Pot { get; private set; }
+        // the bodies whose initial build ran this session (draft C.1: only the first entry is an initial event)
+        private static readonly System.Collections.Generic.HashSet<string> InitialBodies = new System.Collections.Generic.HashSet<string>();
+        internal static int InitialBuilds { get; private set; }
+        internal static double PotBMsLast { get; private set; } = double.NaN;
+        internal static long GeneratorStepsDeferred { get; private set; }
+        internal static long WarpTierSlicesHeld { get; private set; }
+        internal static long ChainMixesHeld { get; private set; }
+        internal static double PotClockS() { return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency; }
         internal static long GeneratorUrgentDispatches { get; private set; }
         internal static long GeneratorDeferredFrames { get; private set; }
         // GPF-1-ITEM1-CHECK F1: the generator's GPU steps (several per frame inside the budget)
         internal static long GeneratorSteps { get; private set; }
-        private const int HeadroomFrames = 60;
-        private readonly double[] frameMs = new double[HeadroomFrames], frameMsSorted = new double[HeadroomFrames];
-        private int frameMsCount, frameMsAt;
 
         // D-GF-28 rows: the shown pair's weight and its UT behind the weather UT (s game), the bake's expected time (s game), bakes dropped
         // because their source slot was rewritten, the clock's swaps / jumps / largest weight step per frame (ChainClock; ResetRows)
@@ -627,8 +642,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             try
             {
                 TimeRecord t = TimeService.Current;
-                // D-GF-35: what the generator left of the frame's producer budget
-                double budget = Math.Max(0.0, producerBudgetMs - generatorSpentMs);
+                // D-GF-49: what the pot has left for the chain (with the reserve the frame kept for it); its bake bands and mix are booked
+                // after Run (estimates; the MinRows band and the first mix after a swap are the named exceptions)
+                double budget = pot.Left(false, true);
                 ChainBudgetMsLast = budget;
                 chain.Advance(t.WeatherUt, t.Rate, Time.unscaledDeltaTime, budget);
                 UpgradeFromTier(t);
@@ -656,7 +672,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     ChainSourceLost++;
                 }
                 int swaps0 = chain.Gpu.Swaps;
-                chain.Run();
+                // D-GF-49: the mix (the shown weather's motion) may borrow like an urgent step: it runs when the pot, after the bake's
+                // share (at most budget - MixMs), still holds MixMs with one frame's B ahead; else a weight-only mix waits
+                bool mixAllowed = pot.Left(true, true) - Math.Max(0.0, budget - chain.MixMs) >= chain.MixMs;
+                chain.Run(mixAllowed);
+                pot.Charge(chain.SpentMsLastRun);
+                ChainMixesHeld = chain.MixesHeld;
+                chainSpentLastMs = chain.SpentMsLastRun;
                 if (chain.Gpu.Swaps != swaps0)
                 {
                     // the swapped-in front's source (no bake starts between a Start and its swap, so the recorded source is its own; the
@@ -828,17 +850,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (renderer != null) renderer.SetTerrainChain(null, null, 0f, 0f);
         }
 
-        // D-GF-15 THE PRODUCERS' FRAME BUDGET: min(b_gen, the measured headroom to 20 ms) + the reserve; the headroom from the p95 of the last
-        // HeadroomFrames frames' real time (a frame window, never one frame)
-        private double ChainBudgetMs()
+        // D-GF-49: the frame's pot (BackgroundGpuPot.BeginFrame on the frame that just ended) and the chain's reserve (its last frame's spend,
+        // at most ChainReserveShare of B, while it bakes or shows a pair)
+        private void BeginPotFrame()
         {
-            frameMs[frameMsAt] = Time.unscaledDeltaTime * 1000.0;
-            frameMsAt = (frameMsAt + 1) % HeadroomFrames;
-            if (frameMsCount < HeadroomFrames) frameMsCount++;
-            Array.Copy(frameMs, frameMsSorted, frameMsCount);
-            Array.Sort(frameMsSorted, 0, frameMsCount);
-            double p95 = frameMsSorted[Math.Min(frameMsCount - 1, (int)Math.Ceiling(0.95 * frameMsCount) - 1)];
-            return Math.Max(0.0, Math.Min(ChainBGenMs, FrameTargetMs - p95)) + ChainReserveMs;
+            pot.BeginFrame(Time.unscaledDeltaTime * 1000.0, PotClockS());
+            bool chainBusy = chain != null && (chain.Gpu.Baking || chain.Gpu.Ready);
+            pot.SetReserve(chainBusy ? Math.Min(chainSpentLastMs, ChainReserveShare * pot.B) : 0.0);
+            Pot = pot;
+            PotBMsLast = pot.B;
         }
 
         private static void SayChain(string status)
@@ -1550,9 +1570,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Running = enabled && phase == Phase.Running;
             if (Running)
             {
-                // D-GF-35: one producer budget per frame for the generator and the chain (the headroom window takes one frame time)
-                producerBudgetMs = ChainBudgetMs();
-                generatorSpentMs = 0.0;
+                // D-GF-49: one background pot per frame for the generator, the warp tier and the chain (the window takes one frame time)
+                BeginPotFrame();
                 RunGenerator();
                 double tGen = tickWatch.Elapsed.TotalMilliseconds;
                 RunChart();

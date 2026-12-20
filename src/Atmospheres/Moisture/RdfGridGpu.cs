@@ -158,6 +158,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal int Dispatches { get; private set; }
         // the step dispatched by the last Step call (Kind None: nothing was dispatched)
         internal RdfGridStep LastStep { get; private set; }
+        // the last Step held its step back: its estimate did not fit maxMs (D-GF-49)
+        internal bool LastStepDeferred { get; private set; }
 
         internal RdfGridGpu(ComputeShader compute, SkeletonBody b, Skeleton.Skeleton sk, RdfSnapshotWorker snapshotWorker = null,
             int rasterSlices = RdfGridSequencer.DefaultRasterSlices, int iterationBudget = RdfGridSequencer.DefaultIterationBudget,
@@ -356,11 +358,16 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ONE STEP of the keyframe the plan hands out (w from RdfKeyframePlan.Update of a plan made with one slice). Returns true when the
         // keyframe is complete (the caller then reports RdfKeyframePlan.Completed(w)); false while it is being built (or nothing to do).
-        internal bool Step(RdfSliceWork w)
+        // D-GF-49: maxMs the most this step may cost (estimate; a larger one is held back: LastStepDeferred), traceCapMs the size a trace
+        // step is cut to (RdfGridSequencer.TraceStepMaxMs); both infinite by default (the players)
+        internal bool Step(RdfSliceWork w, double maxMs = double.PositiveInfinity, double traceCapMs = double.PositiveInfinity)
         {
             LastStep = new RdfGridStep();
+            LastStepDeferred = false;
             if (!w.Any) return false;
-            RdfGridStep s = Core.Next(w);
+            Sequencer.TraceStepMaxMs = traceCapMs;
+            RdfGridStep s = Core.Next(w, maxMs);
+            LastStepDeferred = Core.Deferred;
             if (s.Kind == RdfGridStepKind.None || s.Kind == RdfGridStepKind.WaitPack) return Sequencer.Complete;
             LastStep = s;
             if (s.Kind == RdfGridStepKind.Raster && s.UploadPack) Upload(s.RingSlot);
