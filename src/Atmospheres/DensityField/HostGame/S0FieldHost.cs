@@ -172,8 +172,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 StepOvercast();
                 TimeRecord t = TimeService.Current;
-                generator.Frame(t);
-                if (generator.LastDispatch != 0) GeneratorDispatches++;
+                // D-GF-35 (D-GF-15 for the generator): it dispatches only when the frame's producer budget min(b_gen, headroom) holds a
+                // dispatch, unless the bracket would end within GeneratorLeadRealS real seconds (cold start, cut, overcast force, warp: then
+                // at b_gen as before); at 1x a keyframe has 600 s of game time, so a deferred dispatch costs nothing visible
+                double lead = Math.Max(1.0, t.Rate) * GeneratorLeadRealS;
+                int la, lb;
+                double lal;
+                bool urgent = !generator.TryBracket(t.WeatherUt + lead, out la, out lb, out lal);
+                bool dispatch = urgent || producerBudgetMs >= GeneratorDispatchMs;
+                generator.Frame(t, dispatch);
+                if (generator.LastDispatch != 0)
+                {
+                    GeneratorDispatches++;
+                    generatorSpentMs = GeneratorDispatchMs;
+                    if (urgent) GeneratorUrgentDispatches++;
+                }
+                else if (!dispatch) GeneratorDeferredFrames++;
                 RunWarpTier(t);
                 if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
                     SayGenerator("first I1 keyframe ready (" + generator.SnapshotsBuilt + " snapshots on the worker, " + generator.PackOverflows + " overflowed)");
@@ -324,6 +338,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // target (20 ms = 50 fps, D-FPS-8) and the reserve (0 until GPF-1's step (4) fixes it from the measured saver surplus)
         internal const double ChainBGenMs = 0.5, FrameTargetMs = 20.0;
         internal static double ChainReserveMs = 0.0;
+        // D-GF-35: the producers share ONE budget per frame (computed once in Tick); a generator dispatch takes [CLAUDE] GeneratorDispatchMs
+        // of it (the sliced trace's ~0.45 ms, rdf-res-cost gpf1-512-rdfcost3); the bracket's lead that makes the generator urgent (real s)
+        internal const double GeneratorDispatchMs = 0.45, GeneratorLeadRealS = 40.0;
+        private double producerBudgetMs, generatorSpentMs;
+        internal static long GeneratorUrgentDispatches { get; private set; }
+        internal static long GeneratorDeferredFrames { get; private set; }
         private const int HeadroomFrames = 60;
         private readonly double[] frameMs = new double[HeadroomFrames], frameMsSorted = new double[HeadroomFrames];
         private int frameMsCount, frameMsAt;
@@ -432,7 +452,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             try
             {
                 TimeRecord t = TimeService.Current;
-                double budget = ChainBudgetMs();
+                // D-GF-35: what the generator left of the frame's producer budget
+                double budget = Math.Max(0.0, producerBudgetMs - generatorSpentMs);
                 ChainBudgetMsLast = budget;
                 chain.Advance(t.WeatherUt, t.Rate, Time.unscaledDeltaTime, budget);
                 double target;
@@ -1338,6 +1359,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Running = enabled && phase == Phase.Running;
             if (Running)
             {
+                // D-GF-35: one producer budget per frame for the generator and the chain (the headroom window takes one frame time)
+                producerBudgetMs = ChainBudgetMs();
+                generatorSpentMs = 0.0;
                 RunGenerator();
                 RunChart();
                 RunChain();

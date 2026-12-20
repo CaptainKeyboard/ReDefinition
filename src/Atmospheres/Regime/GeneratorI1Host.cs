@@ -125,8 +125,9 @@ namespace ReDefinition.Atmospheres.Regime
             cellRequested = double.NaN;
         }
 
-        // ONE FRAME from I12's record
-        internal void Frame(TimeRecord t)
+        // ONE FRAME from I12's record. dispatch false (D-GF-15 / D-GF-35: no room in this frame's producer budget and no urgency): the plan,
+        // the cell list and the worker's packs advance, no GPU work is dispatched
+        internal void Frame(TimeRecord t, bool dispatch = true)
         {
             LastDispatch = 0;
             if (t.Cut != CutReason.None)
@@ -145,6 +146,7 @@ namespace ReDefinition.Atmospheres.Regime
             Rdf.Prefetch(w.KeyUt, PrefetchAhead);
             int n = Plan.Level < 0 ? 0 : Plan.Level;
             Rdf.Prefetch(w.KeyUt + Plan.Lattice.KeyframeStep(n), 1);
+            if (!dispatch) return;
             bool rdfDone = Rdf.Step(w);
             if (Rdf.LastStep.Kind != RdfGridStepKind.None)
             {
