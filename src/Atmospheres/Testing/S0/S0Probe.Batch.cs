@@ -49,7 +49,7 @@ namespace ReDefinition.Atmospheres
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
-        // timeWarpAltitudeLimits, x 1.1), the field drawing; per rails rate (S0Cells.WarpRates) a ramp wait and a WarpWindowSeconds window:
+        // timeWarpAltitudeLimits, x 1.1), the field drawing; per rails rate of the cell (S0Cell.Rates: k20m every class, k20b S0Cells.GateWarpRates) a ramp wait and a WarpWindowSeconds window:
         // fps, frame tail (1 % low, p99), the generator's worker CPU per frame (its summed ms over the window / the frames) and the chain's
         // bakes in the window (GPF-1; before, the CPU applies' largest step). Gate: the fps floor only (rows); the worker ms is recorded.
         private IEnumerable<ProbeWait> WarpPass(double[] rates, string p)

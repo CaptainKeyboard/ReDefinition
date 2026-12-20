@@ -12,7 +12,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
 {
     // S0 P20a THE CONDITIONS BEFORE GAME WIRING (S0-PLAN P20 ADDED 12-12; D-P19-3 addendum (c); D-P18-2): snapshots on a worker; the P18
     // fold bound over 240 UTs plus its runtime guard; the off-lattice guard and the overflow recovery of the GPU host (its engine-free slot
-    // table); the keyframe plan without per-call allocation. (The warm probe and the timed slice are the player's p20-rdf-timing.)
+    // table); the keyframe plan without per-call allocation. (The analytic scene p20-rdf-timing was removed with its kernel, D-GF-38.)
     [TestClass]
     public class P20WiringGuardTests
     {

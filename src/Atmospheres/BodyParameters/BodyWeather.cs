@@ -103,13 +103,14 @@ namespace ReDefinition.Atmospheres.BodyParameters
             else refusal = CompositionTable.For(comp).Refusal;
             GeneratorColumn column = refusal == null ? GeneratorColumn.From(f.Surface, DynamicsReferenceTable.For(dyn).TroposphereE) : null;
             ScaleSheet sheet = SheetOf(f);
-            // D-MOD-2 2: the GPU keyframe must fit the slot ring (lattice in body seconds until G6, audit K16); no silent cut
+            // D-MOD-2 2: the GPU keyframe must fit the slot ring; no silent cut. Since G6 (reference-equivalent lattice) every body needs
+            // ~498 of 544, so this guard is a backstop that no stock body reaches (D-GF-39)
             string gpu = null;
             int need = Moisture.RdfSchedule.SlotNeed(sheet.St);
             if (need >= Moisture.RdfPackLayout.SlotCount)
                 gpu = "the GPU keyframe needs " + need + " snapshot slots of the ring's " + Moisture.RdfPackLayout.SlotCount
                       + " (s_t " + sheet.St.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
-                      + ", lattice in body seconds) until G6 (D-MOD-1)";
+                      + ")";
             return new BodyWeather(dyn, comp, surface, column, refusal, sheet, gpu);
         }
 

@@ -152,6 +152,12 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(CycloneTemplates.BumpCut, double.Parse(Regex.Match(sk, @"#define\s+SK_BumpCut\s+(\S+)").Groups[1].Value, CultureInfo.InvariantCulture));
             Assert.AreEqual(Skeleton.HighCut, double.Parse(Regex.Match(sk, @"#define\s+SK_HighCut\s+(\S+)").Groups[1].Value, CultureInfo.InvariantCulture));
             Console.WriteLine(n + " defines equal their C# constants (+ SK_BumpCut, SK_HighCut)");
+            // D-GF-39: the skeleton's own texel (the orographic slope step and the minimum width) is the calibrated 256 grid's, on the CPU
+            // and in the body constants the GPU twins read (c[8]), whatever the grid L0 size
+            SkeletonBody kb = Kerbin().Body;
+            Assert.AreEqual(0.5 * Math.PI / 256.0 * kb.RadiusM, kb.SkeletonTexelM, 1e-6, "the skeleton texel stays on the 256 grid");
+            Assert.AreEqual((float)kb.SkeletonTexelM, RdfPack.Body(kb)[8], "c[8] carries the skeleton texel");
+            Assert.AreEqual(3.0 * kb.SkeletonTexelM, kb.MinWidthM, 1e-6);
             Assert.IsTrue(n >= 10);
             // D-MOD-1 G1: every SR_<name> of the dynamics reference table is RDF_D(i) with i its index in DynamicsReferenceTable.GpuNames, the
             // array size equals GpuFloat4, and no SR_ value is a numeric define any more (except the layout's SR_BalanceCells)

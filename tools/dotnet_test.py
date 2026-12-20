@@ -118,7 +118,8 @@ def guard_extra(extra):
     """The hang guard and the per-test progress line, unless the caller set its own."""
     out = list(extra)
     if not any(a.startswith("--blame") for a in out):
-        out += ["--blame-hang", "--blame-hang-timeout", "%dmin" % HANG_MINUTES]
+        # no dump (a full dump is GBs per hang); the hang line names the test
+        out += ["--blame-hang", "--blame-hang-timeout", "%dmin" % HANG_MINUTES, "--blame-hang-dump-type", "none"]
     if not any(a.startswith("--logger") and "console" in a for a in out) and not any("console" in a for a in out):
         out += ["--logger", "console;verbosity=normal"]
     return out
@@ -151,6 +152,7 @@ SUMMARY = re.compile(r"(Passed|Failed)!\s+-\s+Failed:\s*(\d+),\s*Passed:\s*(\d+)
 CRASH = ("test host process crashed", "test run was aborted", "the active test run was aborted")
 NO_MATCH = "no test matches the given testcase filter"
 FAILED_LINE = re.compile(r"^\s*Failed\s+\S")
+FAILED_NAME = re.compile(r"^\s*Failed\s+([A-Za-z_]\w*)\s*\[")
 
 
 def ksp_running():
@@ -326,6 +328,12 @@ def run_shards(dotnet, project, shards, extra, configuration, workers):
             counts = (0, 0, 0, 0)
         with printing:
             code = judge(code, crashed, counts)
+            # failures that are all KNOWN-RED do not block the gate (they are debt, listed as such)
+            failed = [FAILED_NAME.match(l).group(1) for l in lines if FAILED_NAME.match(l)]
+            known = set(known_red_names())
+            if code != 0 and not crashed and failed and all(f in known for f in failed):
+                print("dotnet_test: shard %s: only KNOWN-RED failed (%s) - not blocking" % (name, ", ".join(failed)), flush=True)
+                code = 0
             status = "CRASHED" if crashed else ("ok" if code == 0 else "FAILED (exit %d)" % code)
             print("dotnet_test: shard %s: %s%s (%.0f s)" % (name, status, "" if counts is None else
                   " - Failed: %d, Passed: %d, Skipped: %d, Total: %d" % counts, time.time() - t0), flush=True)
@@ -379,10 +387,15 @@ def main(argv):
 
     wait_while_exclusive(gpu_lock.lock_path("gpu", args.lock_path), args.poll)
     configuration = "Debug" if args.debug else "Release"
-    own_filter = args.filter is not None or any(a.startswith("--filter") for a in extra)
+    if any(a == "--filter" or a.startswith("--filter") for a in extra):
+        sys.exit("dotnet_test: give the filter as --filter before '--' (it is guarded there: categories, KNOWN-RED)")
+    own_filter = args.filter is not None
     extra = guard_extra(extra)
     globals()["MAX_MINUTES"] = args.max_minutes
-    base = guarded_filter(None, args.include, args.with_known_red)
+    # the full (default) run is the merge gate: it keeps the KNOWN-RED tests (a known red turning green is reported), their failures
+    # do not block (shard judge); a targeted --filter run leaves them out unless --with-known-red
+    default_run_planned = not own_filter and not args.smoke
+    base = guarded_filter(None, args.include, args.with_known_red or default_run_planned)
     if args.filter is not None:
         args.filter = guarded_filter(args.filter, args.include, args.with_known_red)
     default_run = not own_filter and not args.smoke

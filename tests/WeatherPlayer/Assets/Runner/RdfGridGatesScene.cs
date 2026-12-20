@@ -26,7 +26,7 @@ namespace ReDefinition.WeatherPlayer
     // 2. THE SPLIT ON THE GPU (first UT): the keyframe traced again with an unsplit trace (one dispatch) and with at most 3 iterations
     //    per dispatch: split.<pattern>.nodes_differ (bitwise against the adaptive split; expected 0).
     // 3. PARITY in COUNT FORM per UT (-rgUts, default the P19 / P20 keys 12445200, 10231800, 12362400) at -rgTexels random grid-L0 texels
-    //    (seed 20, as p20-amount-parity): the GPU keyframe against the CPU DOUBLE twin over the GPU's own rasters (read back): per
+    //    (seed 20, as the removed p20-amount-parity had): the GPU keyframe against the CPU DOUBLE twin over the GPU's own rasters (read back): per
     //    quantity (RH per level, the ten genera, total cover; the RegimeTexel diagnosis of both) parity.<q>.share_above_0_01 (<= 0.001),
     //    .mean (<= 0.001), .max; node parity (RH at the nodes); upsample.max (GPU upsample vs its float twin over the GPU's nodes); raster
     //    parity (GPU halves vs RdfGridRaster.Build of three rasters); the TC split (texels within a TC's reach at the key, C4).

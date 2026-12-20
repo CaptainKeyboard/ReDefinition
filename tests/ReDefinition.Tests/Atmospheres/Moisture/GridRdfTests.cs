@@ -516,7 +516,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         {
             Skeleton s = P19RdfTests.Kerbin();
             double lv = CoverUnion.DecorrelationLengthM(s.Body.Sheet);
-            // the scene's texels: seed 20 over grid L0, the same for every key (p20-amount-parity, rdf-grid-gates)
+            // the scene's texels: seed 20 over grid L0, the same for every key (rdf-grid-gates; formerly also the removed p20-amount-parity)
             var rng = new Random(20);
             int[] texels = Enumerable.Range(0, 4096).Select(i => rng.Next(L0Cube.Count)).ToArray();
             // quantities: RH low / mid / high, the ten genera, total cover
