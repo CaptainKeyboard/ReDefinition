@@ -49,6 +49,8 @@ float4 _FsMeasure;                   // measurement switches (0 in the product):
 
 static float g_fsClear;              // the clear distance of the last MarchQuery (MARCH_CLEAR_DISTANCE)
 static float g_fsLv;                 // the vertical union length of the last FieldSample (MARCH_OVERLAP_LV)
+static float g_fsLh = 1e30;          // GF-V8b the body width of the last FieldSample (MARCH_OVERLAP_LH; 1e30 = no cap; twin
+                                     // DensityFieldSlice.LastBodyWidthM)
 static float4 g_fsStage;             // stages of the first type with cover (Probe export)
 static bool g_fsLightQuery = false;   // FS15 (1): the current field query is the light volume's fill (FieldLightCK: no far soft mean;
                                       // CloudFieldDome.cginc FieldFarSoftFactor; twin DensityFieldSlice.FillQuery)
@@ -592,11 +594,15 @@ CoverageSample MarchQuerySite(bool tap, float t, float3 d, float b, float delta,
     // FieldLight.SunTau's tap points)
     if (tap) p += FieldLightDir(p) * FieldTapOffset(g_lightLn, g_lightTapI, FieldTapCount(g_lightLn));
     float3 v = tap ? float3(0.0, 0.0, 1.0) : FieldLocalDir(d);
-    float keepLv = g_fsLv;
+    float keepLv = g_fsLv, keepLh = g_fsLh;
     float clearM;
     // (FS15 (1): the near tap reads at the view's footprint wF, with the far soft mean as the view sample)
     float4 s = FieldSample(p, wF, tap ? 0.0 : delta, v, !tap, clearM);
-    if (tap) g_fsLv = keepLv;
+    if (tap)
+    {
+        g_fsLv = keepLv;
+        g_fsLh = keepLh;
+    }
     else g_fsClear = clearM;
     CoverageSample x;
     x.cVol = s.x;
@@ -668,6 +674,7 @@ void FieldRayReset()
     g_stubSlice = -1.0;
     g_fsClear = 0.0;
     g_fsLv = 0.0;
+    g_fsLh = 1e30;
     g_fsSiteP = 0.0;
     g_fsRayT = 1.0;
     g_lightT = -1e30;
@@ -685,6 +692,7 @@ void FieldRayReset()
 #define MARCH_SHELL_LIFT(d, b, hit, a0, a1, e0, e1) FieldShellLift(d, b, hit, a0, a1, e0, e1)
 #define MARCH_CLEAR_DISTANCE(ts, d, b) (g_fsClear)
 #define MARCH_OVERLAP_LV (g_fsLv)
+#define MARCH_OVERLAP_LH (g_fsLh)
 // one field-query site and one light site in the march kernels (CloudMarchLoop.cginc); the light's near tap as a phase of that loop
 #define MARCH_ONE_SITE
 #define MARCH_J(x, ts, d, b) FieldLightJ(x, ts, d, b)
