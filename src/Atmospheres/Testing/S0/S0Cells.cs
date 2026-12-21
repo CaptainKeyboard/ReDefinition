@@ -82,6 +82,10 @@ namespace ReDefinition.Atmospheres
         // opacity and a picture; the pod set back over the home body and the wait for the rebind home; bound_body, body_rebinds and the
         // field's GPU resources at home, there and home again (S0Probe.BodyRebindCell)
         BodyRebind,
+        // AUDIT 2026-12-21 H2 / H4 (bugs-a2): the pot's rows of the body's first load (no guard frame inside it), then KSP's own revert
+        // (FlightDriver.RevertToLaunch on a post-init snapshot the probe takes) at a heavy view: the game-state reset seen by the host, the
+        // cold catch-up at the initial build's B_init, its seconds, frames and guard frames (S0Probe.GameResetCell)
+        GameReset,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -306,6 +310,7 @@ namespace ReDefinition.Atmospheres
             if (start == "k20t") return K20t();
             if (start == "k20m") return K20m();
             if (start == "sav0") return Sav0();
+            if (start == "k20r") return K20r();
             return start == "k5" ? K5() : K1();
         }
 
@@ -662,6 +667,34 @@ namespace ReDefinition.Atmospheres
                 Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
             };
         }
+
+        // AUDIT 2026-12-21 H2 / H4 THE RESET START (bugs-a2): the scenes, the host (its first load: the guard must stay off in it), the
+        // generator's I1, then a2.reset at low_above (a heavy view, B well below B_init, so the initial build's budget shows in the rows):
+        // the first load's pot rows, a post-init snapshot, ResetRunSeconds of ordinary B, KSP's revert, the wait for the host's reset and
+        // for the first chain bake after it (the cold catch-up, bound ResetCatchUpWaitSeconds), the pot's rows over the initial window and
+        // the catch-up, a picture; the host off at the end
+        internal static List<S0Cell> K20r()
+        {
+            return new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
+                    "the generator's cold bracket + readbacks + one build (as k20)"),
+                Cell("a2.reset", S0CellKind.GameReset, "low_above", "bugs-a2", ResetSeconds,
+                    "place + settle + " + ResetRunSeconds + " s of ordinary B + the revert's flight load (K-G0: ~11 s, bound 60 s) + the reset (<= "
+                    + ResetSeenWaitSeconds + " s) + place + the catch-up (<= " + ResetCatchUpWaitSeconds + " s) + settle + a picture"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
+        }
+
+        // [CLAUDE] the reset cell: ordinary B before the revert (s), the waits for the host's reset and for the first bake after it (rev 4
+        // C.3: E1 cold at B_init ~3.1 s in the lowest pose; at ordinary B up to 50.7 s - the bound shows the ordinary case too)
+        internal const double ResetRunSeconds = 10.0, ResetSeenWaitSeconds = 30.0, ResetCatchUpWaitSeconds = 75.0;
+        internal static readonly double ResetSeconds = PlaceSeconds + ViewSettleSeconds + ResetRunSeconds + 60.0 + ResetSeenWaitSeconds + PlaceSeconds
+                                                        + ResetCatchUpWaitSeconds + ViewSettleSeconds + PictureSeconds;
 
         // [CLAUDE] GF5's cell: the waits for the other body's first draw (the first visit calibrates its field tables, about 255 s; then the
         // terrain, the build and the generator's cold bracket) and for the home body's again (tables warm), the orbit's altitude over the other
