@@ -242,7 +242,8 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             winCover = c[pick];
         }
 
-        [TestMethod]
+        // Information only: the bars compare the product with the retired knob fs5form, not a product property; D-GF-89.
+        [TestMethod, TestCategory("Explore")]
         public void TheDomeTopsPassTheCpuGateAgainstFs5Form()
         {
             const int n = 160;
