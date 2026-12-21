@@ -9,8 +9,9 @@
 #define REDEFINITION_I1_REGIME_INCLUDED
 
 // ---- RegimeReference
-#define REG_ClosureA 12.14
+#define REG_ClosureA 17.16
 #define REG_ClosureB 0.95
+#define REG_CuSatCover 0.45
 #define REG_LhfCoupledW 50.0
 #define REG_LhfDecoupledW 100.0
 #define REG_BulkCe 1.1e-3
@@ -1166,9 +1167,10 @@ void RegTauLandOcean(int g, out float land, out float ocean)
 }
 
 // inputs: the place, the surface (water share, h_eff body m), the RDF RH per level, the skeleton sample, the body's s_v /
-// w factor / speed factor, the pattern velocity, the overlap rule's decorrelation length (body m)
+// w factor / speed factor, the pattern velocity, the overlap rule's decorrelation length (body m), the east-basin sea-surface anomaly (K,
+// RdfDsstAt)
 RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float3 naturalRh, float4 dForce, float2 weights, SkelRegimeOut s,
-    float sv, float wFactor, float speedFactor, float2 up, float lvBodyM, RegCellSteer cells)
+    float sv, float wFactor, float speedFactor, float2 up, float lvBodyM, RegCellSteer cells, float dsst)
 {
     RegRecord o;
     // the steered cells under a forced regime (D-P22-R2-4; RegimeDiagnosis): times (1 - the forced deep weight), no top at weight 1
@@ -1181,7 +1183,9 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     float hE = max(0.0, hEffBodyM * sv);
     float wf = wFactor > 0.0 ? wFactor : 1.0;
     float wM = s.w[1] / wf, wH = s.w[2] / wf;
-    float tAnom = s.tAnom, warmFront = saturate(s.warmFront);
+    // the column's anomaly term: air-mass anomaly + the east-basin sea-surface anomaly (GEN-1 item 3; RegimeDiagnosis); fog and the
+    // cold-air-outbreak index keep the air-mass anomaly alone
+    float airAnom = s.tAnom, tAnom = airAnom + dsst, warmFront = saturate(s.warmFront);
 
     // ---- 1. the column
     float t0 = RegColumnT(lat, hE, tAnom, warmFront);
@@ -1265,7 +1269,8 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     // the low cloud's form: cumuliform where decoupled OR no inversion, D_form = 1 - (1 - D) S (P21C merge check; RegimeDiagnosis)
     // the I11 force on the coupling sets the form too: (1 - w)(1 - S) + S (D - v) + v (RegimeDiagnosis)
     float formCu = (1.0 - dForce.y) * (1.0 - stable) + stable * (decoupled - dForce.x) + dForce.x;
-    float cu = fLs * formCu * (1.0 - cb);
+    // the saturating cumulus law (GEN-1 item 3; RegimeDiagnosis): Cu = C_s (1 - exp(-x / C_s)) (1 - Cb), x = fLs D_form
+    float cu = REG_CuSatCover * (1.0 - exp(-(fLs * formCu) / REG_CuSatCover)) * (1.0 - cb);
     float fStrat = fLs * (1.0 - formCu);
     float stShare = REG_StShareMax * RegSmooth(REG_StLoK, REG_StHiK, eis);
     float st = fStrat * stShare, sc = fStrat - st;
@@ -1335,12 +1340,12 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
     // ---- 6. fog, regime scalars
     float2 w1 = s.wind[1];
     float windLowE = sqrt(w1.x * w1.x + w1.y * w1.y) / (speedFactor > 0.0 ? speedFactor : 1.0);
-    float fogAdv = water * RegSmooth(REG_FogRhLo, 1.0, rhSfc) * RegSmooth(0.0, REG_FogWarmK, tAnom);
+    float fogAdv = water * RegSmooth(REG_FogRhLo, 1.0, rhSfc) * RegSmooth(0.0, REG_FogWarmK, airAnom);
     float fogFront = RegSmooth(REG_FogRhLo, 1.0, rhSfc) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
     float fogRad = (1.0 - water) * RegSmooth(REG_FogRadRhLo, 1.0, rhSfc) * saturate(1.0 - fL - fM) * (1.0 - RegSmooth(0.0, REG_FogCalmE, windLowE)) * REG_FogNightShare;
     float fog = max(fogAdv, max(fogFront, fogRad));
     float vis = REG_ClearVisM * pow(REG_FogVisOnsetM / REG_ClearVisM, RegSmooth(0.0, 0.05, fog)) * pow(REG_FogVisDenseM / REG_FogVisOnsetM, fog);
-    float cao = water * RegSmooth(0.0, 4.0, -tAnom);
+    float cao = water * RegSmooth(0.0, 4.0, -airAnom);
     float blTopE = max(o.amount[REG_Sc] > 0.0 ? topE[REG_Sc] : 0.0, max(o.amount[REG_St] > 0.0 ? topE[REG_St] : 0.0, o.amount[REG_Cu] > 0.0 ? baseE[REG_Cu] : 0.0));
     if (!(blTopE > hE)) blTopE = hE + REG_BlDepthDefaultE;
 

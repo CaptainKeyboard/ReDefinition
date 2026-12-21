@@ -25,7 +25,17 @@ namespace ReDefinition.Atmospheres.Regime
         // fitted width contains measurement error of the same size (q_t / q_s error 0.03-0.08, W&F p. 1892), so the scaled width carries no
         // more precision than that; the field's own large-scale exponent (D ~ d^0.6 at 335-1 345 km) is shallower than k^-2, like AIRS
         // (Kahn and Teixeira 2009, abstract).
-        internal const double ClosureA = 12.14, ClosureB = 0.95;
+        // AT 170 NODES (GEN-1 item 3; GENERATOR-DESIGN rev 3 5.6, check F8; RdfGrid 170 nodes per face edge, spacing 90 / 170 deg = 58.9 km
+        // Earth-eq): the same structure-function run at 170 nodes (GenLookExplore step 0b (3), 3 keys) puts the low level at 0.88-0.95 of
+        // the k^-2 line at 59 / 84 / 118 km (on it within W&F's own error), the mid level above it from 59 km (17.0 (60 / 59)^(1/2) = 17.1),
+        // the high level from 89 km (13.9): L_eff = the node spacing for the low and mid classes, A = 17.0 x (60 / 58.9)^(1/2) = 17.16
+        // (the design's "17.2"). One value for every class as before (the high level's 13.9 is named, not applied).
+        internal const double ClosureA = 17.16, ClosureB = 0.95;
+        // THE SATURATING CUMULUS LAW (GEN-1 item 3; GENERATOR-DESIGN rev 3 5.3, check F6, deviation from P21C's "Cu = the decoupled share of
+        // the closure's low cloud"): Cu = CuSatCover (1 - exp(-x / CuSatCover)) (1 - Cb), x = the closure's cumuliform share fLs D_form.
+        // Anchors as GENERATOR-DESIGN 1 / 5.3 quote them: trade-cumulus cloud cover 0.31 (0.38 with rain) [V: Nuijens et al. 2014]; cloud-
+        // base cover 0.054 [V: Vogel et al. 2022]; x 0.60 maps to 0.33, x 0.30 to 0.22. [CLAUDE: the shape and C_s 0.45]
+        internal const double CuSatCover = 0.45;
         // q_s's phase: the body's condensable's mixed-phase reference (Condensable.SaturationRefHpa; water: IFS Cy49r1 eqs. 7.99 / 7.101,
         // WMO-No. 8 4.B.3), the one saturation reference of the RDF and the closure (P21C-A2 F2).
 

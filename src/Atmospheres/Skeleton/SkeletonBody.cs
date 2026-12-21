@@ -116,6 +116,135 @@ namespace ReDefinition.Atmospheres.Skeleton
             WHeightsM = new double[3];
             for (int k = 0; k < 3; k++) WHeightsM[k] = Ref.WHeightRefM(k) / Sv;
             HighLongitudes = BuildHighLongitudes();
+            Dsst = BuildEastBasinDsst(this);
+            DsstPacked = PackHalves(Dsst);
+        }
+
+        // THE EAST-BASIN SEA-SURFACE TEMPERATURE ANOMALY (GEN-1 item 3; GENERATOR-DESIGN rev 3 5.3 medium, checks F12 / R8): per grid-L0
+        // texel (L0Cube order, K; 0 on land and outside the band; null without a raster), built here at construction (the game builds the
+        // body on a pool thread, S0FieldHost.PrepareGenerator). The cold coastal upwelling seas west of the continents in the subtropics:
+        // dSST = -DsstAmpK exp(-d_E / DsstOffDeg) g(|lat|), d_E the distance (longitude degrees) east along the parallel to the next land,
+        // 0 where no land lies within DsstSpanDeg. g is a smooth band tied to the body's own subtropical-high latitude phi_H
+        // (Belts.HighLatitude at declination 0, D-P21D-6 / D-BODY-1): 0 at phi_H - DsstLoDeg, 1 at phi_H - DsstPeakDeg, 0 at phi_H +
+        // DsstHiDeg (Earth reference phi_H 30: 10 / 22.5 / 35 deg). [CLAUDE: A 4 K, L_off 9 deg, the band; exit: an OISST zonal-anomaly fit.]
+        // The regime reads it ONLY in the column's fading anomaly term (RegimeDiagnosis.Diagnose: tAnom + dSST, ColumnT fades it to 0 at
+        // RegimeReference.AnomTopE), so T700 stays and EIS rises by ~-dSST (R8 a; a column-wide offset would leave EIS unchanged).
+        internal readonly float[] Dsst;
+        // the GPU's copy (3.1 MB at grid L0 512): two halves per uint, texel 2k in the low 16 bits, 2k + 1 in the high (RdfSkeleton.cginc
+        // RdfCubeRead f16tof32); Dsst holds exactly these half values, so the CPU and GPU read the same field; null without a raster
+        internal readonly uint[] DsstPacked;
+
+        // IEEE 754 binary16 for the anomaly's range (|v| <= 65504): round to nearest even; |v| below the smallest normal half (6.1e-5) -> 0
+        internal static ushort FloatToHalf(float v)
+        {
+            if (!(Math.Abs(v) >= 6.103515625e-05f)) return 0;
+            uint b = BitConverter.ToUInt32(BitConverter.GetBytes(Math.Max(-65504f, Math.Min(65504f, v))), 0);
+            uint sign = (b >> 16) & 0x8000u;
+            int exp = (int)((b >> 23) & 0xffu) - 127 + 15;
+            uint mant = b & 0x7fffffu, m = mant >> 13, rest = mant & 0x1fffu;
+            if (rest > 0x1000u || (rest == 0x1000u && (m & 1u) != 0u))
+            {
+                m++;
+                if (m == 0x400u)
+                {
+                    m = 0u;
+                    exp++;
+                }
+            }
+            return (ushort)(sign | ((uint)exp << 10) | m);
+        }
+
+        internal static float HalfToFloat(ushort h)
+        {
+            uint exp = (uint)(h >> 10) & 0x1fu, mant = (uint)h & 0x3ffu, sign = (uint)(h & 0x8000) << 16;
+            if (exp == 0u) return 0f;
+            uint b = sign | ((exp - 15u + 127u) << 23) | (mant << 13);
+            return BitConverter.ToSingle(BitConverter.GetBytes(b), 0);
+        }
+
+        internal static uint[] PackHalves(float[] v)
+        {
+            if (v == null) return null;
+            var p = new uint[(v.Length + 1) / 2];
+            for (int i = 0; i < v.Length; i++) p[i >> 1] |= (uint)FloatToHalf(v[i]) << (16 * (i & 1));
+            return p;
+        }
+        internal const double DsstAmpK = 4.0, DsstOffDeg = 9.0, DsstSpanDeg = 25.0, DsstLoDeg = 20.0, DsstPeakDeg = 7.5, DsstHiDeg = 5.0;
+        // the parallel's sampling step (deg) of the land scan; the texels read the scan's grid bilinearly
+        internal const double DsstStepDeg = 0.25;
+
+        // the anomaly's band weight g at an absolute latitude (deg) for the subtropical-high latitude phiHDeg
+        internal static double DsstBand(double absLatDeg, double phiHDeg)
+        {
+            double lo = phiHDeg - DsstLoDeg, pk = phiHDeg - DsstPeakDeg, hi = phiHDeg + DsstHiDeg;
+            if (absLatDeg <= lo || absLatDeg >= hi) return 0.0;
+            double t = absLatDeg < pk ? (absLatDeg - lo) / (pk - lo) : (hi - absLatDeg) / (hi - pk);
+            return t * t * (3.0 - 2.0 * t);
+        }
+
+        // the anomaly (K) at a place: the raster's bilinear read; 0 without a raster
+        internal double DsstAt(double latRad, double lonRad)
+        {
+            if (Dsst == null) return 0.0;
+            return L0CubeSampler.Bilinear(Dsst, latRad / SkeletonUnits.Deg, lonRad / SkeletonUnits.Deg);
+        }
+
+        // the raster: per hemisphere a scan grid of the band's parallels at DsstStepDeg (rows) x DsstStepDeg (longitudes), the distance east
+        // to the next land by one backward sweep per row over the row taken twice (wrap); on land nodes the value of d_E = 0 (so a coastal
+        // water texel reads the coast's value, not a mix with 0); then every water texel in the band reads the grid bilinearly (land
+        // texels 0). Rows and texel rows in parallel (pure per row; deterministic).
+        internal static float[] BuildEastBasinDsst(SkeletonBody b)
+        {
+            if (b.Water == null) return null;
+            double phiH = Math.Abs(Belts.HighLatitude(b, 1, 0.0)) / SkeletonUnits.Deg;
+            double lo = Math.Max(0.0, phiH - DsstLoDeg), hi = Math.Min(90.0, phiH + DsstHiDeg);
+            int r0 = (int)Math.Floor(lo / DsstStepDeg), r1 = (int)Math.Ceiling(hi / DsstStepDeg);
+            int rows = r1 - r0 + 1, nLon = (int)Math.Round(360.0 / DsstStepDeg), span = (int)Math.Round(DsstSpanDeg / DsstStepDeg);
+            var grid = new float[2 * rows * nLon];
+            System.Threading.Tasks.Parallel.For(0, 2 * rows, k =>
+            {
+                int hemi = k / rows, r = k % rows;
+                double absLat = (r0 + r) * DsstStepDeg;
+                double g = DsstBand(absLat, phiH);
+                if (!(g > 0.0)) return;
+                double lat = (hemi == 0 ? absLat : -absLat) * SkeletonUnits.Deg;
+                var land = new bool[nLon];
+                for (int c = 0; c < nLon; c++) land[c] = b.WaterAt(lat, (-180.0 + c * DsstStepDeg) * SkeletonUnits.Deg) < 0.5;
+                int next = int.MaxValue / 2;
+                for (int q = 2 * nLon - 1; q >= 0; q--)
+                {
+                    int c = q % nLon;
+                    if (land[c]) next = q;
+                    if (q >= nLon) continue;
+                    int d = next - q;
+                    grid[k * nLon + c] = d > span ? 0f : (float)(-DsstAmpK * Math.Exp(-d * DsstStepDeg / DsstOffDeg) * g);
+                }
+            });
+            var dsst = new float[L0Cube.Count];
+            System.Threading.Tasks.Parallel.For(0, L0Cube.Faces * L0Cube.N, fr =>
+            {
+                for (int col = 0; col < L0Cube.N; col++)
+                {
+                    int i = fr * L0Cube.N + col;
+                    if (!(b.Water[i] > 0.5f)) continue;
+                    double latDeg, lonDeg;
+                    L0Cube.LatLon(i, out latDeg, out lonDeg);
+                    double a = Math.Abs(latDeg);
+                    if (a <= lo || a >= hi) continue;
+                    double fy = a / DsstStepDeg - r0, fx = (lonDeg + 180.0) / DsstStepDeg;
+                    int y0 = Math.Max(0, Math.Min(rows - 2, (int)Math.Floor(fy)));
+                    double ty = Math.Max(0.0, Math.Min(1.0, fy - y0));
+                    int x0 = (int)Math.Floor(fx);
+                    double tx = fx - x0;
+                    x0 = ((x0 % nLon) + nLon) % nLon;
+                    int x1 = (x0 + 1) % nLon, row = (latDeg >= 0.0 ? 0 : rows) + y0;
+                    double v0 = grid[row * nLon + x0] * (1.0 - tx) + grid[row * nLon + x1] * tx;
+                    double v1 = grid[(row + 1) * nLon + x0] * (1.0 - tx) + grid[(row + 1) * nLon + x1] * tx;
+                    // stored at half precision: the GPU reads the same values from the half-packed buffer (DsstPacked)
+                    dsst[i] = HalfToFloat(FloatToHalf((float)(v0 * (1.0 - ty) + v1 * ty)));
+                }
+            });
+            return dsst;
         }
 
         // the body's generator column (G2); the RDF and the regime need it, the skeleton alone does not

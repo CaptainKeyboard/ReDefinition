@@ -29,7 +29,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     public partial class GenLookExplore
     {
         private static readonly string[] Fields = { "total", "low_strat", "cu", "ns", "mid", "high", "cb", "water", "w_mid", "p_anom", "cold_front", "warm_front", "rh_low", "rh_mid", "rh_high",
-            "band_class", "w_mcs_high", "precip" };
+            "band_class", "w_mcs_high", "precip", "dsst", "eis" };
 
         private static string OutDir()
         {
@@ -63,6 +63,21 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             int nLat = (int)Math.Round(180.0 / deg), nLon = (int)Math.Round(360.0 / deg);
             var summary = new StringBuilder();
             summary.AppendLine("genlook: grid " + nLon + " x " + nLat + " (" + F(deg) + " deg), body lattice keyframe " + F(k) + " s, s_h " + F(b.Sheet.Sh) + ", s_v " + F(b.Sv));
+            // GEN-1 item 3: the east-basin dSST raster's construction cost (SkeletonBody.BuildEastBasinDsst, rebuilt 3 times here, the last timed)
+            {
+                float[] dsst = null;
+                var dw = new System.Diagnostics.Stopwatch();
+                for (int r = 0; r < 3; r++)
+                {
+                    dw.Restart();
+                    dsst = SkeletonBody.BuildEastBasinDsst(b);
+                }
+                double dsstMs = dw.Elapsed.TotalMilliseconds;
+                int nCold = dsst == null ? 0 : dsst.Count(v => v < -0.5f);
+                summary.AppendLine("dSST raster: build " + F(dsstMs, "0.0") + " ms (warm, parallel), texels below -0.5 K " + nCold + " of " + (dsst == null ? 0 : dsst.Length)
+                                   + ", min " + F(dsst == null ? 0.0 : dsst.Min(), "0.00") + " K");
+                Console.WriteLine(summary.ToString().TrimEnd().Split('\n').Last());
+            }
             var metrics = new StringBuilder();
             var traj = new StringBuilder();
             var baseline = new Baseline();
@@ -113,6 +128,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     grid[15][i] = BandClass(snap, b.RadiusM, la, lo, sc.ColdFront);
                     grid[16][i] = (float)sc.WMcs[2];
                     grid[17][i] = rec["precip_rate"];
+                    grid[18][i] = (float)b.DsstAt(la, lo);
+                    grid[19][i] = rec["eis"];
                     return sc;
                 }, sc => { });
                 double tAll = watch.Elapsed.TotalSeconds;

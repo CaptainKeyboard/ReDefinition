@@ -51,7 +51,7 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly int[] dispatchParams = new int[4];
         private readonly Vector4 parameters;
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition warp tier" };
-        private ComputeBuffer slot, heads, latLon, water, heff;
+        private ComputeBuffer slot, heads, latLon, water, heff, dsst;
         // the tier's I1 states (the W-state ring of WarpTierPlan: Held buffers; 1 for a single-state measurement) and the one dispatches write
         private readonly ComputeBuffer[] i1;
         internal int Target;
@@ -95,6 +95,8 @@ namespace ReDefinition.Atmospheres.Regime
                 water.SetData(b.Water ?? new float[1]);
                 heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
                 heff.SetData(b.HEff ?? new float[1]);
+                dsst = new ComputeBuffer(b.DsstPacked != null ? b.DsstPacked.Length : 1, 4);
+                dsst.SetData(b.DsstPacked ?? new uint[1]);
                 column = RdfGridGpu.ColumnBuffer(b);
                 columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
                 columnCells = RdfGridGpu.ColumnCellsBuffer(b);
@@ -103,6 +105,7 @@ namespace ReDefinition.Atmospheres.Regime
             {
                 water = tables.WaterBuffer;
                 heff = tables.HEffBuffer;
+                dsst = tables.DsstBuffer;
                 column = tables.ColumnNodes;
                 columnAxes = tables.ColumnAxes;
                 columnCells = tables.ColumnCells;
@@ -151,7 +154,7 @@ namespace ReDefinition.Atmospheres.Regime
                 long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length + Cells.Bytes
                          + (long)packed[0].count * packed[0].stride * packed.Length;
                 if (ownsTables)
-                    n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
+                    n += (long)water.count * 4 + (long)heff.count * 4 + (long)dsst.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
                 return n / 1048576.0;
             }
@@ -222,6 +225,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdHeads, heads);
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
+            cb.SetComputeBufferParam(cs, kernel, RegimeI1Gpu.IdDsst, dsst);
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
             cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Target]);
             cb.SetComputeBufferParam(cs, kernel, IdPacked, packed[Target]);
@@ -235,14 +239,14 @@ namespace ReDefinition.Atmospheres.Regime
 
         public void Dispose()
         {
-            foreach (ComputeBuffer x in ownsTables ? new[] { slot, heads, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, heads, latLon })
+            foreach (ComputeBuffer x in ownsTables ? new[] { slot, heads, latLon, water, heff, dsst, column, columnAxes, columnCells } : new[] { slot, heads, latLon })
                 if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
             {
                 if (i1[k] != null) i1[k].Release();
                 if (packed[k] != null) packed[k].Release();
             }
-            slot = heads = latLon = water = heff = column = columnAxes = columnCells = null;
+            slot = heads = latLon = water = heff = dsst = column = columnAxes = columnCells = null;
             Cells.Dispose();
             cb.Release();
         }

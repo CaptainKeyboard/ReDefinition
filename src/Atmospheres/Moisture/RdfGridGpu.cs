@@ -144,7 +144,7 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly Vector4[] stagingV = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly Vector4[] tcV = new Vector4[RdfGridRaster.TcFloat4];
         private readonly int[] dispatchParams = new int[4];
-        private ComputeBuffer slots, raster, tc, state, nodes, done, steps, water, heff, arrival;
+        private ComputeBuffer slots, raster, tc, state, nodes, done, steps, water, heff, dsst, arrival;
         private readonly ComputeBuffer[] outRh = new ComputeBuffer[RdfKeyframePlan.Held];
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition RDF grid" };
         private readonly Action<AsyncGPUReadbackRequest> onFinishedRead;
@@ -216,6 +216,9 @@ namespace ReDefinition.Atmospheres.Moisture
             }, RdfGrid.Trajectories * 4 / mib);
             StageTable(stage, "rdf.water", b.Water, x => water = x);
             StageTable(stage, "rdf.heff", b.HEff, x => heff = x);
+            // GEN-1 item 3: the east-basin dSST raster, half-packed (3.1 MB at grid L0 512), uploaded in StageTable's pieces; read by the
+            // regime passes only
+            StageTable(stage, "rdf.dsst", b.DsstPacked, x => dsst = x);
             // GF-BUGS-4 rebind fix: the node arrival table (NodeCount 6 x 172^2 = 177 504 nodes x 8 B = 1.4 MB, 22 chunks; the 532 512 of the
             // split check's F7, taken from RdfGrid's stale comment, is Trajectories = 3 x NodeCount) created in one step, uploaded in 64 KiB
             // chunks of whole nodes (a Vector2 per node: the managed element is the buffer's stride)
@@ -259,7 +262,13 @@ namespace ReDefinition.Atmospheres.Moisture
         // a 4 B stride: the managed element is the buffer's stride)
         private static void StageTable(Action<string, Action, double> stage, string name, float[] table, Action<ComputeBuffer> set)
         {
-            float[] data = table ?? new float[1];
+            StageTable<float>(stage, name, table, set);
+        }
+
+        // the same for any 4-byte element (GEN-1 item 3: the half-packed dSST raster, uint)
+        private static void StageTable<T>(Action<string, Action, double> stage, string name, T[] table, Action<ComputeBuffer> set) where T : struct
+        {
+            T[] data = table ?? new T[1];
             ComputeBuffer buf = null;
             stage(name + "_create", () =>
             {
@@ -281,7 +290,7 @@ namespace ReDefinition.Atmospheres.Moisture
             get
             {
                 long b = 0;
-                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells,
+                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, dsst, arrival, column, columnAxes, columnCells,
                              lists[0], lists[1], listCount, listArgs })
                     if (x != null) b += (long)x.count * x.stride;
                 for (int k = 0; k < RdfKeyframePlan.Held; k++) b += (long)outRh[k].count * outRh[k].stride;
@@ -293,6 +302,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // CLEAN-1 the body's read-only tables, shared with the regime pass (RegimeI1Gpu; released by this host only)
         internal ComputeBuffer WaterBuffer { get { return water; } }
         internal ComputeBuffer HEffBuffer { get { return heff; } }
+        internal ComputeBuffer DsstBuffer { get { return dsst; } }
         internal ComputeBuffer ColumnNodes { get { return column; } }
         internal ComputeBuffer ColumnAxes { get { return columnAxes; } }
         internal ComputeBuffer ColumnCells { get { return columnCells; } }
@@ -466,13 +476,13 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells,
+            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, dsst, arrival, column, columnAxes, columnCells,
                          lists[0], lists[1], listCount, listArgs }) if (b != null) b.Release();
             lists[0] = lists[1] = listCount = listArgs = null;
             column = columnAxes = columnCells = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
                 if (outRh[k] != null) outRh[k].Release();
-            slots = raster = tc = state = nodes = done = steps = water = heff = arrival = null;
+            slots = raster = tc = state = nodes = done = steps = water = heff = dsst = arrival = null;
             cb.Release();
         }
     }

@@ -99,6 +99,50 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             }
         }
 
+        // D-GF-64 (3): the cover threshold is continuous and MONOTONE between neighbouring band nodes (never outside the two nodes it joins, no
+        // overshoot), C1 (no step at a band edge), flat at the equator and the pole; the float twin equals the double reference; the HLSL
+        // RdfCoverB is the same monotone Hermite (text), not the tables' Catmull-Rom weights
+        [TestMethod]
+        public void TheCoverThresholdIsMonotoneBetweenBandNodesInEveryTwin()
+        {
+            double[] t = ClimateTable.CoverBDerived;
+            var ct = new ClimateTable();
+            for (int cls = 0; cls < 3; cls++)
+            {
+                double prev = double.NaN, worstStep = 0.0;
+                for (int k = -900; k <= 900; k++)
+                {
+                    double latDeg = k * 0.1, lat = latDeg * Math.PI / 180.0, b = ct.CoverB(lat, cls);
+                    double x = Math.Max(0.0, Math.Min(8.0, Math.Abs(latDeg) / 10.0 - 0.5));
+                    int i = (int)Math.Floor(x), j = Math.Min(8, i + 1);
+                    double lo = Math.Min(t[cls * 9 + i], t[cls * 9 + j]), hi = Math.Max(t[cls * 9 + i], t[cls * 9 + j]);
+                    Assert.IsTrue(b >= lo - 1e-12 && b <= hi + 1e-12, "class " + cls + " at " + latDeg + " deg: " + b + " outside its nodes " + lo + " .. " + hi);
+                    Assert.AreEqual(b, ClimateTable.CoverBF((float)lat, cls), 2e-6, "float twin, class " + cls + " at " + latDeg + " deg");
+                    if (!double.IsNaN(prev)) worstStep = Math.Max(worstStep, Math.Abs(b - prev));
+                    prev = b;
+                }
+                // C1 with |m| <= 2 |secant|: per 0.1 deg at most 1.5 x 2 x the largest node difference / 100
+                double maxD = Enumerable.Range(0, 8).Max(k => Math.Abs(t[cls * 9 + k + 1] - t[cls * 9 + k]));
+                Assert.IsTrue(worstStep <= 0.03 * maxD + 1e-9, "class " + cls + ": a step " + worstStep + " per 0.1 deg");
+                Assert.AreEqual(t[cls * 9], ct.CoverB(0.0, cls), 1e-12, "flat at the equator");
+                Assert.AreEqual(t[cls * 9 + 8], ct.CoverB(Math.PI / 2.0, cls), 1e-12, "flat at the pole");
+            }
+            Match f = Regex.Match(Shader("RdfTraceCommon.cginc"), @"float RdfCoverB\(float lat, int cls\)\s*\{(.*?)\n\}", RegexOptions.Singleline);
+            Assert.IsTrue(f.Success, "RdfCoverB");
+            string body = Regex.Replace(f.Groups[1].Value, @"\s+", " ");
+            Assert.IsFalse(body.Contains("RdfBandWeights"), "RdfCoverB must not use the Catmull-Rom band weights");
+            foreach (string line in new[]
+                     {
+                         "float x = clamp(RdfReferenceLat(lat) * (180.0 / 3.14159265) / 10.0 - 0.5, -0.5, 8.5);",
+                         "float v0 = RDF_CoverB[o + RdfMirrorBand(i - 1)], v1 = RDF_CoverB[o + RdfMirrorBand(i)], v2 = RDF_CoverB[o + RdfMirrorBand(i + 1)], v3 = RDF_CoverB[o + RdfMirrorBand(i + 2)];",
+                         "float dm = v1 - v0, d0 = v2 - v1, dp = v3 - v2;",
+                         "float m1 = dm * d0 > 0.0 ? 2.0 * dm * d0 / (dm + d0) : 0.0;",
+                         "float m2 = d0 * dp > 0.0 ? 2.0 * d0 * dp / (d0 + dp) : 0.0;",
+                         "return v1 * (2.0 * u3 - 3.0 * u2 + 1.0) + m1 * (u3 - 2.0 * u2 + u) + v2 * (-2.0 * u3 + 3.0 * u2) + m2 * (u3 - u2);",
+                     })
+                StringAssert.Contains(body, line);
+        }
+
         // the shader lint of the RDF shaders (P19) for the regime pass: no bare arc; the I1 offsets it writes are I1Record.cginc's
         [TestMethod]
         public void TheRegimeShadersCallNoBareArcAndWriteTheI1Layout()
