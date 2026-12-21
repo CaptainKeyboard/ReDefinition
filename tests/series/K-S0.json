@@ -75,6 +75,7 @@
       "id": "k20t",
       "description": "FILL START (GPF-1 item 1, D-GF-33): a build at another grid-L0 size than 256 has no terrain rasters (store .local/work/s0/terrain-<N>) and no field tables of its definition hash; the scenes, the menu's raster build, the S0 field host's cold tables calibration in host.build (<= 420 s), field.i1_wait (the generator's cold bracket at grid L0 512, the VRAM rows), host.off_check (S0Cells.K20t). The runner keeps the rasters and tables in its stores; k20 / k20b after it run warm. Built in RELEASE.",
       "configuration": "Release",
+      "fieldTablesWarmAlways": true,
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
