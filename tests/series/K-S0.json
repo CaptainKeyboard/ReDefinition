@@ -55,6 +55,15 @@
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
     },
     {
+      "id": "k20v8",
+      "description": "D-GF-92 THE V8 ONE-CELL START: k20b's cell list (S0Cells.ForStart) filtered by -s0Cells gf3.v8_5000km - the scenes, the S0 field host, field.i1_wait, gf3.v8_5000km (off, coarse, coarse_stubs, coarse_diag, coarse_fine), field.overcast, gf3.v8_5000km_overcast (off, coarse, coarse_stubs), host.off_check. Per state the inner ring's realised opacity against the march's own lattice of the same frame (D-GF-92: planet.inner.lattice, lattice_texels, realised_minus_lattice_abs; the bar on coarse). Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
+      "configuration": "Release",
+      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
+                     "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0",
+                     "-s0Cells", "gf3.v8_5000km" ]
+    },
+    {
       "id": "k20c",
       "description": "GF5 IN GAME (gf-pkg-5 item 3; GF-PKG-4 code check F7; k20b is full at about 975 of 1 005 s): the scenes, the S0 field host and field.i1_wait as in k20, then gf3.v8_5000km_time (gf-pkg-5 item 1: off + the product coarse state five times, disc rows with the NaN-zeroed march pixels, pictures), field.overcast and sparse.<flight_20km|low_above>_overcast (gf-pkg-5 item 4: states coarse_cell3 / coarse = since D-GF-80 the cell 3 compare switch against the product's cell 4 + V1b; segments, fps, pictures), then gf5.rebind with the overcast force off (S0Cells.K20c, S0Probe.BodyRebindCell): rows at home (bound_body, body_rebinds, the field's GPU objects and bytes, Unity's texture memory), the pod set on an orbit of another atmospheric body (Laythe, else Duna, else Eve, else the first atmospheric one) and held over its subsolar point, the wait for the host's rebind and first draw there (<= 360 s: the first visit calibrates the body's field tables, about 255 s), a window, the screen's cloud opacity, the rows and a picture; the pod set back over the home body (300 km over the subsolar point), the wait for the rebind home (<= 150 s), the rows, the screen opacity and a picture; leak rows back minus home. Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
       "configuration": "Release",

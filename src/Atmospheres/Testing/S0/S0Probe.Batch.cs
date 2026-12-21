@@ -281,6 +281,9 @@ namespace ReDefinition.Atmospheres
             // D-GF-28: the drawable cover on the sampled pixels (all / inner ring) and their realised opacity
             double drSum = 0.0, reSum = 0.0, drN = 0.0, innerDr = 0.0, innerRe2 = 0.0, innerN2 = 0.0;
             double innerCu = 0.0, innerDeck = 0.0, innerSum = 0.0, innerTotal = 0.0;
+            // D-GF-92: the inner ring's march lattice (the same frame's) and its texels
+            double innerLattice = double.NaN;
+            int innerLatticeTexels = 0;
             ushort[] chain0 = null;
             int chainN = S0FieldHost.ShownChainN;
             RenderTexture chainTex = S0FieldHost.ShownChainCover;
@@ -310,8 +313,21 @@ namespace ReDefinition.Atmospheres
                 double rPx = System.Math.Tan(ang) / System.Math.Tan(0.5 * cam.fieldOfView * System.Math.PI / 180.0) * 0.5 * cam.pixelHeight * PlanetDiscShare;
                 double sx = rt.width / (double)System.Math.Max(1, cam.pixelWidth), sy = rt.height / (double)System.Math.Max(1, cam.pixelHeight);
                 UnityEngine.Rendering.AsyncGPUReadbackRequest req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt);
+                // D-GF-92: the march's own lattice (ARGBHalf, a = 1 - T; always made, FieldHostRenderer.EnsureTargets) of the same frame, for
+                // the inner ring's realised - lattice (the reconstruction's loss); its own readback, read on its own
+                RenderTexture lat = S0FieldHost.MarchColourLattice;
+                int latCell = FieldHostFrame.ActiveCell;
+                bool latWanted = lat != null && mapCam == null;
+                UnityEngine.Rendering.AsyncGPUReadbackRequest latReq = latWanted ? UnityEngine.Rendering.AsyncGPUReadback.Request(lat) : default(UnityEngine.Rendering.AsyncGPUReadbackRequest);
                 double until = Time.realtimeSinceStartup + 5.0;
-                while (!req.done && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                while ((!req.done || latWanted && !latReq.done) && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                if (latWanted && latReq.done && !latReq.hasError && c.z > 0f)
+                {
+                    Unity.Collections.NativeArray<ushort> ld = latReq.GetData<ushort>();
+                    int lw = lat.width;
+                    innerLattice = InnerLatticeMean(lat.width, lat.height, latCell, sx, sy, c.x, c.y, FieldHostFrame.DiscInnerShare * rPx,
+                        (i, j) => Alpha(ld, lw, i, j), out innerLatticeTexels);
+                }
                 if (req.done && !req.hasError && c.z > 0f)
                 {
                     Unity.Collections.NativeArray<ushort> data = req.GetData<ushort>();
@@ -411,6 +427,12 @@ namespace ReDefinition.Atmospheres
             Emit(q + "planet.inner.deck", innerN2 > 0 ? innerDeck / innerN2 : double.NaN);
             Emit(q + "planet.inner.disjoint_sum", innerN2 > 0 ? innerSum / innerN2 : double.NaN);
             Emit(q + "planet.inner.total_cover", innerN2 > 0 ? innerTotal / innerN2 : double.NaN);
+            // D-GF-92 (D-GF-88 superseded): the V8 bar's reference is the march's own lattice on the inner ring of the same frame (the
+            // reconstruction's loss; the march's correctness against its CPU twin is the weather player's gf-v8c bar); drawable stays a record
+            double innerRealised = innerN > 0 ? innerRe / innerN : double.NaN;
+            Emit(q + "planet.inner.lattice", innerLattice);
+            Emit(q + "planet.inner.lattice_texels", innerLatticeTexels);
+            Emit(q + "planet.inner.realised_minus_lattice_abs", System.Math.Abs(innerRealised - innerLattice));
             // GF-PKG-3 item 1 (diagnosis; states with the march's diagnostic outputs): the march's own lattice samples over the same disc
             // BEFORE the reconstruction (their mean opacity against realised_mean_opacity splits the loss into march and reconstruction),
             // and the march stats of those rays: the share that hit N_max (the remainder integrated in the cap's samples), the mean field
@@ -419,6 +441,25 @@ namespace ReDefinition.Atmospheres
             {
                 foreach (ProbeWait w in LatticeRows(q, cam, body, rt)) yield return w;
             }
+        }
+
+        // D-GF-92 THE INNER RING'S LATTICE MEAN: the mean of alpha(i, j) over the lattice texels (w x h, cell n) whose pixel - the middle of
+        // the texel's n x n block in the accumulation's pixels, (n i + n / 2 + 0.5, n j + n / 2 + 0.5), over (sx, sy) into the camera's - lies
+        // within rIn of (cx, cy) (LatticeRows' mapping; the slot of the last march is within +-n / 2 px); NaN with no texel
+        internal static double InnerLatticeMean(int w, int h, int n, double sx, double sy, double cx, double cy, double rIn, System.Func<int, int, float> alpha,
+            out int texels)
+        {
+            double s = 0.0;
+            texels = 0;
+            for (int j = 0; j < h; j++)
+                for (int i = 0; i < w; i++)
+                {
+                    double dx = (n * i + n / 2 + 0.5) / sx - cx, dy = (n * j + n / 2 + 0.5) / sy - cy;
+                    if (dx * dx + dy * dy > rIn * rIn) continue;
+                    s += alpha(i, j);
+                    texels++;
+                }
+            return texels > 0 ? s / texels : double.NaN;
         }
 
         private IEnumerable<ProbeWait> LatticeRows(string q, Camera cam, CelestialBody body, RenderTexture acc)

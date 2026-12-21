@@ -83,6 +83,48 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(Array.IndexOf(v8.States, "coarse_diag") >= 0 && Array.IndexOf(v8.States, "coarse_fine") >= 0);
         }
 
+        // D-GF-88: the V8 one-cell start k20v8 is k20b's list under the series' -s0Cells gf3.v8_5000km: the two V8 cells (natural, overcast)
+        // with the scene, host and weather cells, nothing else
+        [TestMethod]
+        public void TheV8OneCellStartRunsOnlyTheV8Cells()
+        {
+            List<S0Cell> cells = S0Follow.Filter(S0Cells.ForStart("k20v8"), "gf3.v8_5000km");
+            var ids = cells.ConvertAll(x => x.Id);
+            CollectionAssert.Contains(ids, "gf3.v8_5000km");
+            CollectionAssert.Contains(ids, "gf3.v8_5000km" + S0Cells.OvercastSuffix);
+            foreach (S0Cell c in cells)
+            {
+                bool kept = c.Kind == S0CellKind.Scene || c.Kind == S0CellKind.HostBuild || c.Kind == S0CellKind.HostOffCheck
+                            || c.Kind == S0CellKind.FieldI1Wait || c.Kind == S0CellKind.OvercastForce || c.Kind == S0CellKind.DummyCalibrate;
+                Assert.IsTrue(kept || c.Id.StartsWith("gf3.v8_5000km", StringComparison.Ordinal), c.Id);
+            }
+            Assert.AreEqual(S0Cells.ForStart("k20b").Count, S0Cells.ForStart("k20v8").Count, "k20v8 is k20b's list");
+        }
+
+        // D-GF-92: the inner ring's lattice mean (S0Probe.InnerLatticeMean): a lattice texel stands for the middle pixel of its n x n block;
+        // a uniform lattice gives its own value, a lattice opaque only inside half the ring's radius a quarter of it, and the texel count
+        // is the ring's area over n^2 (product cell 4 at 1920 x 1080, the accumulation at the screen's size)
+        [TestMethod]
+        public void TheInnerLatticeMeanReadsTheRingsTexels()
+        {
+            const int w = 1920, h = 1080, n = 4;
+            int lw = FieldHostRenderer.LatticeSize(w, n), lh = FieldHostRenderer.LatticeSize(h, n);
+            double cx = 960.0, cy = 540.0, r = 160.0;
+            int texels;
+            double uniform = ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, cx, cy, r, (i, j) => 0.4f, out texels);
+            Assert.AreEqual(0.4, uniform, 1e-6);
+            Assert.AreEqual(Math.PI * r * r / (n * n), texels, 0.02 * Math.PI * r * r / (n * n), "texels " + texels);
+            double half = ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, cx, cy, r, (i, j) =>
+            {
+                double dx = n * i + n / 2 + 0.5 - cx, dy = n * j + n / 2 + 0.5 - cy;
+                return dx * dx + dy * dy <= 0.25 * r * r ? 1f : 0f;
+            }, out texels);
+            Assert.AreEqual(0.25, half, 0.02);
+            int none;
+            Assert.IsTrue(double.IsNaN(ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, -5000.0, -5000.0, r, (i, j) => 1f, out none)));
+            Assert.AreEqual(0, none);
+        }
+
         // GF-PKG-3 item 4: the tracking station cell runs last before the off check (the start does not go back to the flight), and the
         // overcast pass's R3 cells run without the "wide" state (the start's plan)
         [TestMethod]
