@@ -161,21 +161,33 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             Func<double[,], int, int, double> model = (mm, bnd, c) => c == 0 ? mm[bnd, 3] : mm[bnd, c];
             Func<int, int, double> target = (bnd, c) => c == 0 ? P21CCoverExplore.Goccp[bnd, 0] : P21CCoverExplore.Goccp[bnd, c + 1];
             // GEN-1 item 3 (GENERATOR-DESIGN rev 3 5.3, check F7): P21C_CAL_LOW_TOL > 0 fits the LOW class only to the edge of that tolerance
-            // (the D-P21C-4 DONE criterion +-0.1 per band): the error inside the tolerance counts as 0, so the low threshold departs from W&F's
-            // 0.95 no further than the criterion needs and a trade-band shortfall from the saturated Cu stays visible instead of being filled
-            // by a low threshold. Default 0: the fit of 2026-12-15 (every class to 0.005).
-            string lt = Environment.GetEnvironmentVariable("P21C_CAL_LOW_TOL");
-            double lowTol = string.IsNullOrEmpty(lt) ? 0.0 : double.Parse(lt, CultureInfo.InvariantCulture);
+            // (the D-P21C-4 DONE criterion +-0.1 per band): the error inside the tolerance counts as 0. P21C_CAL_TOL > 0 does the same for
+            // EVERY class (D-GF-64 (3)). Default 0: the fit of 2026-12-15 (every class to 0.005).
+            string lt = Environment.GetEnvironmentVariable("P21C_CAL_LOW_TOL"), at = Environment.GetEnvironmentVariable("P21C_CAL_TOL");
+            double allTol = string.IsNullOrEmpty(at) ? 0.0 : double.Parse(at, CultureInfo.InvariantCulture);
+            double lowTol = string.IsNullOrEmpty(lt) ? allTol : double.Parse(lt, CultureInfo.InvariantCulture);
             Func<double[,], int, int, double> fitErr = (mm, bnd, c) =>
             {
                 double e = model(mm, bnd, c) - target(bnd, c);
-                if (c != 0 || !(lowTol > 0.0)) return e;
-                return Math.Sign(e) * Math.Max(0.0, Math.Abs(e) - lowTol);
+                double tol = c == 0 ? lowTol : allTol;
+                if (!(tol > 0.0)) return e;
+                return Math.Sign(e) * Math.Max(0.0, Math.Abs(e) - tol);
             };
-            W("low-class tolerance " + F(lowTol));
+            // D-GF-64 (3) "Kalibrierung glaetten": P21C_CAL_SMOOTH = lambda > 0 fits the nodes of each class as ONE curve in latitude: the step
+            // minimises sum_k (e_k + s_k d_k)^2 + lambda sum_k (B_k+1 + d_k+1 - B_k - d_k)^2 (the band errors, linearised on the class slope
+            // s_k, plus a first-difference penalty on neighbouring nodes; a tridiagonal system per class). Its fixed point is
+            // s_k e_k = -lambda (g_k-1 - g_k) (g the node differences): inside the tolerance (e = 0) the nodes go flat, outside they bend
+            // only as far as the band error pays for. Stops when the largest node change < 0.002. The per-texel evaluation reads the nodes
+            // through ClimateTable.CoverB (the monotone latitude curve) like production. Default 0: the per-band step of 2026-12-15.
+            string sm = Environment.GetEnvironmentVariable("P21C_CAL_SMOOTH"), mi = Environment.GetEnvironmentVariable("P21C_CAL_MAXITER");
+            double lambda = string.IsNullOrEmpty(sm) ? 0.0 : double.Parse(sm, CultureInfo.InvariantCulture);
+            int maxIter = string.IsNullOrEmpty(mi) ? MaxIter : int.Parse(mi, CultureInfo.InvariantCulture);
+            W("tolerance low " + F(lowTol) + ", mid / high " + F(allTol) + "; smoothness lambda " + F(lambda, "0.000##") + "; max iterations " + maxIter);
             double[] B = Enumerable.Repeat(RegimeReference.ClosureB, 3 * Bands).ToArray();
+            string start = Environment.GetEnvironmentVariable("P21C_CAL_START");
+            if (start == "derived") B = (double[])ClimateTable.CoverBDerived.Clone();
             double[,] M = eval(B);
-            for (int it = 0; it < MaxIter; it++)
+            for (int it = 0; it < maxIter; it++)
             {
                 double worst = 0.0;
                 for (int bnd = 0; bnd < Bands; bnd++)
@@ -183,7 +195,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 W("iteration " + it + ": largest |lidar mean - GOCCP| " + F(worst) + "; B low " + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[k])))
                   + " | mid " + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[Bands + k]))) + " | high "
                   + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[2 * Bands + k]))));
-                if (worst <= 0.005) break;
+                if (lambda <= 0.0 && worst <= 0.005) break;
                 var slope = new double[Bands, 3];
                 for (int c = 0; c < 3; c++)
                 {
@@ -192,14 +204,53 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     double[,] mp = eval(bp);
                     for (int bnd = 0; bnd < Bands; bnd++) slope[bnd, c] = Math.Min(-0.2, (model(mp, bnd, c) - model(M, bnd, c)) / DB);
                 }
-                for (int bnd = 0; bnd < Bands; bnd++)
-                    for (int c = 0; c < 3; c++)
+                double moved = 0.0;
+                for (int c = 0; c < 3; c++)
+                {
+                    var step = new double[Bands];
+                    if (lambda > 0.0)
                     {
-                        double err = fitErr(M, bnd, c);
-                        double step = Math.Max(-StepMax, Math.Min(StepMax, -Damp * err / slope[bnd, c]));
-                        B[c * Bands + bnd] = Math.Max(BMin, Math.Min(c == 0 ? BMaxLow : BMaxStratiform, B[c * Bands + bnd] + step));
+                        // tridiagonal (S^2 + lambda D^T D) d = -S e - lambda D^T D B, solved by the Thomas algorithm
+                        var a = new double[Bands];
+                        var dg = new double[Bands];
+                        var cc = new double[Bands];
+                        var r = new double[Bands];
+                        for (int k = 0; k < Bands; k++)
+                        {
+                            double s2 = slope[k, c] * slope[k, c];
+                            double nb = (k > 0 ? 1.0 : 0.0) + (k < Bands - 1 ? 1.0 : 0.0);
+                            a[k] = k > 0 ? -lambda : 0.0;
+                            cc[k] = k < Bands - 1 ? -lambda : 0.0;
+                            dg[k] = s2 + lambda * nb;
+                            double gPrev = k > 0 ? B[c * Bands + k] - B[c * Bands + k - 1] : 0.0;
+                            double gNext = k < Bands - 1 ? B[c * Bands + k + 1] - B[c * Bands + k] : 0.0;
+                            r[k] = -slope[k, c] * fitErr(M, k, c) - lambda * (gPrev - gNext);
+                        }
+                        for (int k = 1; k < Bands; k++)
+                        {
+                            double w = a[k] / dg[k - 1];
+                            dg[k] -= w * cc[k - 1];
+                            r[k] -= w * r[k - 1];
+                        }
+                        step[Bands - 1] = r[Bands - 1] / dg[Bands - 1];
+                        for (int k = Bands - 2; k >= 0; k--) step[k] = (r[k] - cc[k] * step[k + 1]) / dg[k];
                     }
+                    else
+                        for (int k = 0; k < Bands; k++) step[k] = -fitErr(M, k, c) / slope[k, c];
+                    for (int k = 0; k < Bands; k++)
+                    {
+                        double old = B[c * Bands + k];
+                        double d = Math.Max(-StepMax, Math.Min(StepMax, Damp * step[k]));
+                        B[c * Bands + k] = Math.Max(BMin, Math.Min(c == 0 ? BMaxLow : BMaxStratiform, old + d));
+                        moved = Math.Max(moved, Math.Abs(B[c * Bands + k] - old));
+                    }
+                }
                 M = eval(B);
+                if (lambda > 0.0 && moved < 0.002)
+                {
+                    W("converged: largest node change " + F(moved, "0.0000"));
+                    break;
+                }
             }
             W("");
             W("RESULT (lidar view; the derivation sample, seed " + Seed + ", " + Keys + " key UTs): band | low model / GOCCP | mid | high | total model / GOCCP");

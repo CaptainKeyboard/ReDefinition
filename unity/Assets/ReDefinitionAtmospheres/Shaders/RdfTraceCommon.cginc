@@ -215,9 +215,9 @@ static const float RDF_ZiLand[9] = { 1770.0, 2400.0, 2200.0, 1740.0, 1500.0, 132
 // the calibrated cover threshold B per height class (low, mid, high) and band, [class x 9 + band] (ClimateTable.CoverBDerived, D-P21C-4;
 // [SRC: CALIPSO-GOCCP via the derivation script P21CCalibrateExplore])
 static const float RDF_CoverB[27] = {
-    0.7595, 0.3778, 0.6737, 0.7716, 0.8718, 0.7888, 0.7293, 0.7349, 0.6329,
-    0.9686, 0.7116, 0.3000, 0.3118, 0.5318, 0.6021, 0.6789, 0.6247, 0.5164,
-    1.0000, 0.5932, 0.3605, 0.5041, 0.6974, 0.8517, 0.9713, 0.7474, 0.3000 };
+    0.6264, 0.6354, 0.6852, 0.7697, 0.8484, 0.7901, 0.7331, 0.7307, 0.6345,
+    0.9461, 0.6605, 0.3000, 0.3106, 0.5322, 0.6027, 0.6754, 0.6189, 0.5198,
+    1.0000, 0.5972, 0.3625, 0.5033, 0.6973, 0.8528, 0.9749, 0.6828, 0.3000 };
 
 // THE ONE BODY-ACCESS KEY of the tables (ClimateTable.ReferenceLatitudeRadF, P21C-A2 F8): the reference-equivalent latitude
 float RdfReferenceLat(float lat) { return abs(lat); }
@@ -286,14 +286,22 @@ float RdfClimateRh(float lat, float zE, float water, float wE)
     return clamp(RdfStartRhTable(lat, RdfPressure(lat, zE), water) + RDF_RhClimW * RdfTanh(wE / RDF_RhClimW0E), RDF_RhClimMin, RDF_RhClimMax);
 }
 
-// the calibrated cover threshold of height class cls at a latitude (ClimateTable.CoverBF)
+// the calibrated cover threshold of height class cls at a latitude (ClimateTable.CoverBF / CoverBMonotoneF, D-GF-64 (3)): a MONOTONE C1
+// cubic Hermite through the band nodes (mirrored at the equator and the pole), tangents the harmonic mean of the neighbouring secants
+// (Fritsch-Butland; 0 where they differ in sign) - never outside the two nodes it joins, unlike the tables' Catmull-Rom
 float RdfCoverB(float lat, int cls)
 {
-    int4 i4;
-    float4 w4;
-    RdfBandWeights(lat, i4, w4);
+    float x = clamp(RdfReferenceLat(lat) * (180.0 / 3.14159265) / 10.0 - 0.5, -0.5, 8.5);
+    int i = (int)floor(x);
+    float u = x - i;
     int o = cls * 9;
-    return w4.x * RDF_CoverB[o + i4.x] + w4.y * RDF_CoverB[o + i4.y] + w4.z * RDF_CoverB[o + i4.z] + w4.w * RDF_CoverB[o + i4.w];
+    float v0 = RDF_CoverB[o + RdfMirrorBand(i - 1)], v1 = RDF_CoverB[o + RdfMirrorBand(i)], v2 = RDF_CoverB[o + RdfMirrorBand(i + 1)],
+          v3 = RDF_CoverB[o + RdfMirrorBand(i + 2)];
+    float dm = v1 - v0, d0 = v2 - v1, dp = v3 - v2;
+    float m1 = dm * d0 > 0.0 ? 2.0 * dm * d0 / (dm + d0) : 0.0;
+    float m2 = d0 * dp > 0.0 ? 2.0 * d0 * dp / (d0 + dp) : 0.0;
+    float u2 = u * u, u3 = u2 * u;
+    return v1 * (2.0 * u3 - 3.0 * u2 + 1.0) + m1 * (u3 - 2.0 * u2 + u) + v2 * (-2.0 * u3 + 3.0 * u2) + m2 * (u3 - u2);
 }
 
 // the deep trigger's unresolved spread (ClimateTable.Spread, P21D): rows Oh, Sh, Or, Sr, Rho x 9 bands, ocean / land

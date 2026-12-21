@@ -87,6 +87,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 cu.LonRad = oldLon;
             }
             Assert.IsTrue(count > 0 && storms > 0);
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "Cu-alone core: {0} texels, mean cover {1:0.0000} (requested {2:0.00})", count, cover / count, cu.Cover));
             Assert.AreEqual(cu.Cover, cover / count, .05, "I2 core mean");
         }
 
