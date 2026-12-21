@@ -247,8 +247,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                     // the readback again, and after ReadbackTries failures the front counts as unlifted (the field draws it flat)
                     if (++readbackFails < ReadbackTries)
                     {
-                        int top = FieldChainBake.Levels - 1, s = Size >> top;
-                        readback = AsyncGPUReadback.Request(lift[back], top, 0, s, 0, s, 0, Slices, TextureFormat.RGHalf);
+                        RequestLiftTop();
                         return false;
                     }
                     return Finish(0f, 0f, false);
@@ -308,12 +307,19 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             }
             if (AfterDispatch != null) AfterDispatch(cb);
             Graphics.ExecuteCommandBuffer(cb);
-            if (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels && Lifting && readback == null)
-            {
-                int top = FieldChainBake.Levels - 1, s = Size >> top;
-                readback = AsyncGPUReadback.Request(lift[back], top, 0, s, 0, s, 0, Slices, TextureFormat.RGHalf);
-            }
+            if (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels && Lifting && readback == null) RequestLiftTop();
             return true;
+        }
+
+        // The lift's top level, every face, in the texture's own format (R16G16_SFloat: two halves a texel, as Step parses them). No
+        // destination format is passed: Unity 2019.4's format overloads run a managed check (AsyncGPUReadback.ValidateFormat) that logs
+        // "'R16G16_SFloat' doesn't support ReadPixels usage on this platform. Async GPU readback failed." on D3D11 for every request, although
+        // the native readback goes on and the data arrive (k20 / k20b / k20v8 2026-12-21: one such line per bake, lift_max_m 6924 / 6800 m
+        // read). The overload without a format skips that check; the bytes are the same.
+        private void RequestLiftTop()
+        {
+            int top = FieldChainBake.Levels - 1, s = Size >> top;
+            readback = AsyncGPUReadback.Request(lift[back], top, 0, s, 0, s, 0, Slices);
         }
 
         // [CLAUDE] lift readbacks tried before a front counts as unlifted
