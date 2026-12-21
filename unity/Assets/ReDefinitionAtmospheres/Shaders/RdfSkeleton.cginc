@@ -116,6 +116,8 @@ float4 _RdfDyn[19];
 #define SK_WcbPlateauOutL 3.5
 #define SK_WcbCullTaper 0.85
 #define SK_LineTroughPAmp -0.3
+// GENERATOR-DESIGN 5.1 (F): the cold-front band's high-level top floor (CycloneTemplates.HighBandTopFloor; P19RdfTests pin)
+#define SK_HighBandTopFloor 0.85
 
 #define RDF_PI 3.14159265
 #define RDF_TWO_PI 6.28318531
@@ -546,6 +548,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
             if (band > 0.0)
             {
                 float tBand = 1.0 - 0.6 * saturate(along / lc);
+                // the high level's top floored (GENERATOR-DESIGN 5.1 (F), CycloneTemplates.HighBandTop)
+                if (m == 2) tBand = max(tBand, SK_HighBandTopFloor);
                 RdfSlab(asc, amp * band, 0.05, tBand, zm);
                 RdfSlab(bandA, amp * band, 0.05, tBand, zm);
             }
@@ -647,7 +651,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
             {
                 RdfBump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * pAmp, gx, gy, lap);
                 float bx = 0.5 * lc * -sTc - 0.8 * L * cTc, by = 0.5 * lc * -cTc - 0.8 * L * -sTc;
-                RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp, gx, gy, lap);
+                // the post-frontal ridge; RDF_B(28) = CycloneTemplates.PostFrontalRidgeShare (0 only in the test-only ridge fallback, 5.1 (D))
+                if (RDF_B(28) > 0.0) RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp * RDF_B(28), gx, gy, lap);
                 RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, gx, gy, lap);
             }
             float2 dp = 0;

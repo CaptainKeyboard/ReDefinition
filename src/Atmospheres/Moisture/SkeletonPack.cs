@@ -243,6 +243,8 @@ namespace ReDefinition.Atmospheres.Moisture
             c[25] = (float)b.Lattice.PackSeconds;
             c[26] = (float)RdfReference.MidWindShare;
             c[27] = (float)(RdfReference.EvapTauE / b.St);
+            // the post-frontal ridge's share (CycloneTemplates.PostFrontalRidgeShare: 1 product, 0 the test-only ridge fallback of 5.1 (D))
+            c[28] = (float)CycloneTemplates.PostFrontalRidgeShare;
             return c;
         }
     }

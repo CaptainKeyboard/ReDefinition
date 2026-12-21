@@ -288,6 +288,15 @@ namespace ReDefinition.Atmospheres.Skeleton
         // PackedSkeleton.cs, RdfSkeleton.cginc and I1Regime.cginc is pinned to this by P18SkeletonTests.TheTwinCopiesCarryTheBeltAndClipConstants.
         internal const double ClipFade = 0.1745;
 
+        // GENERATOR-DESIGN 5.1 medium (F), section 8 item 1 "the high-level floor 0.85 (fixed)": the cold-front band's slab top tBand falls
+        // from 1 at T to 0.4 at the band's end, so the HIGH level (z_H = 9 000 / 11 000 = 0.818 on the reference) kept its lift only to
+        // along / Lc 0.30 and none beyond 0.55: no cirrus top along the band (check C1, F-1). The high level's top is floored at 0.85
+        // (> z_H, so its Window is 1 along the whole band); the low and mid levels keep tBand. Twins: PackedSkeleton (level m == 2),
+        // RdfSkeleton.cginc and I1Regime.cginc (SK_HighBandTopFloor, P19RdfTests pin), SetCompensation's band integral (sh).
+        internal const double HighBandTopFloor = 0.85;
+
+        internal static double HighBandTop(double tBand) { return DMath.Max(tBand, HighBandTopFloor); }
+
         private static double Window(double b, double t, double z)
         {
             return DMath.SmoothStep(b - WindowEdge, b, z) * (1.0 - DMath.SmoothStep(t, t + WindowEdge, z));
@@ -348,8 +357,11 @@ namespace ReDefinition.Atmospheres.Skeleton
                 if (band > 0.0)
                 {
                     double tBand = 1.0 - 0.6 * DMath.Clamp(along / s.Lc, 0.0, 1.0);
-                    Slab(ref o, s.Amp * band, 0.05, tBand, zL, zM, zH);
-                    double bL = s.Amp * band * Window(0.05, tBand, zL), bM = s.Amp * band * Window(0.05, tBand, zM), bH = s.Amp * band * Window(0.05, tBand, zH);
+                    double bL = s.Amp * band * Window(0.05, tBand, zL), bM = s.Amp * band * Window(0.05, tBand, zM);
+                    double bH = s.Amp * band * Window(0.05, HighBandTop(tBand), zH);
+                    if (bL > o.AscentLow) o.AscentLow = bL;
+                    if (bM > o.AscentMid) o.AscentMid = bM;
+                    if (bH > o.AscentHigh) o.AscentHigh = bH;
                     if (bL > o.BandLow) o.BandLow = bL;
                     if (bM > o.BandMid) o.BandMid = bM;
                     if (bH > o.BandHigh) o.BandHigh = bH;
@@ -559,6 +571,13 @@ namespace ReDefinition.Atmospheres.Skeleton
         // point (xs, y) already carries the level's westward tilt.
         internal const double LineTroughPAmp = -0.3;
 
+        // TEST-ONLY SWITCH: the raster fallback of GENERATOR-DESIGN 5.1 (D) ("if G-TEST-C finds raster > 1.99 ms with the fourth bump, the line
+        // trough REPLACES the post-frontal ridge"). 1 = the product (ridge kept), 0 = the fallback (no ridge bump; same bump count as before
+        // item 1). Set only by the environment variable REDEF_GEN1_RIDGE_FALLBACK=1 of a measurement process (GenLookExplore, P18 / P20 tests,
+        // the WeatherPlayer's gen-gpu-parity); never by the game. The GPU twins read it from the body constants (SkeletonPack.Body c[28]).
+        internal static readonly double PostFrontalRidgeShare =
+            Environment.GetEnvironmentVariable("REDEF_GEN1_RIDGE_FALLBACK") == "1" ? 0.0 : 1.0;
+
         // smoothstep and its first two derivatives in x
         private static double SmoothD(double a, double b, double x, out double d1, out double d2)
         {
@@ -679,7 +698,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         // WBandE, shield, head / arc, envelope core"; rev 7 replaces the 0.6 mask guard, PATCH-AUDIT C1). Per level (mid zM, high zH): the
         // template's ascent integral over the SPHERE (m/s ref x m^2), PER PART as 5.1 specifies (not on a coarse grid):
         //   band   WBandE Amp (1 - GD) x closed-form cross profile (0.75 Wc + (eL + eT) / 2; n = nRaw - Kappa a^2 has Jacobian 1) x a 1-D
-        //          quadrature along the band (CompAlongNodes) of taper x fracture x clip(latitude) x Window(0.05, tBand, z) x the sphere factor;
+        //          quadrature along the band (CompAlongNodes) of taper x fracture x clip(latitude) x Window(0.05, tBand, z) x the sphere factor
+        //          (the high level's top floored, HighBandTop, 5.1 (F));
         //   shield WFrontE x a 2-D quadrature in its own (xw, d) frame (CompShieldNodes^2; the rim's curvature and the edge make it
         //          non-separable) with the clip and the sphere factor per node;
         //   head   WFrontE Amp headOn x pi (0.6 Rh)^2 Window(0.05, 1, z) (closed form, sphere factor at C);
@@ -735,7 +755,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     double tBand = 1.0 - 0.6 * DMath.Clamp(a / s.Lc, 0.0, 1.0);
                     double v = taper * fracture * clip * AreaJ(s, rho) * da;
                     sm += v * Window(0.05, tBand, zM);
-                    sh += v * Window(0.05, tBand, zH);
+                    sh += v * Window(0.05, HighBandTop(tBand), zH);
                 }
                 double k = table.WBandE * s.Amp * fade * across;
                 mid += k * sm;
@@ -914,7 +934,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 Bump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * s.PAmp, ref p, ref gx, ref gy, ref lap);
                 double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
                 double bx = 0.5 * s.Lc * dcx - 0.8 * L * ecx, by = 0.5 * s.Lc * dcy - 0.8 * L * ecy;
-                Bump(xs, y, bx, by, 0.6 * L, 0.4 * s.PAmp, ref p, ref gx, ref gy, ref lap);
+                if (PostFrontalRidgeShare > 0.0) Bump(xs, y, bx, by, 0.6 * L, 0.4 * s.PAmp * PostFrontalRidgeShare, ref p, ref gx, ref gy, ref lap);
                 LineTrough(s, xs, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref p, ref gx, ref gy, ref lap);
             }
             if (rho > 1.0)

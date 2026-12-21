@@ -249,8 +249,14 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                               " m/s at 48 deg); poleward drift " + st.PoleDriftMs.ToString("0.000") + " m/s; |grad u| bound " + st.GradientBound.ToString("E3") + " 1/s");
             foreach (double r in rates) Assert.AreEqual(st.PatternOmega, r, 1e-15 + 1e-9 * st.PatternOmega, "one angular rate over the band");
             foreach (double v in drifts) Assert.AreEqual(st.PoleDriftMs, v, 1e-12, "one poleward drift over the band");
-            // the storm-track steering 12 m/s reference -> x s_t / s_h; trades 7 m/s (P2 83: "trade 7 -> 2.6 m/s")
-            Assert.AreEqual(12.0 * b.SpeedFactor, st.PatternOmega * KerbinRadius * Math.Cos(48 * Math.PI / 180), 1e-9);
+            // the storm-track steering = the table's level-2 climatological westerly at the jet latitude (GENERATOR-DESIGN 5.1 (E')):
+            // 7 x LevelSurfaceFactor(2) 1.0 + 30 x LevelJetFactor(2) 0.4 = 19 m/s reference (trade and polar terms < 2e-4) -> x s_t / s_h;
+            // trades 7 m/s (P2 83: "trade 7 -> 2.6 m/s")
+            DynamicsReferenceTable T = b.Ref;
+            double steer = T.ClimateEastE(DynamicsReferenceTable.StormSteerLevel, T.JetLatDeg, T.JetLatDeg);
+            Assert.AreEqual(2, DynamicsReferenceTable.StormSteerLevel, "the steering level is wind level 2 (3 km reference, ~700 hPa)");
+            Assert.AreEqual(19.0, steer, 1e-3, "level-2 westerly at the jet latitude");
+            Assert.AreEqual(steer * b.SpeedFactor, st.PatternOmega * KerbinRadius * Math.Cos(48 * Math.PI / 180), 1e-9);
             st.AtLatitude(0.1, out e, out n);
             Assert.AreEqual(-7.0 * b.SpeedFactor, e, 1e-9);
             Assert.AreEqual(2.64, -e, 0.02);
