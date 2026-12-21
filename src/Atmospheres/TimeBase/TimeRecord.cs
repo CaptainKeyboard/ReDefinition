@@ -89,6 +89,9 @@ namespace ReDefinition.Atmospheres.TimeBase
 
         internal CutReason Cut;
         internal long CutCounter;
+        // the GameLoaded and Revert cuts so far (a game-state reset: rev 4 C.1 initial events); a consumer that misses the cut's own frame
+        // still sees the reset by the count (AUDIT 2026-12-21 H4)
+        internal long GameResetCounter;
         internal ScenePhase Phase;
         // the main menu / loading screen: no KSP UT, the menu clock runs (P10-v4 2.3)
         internal bool MenuClock;

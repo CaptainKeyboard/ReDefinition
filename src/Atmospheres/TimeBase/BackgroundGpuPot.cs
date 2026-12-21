@@ -12,8 +12,8 @@ namespace ReDefinition.Atmospheres.TimeBase
     //   cap = clamp(h / 2, 0.5, 4.0) (rev 4 B1: half of a large headroom stays free for scene changes inside the window; check F2);
     //   B rises by at most RiseMsPerFrame per frame and falls at once (builder's addition, fps-safe: D-GF-53);
     //   GUARD (rev 4 B1, check F3): the REAL p95 (producers included) above 20.0 ms -> B = 0 for the next Window frames; only the chain's
-    //           named exceptions (MinRows band, the first mix after a swap: Charge) run. Not evaluated while an initial-build frame is in
-    //           the window (those frames aim at 45 fps by the owner's allowance);
+    //           named exceptions (MinRows band, the first mix after a swap: Charge) run. Not evaluated while an initial-build or open
+    //           first-load frame is in the window (those frames aim at 45 fps by the owner's allowance; first load: AUDIT 2026-12-21 H2);
     //   INITIAL BUILD (I3 events only, StartInitial): for at most InitialRealS real seconds B = max(B, min(InitialCapMs, 1000 / 45 - m -
     //           p95 base)) (owner D-GF-49 Q3 "only the first load of a body may dip to ~45 fps for <= 3 s"; rev 4 B3).
     // Spending (rev 4 B4 / B7, check F4): NO step goes beyond B - there is no borrowing ahead. Urgency is priority, not extra time. The
@@ -73,18 +73,44 @@ namespace ReDefinition.Atmospheres.TimeBase
         internal long Frames { get; private set; }
         internal long GuardTriggers { get; private set; }
 
-        // I3: an initial build starts now (nowS real seconds); EndInitial ends it early
-        internal void StartInitial(double nowS) { initialUntil = nowS + InitialRealS; }
+        // I3: an initial build starts now (nowS real seconds); EndInitial ends it early. It takes over from an open first load (the guard
+        // stays off without a gap, AUDIT 2026-12-21 H2) and drops a guard left running from before the event
+        internal void StartInitial(double nowS)
+        {
+            initialUntil = nowS + InitialRealS;
+            FirstLoadOpen = false;
+            ClearGuard();
+        }
         internal void EndInitial() { initialUntil = double.NegativeInfinity; }
 
-        // the first load of a body starts its staged starts now (check F6: only then may a start frame use the 45 fps frame, <= 3 s)
+        // the first load of a body starts its staged starts now (check F6: only then may a start frame use the 45 fps frame, <= 3 s).
+        // AUDIT 2026-12-21 H2: the first load is an I3 event from its first start frame on, not only from the generator's initial build: its
+        // start frames aim at the 45 fps frame and their render-thread / GPU share stays in the frame time (NoteStart takes only the main
+        // thread's ms off), so the guard is not evaluated from here until the initial build it leads to (StartInitial) or EndFirstLoad,
+        // and not for Window frames after (the same rule as an initial build). A guard left running from before (the scene's own load)
+        // is dropped: it would zero the first load's budgets for up to Window frames
         internal void StartFirstLoad(double nowS)
         {
             firstLoadUntil = nowS + InitialRealS;
             FirstLoad = true;
+            FirstLoadOpen = true;
+            ClearGuard();
             SetFrameHeadroom();
         }
+        // the start's 45 fps allowance (<= InitialRealS real seconds from StartFirstLoad)
         internal bool FirstLoad { get; private set; }
+        // the first load runs and no initial build has taken over yet: the guard stays off (H2)
+        internal bool FirstLoadOpen { get; private set; }
+
+        // the host: this first load leads to no initial build (the generator refused or failed, the host off, failed or rebinding)
+        internal void EndFirstLoad() { FirstLoadOpen = false; }
+
+        private void ClearGuard()
+        {
+            guardLeft = 0;
+            Guard = false;
+            lastInitialFrame = Frames;
+        }
 
         // A NEW FRAME: lastFrameMs the frame that just ended (real ms), nowS the real clock (s). Closes the last frame's books (its spend is
         // the base's correction of the frame just measured and the debt's growth; its staged-start ms, NoteStart, come off the base AND the
@@ -128,10 +154,12 @@ namespace ReDefinition.Atmospheres.TimeBase
             Cap = Math.Max(BaseCapMs, Math.Min(HighCapMs, 0.5 * HeadroomBase));
             Initial = nowS < initialUntil;
             FirstLoad = nowS < firstLoadUntil;
-            if (Initial) lastInitialFrame = Frames;
+            // an initial build or an open first load (H2) is an I3 window: no guard in it nor for Window frames after it
+            bool i3 = Initial || FirstLoadOpen;
+            if (i3) lastInitialFrame = Frames;
             // the guard (rev 4 B1): the real p95 over 20 ms outside initial windows -> B = 0 for Window frames
             Guard = false;
-            if (!Initial)
+            if (!i3)
             {
                 if (guardLeft > 0)
                 {
@@ -293,6 +321,7 @@ namespace ReDefinition.Atmospheres.TimeBase
             if (Initial) f |= 2;
             if (Guard) f |= 4;
             if (Idle) f |= 8;
+            if (FirstLoadOpen) f |= 16;
             recFlags[k] = f;
             recorded++;
         }
@@ -320,6 +349,8 @@ namespace ReDefinition.Atmospheres.TimeBase
                 if ((recFlags[k] & 2) != 0) w.InitialFrames++;
                 if ((recFlags[k] & 4) != 0) w.GuardFrames++;
                 if ((recFlags[k] & 8) != 0) w.IdleFrames++;
+                if ((recFlags[k] & 16) != 0) w.FirstLoadFrames++;
+                if ((recFlags[k] & 20) == 20) w.FirstLoadGuardFrames++;
                 j++;
             }
             w.Frames = n;
@@ -344,7 +375,8 @@ namespace ReDefinition.Atmospheres.TimeBase
 
     internal struct PotWindow
     {
-        internal int Frames, BorrowFrames, InitialFrames, GuardFrames, IdleFrames;
+        // FirstLoadFrames: frames of an open first load (H2); FirstLoadGuardFrames: of them under the guard (0 by construction)
+        internal int Frames, BorrowFrames, InitialFrames, GuardFrames, IdleFrames, FirstLoadFrames, FirstLoadGuardFrames;
         internal double BMean, BMin, BP95, SpentMean, SpentP95, SpentMax;
     }
 }
