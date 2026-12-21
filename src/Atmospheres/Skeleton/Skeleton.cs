@@ -480,8 +480,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         {
             snap.WComp = null;
             snap.MaskK = null;
-            // the warm-conveyor renormalisations first: the raw w below carries them (GEN-1 item 1)
-            Renormalise(snap);
+            // the warm-conveyor renormalisations first: the raw w below carries them (GEN-1 item 1); the cache keeps their quadratures'
+            // geometry for the guarded re-run below
+            var renorm = new RenormCache();
+            Renormalise(snap, renorm);
             int n = SkeletonLayout.BalancePoints, nc = SkeletonLayout.BalanceCells;
             var o = new SkeletonSample();
             var m = new double[3, nc];
@@ -524,7 +526,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 if (any)
                 {
                     snap.MaskK = kj;
-                    Renormalise(snap);
+                    Renormalise(snap, renorm);
                 }
             }
             for (int i = 0; i < n; i++)
@@ -612,8 +614,31 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         internal void Renormalise(SkeletonSnapshot snap)
         {
+            Renormalise(snap, null);
+        }
+
+        // THE QUADRATURES' GEOMETRY, KEPT FOR THE GUARDED RE-RUN (Balance): the unguarded masks MasksAt, the belts' sub, the cell weights
+        // and the guard's place scale inputs are functions of the snapshot's geometry alone, so Balance's second Renormalise (after the
+        // guard sets MaskK) reads them instead of evaluating every template again at every quadrature point. ms x MaskScale is the same
+        // product GuardedMasks forms, so the result is bit-identical.
+        private sealed class RenormCache
+        {
+            internal bool Filled;
+            // per migratory-high quadrature node (in visiting order): the unguarded M_s, the node's cell weights
+            internal readonly System.Collections.Generic.List<double> HighMs = new System.Collections.Generic.List<double>();
+            internal readonly System.Collections.Generic.List<double> HighPhi = new System.Collections.Generic.List<double>();
+            // per Fibonacci point: sub (0 = skipped), the unguarded M_s, the cell weights
+            internal readonly double[] Sub = new double[SkeletonLayout.BalancePoints];
+            internal readonly double[] Ms = new double[SkeletonLayout.BalancePoints];
+            internal readonly double[] Phi = new double[SkeletonLayout.BalancePoints * SkeletonLayout.BalanceCells];
+        }
+
+        private void Renormalise(SkeletonSnapshot snap, RenormCache cache)
+        {
+            bool read = cache != null && cache.Filled, write = cache != null && !cache.Filled;
             snap.SubR = null;
             double a = Body.RadiusM, rMax = Math.Sqrt(HighCut);
+            int node = 0;
             foreach (SkeletonSystem y in snap.Systems)
             {
                 y.RenormR = 0.0;
@@ -630,9 +655,34 @@ namespace ReDefinition.Atmospheres.Skeleton
                         double th = (ia + 0.5) / RenormHighAzimuths * 2.0 * Math.PI;
                         double lat = y.LatRad + rr * Math.Sin(th) * y.AxisNorthM / a;
                         if (Math.Abs(lat) >= 0.5 * Math.PI) continue;
-                        double lon = DMath.WrapPi(y.LonRad + rr * Math.Cos(th) * y.AxisEastM / (a * Math.Cos(lat)));
                         double ms, mb;
-                        GuardedMasks(snap, lat, lon, out ms, out mb);
+                        if (read)
+                        {
+                            ms = cache.HighMs[node];
+                            if (snap.MaskK != null)
+                            {
+                                int p = 4 * node;
+                                ms *= MaskScale(snap, cache.HighPhi[p], cache.HighPhi[p + 1], cache.HighPhi[p + 2], cache.HighPhi[p + 3]);
+                            }
+                        }
+                        else
+                        {
+                            double lon = DMath.WrapPi(y.LonRad + rr * Math.Cos(th) * y.AxisEastM / (a * Math.Cos(lat)));
+                            if (write)
+                            {
+                                CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
+                                double c0, c1, c2, c3;
+                                CellWeights(lat, snap.DeclinationLag, out c0, out c1, out c2, out c3);
+                                cache.HighMs.Add(ms);
+                                cache.HighPhi.Add(c0);
+                                cache.HighPhi.Add(c1);
+                                cache.HighPhi.Add(c2);
+                                cache.HighPhi.Add(c3);
+                                if (snap.MaskK != null) ms *= MaskScale(snap, c0, c1, c2, c3);
+                            }
+                            else GuardedMasks(snap, lat, lon, out ms, out mb);
+                        }
+                        node++;
                         rem += g * rr * ms;
                         keep += g * rr * (1.0 - ms);
                     }
@@ -646,13 +696,37 @@ namespace ReDefinition.Atmospheres.Skeleton
             double golden = Math.PI * (3.0 - Math.Sqrt(5.0));
             for (int i = 0; i < n; i++)
             {
-                double z = 1.0 - (2.0 * i + 1.0) / n;
-                double lat = Math.Asin(z), lon = DMath.WrapPi(golden * i);
-                double belt, sub, ms, mb;
-                Belts.At(Body, lat, lon, snap.Ut, out belt, out sub);
-                if (!(sub > 0.0)) continue;
-                GuardedMasks(snap, lat, lon, out ms, out mb);
-                CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
+                double sub, ms, mb;
+                if (read)
+                {
+                    sub = cache.Sub[i];
+                    if (!(sub > 0.0)) continue;
+                    for (int j = 0; j < nc; j++) phi[j] = cache.Phi[i * nc + j];
+                    ms = cache.Ms[i];
+                    if (snap.MaskK != null) ms *= MaskScale(snap, phi[0], phi[1], phi[2], phi[3]);
+                }
+                else
+                {
+                    double z = 1.0 - (2.0 * i + 1.0) / n;
+                    double lat = Math.Asin(z), lon = DMath.WrapPi(golden * i);
+                    double belt;
+                    Belts.At(Body, lat, lon, snap.Ut, out belt, out sub);
+                    if (write) cache.Sub[i] = sub;
+                    if (!(sub > 0.0)) continue;
+                    if (write)
+                    {
+                        CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
+                        CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
+                        cache.Ms[i] = ms;
+                        for (int j = 0; j < nc; j++) cache.Phi[i * nc + j] = phi[j];
+                        if (snap.MaskK != null) ms *= MaskScale(snap, phi[0], phi[1], phi[2], phi[3]);
+                    }
+                    else
+                    {
+                        GuardedMasks(snap, lat, lon, out ms, out mb);
+                        CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
+                    }
+                }
                 for (int j = 0; j < nc; j++)
                 {
                     if (phi[j] == 0.0) continue;
@@ -660,6 +734,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     for (int q = 0; q < nc; q++) gm[j, q] += phi[j] * phi[q] * sub * (1.0 - ms);
                 }
             }
+            if (write) cache.Filled = true;
             Solve(gm, b);
             snap.SubR = b;
         }
