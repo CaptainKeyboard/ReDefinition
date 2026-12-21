@@ -322,6 +322,7 @@ namespace ReDefinition.Atmospheres
             if (start == "sav0") return Sav0();
             if (start == "k20r") return K20r();
             if (start == "k20l") return K20l();
+            if (start == "k20lb") return K20lb();
             return start == "k5" ? K5() : K1();
         }
 
@@ -354,6 +355,26 @@ namespace ReDefinition.Atmospheres
                 Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
             };
         }
+
+        // LOAD PATH THE KSC BASELINE START (k20l 220647 follow-up): the same main menu stay and the same load into the Space Center as k20l,
+        // the field host OFF (no pre-warm), the Space Center's frames over LoadKscBaselineSeconds with the same slow-frame split (GC, host,
+        // other, cores): only the difference to k20l's lp.ksc is the pre-warm's
+        internal static List<S0Cell> K20lb()
+        {
+            return new List<S0Cell>
+            {
+                Cell("lp.menu", S0CellKind.LoadMenu, null, "load-path", LoadMenuSeconds + 2.0, "the main menu stay, the host off (baseline)"),
+                Cell("lp.ksc", S0CellKind.LoadKsc, null, "load-path", 11.0 + 10.0 + LoadKscBaselineSeconds,
+                    "the main menu's load into the Space Center + the noon search + " + LoadKscBaselineSeconds + " s of frames (k20l 215558 / 220647 pre-warm ~25 s)"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
+        }
+
+        // [CLAUDE] the baseline's Space Center window: the pre-warm's measured length (k20l 215558 prewarm_s 25.2) and a second
+        internal const double LoadKscBaselineSeconds = 26.0;
+
+        // whether a start is the KSC baseline (the host stays off)
+        internal static bool LoadBaseline(string start) { return start == "k20lb"; }
 
         // [CLAUDE] the load start's waits: the menu stay (s), the KSC pre-warm's bound (s; CPU field 46 s + generator at a light view ~10 s, x2),
         // each event's bound for a front (s; rev 4 C.3 E1 cold at a heavy B ~13 s, game x4.5 measured in LOAD-SCENARIOS), the 1x run between

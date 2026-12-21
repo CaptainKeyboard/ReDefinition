@@ -33,6 +33,17 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.IsFalse(LoadPath.AbandonsBuild(false));
         }
 
+        // the KSC baseline start (k20lb): k20l's menu and Space Center cells with the host off, nothing else; k20l keeps its pre-warm
+        [TestMethod]
+        public void TheBaselineStartIsTheLoadStartsMenuAndSpaceCentreWithTheHostOff()
+        {
+            var b = ReDefinition.Atmospheres.S0Cells.ForStart("k20lb");
+            CollectionAssert.AreEqual(new[] { "lp.menu", "lp.ksc", "host.off_check" }, b.ConvertAll(c => c.Id));
+            Assert.IsTrue(ReDefinition.Atmospheres.S0Cells.LoadBaseline("k20lb"));
+            Assert.IsFalse(ReDefinition.Atmospheres.S0Cells.LoadBaseline("k20l"));
+            Assert.IsTrue(ReDefinition.Atmospheres.S0Cells.ForStart("k20l").Exists(c => c.Id == "lp.standin"));
+        }
+
         // check F3: a GameLoaded cut that also carries a content change (TimeRecord.ContentChanged) drops the keyframes
         [TestMethod]
         public void ALoadThatAlsoChangesTheContentDropsTheKeyframes()

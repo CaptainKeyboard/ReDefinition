@@ -490,7 +490,8 @@ namespace ReDefinition.Atmospheres.Regime
             skeleton = sk ?? throw new ArgumentNullException("sk");
             if (prepared != null && (!ReferenceEquals(prepared.Skeleton, sk) || prepared.GridN != gridN)) throw new ArgumentException("the prepared builder is another skeleton's or grid's");
             builder = prepared ?? new WarpTierBuilder(sk, gridN);
-            thread = new Thread(Run) { IsBackground = true, Name = name };
+            // LOAD PATH: below the game's threads (the RDF snapshot workers' rule)
+            thread = new Thread(Run) { IsBackground = true, Name = name, Priority = ThreadPriority.BelowNormal };
             sk.ClaimOwner(thread);
             thread.Start();
         }

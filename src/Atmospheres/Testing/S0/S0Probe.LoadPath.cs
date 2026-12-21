@@ -36,7 +36,10 @@ namespace ReDefinition.Atmospheres
             // Planetarium and its Sun, the home body)
             MenuObjectRows(p + "at_start.");
             TerrainRasterModule.Hold = false;
-            S0HostSwitch.Set(true);
+            // the KSC baseline start (k20lb) keeps the host off: the same menu and Space Center without the pre-warm
+            bool baseline = S0Cells.LoadBaseline(start);
+            Emit(p + "baseline", baseline);
+            if (!baseline) S0HostSwitch.Set(true);
             double t0 = S0FieldHost.PotClockS();
             var frames = new FrameLog();
             double end = Time.realtimeSinceStartup + S0Cells.LoadMenuSeconds;
@@ -90,10 +93,19 @@ namespace ReDefinition.Atmospheres
             double built = double.NaN, bound = double.NaN, genStarted = double.NaN, keyframe = double.NaN, front = double.NaN;
             var frames = new FrameLog();
             double end = Time.realtimeSinceStartup + S0Cells.LoadKscWaitSeconds;
-            bool done = false;
+            bool done = false, baseline = S0Cells.LoadBaseline(start);
+            Emit(p + "baseline", baseline);
             while (Time.realtimeSinceStartup < end)
             {
                 double now = S0FieldHost.PotClockS() - arrival;
+                // the baseline (host off): the same window from the arrival as the pre-warm's
+                if (baseline)
+                {
+                    if (now >= S0Cells.LoadKscBaselineSeconds) break;
+                    frames.Add(Time.unscaledDeltaTime * 1000.0);
+                    yield return ProbeWait.Frames(1);
+                    continue;
+                }
                 if (double.IsNaN(built) && S0FieldHost.Built != null) built = now;
                 if (double.IsNaN(bound) && S0FieldHost.Running) bound = now;
                 if (double.IsNaN(genStarted) && (S0FieldHost.GeneratorStatus ?? "").StartsWith("started", StringComparison.Ordinal)) genStarted = now;
@@ -374,6 +386,27 @@ namespace ReDefinition.Atmospheres
             Emit(p + "frames.over20_host_quarter", slowHost);
             Emit(p + "frames.over20_host_tick_ms_max", hostMax);
             Emit(p + "frames.over20_other_ms_max", slowNoGcNoHostMax);
+            // core contention (check (3), k20l 220647): the busy cores of the process in the "other" slow frames against the ordinary ones
+            double otherCores = 0.0, okCores = 0.0;
+            int otherN = 0, okN = 0;
+            for (int i = 0; i < ms.Count; i++)
+            {
+                double cores = frames.Cores[i];
+                if (double.IsNaN(cores)) continue;
+                if (ms[i] <= BackgroundGpuPot.FrameTargetMs)
+                {
+                    okCores += cores;
+                    okN++;
+                }
+                else if (!frames.Gc[i] && !(frames.HostMs[i] > 0.25 * ms[i]))
+                {
+                    otherCores += cores;
+                    otherN++;
+                }
+            }
+            Emit(p + "frames.cores_mean", okN > 0 ? okCores / okN : double.NaN);
+            Emit(p + "frames.over20_other_cores_mean", otherN > 0 ? otherCores / otherN : double.NaN);
+            Emit(p + "frames.cpu_cores_machine", Environment.ProcessorCount);
         }
 
         // the frames of a wait: each frame's real ms (Time.unscaledDeltaTime read in the frame after), whether a gen-0 garbage collection
@@ -381,10 +414,13 @@ namespace ReDefinition.Atmospheres
         // the probe's module ticks after the host's in the same Update)
         private sealed class FrameLog
         {
-            internal readonly List<double> Ms = new List<double>(), HostMs = new List<double>();
+            internal readonly List<double> Ms = new List<double>(), HostMs = new List<double>(), Cores = new List<double>();
             internal readonly List<bool> Gc = new List<bool>();
             private int gcCount = GC.CollectionCount(0);
             private double hostPrev = double.NaN;
+            // the process's CPU time (all threads): its growth over a frame / the frame's real ms = the cores the game and our workers kept busy
+            private readonly System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess();
+            private double cpuPrev = double.NaN;
 
             internal void Add(double ms)
             {
@@ -394,6 +430,10 @@ namespace ReDefinition.Atmospheres
                 gcCount = c;
                 HostMs.Add(double.IsNaN(hostPrev) ? 0.0 : hostPrev);
                 hostPrev = S0FieldHost.LastTickMs;
+                process.Refresh();
+                double cpu = process.TotalProcessorTime.TotalMilliseconds;
+                Cores.Add(double.IsNaN(cpuPrev) || !(ms > 0.0) ? double.NaN : (cpu - cpuPrev) / ms);
+                cpuPrev = cpu;
             }
         }
     }
