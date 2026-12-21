@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.Skeleton;
@@ -323,6 +324,66 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 }
             }
             Assert.IsTrue(checkedT > 0, "templates with a compensation");
+        }
+
+        // RECORD (generator audit 2026-12-21 #5, G4): since the 0.6 mask guard left (rev 7, GEN1-ITEM1-REV7 D3) the renormalisations
+        // R_h = removed / kept over a migratory high's ellipse and R_j (the cell's Galerkin factor on the subtropical descent) have no bound.
+        // A high mostly inside a mask plateau returns its whole descent on its few unmasked points, (1 + R_h) x WHighE. This row records,
+        // over the fold guard's 240-UT sweep (P20WiringGuardTests), the per-UT max R_h, max |R_j| and the peak local mid-level descent
+        // they allow (WHighE (1 + R_h), WSubE (1 + R_j), m/s ref; Window, weight and (1 - M_s) <= 1) against the D-GF-39 fold bound
+        // BalanceAscentE / 1.5. No bar: GENERATOR-DESIGN 5.1 states none after the guard (D-GF-84: a bound is derived, not clamped).
+        // Structural asserts only: R_h >= 0 (a ratio of two non-negative sums) and every value finite.
+        [TestMethod]
+        public void RecordTheRenormalisationFactorsOver240Uts()
+        {
+            Skeleton s = P19RdfTests.Kerbin();
+            DynamicsReferenceTable T = s.Body.Ref;
+            double fold = T.BalanceAscentE / 1.5;
+            var maxRh = new List<double>();
+            var maxRj = new List<double>();
+            var worst = new List<Tuple<double, double, double, double>>();
+            int highs = 0, highsAbove1 = 0, highsAbove3 = 0;
+            foreach (double ut in P19RdfTests.KeyUts(240, 18))
+            {
+                SkeletonSnapshot snap = s.At(ut);
+                double rh = 0.0;
+                foreach (SkeletonSystem y in snap.Systems)
+                {
+                    if (y.Kind != SystemKind.MigratoryHigh) continue;
+                    Assert.IsTrue(y.RenormR >= 0.0 && !double.IsInfinity(y.RenormR), "R_h finite and >= 0 at UT " + ut);
+                    highs++;
+                    if (y.RenormR > 1.0) highsAbove1++;
+                    if (y.RenormR > 3.0) highsAbove3++;
+                    if (y.RenormR > rh) rh = y.RenormR;
+                    worst.Add(Tuple.Create(y.RenormR, ut, y.LatRad * 180.0 / Math.PI, y.Window));
+                }
+                double rj = 0.0;
+                if (snap.SubR != null)
+                    foreach (double r in snap.SubR)
+                    {
+                        Assert.IsFalse(double.IsNaN(r) || double.IsInfinity(r), "R_j finite at UT " + ut);
+                        rj = Math.Max(rj, Math.Abs(r));
+                    }
+                maxRh.Add(rh);
+                maxRj.Add(rj);
+            }
+            Func<List<double>, double, double> q = (l, p) =>
+            {
+                List<double> o = l.OrderBy(x => x).ToList();
+                return o[Math.Min(o.Count - 1, (int)Math.Floor(p * o.Count))];
+            };
+            Func<double, string> f = x => x.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture);
+            Func<double, string> fw = x => x.ToString("0.00000", System.Globalization.CultureInfo.InvariantCulture);
+            Console.WriteLine("RECORD R_h per-UT max over 240 UTs: p50 " + f(q(maxRh, 0.5)) + ", p90 " + f(q(maxRh, 0.9)) + ", p99 " + f(q(maxRh, 0.99)) + ", max "
+                              + f(maxRh.Max()) + "; highs " + highs + ", R_h > 1: " + highsAbove1 + ", R_h > 3: " + highsAbove3);
+            Console.WriteLine("RECORD |R_j| per-UT max over 240 UTs: p50 " + f(q(maxRj, 0.5)) + ", p90 " + f(q(maxRj, 0.9)) + ", p99 " + f(q(maxRj, 0.99)) + ", max "
+                              + f(maxRj.Max()));
+            Console.WriteLine("RECORD peak local mid descent: highs WHighE (1 + R_h) = " + fw(T.WHighE * (1.0 + maxRh.Max())) + ", subtropics WSubE (1 + R_j) = "
+                              + fw(T.WSubE * (1.0 + maxRj.Max())) + " m/s ref; fold bound " + fw(fold) + "; WHighE " + fw(T.WHighE) + ", WSubE " + fw(T.WSubE));
+            foreach (var w in worst.OrderByDescending(x => x.Item1).Take(5))
+                Console.WriteLine("RECORD top R_h " + f(w.Item1) + " (masked share " + f(w.Item1 / (1.0 + w.Item1)) + ") at UT " + w.Item2.ToString("0", System.Globalization.CultureInfo.InvariantCulture)
+                                  + ", lat " + w.Item3.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " deg, window " + f(w.Item4));
+            Assert.AreEqual(240, maxRh.Count);
         }
     }
 }

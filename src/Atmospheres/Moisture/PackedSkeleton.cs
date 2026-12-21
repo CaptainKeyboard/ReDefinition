@@ -198,7 +198,7 @@ namespace ReDefinition.Atmospheres.Moisture
             if (la < 1.3f)
             {
                 subOff = 0.08f * Fm.Sin(2f * lon + Sl[ph + 8]) + 0.06f * Fm.Sin(3f * lon + Sl[ph + 9]) + 0.04f * Fm.Sin(5f * lon + Sl[ph + 10]);
-                subW2 = 0.0256f * (1.4f + 0.5f * Fm.Sin(4f * lon + Sl[ph + 12]));
+                subW2 = (float)S.SubWidth2 * (1f + 0.357142857f * Fm.Sin(4f * lon + Sl[ph + 12]));
             }
             float belt = Fm.Exp(-(beltLat * beltLat) / beltW2);
             float e1 = (float)S.SubtropicalLatDeg * Fm.Deg + subOff;

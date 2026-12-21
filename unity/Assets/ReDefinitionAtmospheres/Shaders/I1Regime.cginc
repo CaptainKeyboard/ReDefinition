@@ -178,7 +178,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     if (la < 1.3)
     {
         subOff = 0.08 * sin(2.0 * lon + phC.x) + 0.06 * sin(3.0 * lon + phC.y) + 0.04 * sin(5.0 * lon + phC.z);
-        subW2 = 0.0256 * (1.4 + 0.5 * sin(4.0 * lon + phD.x));
+        subW2 = SR_SubWidth2 * (1.0 + 0.357142857 * sin(4.0 * lon + phD.x));
     }
     float belt = exp(-(beltLat * beltLat) / beltW2);
     float e1 = SR_SubtropicalLatDeg * RDF_DEG + subOff;
