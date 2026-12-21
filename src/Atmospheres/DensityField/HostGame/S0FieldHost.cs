@@ -121,10 +121,75 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // D-OPT-1: the generator's worker CPU since its start (ms; snapshot packs + key cell lists), the warp pass's per-frame row
         internal static double GeneratorWorkerMsTotal { get; private set; }
 
+        // GF-BIND: the generator being started (its GPU objects and uploads staged; the host uses it once its start is done)
+        private GeneratorI1Host pendingGenerator;
+        private StagedStart generatorStart;
+        private SkeletonBody pendingGenBody;
+        private float pendingLv;
+        private ComputeShader pendingRegime;
+
+        // one frame of the staged generator start; at its end the host takes the generator (or drops it on a failed step)
+        private void RunGeneratorStart()
+        {
+            try
+            {
+                RunStart(generatorStart);
+            }
+            catch (Exception e)
+            {
+                DropPendingGenerator();
+                SayGenerator("failed to start: " + e.GetType().Name + ": " + e.Message);
+                return;
+            }
+            if (!generatorStart.Done) return;
+            generator = pendingGenerator;
+            regimeCompute = pendingRegime;
+            generatorBody = pendingGenBody;
+            generatorLv = pendingLv;
+            pendingGenerator = null;
+            generatorStart = null;
+            pendingGenBody = null;
+            pendingRegime = null;
+            // D-GF-49 / draft B3: the first build of a body this session is the initial build (the pot's B_init for <= 3 s real), counted
+            // from the frame the staged start completes; a body built before (SOI return, host off / on) builds at the ordinary B
+            if (InitialBodies.Add(home.bodyName))
+            {
+                pot.StartInitial(PotClockS());
+                InitialBuilds++;
+            }
+            // G6: the rate classes on this body's lattice
+            TimeService.SetLattice(generatorBody.Lattice);
+            SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
+        }
+
+        private void DropPendingGenerator()
+        {
+            if (pendingGenerator != null)
+            {
+                try
+                {
+                    pendingGenerator.Dispose();
+                }
+                catch (Exception)
+                {
+                    // a half-made host's release failed; nothing of it is used
+                }
+            }
+            pendingGenerator = null;
+            generatorStart = null;
+            pendingGenBody = null;
+            pendingRegime = null;
+        }
+
         private void RunGenerator()
         {
             if (generator == null)
             {
+                if (generatorStart != null)
+                {
+                    RunGeneratorStart();
+                    return;
+                }
                 if (generatorTried) return;
                 string e1, e2;
                 ComputeShader rdf = AtmosphereShaders.GetCompute(RdfGridGpu.ComputeName, out e1);
@@ -148,6 +213,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     return;
                 }
                 if (!generatorPrep.IsCompleted) return;
+                // GF-BUGS-4 check F8: the constructor is start work too; not in a tick whose start budget another start already spent
+                if (startRanThisTick && pot.StartBudgetMs() <= 0.0) return;
                 generatorTried = true;
                 System.Threading.Tasks.Task<GeneratorPrep> prepTask = generatorPrep;
                 generatorPrep = null;
@@ -162,17 +229,26 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         return;
                     }
                     SkeletonBody body = prep.Body;
-                    // the game reads only the packed state: no 120 B I1 records (D-GF-33)
-                    generator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false, prep.Skeletons);
-                    regimeCompute = reg;
-                    generatorBody = body;
-                    generatorLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
-                    // G6: the rate classes on this body's lattice
-                    TimeService.SetLattice(body.Lattice);
-                    SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
+                    // the game reads only the packed state: no 120 B I1 records (D-GF-33); GF-BIND: its GPU objects and uploads staged
+                    // (RunGeneratorStart from the next frame on)
+                    var start = new StagedStart();
+                    long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    pendingGenerator = new GeneratorI1Host(rdf, reg, body, CoverUnion.DecorrelationLengthM(weather.Sheet), false, prep.Skeletons,
+                        (n, a, mb) => start.Add("generator." + n, a, mb));
+                    // the constructor's own part (kernels, schedule, plan, the snapshot worker's threads, the body's small tables)
+                    double constructMs = (System.Diagnostics.Stopwatch.GetTimestamp() - c0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    StartSteps.Record("generator.construct", constructMs);
+                    NoteStartMs(constructMs);
+                    startRanThisTick = true;
+                    generatorStart = start;
+                    pendingRegime = reg;
+                    pendingGenBody = body;
+                    pendingLv = CoverUnion.DecorrelationLengthM(weather.Sheet);
+                    SayGenerator("starting (" + start.Count + " staged steps)");
                 }
                 catch (Exception e)
                 {
+                    DropPendingGenerator();
                     generator = null;
                     Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
                     SayGenerator("failed to start: " + inner.GetType().Name + ": " + inner.Message);
@@ -184,27 +260,25 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 StepOvercast();
                 TimeRecord t = TimeService.Current;
-                // D-GF-35 (D-GF-15 for the generator): it dispatches only when the frame's producer budget min(b_gen, headroom) holds a
-                // dispatch, unless the bracket would end within GeneratorLeadRealS real seconds (cold start, cut, overcast force, warp: then
-                // at b_gen as before); at 1x a keyframe has 600 s of game time, so a deferred dispatch costs nothing visible
+                // D-GF-49 (replaces D-GF-35's urgent b_gen outside the budget): the generator's steps are booked in the frame's ONE pot
+                // (BackgroundGpuPot) by their estimates before dispatch, inside B less the chain's reserve (GF-BUGS-4 check F1 / F4: no
+                // borrowing ahead, rev 4 B4 / B7); urgent - the bracket would end within GeneratorLeadRealS real seconds (cold start, cut,
+                // overcast force, warp) - is a row (B5 priority 2 runs before the tier); steps are cut to <= B / 4 (trace) or sliced finer
+                // (raster / init / regime) so they fit; a step that does not fit waits for the next frame
                 double lead = Math.Max(1.0, t.Rate) * GeneratorLeadRealS;
                 int la, lb;
                 double lal;
                 bool urgent = !generator.TryBracket(t.WeatherUt + lead, out la, out lb, out lal);
-                bool dispatch = urgent || producerBudgetMs >= GeneratorDispatchMs;
-                // GPF-1-ITEM1-CHECK F1: as many steps as the budget holds by their estimated ms (urgent: b_gen; else the frame's budget)
-                double budget = !dispatch ? -1.0 : urgent ? Math.Max(ChainBGenMs, producerBudgetMs) : producerBudgetMs;
-                double spent = generator.FrameWithin(t, budget);
+                long held0 = generator.StepsDeferred;
+                generator.FrameWithin(t, pot);
                 if (generator.StepsLastFrame > 0)
                 {
                     GeneratorDispatches++;
                     GeneratorSteps += generator.StepsLastFrame;
-                    // an urgent generator runs on its own b_gen (D-GF-12 (3)) and does not starve the chain's bake (the fronts must move
-                    // under warp); a deferrable one shares the frame's producer budget with the chain
-                    generatorSpentMs = urgent ? 0.0 : spent;
                     if (urgent) GeneratorUrgentDispatches++;
                 }
-                else if (!dispatch) GeneratorDeferredFrames++;
+                else if (generator.StepsDeferred != held0) GeneratorDeferredFrames++;
+                GeneratorStepsDeferred = generator.StepsDeferred;
                 RunWarpTier(t);
                 if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
                     SayGenerator("first I1 keyframe ready (" + generator.SnapshotsBuilt + " snapshots on the worker, " + generator.PackOverflows + " overflowed)");
@@ -255,7 +329,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     SayWarpTier("started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
                 }
                 warpTier.MinStateRealS = WarpStateMinRealS;
-                warpTier.Frame(t);
+                // D-GF-49: the tier's slice is the W weather's source: booked in the pot inside B less the chain's reserve (check F4: no
+                // borrowing ahead)
+                warpTier.Frame(t, pot.Left() >= warpTier.SliceMs);
+                if (warpTier.DispatchedSlice) pot.TrySpend(warpTier.SliceMs);
+                if (warpTier.HeldSlice) WarpTierSlicesHeld++;
                 WarpTierStates = warpTier.Frames;
                 WarpTierStrideS = warpTier.Plan.StrideS;
             }
@@ -331,10 +409,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             generatorTried = false;
             generatorPrep = null;
+            bindStart = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
             FieldGpuObjects = 0;
-            FieldGpuBytes = 0;
+            FieldGpuBytes = FieldSharedBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
             LastPasses = new string[0];
@@ -362,6 +441,26 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the generator (a rebind binds another body's radius).
         private FieldChainFeed chain;
         private bool chainTried;
+        // GF-BIND: the chain being started (its targets and warm-up staged)
+        private FieldChainFeed pendingChain;
+        private StagedStart chainStart;
+
+        private void DropPendingChain()
+        {
+            if (pendingChain != null)
+            {
+                try
+                {
+                    pendingChain.Dispose();
+                }
+                catch (Exception)
+                {
+                    // a half-made chain's release failed; nothing of it is used
+                }
+            }
+            pendingChain = null;
+            chainStart = null;
+        }
         internal static string ChainStatus { get; private set; } = "off";
         internal static int ChainBakes { get; private set; }
         // D-GF-21: the field draws from a baked chain front this frame (false: no weather, no clouds)
@@ -375,21 +474,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double ChainLastSwapLagS { get; private set; } = double.NaN;
         internal static double ChainLastDispatchMs { get; private set; } = double.NaN;
         internal static double ChainBudgetMsLast { get; private set; } = double.NaN;
-        // [CLAUDE] D-GF-15 / D-GF-12 (3): the producers' cap b_gen; the frame window the headroom is measured over (frames); the frame-time
-        // target (20 ms = 50 fps, D-FPS-8) and the reserve (0 until GPF-1's step (4) fixes it from the measured saver surplus)
-        internal const double ChainBGenMs = 0.5, FrameTargetMs = 20.0;
-        internal static double ChainReserveMs = 0.0;
-        // D-GF-35: the producers share ONE budget per frame (computed once in Tick); a generator dispatch takes [CLAUDE] GeneratorDispatchMs
-        // of it (the sliced trace's ~0.45 ms, rdf-res-cost gpf1-512-rdfcost3); the bracket's lead that makes the generator urgent (real s)
-        internal const double GeneratorDispatchMs = 0.45, GeneratorLeadRealS = 40.0;
-        private double producerBudgetMs, generatorSpentMs;
+        // D-GF-49 THE ONE BACKGROUND POT PER FRAME (BackgroundGpuPot: B = min(cap, headroom to 20 ms - 0.05 ms), cap clamp(h / 2, 0.5, 4.0)
+        // ms, the guard, the initial build's B_init for <= 3 s; D-GF-53): the generator (urgent or not), the warp tier and the chain's bake
+        // and mix are booked in it (replaces D-GF-35's producer budget, whose urgent generator ran at b_gen outside it); the chain's reserve
+        // is booked first. The bracket's lead that makes the generator urgent (real s)
+        internal const double GeneratorLeadRealS = 40.0;
+        private readonly BackgroundGpuPot pot = new BackgroundGpuPot();
+        private double chainSpentLastMs;
+        // the pot of the running host (the probe's window rows; null while off)
+        internal static BackgroundGpuPot Pot { get; private set; }
+        // the bodies whose initial build ran this session (draft C.1: only the first entry is an initial event)
+        private static readonly System.Collections.Generic.HashSet<string> InitialBodies = new System.Collections.Generic.HashSet<string>();
+        internal static int InitialBuilds { get; private set; }
+        internal static double PotBMsLast { get; private set; } = double.NaN;
+        internal static long GeneratorStepsDeferred { get; private set; }
+        internal static long WarpTierSlicesHeld { get; private set; }
+        internal static long ChainMixesHeld { get; private set; }
+        internal static double PotClockS() { return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency; }
         internal static long GeneratorUrgentDispatches { get; private set; }
         internal static long GeneratorDeferredFrames { get; private set; }
         // GPF-1-ITEM1-CHECK F1: the generator's GPU steps (several per frame inside the budget)
         internal static long GeneratorSteps { get; private set; }
-        private const int HeadroomFrames = 60;
-        private readonly double[] frameMs = new double[HeadroomFrames], frameMsSorted = new double[HeadroomFrames];
-        private int frameMsCount, frameMsAt;
 
         // D-GF-28 rows: the shown pair's weight and its UT behind the weather UT (s game), the bake's expected time (s game), bakes dropped
         // because their source slot was rewritten, the clock's swaps / jumps / largest weight step per frame (ChainClock; ResetRows)
@@ -492,11 +597,37 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static bool ChainNewerSourceHolds { get; private set; }
         internal static FieldChainGpu ShownChain { get; private set; }
 
+        // GF-BIND: the chain's targets and its warm-up staged; the feed is taken once its start is done. GF-BUGS-4 check F6: called in Tick
+        // BEFORE the producers, so the start takes the frame's headroom first and the generator / tier get what is left. True: a start
+        // frame ran this tick (RunChain then waits for the next tick, as before)
+        private bool RunChainStart()
+        {
+            if (chain != null || chainStart == null || generator == null || !TimeService.Running) return false;
+            try
+            {
+                RunStart(chainStart);
+            }
+            catch (Exception ex)
+            {
+                DropPendingChain();
+                SayChain("failed to start: " + ex.GetType().Name + ": " + ex.Message);
+                return true;
+            }
+            if (!chainStart.Done) return true;
+            chain = pendingChain;
+            pendingChain = null;
+            chainStart = null;
+            SayChain("started (VRAM " + (chain.Gpu.Bytes / 1048576.0).ToString("0") + " MB)");
+            return true;
+        }
+
         private void RunChain()
         {
             if (generator == null || !TimeService.Running) return;
             if (chain == null)
             {
+                // a pending start runs in RunChainStart
+                if (chainStart != null) return;
                 if (chainTried) return;
                 chainTried = true;
                 string e;
@@ -508,12 +639,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 try
                 {
-                    chain = new FieldChainFeed(cs, L0Cube.N, home.Radius);
-                    SayChain("started (VRAM " + (chain.Gpu.Bytes / 1048576.0).ToString("0") + " MB)");
+                    var start = new StagedStart();
+                    pendingChain = new FieldChainFeed(cs, L0Cube.N, home.Radius, (n, a, mb) => start.Add(n, a, mb));
+                    chainStart = start;
                 }
                 catch (Exception ex)
                 {
-                    chain = null;
+                    DropPendingChain();
                     SayChain("failed to start: " + ex.GetType().Name + ": " + ex.Message);
                 }
                 return;
@@ -521,8 +653,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             try
             {
                 TimeRecord t = TimeService.Current;
-                // D-GF-35: what the generator left of the frame's producer budget
-                double budget = Math.Max(0.0, producerBudgetMs - generatorSpentMs);
+                // D-GF-49: what the pot has left for the chain (with the reserve the frame kept for it); its bake bands and mix are booked
+                // after Run (estimates; the MinRows band and the first mix after a swap are the named exceptions)
+                double budget = pot.Left(true);
                 ChainBudgetMsLast = budget;
                 chain.Advance(t.WeatherUt, t.Rate, Time.unscaledDeltaTime, budget);
                 UpgradeFromTier(t);
@@ -550,7 +683,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     ChainSourceLost++;
                 }
                 int swaps0 = chain.Gpu.Swaps;
-                chain.Run();
+                // D-GF-49: the mix (the shown weather's motion) runs when the chain's budget holds it (the bake takes at most budget - MixMs,
+                // FieldChainFeed.DispatchesFor; check F4: no borrowing ahead); else a weight-only mix waits
+                bool mixAllowed = budget >= chain.MixMs;
+                chain.Run(mixAllowed);
+                pot.Charge(chain.SpentMsLastRun);
+                ChainMixesHeld = chain.MixesHeld;
+                chainSpentLastMs = chain.SpentMsLastRun;
                 if (chain.Gpu.Swaps != swaps0)
                 {
                     // the swapped-in front's source (no bake starts between a Start and its swap, so the recorded source is its own; the
@@ -586,9 +725,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 GeneratorVramMb = generator != null ? generator.VramMb : 0.0;
                 WarpTierVramMb = warpTier != null ? warpTier.Gpu.VramMb : 0.0;
                 ChainVramMb = chain.Gpu.Bytes / 1048576.0;
-                // RGHalf: 4 B per texel
-                TerrainChainVramMb = terrainTex != null
-                    ? 4.0 * terrainTex.width * terrainTex.height * terrainTex.depth * (terrainTex.mipmapCount > 1 ? 4.0 / 3.0 : 1.0) / 1048576.0 : 0.0;
+                // RGHalf, its six layers and levels (a staged render texture or the one-step array)
+                TerrainChainVramMb = FieldHostRenderer.TextureBytes(terrainTex) / 1048576.0;
             }
             catch (Exception e)
             {
@@ -609,7 +747,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // uploaded as RGHalf; FieldChainGpu.SetTerrain starts the lift pass with the next bake) and the lift max chain handed to the renderer
         // with the front pair. H_b range for the lift: FieldTerrainChain.HbRange over the raster's lowest h_eff.
         private System.Threading.Tasks.Task<FieldTerrainChain> terrainBuild;
-        private Texture2DArray terrainTex;
+        private Texture terrainTex;
         private bool terrainFailed;
         internal static string TerrainChainStatus { get; private set; } = "off";
         internal static float LiftMaxM { get; private set; }
@@ -619,7 +757,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void RunTerrainChain()
         {
             if (chain == null || field == null) return;
-            if (terrainTex == null && terrainBuild == null && !terrainFailed)
+            // a staged upload pending (RunTerrainStart): no new build; the flat field until it is bound
+            if (terrainTex == null && terrainBuild == null && terrainStart == null && !terrainFailed)
             {
                 TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
                 TerrainRaster raster = listed != null ? listed.Raster : null;
@@ -646,23 +785,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     return;
                 }
                 FieldTerrainChain g = terrainBuild.Result;
-                terrainTex = FieldChainBinding.UploadTerrain(g, false)[0];
-                float hMin = float.MaxValue;
-                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
-                if (listed != null && listed.Raster != null && listed.Raster.HEff != null)
-                {
-                    foreach (float v in listed.Raster.HEff) hMin = Math.Min(hMin, v);
-                    terrainHEff = listed.Raster.HEff;
-                }
-                terrainHEffMinM = hMin < float.MaxValue ? hMin : float.NaN;
-                hbChart = null;
-                float lo, hi;
-                FieldTerrainChain.HbRange(field.Types, hMin < float.MaxValue ? hMin : 0f, stub != null ? stub.Sheet.Sv : BodyWeather.DefaultSv, out lo, out hi);
-                chain.Gpu.SetTerrain(terrainTex, FieldTerrainChain.Params(field.Types, lo, hi).Packed());
-                // D-GF-28: the fronts have no lift chain yet: the next bake (with its lift pass) is shown as it lands
-                chain.Reset();
-                TerrainChainStatus = "bound (H_b range " + lo.ToString("0") + " .. " + hi.ToString("0") + " m)";
-                Debug.Log("[ReDefinition] S0 field host: terrain chain " + TerrainChainStatus + ", " + g.Note);
+                // GF-BUGS-4 rebind fix: the upload staged (RunTerrainStart, before the producers like the other starts; rows chain.terrain*)
+                terrainBuild = null;
+                terrainStart = new StagedStart();
+                terrainKeep.Clear();
+                FieldChainBinding.StageTerrain(g, terrainStart, terrainKeep, t => terrainReady = t);
+                terrainChain = g;
+                TerrainChainStatus = "uploading (" + terrainStart.Count + " staged steps)";
+                return;
             }
             LiftMaxM = chain.Gpu.LiftMaxM;
             ChainSpreadM = chain.Gpu.SpreadMaxM;
@@ -672,9 +802,75 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // transform without its lift would clip the lifted cloud for ~1 s): the flat field until then
                 Texture lifted = chain.Gpu.Ready && terrainTex != null ? chain.Gpu.Lift : null;
                 renderer.SetTerrainChain(lifted != null ? terrainTex : null, lifted, chain.Gpu.LiftMaxM, BlendDepthM());
-                // D-GF-30: the light volume keeps the stub's z range (the global spread S widened it by ~2 x 2.2 km and darkened the coarse
-                // cascades: k20 K-S0-20261220-020133 flight_20km_overcast); S stays a row
             }
+        }
+
+        // GF-BUGS-4 rebind fix: the terrain chain's staged upload (StageTerrain) and what it made so far (released if it is dropped)
+        private StagedStart terrainStart;
+        private readonly System.Collections.Generic.List<UnityEngine.Object> terrainKeep = new System.Collections.Generic.List<UnityEngine.Object>();
+        private Texture terrainReady;
+        private FieldTerrainChain terrainChain;
+
+        // runs the terrain chain's pending start within the start budget (Tick, before the producers); binds it once done
+        private void RunTerrainStart()
+        {
+            if (terrainStart == null || chain == null || field == null) return;
+            try
+            {
+                RunStart(terrainStart);
+            }
+            catch (Exception e)
+            {
+                DropTerrainStart();
+                TerrainChainStatus = "failed: " + e.GetType().Name + ": " + e.Message;
+                terrainFailed = true;
+                return;
+            }
+            if (!terrainStart.Done) return;
+            terrainStart = null;
+            terrainKeep.Clear();
+            terrainTex = terrainReady;
+            terrainReady = null;
+            FieldTerrainChain g = terrainChain;
+            terrainChain = null;
+            long f0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            BindTerrainChain(g);
+            double finishMs = (System.Diagnostics.Stopwatch.GetTimestamp() - f0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            StartSteps.Record("chain.terrain_finish", finishMs);
+            NoteStartMs(finishMs);
+        }
+
+        private void DropTerrainStart()
+        {
+            foreach (UnityEngine.Object o in terrainKeep)
+                if (o != null) UnityEngine.Object.Destroy(o);
+            terrainKeep.Clear();
+            terrainStart = null;
+            terrainReady = null;
+            terrainChain = null;
+        }
+
+        // the uploaded terrain chain bound: the H_b range, the chain's lift pass from the next bake
+        // (RunTerrainChain hands it to the renderer with the lifted front; D-GF-30: the light volume keeps the stub's z range - the global
+        // spread S widened it by ~2 x 2.2 km and darkened the coarse cascades, k20 K-S0-20261220-020133 flight_20km_overcast; S stays a row)
+        private void BindTerrainChain(FieldTerrainChain g)
+        {
+            float hMin = float.MaxValue;
+            TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+            if (listed != null && listed.Raster != null && listed.Raster.HEff != null)
+            {
+                foreach (float v in listed.Raster.HEff) hMin = Math.Min(hMin, v);
+                terrainHEff = listed.Raster.HEff;
+            }
+            terrainHEffMinM = hMin < float.MaxValue ? hMin : float.NaN;
+            hbChart = null;
+            float lo, hi;
+            FieldTerrainChain.HbRange(field.Types, hMin < float.MaxValue ? hMin : 0f, stub != null ? stub.Sheet.Sv : BodyWeather.DefaultSv, out lo, out hi);
+            chain.Gpu.SetTerrain(terrainTex, FieldTerrainChain.Params(field.Types, lo, hi).Packed());
+            // D-GF-28: the fronts have no lift chain yet: the next bake (with its lift pass) is shown as it lands
+            chain.Reset();
+            TerrainChainStatus = "bound (H_b range " + lo.ToString("0") + " .. " + hi.ToString("0") + " m)";
+            Debug.Log("[ReDefinition] S0 field host: terrain chain " + TerrainChainStatus + ", " + g.Note);
         }
 
         // GPF-1 THE BLEND DEPTH H_b OF THE CHART'S PLACE (before GPF-1 the feed's per-build value; GF1 CODE-CHECK fix 5's rule): the stub's
@@ -708,6 +904,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             terrainBuild = null;
             terrainFailed = false;
+            DropTerrainStart();
             if (terrainTex != null) UnityEngine.Object.Destroy(terrainTex);
             terrainTex = null;
             terrainHEff = null;
@@ -719,17 +916,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (renderer != null) renderer.SetTerrainChain(null, null, 0f, 0f);
         }
 
-        // D-GF-15 THE PRODUCERS' FRAME BUDGET: min(b_gen, the measured headroom to 20 ms) + the reserve; the headroom from the p95 of the last
-        // HeadroomFrames frames' real time (a frame window, never one frame)
-        private double ChainBudgetMs()
+        // D-GF-49: the chain's reserve in the frame's pot (BackgroundGpuPot.BeginFrame ran at the tick's start), booked before the generator
+        // and the tier (GF-BUGS-4 check F1, rev 4 B5 priority 1): what the chain needs (BackgroundGpuPot.ChainReserveMs), at most
+        // MaxReserveShare of B
+        // the pot's frame (BackgroundGpuPot.BeginFrame on the frame that just ended); its own method so the engine call is compiled only when
+        // the host is on (the off path runs in the tests without the engine)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void OpenPotFrame()
         {
-            frameMs[frameMsAt] = Time.unscaledDeltaTime * 1000.0;
-            frameMsAt = (frameMsAt + 1) % HeadroomFrames;
-            if (frameMsCount < HeadroomFrames) frameMsCount++;
-            Array.Copy(frameMs, frameMsSorted, frameMsCount);
-            Array.Sort(frameMsSorted, 0, frameMsCount);
-            double p95 = frameMsSorted[Math.Min(frameMsCount - 1, (int)Math.Ceiling(0.95 * frameMsCount) - 1)];
-            return Math.Max(0.0, Math.Min(ChainBGenMs, FrameTargetMs - p95)) + ChainReserveMs;
+            pot.BeginFrame(Time.unscaledDeltaTime * 1000.0, PotClockS());
+        }
+
+        private void BeginPotFrame()
+        {
+            if (chain != null)
+                pot.SetReserve(BackgroundGpuPot.ChainReserveMs(pot.B, chain.Gpu.Baking, chain.Gpu.Ready && (chain.MixedLastRun || chain.MixHeldLastRun),
+                    chain.MixMs, FieldChainFeed.SliceMsCap, chainSpentLastMs));
+            Pot = pot;
+            PotBMsLast = pot.B;
         }
 
         private static void SayChain(string status)
@@ -747,6 +951,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 SayChain("off");
             }
             chain = null;
+            DropPendingChain();
             chainTried = false;
             ChainBound = false;
             ShownChainCover = null;
@@ -761,6 +966,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void StopGenerator()
         {
             StopChain();
+            // GF-BIND: a generator start in progress is released with what its steps made
+            DropPendingGenerator();
             if (warpTier != null)
             {
                 warpTier.Dispose();
@@ -1113,6 +1320,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // a release until the next body's renderer draws)
         internal static int FieldGpuObjects { get; private set; }
         internal static long FieldGpuBytes { get; private set; }
+        // GF-BUGS-4 split check rev 2 R3: the session-cached part of FieldGpuBytes (FieldHostRenderer.SharedBytes; 0 with FieldGpuBytes), and
+        // the session cache's bytes NOT in FieldGpuBytes (all of it during a BodyOff stay or before the home renderer draws again: ~108 MB)
+        internal static long FieldSharedBytes { get; private set; }
+        internal static long SessionCacheOutsideBytes { get { return Math.Max(0L, BindTextureCache.Bytes - FieldSharedBytes); } }
         // gf-pkg-5 item 1: the march pixels MarchWrite zeroed for a NaN colour or opacity since the last reset (ResetNanWanted), the largest
         // per frame and the frames read back
         internal static volatile bool ResetNanWanted;
@@ -1428,6 +1639,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         public void Tick(float dt)
         {
             tickWatch.Restart();
+            // D-GF-49 / GF-BUGS-4 check F6 / F7: the pot's frame opens before the step, every tick the host is on: the starts (the bind, the
+            // generator's and the chain's) take the view's headroom first (BackgroundGpuPot.StartBudgetMs / NoteStart), the producers get
+            // the rest; the pot takes the last tick's start ms off the frame time it reads (left in, they would poison the p95 right when
+            // the initial build begins)
+            startRanThisTick = false;
+            if (enabled) OpenPotFrame();
             Phase phaseBefore = phase;
             Step();
             double tStep = tickWatch.Elapsed.TotalMilliseconds;
@@ -1436,23 +1653,29 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Running = enabled && phase == Phase.Running;
             if (Running)
             {
-                // D-GF-35: one producer budget per frame for the generator and the chain (the headroom window takes one frame time)
-                producerBudgetMs = ChainBudgetMs();
-                generatorSpentMs = 0.0;
+                // D-GF-49: one background pot per frame for the generator, the warp tier and the chain (the window takes one frame time)
+                BeginPotFrame();
+                // GF-BUGS-4 check F6: the chain's pending start before the producers (it takes the frame's headroom first)
+                bool chainStartTick = RunChainStart();
+                // GF-BUGS-4 rebind fix: the terrain chain's staged upload, a start like the others
+                RunTerrainStart();
+                double tChainStart = tickWatch.Elapsed.TotalMilliseconds;
                 RunGenerator();
                 double tGen = tickWatch.Elapsed.TotalMilliseconds;
                 RunChart();
                 double tChart = tickWatch.Elapsed.TotalMilliseconds;
-                RunChain();
+                if (!chainStartTick) RunChain();
                 double tChain = tickWatch.Elapsed.TotalMilliseconds;
                 PublishInput();
-                // D-GF-41: the longest frame per part (the 310 ms host frame of k20b 162246 left after the tables moved off the thread)
+                // D-GF-41: the longest frame per part (the 310 ms host frame of k20b 162246 left after the tables moved off the thread); the
+                // chain's start counts in the chain's part
                 TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
-                TickPartMaxMs[1] = Math.Max(TickPartMaxMs[1], tGen - tStep);
+                TickPartMaxMs[1] = Math.Max(TickPartMaxMs[1], tGen - tChainStart);
                 TickPartMaxMs[2] = Math.Max(TickPartMaxMs[2], tChart - tGen);
-                TickPartMaxMs[3] = Math.Max(TickPartMaxMs[3], tChain - tChart);
+                TickPartMaxMs[3] = Math.Max(TickPartMaxMs[3], tChain - tChart + (tChainStart - tStep));
             }
             else TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
+            StartSteps.EndTick();
             BufferAttached = renderer != null && renderer.Attached;
             // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
             // CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
@@ -1487,6 +1710,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 StopGenerator();
                 generatorTried = false;
                 generatorPrep = null;
+                // GF-BIND: a bind in progress starts again from its first step when switched on
+                bindStart = null;
                 if (renderer != null)
                 {
                     // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
@@ -1494,11 +1719,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     renderer = null;
                     // code check F5: the GPU rows follow the release
                     FieldGpuObjects = 0;
-                    FieldGpuBytes = 0;
+                    FieldGpuBytes = FieldSharedBytes = 0;
                     AccumulatedColour = null;
                     MarchColourLattice = MarchStatsLattice = null;
                     if (phase == Phase.Running) phase = Phase.Binding;
                 }
+                // N3 / GF-BUGS-4 split check L1: off releases the session cache too (nothing of the field stays on the GPU)
+                FieldHostRenderer.ReleaseSessionCache();
                 wasEnabled = false;
                 // P08-CHECK B1: off draws nothing, so the published pass list is empty (no stale list of the last drawn frame)
                 LastPasses = new string[0];
@@ -1712,38 +1939,105 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Say("on, building the field on a worker thread");
         }
 
+        // GF-BIND THE STAGED START (k20b 20261220-203639: the bind 114.7 ms, the generator's start 125.4 ms, the chain's targets 49.0 ms in
+        // one frame each): the renderer's creation, each texture upload and the bind's uniforms, the generator's GPU objects and uploads (in
+        // chunks) and the weather chain's targets run as StagedStart steps within the start budget per host tick (shared by the starts of a
+        // tick). The field stays unhooked (phase Binding) until the bind's last step, so no half-bound frame is drawn; the generator and
+        // the chain are used only once their starts are done. Rows: StartSteps (per step group: the longest step, sum, steps), the longest
+        // start frame and the start frames (S0Probe host_tick_start_*).
+        // GF-BUGS-4 check F6: the budget per tick comes from the view's headroom (BackgroundGpuPot.StartBudgetMs: h - B, the 45 fps frame in
+        // a body's first load), no longer a fixed 8 ms; a step above it still runs alone in its frame (the start always moves on)
+        internal static readonly StartLog StartSteps = new StartLog();
+        private StagedStart bindStart;
+        private PlaceFrame bindPlace;
+        private string bindCreateError;
+        // check F8: a start step already ran this tick (a further start's first step then needs the budget too)
+        private bool startRanThisTick;
+        // the bodies whose first load opened the start's 45 fps allowance this session (check F6)
+        private static readonly System.Collections.Generic.HashSet<string> FirstLoadBodies = new System.Collections.Generic.HashSet<string>();
+
+        private double RunStart(StagedStart s)
+        {
+            // GF-BUGS-4 split check F1: StagedStart.RunInTick judges "a start ran this tick" by Progress (Next stands still while a divisible
+            // upload is part done)
+            double spent = StagedStart.RunInTick(s, pot.StartBudgetMs(), StartSteps, ref startRanThisTick);
+            pot.NoteStart(spent);
+            return spent;
+        }
+
+        // start work outside a StagedStart's steps (the generator's constructor, the bind's finish, the terrain chain's bind after its
+        // staged upload): off the frame's headroom and out of the pot's frame time like the staged steps (check F7 / F8)
+        private void NoteStartMs(double ms)
+        {
+            pot.NoteStart(ms);
+        }
+
+        // check F6: a body's first load this session opens the start's 45 fps allowance (<= 3 s); a rebind to a body loaded before does not
+        private void OpenFirstLoad()
+        {
+            if (home == null || InitialBodies.Contains(home.bodyName) || !FirstLoadBodies.Add(home.bodyName)) return;
+            pot.StartFirstLoad(PotClockS());
+        }
+
         private void Bind()
         {
-            string error;
-            renderer = FieldHostRenderer.Create(out error);
-            if (renderer == null)
+            if (bindStart == null)
             {
-                Fail("the bundle's shaders: " + error);
+                OpenFirstLoad();
+                bindStart = new StagedStart();
+                // GF1: the bind starts in the stub's chart (P03's place, R9); the chart then follows the camera (RunChart)
+                PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
+                bindPlace = place;
+                bindStart.Add("renderer.create", () =>
+                {
+                    string error;
+                    renderer = FieldHostRenderer.Create(out error, StartSteps);
+                    if (renderer == null)
+                    {
+                        bindCreateError = "the bundle's shaders: " + error;
+                        throw new InvalidOperationException(bindCreateError);
+                    }
+                    field.BodyRadiusM = home.Radius;
+                    field.AdvectCos = 1.0;
+                    field.AdvectSin = 0.0;
+                    field.AdvectOffsetX = field.AdvectOffsetY = null;
+                    field.Map.OriginXM = stubOriginXM;
+                    field.Map.OriginYM = stubOriginYM;
+                    // GF-BUGS-4 split check L1: the body-independent textures and the light volumes through the session cache (a rebind
+                    // with the same bakes uploads only the body-dependent textures)
+                    renderer.SessionCache = true;
+                    renderer.BindSteps(bindStart, field, place, noise, ceiling);
+                });
+            }
+            try
+            {
+                RunStart(bindStart);
+            }
+            catch (Exception e)
+            {
+                bindStart = null;
+                string why = bindCreateError ?? "the bind failed: " + e.GetType().Name + ": " + e.Message;
+                bindCreateError = null;
+                Fail(why);
                 return;
             }
-            // GF1: the bind starts in the stub's chart (P03's place, R9); the chart then follows the camera (RunChart)
-            PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
-            field.BodyRadiusM = home.Radius;
-            field.AdvectCos = 1.0;
-            field.AdvectSin = 0.0;
-            field.AdvectOffsetX = field.AdvectOffsetY = null;
-            field.Map.OriginXM = stubOriginXM;
-            field.Map.OriginYM = stubOriginYM;
+            if (!bindStart.Done) return;
+            bindStart = null;
+            long f0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            FinishBind(bindPlace);
+            double finishMs = (System.Diagnostics.Stopwatch.GetTimestamp() - f0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            StartSteps.Record("bind.finish", finishMs);
+            NoteStartMs(finishMs);
+        }
+
+        private void FinishBind(PlaceFrame place)
+        {
             chart = FieldChart.OfStub(place, field.Map);
             hbChart = null;
             ChartKind = "stub (P03's place, the painted fallback)";
             ChartAnchorLatDeg = place.LatitudeDeg;
             ChartAnchorLonDeg = place.LongitudeDeg;
             prevMove = prevMoveAfter = false;
-            try
-            {
-                renderer.Bind(field, place, noise, ceiling);
-            }
-            catch (Exception e)
-            {
-                Fail("the bind failed: " + e.GetType().Name + ": " + e.Message);
-                return;
-            }
             OccupiedRegion region = FieldHostFrame.RegionOf(field, place, stub.HEffM);
             // the layer's top over the sea (the limb view's dip; P17: not the shell top the vertical map widens over land, so the views stay
             // where they were)
@@ -1767,10 +2061,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Unhook();
             StopInput();
             StopGenerator();
+            bindStart = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            // GF-BUGS-4 split check L1: a failure starts the next bind from fresh textures
+            FieldHostRenderer.ReleaseSessionCache();
             FieldGpuObjects = 0;
-            FieldGpuBytes = 0;
+            FieldGpuBytes = FieldSharedBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
             Say("FAILED: " + why);
@@ -1923,6 +2220,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // rebuilds the targets on a cell change, so a read before it reports the previous cell's sizes)
                 FieldGpuObjects = renderer.GpuObjects;
                 FieldGpuBytes = renderer.GpuBytes;
+                FieldSharedBytes = renderer.SharedBytes;
                 if (FieldHostPlan.TouchesScreen(LastPasses))
                 {
                     DrawCount++;
@@ -2079,8 +2377,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             if (renderer != null) renderer.Dispose();
             renderer = null;
+            FieldHostRenderer.ReleaseSessionCache();
             FieldGpuObjects = 0;
-            FieldGpuBytes = 0;
+            FieldGpuBytes = FieldSharedBytes = 0;
         }
     }
 }

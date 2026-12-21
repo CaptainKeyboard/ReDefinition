@@ -42,7 +42,7 @@ namespace ReDefinition.Atmospheres.Regime
         // the keyframe's alive cell list (P22 round 2; P2-v4 4.0 point 4: identical in every class): built off the main thread by a worker
         // that owns its own Skeleton of the body (the sole-owner rule), a frame per key UT (WarpTierBuilder: the snapshot at the key UT, the
         // list WeatherCellList.At, its pack at grid L0)
-        private readonly WarpTierWorker cellWorker;
+        private WarpTierWorker cellWorker;
         private WarpTierFrame cellFrame;
         private double cellRequested = double.NaN, cellRefusedUt = double.NaN;
         internal int SnapshotsBuilt { get { return worker.Built; } }
@@ -64,12 +64,16 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         // prepared: PrepareSkeletons(body) made earlier (null: made here)
+        // stage (GF-BIND, the field host's staged start): the RDF host's and the regime pass's GPU objects and uploads and the key-cell
+        // worker go through stage(name, step, MB) in order instead of running here (null: at once); the host is used only after every
+        // staged step ran, and Dispose releases what the steps made so far
         internal GeneratorI1Host(ComputeShader rdfCompute, ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, bool records = true,
-            Skeleton.Skeleton[] prepared = null)
+            Skeleton.Skeleton[] prepared = null, Action<string, Action, double> stage = null)
         {
             if (body == null) throw new ArgumentNullException("body");
             if (prepared == null) prepared = PrepareSkeletons(body);
             if (prepared.Length != RdfSnapshotWorker.PoolThreads + 1) throw new ArgumentException("PoolThreads + 1 skeletons", "prepared");
+            if (stage == null) stage = (n, a, mb) => a();
             Plan = new RdfKeyframePlan(body.Lattice, ReDefinition.Atmospheres.BodyParameters.L0Cube.Count, 1);
             workerSkeleton = prepared[0];
             // the pack pool (P10-v4 2.2: cold start on 4 workers; D-P21-1 item 4): one skeleton per worker thread
@@ -78,12 +82,13 @@ namespace ReDefinition.Atmospheres.Regime
             worker = new RdfSnapshotWorker(sks);
             try
             {
-                Rdf = new RdfGridGpu(rdfCompute, body, null, worker);
+                Rdf = new RdfGridGpu(rdfCompute, body, null, worker, stage: stage);
                 // CLEAN-1: the regime pass reads the RDF host's upload of the body's tables (one copy; the RDF host releases them, after
                 // the regime pass in Dispose)
-                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf, records);
-                cellWorker = new WarpTierWorker(prepared[RdfSnapshotWorker.PoolThreads], ReDefinition.Atmospheres.BodyParameters.L0Cube.N, "ReDefinition key cells")
-                    { Prefetching = false, CellsOnly = true };
+                Regime = new RegimeI1Gpu(regimeCompute, body, lvBodyM, RegimeI1Gpu.DefaultSlices, Rdf, records, stage);
+                Skeleton.Skeleton cellSkeleton = prepared[RdfSnapshotWorker.PoolThreads];
+                stage("generator.cell_worker", () => cellWorker = new WarpTierWorker(cellSkeleton, ReDefinition.Atmospheres.BodyParameters.L0Cube.N,
+                    "ReDefinition key cells") { Prefetching = false, CellsOnly = true }, 0.0);
             }
             catch
             {
@@ -146,16 +151,55 @@ namespace ReDefinition.Atmospheres.Regime
 
         // [CLAUDE] GPF-1-ITEM1-CHECK F1: the most steps one frame dispatches (no-op trace slices past the list cost ~nothing)
         internal const int MaxStepsPerFrame = 16;
-        // [MEASURED] the regime pass's slice max (gpf1-512-rdfcost3: 0.147 ms)
+        // [MEASURED] the regime pass's slice max at RegimeI1Gpu.MeasuredSlices (gpf1-512-rdfcost3: 0.147 ms); per slice scaled by the slices
         internal const double RegimeStepMs = 0.15;
+        internal double RegimeSliceMs { get { return RegimeStepMs * RegimeI1Gpu.MeasuredSlices / Math.Max(1, Regime.Sequence.Slices); } }
         // the steps dispatched in the last frame (a row)
         internal int StepsLastFrame { get; private set; }
+        // D-GF-49: steps held back because their estimate did not fit what the pot had left (a row; the next frame takes them)
+        internal long StepsDeferred { get; private set; }
 
-        // ONE FRAME with as many steps as fit budgetMs by their estimated GPU ms (RdfGridSequencer.EstimateMs, RegimeStepMs): the first
-        // step always (budgetMs >= 0), a next one while the spent ms plus the last step's estimate stay within the budget; budgetMs < 0:
-        // nothing is dispatched. Returns the estimated GPU ms dispatched. (A 512 keyframe is ~650 steps of ~0.26 ms on average: one step
-        // per frame kept R0 to ~46x at 50 fps.)
-        internal double FrameWithin(TimeRecord t, double budgetMs)
+        // GF-BUGS-4 check F2: the most steps one pot frame dispatches - enough for B at the smallest step (the trace floor) so the step limit
+        // never caps the spend below B (rev 4 B1 cap 4.0 ms: 176 steps), plus the player path's 16 for no-op slices
+        internal static int MaxStepsFor(double b)
+        {
+            if (!(b > 0.0)) return MaxStepsPerFrame;
+            return MaxStepsPerFrame + (int)Math.Ceiling(Math.Min(b, 1e3) / RdfGridSequencer.MinTraceStepMs - 1e-9);
+        }
+
+        // D-GF-49 ONE FRAME INSIDE THE SHARED POT: as many steps as fit what the pot has left for this spender (never beyond B: no borrowing,
+        // rev 4 B4 / B7; urgency is the host's priority, not extra time), each trace step cut to the pot's step cap (<= B / 4) with its floor
+        // inside the generator's share of B (check F5), every step booked by its estimate (TrySpend) BEFORE it is dispatched; a step that does
+        // not fit is held back, never dispatched over the pot. Returns the estimated GPU ms dispatched.
+        internal double FrameWithin(TimeRecord t, BackgroundGpuPot pot)
+        {
+            RdfSliceWork w;
+            if (!Prepare(t, out w)) return 0.0;
+            double spent = 0.0;
+            Rdf.Sequencer.TraceStepFloorMs = Math.Min(RdfGridSequencer.MinTraceStepMs, pot.ShareMs());
+            int maxSteps = MaxStepsFor(pot.B);
+            while (StepsLastFrame < maxSteps)
+            {
+                double left = pot.Left();
+                double cap = Math.Max(pot.StepCapMs(), 0.0);
+                bool completed, deferred;
+                double est = StepOnce(w, left, cap, out completed, out deferred);
+                if (est < 0.0)
+                {
+                    if (deferred) StepsDeferred++;
+                    break;
+                }
+                // the step's estimate fit `left` (checked before the dispatch): booked
+                pot.TrySpend(Math.Min(est, left));
+                StepsLastFrame++;
+                spent += est;
+                if (completed) break;
+            }
+            return spent;
+        }
+
+        // the frame's plan, cut and prefetch part (shared by both FrameWithin forms); false: no keyframe to build
+        private bool Prepare(TimeRecord t, out RdfSliceWork w)
         {
             LastDispatch = 0;
             StepsLastFrame = 0;
@@ -164,8 +208,8 @@ namespace ReDefinition.Atmospheres.Regime
                 Rdf.Reset();
                 Regime.Sequence.Reset();
             }
-            RdfSliceWork w = Plan.Update(t);
-            if (!w.Any) return 0.0;
+            w = Plan.Update(t);
+            if (!w.Any) return false;
             // the keyframe's alive cell list, asked for ahead of the regime pass (built on the cell worker while the RDF runs)
             if (!(cellRequested == w.KeyUt) && !(cellFrame != null && cellFrame.Ut == w.KeyUt))
             {
@@ -175,12 +219,23 @@ namespace ReDefinition.Atmospheres.Regime
             Rdf.Prefetch(w.KeyUt, PrefetchAhead);
             int n = Plan.Level < 0 ? 0 : Plan.Level;
             Rdf.Prefetch(w.KeyUt + Plan.Lattice.KeyframeStep(n), 1);
+            return true;
+        }
+
+        // ONE FRAME with as many steps as fit budgetMs by their estimated GPU ms (RdfGridSequencer.EstimateMs, RegimeStepMs): the first
+        // step always (budgetMs >= 0), a next one while the spent ms plus the last step's estimate stay within the budget; budgetMs < 0:
+        // nothing is dispatched. Returns the estimated GPU ms dispatched. (A 512 keyframe is ~650 steps of ~0.26 ms on average: one step
+        // per frame kept R0 to ~46x at 50 fps.)
+        internal double FrameWithin(TimeRecord t, double budgetMs)
+        {
+            RdfSliceWork w;
+            if (!Prepare(t, out w)) return 0.0;
             if (budgetMs < 0.0) return 0.0;
             double spent = 0.0;
             while (StepsLastFrame < MaxStepsPerFrame)
             {
-                bool completed;
-                double est = StepOnce(w, out completed);
+                bool completed, deferred;
+                double est = StepOnce(w, double.PositiveInfinity, double.PositiveInfinity, out completed, out deferred);
                 if (est < 0.0) break;
                 StepsLastFrame++;
                 spent += est;
@@ -189,15 +244,22 @@ namespace ReDefinition.Atmospheres.Regime
             return spent;
         }
 
-        // one dispatch of keyframe w: its estimated GPU ms, or -1 when nothing was dispatched (waiting for packs / cells, or complete)
-        private double StepOnce(RdfSliceWork w, out bool completed)
+        // one dispatch of keyframe w: its estimated GPU ms, or -1 when nothing was dispatched (waiting for packs / cells, complete, or
+        // deferred: the next step's estimate is above maxMs); traceCapMs the size a trace step is cut to
+        private double StepOnce(RdfSliceWork w, double maxMs, double traceCapMs, out bool completed, out bool deferred)
         {
             completed = false;
-            bool rdfDone = Rdf.Step(w);
+            deferred = false;
+            bool rdfDone = Rdf.Step(w, maxMs, traceCapMs);
             if (Rdf.LastStep.Kind != RdfGridStepKind.None)
             {
                 LastDispatch = 1;
                 return Rdf.Sequencer.EstimateMs(Rdf.LastStep);
+            }
+            if (Rdf.LastStepDeferred)
+            {
+                deferred = true;
+                return -1.0;
             }
             if (!rdfDone) return -1.0;
             // the regime pass of this keyframe
@@ -238,6 +300,12 @@ namespace ReDefinition.Atmospheres.Regime
                 }
                 Regime.UploadPack(Rdf.Core.KeyPackFloats);
             }
+            // D-GF-49: a regime slice that does not fit maxMs waits (its uploads above are kept)
+            if (!Regime.Sequence.Complete && RegimeSliceMs > maxMs)
+            {
+                deferred = true;
+                return -1.0;
+            }
             bool stepped = Regime.Step(Rdf.KeyframeRh(w.Buffer));
             if (stepped) LastDispatch = 2;
             if (Regime.Sequence.Complete)
@@ -246,7 +314,7 @@ namespace ReDefinition.Atmospheres.Regime
                 KeyframesReady++;
                 completed = true;
             }
-            return stepped ? RegimeStepMs : (completed ? 0.0 : -1.0);
+            return stepped ? RegimeSliceMs : (completed ? 0.0 : -1.0);
         }
 
         // the reader's bracket (both I1 keyframes complete) at weatherUt; I1(buffer) gives the keyframe
@@ -264,7 +332,7 @@ namespace ReDefinition.Atmospheres.Regime
             Regime.Dispose();
             Rdf.Dispose();
             worker.Dispose();
-            cellWorker.Dispose();
+            if (cellWorker != null) cellWorker.Dispose();
         }
     }
 }

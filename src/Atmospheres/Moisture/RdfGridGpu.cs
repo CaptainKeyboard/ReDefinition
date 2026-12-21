@@ -51,7 +51,7 @@ namespace ReDefinition.Atmospheres.Moisture
         private int listIn, listGeneration = -1;
         internal readonly RdfSchedule Schedule;
         internal readonly RdfGridSequencer Sequencer;
-        internal readonly RdfGridHostCore Core;
+        internal RdfGridHostCore Core { get; private set; }
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
         // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
         private static readonly int IdDyn = Shader.PropertyToID("_RdfDyn");
@@ -158,12 +158,18 @@ namespace ReDefinition.Atmospheres.Moisture
         internal int Dispatches { get; private set; }
         // the step dispatched by the last Step call (Kind None: nothing was dispatched)
         internal RdfGridStep LastStep { get; private set; }
+        // the last Step held its step back: its estimate did not fit maxMs (D-GF-49)
+        internal bool LastStepDeferred { get; private set; }
 
         internal RdfGridGpu(ComputeShader compute, SkeletonBody b, Skeleton.Skeleton sk, RdfSnapshotWorker snapshotWorker = null,
             int rasterSlices = RdfGridSequencer.DefaultRasterSlices, int iterationBudget = RdfGridSequencer.DefaultIterationBudget,
-            int maxIterations = RdfGridSequencer.DefaultMaxIterations)
+            int maxIterations = RdfGridSequencer.DefaultMaxIterations, Action<string, Action, double> stage = null)
         {
             if (compute == null) throw new ArgumentNullException("compute");
+            // stage (GF-BIND, the field host's staged start): the GPU objects and uploads go through stage(name, step, MB) in order instead
+            // of running here (null: at once); the host is used only after every staged step ran
+            if (stage == null) stage = (n, a, mb) => a();
+            const double mib = 1048576.0;
             cs = compute;
             kRaster = cs.FindKernel("RdfGridRaster");
             kInit = cs.FindKernel("RdfGridInit");
@@ -171,49 +177,102 @@ namespace ReDefinition.Atmospheres.Moisture
             kUp = cs.FindKernel("RdfGridUpsample");
             kListReset = cs.FindKernel("RdfGridListReset");
             kListArgs = cs.FindKernel("RdfGridListArgs");
-            for (int k = 0; k < 2; k++) lists[k] = new ComputeBuffer(RdfGrid.Trajectories, 4);
-            listCount = new ComputeBuffer(2, 4);
-            listCount.SetData(new uint[2]);
-            listArgs = new ComputeBuffer(3, 4, ComputeBufferType.IndirectArguments);
-            listArgs.SetData(new uint[] { 0, 1, 1 });
+            for (int n = 0; n < 2; n++)
+            {
+                int k = n;
+                stage("rdf.list#" + k, () => lists[k] = new ComputeBuffer(RdfGrid.Trajectories, 4), RdfGrid.Trajectories * 4 / mib);
+            }
+            stage("rdf.list_args", () =>
+            {
+                listCount = new ComputeBuffer(2, 4);
+                listCount.SetData(new uint[2]);
+                listArgs = new ComputeBuffer(3, 4, ComputeBufferType.IndirectArguments);
+                listArgs.SetData(new uint[] { 0, 1, 1 });
+            }, 0.0);
             Schedule = RdfSchedule.GridL0(b.St);
             Sequencer = new RdfGridSequencer(Schedule, rasterSlices, RdfGridSequencer.DefaultInitSlices, RdfGridSequencer.DefaultUpsampleSlices,
                 iterationBudget, maxIterations);
-            Core = new RdfGridHostCore(Sequencer, sk, snapshotWorker);
+            stage("rdf.core", () => Core = new RdfGridHostCore(Sequencer, sk, snapshotWorker), 0.0);
             onFinishedRead = OnFinishedRead;
             int ring = Sequencer.Ring.Size;
-            slots = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
-            raster = new ComputeBuffer(ring * 3 * RdfGrid.RasterTexels, 8);
-            tc = new ComputeBuffer(ring * RdfGridRaster.TcFloat4, 16);
-            tc.SetData(new Vector4[ring * RdfGridRaster.TcFloat4]);
-            state = new ComputeBuffer(RdfGrid.Trajectories * StateFloat4, 16);
-            nodes = new ComputeBuffer(RdfGrid.Trajectories, 4);
-            done = new ComputeBuffer(1, 4);
-            done.SetData(new uint[1]);
-            steps = new ComputeBuffer(Schedule.Steps, 16);
-            var st = new Vector4[Schedule.Steps];
-            for (int j = 0; j < Schedule.Steps; j++)
-                st[j] = new Vector4((float)Schedule.Dt[j], Schedule.StartOffset[j], Schedule.MidOffset[j], Schedule.EndOffset[j]);
-            steps.SetData(st);
-            water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
-            water.SetData(b.Water ?? new float[1]);
-            heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
-            heff.SetData(b.HEff ?? new float[1]);
-            arrival = new ComputeBuffer(RdfGrid.NodeCount, 8);
-            arrival.SetData(RdfGrid.NodeArrivalTable());
+            stage("rdf.slots", () => slots = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16), RdfPackLayout.SlotFloat4 * 16 / mib);
+            stage("rdf.raster", () => raster = new ComputeBuffer(ring * 3 * RdfGrid.RasterTexels, 8), ring * 3.0 * RdfGrid.RasterTexels * 8 / mib);
+            stage("rdf.tc", () =>
+            {
+                tc = new ComputeBuffer(ring * RdfGridRaster.TcFloat4, 16);
+                tc.SetData(new Vector4[ring * RdfGridRaster.TcFloat4]);
+            }, ring * 2.0 * RdfGridRaster.TcFloat4 * 16 / mib);
+            stage("rdf.state", () => state = new ComputeBuffer(RdfGrid.Trajectories * StateFloat4, 16), (double)RdfGrid.Trajectories * StateFloat4 * 16 / mib);
+            stage("rdf.nodes", () =>
+            {
+                nodes = new ComputeBuffer(RdfGrid.Trajectories, 4);
+                done = new ComputeBuffer(1, 4);
+                done.SetData(new uint[1]);
+                steps = new ComputeBuffer(Schedule.Steps, 16);
+                var st = new Vector4[Schedule.Steps];
+                for (int j = 0; j < Schedule.Steps; j++)
+                    st[j] = new Vector4((float)Schedule.Dt[j], Schedule.StartOffset[j], Schedule.MidOffset[j], Schedule.EndOffset[j]);
+                steps.SetData(st);
+            }, RdfGrid.Trajectories * 4 / mib);
+            StageTable(stage, "rdf.water", b.Water, x => water = x);
+            StageTable(stage, "rdf.heff", b.HEff, x => heff = x);
+            // GF-BUGS-4 rebind fix: the node arrival table (NodeCount 6 x 172^2 = 177 504 nodes x 8 B = 1.4 MB, 22 chunks; the 532 512 of the
+            // split check's F7, taken from RdfGrid's stale comment, is Trajectories = 3 x NodeCount) created in one step, uploaded in 64 KiB
+            // chunks of whole nodes (a Vector2 per node: the managed element is the buffer's stride)
+            stage("rdf.arrival_create", () => arrival = new ComputeBuffer(RdfGrid.NodeCount, 8), RdfGrid.NodeCount * 8 / mib);
+            const int nodesPerChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 8);
+            Vector2[] arrivalChunk = null;
+            for (int s0 = 0; s0 < RdfGrid.NodeCount; s0 += nodesPerChunk)
+            {
+                int start = s0, count = Math.Min(nodesPerChunk, RdfGrid.NodeCount - s0);
+                stage("rdf.arrival#" + start / nodesPerChunk, () =>
+                {
+                    float[] t = RdfGrid.NodeArrivalTable();
+                    if (arrivalChunk == null) arrivalChunk = new Vector2[nodesPerChunk];
+                    for (int i = 0; i < count; i++) arrivalChunk[i] = new Vector2(t[2 * (start + i)], t[2 * (start + i) + 1]);
+                    arrival.SetData(arrivalChunk, 0, start, count);
+                }, count * 8 / mib);
+            }
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = DynVectors(b);
-            column = ColumnBuffer(b);
-            columnAxes = ColumnAxesBuffer(b);
+            stage("rdf.column", () =>
+            {
+                column = ColumnBuffer(b);
+                columnAxes = ColumnAxesBuffer(b);
+                columnCells = ColumnCellsBuffer(b);
+            }, 0.0);
             columnGrid = ColumnGrid(b);
             columnEnds = ColumnEnds(b);
-            columnCells = ColumnCellsBuffer(b);
             columnLat = b.Column.LatRows;
             compVec = CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
-            for (int k = 0; k < RdfKeyframePlan.Held; k++) outRh[k] = new ComputeBuffer(L0Cube.Count, 16);
+            for (int n = 0; n < RdfKeyframePlan.Held; n++)
+            {
+                int k = n;
+                stage("rdf.out#" + k, () => outRh[k] = new ComputeBuffer(L0Cube.Count, 16), L0Cube.Count * 16 / mib);
+            }
+        }
+
+        // a body table (null: one zero) into a new buffer of floats, created in one step and uploaded in chunks of at most 64 KiB (float into
+        // a 4 B stride: the managed element is the buffer's stride)
+        private static void StageTable(Action<string, Action, double> stage, string name, float[] table, Action<ComputeBuffer> set)
+        {
+            float[] data = table ?? new float[1];
+            ComputeBuffer buf = null;
+            stage(name + "_create", () =>
+            {
+                buf = new ComputeBuffer(data.Length, 4);
+                set(buf);
+            }, data.Length * 4 / 1048576.0);
+            // GF-BUGS-4 rebind fix: 64 KiB per step (was 2 MB), estimate 0.11 ms within the lowest pose's headroom (StagedUpload.UnitBytes)
+            const int perChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 4);
+            for (int s0 = 0; s0 < data.Length; s0 += perChunk)
+            {
+                int start = s0, count = Math.Min(perChunk, data.Length - s0);
+                stage(name + "#" + start / perChunk, () => buf.SetData(data, start, start, count), count * 4 / 1048576.0);
+            }
         }
 
         // VRAM of the host's buffers (MB, 2^20 B)
@@ -312,11 +371,16 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // ONE STEP of the keyframe the plan hands out (w from RdfKeyframePlan.Update of a plan made with one slice). Returns true when the
         // keyframe is complete (the caller then reports RdfKeyframePlan.Completed(w)); false while it is being built (or nothing to do).
-        internal bool Step(RdfSliceWork w)
+        // D-GF-49: maxMs the most this step may cost (estimate; a larger one is held back: LastStepDeferred), traceCapMs the size a trace
+        // step is cut to (RdfGridSequencer.TraceStepMaxMs); both infinite by default (the players)
+        internal bool Step(RdfSliceWork w, double maxMs = double.PositiveInfinity, double traceCapMs = double.PositiveInfinity)
         {
             LastStep = new RdfGridStep();
+            LastStepDeferred = false;
             if (!w.Any) return false;
-            RdfGridStep s = Core.Next(w);
+            Sequencer.TraceStepMaxMs = traceCapMs;
+            RdfGridStep s = Core.Next(w, maxMs);
+            LastStepDeferred = Core.Deferred;
             if (s.Kind == RdfGridStepKind.None || s.Kind == RdfGridStepKind.WaitPack) return Sequencer.Complete;
             LastStep = s;
             if (s.Kind == RdfGridStepKind.Raster && s.UploadPack) Upload(s.RingSlot);

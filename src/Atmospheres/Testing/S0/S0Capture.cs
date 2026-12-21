@@ -48,6 +48,8 @@ namespace ReDefinition.Atmospheres
 
         // blob names
         internal const string HistoryColour = "history_colour", HistoryDistance = "history_distance", Volume0 = "volume0", Volume1 = "volume1";
+        // GF-BLOCKS (D-GF-51): the light volumes' column frames (absent in captures made before)
+        internal const string Frame0 = "frame0", Frame1 = "frame1";
         internal const string SceneColour = "scene_colour", SceneDepth = "scene_depth";
         internal const string OutColour = "out_colour", OutCloud = "out_cloud", OutDistance = "out_distance", OutMerged = "out_merged";
 

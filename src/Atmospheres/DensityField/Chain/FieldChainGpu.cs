@@ -85,25 +85,30 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
 
         internal Action<CommandBuffer> BeforeDispatch, AfterDispatch;
 
-        internal FieldChainGpu(ComputeShader compute, int n)
+        // stage (GF-BIND, the field host's staged start): each target's creation goes through stage(name, step, MB) in order instead of
+        // running here (null: at once); the chain is used only after every staged step ran
+        internal FieldChainGpu(ComputeShader compute, int n, Action<string, Action, double> stage = null)
         {
             if (compute == null) throw new ArgumentNullException("compute");
             if (n < 2) throw new ArgumentOutOfRangeException("n");
+            if (stage == null) stage = (s, a, mb) => a();
             cs = compute;
             kernel = cs.FindKernel("ChainBake");
             liftKernel = cs.FindKernel("ChainLift");
             mixKernel = cs.FindKernel("ChainMix");
             N = n;
             Size = FieldChainBake.Size(n);
-            for (int k = 0; k < 3; k++)
+            double half4 = 6.0 * Size * Size * 8 * 4 / 3 / 1048576.0, half2 = half4 / 2;
+            for (int j = 0; j < 3; j++)
             {
-                cover[k] = NewTexture("cover " + k);
-                height[k] = NewTexture("height " + k);
-                lift[k] = NewTexture("lift " + k, RenderTextureFormat.RGHalf);
+                int k = j;
+                stage("chain.cover#" + k, () => cover[k] = NewTexture("cover " + k), half4);
+                stage("chain.height#" + k, () => height[k] = NewTexture("height " + k), half4);
+                stage("chain.lift#" + k, () => lift[k] = NewTexture("lift " + k, RenderTextureFormat.RGHalf), half2);
             }
-            coverShown = NewTexture("shown cover");
-            heightShown = NewTexture("shown height");
-            liftPrev = NewTexture("lift level copy", RenderTextureFormat.RGHalf);
+            stage("chain.shown_cover", () => coverShown = NewTexture("shown cover"), half4);
+            stage("chain.shown_height", () => heightShown = NewTexture("shown height"), half4);
+            stage("chain.lift_copy", () => liftPrev = NewTexture("lift level copy", RenderTextureFormat.RGHalf), half2);
             back = 0;
         }
 

@@ -146,7 +146,10 @@ namespace ReDefinition.Atmospheres.Regime
         internal const string ComputeName = "ReDefinitionAtmospheresRegime";
         internal const int GroupSize = 64;
         // [CLAUDE] the pass's slices per keyframe; none changes a result (each texel is a pure function); set from the gate's timing
-        internal const int DefaultSlices = 64;
+        // D-GF-49 (draft B4): 64 -> 96 so a slice (0.147 ms max measured at 64, gpf1-512-rdfcost3) is ~0.098 ms: <= B / 4 at B 0.5 ms and
+        // inside the lowest pose's B ~0.13 ms
+        internal const int DefaultSlices = 96;
+        internal const int MeasuredSlices = 64;
 
         private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdSlots = Shader.PropertyToID("_RdfSlots");
         private static readonly int IdWater = Shader.PropertyToID("_RdfWater"), IdHEff = Shader.PropertyToID("_RdfHEff");
@@ -227,37 +230,61 @@ namespace ReDefinition.Atmospheres.Regime
         // tables: the RDF host of the same body, whose read-only tables the pass reads (GeneratorI1Host); null uploads its own
         // records: the 120 B I1 records are kept besides the packed state (the player's parity scenes read them through I1); false in the
         // game, which reads only the packed state (GPF-1 item 1, D-GF-33: 3 x 189 MB at grid L0 512)
+        // stage (GF-BIND, the field host's staged start): the GPU objects and uploads go through stage(name, step, MB) in order instead of
+        // running here (null: at once); the pass is used only after every staged step ran. The tables of an RDF host are taken in a step
+        // staged after that host's own uploads.
         internal RegimeI1Gpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int slices = DefaultSlices, RdfGridGpu tables = null,
-            bool records = true)
+            bool records = true, Action<string, Action, double> stage = null)
         {
             if (compute == null) throw new ArgumentNullException("compute");
+            if (stage == null) stage = (n, a, mb) => a();
             cs = compute;
             kernel = cs.FindKernel("RegimeI1");
             Sequence = new RegimeSliceSequence(L0Cube.Count, slices);
             Records = records;
             parameters = new Vector4(lvBodyM, records ? 1f : 0f, 0f, 0f);
             preparation = b.Climate.PrepareConvection();
-            slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
-            latLon = new ComputeBuffer(L0Cube.Count, 8);
-            latLon.SetData(WarpTierGrid.LatLonTable(L0Cube.N));
+            stage("regime.slot", () => slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16), RdfPackLayout.SlotFloat4 * 16 / 1048576.0);
+            stage("regime.latlon_create", () => latLon = new ComputeBuffer(L0Cube.Count, 8), L0Cube.Count * 8 / 1048576.0);
+            // the 12.6 MB lat/lon table in chunks of whole texels (a Vector2 per texel: the managed element is the buffer's stride); GF-BUGS-4
+            // rebind fix: 64 KiB per step (was 2 MB), estimate 0.11 ms within the lowest pose's headroom (StagedUpload.UnitBytes)
+            const int texelsPerChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 8);
+            Vector2[] chunk = null;
+            for (int s0 = 0; s0 < L0Cube.Count; s0 += texelsPerChunk)
+            {
+                int start = s0, count = Math.Min(texelsPerChunk, L0Cube.Count - s0);
+                stage("regime.latlon#" + start / texelsPerChunk, () =>
+                {
+                    float[] t = WarpTierGrid.LatLonTable(L0Cube.N);
+                    if (chunk == null) chunk = new Vector2[texelsPerChunk];
+                    for (int i = 0; i < count; i++) chunk[i] = new Vector2(t[2 * (start + i)], t[2 * (start + i) + 1]);
+                    latLon.SetData(chunk, 0, start, count);
+                }, count * 8 / 1048576.0);
+            }
             ownsTables = tables == null;
             if (ownsTables)
             {
-                water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
-                water.SetData(b.Water ?? new float[1]);
-                heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
-                heff.SetData(b.HEff ?? new float[1]);
-                column = RdfGridGpu.ColumnBuffer(b);
-                columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
-                columnCells = RdfGridGpu.ColumnCellsBuffer(b);
+                stage("regime.tables", () =>
+                {
+                    water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
+                    water.SetData(b.Water ?? new float[1]);
+                    heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
+                    heff.SetData(b.HEff ?? new float[1]);
+                    column = RdfGridGpu.ColumnBuffer(b);
+                    columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
+                    columnCells = RdfGridGpu.ColumnCellsBuffer(b);
+                }, 4.0 * ((b.Water != null ? b.Water.Length : 1) + (b.HEff != null ? b.HEff.Length : 1)) / 1048576.0);
             }
             else
             {
-                water = tables.WaterBuffer;
-                heff = tables.HEffBuffer;
-                column = tables.ColumnNodes;
-                columnAxes = tables.ColumnAxes;
-                columnCells = tables.ColumnCells;
+                stage("regime.tables", () =>
+                {
+                    water = tables.WaterBuffer;
+                    heff = tables.HEffBuffer;
+                    column = tables.ColumnNodes;
+                    columnAxes = tables.ColumnAxes;
+                    columnCells = tables.ColumnCells;
+                }, 0.0);
             }
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
@@ -268,16 +295,20 @@ namespace ReDefinition.Atmospheres.Regime
             compVec = RdfGridGpu.CompVectors(b);
             columnZ = b.Column.ZRows;
             columnTop = (float)b.Column.TopE;
-            for (int k = 0; k < RdfKeyframePlan.Held; k++)
+            for (int n = 0; n < RdfKeyframePlan.Held; n++)
             {
-                i1[k] = new ComputeBuffer(records ? (int)(I1Layout.KeyframeBytes() / 4) : 1, 4, ComputeBufferType.Raw);
-                packed[k] = new ComputeBuffer(L0Cube.Count, DensityField.Chain.FieldChainState.Bytes);
+                int k = n;
+                stage("regime.packed#" + k, () =>
+                {
+                    i1[k] = new ComputeBuffer(records ? (int)(I1Layout.KeyframeBytes() / 4) : 1, 4, ComputeBufferType.Raw);
+                    packed[k] = new ComputeBuffer(L0Cube.Count, DensityField.Chain.FieldChainState.Bytes);
+                }, ((double)L0Cube.Count * DensityField.Chain.FieldChainState.Bytes + (records ? I1Layout.KeyframeBytes() : 4)) / 1048576.0);
             }
-            Cells = new CellSteeringGpu(b.RadiusM, L0Cube.N);
+            stage("regime.cells", () => Cells = new CellSteeringGpu(b.RadiusM, L0Cube.N), 0.5);
         }
 
         // the keyframe's steered deep cells (P22 round 2; empty until UploadCells)
-        internal readonly CellSteeringGpu Cells;
+        internal CellSteeringGpu Cells { get; private set; }
 
         // the keyframe's packed alive cell list (GeneratorI1Host: only a pack that fits; the keyframe is refused otherwise)
         internal void UploadCells(CellSteeringPack p)
@@ -417,7 +448,8 @@ namespace ReDefinition.Atmospheres.Regime
                 if (packed[k] != null) packed[k].Release();
             }
             slot = latLon = water = heff = column = columnAxes = columnCells = null;
-            Cells.Dispose();
+            // GF-BIND: a staged start released before its last step has no cells yet
+            if (Cells != null) Cells.Dispose();
             cb.Release();
         }
     }

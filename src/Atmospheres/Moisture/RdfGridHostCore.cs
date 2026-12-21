@@ -76,18 +76,29 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // The step to dispatch for w (Kind None or WaitPack: nothing). A raster step with UploadPack has TcFloats / StagingFloats filled.
-        internal RdfGridStep Next(RdfSliceWork w)
+        // D-GF-49: maxMs the most the step may cost by its estimate (the host's pot); a larger step is not handed out (Deferred, before its
+        // pack is filled: the sequencer's Next is idempotent until Dispatched, so the same step comes again)
+        internal RdfGridStep Next(RdfSliceWork w, double maxMs = double.PositiveInfinity)
         {
             var none = new RdfGridStep();
+            Deferred = false;
             if (!w.Any) return none;
             long keyLattice = PackOf(w.KeyUt);
             if (KeyPackLattice != keyLattice) wantKey = keyLattice;
             Sequencer.Begin(w.KeyUt, w.Buffer);
             if (Sequencer.Complete) return none;
             RdfGridStep s = Sequencer.Next(packReady);
+            if (s.Kind != RdfGridStepKind.None && s.Kind != RdfGridStepKind.WaitPack && Sequencer.EstimateMs(s) > maxMs)
+            {
+                Deferred = true;
+                return none;
+            }
             if (s.Kind == RdfGridStepKind.Raster && s.UploadPack) FillUpload(s.RasterIndex);
             return s;
         }
+
+        // the last Next held its step back: it did not fit maxMs
+        internal bool Deferred { get; private set; }
 
         private bool PackReady(long index) { return HavePack(LatticeOfRaster(index)); }
 

@@ -46,12 +46,15 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
 
         private double ut, rate, frameRealS, budgetMs;
 
-        internal FieldChainFeed(ComputeShader compute, int n, double radiusM)
+        // stage (GF-BIND, the field host's staged start): the chain's targets and its kernels' warm-up go through stage(name, step, MB) in
+        // order instead of running here (null: at once); the feed is used only after every staged step ran
+        internal FieldChainFeed(ComputeShader compute, int n, double radiusM, Action<string, Action, double> stage = null)
         {
-            Gpu = new FieldChainGpu(compute, n);
+            if (stage == null) stage = (s, a, mb) => a();
+            Gpu = new FieldChainGpu(compute, n, stage);
             this.radiusM = radiusM;
             Clock = new FieldChainClock(RebakeTexelShare * (0.5 * Math.PI * radiusM / n) / PatternSpeedMaxMs);
-            Gpu.WarmUp();
+            stage("chain.warm_up", () => Gpu.WarmUp(), 0.0);
         }
 
         // the dispatches per frame and the rows of each at a budget (ms): the budget less the mix in dispatches of at most SliceMsCap
@@ -94,19 +97,34 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         }
 
         // Starts the bake of keyframes a (UT ta) and b (UT tb > ta) at the target clamped into the bracket. False (nothing started): the
-        // clamped UT is not past the newer front (the source is not ahead yet; a jump starts anyway).
+        // clamped UT is not the clock's pace span past the newer front (the source is not far enough ahead yet; a jump starts anyway).
         internal bool Start(ComputeBuffer a, ComputeBuffer b, int sourceN, double ta, double tb, double target)
         {
             double t = Math.Max(ta, Math.Min(tb, target));
-            if (Clock.HasFront && !Clock.ForceNext && !(t > Clock.NewerUt)) return false;
+            if (!Clock.CanStart(t)) return false;
             Gpu.Begin(a, b, sourceN, ta, tb, t, radiusM);
             BakesStarted++;
             return true;
         }
 
-        // The bake's bands within the budget, the swap when the clock allows it, the shown pair's mix
-        internal void Run()
+        // D-GF-49: the estimated GPU ms of the last Run (bake bands + the mix if it ran; the host books them in its pot), whether its mix
+        // ran, and the mixes held back for room (a row)
+        internal double SpentMsLastRun { get; private set; }
+        internal bool MixedLastRun { get; private set; }
+        internal long MixesHeld { get; private set; }
+        // GF-BUGS-4 check F1: the last Run held a weight-only mix back (the host sizes the chain's reserve from what it needed, not only from
+        // what it got: a starved chain would else shrink its own reserve)
+        internal bool MixHeldLastRun { get; private set; }
+        private int mixedSwaps = -1;
+
+        // The bake's bands within the budget, the swap when the clock allows it, the shown pair's mix. mixAllowed false (D-GF-49: the pot has
+        // no room for MixMs): a mix that only moves the weight waits; the first mix after a swap runs anyway (the shown front moves on,
+        // priority 1; the host books it, counted when beyond the pot)
+        internal void Run(bool mixAllowed = true)
         {
+            SpentMsLastRun = 0.0;
+            MixedLastRun = false;
+            MixHeldLastRun = false;
             if (Gpu.Baking)
             {
                 int rows = RowsFor(budgetMs), n = DispatchesFor(budgetMs);
@@ -115,6 +133,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                     if (!Gpu.Step(rows)) break;
                     Dispatches++;
                     LastDispatchMs = Math.Min(rows, Gpu.Size) * (double)Gpu.Size * NsPerTexel * 1e-6;
+                    SpentMsLastRun += LastDispatchMs;
                 }
             }
             if (Gpu.Done && Clock.CanSwap(Gpu.BakeUt))
@@ -124,7 +143,24 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 Clock.Swapped(Gpu.FrontUt, ut);
                 LastSwapLagS = ut - Gpu.FrontUt;
             }
-            if (Gpu.Ready) Gpu.Mix(Clock.W, MixStepW());
+            if (Gpu.Ready)
+            {
+                bool required = mixedSwaps != Gpu.Swaps;
+                if (!mixAllowed && !required)
+                {
+                    MixesHeld++;
+                    MixHeldLastRun = true;
+                    return;
+                }
+                long m0 = Gpu.Mixes;
+                Gpu.Mix(Clock.W, MixStepW());
+                if (Gpu.Mixes != m0)
+                {
+                    mixedSwaps = Gpu.Swaps;
+                    MixedLastRun = true;
+                    SpentMsLastRun += MixMs;
+                }
+            }
         }
 
         // [CLAUDE] D-GF-33: the shown pair is mixed again once it would move by this share of a level-0 texel of pattern motion
