@@ -3,7 +3,7 @@ using System.IO;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.C21
 {
     // The praecipitatio's pure parts: the 3D noise, the numbers the shader is fed with, the bounding cylinder and the places of the shaders.
     [TestClass]

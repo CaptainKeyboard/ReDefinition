@@ -8,7 +8,7 @@ using ReDefinition.Atmospheres.FieldQuery;
 using ReDefinition.Atmospheres.MarchLibrary;
 using ReDefinition.Atmospheres.Sites;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.CloudRender
 {
     // S0 P04d, carried item D3-P05 "MAP DECK DEFECT CARRIED" (P05-CHECK re-check F1): the CPU twin along the two map pixel rays (854, 479)
     // and (854, 480) of the s0-march scene, inside the closed Sc deck, at the map footprint (w_f 6.84 km). A CPU emulation of

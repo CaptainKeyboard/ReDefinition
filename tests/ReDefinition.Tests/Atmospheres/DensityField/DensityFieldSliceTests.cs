@@ -340,7 +340,8 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
 
         // ------------------------------------------------------------------ tiles (the FS5 N's, knob fs5form; the product field bakes none)
 
-        [TestMethod]
+        // Information only: guards the retired knob fs5form's tiles, not the product path; D-GF-89.
+        [TestMethod, TestCategory("Explore")]
         public void TheFs5TilesAreNormalisedPerChannel()
         {
             DensityFieldSlice f = Fs5Field;
@@ -603,7 +604,8 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         }
 
         // The FS5 N's anisotropic heap read (knob fs5form): one read near the footprint, two taps at grazing steps.
-        [TestMethod]
+        // Information only: guards the retired knob fs5form's heap read, not the product path; D-GF-89.
+        [TestMethod, TestCategory("Explore")]
         public void TheFs5HeapReadTakesTwoTapsAtGrazingSteps()
         {
             DensityFieldSlice f = Fs5Field;

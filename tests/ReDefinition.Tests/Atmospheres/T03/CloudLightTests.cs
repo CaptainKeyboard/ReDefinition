@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T03
 {
     // The pure parts of the cloud light (package T03): the droplets' phase function and its normalisation, the silver lining ratio, the tap layout of the
     // light march, the sun's colour through the air and the settings. The law of the sun's, the sky's and the ground's light

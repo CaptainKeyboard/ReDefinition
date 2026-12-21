@@ -31,7 +31,12 @@ The exit code is non-zero if any shard or half fails, crashes ("Test host proces
 line; a crash is reported as such. --filter or --smoke keeps a single run, whose exit code gets the same crash check. --halves A B (for
 checking the script) replaces the two default filter expressions of --serial.
 
- The dotnet SDK is .dotnet\\dotnet.exe in the user's profile where it
+The whole suite is the merge gate only: in Claude Code the hook .claude/hooks/run_time_limits.py blocks a run without --filter unless the
+command carries "# merge-gate" (main session), and a --filter must name whole classes (FullyQualifiedName~.<Class>.) or one test
+(~.<Class>.<Test>), at most 3 classes. Which classes cover which weather / atmosphere code, the categories and the slow tests:
+.local/work/s0/TEST-GUIDE.md (main checkout).
+
+The dotnet SDK is .dotnet\\dotnet.exe in the user's profile where it
 exists. The test project is relative to this script's worktree.
 """
 import argparse
@@ -52,13 +57,16 @@ DEFAULT_DOTNET = os.path.join(os.path.expanduser("~"), ".dotnet", "dotnet.exe")
 NO_DEPLOY = "-p:DeployToGameData=false"
 EXCLUDED = ("Docs", "Bench", "Explore", "Profile")
 
-# The shards of the default suite, longest first (the seconds are the summed trx durations of the Atmospheres half, 2026-12-18 16:48,
-# a run that shared the machine with a second suite). Each entry: (name, list of FullyQualifiedName~ fragments, OR-ed). A fragment is
-# ".Class." or ".Class.Method" or ".Namespace.", so it cannot catch a longer class name. Tests of one class that share a static fixture
-# stay in one shard, except GridRdfTests (550 s in one class in the solo run of 2026-12-18 18:39), whose step-doubling gate and float-twin
-# parity test get their own processes (each builds the shared raster cache again).
+# The shards of the default suite (the seconds are the summed trx durations of the Atmospheres half, 2026-12-18 16:48, a run that shared
+# the machine with a second suite; the order was longest first then). Since then: p20-regime builds its halved reference only on demand
+# (D-GF-87, about 30 s); densityfield-fs and densityfield-slice lost their fs5form tests to Explore (D-GF-89), no new figure; 31 files under
+# Atmospheres/ moved into ReDefinition.Tests.Atmospheres.<Folder> and run in atmospheres-rest instead of others (2026-12-21).
+# Each entry: (name, list of FullyQualifiedName~ fragments, OR-ed). A fragment is ".Class." or ".Class.Method" or ".Namespace.", so it
+# cannot catch a longer class name. Tests of one class that share a static fixture stay in one shard, except GridRdfTests (550 s in one
+# class in the solo run of 2026-12-18 18:39), whose step-doubling gate and float-twin parity test get their own processes (each builds the
+# shared raster cache again).
 SHARDS = (
-    ("p20-regime", [".P20RegimeTests."]),                                                                   # 383 s, one fixture
+    ("p20-regime", [".P20RegimeTests."]),                                                                   # 383 s on 12-18; ~30 s since D-GF-87
     ("grid-stepdoubling", [".GridRdfTests.TheGriddedStepDoublingErrorIsWithinAQuarterTexelOn10000ArrivalsPerLevel"]),  # 235 s
     ("p18-skeleton", [".P18SkeletonTests."]),                                                              # 294 s
     ("densityfield-slice", [".DensityFieldSliceTests.", ".FarShareRangeTests.", ".FieldLightTests."]),     # ~210 s

@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T04
 {
     // CONSIST: the cloud shadow reads the macro shape as the pass does: the type's LIFT (with the top's closure) lowers the map by its share of the layer's headroom, in the CPU twin
     // (CloudShadowShapeNoise) and in the shader (ReDefinitionAtmospheresCloudShadow.shader: cov -= _CsParams2.z * lift * (coverage + 0.5 amount + 0.5 edge)), both on the same type table.

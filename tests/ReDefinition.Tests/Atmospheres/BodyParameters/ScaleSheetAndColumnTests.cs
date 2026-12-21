@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.BodyParameters;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.BodyParameters
 {
     // S0 package P01: the scale sheet, the reference column A3, the deck level H-geo, the extinction scale and the weather definition part.
     // Expected numbers: DECISIONS D9-WP2 (home body at s_v 3.0) and .local/work/p1/WP2-REST.md 1.2 / 1.3 (A3 table). Those tables were

@@ -7,7 +7,7 @@ using ReDefinition.Atmospheres;
 using ReDefinition.Core;
 using ReDefinition.Tests.Atmospheres.C25;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T13
 {
     // The height build off the main thread (K-T2 start 42: 440 to 519 ms on the main thread). The maps of the job, of the one-shot driver and of
     // the build as it was before the job (a copy of that code below) are the same bytes; the main thread's share is small even when the worker is

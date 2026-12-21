@@ -5,7 +5,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using ReDefinition.Tests.Atmospheres.T10;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T09
 {
     // A measurement run for the concept VON-NULL (PRUEFPROTOKOLL 601): the extinction of the shipped cumulus layer's form types as a 3D block (the CPU twin of the cloud shadow:
     // the cloud field's read, the body on the bulge noise's rank, the type's profile), written as raw float32 (x, y, z) per metre, so that the existing form code stands on the

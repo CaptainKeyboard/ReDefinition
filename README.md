@@ -188,7 +188,7 @@ example mod to start from:
 
 ```
 dotnet build ReDefinition.sln
-dotnet test tests/ReDefinition.Tests
+python tools/dotnet_test.py --filter "FullyQualifiedName~.<TestClass>."
 ```
 
 The shaders, the proxy and the release package:

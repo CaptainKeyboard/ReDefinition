@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T04
 {
     // The shape noise in the cloud shadow's CPU twin (E40 FL-FIX): the shadow of a cell field has cells, the switch off or a missing volume leaves the map's threshold alone, and
     // the share the shadow reads is the shape model's (the shader's NoiseShareNear is compared with it in the weather player, series e40-ff).

@@ -414,6 +414,28 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.IsFalse(host.Step(WorldPose(cam, place.RadiusM, place.Up, 0.0)).HistoryValid, "a reset starts a fresh history");
         }
 
+        // gf-pkg-5 item 4: the lever's 4 x 4 slot order visits every slot once per 16 frames and each 2 x 2 quarter once per 4.
+        // D-GF-80 (OWNER): cell 4 is the product default (was cell 3 until the SAV-1 measurements); cell 3 is the compare switch, whose
+        // 9-slot order TheCellThreeCompareSwitchKeepsFieldScenesOrder pins. (Moved here from S0Series.BatchTests, TEST-AUDIT R6.)
+        [TestMethod]
+        public void TheSparseCellVisitsEverySlot()
+        {
+            var seen = new System.Collections.Generic.HashSet<int>();
+            for (int i = 0; i < 16; i++) Assert.IsTrue(seen.Add(FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell)), "slot repeated at " + i);
+            for (int g = 0; g < 4; g++)
+            {
+                var quarters = new System.Collections.Generic.HashSet<int>();
+                for (int i = 4 * g; i < 4 * g + 4; i++)
+                {
+                    int s = FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell);
+                    quarters.Add((s % 4) / 2 + 2 * ((s / 4) / 2));
+                }
+                Assert.AreEqual(4, quarters.Count, "frames " + 4 * g + ".." + (4 * g + 3));
+            }
+            Assert.IsTrue(FieldHostFrame.SparseRaysDefault);
+            Assert.AreEqual(FieldHostFrame.SparseCell, FieldHostFrame.ActiveCell, "default: the product's cell 4");
+        }
+
         // D-GF-80: cell 3 (the pre-D-GF-80 product) stays a compare switch (SparseRays off) with FieldScene's 3 x 3 slot order
         [TestMethod]
         public void TheCellThreeCompareSwitchKeepsFieldScenesOrder()

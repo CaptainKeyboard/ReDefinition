@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T02
 {
     // The bulge detail keys (package PUFF, cloud.bulge.*): neutral at their defaults, and the CPU twin of the keys that act on the erosion detail.
     [TestClass]

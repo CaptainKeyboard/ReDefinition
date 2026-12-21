@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T12
 {
     // The CPU parts of the edge-adaptive resolution (package T12): the block classification, the mask's dilation and persistence, the step band,
     // the cut detector of the driver and the switches' defaults. The probe-camera policy and the shaders are measured in the weather player.

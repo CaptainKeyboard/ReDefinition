@@ -6,7 +6,8 @@ namespace ReDefinition.Tests.Atmospheres.Units
 {
     // BUILD B2.4 (AKTUELLER-PLAN H): the pattern is a function of the seed, the time and the flow's history only, so a save holds nothing of
     // it: a second instance fed the same history (as after a load, the generator's past rendered again) gives the same picture.
-    [TestClass]
+    // Study: src/Atmospheres/Units is not used by product code; D-GF-89.
+    [TestClass, TestCategory("Explore")]
     public class PlanetPatternTests
     {
         private static void Feed(PlanetPattern p, long first, long last, int w, int h)

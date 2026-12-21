@@ -234,29 +234,6 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
         }
 
-        // gf-pkg-5 item 4: the lever's 4 x 4 slot order visits every slot once per 16 frames and each 2 x 2 quarter once per 4; the default
-        // cell keeps its 9-slot order
-        [TestMethod]
-        public void TheSparseCellVisitsEverySlot()
-        {
-            var seen = new HashSet<int>();
-            for (int i = 0; i < 16; i++) Assert.IsTrue(seen.Add(FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell)), "slot repeated at " + i);
-            for (int g = 0; g < 4; g++)
-            {
-                var quarters = new HashSet<int>();
-                for (int i = 4 * g; i < 4 * g + 4; i++)
-                {
-                    int s = FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell);
-                    quarters.Add((s % 4) / 2 + 2 * ((s / 4) / 2));
-                }
-                Assert.AreEqual(4, quarters.Count, "frames " + 4 * g + ".." + (4 * g + 3));
-            }
-            for (int i = 0; i < 9; i++) Assert.AreEqual(FieldHostFrame.SlotOrder[i], FieldHostFrame.SlotOf(i, FieldHostFrame.Cell));
-            // D-GF-80 (OWNER): cell 4 is the product default (was cell 3 until the SAV-1 measurements); cell 3 is the compare switch
-            Assert.IsTrue(FieldHostFrame.SparseRaysDefault);
-            Assert.AreEqual(FieldHostFrame.SparseCell, FieldHostFrame.ActiveCell, "default: the product's cell 4");
-        }
-
         // SAV-1 item 0 (a) / (b): the sav0 start: the non-field cells (host off) before the weather, then field.i1_wait and the overcast
         // force, then per kill-rule pose (re-check R1: low_above joins) the product, cell 3 and cell 4 with the pot idle, with the product's
         // lane setting, its own window and the work rows; inside the hard end with >= 30 s margin

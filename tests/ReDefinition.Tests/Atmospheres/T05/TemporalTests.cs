@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T05
 {
     // The CPU parts of the temporal reconstruction (package T05): the sampling order and the reprojection maths that the shader repeats.
     [TestClass]

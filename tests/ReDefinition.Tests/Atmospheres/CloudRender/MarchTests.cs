@@ -6,7 +6,7 @@ using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.MarchLibrary;
 using ReDefinition.Atmospheres.Sites;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.CloudRender
 {
     // S0 package P05 (P4-v4 WP1 frame core, step allocator, R28 MV by contribution, 3.3 FT3 geometry): CPU parts and float twins of
     // CloudMarch.cginc / ReDefinitionAtmospheresComposite.shader. The GPU measurements are the player scene s0-march's.
