@@ -214,7 +214,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 if (!generatorPrep.IsCompleted) return;
                 // GF-BUGS-4 check F8: the constructor is start work too; not in a tick whose start budget another start already spent
-                if (startRanThisTick && pot.StartBudgetMs() <= 0.0) return;
+                if (startRanThisTick && pot.StartBudgetMs(StartFloorMs()) <= 0.0) return;
                 generatorTried = true;
                 System.Threading.Tasks.Task<GeneratorPrep> prepTask = generatorPrep;
                 generatorPrep = null;
@@ -378,6 +378,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
             p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather);
             p.Skeletons = GeneratorI1Host.PrepareSkeletons(p.Body);
+            // GF-REBIND check F6: the cell steering's static tables here on the pool thread, not in the main thread's regime.cells step
+            CellSteering.WarmUp();
             return p;
         }
 
@@ -430,6 +432,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             Running = false;
             pendingBody = next;
             BodyRebinds++;
+            // D-GF-64 (4): the rebind's starts may take the floor until the last of them ends (RebindStartFloor)
+            RebindFloor.Begin(PotClockS());
             phase = Phase.Idle;
             Say("on, rebinding to " + next.bodyName);
         }
@@ -749,6 +753,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private System.Threading.Tasks.Task<FieldTerrainChain> terrainBuild;
         private Texture terrainTex;
         private bool terrainFailed;
+        // D-GF-64 (4): the bound body has no terrain raster (the flat field; no terrain upload belongs to the rebind's start)
+        private bool terrainNone;
         internal static string TerrainChainStatus { get; private set; } = "off";
         internal static float LiftMaxM { get; private set; }
         // D-GF-28: the front's types' offset spread S (m; a row since D-GF-30)
@@ -765,8 +771,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (raster == null || raster.Heights == null || raster.HEff == null)
                 {
                     TerrainChainStatus = "no raster (flat field)";
+                    terrainNone = true;
                     return;
                 }
+                terrainNone = false;
                 int n = chain.Gpu.N;
                 float[] h = raster.Heights, he = raster.HEff;
                 bool ocean = raster.Ocean;
@@ -815,9 +823,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void RunTerrainStart()
         {
             if (terrainStart == null || chain == null || field == null) return;
+            double spent;
             try
             {
-                RunStart(terrainStart);
+                spent = RunStart(terrainStart);
             }
             catch (Exception e)
             {
@@ -827,6 +836,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 return;
             }
             if (!terrainStart.Done) return;
+            // D-GF-64 (4): the terrain chain's bind (17.5 ms main thread in k20b 035855) in a tick of its own, not on top of the last upload
+            // range (a rebind's floor frame would carry both)
+            if (spent > 0.0) return;
             terrainStart = null;
             terrainKeep.Clear();
             terrainTex = terrainReady;
@@ -904,6 +916,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             terrainBuild = null;
             terrainFailed = false;
+            terrainNone = false;
             DropTerrainStart();
             if (terrainTex != null) UnityEngine.Object.Destroy(terrainTex);
             terrainTex = null;
@@ -1675,6 +1688,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 TickPartMaxMs[3] = Math.Max(TickPartMaxMs[3], tChain - tChart + (tChainStart - tStep));
             }
             else TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
+            if (enabled) TickRebindFloor();
             StartSteps.EndTick();
             BufferAttached = renderer != null && renderer.Attached;
             // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
@@ -1710,6 +1724,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 StopGenerator();
                 generatorTried = false;
                 generatorPrep = null;
+                // D-GF-64 (4): switched on again the bind is no rebind (no floor)
+                RebindFloor.Abandon();
                 // GF-BIND: a bind in progress starts again from its first step when switched on
                 bindStart = null;
                 if (renderer != null)
@@ -1960,9 +1976,37 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             // GF-BUGS-4 split check F1: StagedStart.RunInTick judges "a start ran this tick" by Progress (Next stands still while a divisible
             // upload is part done)
-            double spent = StagedStart.RunInTick(s, pot.StartBudgetMs(), StartSteps, ref startRanThisTick);
+            // D-GF-64 (4): under the rebind's floor the plain steps are estimated at their measured runs (StagedStart.RunFrame measured)
+            double floor = StartFloorMs();
+            double spent = StagedStart.RunInTick(s, pot.StartBudgetMs(floor), StartSteps, ref startRanThisTick, floor > 0.0);
             pot.NoteStart(spent);
             return spent;
+        }
+
+        // D-GF-64 (4) THE REBIND'S START FLOOR (RebindStartFloor): from a rebind until its last start ends, the starts may take FloorMs per
+        // frame regardless of the view's headroom (not in a body's first load: its 45 fps allowance stays). Rows S0Probe host_rebind_*
+        internal static readonly RebindStartFloor RebindFloor = new RebindStartFloor();
+
+        private double StartFloorMs() { return RebindFloor.FloorFor(PotClockS(), pot.FirstLoad); }
+
+        // the tick's end: the rebind's start frame recorded, and the floor closed once every start of the rebind ended (the bind, the
+        // generator's start, the chain's start, the terrain chain's upload - or each one's refusal or failure)
+        private void TickRebindFloor()
+        {
+            if (!RebindFloor.Open) return;
+            double now = PotClockS();
+            RebindFloor.Tick(pot.StartSpent, pot.FrameHeadroomMs, RebindFloor.FloorFor(now, pot.FirstLoad), now);
+            if (RebindStartsDone()) RebindFloor.End(now);
+        }
+
+        private bool RebindStartsDone()
+        {
+            if (phase != Phase.Running || bindStart != null || generatorStart != null || generatorPrep != null || chainStart != null
+                || terrainStart != null || terrainBuild != null)
+                return false;
+            if (generator == null) return generatorTried;
+            if (chain == null) return chainTried;
+            return terrainTex != null || terrainFailed || terrainNone;
         }
 
         // start work outside a StagedStart's steps (the generator's constructor, the bind's finish, the terrain chain's bind after its
@@ -2009,9 +2053,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     renderer.BindSteps(bindStart, field, place, noise, ceiling);
                 });
             }
+            double spent;
             try
             {
-                RunStart(bindStart);
+                spent = RunStart(bindStart);
             }
             catch (Exception e)
             {
@@ -2022,6 +2067,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 return;
             }
             if (!bindStart.Done) return;
+            // D-GF-64 (4): the bind's finish (0.9 ms in k20b 035855) in a tick of its own, not on top of a floor frame's last steps
+            if (spent > 0.0) return;
             bindStart = null;
             long f0 = System.Diagnostics.Stopwatch.GetTimestamp();
             FinishBind(bindPlace);
@@ -2058,6 +2105,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void Fail(string why)
         {
             phase = Phase.Failed;
+            RebindFloor.Abandon();
             Unhook();
             StopInput();
             StopGenerator();
