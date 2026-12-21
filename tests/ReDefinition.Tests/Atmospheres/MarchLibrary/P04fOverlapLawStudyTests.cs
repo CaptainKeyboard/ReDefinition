@@ -14,7 +14,8 @@ namespace ReDefinition.Tests
     // Checked here in float (x64 JIT): D3-P02's exact limit (1) (resolved field, also with media) bit for bit against the plain
     // multiplicative march; limit (2) restated for q (one layer of constant cover entering at once: q = 1 - c at its first step, 1 after)
     // bit for bit against B1; the furnace (omega0 = omega_media = 1, J = L0) on broken fields.
-    [TestClass]
+    // Study: guards a study copy the product does not run; D-GF-89.
+    [TestClass, TestCategory("Explore")]
     public class P04fOverlapLawStudyTests
     {
         internal struct StudyState

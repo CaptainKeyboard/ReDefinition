@@ -6,7 +6,8 @@ using ReDefinition.Atmospheres;
 namespace ReDefinition.Tests.Atmospheres.Units
 {
     // AKTUELLER-PLAN H2, L4: the seamless field: the same value whichever region asks, unit variance, no repeat.
-    [TestClass]
+    // Study: src/Atmospheres/Units is not used by product code; D-GF-89.
+    [TestClass, TestCategory("Explore")]
     public class CoherentFieldTests
     {
         [TestMethod]

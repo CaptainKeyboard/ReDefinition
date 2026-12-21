@@ -125,7 +125,8 @@ namespace ReDefinition.Tests
         }
     }
 
-    [TestClass]
+    // Study: guards the P04d design study's closed form, not product code; D-GF-89.
+    [TestClass, TestCategory("Explore")]
     public class FarColumnMassTests
     {
         [TestMethod]

@@ -407,7 +407,8 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         // is ~0.01-0.02 (15.8 m x the texture slope 6e-4 / m + the window's slope); a WRAP shows as a jump of O(1): at a point with ONE
         // live spatial vertex the renormalisation lifts its weight back to 1 whatever its window, so the reset of its displacement u tau
         // (9.5 km) is seen. Sharp falloff (the product's FS14 phase C weights) vs plain barycentric weights (Heitz and Neyret 2018).
-        [TestMethod]
+        // Information only (prints numbers, no assert); D-GF-89.
+        [TestMethod, TestCategory("Explore")]
         public void TheFlowWrapIsHiddenOnlyWhereSeveralVerticesAreLive()
         {
             int m = KerbinM;

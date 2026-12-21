@@ -10,7 +10,8 @@ namespace ReDefinition.Tests.Atmospheres.Units
     [TestClass]
     public class CoverHistoryTests
     {
-        [TestMethod]
+        // Study: src/Atmospheres/Units is not used by product code; D-GF-89.
+        [TestMethod, TestCategory("Explore")]
         public void TheMeanIsTheMeanOfTheLast49Slots()
         {
             var h = new CoverHistory(4, 2, 4.0);   // a slot is one second
