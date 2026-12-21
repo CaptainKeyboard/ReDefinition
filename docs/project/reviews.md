@@ -5,7 +5,7 @@
 After every workstream:
 
 1. The change against its research: does the code do what the sources say?
-2. A clean build, the unit tests (`dotnet test tests/ReDefinition.Tests`), the check
+2. A clean build, the unit tests (`python tools/dotnet_test.py`), the check
    scripts in Windows PowerShell 5.1 and PowerShell 7, and -- for the proxy -- the
    harness and `tools/checks/audit_ffx_fields.py`
    ([development/building-and-testing.md](../development/building-and-testing.md)).
