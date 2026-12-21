@@ -88,6 +88,9 @@ namespace ReDefinition.Atmospheres.TimeBase
         internal bool ClassChangeNeedsBlend;
 
         internal CutReason Cut;
+        // LOAD PATH (check F3): the cut carries a content change (SeedChanged, DefinitionChanged or SourceChanged was raised for it), even
+        // where a more specific reason (Revert, GameLoaded, SceneLoaded) is the one Cut names
+        internal bool ContentChanged;
         internal long CutCounter;
         // the GameLoaded and Revert cuts so far (a game-state reset: rev 4 C.1 initial events); a consumer that misses the cut's own frame
         // still sees the reset by the count (AUDIT 2026-12-21 H4)

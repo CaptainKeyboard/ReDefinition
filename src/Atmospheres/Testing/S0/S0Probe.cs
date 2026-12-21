@@ -746,11 +746,13 @@ namespace ReDefinition.Atmospheres
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
-            double t0 = Elapsed;
+            double t0 = Elapsed, pot0 = S0FieldHost.PotClockS();
+            int fronts0 = S0FieldHost.GeneratorFronts;
             // GF2: its own bound (S0Cells.FieldI1FirstWaitSeconds; field.overcast keeps FieldI1WaitSeconds)
             foreach (ProbeWait w in scenes.WaitFor(GeneratorWeatherShown, S0Cells.FieldI1FirstWaitSeconds - 15.0)) yield return w;
             Emit(p + "reached", scenes.Waited);
             Emit(p + "wait_s", Elapsed - t0);
+            GeneratorFrontRows(p, pot0, fronts0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
@@ -774,6 +776,18 @@ namespace ReDefinition.Atmospheres
         private static bool GeneratorWeatherShown()
         {
             return S0FieldHost.WeatherSource == WeatherStateSource.Generator && !S0FieldHost.ChainShowsWarpTier && !S0FieldHost.ChainFading;
+        }
+
+        // LOAD PATH check F6: the waits that end on GeneratorWeatherShown include the stand-in's pot share and the fade, so they are not
+        // like-for-like with the series before (k20 132021, k20b 123105); generator_front_s is the catch-up itself: from the wait's start to
+        // the generator's first own front swapped in after it (NaN: it landed before the wait or not at all)
+        private void GeneratorFrontRows(string p, double pot0, int fronts0)
+        {
+            bool landed = S0FieldHost.GeneratorFronts > fronts0;
+            Emit(p + "generator_front_s", landed ? S0FieldHost.GeneratorFrontS - pot0 : double.NaN);
+            Emit(p + "generator_fronts", S0FieldHost.GeneratorFronts - fronts0);
+            Emit(p + "wait_includes_standin_and_fade", true);
+            Emit(p + "standin_fronts", S0FieldHost.StandInFronts);
         }
 
         internal void VramRows(string p)
@@ -817,7 +831,8 @@ namespace ReDefinition.Atmospheres
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
-            double t0 = Elapsed;
+            double t0 = Elapsed, pot0 = S0FieldHost.PotClockS();
+            int fronts0 = S0FieldHost.GeneratorFronts;
             // GF1 (D-GF-1 F6): one force over every test place, solved once, never re-centred (StubPlace its centre)
             S0FieldHost.OvercastPlaces = S0Follow.ForcePlaces();
             S0FieldHost.ForceOvercast = true;
@@ -828,6 +843,7 @@ namespace ReDefinition.Atmospheres
             bool reached = scenes.Waited;
             Emit(p + "reached", reached);
             Emit(p + "wait_s", Elapsed - t0);
+            GeneratorFrontRows(p, pot0, fronts0);
             Row(p + "force_status", S0FieldHost.OvercastStatus ?? "");
             Emit(p + "force_applied", S0FieldHost.OvercastApplied);
             Emit(p + "force_reachable", S0FieldHost.OvercastReachable);
@@ -1340,8 +1356,44 @@ namespace ReDefinition.Atmospheres
                 int frames = 0;
                 foreach (G0Window w in windows) frames += w.SegmentFrames(kk);
                 Emit(prefix + "seg." + name + ".frames", frames);
+                // LOAD PATH (flight_20km tail; check F1): the per-frame spread of each segment (the _hw rows are batch-mean half-widths: a
+                // drift over the window, not a frame's spike)
+                PerFrameRows(prefix + "seg." + name, windows, g => g.Segments != null && kk < g.Segments.Length ? g.Segments[kk] : double.NaN);
             }
             Summary(prefix + "seg.total", Pool(windows, w => w.SegmentSpanBatches()));
+            PerFrameRows(prefix + "seg.total", windows, g => g.SegmentSpanMs);
+            // the frame's own per-frame spread: real frame, main thread, physics, and the GPU's present to present
+            PerFrameRows(prefix + "frame", windows, null, f => f.FrameMs);
+            PerFrameRows(prefix + "main", windows, null, f => f.MainMs);
+            PerFrameRows(prefix + "physics", windows, null, f => f.PhysicsMs);
+            PerFrameRows(prefix + "gpu_present", windows, g => g.PresentToPresentMs);
+        }
+
+        // p50 / p95 / p99 / max over every frame of the windows (GPU samples by gpu, else frame samples by frame; NaN values left out)
+        private void PerFrameRows(string q, List<G0Window> windows, Func<G0GpuSample, double> gpu, Func<G0FrameSample, double> frame = null)
+        {
+            var v = new List<double>();
+            foreach (G0Window w in windows)
+            {
+                if (gpu != null && w.Gpu != null)
+                    foreach (G0GpuSample g in w.Gpu)
+                    {
+                        double x = gpu(g);
+                        if (!double.IsNaN(x)) v.Add(x);
+                    }
+                if (frame != null && w.Frames != null)
+                    foreach (G0FrameSample f in w.Frames)
+                    {
+                        double x = frame(f);
+                        if (!double.IsNaN(x)) v.Add(x);
+                    }
+            }
+            if (v.Count == 0) return;
+            v.Sort();
+            Emit(q + ".p50_ms", v[Math.Min(v.Count - 1, (int)Math.Ceiling(0.50 * v.Count) - 1)]);
+            Emit(q + ".p95_ms", v[Math.Min(v.Count - 1, (int)Math.Ceiling(0.95 * v.Count) - 1)]);
+            Emit(q + ".p99_ms", v[Math.Min(v.Count - 1, (int)Math.Ceiling(0.99 * v.Count) - 1)]);
+            Emit(q + ".max_ms", v[v.Count - 1]);
         }
 
         private static double DrawnShare(List<G0Window> windows)

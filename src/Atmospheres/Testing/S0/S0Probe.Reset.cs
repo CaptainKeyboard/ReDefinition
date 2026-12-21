@@ -83,7 +83,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "revert.initial_builds", S0FieldHost.InitialBuilds - initials0);
             if (!seen) yield break;
             double tReset = S0FieldHost.ResetSeenAtS;
-            int bakes0 = S0FieldHost.ChainBakes;
+            int bakes0 = S0FieldHost.ChainBakes, fronts0 = S0FieldHost.GeneratorFronts;
             foreach (ProbeWait w in scenes.OnlyOurPod()) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             // the cold catch-up on screen: the first chain bake after the reset (its bracket needs the generator's keyframes at the new UT)
@@ -92,6 +92,7 @@ namespace ReDefinition.Atmospheres
                          S0Cells.ResetCatchUpWaitSeconds)) yield return w;
             double tCaught = S0FieldHost.PotClockS();
             Emit(p + "revert.caught_up", scenes.Waited);
+            GeneratorFrontRows(p + "revert.", tReset, fronts0);
             Emit(p + "revert.catch_up_s", tCaught - tReset);
             // the initial window (B_init, <= InitialRealS) and the whole catch-up; fps from the pot's frames over each window's seconds
             double initialEnd = System.Math.Min(tCaught, tReset + BackgroundGpuPot.InitialRealS);

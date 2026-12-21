@@ -35,6 +35,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return planetarium && sun;
         }
 
+        // check F5 (a): a rebind to another body that would wait for a running field build abandons it when it is a pre-warm build (the
+        // menu / KSC / editors built the home body ahead; the flight wants another body now); a build the flight itself started is waited
+        // for as before (S0BodyBinding Wait: a worker is never abandoned mid-build there)
+        internal static bool AbandonsBuild(bool prewarmBuild)
+        {
+            return prewarmBuild;
+        }
+
         // the coarse stand-in is wanted: the generator has no bracket at the weather UT, and the chain has no front, a jump pending, or
         // shows the warp tier's front
         internal static bool StandIn(bool generatorBrackets, bool chainHasFront, bool forceNext, bool showsTier)

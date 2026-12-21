@@ -28,6 +28,54 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.IsFalse(LoadPath.ThermalReady(false, false));
             Assert.IsFalse(LoadPath.ThermalReady(true, false), "a Planetarium without its Sun waits");
             Assert.IsTrue(LoadPath.ThermalReady(true, true));
+            // check F5 (a): a pre-warm build is abandoned for a rebind, a build the flight started is waited for
+            Assert.IsTrue(LoadPath.AbandonsBuild(true));
+            Assert.IsFalse(LoadPath.AbandonsBuild(false));
+        }
+
+        // check F3: a GameLoaded cut that also carries a content change (TimeRecord.ContentChanged) drops the keyframes
+        [TestMethod]
+        public void ALoadThatAlsoChangesTheContentDropsTheKeyframes()
+        {
+            double dk = WeatherLattice.Reference.KeyframeStep(0), ut = 1e6 + 0.3 * dk;
+            TimeRecord load = Rec(ut, CutReason.GameLoaded);
+            Assert.IsTrue(ReadyAt(ut).KeepsAcrossCut(load), "a plain load inside the bracket keeps");
+            load.ContentChanged = true;
+            Assert.IsFalse(ReadyAt(ut).KeepsAcrossCut(load), "the same load with a seed / definition / source change drops");
+        }
+
+        // check F2: where the pot holds no mix (B < MixMs) the fade still shows its course: a required mix whenever the weight moved by
+        // MaxFrameW since the last one, and at its end - ~1 / MaxFrameW mixes per fade, never a weight step above MaxFrameW + one frame's
+        [TestMethod]
+        public void WithoutRoomForMixesTheFadeStillMixesInStepsOfTheFrameCap()
+        {
+            var c = new FieldChainClock(MinWindowS, FieldChainClock.FieldFadeS);
+            double ut = 1000.0, dt = 1.0 / 60.0, target;
+            c.Frame(ut, 0.5, dt);
+            c.WantsBake(ut, 0.5, out target);
+            c.Swapped(target, ut);
+            // the first mix after the swap (required anyway) at w 0
+            double mixedW = c.W, maxStep = 0.0;
+            int mixes = 0, frames = 0;
+            Assert.IsFalse(FieldChainFeed.FadeMixDue(false, 0.5, 0.0), "no fade, no fade mix");
+            while (c.Fading && frames < 1000)
+            {
+                ut += dt;
+                c.Frame(ut, 0.5, dt);
+                frames++;
+                if (FieldChainFeed.FadeMixDue(c.Fading, c.W, mixedW))
+                {
+                    maxStep = Math.Max(maxStep, c.W - mixedW);
+                    mixedW = c.W;
+                    mixes++;
+                }
+                if (c.W >= 1.0 && mixedW >= 1.0) c.EndFade();
+            }
+            Console.WriteLine("fade frames " + frames + ", required mixes " + mixes + ", largest step " + maxStep.ToString("0.000"));
+            Assert.IsFalse(c.Fading, "the fade ends with its end mix");
+            Assert.AreEqual(1.0, mixedW, "the last mix is the front exactly");
+            Assert.IsTrue(mixes >= 15 && mixes <= 1.0 / FieldChainClock.MaxFrameW + 1, "about 1 / MaxFrameW mixes: " + mixes);
+            Assert.IsTrue(maxStep <= FieldChainClock.MaxFrameW + dt / FieldChainClock.FieldFadeS + 1e-9, "step " + maxStep);
         }
 
         [TestMethod]

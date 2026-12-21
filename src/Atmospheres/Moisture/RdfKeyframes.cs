@@ -28,7 +28,8 @@ namespace ReDefinition.Atmospheres.Moisture
     // - A keyframe is built in Slices slices of contiguous texels, one slice per frame (P2 4.1 / T2: ~4 ms split over >= 10 frames, <= 0.5 ms
     //   any frame; Slices 16 [CLAUDE], lever L-F2-5 raises it); it is READY only when every slice is done; no partial keyframe is ever read.
     // - W (warp tier, P21) builds nothing here unless I12 names a slower PrefetchClass (P10 2.2 "W -> Rn: the bracketing keyframes are
-    //   built as soon as FilteredRate's target drops"). A cut (I12 Cut != None) drops everything (nothing crosses a cut).
+    //   built as soon as FilteredRate's target drops"). A cut (I12 Cut != None) drops everything in Update(t); the generator keeps its
+    //   keyframes across a cut that changes no content and leaves the bracket local (KeepsAcrossCut, Update(t, true): LOAD PATH, D-GF-105).
     // - Buffers: Held = 3 (the bracket plus one ahead); a buffer is reused for a needed UT once its keyframe is outside the needed set.
     internal sealed class RdfKeyframePlan
     {
@@ -113,7 +114,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal bool KeepsAcrossCut(TimeRecord t)
         {
             if (t.Cut == CutReason.None) return true;
-            if (ChangesContent(t.Cut)) return false;
+            // check F3: a content change raised with a more specific reason (a load that also changes the seed) is its own flag
+            if (t.ContentChanged || ChangesContent(t.Cut)) return false;
             int n = LevelOf(t);
             if (n < 0 || n != level || double.IsNaN(lastNeed[0])) return false;
             double dk = Lattice.KeyframeStep(n);

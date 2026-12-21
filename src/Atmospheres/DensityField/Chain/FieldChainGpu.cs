@@ -440,6 +440,46 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Swaps++;
         }
 
+        // LOAD PATH (check F4): the finished bake becomes the newer front and the OLDER set takes a copy of the shown pair - the mix on
+        // screen - so a fade starts exactly from what is shown (not from the shown newer front, which differs at w < 1). The older set of
+        // the last pair is the one freed by the rotation, so no set is added. When older = newer (after a jump or a fade's end) the shown
+        // pair is the newer front and the plain rotation does it. Returns the copied bytes (the caller books them).
+        // Residual: the newer front's lift covers the bake and the shown newer front; the copied mix may hold the last older front's clouds
+        // above it where they were higher (fading out within the fade)
+        internal long SwapFromShown()
+        {
+            if (!Done) throw new InvalidOperationException("no finished bake");
+            if (newer < 0 || older == newer)
+            {
+                Swap(false);
+                return 0L;
+            }
+            int keep = older;
+            Graphics.CopyTexture(coverShown, cover[keep]);
+            Graphics.CopyTexture(heightShown, height[keep]);
+            double shownUt = OlderUt + (FrontUt - OlderUt) * (double.IsNaN(MixW) ? 1.0 : MixW);
+            older = keep;
+            newer = back;
+            LiftMaxM = doneLiftMax;
+            SpreadMaxM = doneSpreadMax;
+            OlderUt = shownUt;
+            FrontUt = bakeUt;
+            FrontAlpha = bakeBlend.x;
+            NewerBufferA = doneA;
+            NewerBufferB = doneB;
+            NewerKeyA = doneTa;
+            NewerKeyB = doneTb;
+            NewerBlend = bakeBlend;
+            NewerSourceN = bakeN;
+            doneA = doneB = null;
+            Done = false;
+            Swaps++;
+            return ShownBytes;
+        }
+
+        // the shown pair's two RGBAHalf arrays with their mips (the copy of SwapFromShown)
+        internal long ShownBytes { get { return 2L * 6 * Size * Size * 8 * 4 / 3; } }
+
         // LOAD PATH: a fade's end (FieldChainClock.EndFade): the older front becomes the newer one (the jump's state, older = newer), so the
         // next bake may take the freed set. When the last mix was the newer front exactly (w 1, not from clear) the shown pair stays as it is
         internal void Collapse()

@@ -342,6 +342,10 @@ namespace ReDefinition.Atmospheres
                 Cell("lp.flight", S0CellKind.LoadFlight, null, "load-path", 2.0, "the flight entry's rows (no wait)"),
                 Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
                     "place + (the host draws already: returns at once; else as k20)"),
+                // check F1: the clear flight_20km's own frame tail (k20 132021: p50 15.8, p95 20.1-20.6 ms in the proxy's blocks), with the
+                // per-frame segment / main / physics / GPU p50-p99 rows (S0Probe.PerFrameRows) that say which pass carries it
+                Cell("pose.flight_20km", S0CellKind.PoseSegments, "flight_20km", "load-path", PlaceSeconds + ViewSettleSeconds + SegmentSecondsAt(48.0) + PictureSeconds,
+                    "place + settle + 1 000 frames at >= 48 fps + a picture"),
                 Cell("lp.standin", S0CellKind.LoadStandIn, "flight_3km", "load-path", LoadStandInSeconds,
                     "place + settle + the cold restart + the stand-in front and the generator front (<= " + LoadEventWaitSeconds + " s each) + 2 pictures"),
                 Cell("lp.quickload", S0CellKind.LoadQuickload, "flight_3km", "load-path", LoadQuickloadSeconds,

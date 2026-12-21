@@ -664,6 +664,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // keyframes and the tier's states and forces the chain's next front (a cold catch-up as after a cut that kept nothing)
         internal static volatile bool ColdRestartWanted;
         internal static int ColdRestarts { get; private set; }
+        // check F5 (a): the field build's generation (a build abandoned by a rebind publishes nothing), whether the running build is a
+        // pre-warm build, and the builds abandoned so far (a row)
+        private volatile int buildGeneration;
+        private bool buildPrewarm;
+        internal static int AbandonedBuilds { get; private set; }
+        // check F6: the generator's own fronts swapped in (count, pot clock of the last); check F2: fade mixes run beyond the pot
+        internal static int GeneratorFronts { get; private set; }
+        internal static double GeneratorFrontS { get; private set; } = double.NaN;
+        internal static long FadeStepMixes { get; private set; }
 
         private void NoteSceneEntry(GameScenes scene)
         {
@@ -921,7 +930,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     newerSrcB = chainSrcB;
                     // LOAD PATH: a tier front outside class W is the coarse stand-in's
                     if (chainSrcTier && t.RateClass != RateClass.W) StandInFronts++;
+                    // check F6: a front of the generator's own keyframes landed (the catch-up's end, before its fade)
+                    if (!chainSrcTier)
+                    {
+                        GeneratorFronts++;
+                        GeneratorFrontS = PotClockS();
+                    }
                 }
+                FadeStepMixes = chain.FadeStepMixes;
                 // LOAD PATH: the chain's fades (FieldChainClock)
                 ChainFades = chain.Clock.Fades;
                 ChainFading = chain.Clock.Fading;
@@ -2071,6 +2087,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (phase != Phase.Idle && home != null)
             {
                 S0BodyBinding.Step bs = S0BodyBinding.Next(active != null, home, active, active != null && active.atmosphere, phase == Phase.Building && !workerDone);
+                // LOAD PATH (check F5 a): a PRE-WARM build (menu / KSC / editors) of another body is abandoned at once rather than waited for
+                // (up to its 40-46 s); it ends on its thread and publishes nothing (StartWorker's generation)
+                if (bs == S0BodyBinding.Step.Wait && LoadPath.AbandonsBuild(buildPrewarm))
+                {
+                    AbandonedBuilds++;
+                    AtmospheresLog.Say("S0 field host: the pre-warm build of " + home.bodyName + " is abandoned for " + active.bodyName);
+                    buildGeneration++;
+                    workerDone = true;
+                    Rebind(active);
+                    return;
+                }
                 if (bs == S0BodyBinding.Step.Wait)
                 {
                     Say("on, rebinding to " + active.bodyName + " once the running field build of " + home.bodyName + " ends");
@@ -2148,6 +2175,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         Say("on, waiting for " + home.bodyName + "'s terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")");
                         return;
                     }
+                    buildPrewarm = role == LoadPath.HostScene.Prewarm;
                     if (gate == TerrainGateState.GoWithoutSurface) StartWorker(surfaceProfile, 0UL, null);
                     else StartWorker(surfaceProfile, t.RasterHash, t.Raster);
                     phase = Phase.Building;
@@ -2181,12 +2209,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             string dir = CacheDir;
             workerDone = false;
             workerError = null;
+            // LOAD PATH (check F5 a): the build's generation; a build abandoned by a rebind (AbandonBuild) publishes nothing when it ends
+            int gen = ++buildGeneration;
             // D-GF-41: the generator's and the warp tier's lat/lon tables on pool threads now, off the main thread's generator start
             WarpTierGrid.Prewarm(L0Cube.N);
             WarpTierGrid.Prewarm(WarpTierGrid.DefaultN);
             RdfGrid.PrewarmNodeArrivalTable();
             worker = new Thread(() =>
             {
+                StubI1 myStub = null;
+                DensityFieldSlice myField = null;
                 try
                 {
                     // S0 P20 R3: the build's inputs in one record, the same steps as the tables warm-up (FieldBuildInputs: sheet, stub,
@@ -2198,10 +2230,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         SurfaceK = FieldBuildInputs.Values(surface), RasterHash = rasterHash,
                     };
                     ScaleSheet sheet = inputs.Sheet();
-                    stub = inputs.Stub(sheet);
-                    WeatherSource = stub.Source;
+                    myStub = inputs.Stub(sheet);
                     ulong hash = inputs.DefinitionHash();
-                    DefinitionHash = hash;
                     if (dir != null)
                     {
                         try
@@ -2218,34 +2248,53 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     // N5: the bakes' parallel loops at below-normal priority, one core left to the game
                     FieldParallel.SetBackground(true);
                     float[] cells;
-                    field = FieldTables.BuildProduct(stub, hash, dir, out cells, out note);
+                    myField = FieldTables.BuildProduct(myStub, hash, dir, out cells, out note);
                     // S0 P17 the terrain transform on P11's raster (FieldBuildInputs.Vertical: the vertical map, the stub's base offsets)
-                    field.Vertical = FieldBuildInputs.Vertical(field, stub, sheet, raster, radius);
-                    if (field.Vertical != null)
+                    myField.Vertical = FieldBuildInputs.Vertical(myField, myStub, sheet, raster, radius);
+                    if (myField.Vertical != null)
                     {
                         double share, landShare;
-                        field.Vertical.BaseInRock(0, field.Types[0].BaseM, out share, out landShare);
-                        AtmospheresLog.Say("S0 field host: vertical map " + field.Vertical.Note + ", H_b " + field.Vertical.BlendDepthM.ToString("0") +
+                        myField.Vertical.BaseInRock(0, myField.Types[0].BaseM, out share, out landShare);
+                        AtmospheresLog.Say("S0 field host: vertical map " + myField.Vertical.Note + ", H_b " + myField.Vertical.BlendDepthM.ToString("0") +
                                            " m; Cu base inside rock on " + (100.0 * landShare).ToString("0.0") + " % of the map's land texels");
                     }
+                    SpatioTemporalBlueNoise myNoise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
+                        SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
+                    double seconds = watch.Elapsed.TotalSeconds;
+                    if (gen != buildGeneration)
+                    {
+                        AtmospheresLog.Say("S0 field host: an abandoned field build ended after " + seconds.ToString("0.0") + " s (nothing published)");
+                        return;
+                    }
+                    // published only by the current build (the host reads them after workerDone)
+                    stub = myStub;
+                    WeatherSource = myStub.Source;
+                    DefinitionHash = hash;
+                    field = myField;
                     ceiling = cells;
                     TablesNote = note;
-                    noise = SpatioTemporalBlueNoise.Generate(SpatioTemporalBlueNoise.DefaultSize, SpatioTemporalBlueNoise.DefaultSlices,
-                        SpatioTemporalBlueNoise.DefaultSigmaS, SpatioTemporalBlueNoise.DefaultSigmaT, 1);
-                    BuildSeconds = watch.Elapsed.TotalSeconds;
-                    Built = new FieldBuild(inputs, field, noise, cells, stub, hash, note, BuildSeconds);
-                    AtmospheresLog.Say("S0 field host: field built in " + watch.Elapsed.TotalSeconds.ToString("0.0") + " s (tables: " + note
+                    noise = myNoise;
+                    BuildSeconds = seconds;
+                    Built = new FieldBuild(inputs, myField, myNoise, cells, myStub, hash, note, BuildSeconds);
+                    AtmospheresLog.Say("S0 field host: field built in " + seconds.ToString("0.0") + " s (tables: " + note
                                        + "; definition hash " + hash.ToString("x16") + "; weather input " + StubI1.Label + ", " + StubPlace.ViewDataLine + ")");
                 }
                 catch (Exception e)
                 {
-                    workerError = "the field build failed: " + e.GetType().Name + ": " + e.Message;
-                    field = null;
+                    if (gen == buildGeneration)
+                    {
+                        workerError = "the field build failed: " + e.GetType().Name + ": " + e.Message;
+                        field = null;
+                    }
                 }
                 finally
                 {
-                    FieldParallel.SetBackground(false);
-                    workerDone = true;
+                    // an abandoned build leaves the background mode and workerDone to the build that replaced it
+                    if (gen == buildGeneration)
+                    {
+                        FieldParallel.SetBackground(false);
+                        workerDone = true;
+                    }
                 }
             }) { IsBackground = true, Name = "ReDefinition S0 field build", Priority = System.Threading.ThreadPriority.BelowNormal };
             worker.Start();

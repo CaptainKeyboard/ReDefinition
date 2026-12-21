@@ -32,6 +32,9 @@ namespace ReDefinition.Atmospheres
         private IEnumerable<ProbeWait> LoadMenuCell(string p)
         {
             Row(p + "scene", HighLogic.LoadedScene.ToString());
+            // check F5 (b): what the main menu has of the game's objects (the host's preconditions: GameGlobals.Present, the thermal probe's
+            // Planetarium and its Sun, the home body)
+            MenuObjectRows(p + "at_start.");
             TerrainRasterModule.Hold = false;
             S0HostSwitch.Set(true);
             double t0 = S0FieldHost.PotClockS();
@@ -42,6 +45,7 @@ namespace ReDefinition.Atmospheres
                 frames.Add(Time.unscaledDeltaTime * 1000.0);
                 yield return ProbeWait.Frames(1);
             }
+            MenuObjectRows(p + "at_end.");
             Row(p + "host_status", S0FieldHost.Status ?? "");
             Row(p + "build_scene", S0FieldHost.BuildScene ?? "");
             Row(p + "bind_scene", S0FieldHost.BindScene ?? "");
@@ -160,7 +164,8 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             int fades0 = S0FieldHost.ChainFades, fronts0 = S0FieldHost.StandInFronts;
-            long standIn0 = S0FieldHost.StandInFrames;
+            long standIn0 = S0FieldHost.StandInFrames, fadeMixes0 = S0FieldHost.FadeStepMixes;
+            int genFronts0 = S0FieldHost.GeneratorFronts;
             double t0 = S0FieldHost.PotClockS();
             S0FieldHost.ColdRestartWanted = true;
             var frames = new List<double>();
@@ -200,6 +205,8 @@ namespace ReDefinition.Atmospheres
             }
             double tEnd = S0FieldHost.PotClockS();
             Emit(p + "detail_shown_s", detail);
+            GeneratorFrontRows(p, t0, genFronts0);
+            Emit(p + "fade_step_mixes", S0FieldHost.FadeStepMixes - fadeMixes0);
             Emit(p + "cold_restarts", S0FieldHost.ColdRestarts);
             Emit(p + "fades", S0FieldHost.ChainFades - fades0);
             Emit(p + "standin_fronts", S0FieldHost.StandInFronts - fronts0);
@@ -231,7 +238,8 @@ namespace ReDefinition.Atmospheres
             GamePersistence.SaveGame(save, QuickName, folder, SaveMode.OVERWRITE);
             yield return ProbeWait.Seconds(S0Cells.LoadQuickRunSeconds);
             int fades0 = S0FieldHost.ChainFades, kept0 = S0FieldHost.GeneratorCutsKept, dropped0 = S0FieldHost.GeneratorCutsDropped;
-            int fronts0 = S0FieldHost.StandInFronts;
+            int fronts0 = S0FieldHost.StandInFronts, genFronts0 = S0FieldHost.GeneratorFronts;
+            long fadeMixes0 = S0FieldHost.FadeStepMixes;
             double seen0 = S0FieldHost.ResetSeenAtS;
             world.StopHold();
             double tLoad = Time.realtimeSinceStartup;
@@ -284,6 +292,8 @@ namespace ReDefinition.Atmospheres
             double tEnd = S0FieldHost.PotClockS();
             Emit(p + "first_fade_s", firstFade);
             Emit(p + "caught_up_s", caught);
+            GeneratorFrontRows(p, tReset, genFronts0);
+            Emit(p + "fade_step_mixes", S0FieldHost.FadeStepMixes - fadeMixes0);
             Emit(p + "fades", S0FieldHost.ChainFades - fades0);
             Emit(p + "standin_fronts", S0FieldHost.StandInFronts - fronts0);
             Emit(p + "generator_cuts_kept", S0FieldHost.GeneratorCutsKept - kept0);
@@ -296,6 +306,14 @@ namespace ReDefinition.Atmospheres
             if (pot != null && !double.IsNaN(tReset)) PotRows(p, pot.WindowOf(tReset, tEnd));
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             foreach (ProbeWait w in Picture(p, double.IsNaN(caught) ? "catching_up" : "caught_up")) yield return w;
+        }
+
+        private void MenuObjectRows(string q)
+        {
+            Emit(q + "flight_globals", GameGlobals.Present);
+            Emit(q + "planetarium", Planetarium.fetch != null);
+            Emit(q + "sun", Planetarium.fetch != null && Planetarium.fetch.Sun != null);
+            Emit(q + "home_body", GameGlobals.HomeBody != null);
         }
 
         private static void DeleteQuicksave(string folder)
