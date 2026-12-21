@@ -1,10 +1,11 @@
-# 2026-12-21 renewed once on joint1-fix (GEN-1 item 1 rev 7 / 7b, GEN1-ITEM1-REV7.md), written by MOD_SNAPSHOT_WRITE=1. Every line moves
-# on purpose: the per-template compensation (C) and the envelope core alone at the mid / high levels, the 0.6 mask guard removed, the
-# cell-wide weight without M_b, the mask x X(lat) = c0 + c3, the orographic pair out of the cell closure; the pack header 11 -> 10 float4
-# and the template stride 10 -> 11 float4 (count 15572 -> 16324). Previous (joint1 7d4e83a6): skeleton 6012BC01B4A91658, pack
-# 8DC9E923B7120990, float_skeleton 7F7B6462FB1B1CB1, rdf_double 1526413A41D77135, regime 3E469333FF337BCA.
-skeleton EA947C1EE2C8D622 51600
-pack 22AD883D38E6AEDA 16324
-float_skeleton 3C73BA2FDD001EAD 14400
-rdf_double 5BDFB4E291BA1824 288
-regime 0AA86AF93ABEBC6D 8160
+# 2026-12-21 renewed on joint1-fix (GEN-1 item 1 rev 7 / 7b, GEN1-ITEM1-REV7.md), written by MOD_SNAPSHOT_WRITE=1. Every line moves on
+# purpose: the per-template compensation (C) and the envelope core alone at the mid / high levels, the 0.6 mask guard removed, the
+# cell-wide weight without M_b, the mask x X(lat) = c0 + c3, the orographic pair out of the cell closure, the orographic lift back on the
+# one level-1 wind (D-GF-76's wind without the line trough removed, GEN1-ITEM1-REV7-CHECK F1); the pack header 11 -> 10 float4 and the
+# template stride 10 -> 11 float4 (count 15572 -> 16324). Previous (joint1 7d4e83a6): skeleton 6012BC01B4A91658, pack 8DC9E923B7120990,
+# float_skeleton 7F7B6462FB1B1CB1, rdf_double 1526413A41D77135, regime 3E469333FF337BCA.
+skeleton 316BDD9A32E2A0D8 51600
+pack 09963DDF9D479A5A 16324
+float_skeleton C364A4410DB78D51 14400
+rdf_double BFF9BC94A2458EC8 288
+regime C06D77977838DD35 8160

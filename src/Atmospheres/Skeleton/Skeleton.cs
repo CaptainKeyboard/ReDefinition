@@ -160,8 +160,6 @@ namespace ReDefinition.Atmospheres.Skeleton
             // the caller's scratch (no allocation per call; P18 fix minor item)
             double[] ge = o.ScratchE, gn = o.ScratchN;
             double lap1 = 0.0;
-            // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
-            double troughE1 = 0.0, troughN1 = 0.0;
             CycloneTemplate[] t = snap.Templates;
             for (int i = 0; i < t.Length; i++)
             {
@@ -170,16 +168,14 @@ namespace ReDefinition.Atmospheres.Skeleton
                 CycloneTemplates.Evaluate(t[i], sinLat, cosLat, latRad, lonRad, zL, zM, zH, warpTier, ref to);
                 for (int k = 1; k < 4; k++)
                 {
-                    double p, de, dn, lap, te, tn;
+                    double p, de, dn, lap;
                     double shift = CycloneLevelTilt(k) * t[i].L;
-                    if (!CycloneTemplates.Pressure(t[i], sinLat, cosLat, lonRad, shift, out p, out de, out dn, out lap, out te, out tn)) continue;
+                    if (!CycloneTemplates.Pressure(t[i], sinLat, cosLat, lonRad, shift, out p, out de, out dn, out lap)) continue;
                     double f = CycloneLevelAmp(k);
                     ge[k] += f * de;
                     gn[k] += f * dn;
                     if (k == 1)
                     {
-                        troughE1 += f * te;
-                        troughN1 += f * tn;
                         // levels 0 and 1 share the untilted pattern
                         ge[0] += de;
                         gn[0] += dn;
@@ -303,7 +299,6 @@ namespace ReDefinition.Atmospheres.Skeleton
             double rho = T.AirDensityE;
             double vsat = T.SaturationJetFactor * T.JetSpeedE;
             int hs = latRad < 0.0 ? -1 : 1;
-            double oroE = 0.0, oroN = 0.0;
             for (int k = 0; k < 4; k++)
             {
                 // reference gradient: Pa per reference metre = body gradient / s_h
@@ -327,21 +322,6 @@ namespace ReDefinition.Atmospheres.Skeleton
                 ClimateWind(snap, k, latRad, out ce, out cn);
                 o.WindE[k] += ce + Body.BodySpeed(ug);
                 o.WindN[k] += cn + Body.BodySpeed(vg);
-                if (k == 1)
-                {
-                    // the orographic lift's wind (D-GF-76): the level-1 wind without the line trough's balanced part
-                    double gE2 = (ge[1] - troughE1) / Body.Sh, gN2 = (gn[1] - troughN1) / Body.Sh;
-                    double ug2 = -gN2 / rho * fe, vg2 = gE2 / rho * fe;
-                    double vgm2 = DMath.Sqrt(ug2 * ug2 + vg2 * vg2);
-                    if (vgm2 > 1e-9)
-                    {
-                        double sc2 = vsat * DMath.Tanh(vgm2 / vsat) / vgm2;
-                        ug2 *= sc2;
-                        vg2 *= sc2;
-                    }
-                    oroE = o.WindE[1] - Body.BodySpeed(ug) + Body.BodySpeed(ug2);
-                    oroN = o.WindN[1] - Body.BodySpeed(vg) + Body.BodySpeed(vg2);
-                }
             }
 
             // ---- Ekman pumping at the BL top (NEW): zeta_g = Laplacian(p) / (rho f); w = sqrt(K / 2|f|) zeta_g sign(f). D-P18-2: in the
@@ -374,9 +354,9 @@ namespace ReDefinition.Atmospheres.Skeleton
                     double dLon = dM / (a * DMath.Max(cosLat, 1e-6)), dLat = dM / a;
                     double dhdx = (Body.HEffAt(latRad, lonRad + dLon) - Body.HEffAt(latRad, lonRad - dLon)) / (2.0 * dM);
                     double dhdy = (Body.HEffAt(latRad + dLat, lonRad) - Body.HEffAt(latRad - dLat, lonRad)) / (2.0 * dM);
-                    // D-GF-76: the level-1 wind without the line trough's balanced part. The trough's narrow front-parallel jet is a frontal
-                    // feature; fed to U . grad h it added -0.95 of cell 3's -1.393 level-0 M_j at ut 13 038 000 (the one fold act; atmo/s0: 0)
-                    double u = oroE, v = oroN;
+                    // the one level-1 wind (rev 7b: the orographic pair is out of the cell closure, Balance; the D-GF-76 wind without the line
+                    // trough, which only kept its 512-point mis-integration out of the fold count, is gone)
+                    double u = o.WindE[1], v = o.WindN[1];
                     double uE = DMath.Sqrt(u * u + v * v) * Body.Sh / Body.St;
                     double fr = uE / (T.BruntE * h0 * Body.Sv);
                     double ramp = DMath.Min(1.0, h0 / (DMath.Sqrt(dhdx * dhdx + dhdy * dhdy) * dM));

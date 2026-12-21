@@ -274,7 +274,8 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
         // 720 azimuths about T, area element R sin(rho / R)) of ONE template's evaluated w at the mid / high level (max-combined slabs at
         // WFrontE / WBandE + the envelope core) against its compensation CompMid / CompHigh x CompShape. The per-part integral counts
         // overlapping slabs twice, so the evaluated ascent is at most the returned descent; the difference goes to the cell-wide balance.
-        // Gross-error guard only (a unit, Jacobian or window slip moves the ratio by a factor): evaluated / returned in [0.5, 1.02].
+        // Measured 0.87-1.01 (3 keys); q < 1 because SetCompensation SUMS the parts while Sample MAX-combines overlapping slabs (up to 13 %
+        // over-return per template, returned through the cell-wide balance). Bar [0.85, 1.02]: the measured floor less a margin.
         [TestMethod]
         public void TheTemplatesOwnAscentReturnsInsideIt()
         {
@@ -316,7 +317,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                         double q = asc[k] / ret[k];
                         Console.WriteLine("day " + day + " template L " + (t.L / 1000.0).ToString("0") + " km, stage " + t.StageName + ", level " + (k + 1) + ": evaluated ascent / returned "
                                           + q.ToString("0.000"));
-                        Assert.IsTrue(q >= 0.5 && q <= 1.02, "the template's own ascent and its return agree (level " + (k + 1) + ")");
+                        Assert.IsTrue(q >= 0.85 && q <= 1.02, "the template's own ascent and its return agree (level " + (k + 1) + ")");
                     }
                     checkedT++;
                 }

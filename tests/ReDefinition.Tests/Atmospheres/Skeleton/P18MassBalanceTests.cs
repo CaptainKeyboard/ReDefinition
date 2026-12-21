@@ -28,6 +28,8 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             internal readonly List<double>[] Raw = new List<double>[3], Bal = new List<double>[3], Corr = new List<double>[3], BalX = new List<double>[3];
             internal readonly List<double> Coeff = new List<double>();
             internal double EkmanMean, EkmanAbs, WFactor;
+            // the orographic w (level 0) per meridional cell: sum phi_j w_oro and sum phi_j |w_oro| (GEN-1 item 1 rev 7b: out of the closure)
+            internal readonly double[] OroNet = new double[4], OroGross = new double[4];
         }
 
         private static Field field;
@@ -53,6 +55,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 }
                 var rng = new Random(1812);
                 var o = new SkeletonSample();
+                var phi = new double[4];
                 double wf = body.WFactor;
                 int n = 0;
                 for (int u = 0; u < 12; u++)
@@ -70,6 +73,12 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                         for (int k = 0; k < 3; k++) raw[k] = o.W[k] / wf;
                         f.EkmanMean += o.WEkman / wf;
                         f.EkmanAbs += Math.Abs(o.WEkman) / wf;
+                        sk.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
+                        for (int j = 0; j < 4; j++)
+                        {
+                            f.OroNet[j] += phi[j] * o.WOrographic / wf;
+                            f.OroGross[j] += phi[j] * Math.Abs(o.WOrographic) / wf;
+                        }
                         snap.WComp = comp;
                         sk.Sample(snap, lat, lon, o);
                         for (int k = 0; k < 3; k++)
@@ -163,6 +172,26 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             Field f = Measure();
             Console.WriteLine("Ekman: area mean " + F(f.EkmanMean) + ", mean |w| " + F(f.EkmanAbs) + " m/s ref");
             Assert.IsTrue(Math.Abs(f.EkmanMean) <= 0.05 * f.EkmanAbs, "|mean Ekman w| <= 0.05 x mean |Ekman w|");
+        }
+
+        // GEN-1 item 1 rev 7b (PATCH-AUDIT C2, GEN1-ITEM1-REV7-CHECK F2): the orographic w is left out of the cell closure (Skeleton.Balance)
+        // because it is a local forced ascent / descent pair over the terrain, near mass-neutral by itself. Measured per cell on these 12 UTs x
+        // 20 000 uniform points (about 15 km apart on Kerbin, finer than SkeletonTexelM): net / gross +0.005 / +0.025 / +0.019 / +0.010 (the
+        // 512 Fibonacci points mis-integrate it, up to +0.342). Bar 0.05 per cell [CLAUDE]: the sampling noise of the land points
+        // (~1 / sqrt(N_land) per cell, 1-2 %) and the measured 2.5 %, doubled. Level 1 carries 0.5 x the same field, level 2 none.
+        [TestMethod]
+        public void TheOrographicPairIsNearMassNeutralPerCell()
+        {
+            Field f = Measure();
+            var fails = new List<string>();
+            for (int j = 0; j < 4; j++)
+            {
+                double r = f.OroGross[j] > 0.0 ? f.OroNet[j] / f.OroGross[j] : 0.0;
+                Console.WriteLine("cell " + j + ": orographic net / gross " + F(r, "+0.000;-0.000") + " (net " + F(f.OroNet[j], "+0.000;-0.000") + ", gross "
+                                  + F(f.OroGross[j], "0.000") + ", sum phi w / WFactor over 240 000 points)");
+                if (!(Math.Abs(r) <= 0.05)) fails.Add("cell " + j + " " + F(r, "0.000"));
+            }
+            Assert.AreEqual(0, fails.Count, string.Join("; ", fails));
         }
 
         // D-P18-2: the cyclone envelope pair integrates to 0 over the SPHERE (independent quadrature: 20 000 trapezoid nodes in the arc

@@ -220,11 +220,13 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsTrue(code.Contains("SR_WBandE"), "band constant");
                 Assert.IsTrue(code.Contains("RDF_SubRFloat"), "R_j read");
                 Assert.IsFalse(code.Contains("RDF_MaskKFloat") || Regex.IsMatch(code, @"ms \*= mk;"), "no mask guard (rev 7)");
-                Assert.IsTrue(Regex.IsMatch(code, @"_RdfSlots\[p \+ 10\]") && code.Contains("RdfCompShape(x, y, rho, n, L, wc, dsAx, dsAy, hs, minW)"),
-                    "the template's own compensation read and shaped (5.1 (C))");
-                // D-GF-76: the orographic lift's wind is the level-1 wind without the line trough's balanced part
-                Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\([^;]*tgx, tgy, tl\);"), "the trough's gradient kept apart");
-                Assert.IsTrue(Regex.IsMatch(code, @"RdfBalanced\(g1\.x - gTr1\.x, g1\.y - gTr1\.y,"), "the orographic wind without the trough");
+                Assert.IsTrue(code.Contains("_RdfSlots[p + RDF_CompFloat / 4]") && !Regex.IsMatch(code, @"_RdfSlots\[p \+ 10\]")
+                              && code.Contains("RdfCompShape(x, y, rho, n, L, wc, dsAx, dsAy, hs, minW)"),
+                    "the template's own compensation read through RDF_CompFloat and shaped (5.1 (C))");
+                // rev 7b: the orographic lift uses the one level-1 wind (the D-GF-76 wind without the line trough is gone)
+                Assert.IsFalse(code.Contains("gTr1") || code.Contains("tgx"), "no second level-1 wind for the orographic lift");
+                // the envelope ring's exp runs only at level 0 (it is dropped at the mid / high levels, 5.1 (C))
+                Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? envRing : 0\.0\) \* exp"), "no ring exp multiplied by 0 at the mid / high levels");
                 // GEN1-ITEM1-CHECK F2: the masked shader formulas themselves (no GPU parity runs in the suite)
                 // rev 7: the cell-wide remainder by the raw w's descent weight alone (no mask factor)
                 Assert.IsTrue(Regex.IsMatch(code, @"comp \* \(1\.0 - RdfSmooth\(0\.0, SR_BalanceAscentE \* WF, w\)\);"), "the comp factor without a mask (rev 7)");

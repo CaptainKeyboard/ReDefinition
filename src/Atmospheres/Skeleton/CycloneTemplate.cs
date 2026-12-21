@@ -899,28 +899,15 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal static bool Pressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
             out double dpdE, out double dpdN, out double lap, bool troughOnly = false)
         {
-            double te, tn;
-            if (troughOnly)
-            {
-                p = dpdE = dpdN = lap = 0.0;
-                if (!InReach(s, sinLat, cosLat, lonRad)) return false;
-                return TroughPressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap);
-            }
-            return Pressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap, out te, out tn);
-        }
-
-        // the same, with the line trough's own gradient part (east, north; inside dpdE / dpdN) for the orographic lift's wind (D-GF-76)
-        internal static bool Pressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
-            out double dpdE, out double dpdN, out double lap, out double troughE, out double troughN)
-        {
-            p = dpdE = dpdN = lap = troughE = troughN = 0.0;
+            p = dpdE = dpdN = lap = 0.0;
             if (!InReach(s, sinLat, cosLat, lonRad)) return false;
+            if (troughOnly) return TroughPressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap);
             double x, y, rho, bf, gamma;
             Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
             double L = s.L;
             if (rho > CullRho(s)) return false;
             double xs = x + shiftM;
-            double gx = 0.0, gy = 0.0, tgx = 0.0, tgy = 0.0, tp = 0.0, tl = 0.0;
+            double gx = 0.0, gy = 0.0;
             Bump(xs, y, s.Cx, s.Cy, 0.6 * L, -s.PAmp, ref p, ref gx, ref gy, ref lap);
             if (!s.HeadOnly)
             {
@@ -928,27 +915,19 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
                 double bx = 0.5 * s.Lc * dcx - 0.8 * L * ecx, by = 0.5 * s.Lc * dcy - 0.8 * L * ecy;
                 Bump(xs, y, bx, by, 0.6 * L, 0.4 * s.PAmp, ref p, ref gx, ref gy, ref lap);
-                LineTrough(s, xs, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref tp, ref tgx, ref tgy, ref tl);
-                p += tp;
-                gx += tgx;
-                gy += tgy;
-                lap += tl;
+                LineTrough(s, xs, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref p, ref gx, ref gy, ref lap);
             }
             if (rho > 1.0)
             {
                 // frame -> east / north [OLD ST 585-596]
                 double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
-                double c = rho / s.RadiusM;
-                double sc = s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9);
-                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
                 double dRho = gx * sbf + gy * cbf;
-                double tang = s.Hs * rho * (gx * cbf - gy * sbf) / sc;
+                double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
+                double c = rho / s.RadiusM;
+                double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
+                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
                 dpdE = dRho * sg + tang * cg;
                 dpdN = dRho * cg - tang * sg;
-                double tRho = tgx * sbf + tgy * cbf;
-                double tTang = s.Hs * rho * (tgx * cbf - tgy * sbf) / sc;
-                troughE = tRho * sg + tTang * cg;
-                troughN = tRho * cg - tTang * sg;
             }
             return true;
         }
