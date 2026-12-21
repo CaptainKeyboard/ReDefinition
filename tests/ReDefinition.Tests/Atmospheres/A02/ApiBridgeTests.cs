@@ -54,6 +54,9 @@ namespace ReDefinition.Tests.Atmospheres.A02
         {
             public static string LastReason;
 
+            // A1 R2: the frame's reset reason the S0 field host reads
+            public static string HistoryResetReason { get; set; }
+
             public static void RequestHistoryReset(string reason)
             {
                 LastReason = reason;
@@ -214,6 +217,24 @@ namespace ReDefinition.Tests.Atmospheres.A02
             Assert.IsTrue(bridge.MotionVectorsAvailable);
             Assert.IsTrue(bridge.OverlayAvailable);
             Assert.IsTrue(bridge.HistoryResetAvailable);
+            // A1 R2: the real Frame.HistoryResetReason is found (outside the game no frame began: no reset)
+            Assert.IsNull(bridge.HistoryResetReason);
+            Assert.IsNotNull(typeof(ReDefinition.Api.Frame).GetProperty("HistoryResetReason"), "the member the field host reads");
+        }
+
+        // A1 R2 (audit 2026-12-21 renderer #2): the S0 field host reads the frame's history reset through the bridge; an absent host reads
+        // null (no cut), never throws
+        [TestMethod]
+        public void TheBridgeReadsTheFramesHistoryResetReason()
+        {
+            ApiBridge bridge = Bridge(typeof(FakeHooks), typeof(FakeFrame));
+            FakeFrame.HistoryResetReason = null;
+            Assert.IsNull(bridge.HistoryResetReason);
+            FakeFrame.HistoryResetReason = "camera target now 'Kerbal X'";
+            Assert.AreEqual("camera target now 'Kerbal X'", bridge.HistoryResetReason);
+            FakeFrame.HistoryResetReason = null;
+            Assert.IsNull(bridge.HistoryResetReason, "read every frame, not cached");
+            Assert.IsNull(Bridge(null, null).HistoryResetReason, "no host: no cut");
         }
 
         [TestMethod]

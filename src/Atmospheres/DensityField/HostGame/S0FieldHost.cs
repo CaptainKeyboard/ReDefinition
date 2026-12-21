@@ -102,6 +102,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private StubI1 stub;
         private FieldHostRenderer renderer;
         private FieldHostFrame frameCore;
+        // A1 R2: reads the shared frame's history reset (ReDefinition.Api.Frame.HistoryResetReason) in PreCull
+        private ApiBridge cutBridge;
+        // A1 R2: the cloud history resets at a cut since the process started, and the last one's reason (record rows; no bar)
+        internal static int CutResets { get; private set; }
+        internal static string LastCutReason { get; private set; }
         private bool hooked;
 
         // S0 P20b THE GENERATOR'S I1 ON THE GAME PATH (D-P20-1; GeneratorI1Host: keyframe plan + gridded RDF with the snapshot worker + the
@@ -2217,6 +2222,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF-PKG-4 item 1: the shell-wide bound reaches the lifted top (the largest lift the shader draws), not the flat top
                 frameCore.WideLiftM = renderer.LiftMaxM;
                 WideBoundLiftM = frameCore.WideBound ? renderer.LiftMaxM : double.NaN;
+                // A1 R2: a camera cut (the shared frame's history reset) or a flight <-> map camera switch starts a fresh cloud history
+                if (cutBridge == null) cutBridge = new ApiBridge();
+                string cutReason = cutBridge.HistoryResetReason;
+                if (frameCore.CutReset(cutReason, mapMode))
+                {
+                    CutResets++;
+                    LastCutReason = cutReason ?? (mapMode ? "map view on" : "map view off");
+                }
                 HostFrame f = frameCore.Step(pose);
                 // GF4 (DESIGN 2.4 "the chart keeps following the active vessel's nadir"; check F4): in the map view the chart follows the
                 // active vessel's nadir (its body-frame position), not the map camera's
