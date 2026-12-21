@@ -18,7 +18,8 @@ import gpu_lock  # noqa: E402
 from atmo_series import (BUILD_ARTIFACTS, BUNDLE, DEFAULT_DOTNET, DEFAULT_REPO, DISABLED_DIR, FIELD_TABLES_STORE_REL, MOD_FOLDERS,  # noqa: E402
                          PROFILE_CACHE_REL,
                          Refusal, Snapshot, apply_settings, free_memory_gb, is_texture_cache_file, ksp_running_tasklist, load_series,
-                         plan_args, settings_text, sha256, tree_files, effective_settings, merge_settings)
+                         plan_args, settings_text, sha256, tree_files, effective_settings, merge_settings,
+                         bundle_current, bundle_inputs_digest, terrain_store_rel, warm_always, warm_inputs_digest, warm_skip_file)
 
 PASS, WARN, FAIL, INFO = "PASS", "WARN", "FAIL", "INFO"
 TEXTURE_CACHE_REL = "GameData/KSPCommunityFixes/PluginData/TextureCache"
@@ -271,13 +272,16 @@ def pf_native_cost(defn, st, effective):
     return [(PASS, "native cost base [%s]" % st["id"], "native 1920x1080, the upscaler off (D-S0-BASE)")]
 
 
-def pf_field_tables(defn, store):
-    """D-TABLES-1: a series that warms the field-tables cache: the store's files (the run warms it before the build in any case)."""
+def pf_field_tables(defn, store, skip_file=None):
+    """D-TABLES-1: a series that warms the field-tables cache: the store's files. GATE-DATA-REUSE (f): skip_file, the tables file of a
+    matching earlier warm-up (atmo_series.warm_skip_file), means the run skips the warm-up."""
     if not defn.get("fieldTablesWarm"):
         return [(PASS, "field tables warm-up", "the series has none")]
+    if skip_file:
+        return [(PASS, "field tables warm-up", "skipped by the run: the store holds %s from a warm-up on the same code and inputs" % skip_file)]
     names = sorted(n for n in os.listdir(store) if n.startswith("field-tables-") and n.endswith(".bin")) if os.path.isdir(store) else []
     if names:
-        return [(PASS, "field tables warm-up", "store %s holds %s; the run's warm-up confirms the key (a hit takes the bakes' seconds)" % (store, ", ".join(names)))]
+        return [(PASS, "field tables warm-up", "store %s holds %d table file(s); the run's warm-up confirms the key (a hit takes the bakes' seconds)" % (store, len(names)))]
     return [(INFO, "field tables warm-up", "store %s is empty: the run's warm-up calibrates first (~255 s plus the test build, before the game starts)" % store)]
 
 
@@ -311,8 +315,12 @@ def pf_hash_plan(repo, ksp, defn, dotnet_exists=True, unity_script=True):
         out.append((FAIL, "bundle build", "the series needs the bundle but tools/build_atmospheres_bundle.ps1 is missing"))
     elif not defn.get("bundle") and not os.path.isfile(bundle_wt) and not os.path.isfile(bundle_game):
         out.append((FAIL, "bundle", "no shader bundle in the worktree or the game; set bundle: true or build it"))
+    elif defn.get("bundle"):
+        current = bundle_current(repo, bundle_inputs_digest(repo))
+        out.append((PASS, "bundle", "bundle: %s" % ("current, the run reuses it (no Unity build)" if current else
+                                                    "built by the run BEFORE the GPU lock (or ahead: atmo_series.py prebuild)")))
     else:
-        out.append((PASS, "bundle", "bundle: %s" % ("built by the run" if defn.get("bundle") else "present")))
+        out.append((PASS, "bundle", "bundle: present"))
     out.append((PASS if dotnet_exists else FAIL, "dotnet", "present" if dotnet_exists else "the dotnet.exe of the runner does not exist"))
     return out
 
@@ -658,7 +666,12 @@ def run_preflight(repo, name, only_start, ksp, mainrepo, who, hooks=None, script
     results += pf_atmospheres_tier(ksp)
     results += pf_pictures(repo, ksp, mainrepo, defn, h.get("free_bytes"))
     results += pf_disk(defn, h.get("free_disk", lambda: shutil.disk_usage(nearest_existing(ksp)).free / float(1024 ** 3))())
-    results += pf_field_tables(defn, h.get("tables_store", os.path.join(mainrepo, *FIELD_TABLES_STORE_REL)))
+    tables_store = h.get("tables_store", os.path.join(mainrepo, *FIELD_TABLES_STORE_REL))
+    skip = None
+    if defn.get("fieldTablesWarm") and not warm_always(starts):
+        skip = warm_skip_file(tables_store, h.get("warm_digest", lambda: warm_inputs_digest(
+            repo, tables_store, os.path.join(mainrepo, *terrain_store_rel(repo))))())
+    results += pf_field_tables(defn, tables_store, skip)
     for st in starts:
         results += pf_scene_path(defn, st)
         results += pf_product_switches(repo, ksp, defn, st)
