@@ -97,11 +97,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         }
 
         // Starts the bake of keyframes a (UT ta) and b (UT tb > ta) at the target clamped into the bracket. False (nothing started): the
-        // clamped UT is not past the newer front (the source is not ahead yet; a jump starts anyway).
+        // clamped UT is not the clock's pace span past the newer front (the source is not far enough ahead yet; a jump starts anyway).
         internal bool Start(ComputeBuffer a, ComputeBuffer b, int sourceN, double ta, double tb, double target)
         {
             double t = Math.Max(ta, Math.Min(tb, target));
-            if (Clock.HasFront && !Clock.ForceNext && !(t > Clock.NewerUt)) return false;
+            if (!Clock.CanStart(t)) return false;
             Gpu.Begin(a, b, sourceN, ta, tb, t, radiusM);
             BakesStarted++;
             return true;
@@ -112,6 +112,9 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal double SpentMsLastRun { get; private set; }
         internal bool MixedLastRun { get; private set; }
         internal long MixesHeld { get; private set; }
+        // GF-BUGS-4 check F1: the last Run held a weight-only mix back (the host sizes the chain's reserve from what it needed, not only from
+        // what it got: a starved chain would else shrink its own reserve)
+        internal bool MixHeldLastRun { get; private set; }
         private int mixedSwaps = -1;
 
         // The bake's bands within the budget, the swap when the clock allows it, the shown pair's mix. mixAllowed false (D-GF-49: the pot has
@@ -121,6 +124,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         {
             SpentMsLastRun = 0.0;
             MixedLastRun = false;
+            MixHeldLastRun = false;
             if (Gpu.Baking)
             {
                 int rows = RowsFor(budgetMs), n = DispatchesFor(budgetMs);
@@ -145,6 +149,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 if (!mixAllowed && !required)
                 {
                     MixesHeld++;
+                    MixHeldLastRun = true;
                     return;
                 }
                 long m0 = Gpu.Mixes;

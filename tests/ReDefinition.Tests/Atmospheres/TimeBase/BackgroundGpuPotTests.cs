@@ -45,10 +45,14 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.AreEqual(0.4, pot.B, 1e-9, "B rises by RiseMsPerFrame");
             Feed(pot, 18.5, 80);
             Assert.AreEqual(0.725, pot.B, 1e-9, "cap between .5 and 1.0: half the headroom");
-            // map / orbit at 135-170 fps: the high cap
+            // map / orbit at 135-170 fps: the high cap (rev 4 B1 clamp(h / 2, 0.5, 4.0); h 12.95 -> 4.0, reached after 400 frames of rise)
             pot = new BackgroundGpuPot();
-            Feed(pot, 7.0, 120);
-            Assert.AreEqual(1.0, pot.B, 1e-9, "high cap");
+            Feed(pot, 7.0, 420);
+            Assert.AreEqual(4.0, pot.B, 1e-9, "high cap");
+            // the rev 4 map view (87.6 fps at B 4.0: base 7.41 ms, h 12.54): cap 4.0
+            var map = new BackgroundGpuPot();
+            Feed(map, 7.41, 420);
+            Assert.AreEqual(4.0, map.B, 1e-9);
             // B falls at once
             Feed(pot, 19.82, 4);
             Assert.AreEqual(0.13, pot.B, 1e-9, "falls at once");
@@ -85,7 +89,7 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
                     t += Dt;
                     double frame = baseMs + k * spent;
                     pot.BeginFrame(frame, t);
-                    Assert.IsTrue(pot.TrySpend(pot.Left(false), false));
+                    Assert.IsTrue(pot.TrySpend(pot.Left()));
                     spent = pot.Spent;
                     if (i >= 600)
                     {
@@ -105,41 +109,44 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             }
         }
 
+        // GF-BUGS-4 check F4 (rev 4 B4 / B7): no step goes beyond B, urgent or not - there is no borrowing ahead
         [TestMethod]
-        public void NormalStepsStayInsideThePotUrgentStepsBorrowAtMostOneFrameAhead()
+        public void NoStepGoesBeyondB()
         {
             var pot = new BackgroundGpuPot();
             double t = Feed(pot, 19.0, 60);
             Assert.AreEqual(0.5, pot.B, 1e-9);
-            Assert.IsTrue(pot.TrySpend(0.3, false));
-            Assert.IsFalse(pot.TrySpend(0.3, false), "a normal step never goes over the pot");
-            Assert.IsTrue(pot.TrySpend(0.2, false));
-            Assert.AreEqual(0.0, pot.Left(false), 1e-12);
-            // urgent: one frame's B ahead
-            Assert.AreEqual(0.5, pot.Left(true), 1e-9);
-            Assert.IsTrue(pot.TrySpend(0.4, true));
-            Assert.IsFalse(pot.TrySpend(0.2, true), "no more than one frame's B borrowed");
-            // next frame: the debt .4 is paid first from this frame's B; .1 is available, an urgent step may again borrow the NEXT frame's B
-            t += Dt;
-            pot.BeginFrame(19.0, t);
-            Assert.AreEqual(1, pot.BorrowFrames);
-            Assert.AreEqual(0, pot.OverFrames);
-            Assert.AreEqual(0.1, pot.Available, 1e-9);
-            Assert.AreEqual(0.0, pot.Debt, 1e-12, "paid");
-            Assert.AreEqual(0.6, pot.Left(true), 1e-9);
-            // urgent every frame: after the first frame the realised spend per frame is B (the debt never exceeds one B)
-            double total = 0.9;
+            Assert.IsTrue(pot.TrySpend(0.3));
+            Assert.IsFalse(pot.TrySpend(0.3), "a step never goes over the pot");
+            Assert.IsTrue(pot.TrySpend(0.2));
+            Assert.AreEqual(0.0, pot.Left(), 1e-12);
+            Assert.AreEqual(0.0, pot.Left(true), 1e-12, "nor the owner's");
+            // a spender taking all it may every frame: exactly B per frame, never a borrow
+            double total = 0.0;
             for (int i = 0; i < 50; i++)
             {
-                double s = pot.Left(true);
-                Assert.IsTrue(pot.TrySpend(s, true));
-                total += s;
                 t += Dt;
                 pot.BeginFrame(19.0, t);
-                Assert.IsTrue(pot.Debt <= pot.B + 1e-9);
+                double s = pot.Left();
+                Assert.IsTrue(pot.TrySpend(s));
+                Assert.IsTrue(pot.Spent <= pot.B + 1e-12);
+                total += s;
             }
+            Assert.AreEqual(50 * 0.5, total, 1e-6);
+            Assert.AreEqual(0, pot.BorrowFrames);
             Assert.AreEqual(0, pot.OverFrames);
-            Assert.AreEqual(51 * 0.5 + 0.5, total, 1e-6, "over n frames urgent steps take n x B plus one B borrowed ahead");
+            // the lowest pose (k20b 19.82 ms, h .13 = B): an urgent generator plus the tier can not put the frame over 20 ms - m
+            var low = new BackgroundGpuPot();
+            double tl = Feed(low, 19.82, 60);
+            for (int i = 0; i < 100; i++)
+            {
+                double frame = 19.82 + low.Spent;
+                tl += Dt;
+                low.BeginFrame(frame, tl);
+                low.TrySpend(low.Left());
+                low.TrySpend(0.095);
+                Assert.IsTrue(19.82 + low.Spent <= BackgroundGpuPot.FrameTargetMs - BackgroundGpuPot.MarginMs + 1e-9);
+            }
         }
 
         [TestMethod]
@@ -152,11 +159,24 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             pot.Charge(0.26 + 0.025);
             t += Dt;
             pot.BeginFrame(19.82, t);
-            Assert.AreEqual(1, pot.OverFrames, "beyond the borrow limit: counted, never silent");
+            Assert.AreEqual(1, pot.OverFrames, "beyond B: counted, never silent");
+            Assert.AreEqual(1, pot.BorrowFrames);
             Assert.AreEqual(0.0, pot.Available, 1e-12);
             Assert.AreEqual(0.285 - 0.13 - pot.B, pot.Debt, 1e-9, "the rest of the debt carries on");
-            Assert.AreEqual(0.13 - pot.Debt, pot.Left(true), 1e-9, "an urgent step borrows only up to one B of total debt");
-            Assert.AreEqual(0.0, pot.Left(false), 1e-12);
+            Assert.AreEqual(0.0, pot.Left(), 1e-12, "the others wait for the debt");
+            // priority 1 is not starved by the debt (check F1): its reserve stands
+            pot.SetReserve(0.05);
+            Assert.AreEqual(0.05, pot.Reserve, 1e-12);
+            Assert.AreEqual(0.05, pot.Left(true), 1e-9);
+            Assert.AreEqual(0.0, pot.Left(), 1e-12);
+            // the debt is paid down: by B less the reserve per frame at least
+            for (int i = 0; i < 3; i++)
+            {
+                t += Dt;
+                pot.BeginFrame(19.82, t);
+            }
+            Assert.AreEqual(0.0, pot.Debt, 1e-12);
+            Assert.AreEqual(0.13, pot.Available, 1e-9);
         }
 
         [TestMethod]
@@ -165,12 +185,65 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             var pot = new BackgroundGpuPot();
             Feed(pot, 19.0, 60);
             pot.SetReserve(0.2);
-            Assert.AreEqual(0.3, pot.Left(false), 1e-9);
-            Assert.AreEqual(0.5, pot.Left(false, true), 1e-9);
-            Assert.AreEqual(0.125, pot.StepCapMs(false), 1e-9, "<= B / 4");
-            Assert.IsTrue(pot.TrySpend(0.3, false));
-            Assert.IsFalse(pot.TrySpend(0.05, false));
-            Assert.IsTrue(pot.TrySpend(0.2, false, true), "the chain takes its reserve");
+            Assert.AreEqual(0.3, pot.Left(), 1e-9);
+            Assert.AreEqual(0.5, pot.Left(true), 1e-9);
+            Assert.AreEqual(0.125, pot.StepCapMs(), 1e-9, "<= B / 4");
+            Assert.AreEqual(0.3, pot.ShareMs(), 1e-9);
+            Assert.IsTrue(pot.TrySpend(0.3));
+            Assert.IsFalse(pot.TrySpend(0.05));
+            Assert.IsTrue(pot.TrySpend(0.2, true), "the chain takes its reserve");
+            // the reserve is at most MaxReserveShare of B
+            pot.SetReserve(10.0);
+            Assert.AreEqual(BackgroundGpuPot.MaxReserveShare * 0.5, pot.Reserve, 1e-12);
+            // what the chain needs: one band while it bakes plus its mix while the pair moves, when the mix fits the reserve
+            Assert.AreEqual(0.36, BackgroundGpuPot.ChainReserveMs(0.5, true, true, 0.26, 0.1, 0.0), 1e-12, "B .5: mix + band");
+            Assert.AreEqual(0.1, BackgroundGpuPot.ChainReserveMs(0.5, true, false, 0.26, 0.1, 0.0), 1e-12, "no mix wanted");
+            Assert.AreEqual(0.0975, BackgroundGpuPot.ChainReserveMs(0.13, true, true, 0.26, 0.1, 0.0), 1e-12, "lowest pose: the mix does not fit");
+            Assert.AreEqual(0.2, BackgroundGpuPot.ChainReserveMs(0.5, false, false, 0.26, 0.1, 0.2), 1e-12, "at least the last spend");
+            Assert.AreEqual(0.0, BackgroundGpuPot.ChainReserveMs(0.5, false, false, 0.26, 0.1, 0.0), 1e-12, "idle");
+        }
+
+        // GF-BUGS-4 check F1: under warp the generator is urgent every frame and takes all it may; the chain (priority 1, rev 4 B5) runs after
+        // it in the tick and must still get its reserve every frame (mix + one band at B .5), and no frame goes beyond B
+        [TestMethod]
+        public void UnderSustainedUrgencyTheChainGetsItsReserve()
+        {
+            foreach (double baseMs in new[] { 19.0, 19.5 })
+            {
+                var pot = new BackgroundGpuPot();
+                double t = Feed(pot, baseMs, 120);
+                double chainLast = 0.0, frameMax = 0.0;
+                bool mixed = false;
+                int mixes = 0;
+                for (int i = 0; i < 100; i++)
+                {
+                    double frame = baseMs + pot.Spent;
+                    frameMax = Math.Max(frameMax, frame);
+                    t += Dt;
+                    pot.BeginFrame(frame, t);
+                    // the host: the reserve first (the chain bakes and mixes every frame under warp, MixMs .26 at N 512)
+                    pot.SetReserve(BackgroundGpuPot.ChainReserveMs(pot.B, true, i == 0 || mixed, 0.26, 0.1, chainLast));
+                    // the urgent generator: every step it may (B / 4 steps), then the warp tier's slice
+                    double cap;
+                    while ((cap = pot.StepCapMs()) > 1e-9) Assert.IsTrue(pot.TrySpend(cap));
+                    pot.TrySpend(0.095);
+                    // the chain: its budget, the mix when the budget holds it, the bake's bands in the rest; charged after its run
+                    double budget = pot.Left(true);
+                    Assert.IsTrue(budget >= pot.Reserve - 1e-9, "frame " + i + ": the chain gets its reserve " + pot.Reserve + " (got " + budget + ")");
+                    mixed = budget >= 0.26;
+                    if (mixed) mixes++;
+                    double spent = (mixed ? 0.26 : 0.0) + Math.Max(0.025, Math.Floor(Math.Max(0.0, budget - (mixed ? 0.26 : 0.0)) / 0.1 + 1e-9) * 0.1);
+                    spent = Math.Min(spent, Math.Max(budget, 0.025));
+                    pot.Charge(spent);
+                    chainLast = spent;
+                    Assert.IsTrue(pot.Spent <= pot.B + 0.025 + 1e-9, "frame " + i + ": spent " + pot.Spent + " > B " + pot.B);
+                }
+                Console.WriteLine("base " + baseMs + ": B " + pot.B.ToString("0.000") + ", reserve " + pot.Reserve.ToString("0.000") + ", mixes " + mixes + " / 100, frame max "
+                                  + frameMax.ToString("0.000"));
+                if (pot.B >= 0.36 / BackgroundGpuPot.MaxReserveShare - 1e-9) Assert.AreEqual(100, mixes, "B >= .48: the mix runs every frame");
+                Assert.IsTrue(frameMax <= BackgroundGpuPot.FrameTargetMs, "50 fps");
+                Assert.AreEqual(0, pot.OverFrames, "no frame beyond B");
+            }
         }
 
         [TestMethod]
@@ -205,8 +278,9 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             {
                 t += Dt;
                 pot.BeginFrame(19.0, t);
-                pot.TrySpend(i % 2 == 0 ? 0.4 : 0.1, false);
-                if (i == 150) pot.TrySpend(0.5, true);
+                pot.TrySpend(i % 2 == 0 ? 0.4 : 0.1);
+                // the first mix after a swap: charged beyond what the frame had
+                if (i == 150) pot.Charge(0.5);
             }
             t += Dt;
             pot.BeginFrame(19.0, t);
@@ -247,8 +321,7 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
                 Assert.AreEqual(next, s.First, "the cursor: no gap, no double");
                 Assert.AreEqual(4, s.Budget, "the iteration budget stays latched");
                 double est = seq.EstimateMs(s);
-                double floorMs = RdfGridSequencer.MinTraceEntries * 4 * RdfGridSequencer.TraceMsPerEntryIteration;
-                Assert.IsTrue(est <= Math.Max(cap, floorMs) + 1e-12, "step " + k + ": " + est + " ms over the cap " + cap);
+                Assert.IsTrue(est <= Math.Max(cap, RdfGridSequencer.MinTraceStepMs) + 1e-12, "step " + k + ": " + est + " ms over the cap " + cap);
                 Assert.IsTrue(s.Count <= RdfGridSequencer.DefaultTraceSlice);
                 covered.Add(s.First);
                 next = s.First + s.Count;
@@ -280,6 +353,132 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
                 Assert.IsTrue(ms <= 0.25 * 0.5 + 1e-12, ms + " ms > B / 4 at B 0.5");
                 Assert.IsTrue(ms <= 0.13, ms + " ms > the lowest pose's B 0.13");
             }
+            // the trace floor (check F5): 0.025 ms at every iteration budget, inside the lowest pose's B
+            Assert.IsTrue(RdfGridSequencer.MinTraceStepMs <= 0.13);
+        }
+
+        // GF-BUGS-4 check F5: the trace floor is in estimated ms, so a tail round (iteration budget 32) floors at ~0.025 ms, not 0.20 ms, and
+        // the host's floor (<= the generator's share of B) keeps a step inside a small B instead of stalling the keyframe
+        [TestMethod]
+        public void TheTraceFloorIsInMsAndFitsASmallB()
+        {
+            RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
+            var seq = new RdfGridSequencer(sch);
+            seq.Begin(3e8, 0);
+            RdfGridStep s;
+            do
+            {
+                s = seq.Next(i => true);
+                if (s.Kind != RdfGridStepKind.Trace) seq.Dispatched(s);
+            } while (s.Kind != RdfGridStepKind.Trace);
+            // a tail round: 10 000 active -> budget min(32, 400 000 / 10 000) = 32
+            seq.Observed(RdfGrid.Trajectories - 10000);
+            seq.TraceStepMaxMs = 0.01;
+            s = seq.Next(i => true);
+            Assert.AreEqual(32, s.Budget, "a tail round");
+            double est = seq.EstimateMs(s);
+            Console.WriteLine("tail round floor: " + s.Count + " entries, " + est.ToString("0.00000") + " ms (entries floor 4 500 gave "
+                              + (4500 * 32 * RdfGridSequencer.TraceMsPerEntryIteration).ToString("0.000") + " ms)");
+            Assert.IsTrue(est <= RdfGridSequencer.MinTraceStepMs + 1e-12 && est >= 0.9 * RdfGridSequencer.MinTraceStepMs);
+            Assert.AreEqual(558, s.Count);
+            // a B below the floor (here 0.01 ms for the generator): the floor follows it, the step fits, the keyframe moves on
+            seq.TraceStepFloorMs = 0.005;
+            seq.TraceStepMaxMs = 0.001;
+            s = seq.Next(i => true);
+            Assert.AreEqual(111, s.Count);
+            Assert.IsTrue(seq.EstimateMs(s) <= 0.005 + 1e-12);
+            seq.TraceStepFloorMs = 0.0;
+            seq.TraceStepMaxMs = 0.0;
+            s = seq.Next(i => true);
+            Assert.AreEqual(1, s.Count, "at least one entry");
+            // budget 4 (a full round): the floor's entries ~4 464, as rev 4 B4's 4 500
+            Assert.AreEqual(4464, new RdfGridSequencer(sch).TraceFloorEntries(4));
+        }
+
+        // GF-BUGS-4 check F2: the generator's step limit never caps the spend below B (rev 4 B1 cap 4.0 ms at the smallest steps)
+        [TestMethod]
+        public void TheStepLimitFollowsB()
+        {
+            foreach (double b in new[] { 0.13, 0.5, 1.0, 4.0 })
+            {
+                int n = ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsFor(b);
+                Assert.IsTrue(n * RdfGridSequencer.MinTraceStepMs >= b - 1e-9, "B " + b + ": " + n + " steps");
+                Assert.IsTrue(n >= ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsPerFrame);
+            }
+            Assert.AreEqual(ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsPerFrame, ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsFor(0.0));
+            // raster steps (~0.09 ms) at B 4.0: 43 of them fit the limit
+            RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
+            double raster = new RdfGridSequencer(sch).EstimateMs(new RdfGridStep { Kind = RdfGridStepKind.Raster });
+            Assert.IsTrue(ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsFor(4.0) * raster >= 4.0);
+        }
+
+        // GF-BUGS-4 check F3 (rev 4 B1 guard): the REAL p95 above 20 ms (producers costing more than their estimates) -> B = 0 for 60 frames,
+        // counted; not while initial-build frames are in the window
+        [TestMethod]
+        public void TheGuardStopsTheProducersForAWindow()
+        {
+            var pot = new BackgroundGpuPot();
+            double t = Feed(pot, 19.0, 60);
+            Assert.AreEqual(0.5, pot.B, 1e-9);
+            // 4 frames whose real time is 20.3 ms with .5 ms booked: base 19.8 (B would stay > 0), raw 20.3 > 20
+            for (int i = 0; i < 4; i++)
+            {
+                pot.TrySpend(pot.Left());
+                t += Dt;
+                pot.BeginFrame(19.3 + 2.0 * pot.Spent, t);
+            }
+            Assert.IsTrue(pot.Guard);
+            Assert.AreEqual(1, pot.GuardTriggers);
+            Assert.AreEqual(0.0, pot.B, 1e-12);
+            Assert.AreEqual(0.0, pot.Left(true), 1e-12, "only the chain's named exceptions (Charge) run");
+            Assert.AreEqual(0.0, pot.StartBudgetMs(), 1e-12);
+            // B = 0 for the guard's Window frames, then the ordinary rise
+            int guarded = 1;
+            for (int i = 0; i < 100; i++)
+            {
+                t += Dt;
+                pot.BeginFrame(19.0, t);
+                if (pot.Guard) guarded++;
+                else break;
+                Assert.AreEqual(0.0, pot.B, 1e-12);
+            }
+            Assert.AreEqual(BackgroundGpuPot.Window, guarded);
+            Assert.AreEqual(BackgroundGpuPot.RiseMsPerFrame, pot.B, 1e-12, "B rises again from 0");
+            Assert.AreEqual(1, pot.GuardTriggers);
+            // an initial build aims at 45 fps: its frames above 20 ms do not trigger the guard, nor while they are in the window
+            var init = new BackgroundGpuPot();
+            double ti = Feed(init, 19.82, 60);
+            init.StartInitial(ti);
+            for (int i = 0; i < 300; i++)
+            {
+                ti += Dt;
+                init.BeginFrame(19.82 + init.Spent, ti);
+                init.TrySpend(init.Left());
+            }
+            Assert.AreEqual(0, init.GuardTriggers);
+            Assert.IsFalse(init.Initial);
+        }
+
+        // GF-BUGS-4 check F7: the staged starts' ms are taken off the frame time the pot reads, so start frames do not poison the p95 (and so
+        // B_init) right when the initial build begins
+        [TestMethod]
+        public void StartFramesDoNotPoisonTheP95()
+        {
+            var pot = new BackgroundGpuPot();
+            double t = Feed(pot, 19.82, 60);
+            // 23 start frames of 8 ms each (the old fixed start budget) in a heavy view
+            for (int i = 0; i < 23; i++)
+            {
+                pot.NoteStart(8.0);
+                t += Dt;
+                pot.BeginFrame(19.82 + 8.0, t);
+            }
+            Assert.AreEqual(0.13, pot.B, 1e-9, "the view's own headroom, not 19.82 + 8");
+            Assert.AreEqual(0, pot.GuardTriggers);
+            pot.StartInitial(t);
+            t += Dt;
+            pot.BeginFrame(19.82, t);
+            Assert.AreEqual(BackgroundGpuPot.InitialCapMs, pot.B, 1e-9, "B_init at once");
         }
     }
 }

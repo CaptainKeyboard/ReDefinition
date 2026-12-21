@@ -150,6 +150,7 @@ namespace ReDefinition.Atmospheres
                     double gamePerFrame = FieldChainClock.CatchUp * TimeWarp.CurrentRate * frame.Mean / 1000.0;
                     Emit(q + "smooth.min_window_frames", clock != null && !double.IsInfinity(clock.MinSpanS) && gamePerFrame > 0.0
                         ? clock.MinSpanS / gamePerFrame : double.NaN);
+                    // the last bake's window (s game): max(MinWindowS, bake time x Margin, the pace span of 40 frames of motion; GF-BUGS-4)
                     Emit(q + "smooth.window_s", clock != null ? clock.WindowS : double.NaN);
                     Emit(q + "smooth.shown_lag_s_max", lagMax);
                     Emit(q + "smooth.bake_game_s", S0FieldHost.ChainBakeGameS);

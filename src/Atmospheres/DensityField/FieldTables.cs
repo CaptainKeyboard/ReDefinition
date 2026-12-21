@@ -196,10 +196,14 @@ namespace ReDefinition.Atmospheres.DensityField
             h.Object("rule", DensityFieldSlice.MarchRule(stub, shell));
             foreach (Type t in KeyClasses())
             {
-                h.Tag(t.FullName);
+                // the class's name only before its first hashed scalar (2026-12-21 gf-bugs-4: a class without one, e.g. the new
+                // BodyNoiseLattice of 50b351c8, moved the digest by its name alone, with no computed value changed)
+                bool tagged = false;
                 foreach (FieldInfo fi in t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                 {
                     if (!fi.IsInitOnly || fi.FieldType.IsArray || !(fi.FieldType.IsPrimitive || fi.FieldType == typeof(string)) || fi.Name.IndexOf('<') >= 0) continue;
+                    if (!tagged) h.Tag(t.FullName);
+                    tagged = true;
                     h.Tag(fi.Name);
                     h.Value1(fi.GetValue(null));
                 }

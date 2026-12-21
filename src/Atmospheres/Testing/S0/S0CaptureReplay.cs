@@ -87,6 +87,15 @@ namespace ReDefinition.Atmospheres
         // Binds the renderer and stages the restore; the next Step draws the capture's first frame. False with the reason.
         internal bool Begin(out string error)
         {
+            // GF-BLOCKS (D-GF-51, blocks2 check F3): a capture made before the stored column frames has no frame blobs; its replay would read
+            // the new frame volumes uninitialised until each coarse cascade's slice 0 refilled (16 - 64 frames), and its coarse lays differ
+            // anyway: refused, like a capture without its volume blobs
+            if (Capture.Blob(S0Capture.Frame0) == null || Capture.Blob(S0Capture.Frame1) == null)
+            {
+                error = "the capture has no light-volume frame blobs (" + S0Capture.Frame0 + " / " + S0Capture.Frame1
+                        + "): it predates D-GF-51; capture again";
+                return false;
+            }
             renderer = FieldHostRenderer.Create(out error);
             if (renderer == null) return false;
             renderer.Bind(build.Field, build.Place(), build.Noise, build.Ceiling);
@@ -104,6 +113,8 @@ namespace ReDefinition.Atmospheres
                     HistoryDistance = Raw2D(S0Capture.HistoryDistance),
                     Volume0 = Raw3D(S0Capture.Volume0),
                     Volume1 = Raw3D(S0Capture.Volume1),
+                    Frame0 = Raw3D(S0Capture.Frame0),
+                    Frame1 = Raw3D(S0Capture.Frame1),
                 });
             }
             catch (Exception e)

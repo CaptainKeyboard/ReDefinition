@@ -754,8 +754,26 @@ namespace ReDefinition.Atmospheres
             Emit(p + "vram.chain_mb", S0FieldHost.ChainVramMb);
             Emit(p + "vram.terrain_chain_mb", S0FieldHost.TerrainChainVramMb);
             Emit(p + "vram.renderer_mb", S0FieldHost.FieldGpuBytes / 1048576.0);
+            // GF-BUGS-4 split check rev 2 R3: the session cache (its part in the renderer's rows and the rest outside them, e.g. a BodyOff
+            // stay) and the staging pool; the total counts the renderer, the cache's rest and the pool once each
+            double cacheOutsideMb = S0FieldHost.SessionCacheOutsideBytes / 1048576.0, poolMb = StagedTextures.PoolBytes / 1048576.0;
+            SessionCacheRows(p + "vram.");
             Emit(p + "vram.weather_total_mb", S0FieldHost.GeneratorVramMb + S0FieldHost.WarpTierVramMb + S0FieldHost.ChainVramMb
-                                             + S0FieldHost.TerrainChainVramMb + S0FieldHost.FieldGpuBytes / 1048576.0);
+                                             + S0FieldHost.TerrainChainVramMb + S0FieldHost.FieldGpuBytes / 1048576.0 + cacheOutsideMb + poolMb);
+        }
+
+        // the session cache's and the staging pool's rows (split check rev 2 R3)
+        internal void SessionCacheRows(string q)
+        {
+            Emit(q + "session_cache_mb", BindTextureCache.Bytes / 1048576.0);
+            Emit(q + "session_cache_in_renderer_mb", S0FieldHost.FieldSharedBytes / 1048576.0);
+            Emit(q + "session_cache_outside_mb", S0FieldHost.SessionCacheOutsideBytes / 1048576.0);
+            Emit(q + "session_cache_count", BindTextureCache.Count);
+            Emit(q + "session_cache_hits", BindTextureCache.Hits);
+            Emit(q + "staging_pool_mb", StagedTextures.PoolBytes / 1048576.0);
+            Emit(q + "staging_pool_count", StagedTextures.PoolCount);
+            Emit(q + "staging_made", StagedTextures.StagingMade);
+            Emit(q + "staging_reused", StagedTextures.StagingReused);
         }
 
         // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast), the wait until it is
@@ -852,7 +870,7 @@ namespace ReDefinition.Atmospheres
         private void PotRows(string p, List<G0Window> windows)
         {
             BackgroundGpuPot pot = S0FieldHost.Pot;
-            int frames = 0, borrow = 0, initial = 0;
+            int frames = 0, borrow = 0, initial = 0, guard = 0;
             double bMin = double.NaN, bP95 = double.NaN, sP95 = double.NaN, sMax = double.NaN, bSum = 0.0, sSum = 0.0;
             if (pot != null)
                 foreach (G0Window w in windows)
@@ -862,6 +880,7 @@ namespace ReDefinition.Atmospheres
                     frames += x.Frames;
                     borrow += x.BorrowFrames;
                     initial += x.InitialFrames;
+                    guard += x.GuardFrames;
                     bSum += x.BMean * x.Frames;
                     sSum += x.SpentMean * x.Frames;
                     bMin = double.IsNaN(bMin) ? x.BMin : Math.Min(bMin, x.BMin);
@@ -879,6 +898,8 @@ namespace ReDefinition.Atmospheres
             Emit(p + "pot.spent_ms_max", sMax);
             Emit(p + "pot.borrow_frames", borrow);
             Emit(p + "pot.initial_frames", initial);
+            // GF-BUGS-4 check F3: frames under the rev 4 B1 guard (real p95 above 20 ms: B = 0)
+            Emit(p + "pot.guard_frames", guard);
         }
 
         // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
@@ -917,6 +938,8 @@ namespace ReDefinition.Atmospheres
             Emit(p + "pot_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.Frames : 0);
             Emit(p + "pot_borrow_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.BorrowFrames : 0);
             Emit(p + "pot_over_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.OverFrames : 0);
+            // GF-BUGS-4 check F3: the guard's trigger count (rev 4 B8)
+            Emit(p + "pot_guard_triggers", S0FieldHost.Pot != null ? S0FieldHost.Pot.GuardTriggers : 0);
             Emit(p + "pot_initial_builds", S0FieldHost.InitialBuilds);
             // GPF-1 Done "main-thread field ms below today": the host's main-thread time per running frame over the probe's host time
             Emit(p + "host_tick_ms_mean", S0FieldHost.TickFrames > 0 ? S0FieldHost.TickMsTotal / S0FieldHost.TickFrames : double.NaN);
