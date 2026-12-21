@@ -7,7 +7,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
     // w = (ShownUt - To) / (Tn - To). ShownUt follows the weather UT; it never passes Tn (no front beyond it yet) and, when it lags, runs
     // CatchUp times the weather's speed until it is back. So the shown weather moves continuously at every rate; it jumps only at a cut
     // (a revert, a time skip) or a forced rebake (the keyframes' content changed, the terrain bound) (Jumps counts them).
-    // The next bake starts when ShownUt is within one bake time D of Tn, for the target UT max(Tn + W, UT + D), W = max(MinWindowS, D):
+    // The next bake starts when ShownUt is within one bake time D of Tn, for the target UT max(Tn + W, UT + D), W = max(MinWindowS,
+    // D x Margin, PaceSpanS) (WindowS; PaceSpanS since GF-BUGS-4, below):
     // it is done when the shown UT reaches Tn, so the windows follow each other without a hold. A finished bake waits until ShownUt has
     // reached Tn (the shown pair is then exactly the newer front), then the fronts rotate: older = newer, newer = the bake.
     // GF-BUGS-4 PACING (k20b 20261221-030054: with the shared pot's B up to 4 ms a bake took ~21 frames, the window d x Margin ~26 frames,
@@ -22,7 +23,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal const double MinWindowFrames = 40.0;
         // [CLAUDE] the largest weight step of the shown pair in one frame
         internal const double MaxFrameW = 0.05;
-        // [CLAUDE] the share by which the frame's UT step estimate falls toward a shorter step per frame (it rises at once)
+        // [CLAUDE] the share by which the frame's UT step estimate falls toward a shorter step per frame (FrameGameS)
         internal const double PaceFall = 0.05;
         // [CLAUDE] the shortest window (s game): a quarter of a level-0 texel at the body's largest pattern speed (D-GF-19's rebake lag)
         internal readonly double MinWindowS;
@@ -69,8 +70,23 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the window for a bake time d (s game) (the cut's scale; the bake's window is also >= PaceSpanS)
         internal double Window(double d) { return Math.Max(MinWindowS, d * Margin); }
 
-        // the weather UT's step per frame (s game): rises at once, falls by PaceFall per frame
+        // the weather UT's step per frame (s game), the estimate behind PaceSpanS (GF-BUGS-4 check F1 / F2): it rises to the smaller of
+        // the last two steps when both are above it (a rate rise within two frames; one hitch frame does not raise it), falls to the larger
+        // of the last two when both are below half of it (a stop from warp: 100 000x -> 1x within two frames), else falls by PaceFall per
+        // frame toward a shorter step (frame jitter)
         internal double FrameGameS { get; private set; }
+        private double prevStep = double.NaN;
+
+        private void Pace(double step)
+        {
+            double prev = prevStep;
+            prevStep = step;
+            if (double.IsNaN(prev)) return;
+            double lo = Math.Min(step, prev), hi = Math.Max(step, prev);
+            if (lo > FrameGameS) FrameGameS = lo;
+            else if (hi < 0.5 * FrameGameS) FrameGameS = hi;
+            else if (step < FrameGameS) FrameGameS += (step - FrameGameS) * PaceFall;
+        }
 
         // the shortest span between two fronts (s game): MinWindowFrames frames of the weather's motion
         internal double PaceSpanS { get { return MinWindowFrames * FrameGameS; } }
@@ -92,9 +108,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             if (step < 0.0 || step > MaxStepWindows * Window(d))
             {
                 ForceNext = true;
+                // the skip's step is no frame step
+                prevStep = double.NaN;
                 return true;
             }
-            FrameGameS = step >= FrameGameS ? step : FrameGameS + (step - FrameGameS) * PaceFall;
+            Pace(step);
             if (!HasFront) return false;
             double w0 = W;
             // (a front ahead of the UT is allowed: the first front and a jump are baked for the UT they land at)
