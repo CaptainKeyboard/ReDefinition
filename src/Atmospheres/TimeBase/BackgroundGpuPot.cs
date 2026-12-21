@@ -5,13 +5,19 @@ namespace ReDefinition.Atmospheres.TimeBase
     // D-GF-49 THE ONE BACKGROUND GPU POT PER FRAME (engine-free; DESIGN-GPU-FIELD rev 4 B1-B7; D-GF-53 the GF-BUGS-4 check fixes).
     // Every background GPU producer (the generator's raster / init / trace / upsample / regime steps, urgent or not, the warp tier's slices,
     // the chain's bake bands and its mix) is charged here. Per frame:
-    //   B = min(cap, h) [ms], h = 20 ms - m - p95 of the view's own frame time, m = MarginMs;
+    //   B = min(cap, h) [ms], h = 20 ms - m - F(the view's own frame time), m = MarginMs;
+    //   F = max(the mean of the last Window frames, the median of the last FallFrames frames) (LOAD-PATH item 4, D-GF-105; before: the
+    //           p95 of Window frames). The gate is the window's MEAN fps (k20 fps >= 50): the mean sets the level, so a view whose own frame
+    //           times have a tail (k20 132021 flight_20km clear: mean 16.25 ms, p99 21.1, the 60-frame p95 above 20 ms in most windows ->
+    //           h <= 0 and the guard on 940 of 1 000 frames, B 0.0015 ms, a stalled catch-up) keeps the headroom its mean leaves; the median
+    //           of FallFrames reacts to a step after the same 4 frames as the p95 of 60 did (B falls at once) and is not moved by a minority
+    //           of slow frames;
     //   the view's own frame time = each of the last Window frames' real time LESS the pot's estimated GPU ms of the frame before (and less
     //           the host's staged-start ms of that frame, NoteStart: check F7). Taken with the pot's work in it, B would halve itself; where the real cost is k x the estimates the subtraction leaves (k - 1) x the spend in the frame time, so
     //           in a steady state B = h_true / k and the frame lands at 20 ms - m: the estimates' error moves B, not the 50 fps bar;
     //   cap = clamp(h / 2, 0.5, 4.0) (rev 4 B1: half of a large headroom stays free for scene changes inside the window; check F2);
     //   B rises by at most RiseMsPerFrame per frame and falls at once (builder's addition, fps-safe: D-GF-53);
-    //   GUARD (rev 4 B1, check F3): the REAL p95 (producers included) above 20.0 ms -> B = 0 for the next Window frames; only the chain's
+    //   GUARD (rev 4 B1, check F3): F of the REAL frames (producers included) above 20.0 ms -> B = 0 for the next Window frames; only the chain's
     //           named exceptions (MinRows band, the first mix after a swap: Charge) run. Not evaluated while an initial-build or open
     //           first-load frame is in the window (those frames aim at 45 fps by the owner's allowance; first load: AUDIT 2026-12-21 H2);
     //   INITIAL BUILD (I3 events only, StartInitial): for at most InitialRealS real seconds B = max(B, min(InitialCapMs, 1000 / 45 - m -
@@ -30,6 +36,9 @@ namespace ReDefinition.Atmospheres.TimeBase
         // [OWNER D-FPS-8] 50 fps; [CLAUDE] the margin (rev 4 B1), the caps (rev 4 B1), the window (frames), the step share (rev 4 B4)
         internal const double FrameTargetMs = 20.0, MarginMs = 0.05, BaseCapMs = 0.5, HighCapMs = 4.0, StepShare = 0.25;
         internal const int Window = 60;
+        // the frames of the fall's median: 2 x 4 - 1, so that it moves after 4 frames of a step, as the p95 of Window frames did (the 57th
+        // of 60: the 4th slow frame); fewer than 4 slow frames of 7 leave it where it was
+        internal const int FallFrames = 2 * (Window - 57 + 1) - 1;
         // [OWNER D-GF-49 Q3] the first load of a body: ~45 fps for <= 3 s; [CLAUDE] 2.31 ms from 313.7 ms of cold work in 3 s at a 19.82 ms
         // frame (rev 4 B3)
         internal const double InitialCapMs = 2.31, InitialFrameMs = 1000.0 / 45.0, InitialRealS = 3.0;
@@ -148,7 +157,7 @@ namespace ReDefinition.Atmospheres.TimeBase
                 at = (at + 1) % Window;
                 if (count < Window) count++;
             }
-            double pBase = P95(baseMs), pRaw = P95(frameMs);
+            double pBase = Level(baseMs), pRaw = Level(frameMs);
             HeadroomBase = FrameTargetMs - MarginMs - pBase;
             HeadroomRaw = FrameTargetMs - MarginMs - pRaw;
             Cap = Math.Max(BaseCapMs, Math.Min(HighCapMs, 0.5 * HeadroomBase));
@@ -157,7 +166,7 @@ namespace ReDefinition.Atmospheres.TimeBase
             // an initial build or an open first load (H2) is an I3 window: no guard in it nor for Window frames after it
             bool i3 = Initial || FirstLoadOpen;
             if (i3) lastInitialFrame = Frames;
-            // the guard (rev 4 B1): the real p95 over 20 ms outside initial windows -> B = 0 for Window frames
+            // the guard (rev 4 B1; LOAD-PATH item 4: F of the real frames) over 20 ms outside initial windows -> B = 0 for Window frames
             Guard = false;
             if (!i3)
             {
@@ -173,7 +182,7 @@ namespace ReDefinition.Atmospheres.TimeBase
                     Guard = true;
                 }
             }
-            // B falls at once and rises by at most RiseMsPerFrame: the p95 sees a rise within ~4 frames, so where the real cost is above the
+            // B falls at once and rises by at most RiseMsPerFrame: the fall's median sees a rise within 4 frames, so where the real cost is above the
             // estimates (k > 1) the overshoot stays ~(k - 1) x 4 x the rise, inside the margin
             ramp = Guard ? 0.0 : Math.Max(0.0, Math.Min(Math.Min(Cap, HeadroomBase), ramp + RiseMsPerFrame));
             double b = ramp;
@@ -220,11 +229,15 @@ namespace ReDefinition.Atmospheres.TimeBase
             if (ms > 0.0) startSpent += ms;
         }
 
-        private double P95(double[] ring)
+        // F of a ring (the class comment): max(the mean of its count frames, the median of its newest FallFrames)
+        private double Level(double[] ring)
         {
-            Array.Copy(ring, sort, count);
-            Array.Sort(sort, 0, count);
-            return sort[Math.Min(count - 1, Math.Max(0, (int)Math.Ceiling(0.95 * count) - 1))];
+            double sum = 0.0;
+            for (int i = 0; i < count; i++) sum += ring[i];
+            int n = Math.Min(count, FallFrames);
+            for (int i = 0; i < n; i++) sort[i] = ring[((at - 1 - i) % Window + Window) % Window];
+            Array.Sort(sort, 0, n);
+            return Math.Max(sum / Math.Max(1, count), sort[(n - 1) / 2]);
         }
 
         // the share of this frame's B booked first for the shown weather's chain (priority 1, rev 4 B5): at most MaxReserveShare x B, NOT

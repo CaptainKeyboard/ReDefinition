@@ -68,12 +68,51 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
         {
             var pot = new BackgroundGpuPot();
             Feed(pot, 19.0, 60);
-            // 3 slow frames of 60 stay above the p95 index (the 57th of 60): B unchanged
+            // 3 slow frames: the mean of 60 moves by 0.3 ms, the fall's median of 7 not (LOAD PATH; before the p95's 57th of 60): B unchanged
             Feed(pot, 25.0, 3);
             Assert.AreEqual(0.5, pot.B, 1e-9);
-            // a 4th reaches the p95
+            // a 4th moves the median (as it reached the p95 before)
             Feed(pot, 25.0, 1);
             Assert.AreEqual(0.0, pot.B, 1e-12);
+        }
+
+        // LOAD PATH item 4 (D-GF-105; k20 132021 flight_20km clear: mean 16.25 ms, p99 21.1, guard on 940 of 1 000 frames, B 0.0015 ms, a
+        // non-initial catch-up stalled): a view whose own frames have a tail above 20 ms at a mean far below it keeps the headroom its mean
+        // leaves (the gate is the mean fps), the guard stays off, and with the producers spending all of B the window's mean frame stays at
+        // or below 20 ms - m; a step to a heavy base still takes B down within 4 frames
+        [TestMethod]
+        public void AViewWithATailAboveTwentyMsKeepsTheHeadroomOfItsMean()
+        {
+            var pot = new BackgroundGpuPot();
+            var rng = new Random(3);
+            double t = 0.0, spent = 0.0, sum = 0.0, bSum = 0.0;
+            int n = 0, guarded = 0;
+            for (int i = 0; i < 3000; i++)
+            {
+                t += Dt;
+                // 9 % of the frames at 21.5 ms, the rest at 15.7 ms: mean 16.2, p95 of any window above 20
+                double baseMs = rng.NextDouble() < 0.09 ? 21.5 : 15.7, frame = baseMs + spent;
+                pot.BeginFrame(frame, t);
+                pot.TrySpend(pot.Left());
+                spent = pot.Spent;
+                if (i >= 1000)
+                {
+                    sum += frame;
+                    bSum += pot.B;
+                    n++;
+                    if (pot.Guard) guarded++;
+                }
+            }
+            double mean = sum / n, bMean = bSum / n;
+            Console.WriteLine("frame mean " + mean.ToString("0.00") + " ms, B mean " + bMean.ToString("0.000") + " ms, guard triggers " + pot.GuardTriggers
+                              + ", guard frames " + guarded + " of " + n);
+            // the guard only where 4 of 7 frames in a row are slow (~0.2 % of the frames at a 9 % tail): before, 940 of 1 000 frames
+            Assert.IsTrue(guarded < 0.1 * n, "the guard stays a backstop");
+            Assert.IsTrue(bMean > 1.0, "the catch-up gets a budget (before: ~0)");
+            Assert.IsTrue(mean <= BackgroundGpuPot.FrameTargetMs - BackgroundGpuPot.MarginMs + 0.05, "the window's mean stays at 50 fps or better");
+            // the heavy step: B falls within 4 frames (as the p95 of 60 did)
+            Feed(pot, 20.2, 4, t);
+            Assert.AreEqual(0.0, pot.B, 1e-12, "a base above 20 ms: nothing, within 4 frames");
         }
 
         [TestMethod]
@@ -123,7 +162,8 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.AreEqual(0.0, pot.Left(), 1e-12);
             Assert.AreEqual(0.0, pot.Left(true), 1e-12, "nor the owner's");
             // a spender taking all it may every frame: exactly B per frame, never a borrow
-            double total = 0.0;
+            // (LOAD PATH: the fed frame leaves the spend out, so its base reads 18.5 ms and B rises from 0.5 by the mean; the sum is B's)
+            double total = 0.0, bTotal = 0.0;
             for (int i = 0; i < 50; i++)
             {
                 t += Dt;
@@ -132,8 +172,9 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
                 Assert.IsTrue(pot.TrySpend(s));
                 Assert.IsTrue(pot.Spent <= pot.B + 1e-12);
                 total += s;
+                bTotal += pot.B;
             }
-            Assert.AreEqual(50 * 0.5, total, 1e-6);
+            Assert.AreEqual(bTotal, total, 1e-6, "exactly B per frame");
             Assert.AreEqual(0, pot.BorrowFrames);
             Assert.AreEqual(0, pot.OverFrames);
             // the lowest pose (k20b 19.82 ms, h .13 = B): an urgent generator plus the tier can not put the frame over 20 ms - m

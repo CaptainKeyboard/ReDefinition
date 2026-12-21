@@ -265,6 +265,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 StepOvercast();
                 TimeRecord t = TimeService.Current;
+                if (ColdRestartWanted) ColdRestart();
+                // LOAD PATH: the coarse stand-in (LoadPath.StandIn): the warp tier's slices before the generator's (rev 4 C.4 "drawn first")
+                bool standIn = StandIn(t);
+                StandInWanted = standIn;
+                if (standIn) StandInFrames++;
+                if (standIn) RunWarpTier(t, true);
                 // D-GF-49 (replaces D-GF-35's urgent b_gen outside the budget): the generator's steps are booked in the frame's ONE pot
                 // (BackgroundGpuPot) by their estimates before dispatch, inside B less the chain's reserve (GF-BUGS-4 check F1 / F4: no
                 // borrowing ahead, rev 4 B4 / B7); urgent - the bracket would end within GeneratorLeadRealS real seconds (cold start, cut,
@@ -284,7 +290,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 else if (generator.StepsDeferred != held0) GeneratorDeferredFrames++;
                 GeneratorStepsDeferred = generator.StepsDeferred;
-                RunWarpTier(t);
+                GeneratorCutsKept = generator.CutsKept;
+                GeneratorCutsDropped = generator.CutsDropped;
+                if (!standIn) RunWarpTier(t, false);
                 if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
                     SayGenerator("first I1 keyframe ready (" + generator.SnapshotsBuilt + " snapshots on the worker, " + generator.PackOverflows + " overflowed)");
                 GeneratorKeyframesReady = generator.KeyframesReady;
@@ -321,7 +329,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // GF-BUGS-1: the chain reads the tier's bracket only while its lag is at most this many strides (the feed's rule before GPF-1)
         internal const double MaxWarpLagStrides = 2.0;
 
-        private void RunWarpTier(TimeRecord t)
+        // standIn: LOAD PATH's coarse stand-in (the tier builds its bracket in any class, WarpTierHost.Frame)
+        private void RunWarpTier(TimeRecord t, bool standIn)
         {
             if (warpTierFailed || warpTier == null) return;
             try
@@ -329,7 +338,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 warpTier.MinStateRealS = WarpStateMinRealS;
                 // D-GF-49: the tier's slice is the W weather's source: booked in the pot inside B less the chain's reserve (check F4: no
                 // borrowing ahead); A3 H5: a state's upload (slot, heads, cell list) booked the same way, by its bytes
-                warpTier.Frame(t, pot.Left() >= warpTier.SliceMs, pot.Left());
+                warpTier.Frame(t, pot.Left() >= warpTier.SliceMs, pot.Left(), standIn);
                 if (warpTier.DispatchedSlice) pot.TrySpend(warpTier.SliceMs);
                 if (warpTier.UploadedState) pot.TrySpend(warpTier.UploadMsLast);
                 if (warpTier.HeldSlice) WarpTierSlicesHeld++;
@@ -394,7 +403,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 if (warpTierPrep == null)
                 {
-                    if (TimeService.Current.RateClass != RateClass.W || regimeCompute == null || generatorBody == null) return;
+                    // LOAD PATH: also for the coarse stand-in (StandInWanted, last tick's rule) in any class
+                    if ((TimeService.Current.RateClass != RateClass.W && !StandInWanted) || regimeCompute == null || generatorBody == null) return;
                     SkeletonBody body = generatorBody;
                     const int n = WarpTierGrid.DefaultN;
                     warpTierStartS0 = PotClockS();
@@ -622,6 +632,66 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             AtmospheresLog.Say("S0 field host: game-state reset (" + TimeService.Current.Cut + "): the catch-up of " + running
                                + " is an initial build (H4)");
         }
+        // ---------------------------------------------------------------- LOAD PATH (D-GF-105; LoadPath, LOAD-PATH-DESIGN)
+        // rows: the scene the last field build started in and the last bind finished in; per scene entry the pot clock and frame; per flight
+        // entry whether the chain had a front and the generator a bracket at its first tick, and the first drawn cloud frame after it
+        internal static string BuildScene { get; private set; } = "";
+        internal static string BindScene { get; private set; } = "";
+        internal static string SceneNow { get; private set; } = "";
+        internal static double SceneEntryS { get; private set; } = double.NaN;
+        internal static int FlightEntries { get; private set; }
+        internal static double FlightEntryS { get; private set; } = double.NaN;
+        internal static int FlightEntryFrame { get; private set; }
+        internal static bool FlightEntryHadFront { get; private set; }
+        internal static bool FlightEntryWarm { get; private set; }
+        internal static double FlightCloudS { get; private set; } = double.NaN;
+        internal static int FlightCloudFrame { get; private set; }
+        // the coarse stand-in: wanted this frame, frames it was wanted, the tier fronts swapped in outside class W
+        internal static bool StandInWanted { get; private set; }
+        internal static long StandInFrames { get; private set; }
+        internal static int StandInFronts { get; private set; }
+        // the chain's fades (FieldChainClock): started, running, from clear, weight, the largest weight step, the last one's real seconds
+        internal static int ChainFades { get; private set; }
+        internal static bool ChainFading { get; private set; }
+        internal static bool ChainFadeFromClear { get; private set; }
+        internal static double ChainFadeW { get; private set; } = double.NaN;
+        internal static double ChainFadeMaxStepW { get; private set; }
+        internal static double ChainLastFadeS { get; private set; } = double.NaN;
+        // the generator's cuts kept / dropped (RdfKeyframePlan.KeepsAcrossCut)
+        internal static int GeneratorCutsKept { get; private set; }
+        internal static int GeneratorCutsDropped { get; private set; }
+        // TEST SWITCH (the k20l start's lp.standin cell; off by default, never set by the host): the next running tick drops the generator's
+        // keyframes and the tier's states and forces the chain's next front (a cold catch-up as after a cut that kept nothing)
+        internal static volatile bool ColdRestartWanted;
+        internal static int ColdRestarts { get; private set; }
+
+        private void NoteSceneEntry(GameScenes scene)
+        {
+            SceneNow = scene.ToString();
+            SceneEntryS = PotClockS();
+            if (scene != GameScenes.FLIGHT) return;
+            FlightEntries++;
+            FlightEntryS = SceneEntryS;
+            FlightEntryFrame = Time.frameCount;
+            FlightEntryHadFront = ChainBound;
+            int a, b;
+            double al;
+            FlightEntryWarm = generator != null && TimeService.Running && generator.TryBracket(TimeService.Current.WeatherUt, out a, out b, out al);
+            FlightCloudS = double.NaN;
+            FlightCloudFrame = 0;
+        }
+
+        // the stand-in rule this frame (LoadPath.StandIn)
+        private bool StandIn(TimeRecord t)
+        {
+            if (generator == null) return false;
+            int a, b;
+            double al;
+            bool brackets = generator.TryBracket(t.WeatherUt, out a, out b, out al);
+            bool front = chain != null && chain.Clock.HasFront;
+            return LoadPath.StandIn(brackets, front, chain == null || chain.Clock.ForceNext, ChainShowsWarpTier);
+        }
+
         internal static double PotBMsLast { get; private set; } = double.NaN;
         internal static long GeneratorStepsDeferred { get; private set; }
         internal static long WarpTierSlicesHeld { get; private set; }
@@ -849,7 +919,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     newerSrcTier = chainSrcTier;
                     newerSrcA = chainSrcA;
                     newerSrcB = chainSrcB;
+                    // LOAD PATH: a tier front outside class W is the coarse stand-in's
+                    if (chainSrcTier && t.RateClass != RateClass.W) StandInFronts++;
                 }
+                // LOAD PATH: the chain's fades (FieldChainClock)
+                ChainFades = chain.Clock.Fades;
+                ChainFading = chain.Clock.Fading;
+                ChainFadeFromClear = chain.Clock.FadeFromClear;
+                ChainFadeW = chain.Clock.Fading ? chain.Clock.FadeW : double.NaN;
+                ChainFadeMaxStepW = chain.Clock.FadeMaxStepW;
+                ChainLastFadeS = chain.Clock.LastFadeRealS;
                 // D-GF-40 check F1: the SHOWN newer front's source (ChainReadsWarpTier is the bake's, set when a bake starts)
                 ChainShowsWarpTier = chain.Gpu.Ready && newerSrcTier;
                 ChainNewerSourceHolds = chain.Gpu.Ready && SourceHolds(newerSrcTier, newerSrcA, newerSrcB, chain.Gpu.NewerKeyA, chain.Gpu.NewerKeyB,
@@ -904,6 +983,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 chain.Dispose();
                 chain = null;
                 ChainBound = false;
+                ChainFading = false;
                 if (renderer != null) renderer.SetChain(null, null, 0);
                 StopTerrainChain();
             }
@@ -1143,6 +1223,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             chainTried = false;
             chainRestartedUnbaked = false;
             ChainBound = false;
+            ChainFading = false;
             ShownChainCover = null;
             ShownChain = null;
             ChainNewerSourceHolds = false;
@@ -1168,6 +1249,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             warpTierFailed = false;
             ChainReadsWarpTier = false;
             ChainShowsWarpTier = false;
+            StandInWanted = false;
             if (generator != null) generator.Dispose();
             generator = null;
             generatorBody = null;
@@ -1321,6 +1403,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         internal static int ChainBakesAtForce { get; private set; }
+
+        // LOAD PATH test switch (ColdRestartWanted): the generator's keyframes and the tier's states dropped, the chain's next front forced
+        // (it fades in over the shown one), as after a cut that kept nothing
+        private void ColdRestart()
+        {
+            ColdRestartWanted = false;
+            generator.Reset();
+            if (warpTier != null) warpTier.Reset();
+            if (chain != null) chain.Rebake();
+            ColdRestarts++;
+            AtmospheresLog.Say("S0 field host: cold restart (test switch): the generator's keyframes and the tier's states dropped");
+        }
 
         private static void SayOvercast(string status)
         {
@@ -1946,8 +2040,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // GF-PKG-3 item 4 (global-feed DESIGN 2.4 / 4 GF4 "TS"): the tracking station draws the field too (its planetarium camera, the
             // map view's path; the chart follows the camera's nadir there, no vessel)
             GameScenes scene = GameGlobals.Scene;
-            bool drawScene = scene == GameScenes.FLIGHT || scene == GameScenes.TRACKSTATION;
-            if (!drawScene || !GameGlobals.Present || scene != lastScene)
+            // LOAD PATH (D-GF-105, LoadPath): the main menu, the Space Center and the editors PRE-WARM (build, bind and - with the game's
+            // clock - run the producers, never draw); the flight and the tracking station draw
+            LoadPath.HostScene role = LoadPath.SceneOf(scene == GameScenes.FLIGHT, scene == GameScenes.TRACKSTATION, scene == GameScenes.MAINMENU,
+                scene == GameScenes.SPACECENTER, scene == GameScenes.EDITOR);
+            if (scene != lastScene) NoteSceneEntry(scene);
+            if (role == LoadPath.HostScene.None || !GameGlobals.Present || scene != lastScene)
             {
                 // GF1 (D-GF-1): a scene switch or a quickload resets the anchor at the next nadir (never the old frame)
                 haveNadir = false;
@@ -1955,7 +2053,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 trackUt = double.NaN;
                 if (renderer != null) renderer.Detach();
                 lastScene = scene;
-                Say("on, waiting for the flight scene or the tracking station");
+                Say("on, waiting for a scene with the game's bodies (" + scene + ")");
                 // AUDIT 2026-12-21 H6 (c): the phase stays Running, so in the KSC scene (and the editors) Tick still runs the generator and
                 // the chain. Intended: DESIGN-GPU-FIELD-REV4 C.1 keeps the field RESIDENT across flight <-> KSC <-> TS (that switch is a
                 // non-initial event at B), C.4 "avoid catch-ups" keeps the bracket and the shown pair current while the game's UT runs (KSC
@@ -1988,6 +2086,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 case Phase.Idle:
                     // GF5: the body a rebind named, else the active body with an atmosphere, else the home body
+                    // LOAD PATH: the thermal probe needs the scene's Planetarium and its Sun (the main menu may have neither: wait, the body
+                    // a rebind named kept)
+                    if (!LoadPath.ThermalReady(Planetarium.fetch != null, Planetarium.fetch != null && Planetarium.fetch.Sun != null))
+                    {
+                        Say("on, waiting for the scene's Planetarium (thermal probe; " + scene + ")");
+                        return;
+                    }
                     home = pendingBody ?? (CelestialBody)S0BodyBinding.FirstBody(inFlight, active, active != null && active.atmosphere, GameGlobals.HomeBody);
                     pendingBody = null;
                     if (home == null)
@@ -1995,6 +2100,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         Say("on, no body to bind");
                         return;
                     }
+                    BuildScene = scene.ToString();
                     BoundBody = home.bodyName;
                     thermal = new ThermalProbe.Session(home, SurfaceTemperatureFill.DailyMeanLayout());
                     phase = Phase.Thermal;
@@ -2298,6 +2404,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             relayHitchRow = relayProbeRow = 0;
             lastSwapFrame = int.MinValue / 2;
             phase = Phase.Running;
+            BindScene = GameGlobals.Scene.ToString();
             Say("on, bound; drawing in flight over " + home.bodyName + "; tier " + tier + ", N_max " + frameCore.Settings.NMax.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
         }
 
@@ -2479,6 +2586,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (FieldHostPlan.TouchesScreen(LastPasses))
                 {
                     DrawCount++;
+                    // LOAD PATH: the first frame after a flight entry that drew clouds from a chain front
+                    if (renderer.ChainBound && double.IsNaN(FlightCloudS) && !double.IsNaN(FlightEntryS) && GameGlobals.Scene == GameScenes.FLIGHT)
+                    {
+                        FlightCloudS = PotClockS();
+                        FlightCloudFrame = Time.frameCount;
+                    }
                     AccumulatedColour = renderer.AccumulatedColour;
                     MarchColourLattice = renderer.MarchColourLattice;
                     MarchStatsLattice = renderer.MarchStatsLattice;

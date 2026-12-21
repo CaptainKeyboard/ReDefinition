@@ -384,8 +384,10 @@ namespace ReDefinition.Atmospheres.Regime
         private WarpTierFrame held;
 
         // gpuAllowed false: a GPU slice due now waits (the host's pot has no room); uploadRoomMs: the most a state's upload may cost this
-        // frame (A3 H5; a larger one waits, its state kept); the worker's requests go on
-        internal void Frame(TimeRecord t, bool gpuAllowed = true, double uploadRoomMs = double.PositiveInfinity)
+        // frame (A3 H5; a larger one waits, its state kept); the worker's requests go on. LOAD PATH (D-GF-105, LOAD-PATH-DESIGN 2, deviation
+        // V4): standIn - the host's coarse stand-in while the full classes have no bracket - builds the bracket at the current UT in any
+        // class (the stride from the rate as under W: 600 s at 1x)
+        internal void Frame(TimeRecord t, bool gpuAllowed = true, double uploadRoomMs = double.PositiveInfinity, bool standIn = false)
         {
             DispatchedSlice = false;
             HeldSlice = false;
@@ -393,7 +395,7 @@ namespace ReDefinition.Atmospheres.Regime
             HeldUpload = false;
             UploadMsLast = 0.0;
             if (t.Cut != CutReason.None) Reset();
-            if (t.RateClass != RateClass.W) return;
+            if (t.RateClass != RateClass.W && !standIn) return;
             int b = Plan.Building;
             if (b >= 0 && uploaded)
             {

@@ -59,7 +59,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             if (stage == null) stage = (s, a, mb) => a();
             Gpu = new FieldChainGpu(compute, n, stage);
             this.radiusM = radiusM;
-            Clock = new FieldChainClock(RebakeTexelShare * (0.5 * Math.PI * radiusM / n) / PatternSpeedMaxMs);
+            // LOAD PATH (D-GF-105): every swap that used to jump fades over the field's fade length
+            Clock = new FieldChainClock(RebakeTexelShare * (0.5 * Math.PI * radiusM / n) / PatternSpeedMaxMs, FieldChainClock.FieldFadeS);
             stage("chain.warm_up", () => Gpu.WarmUp(), 0.0);
         }
 
@@ -91,7 +92,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             frameRealS = Math.Max(0.0, realS);
             budgetMs = budget;
             BakeGameS = FramesPerBake(budget) * frameRealS * rate;
-            if (Clock.Frame(ut, BakeGameS)) Gpu.Reset();
+            if (Clock.Frame(ut, BakeGameS, frameRealS)) Gpu.Reset();
         }
 
         // whether a bake starts now (none in progress or waiting) and its target UT
@@ -156,13 +157,18 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             if (Gpu.Done && Clock.CanSwap(Gpu.BakeUt))
             {
                 bool jump = !Clock.HasFront || Clock.ForceNext;
-                Gpu.Swap(jump);
+                // LOAD PATH: a fade from a shown front rotates the sets (older = the shown newer front, the mix runs from it to the bake);
+                // from clear sky and a plain jump (FadeS 0) the bake is both fronts
+                bool fadeFromFront = jump && Clock.HasFront && Clock.FadeS > 0.0;
+                Gpu.Swap(jump && !fadeFromFront);
                 Clock.Swapped(Gpu.FrontUt, ut);
                 LastSwapLagS = ut - Gpu.FrontUt;
             }
             if (Gpu.Ready)
             {
-                bool required = mixedSwaps != Gpu.Swaps;
+                // the first mix after a swap and the mix at a fade's end are required (the named exceptions: the shown front moves on)
+                bool fadeEnd = Clock.Fading && Clock.FadeW >= 1.0;
+                bool required = mixedSwaps != Gpu.Swaps || fadeEnd;
                 if (!mixAllowed && !required)
                 {
                     MixesHeld++;
@@ -170,12 +176,18 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                     return;
                 }
                 long m0 = Gpu.Mixes;
-                Gpu.Mix(Clock.W, MixStepW());
+                // a fade mixes at every weight it reached (no skip step); its end mixes the newer front exactly
+                Gpu.Mix(Clock.W, Clock.Fading ? 0.0 : MixStepW(), Clock.Fading && Clock.FadeFromClear);
                 if (Gpu.Mixes != m0)
                 {
                     mixedSwaps = Gpu.Swaps;
                     MixedLastRun = true;
                     SpentMsLastRun += MixMs;
+                }
+                if (fadeEnd)
+                {
+                    Clock.EndFade();
+                    Gpu.Collapse();
                 }
             }
         }

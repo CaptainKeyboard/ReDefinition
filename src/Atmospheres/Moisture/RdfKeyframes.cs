@@ -63,6 +63,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 state[b] = RdfKeyState.Empty;
                 done[b] = 0;
             }
+            if (lastNeed != null) lastNeed[0] = lastNeed[1] = lastNeed[2] = double.NaN;
         }
 
         // the snapshot-lattice index of a keyframe UT (the body's pack steps)
@@ -104,15 +105,53 @@ namespace ReDefinition.Atmospheres.Moisture
             return -1;
         }
 
+        // LOAD PATH (D-GF-105; LOAD-PATH-DESIGN 1, deviation V3 from "a cut drops everything"): a keyframe is a pure function of its lattice UT
+        // and the body's content (seed, definition, source), so a cut that keeps the content keeps what is built when the new UT's bracket
+        // starts at a UT the plan already needed before the cut (the same window or a forward slide inside it, as between ordinary frames:
+        // nothing in progress is orphaned). A content cut, a level change (W included) or a bracket elsewhere drops everything as before.
+        // The scene switch KSC -> flight (a SceneLoaded cut, UT continuous) therefore keeps the keyframes the KSC pre-warm built.
+        internal bool KeepsAcrossCut(TimeRecord t)
+        {
+            if (t.Cut == CutReason.None) return true;
+            if (ChangesContent(t.Cut)) return false;
+            int n = LevelOf(t);
+            if (n < 0 || n != level || double.IsNaN(lastNeed[0])) return false;
+            double dk = Lattice.KeyframeStep(n);
+            double a = Math.Floor(t.WeatherUt / dk) * dk;
+            return a == lastNeed[0] || a == lastNeed[1] || a == lastNeed[2];
+        }
+
+        // the cuts whose reason changes the keyframes' content (the rest move the UT only)
+        internal static bool ChangesContent(CutReason r)
+        {
+            return r == CutReason.SeedChanged || r == CutReason.DefinitionChanged || r == CutReason.SourceChanged;
+        }
+
+        // the needed UTs of the last Update (NaN before; KeepsAcrossCut's reference)
+        private readonly double[] lastNeed = { double.NaN, double.NaN, double.NaN };
+
         // Per frame: takes I12 and returns at most one slice of work (Any false: nothing to do).
         internal RdfSliceWork Update(TimeRecord t)
         {
+            return Update(t, false);
+        }
+
+        // keepAcrossCut: the caller found KeepsAcrossCut true (the plan is not reset at the record's cut)
+        internal RdfSliceWork Update(TimeRecord t, bool keepAcrossCut)
+        {
             var w = new RdfSliceWork();
-            if (t.Cut != CutReason.None) Reset();
+            if (t.Cut != CutReason.None && !keepAcrossCut) Reset();
             int n = LevelOf(t);
             level = n;
-            if (n < 0) return w;
+            if (n < 0)
+            {
+                lastNeed[0] = lastNeed[1] = lastNeed[2] = double.NaN;
+                return w;
+            }
             Needed(t.WeatherUt, n, need);
+            lastNeed[0] = need[0];
+            lastNeed[1] = need[1];
+            lastNeed[2] = need[2];
             // free every buffer whose keyframe is not needed
             for (int b = 0; b < Held; b++)
             {
