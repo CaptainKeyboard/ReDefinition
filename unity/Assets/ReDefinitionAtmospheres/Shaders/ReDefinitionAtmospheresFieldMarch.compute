@@ -13,7 +13,9 @@
 //                 (scene) distance is within FS_DEPTH_TOLERANCE of the pixel's (DEPTH-AWARE clamp); their min / max box;
 //               - a fresh estimate: the pixel's own new sample where marched, else the bilinear interpolation of the 4 lattice samples around
 //                 it (the counted ones); an unmarched pixel's d_c is the mean over the CLOUDY lattice samples (cloudy when their bilinear
-//                 weight share >= 0.5, else MARCH_FAR);
+//                 weight share >= 0.5, else MARCH_FAR); A1 R1: with none of the 4 at the pixel's depth, the counted 3 x 3 sample nearest
+//                 to it, with none of those the pixel's own history texel unless its cloud lies behind the scene, else transparent (never a
+//                 sample at another depth: the composite is ZTest Always);
 //               - the history at the reprojected position (point at d_c moved by the cloud's own motion, per band by the larger map cover at
 //                 d_c, then into the previous camera; the direction where clear), read by a 4 x 4 CATMULL-ROM filter (_FsTemporal.z = 1:
 //                 point read, the control of the ghost test), then clamped to the box;
@@ -207,9 +209,11 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
     int2 r = ((px - slot) % n + n) % n;
     int2 base = px - r;
     int2 m0 = base + int2(r.x * 2 > n ? n : 0, r.y * 2 > n ? n : 0);
-    // depth-aware box: the 3 x 3 lattice samples around m0
+    // depth-aware box: the 3 x 3 lattice samples around m0; qn the counted one nearest to px (A1 R1: the fallback below)
     float4 lo = 1e30, hi = -1e30;
     float cnt = 0.0;
+    float qnD2 = 1e30;
+    int2 qn = m0;
     [unroll]
     for (int dy = -1; dy <= 1; dy++)
     [unroll]
@@ -223,6 +227,13 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
         lo = min(lo, v);
         hi = max(hi, v);
         cnt += 1.0;
+        float2 e = (float2)(q - px);
+        float e2 = dot(e, e);
+        if (e2 < qnD2)
+        {
+            qnD2 = e2;
+            qn = q;
+        }
     }
     // fresh estimate: own sample, else bilinear over the 4 lattice samples around px (counted ones). d_c is averaged over the CLOUDY
     // counted samples only (a clear ray carries MARCH_FAR); the pixel counts as cloudy when the cloudy weight share is >= 0.5, else its d_c
@@ -254,12 +265,14 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
                 wcl += wb;
             }
         }
-        // the nearest lattice sample clamped into the screen (at the left / top / right / bottom border it can leave this frame's lattice: the
-        // full-size layout then reads the texel an earlier slot left there, the lattice layout this frame's lattice texel at or below it)
-        int2 mc = clamp(m0, 0, size - 1);
-        fresh = wsum > 0.0 ? acc / wsum : _MarchColour[FsStore(mc)];
+        // A1 R1 (audit 2026-12-21 renderer #1) THE DEPTH-CONSISTENT FALLBACK: no bilinear sample at the pixel's depth (a foreground
+        // thinner than the lattice step: antenna, strut, vessel edge, terrain silhouette). It never takes a sample at another depth (the
+        // composite is ZTest Always: that sample's cloud behind the foreground would be painted over it): the counted 3 x 3 sample nearest
+        // to px, else none (cnt 0) - then the pixel's own reprojected history below, else transparent with d_c MARCH_FAR.
+        if (wsum > 0.0) fresh = acc / wsum;
+        else fresh = cnt > 0.0 ? _MarchColour[FsStore(qn)] : 0.0;
         if (wsum > 0.0) dcNow = (wcl > 0.0 && wcl >= 0.5 * wall) ? dsum / wcl : MARCH_FAR;
-        else dcNow = _MarchStats[FsStore(mc)].x;
+        else dcNow = cnt > 0.0 ? _MarchStats[FsStore(qn)].x : MARCH_FAR;
     }
     float4 outv = fresh;
     float rejected = 0.0;
@@ -331,6 +344,36 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
             if (_FsTemporalMotion.y > 0.0) wNew = lerp(_FsTemporal.x, _FsTemporalMotion.y, ramp);
             // unmarched pixels: the history, pulled to the fresh lattice value only by the rejection
             outv = marched ? lerp(h, cur, max(wNew, reject)) : lerp(h, fresh, 0.5 * reject);
+        }
+    }
+    else if (_FsTemporal.y > 0.5)
+    {
+        // A1 R1: no lattice sample at the pixel's depth (cnt 0, never marched this frame): the pixel's OWN history texel (colour and d_c
+        // of one texel, point read: no filter mixes in a neighbour at another depth), reprojected by its direction, then at the history's
+        // own d_c where that is cloud (the cross-fade's two steps); kept unless its cloud lies behind this frame's scene (the foreground in
+        // front of it, F4's occluder rule), else the transparent fresh value above
+        float3 d = MarchRay(float2(px) + 0.5);
+        float2 uv = FsProject(d, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
+        if (all(uv >= 0.0) && all(uv <= 1.0))
+        {
+            int2 t = clamp((int2)floor(uv * size), 0, size - 1);
+            float dH = _FsHistDist.Load(int3(t, 0));
+            if (dH < 0.5 * MARCH_FAR)
+            {
+                float2 uvH = FsProject(d * dH - _FsCloudShift.xyz + _FsPrevDelta.xyz, _FsPrevFwd, _FsPrevRight, _FsPrevUp);
+                if (all(uvH >= 0.0) && all(uvH <= 1.0))
+                {
+                    t = clamp((int2)floor(uvH * size), 0, size - 1);
+                    dH = _FsHistDist.Load(int3(t, 0));
+                }
+            }
+            bool behind = dH < 0.5 * MARCH_FAR && sceneD < dH;
+            if (!behind)
+            {
+                outv = _FsHistory.Load(int3(t, 0));
+                dcOut = dH;
+            }
+            rejected = behind ? 1.0 : 0.0;
         }
     }
     if (!all(outv == outv)) outv = 0.0;

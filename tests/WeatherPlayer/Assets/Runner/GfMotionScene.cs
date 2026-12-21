@@ -35,12 +35,16 @@ namespace ReDefinition.WeatherPlayer
     // the previous-frame position of A(N)'s cloud point at its d_c, / the local opacity range; median, p95; the wind's shift over 1/60 s is
     // left out: < 0.2 m), sharpness / error against R and against the own still. OCCLUDER ROW (-gmOccluder 1, default): the first pose under
     // pan90, cells 3 and 4, with a near opaque box (OccluderM ahead, OccluderSizeM wide, centred on the screen) in Unity's depth: the ghost
-    // over the box's pixels within 16 px of its edge (no cloud trail over the nearer object) and its validity rows.
+    // over the box's pixels within 16 px of its edge (no cloud trail over the nearer object) and its validity rows; A1 R1: a thin rod
+    // (~1.9 px, thinner than the lattice step) beside it, rows thin_alpha / thin_alpha_ref / thin_bg_ref (cloud on the rod's pixels: the
+    // depth-blind fallback painted the cloud behind it there). A1 R2 CUT ROW (-gmCut 1, default): the product settled at the first pose, one
+    // frame at the second pose (or the first turned by CutYawDeg) after FieldHostFrame.CutReset and as a control without it: rows
+    // gm.cut.{reset, history_valid, err_ref, alpha_diff_control}, gm.cut_control.{history_valid, err_ref}.
     // Rows gm.<pose>.<motion>.<variant>.k<k>.{ghost, width_a, width_r, width_excess, warp_median, warp_p95, warp_px, sharp_ref, err_ref,
     // sharp_own, err_own, mask_share, edges} and their means over k gm.<pose>.<motion>.<variant>.*; occluder gm.occ.<variant>.k<k>.*. Table
     // gf-motion.txt, pictures gf-motion-*.png. KSP is not involved; timing is not measured here (the game's sav0 start does that).
     // -mode scene -scene gf-motion -atmoBundle <atmospheres.shaders> [-tablesDir <folder>] [-gmPoses a,b] [-gmMotions a,b] [-gmCells 3,4]
-    // [-gmSplit clamp_off,point,motion_off|none] [-gmSplitCell 4] [-gmFrames 120] [-gmRefFrames 64] [-gmOccluder 0|1] [-gmEdgeEvery 2]
+    // [-gmSplit clamp_off,point,motion_off|none] [-gmSplitCell 4] [-gmFrames 120] [-gmRefFrames 64] [-gmOccluder 0|1] [-gmCut 0|1] [-gmEdgeEvery 2]
     [WeatherScene("gf-motion")]
     public sealed class GfMotionScene : WeatherSceneBase
     {
@@ -52,9 +56,16 @@ namespace ReDefinition.WeatherPlayer
         // [CLAUDE] the occluder: a box 16 m wide, 50 m ahead (a vessel near the camera: ~178 px half-width at 1080 rows, 60 deg)
         private const float OccluderM = 50f, OccluderSizeM = 16f;
         private const int OccluderLayer = 30;
+        // A1 R1 [CLAUDE] the THIN occluder beside the box: a vertical rod 0.1 m wide, 20 m tall, 20 m left of the axis, 50 m ahead (~1.9 px
+        // wide, thinner than the lattice step of cells 3 and 4: an antenna / strut), in the same occluder pass
+        private const float ThinXM = -20f, ThinWidthM = 0.1f, ThinHeightM = 20f;
+        // A1 R2: the cut row's camera jump [CLAUDE]: the second pose of -gmPoses (a vessel switch to another view), else the first turned
+        // by this yaw about the local vertical
+        private const double CutYawDeg = 120.0;
 
         private FieldHostRenderer renderer;
         private FieldHostFrame core;
+        private HostFrame lastFrame;
         private PlaceFrame place;
         private int motionFrames, refFrames, edgeEvery;
         private readonly List<string> table = new List<string>();
@@ -187,6 +198,24 @@ namespace ReDefinition.WeatherPlayer
                 basePose = new MarchCamera(basePose.Position, basePose.Forward, basePose.Up, FovDeg, W, H);
                 yield return MotionCase(poses[0], "pan90", basePose, variants.FindAll(v => v.Own), true);
             }
+            if (ArgD("-gmCut", 1) > 0.5 && poses.Length > 0)
+            {
+                MarchCamera a = S0Views.Camera(poses[0], core.Region.TopM, sv);
+                a = new MarchCamera(a.Position, a.Forward, a.Up, FovDeg, W, H);
+                MarchCamera b;
+                if (poses.Length > 1)
+                {
+                    b = S0Views.Camera(poses[1], core.Region.TopM, sv);
+                    b = new MarchCamera(b.Position, b.Forward, b.Up, FovDeg, W, H);
+                }
+                else
+                {
+                    Double3 up = a.Position.Normalized;
+                    double yaw = CutYawDeg * Math.PI / 180.0;
+                    b = new MarchCamera(a.Position, S0MarchPoses.Rotate(a.Forward, up, yaw), S0MarchPoses.Rotate(a.Up, up, yaw), FovDeg, W, H);
+                }
+                yield return CutCase(a, b);
+            }
             ResetSwitches();
             field.SetWeather(null);
             Directory.CreateDirectory(Output);
@@ -222,6 +251,8 @@ namespace ReDefinition.WeatherPlayer
         {
             GameObject box = null;
             bool[] mask = null;
+            GameObject rod = null;
+            bool[] thinMask = null;
             if (occluder)
             {
                 box = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -231,8 +262,16 @@ namespace ReDefinition.WeatherPlayer
                 box.transform.localPosition = new Vector3(0f, 0f, OccluderM);
                 box.transform.localRotation = Quaternion.identity;
                 box.transform.localScale = Vector3.one * OccluderSizeM;
+                rod = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                rod.name = "gf-motion thin occluder";
+                rod.layer = OccluderLayer;
+                rod.transform.SetParent(Cam.transform, false);
+                rod.transform.localPosition = new Vector3(ThinXM, 0f, OccluderM);
+                rod.transform.localRotation = Quaternion.identity;
+                rod.transform.localScale = new Vector3(ThinWidthM, ThinHeightM, ThinWidthM);
                 Cam.cullingMask = 1 << OccluderLayer;
                 mask = OccluderMask();
+                thinMask = ThinMask();
             }
             string tag = occluder ? "gm.occ." : "gm." + id + "." + motion + ".";
             var samples = new List<Sample>();
@@ -355,6 +394,11 @@ namespace ReDefinition.WeatherPlayer
                     {
                         rows["occluder_valid"] = occluderValid ? 1.0 : 0.0;
                         rows["occluder_ghost"] = occluderValid ? M.OccluderGhost(a, s.Ref, W, H, mask) : double.NaN;
+                        // A1 R1: the thin rod's pixels: the accumulation's mean opacity on them (the fix: ~ the reference's, ~0; the
+                        // depth-blind fallback: ~ the cloud beside the rod) and the reference's cloud 3-6 px beside it (the row's validity)
+                        rows["thin_alpha"] = MeanAlpha(a, thinMask, 0);
+                        rows["thin_alpha_ref"] = MeanAlpha(s.Ref, thinMask, 0);
+                        rows["thin_bg_ref"] = MeanAlpha(s.Ref, thinMask, 3);
                     }
                     var line = new System.Text.StringBuilder(p.TrimEnd('.') + ":");
                     foreach (KeyValuePair<string, double> kv in rows)
@@ -376,8 +420,95 @@ namespace ReDefinition.WeatherPlayer
             if (box != null)
             {
                 UnityEngine.Object.Destroy(box);
+                if (rod != null) UnityEngine.Object.Destroy(rod);
                 Cam.cullingMask = 0;
             }
+        }
+
+        // A1 R2 THE CUT ROW (the product: cell 4 + V1b): the motion's settle frames at pose a, then ONE frame at pose b after
+        // FieldHostFrame.CutReset with a reason (the game host's call with SharedFrame's reset) and, as the control, the same without it.
+        // Rows gm.cut.{reset, history_valid, err_ref, alpha_diff_control} and gm.cut_control.{history_valid, err_ref}: the cut frame has no
+        // history (history_valid 0), its accumulation is the fresh lattice estimate; the control keeps the old view's reprojected history.
+        // err_ref against the cell-1 still at b. Pictures gf-motion-cut-{ref, cut, control}.png.
+        private IEnumerator CutCase(MarchCamera a, MarchCamera b)
+        {
+            ResetSwitches();
+            SetCell(FieldHostFrame.FullCell);
+            FieldHostRenderer.ReconVarianceClip = false;
+            core.Reset();
+            for (int i = 0; i < FieldHostRenderer.LayFrames + refFrames; i++) yield return Draw(b, RenderUt);
+            float[] r = Read(renderer.AccumulatedColour);
+            WritePng(Read(Cam.targetTexture), "gf-motion-cut-ref.png");
+            var pictures = new Dictionary<bool, float[]>();
+            foreach (bool cut in new[] { true, false })
+            {
+                ResetSwitches();
+                core.Reset();
+                for (int i = 0; i < FieldHostRenderer.LayFrames + FrameSettle; i++) yield return Draw(a, RenderUt);
+                bool reset = cut && core.CutReset("gf-motion cut", false);
+                yield return Draw(b, RenderUt);
+                float[] acc = Read(renderer.AccumulatedColour);
+                pictures[cut] = acc;
+                WritePng(Read(Cam.targetTexture), "gf-motion-cut-" + (cut ? "cut" : "control") + ".png");
+                string p = cut ? "gm.cut." : "gm.cut_control.";
+                double err, sharp, share;
+                M.SharpnessError(acc, r, W, H, out err, out sharp, out share);
+                if (cut) Sink.Info(p + "reset", reset ? 1.0 : 0.0);
+                Sink.Info(p + "history_valid", lastFrame.HistoryValid ? 1.0 : 0.0);
+                Sink.Info(p + "err_ref", err);
+                table.Add(p.TrimEnd('.') + ": " + (cut ? "reset " + (reset ? 1 : 0) + " " : "") + "history_valid " + (lastFrame.HistoryValid ? 1 : 0)
+                          + " err_ref " + Fs(err));
+            }
+            double diff = 0.0;
+            for (int i = 0; i < W * H; i++) diff += Math.Abs(pictures[true][4 * i + 3] - pictures[false][4 * i + 3]);
+            Sink.Info("gm.cut.alpha_diff_control", diff / (W * H));
+            table.Add("gm.cut: alpha_diff_control " + Fs(diff / (W * H)));
+            ResetSwitches();
+        }
+
+        // the mean opacity over the mask's pixels (ring 0), or over the pixels ring .. 2 ring px left / right of them outside it
+        private static double MeanAlpha(float[] a, bool[] mask, int ring)
+        {
+            if (a == null || mask == null) return double.NaN;
+            double s = 0.0;
+            int n = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                {
+                    int i = y * W + x;
+                    bool take;
+                    if (ring == 0) take = mask[i];
+                    else
+                    {
+                        take = false;
+                        if (!mask[i])
+                            for (int k = ring; k <= 2 * ring && !take; k++)
+                                take = (x - k >= 0 && mask[i - k]) || (x + k < W && mask[i + k]);
+                    }
+                    if (!take) continue;
+                    s += a[4 * i + 3];
+                    n++;
+                }
+            return n > 0 ? s / n : double.NaN;
+        }
+
+        // the thin rod's pixels (pixel centres within its projected width and height; the rod's depth 0.1 m is negligible at 50 m)
+        private bool[] ThinMask()
+        {
+            double f = 0.5 * H / Math.Tan(0.5 * FovDeg * Math.PI / 180.0);
+            double cx = 0.5 * W + f * ThinXM / OccluderM, halfW = f * 0.5 * ThinWidthM / OccluderM, halfH = f * 0.5 * ThinHeightM / OccluderM;
+            var mask = new bool[W * H];
+            int count = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                {
+                    bool m = Math.Abs(x + 0.5 - cx) <= halfW && Math.Abs(y + 0.5 - 0.5 * H) <= halfH;
+                    mask[y * W + x] = m;
+                    if (m) count++;
+                }
+            Sink.Info("gm.occ.thin_half_px", halfW);
+            Sink.Info("gm.occ.thin_pixels", count);
+            return mask;
         }
 
         private static string Tag(bool occluder, string id, string motion)
@@ -388,6 +519,7 @@ namespace ReDefinition.WeatherPlayer
         private IEnumerator Draw(MarchCamera pose, double ut)
         {
             HostFrame f = core.Step(World(pose, place, ut));
+            lastFrame = f;
             renderer.SetTime(ut);
             renderer.Frame(Cam, f, true, true);
             yield return Frames(1);

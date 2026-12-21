@@ -18,7 +18,8 @@ namespace ReDefinition.Atmospheres
     // Camera>), Hooks.RegisterAfterUpscalingWithDepth / UnregisterAfterUpscalingWithDepth (Action<CommandBuffer, RenderTexture,
     // RenderTexture, Camera>; added by package C24 [VERIFY the signature once C24 has landed]), Hooks.RegisterMotionVectors /
     // UnregisterMotionVectors (Action<CommandBuffer, RenderTexture, RenderTexture, Camera>), Hooks.RegisterOverlay /
-    // UnregisterOverlay (Action<CommandBuffer, Camera>) and Frame.RequestHistoryReset(string).
+    // UnregisterOverlay (Action<CommandBuffer, Camera>), Frame.RequestHistoryReset(string) and the property Frame.HistoryResetReason (read
+    // by the S0 field host at a cut; optional, not in MissingMembers).
     // Every call runs on the main thread. A handler the host removed because it threw is not registered again here.
     internal sealed class ApiBridge : IPostUpscaleCompositor
     {
@@ -48,6 +49,7 @@ namespace ReDefinition.Atmospheres
         private readonly HookPair motionVectors;
         private readonly HookPair overlay;
         private readonly MethodInfo historyReset;
+        private readonly Func<string> historyResetReason;
         private readonly Dictionary<object, Registered> registered = new Dictionary<object, Registered>();
         private readonly Action<string> log;
 
@@ -67,6 +69,42 @@ namespace ReDefinition.Atmospheres
             motionVectors = Pair(hooks, "RegisterMotionVectors", "UnregisterMotionVectors", typeof(Action<CommandBuffer, RenderTexture, RenderTexture, Camera>));
             overlay = Pair(hooks, "RegisterOverlay", "UnregisterOverlay", typeof(Action<CommandBuffer, Camera>));
             historyReset = Find(frame, "RequestHistoryReset", typeof(string));
+            historyResetReason = Getter(frame, "HistoryResetReason");
+        }
+
+        // A1 R2: the static string property's getter as a delegate (no allocation per read), or null.
+        private static Func<string> Getter(Type type, string name)
+        {
+            if (type == null) return null;
+            try
+            {
+                PropertyInfo p = type.GetProperty(name, BindingFlags.Public | BindingFlags.Static);
+                MethodInfo get = p != null && p.PropertyType == typeof(string) ? p.GetGetMethod() : null;
+                return get != null ? (Func<string>)Delegate.CreateDelegate(typeof(Func<string>), get) : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        // A1 R2: why the host's frame drops its temporal history (Frame.HistoryResetReason: a cut of the flight camera, a mod's request,
+        // the weather cut), decided when the frame's first scene camera culls; null where it does not or the host has no such member.
+        internal string HistoryResetReason
+        {
+            get
+            {
+                if (historyResetReason == null) return null;
+                try
+                {
+                    return historyResetReason();
+                }
+                catch (Exception e)
+                {
+                    log("history reset reason failed (" + CompatibilityLog.Reason(e) + ")");
+                    return null;
+                }
+            }
         }
 
         // The static method with that name and exactly that parameter list, or null.

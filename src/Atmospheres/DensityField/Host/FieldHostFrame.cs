@@ -15,7 +15,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     //
     // NOT here (named so the stand-ins are not mistaken for the plan's parts): I12 (P15: RenderUt / WeatherUt / rate classes; the host
     // passes the game's UT as RenderUt's stand-in, FieldScene.SetTime(double)'s role), the map-view / tracking-station camera (scaled space,
-    // MarchCamera.BodyFrameFromScaled; P07 draws in flight only), the footprint mode's Cut ramp and the history reset at a cut (P16 / P15).
+    // MarchCamera.BodyFrameFromScaled; P07 draws in flight only) and the footprint mode's Cut ramp (P16 / P15). The history reset at a
+    // camera cut is CutReset (A1 R2), fed by the game host from the shared frame.
     // THE BODY FRAME FROM THE GAME'S OWN GEOGRAPHY (P07 review B1). Unity's world is LEFT-handed: numerically transform.right =
     // Cross(up, forward), and with KSP's east-positive longitudes the longitude-90 point lies at -Cross(north, lon0). The body frame's
     // axes are therefore taken from the game's three surface points each (X = longitude 0, Y = longitude 90 E, Z = north, orthonormalised
@@ -229,6 +230,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             prevK = null;
             prevUt = double.NaN;
         }
+
+        // A1 R2 (audit 2026-12-21 renderer #2) THE HISTORY RESET AT A CUT, called before this frame's Step: resetReason is the shared frame's
+        // (ReDefinition.Api.Frame.HistoryResetReason, SharedFrame.ResetReason: CameraCuts' flight-camera target / parent / IVA change, a
+        // mod's RequestHistoryReset, the weather cut; null = none), mapView whether this frame draws through the map camera. A reason, or a
+        // switch between the flight and the map camera (another camera, no cut the flight camera reports), forgets the previous frame, so
+        // this frame's HistoryValid is false. True where it reset.
+        internal bool CutReset(string resetReason, bool mapView)
+        {
+            bool cut = resetReason != null || (mapViewKnown && mapView != lastMapView);
+            lastMapView = mapView;
+            mapViewKnown = true;
+            if (cut) Reset();
+            return cut;
+        }
+
+        private bool lastMapView, mapViewKnown;
 
         // S0 P09 (I11-S replay): the core as the game's stood before the frame with this index. With the pose of the frame before it, that
         // frame is stepped again (its constants are a pure function of the pose and its index), so the next Step's previous camera,
