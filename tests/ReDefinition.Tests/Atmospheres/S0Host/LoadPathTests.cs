@@ -79,6 +79,43 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             }
         }
 
+        // KSC GC (k20l 222945 vs k20lb 222655): the footprint bake's FFT keeps per-thread row buffers and the normal quantile no longer
+        // allocates per call; the bake gives the same bits whatever the threads (one thread, the pool, a size change between bakes)
+        [TestMethod]
+        public void TheFootprintBakeGivesTheSameBitsWithReusedBuffers()
+        {
+            const int n = 256;
+            ReDefinition.Atmospheres.DensityField.FootprintField a, b, c;
+            try
+            {
+                a = ReDefinition.Atmospheres.DensityField.FootprintField.Bake(0.3, n, ReDefinition.Atmospheres.DensityField.FootprintField.Seed, 0.5, 1.0,
+                    double.NaN, double.NaN, true);
+                ReDefinition.Atmospheres.DensityField.FootprintField.Bake(0.3, 128);
+                ReDefinition.Atmospheres.WorkerCap.Set(1);
+                b = ReDefinition.Atmospheres.DensityField.FootprintField.Bake(0.3, n, ReDefinition.Atmospheres.DensityField.FootprintField.Seed, 0.5, 1.0,
+                    double.NaN, double.NaN, true);
+            }
+            finally
+            {
+                ReDefinition.Atmospheres.WorkerCap.Clear();
+            }
+            c = ReDefinition.Atmospheres.DensityField.FootprintField.Bake(0.3, n, ReDefinition.Atmospheres.DensityField.FootprintField.Seed, 0.5, 1.0,
+                double.NaN, double.NaN, true);
+            Assert.AreEqual(a.Mips.Length, b.Mips.Length);
+            for (int l = 0; l < a.Mips.Length; l++)
+            {
+                CollectionAssert.AreEqual(a.Mips[l], b.Mips[l], "level " + l + ", one thread");
+                CollectionAssert.AreEqual(a.Mips[l], c.Mips[l], "level " + l + ", again");
+            }
+            Assert.AreEqual(a.GradMax, b.GradMax);
+            for (int i = 0; i < 1000; i++)
+            {
+                double p = (i + 0.5) / 1000.0;
+                Assert.AreEqual(-ReDefinition.Atmospheres.FieldQuery.KneeTable.InverseNormal(p), ReDefinition.Atmospheres.FieldQuery.KneeTable.InverseNormal(1.0 - p),
+                    1e-9, "symmetric");
+            }
+        }
+
         // check F3: a GameLoaded cut that also carries a content change (TimeRecord.ContentChanged) drops the keyframes
         [TestMethod]
         public void ALoadThatAlsoChangesTheContentDropsTheKeyframes()
