@@ -212,9 +212,6 @@ namespace ReDefinition.WeatherPlayer
 
                 // ---- 2. cold start
                 var t = new TimeRecord { WeatherUt = ut0 + 1.0, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
-                // D-GF-98: the cold start is a body's first load (the cold raster steps); the steady keyframes run in flight
-                host.FirstLoad = true;
-                double traceMedian = double.NaN, regimeMedian = double.NaN;
                 var cw = Stopwatch.StartNew();
                 bool ready = false;
                 int a, b, frames = 0;
@@ -246,7 +243,6 @@ namespace ReDefinition.WeatherPlayer
 
                 // ---- 3. steady keyframes
                 string[] kinds = { "raster", "init", "trace", "upsample", "regime" };
-                host.FirstLoad = false;
                 if (ready && timer)
                 {
                     host.Rdf.BeforeDispatch = (cb, s) => WeatherGpuTimer.Mark(cb, MarkStart);
@@ -334,8 +330,10 @@ namespace ReDefinition.WeatherPlayer
                         Sink.Info("rc.key." + kinds[i] + "_dispatch_max_ms", kindMax[i]);
                     }
                     Sink.Info("rc.key.lost_timestamps", lost);
-                    traceMedian = Median(perKey.Select(s => s[2]).ToList());
-                    regimeMedian = Median(perKey.Select(s => s[4]).ToList());
+                    // the cold catch-up E1 of the GEN-1 gate (joint1-player.md): rasters per keyframe x per raster + 2 x (trace x 0.05 + regime)
+                    // + 81, from this run's medians (information; the bar 339.5 ms is judged by the caller)
+                    double traceMedian = Median(perKey.Select(s => s[2]).ToList()), regimeMedian = Median(perKey.Select(s => s[4]).ToList());
+                    Sink.Info("rc.e1_ms", host.Rdf.Sequencer.RastersPerKeyframe * rasterMs + 2.0 * (traceMedian * 0.05 + regimeMedian) + 81.0);
                     table.Add("3. steady keyframe GPU median " + Fs(keyGpu, "0.000") + " ms, per raster " + Fs(rasterMs, "0.000") + " ms; dispatch max per kind "
                               + string.Join(", ", kinds.Select((nm, i) => nm + " " + Fs(kindMax[i], "0.000"))) + " ms; lost " + lost);
                     for (int n = 0; n < 4; n++)
@@ -371,77 +369,6 @@ namespace ReDefinition.WeatherPlayer
                     Sink.Info("rc.iter.total_m", mean * tr / 1e6);
                     table.Add("4. iterations per trajectory: mean " + Fs(mean, "0.0") + ", p50 " + iters[iters.Count / 2] + ", p99 " + iters[(int)(iters.Count * 0.99)] + ", max "
                               + iters[iters.Count - 1] + "; total " + Fs(mean * tr / 1e6, "0.00") + " M");
-                }
-
-                // ---- 5. D-GF-98 THE COLD PATH'S RASTERS: after a cut, the first load's cold catch-up again, its first ColdTimedRasters rasters
-                // timed per dispatch (rc.cold.raster_ms the median per raster, rc.cold.raster_dispatches, rc.cold.raster_dispatch_max_ms), and
-                // E1 = rasters per keyframe x rc.cold.raster_ms + 2 x (trace x 0.05 + regime) + 81 from this run's steady medians (rc.e1_ms)
-                if (ready && timer)
-                {
-                    const int ColdTimedRasters = 12;
-                    host.Reset();
-                    host.FirstLoad = true;
-                    t.WeatherUt = ut0 + 1.0;
-                    t.Cut = CutReason.None;
-                    host.Rdf.BeforeDispatch = (cb, s) => WeatherGpuTimer.Mark(cb, MarkStart);
-                    host.Rdf.AfterDispatch = (cb, s) => WeatherGpuTimer.Mark(cb, MarkEnd);
-                    var perRaster = new Dictionary<long, double>();
-                    var order = new List<long>();
-                    var stepsOf = new Dictionary<long, int>();
-                    var timedOf = new Dictionary<long, int>();
-                    int coldDispatches = 0, coldLost = 0;
-                    double coldMax = 0.0;
-                    var seg = new double[1];
-                    var cwatch = Stopwatch.StartNew();
-                    while (cwatch.Elapsed.TotalMinutes < 5.0)
-                    {
-                        host.Frame(t);
-                        RdfGridStep st = host.Rdf.LastStep;
-                        if (host.LastDispatch != 1 || st.Kind != RdfGridStepKind.Raster)
-                        {
-                            if (host.LastDispatch != 0) break;
-                            yield return null;
-                            continue;
-                        }
-                        if (!perRaster.ContainsKey(st.RasterIndex))
-                        {
-                            if (order.Count >= ColdTimedRasters) break;
-                            perRaster[st.RasterIndex] = 0.0;
-                            order.Add(st.RasterIndex);
-                        }
-                        IEnumerator rs = ReadSegment(seg);
-                        while (rs.MoveNext()) yield return rs.Current;
-                        coldDispatches++;
-                        int c0;
-                        stepsOf.TryGetValue(st.RasterIndex, out c0);
-                        stepsOf[st.RasterIndex] = c0 + 1;
-                        if (double.IsNaN(seg[0]))
-                        {
-                            coldLost++;
-                            continue;
-                        }
-                        int t0;
-                        timedOf.TryGetValue(st.RasterIndex, out t0);
-                        timedOf[st.RasterIndex] = t0 + 1;
-                        perRaster[st.RasterIndex] += seg[0];
-                        coldMax = Math.Max(coldMax, seg[0]);
-                    }
-                    host.Rdf.BeforeDispatch = host.Rdf.AfterDispatch = null;
-                    // the complete rasters only; a lost timestamp counts with its raster's mean step (as section 3)
-                    var whole = order.Where(i => host.Rdf.Sequencer.Ring.Ready(i) && timedOf.ContainsKey(i))
-                        .Select(i => perRaster[i] * stepsOf[i] / timedOf[i]).ToList();
-                    double coldRaster = Median(whole);
-                    int rpk = host.Rdf.Sequencer.RastersPerKeyframe;
-                    double e1 = rpk * coldRaster + 2.0 * (traceMedian * 0.05 + regimeMedian) + 81.0;
-                    Sink.Info("rc.cold.raster_dispatches", RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity, true, rpk));
-                    Sink.Info("rc.cold.raster_ms", coldRaster);
-                    Sink.Info("rc.cold.raster_dispatch_max_ms", coldMax);
-                    Sink.Info("rc.cold.lost_timestamps", coldLost);
-                    Sink.Info("rc.e1_ms", e1);
-                    Sink.Info("rc.e1_model_ms", RdfGridSequencer.ColdCatchUpMs(rpk, RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity, true, rpk)));
-                    table.Add("5. cold path: " + RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity, true, rpk) + " steps per raster, " + whole.Count
-                              + " rasters timed (" + coldDispatches + " dispatches, lost " + coldLost + "): median " + Fs(coldRaster, "0.000") + " ms per raster, step max "
-                              + Fs(coldMax, "0.000") + " ms; E1 " + Fs(e1, "0.0") + " ms (bar " + Fs(RdfGridSequencer.E1BarMs, "0.0") + ")");
                 }
             }
 
