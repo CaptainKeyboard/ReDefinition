@@ -122,6 +122,8 @@ namespace ReDefinition.Atmospheres
             S0HostSwitch.Set(false);
             sampler = G0Sampler.Get();
             FieldHostRenderer.SegmentMark = (cb, k) => sampler.MarkSegment(cb, k);
+            // A3 H5: the weather chain mix's GPU time (rev 4 D.3 / H: its 0.26 ms estimate sizes the chain's reserve and the warp limits)
+            DensityField.Chain.FieldChainGpu.MixMark = (cb, end) => sampler.MarkChainMix(cb, end);
             yield return ProbeWait.Seconds(3);
 
             // the clean-up in a finally (P08-CHECK N8): SeriesProbe disposes the scenario on its backstop and at shutdown
@@ -955,6 +957,14 @@ namespace ReDefinition.Atmospheres
             Emit(p + "generator_steps_deferred", S0FieldHost.GeneratorStepsDeferred);
             Emit(p + "warp_tier_slices_held", S0FieldHost.WarpTierSlicesHeld);
             Emit(p + "chain_mixes_held", S0FieldHost.ChainMixesHeld);
+            // A3 H5: the tier's state uploads held for room, the chain's copies booked (estimated GPU ms); A3 H3: chains and terrain chains
+            // started again after a render texture loss; A3 H1: the worst frame after any class change over the host time, the tier's start
+            Emit(p + "warp_tier_uploads_held", S0FieldHost.WarpTierUploadsHeld);
+            Emit(p + "chain_copy_ms_total", S0FieldHost.ChainCopyMsTotal);
+            Emit(p + "chain_target_losses", S0FieldHost.ChainTargetLosses);
+            Emit(p + "terrain_target_losses", S0FieldHost.TerrainTargetLosses);
+            Emit(p + "class_change_frame_ms_max", S0FieldHost.ClassWatch.FrameMaxMsAll);
+            Emit(p + "warp_tier_start_s", S0FieldHost.WarpTierStartS);
             Emit(p + "pot_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.Frames : 0);
             Emit(p + "pot_borrow_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.BorrowFrames : 0);
             Emit(p + "pot_over_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.OverFrames : 0);
@@ -1260,6 +1270,7 @@ namespace ReDefinition.Atmospheres
                 S0FieldHost.ForceOvercast = false;
                 S0HostSwitch.Set(false);
                 FieldHostRenderer.SegmentMark = null;
+                DensityField.Chain.FieldChainGpu.MixMark = null;
                 if (TimeWarp.fetch != null && TimeWarp.CurrentRateIndex != 0) TimeWarp.SetRate(0, true, false);
                 world.StopHold();
             }

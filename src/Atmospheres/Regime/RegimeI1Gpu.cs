@@ -348,6 +348,9 @@ namespace ReDefinition.Atmospheres.Regime
             }
         }
 
+        // A3 H5: the bytes UploadPack sends (the full slot)
+        internal const long PackUploadBytes = (long)RdfPackLayout.SlotFloat4 * 16;
+
         // the keyframe snapshot's full slot (RdfGridHostCore.KeyPackFloats)
         internal void UploadPack(float[] slotFloats)
         {

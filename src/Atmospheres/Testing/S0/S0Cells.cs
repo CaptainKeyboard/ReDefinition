@@ -301,7 +301,9 @@ namespace ReDefinition.Atmospheres
             if (start == "k20") return K20();
             // D-GF-88: k20v8 = k20b's list; its start passes -s0Cells gf3.v8_5000km (the V8 cells, natural and overcast, with the scene,
             // host and weather cells Filter always keeps): the one-cell start of the V8 rows (D-GF-92)
-            if (start == "k20b" || start == "k20v8") return K20b();
+            // A3: k20w = k20b's list; its start passes -s0Cells warp.pass (the warp pass with the scene, host and weather cells): the
+            // one-cell start of the warp tier's staged start, the class-change frame rows and the chain mix's GPU time (H1 / H5)
+            if (start == "k20b" || start == "k20v8" || start == "k20w") return K20b();
             if (start == "k20c") return K20c();
             if (start == "k20t") return K20t();
             if (start == "k20m") return K20m();

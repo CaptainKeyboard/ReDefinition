@@ -54,6 +54,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         internal static double EstimateMs(double mb) { return StepBaseMs + Math.Max(0.0, mb) * MsPerMb; }
 
+        // A3 H5 (rev 4 B2: every producer in the pot): the ms of a per-frame upload (SetData of a producer's keyframe / state inputs) inside
+        // a step that is booked anyway, at the same measured upload rate (no StepBaseMs: the step's own estimate carries its fixed part)
+        internal static double UploadMs(long bytes) { return Math.Max(0L, bytes) / 1048576.0 * MsPerMb; }
+
         // a step; mb: the bytes it creates or uploads (MB), its estimate
         internal void Add(string name, Action run, double mb = 0.0)
         {

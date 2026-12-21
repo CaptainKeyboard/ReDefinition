@@ -101,6 +101,24 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(S0Cells.ForStart("k20b").Count, S0Cells.ForStart("k20v8").Count, "k20v8 is k20b's list");
         }
 
+        // A3: the warp one-cell start k20w is k20b's list under -s0Cells warp.pass: the warp pass (k20b's two W rates) with the scene, host
+        // and weather cells, nothing else
+        [TestMethod]
+        public void TheWarpOneCellStartRunsOnlyTheWarpPass()
+        {
+            List<S0Cell> cells = S0Follow.Filter(S0Cells.ForStart("k20w"), "warp.pass");
+            S0Cell pass = cells.Find(x => x.Id == "warp.pass");
+            Assert.IsNotNull(pass);
+            CollectionAssert.AreEqual(S0Cells.GateWarpRates, pass.Rates);
+            foreach (S0Cell c in cells)
+            {
+                bool kept = c.Kind == S0CellKind.Scene || c.Kind == S0CellKind.HostBuild || c.Kind == S0CellKind.HostOffCheck
+                            || c.Kind == S0CellKind.FieldI1Wait || c.Kind == S0CellKind.OvercastForce || c.Kind == S0CellKind.DummyCalibrate;
+                Assert.IsTrue(kept || c.Id == "warp.pass", c.Id);
+            }
+            Assert.AreEqual(S0Cells.ForStart("k20b").Count, S0Cells.ForStart("k20w").Count, "k20w is k20b's list");
+        }
+
         // D-GF-92: the inner ring's lattice mean (S0Probe.InnerLatticeMean): a lattice texel stands for the middle pixel of its n x n block;
         // a uniform lattice gives its own value, a lattice opaque only inside half the ring's radius a quarter of it, and the texel count
         // is the ring's area over n^2 (product cell 4 at 1920 x 1080, the accumulation at the screen's size)
