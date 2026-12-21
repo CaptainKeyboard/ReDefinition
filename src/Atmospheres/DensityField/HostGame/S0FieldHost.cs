@@ -104,7 +104,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             internal Texture Cover, Height, Terrain, Lift;
             internal int ChainN;
             internal float LiftMaxM, BlendDepthM;
+            // the drawn frame's UT (renderer.SetTime: the field's advection phase)
+            internal double RenderUt = double.NaN;
             internal int FrameCount = -1;
+
+            // V8-TWIN-CHECK F3: nothing of a released field or renderer kept (host off, rebind, failure)
+            internal void Clear()
+            {
+                Frame = null;
+                Place = null;
+                Field = null;
+                Cover = Height = Terrain = Lift = null;
+                ChainN = 0;
+                LiftMaxM = BlendDepthM = 0f;
+                RenderUt = double.NaN;
+                FrameCount = -1;
+            }
         }
 
         internal static readonly DrawnInputs LastDrawn = new DrawnInputs();
@@ -435,6 +450,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldGpuBytes = FieldSharedBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
+            LastDrawn.Clear();
             LastPasses = new string[0];
             field = null;
             stub = null;
@@ -1755,6 +1771,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     FieldGpuBytes = FieldSharedBytes = 0;
                     AccumulatedColour = null;
                     MarchColourLattice = MarchStatsLattice = null;
+                    LastDrawn.Clear();
                     if (phase == Phase.Running) phase = Phase.Binding;
                 }
                 // N3 / GF-BUGS-4 split check L1: off releases the session cache too (nothing of the field stays on the GPU)
@@ -2135,6 +2152,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldGpuBytes = FieldSharedBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
+            LastDrawn.Clear();
             Say("FAILED: " + why);
         }
 
@@ -2303,6 +2321,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     d.Lift = renderer.LiftDrawn;
                     d.LiftMaxM = renderer.LiftMaxM;
                     d.BlendDepthM = renderer.BlendDepthDrawnM;
+                    d.RenderUt = pose.RenderUt;
                     d.FrameCount = Time.frameCount;
                 }
                 // GF2: the fade's frame (measured one frame later) and state; the sun per place at the camera and the rect's corners

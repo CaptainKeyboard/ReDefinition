@@ -138,6 +138,13 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             return r;
         }
 
+        // D-GF-88 (V8-TWIN-CHECK F1): a chain with zeroed texels at every level for a caller that fills Cover / Height itself (S0Probe's
+        // in-game twin copies its readbacks straight in and reuses the chain from twin to twin)
+        internal static FieldChainRead Blank(int n)
+        {
+            return new FieldChainRead(n);
+        }
+
         private void Put0(int f, int i, int j, double[] c, double[] h)
         {
             int s = Side(0), k = ((f * s + j) * s + i) * 4;

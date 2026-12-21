@@ -113,7 +113,8 @@ namespace ReDefinition.Atmospheres.DensityField
             }
         }
 
-        // D-GF-88 THE FIELD'S OWN OPACITY OVER A RING (the weather player's gf-v8c twin loop, shared with S0Probe's in-game twin): rays
+        // D-GF-88 THE FIELD'S OWN OPACITY OVER A RING (S0Probe's in-game twin; the same loop as the weather player's gf-v8c twin on branch
+        // v8c-ab, GfV8cScene, which still carries its own copy until that branch is merged and switched to this): rays
         // points uniform over the disc of radius rPx about (cx, cy) (camera pixel coordinates, y up; the point is the ray's, Pixel adds no
         // further half pixel), each with its own STBN offset, all from System.Random(seed) in the order rho, phi, xi; the mean of Pixel's
         // alpha (1 - the coverage march's expected transmittance) under the product rule. The clear-air foot slope of the frame

@@ -96,7 +96,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             foreach (S0Cell c in cells)
             {
                 bool kept = c.Kind == S0CellKind.Scene || c.Kind == S0CellKind.HostBuild || c.Kind == S0CellKind.HostOffCheck
-                            || c.Kind == S0CellKind.FieldI1Wait || c.Kind == S0CellKind.OvercastForce;
+                            || c.Kind == S0CellKind.FieldI1Wait || c.Kind == S0CellKind.OvercastForce || c.Kind == S0CellKind.DummyCalibrate;
                 Assert.IsTrue(kept || c.Id.StartsWith("gf3.v8_5000km", StringComparison.Ordinal), c.Id);
             }
             Assert.AreEqual(S0Cells.ForStart("k20b").Count, S0Cells.ForStart("k20v8").Count, "k20v8 is k20b's list");
