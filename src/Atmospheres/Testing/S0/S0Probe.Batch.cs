@@ -317,11 +317,12 @@ namespace ReDefinition.Atmospheres
                 double rPx = System.Math.Tan(ang) / System.Math.Tan(0.5 * cam.fieldOfView * System.Math.PI / 180.0) * 0.5 * cam.pixelHeight * PlanetDiscShare;
                 double sx = rt.width / (double)System.Math.Max(1, cam.pixelWidth), sy = rt.height / (double)System.Math.Max(1, cam.pixelHeight);
                 UnityEngine.Rendering.AsyncGPUReadbackRequest req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt);
-                // D-GF-88: the twin's inputs as the renderer bound them for the frame whose accumulation is read, requested in this frame
-                if (twinWanted) twinReads = TwinRequest(out twinState);
+                // D-GF-88: the twin's inputs as the renderer bound them for the frame whose accumulation is read: snapshot and a GPU copy of
+                // the shown chain in this frame; their readbacks only after the accumulation's is in (k20v8 20261221-140419: a failed twin
+                // readback in the same frame took the accumulation's with it)
+                if (twinWanted) twinReads = TwinSnapshot(out twinState);
                 double until = Time.realtimeSinceStartup + 5.0;
-                while ((!req.done || twinReads != null && !twinReads.Done) && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
-                if (twinReads != null) twinReads.ReadMs = (Time.realtimeSinceStartup - twinReads.T0) * 1000.0;
+                while (!req.done && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
                 if (req.done && !req.hasError && c.z > 0f)
                 {
                     Unity.Collections.NativeArray<ushort> data = req.GetData<ushort>();
@@ -400,18 +401,51 @@ namespace ReDefinition.Atmospheres
                         mean = sum / pixels;
                         share = over / (double)pixels;
                     }
-                    // D-GF-88: the twin on the inner ring (the probe's ring: centre c, DiscInnerShare of rPx, in the drawn camera's pixels)
+                    // D-GF-88: the twin's ring (the probe's ring: centre c, DiscInnerShare of rPx, in the probe camera's pixels)
                     if (twinReads != null)
                     {
-                        twinState = TwinRun(twinReads, c.x, c.y, FieldHostFrame.DiscInnerShare * rPx, cam, out twin);
-                        // V8-TWIN-CHECK F1: the readbacks' and the march's garbage collected here, after the state's timed window, not in
-                        // a later one (the GC's ms a row)
-                        long g0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                        System.GC.Collect();
-                        twinReads.GcMs = (System.Diagnostics.Stopwatch.GetTimestamp() - g0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                        twinReads.Cx = c.x;
+                        twinReads.Cy = c.y;
+                        twinReads.RPx = FieldHostFrame.DiscInnerShare * rPx;
+                        twinReads.Cam = cam;
                     }
                 }
-                else if (twinReads != null) twinState = "not run: the accumulation's readback failed or the body is behind the camera";
+                else if (twinReads != null)
+                {
+                    twinState = "not run: the accumulation's readback failed or the body is behind the camera";
+                    ReleaseTwinCopies(twinReads);
+                }
+            }
+            // D-GF-88: the twin after the accumulation's rows are in hand; its own readbacks (from the copies), its errors only in twin_state
+            if (twinReads != null && twinReads.Cam != null)
+            {
+                try
+                {
+                    twinReads.RequestReads();
+                    double untilT = Time.realtimeSinceStartup + 5.0;
+                    while (!twinReads.Done && Time.realtimeSinceStartup < untilT) yield return ProbeWait.Frames(1);
+                    twinReads.ReadMs = (Time.realtimeSinceStartup - twinReads.T0) * 1000.0;
+                    string why = TwinPrepare(twinReads);
+                    if (why == null)
+                    {
+                        // the terrain chain (CPU, from P11's rasters as the host built it) and the lift pass on a worker
+                        System.Threading.Tasks.Task<string> lift = TwinLiftTask(twinReads);
+                        double untilL = Time.realtimeSinceStartup + TwinLiftLimitS;
+                        while (lift != null && !lift.IsCompleted && Time.realtimeSinceStartup < untilL) yield return ProbeWait.Frames(1);
+                        if (lift != null && !lift.IsCompleted) why = "not run: the twin's terrain / lift build did not finish within " + TwinLiftLimitS + " s";
+                        else if (lift != null && lift.IsFaulted) why = "not run: the twin's terrain / lift build threw " + lift.Exception.GetBaseException().Message;
+                        else if (lift != null && lift.Result != null) why = lift.Result;
+                    }
+                    twinState = why ?? TwinMarch(twinReads, out twin);
+                }
+                finally
+                {
+                    ReleaseTwinCopies(twinReads);
+                }
+                // V8-TWIN-CHECK F1: the readbacks' and the march's garbage collected here, after the state's timed window, not in a later one
+                long g0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                System.GC.Collect();
+                twinReads.GcMs = (System.Diagnostics.Stopwatch.GetTimestamp() - g0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
             Emit(q + "planet.disc_pixels", pixels);
             Emit(q + "planet.realised_mean_opacity", mean);
@@ -451,6 +485,9 @@ namespace ReDefinition.Atmospheres
                 Emit(q + "planet.inner.twin_frame_lag", twinReads.RequestFrame - twinReads.In.FrameCount);
                 Emit(q + "planet.inner.twin_read_ms", twinReads.ReadMs);
                 Emit(q + "planet.inner.twin_build_ms", twinReads.BuildMs);
+                Emit(q + "planet.inner.twin_lift_ms", twinReads.LiftMs);
+                Emit(q + "planet.inner.twin_lift_max_m", twinReads.LiftMaxM);
+                Emit(q + "planet.inner.twin_drawn_lift_max_m", twinReads.In.LiftMaxM);
                 Emit(q + "planet.inner.twin_march_ms", twinReads.MarchMs);
                 Emit(q + "planet.inner.twin_gc_ms", twinReads.GcMs);
             }
@@ -467,26 +504,48 @@ namespace ReDefinition.Atmospheres
         // D-GF-88 THE IN-GAME TWIN OF THE FIELD'S OPACITY ON THE INNER RING (weather player gf-v8c, v8c-ab da4e9e54: the GPU lattice equals the
         // CPU twin FieldRayMarch.Pixel within .001, the reconstruction loses <= .004, while drawable 1 - (1 - cu)(1 - deck) assumes opaque
         // layers with random overlap and stands up to .04 above the field's own opacity at Cu .321 + deck .060). The inputs are the ones the
-        // renderer bound for the drawn frame (S0FieldHost.LastDrawn): the weather chain's shown cover / height read back at every level
-        // straight into a reused CPU chain (FieldChainRead.Blank), with the terrain on the terrain chain and the lift max chain read back the
-        // same way (FieldTerrainChain.Blank) and an identity vertical map at the drawn H_b (the GPU's _FsTerrainInfo; terrain off: no
-        // vertical map, as the shader's vertOn false); the frame's camera, constants and place; the CPU field (tables) at the drawn frame's
-        // advection UT (DrawnInputs.RenderUt). TwinRays rays as gf-v8c (FieldRayMarch.RingOpacity, seed TwinSeed) over the probe's own inner
-        // ring. The readbacks are requested with the accumulation's and the march runs on the main thread AFTER the state's timed window
-        // (the field's weather, vertical map and advection UT are swapped for the march and put back in the same call, so no frame sees
-        // them), followed by a GC.Collect there; its ms are rows.
+        // renderer bound for the drawn frame (S0FieldHost.LastDrawn). The weather chain's shown cover / height (RGBAHalf) are copied on the GPU
+        // in that frame (Graphics.CopyTexture into probe-owned targets) and read back from the copies only after the accumulation's readback
+        // is in, straight into a reused CPU chain (FieldChainRead.Blank). With the terrain on: the terrain chain rebuilt on the CPU from P11's
+        // rasters exactly as the host built and uploaded it (FieldTerrainChain.FromRasters; bit for bit by construction) and the lift max
+        // chain by the lift pass's CPU twin on the twin's own chain at the drawn H_b (BakeLift; a bound for that chain), both on a worker,
+        // and an identity vertical map at the drawn H_b (the GPU's _FsTerrainInfo; terrain off: no vertical map, as the shader's vertOn
+        // false). k20v8 20261221-140419: the RG16F textures (terrain, lift) cannot be read back on this platform ("'R16G16_SFloat' doesn't
+        // support ReadPixels usage"), so the twin reads none. The frame's camera, constants and place; the CPU field (tables) at the drawn
+        // frame's advection UT (DrawnInputs.RenderUt). TwinRays rays as gf-v8c (FieldRayMarch.RingOpacity, seed TwinSeed) over the probe's
+        // own inner ring, on the main thread AFTER the state's timed window (the field's weather, vertical map and advection UT are swapped
+        // for the march and put back in the same call, so no frame sees them), then a GC.Collect there; its ms are rows. Every twin failure
+        // lands in twin_state only.
         internal const int TwinRays = 1500, TwinSeed = 23;
+        internal const double TwinLiftLimitS = 10.0;
 
         private sealed class TwinReads
         {
             internal readonly S0FieldHost.DrawnInputs In = new S0FieldHost.DrawnInputs();
-            internal UnityEngine.Rendering.AsyncGPUReadbackRequest[] Cover, Height, Terrain, Lift;
+            // the probe-owned GPU copies of the shown cover / height (the drawn frame's) and their readbacks
+            internal RenderTexture CoverCopy, HeightCopy;
+            internal UnityEngine.Rendering.AsyncGPUReadbackRequest[] Cover, Height;
             internal readonly FieldRayMarch.Counts Counts = new FieldRayMarch.Counts();
-            internal double T0, ReadMs = double.NaN, BuildMs = double.NaN, MarchMs = double.NaN, GcMs = double.NaN;
+            internal double T0, ReadMs = double.NaN, BuildMs = double.NaN, LiftMs = double.NaN, MarchMs = double.NaN, GcMs = double.NaN;
+            internal double LiftMaxM = double.NaN;
             internal int RequestFrame;
+            // the ring in the probe camera's pixels (set once the accumulation is read)
+            internal double Cx, Cy, RPx;
+            internal Camera Cam;
+            // the worker's terrain chain (with the twin chain's lift) and the raster it was built from
+            internal FieldTerrainChain TerrainChain;
+            internal object TerrainRaster;
 
-            internal bool Done { get { return AllDone(Cover) && AllDone(Height) && AllDone(Terrain) && AllDone(Lift); } }
-            internal bool Error { get { return AnyError(Cover) || AnyError(Height) || AnyError(Terrain) || AnyError(Lift); } }
+            internal void RequestReads()
+            {
+                int side = FieldChainBake.Size(In.ChainN);
+                T0 = Time.realtimeSinceStartup;
+                Cover = RequestLevels(CoverCopy, side, TextureFormat.RGBAHalf);
+                Height = RequestLevels(HeightCopy, side, TextureFormat.RGBAHalf);
+            }
+
+            internal bool Done { get { return AllDone(Cover) && AllDone(Height); } }
+            internal bool Error { get { return AnyError(Cover) || AnyError(Height); } }
 
             private static bool AllDone(UnityEngine.Rendering.AsyncGPUReadbackRequest[] r)
             {
@@ -505,8 +564,9 @@ namespace ReDefinition.Atmospheres
             }
         }
 
-        // the drawn frame's inputs copied and their readbacks requested (every level, 6 slices); null with the reason when a part is missing
-        private static TwinReads TwinRequest(out string state)
+        // the drawn frame's inputs copied and the shown cover / height copied on the GPU in this frame; null with the reason when a part is
+        // missing or the copy fails
+        private static TwinReads TwinSnapshot(out string state)
         {
             S0FieldHost.DrawnInputs d = S0FieldHost.LastDrawn;
             if (d.Frame == null || d.Place == null || d.Field == null || d.Field.Types.Length < 2)
@@ -533,12 +593,53 @@ namespace ReDefinition.Atmospheres
             t.In.RenderUt = d.RenderUt;
             t.In.FrameCount = d.FrameCount;
             int side = FieldChainBake.Size(d.ChainN);
-            t.Cover = RequestLevels(d.Cover, side, TextureFormat.RGBAHalf);
-            t.Height = RequestLevels(d.Height, side, TextureFormat.RGBAHalf);
-            if (t.In.Terrain != null) t.Terrain = RequestLevels(t.In.Terrain, side, TextureFormat.RGHalf);
-            if (t.In.Lift != null) t.Lift = RequestLevels(t.In.Lift, side, TextureFormat.RGHalf);
-            state = "requested";
+            try
+            {
+                t.CoverCopy = ChainCopy(d.Cover, side, "cover");
+                t.HeightCopy = ChainCopy(d.Height, side, "height");
+            }
+            catch (System.Exception e)
+            {
+                ReleaseTwinCopies(t);
+                state = "not run: the GPU copy of the shown chain failed: " + e.GetType().Name + ": " + e.Message;
+                return null;
+            }
+            state = "copied";
             return t;
+        }
+
+        // a probe-owned copy of a shown chain texture (RGBAHalf, 6 slices, every level; the chain's own layout, FieldChainGpu.NewTexture)
+        private static RenderTexture ChainCopy(Texture src, int side, string name)
+        {
+            var desc = new RenderTextureDescriptor(side, side, RenderTextureFormat.ARGBHalf, 0)
+            {
+                dimension = UnityEngine.Rendering.TextureDimension.Tex2DArray, volumeDepth = 6, useMipMap = true, autoGenerateMips = false,
+                mipCount = FieldChainBake.Levels, sRGB = false,
+            };
+            var rt = new RenderTexture(desc) { name = "S0 twin chain " + name + " copy" };
+            rt.Create();
+            try
+            {
+                Graphics.CopyTexture(src, rt);
+            }
+            catch
+            {
+                rt.Release();
+                Object.Destroy(rt);
+                throw;
+            }
+            return rt;
+        }
+
+        private static void ReleaseTwinCopies(TwinReads t)
+        {
+            foreach (RenderTexture rt in new[] { t.CoverCopy, t.HeightCopy })
+            {
+                if (rt == null) continue;
+                rt.Release();
+                Object.Destroy(rt);
+            }
+            t.CoverCopy = t.HeightCopy = null;
         }
 
         private static UnityEngine.Rendering.AsyncGPUReadbackRequest[] RequestLevels(Texture tex, int side, TextureFormat format)
@@ -556,6 +657,7 @@ namespace ReDefinition.Atmospheres
         // garbage per twin landing in later timed windows); released with the probe
         private FieldChainRead twinChain;
         private FieldTerrainChain twinTerrain;
+        private object twinTerrainRaster;
         private DensityField.Terrain.FieldVerticalMap twinIdentity;
         private object twinIdentityMap;
         private float twinIdentityGroundM = float.NaN, twinIdentityHbM = float.NaN;
@@ -570,29 +672,9 @@ namespace ReDefinition.Atmospheres
             }
         }
 
-        // the GPU's RG lift max chain split straight into lift (R) and spread (G)
-        private static void CopyLift(UnityEngine.Rendering.AsyncGPUReadbackRequest[] r, FieldTerrainChain g, int side)
+        // the twin chain filled from the copies' readbacks and framed (main thread); null, or the state text of a failure
+        private string TwinPrepare(TwinReads t)
         {
-            for (int l = 0; l < r.Length; l++)
-            {
-                int s = side >> l, per = s * s;
-                ushort[] lift = g.Lift[l], spread = g.Spread[l];
-                for (int f = 0; f < 6; f++)
-                {
-                    Unity.Collections.NativeArray<ushort> a = r[l].GetData<ushort>(f);
-                    for (int k = 0; k < per; k++)
-                    {
-                        lift[f * per + k] = a[2 * k];
-                        spread[f * per + k] = a[2 * k + 1];
-                    }
-                }
-            }
-        }
-
-        // the twin over the ring of radius rPx about (cx, cy) in the probe camera's pixels (scaled to the drawn camera's); the state text
-        private string TwinRun(TwinReads t, double cx, double cy, double rPx, Camera cam, out double twin)
-        {
-            twin = double.NaN;
             if (!t.Done) return "not run: the twin's readbacks did not complete within 5 s";
             if (t.Error) return "not run: a twin readback failed";
             S0FieldHost.DrawnInputs d = t.In;
@@ -600,27 +682,58 @@ namespace ReDefinition.Atmospheres
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             int side = FieldChainBake.Size(d.ChainN);
             if (twinChain == null || twinChain.N != d.ChainN) twinChain = FieldChainRead.Blank(d.ChainN);
+            CopyLevels(t.Cover, twinChain.Cover, side, 4);
+            CopyLevels(t.Height, twinChain.Height, side, 4);
+            twinChain.SetFrame(d.Place, f.Types[0].BaseM, f.Types[1].BaseM);
+            twinChain.Ground = null;
+            t.BuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            return null;
+        }
+
+        // with the terrain on: the terrain chain from P11's rasters as the host built it (FieldTerrainChain.FromRasters at the chain's N; kept
+        // per raster) and the lift pass's CPU twin on the twin chain at the drawn H_b, on a worker (it touches only the probe's own chains);
+        // null without terrain. The task's result: null, or the state text of a failure
+        private System.Threading.Tasks.Task<string> TwinLiftTask(TwinReads t)
+        {
+            S0FieldHost.DrawnInputs d = t.In;
+            if (d.Terrain == null) return null;
+            TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(GameGlobals.HomeBody);
+            BodyParameters.TerrainRaster raster = listed != null ? listed.Raster : null;
+            if (raster == null || raster.Heights == null || raster.HEff == null)
+                return System.Threading.Tasks.Task.Run(() => "not run: the terrain was drawn but the home raster is gone");
+            int n = d.ChainN;
+            FieldTerrainChain kept = twinTerrain != null && twinTerrain.N == n && ReferenceEquals(twinTerrainRaster, raster) ? twinTerrain : null;
+            float[] h = raster.Heights, he = raster.HEff;
+            bool ocean = raster.Ocean;
+            FieldTerrainChain.LiftParams p = FieldTerrainChain.Params(d.Field.Types, d.BlendDepthM, d.BlendDepthM);
             FieldChainRead w = twinChain;
-            CopyLevels(t.Cover, w.Cover, side, 4);
-            CopyLevels(t.Height, w.Height, side, 4);
-            w.SetFrame(d.Place, f.Types[0].BaseM, f.Types[1].BaseM);
-            w.Ground = null;
+            t.TerrainRaster = raster;
+            return System.Threading.Tasks.Task.Run(() =>
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                FieldTerrainChain g = kept ?? FieldTerrainChain.FromRasters(n, h, he, ocean);
+                g.BakeLift(w, p);
+                t.TerrainChain = g;
+                t.LiftMaxM = g.LiftMaxM;
+                t.LiftMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                return (string)null;
+            });
+        }
+
+        // the twin over the probe's ring (scaled to the drawn camera's pixels); the state text
+        private string TwinMarch(TwinReads t, out double twin)
+        {
+            twin = double.NaN;
+            S0FieldHost.DrawnInputs d = t.In;
+            DensityField.DensityFieldSlice f = d.Field;
+            FieldChainRead w = twinChain;
             DensityField.Terrain.FieldVerticalMap vm = null;
             if (d.Terrain != null)
             {
-                if (twinTerrain == null || twinTerrain.N != d.ChainN) twinTerrain = FieldTerrainChain.Blank(d.ChainN);
-                FieldTerrainChain g = twinTerrain;
-                CopyLevels(t.Terrain, g.Terrain, side, 2);
-                if (t.Lift != null) CopyLift(t.Lift, g, side);
-                else
-                    for (int l = 0; l < g.Levels; l++)
-                    {
-                        System.Array.Clear(g.Lift[l], 0, g.Lift[l].Length);
-                        System.Array.Clear(g.Spread[l], 0, g.Spread[l].Length);
-                    }
-                g.LiftMaxM = t.Lift != null ? d.LiftMaxM : 0f;
-                g.Note = "S0 twin: the drawn terrain chain";
-                w.Ground = g;
+                if (t.TerrainChain == null) return "not run: no terrain chain for a frame drawn with terrain";
+                twinTerrain = t.TerrainChain;
+                twinTerrainRaster = t.TerrainRaster;
+                w.Ground = t.TerrainChain;
                 if (twinIdentity == null || !ReferenceEquals(twinIdentityMap, f.Map) || twinIdentityGroundM != f.GroundM || twinIdentityHbM != d.BlendDepthM)
                 {
                     twinIdentity = DensityField.Terrain.FieldVerticalMap.Identity(f.Map, f.GroundM, d.BlendDepthM);
@@ -631,7 +744,8 @@ namespace ReDefinition.Atmospheres
                 vm = twinIdentity;
             }
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
-            t.BuildMs = (t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Camera cam = t.Cam;
+            double cx = t.Cx, cy = t.Cy, rPx = t.RPx;
             MarchCamera mc = d.Frame.Camera;
             double kx = mc.Width / (double)System.Math.Max(1, cam.pixelWidth), ky = mc.Height / (double)System.Math.Max(1, cam.pixelHeight);
             DensityField.Terrain.FieldVerticalMap vm0 = f.Vertical;

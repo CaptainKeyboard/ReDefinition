@@ -122,34 +122,6 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             }, vm == null ? "flat terrain chain" : "terrain chain from " + vm.Note);
         }
 
-        // D-GF-88 (V8-TWIN-CHECK F1): a chain with zeroed texels for a caller that fills Terrain / Lift / Spread and LiftMaxM itself (S0Probe's
-        // in-game twin, reused from twin to twin)
-        internal static FieldTerrainChain Blank(int n)
-        {
-            return new FieldTerrainChain(n);
-        }
-
-        // D-GF-88 Given texels (every level, this layout; a GPU chain read back): terrain as RGHalf (h_eff, Delta), lift as the GPU's RG lift
-        // max chain (lift, spread; null: no lift, all 0) and the largest lift the renderer drew with
-        internal static FieldTerrainChain FromTexels(int n, ushort[][] terrain, ushort[][] liftRg, float liftMaxM, string note)
-        {
-            var r = new FieldTerrainChain(n);
-            for (int l = 0; l < r.Levels; l++)
-            {
-                Array.Copy(terrain[l], r.Terrain[l], r.Terrain[l].Length);
-                if (liftRg == null) continue;
-                ushort[] src = liftRg[l], lift = r.Lift[l], spread = r.Spread[l];
-                for (int k = 0; k < lift.Length; k++)
-                {
-                    lift[k] = src[2 * k];
-                    spread[k] = src[2 * k + 1];
-                }
-            }
-            r.LiftMaxM = liftRg != null ? liftMaxM : 0f;
-            r.Note = note ?? "";
-            return r;
-        }
-
         private void BuildMips()
         {
             for (int l = 1; l < Levels; l++)
