@@ -184,6 +184,43 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
         }
 
+        // GEN-1 item 1 (GENERATOR-DESIGN 5.1 REV 5, D-GF-64): the warm-conveyor masks' and the line trough's shader literals equal the C#
+        // constants, the band constant travels in _RdfDyn, R_j sits in the header's free float4, and both GPU copies (RdfSkeleton.cginc SkelEval,
+        // I1Regime.cginc SkelRegime) call the shared mask and trough functions
+        [TestMethod]
+        public void TheWarmConveyorShaderLiteralsEqualTheCpuConstants()
+        {
+            string dir = Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders");
+            string sk = File.ReadAllText(Path.Combine(dir, "RdfSkeleton.cginc"));
+            string reg = File.ReadAllText(Path.Combine(dir, "I1Regime.cginc"));
+            Func<string, double> def = name =>
+            {
+                Match m = Regex.Match(sk, @"#define\s+" + name + @"\s+(-?[0-9.]+)\s*$", RegexOptions.Multiline);
+                Assert.IsTrue(m.Success, name + " missing");
+                return double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+            };
+            Assert.AreEqual(CycloneTemplates.WcbPlateauInL, def("SK_WcbPlateauInL"), 0.0, "plateau start");
+            Assert.AreEqual(CycloneTemplates.WcbPlateauOutL, def("SK_WcbPlateauOutL"), 0.0, "plateau end");
+            Assert.AreEqual(CycloneTemplates.WcbCullTaper, def("SK_WcbCullTaper"), 0.0, "cull taper");
+            Assert.AreEqual(CycloneTemplates.LineTroughPAmp, def("SK_LineTroughPAmp"), 0.0, "line trough amplitude");
+            Assert.AreEqual(RdfPackLayout.SubRFloat, def("RDF_SubRFloat"), 0.0, "R_j header float");
+            Assert.IsTrue(RdfPackLayout.SubRFloat >= RdfPackLayout.BalanceFloat + 3 * RdfPackLayout.BalanceLevelFloats
+                          && RdfPackLayout.SubRFloat + SkeletonLayout.BalanceCells <= RdfPackLayout.Header * 4, "R_j inside the free header floats");
+            Assert.AreEqual(0.050, DynamicsReferenceTable.Earth.WBandE, 0.0, "WBandE (D-GF-64)");
+            Assert.IsTrue(Array.IndexOf(DynamicsReferenceTable.GpuNames, "WBandE") >= 0, "WBandE travels in _RdfDyn");
+            foreach (string text in new[] { sk, reg })
+            {
+                string code = Regex.Replace(Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");
+                Assert.IsTrue(Regex.IsMatch(code, @"RdfWcbMasks\(rho,"), "mask call");
+                Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\(xs,\s*y,.*SK_LineTroughPAmp \* pAmp \* fade"), "line trough call");
+                Assert.IsTrue(code.Contains("SR_WBandE"), "band constant");
+                Assert.IsTrue(code.Contains("RDF_SubRFloat"), "R_j read");
+                // no copy keeps the old unmasked mid / high subsidence line
+                Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? 0\.5 : 1\.0\) \* SR_WSubE"), "unmasked subtropical line left");
+                Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? 0\.5 : 1\.0\) \* SR_WHighE"), "unmasked high line left");
+            }
+        }
+
         // ================================================================ the arcs (RDF-COST-PARITY-ANALYSIS C.3 / C.6, RDF-ANALYSIS-CHECK C4)
 
         // THE SHADER LINT: fxc lowers asin / acos / atan / atan2 inline into low-order polynomials (A&S 4.4.45 / 4.4.47; 41 m / 7 m on Kerbin),

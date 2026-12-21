@@ -134,6 +134,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         // [OLD Generator.cs:191]
         internal readonly double WFrontE, WDryE, WSubE, WHighE, WBeltE, WMcsE;
         internal readonly double WTcEyewallE, WTcBandE, WTcEyeE;
+        // the cold-front band's ascent at the mid and high levels (GEN-1 item 1, GENERATOR-DESIGN 5.1 (G), D-GF-64): 0.050 m/s ref, the smallest
+        // of {0.045 .. 0.060} for which the P0 prediction gives >= 70 % of the mature templates a core median >= 4 cm/s (76.6 %, median 4.61 cm/s)
+        // [ADAPT: Madonna et al. 2014, 600 hPa in 48 h as the minimum Lagrangian mean, ~4-5 cm/s]; level 0 keeps WFrontE
+        internal readonly double WBandE;
         internal readonly double EkmanViscosityE, BruntE, CoriolisCapDeg;
         // the three w heights 1 000, 5 000, 9 000 m reference [CLAUDE: BL top and jet = I1 wind levels 1 and 3] (WHeightRefM) as shares of an
         // 11 km troposphere [CLAUDE]; geostrophic saturation 2 x jet [OLD Generator.cs:1350]; 25 deg friction turning and 0.65 speed at the
@@ -275,6 +279,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             SquallAspectMin = 3.0;
             SquallAspectSpan = 2.0;
             WFrontE = 0.03;
+            WBandE = 0.050;
             WDryE = 0.05;
             WSubE = 0.005;
             WHighE = 0.008;
@@ -322,7 +327,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             + "PolarEasterlyWidthDeg,TradeEquatorwardE,FrictionTurnDeg,FrictionSpeed,LevelSurfaceFactor0,LevelSurfaceFactor1,LevelSurfaceFactor2,LevelSurfaceFactor3,"
             + "LevelJetFactor0,LevelJetFactor1,LevelJetFactor2,LevelJetFactor3,CycloneLevelAmp1,CycloneLevelAmp2,CycloneLevelAmp3,CycloneLevelTilt1,"
             + "CycloneLevelTilt2,CycloneLevelTilt3,HighLevelAmp1,HighLevelAmp2,HighLevelAmp3,TcLevelFactor0,TcLevelFactor1,TcLevelFactor2,"
-            + "TcLevelFactor3";
+            + "TcLevelFactor3,WBandE";
 
         internal static string[] GpuNames { get { return GpuNameList.Split(','); } }
 

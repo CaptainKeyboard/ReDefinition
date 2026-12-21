@@ -18,6 +18,8 @@ namespace ReDefinition.Atmospheres.Moisture
     // A snapshot with more systems than a cap is an error (Overflow), never silently truncated in a verdict run.
     internal static class RdfPackLayout
     {
+        // SubRFloat: the subtropical renormalisation R_j per cell (GEN-1 item 1) in header floats 36-39; a high's R_h in its float 7
+        internal const int SubRFloat = 36;
         internal const int Header = 10, BalanceFloat = 24, BalanceLevelFloats = 4, TemplateStride = 10, HighStride = 2, TcStride = 4, McsStride = 3;
         internal const int TemplateCap = 48, HighCap = 32, TcCap = 8, McsCap = 128;
         internal const int TemplateBase = Header;
@@ -71,6 +73,8 @@ namespace ReDefinition.Atmospheres.Moisture
                         dst[p + 4] = (float)(y.PressurePa * y.Window);
                         dst[p + 5] = y.Kind == SystemKind.MigratoryHigh ? 1f : 0f;
                         dst[p + 6] = (float)y.Window;
+                        // R_h: the migratory high's own renormalisation (Skeleton.Renormalise, GEN-1 item 1)
+                        dst[p + 7] = (float)y.RenormR;
                         nH++;
                         break;
                     }
@@ -128,6 +132,9 @@ namespace ReDefinition.Atmospheres.Moisture
                 for (int k = 0; k < 3; k++)
                     for (int j = 0; j < SkeletonLayout.BalanceCells; j++)
                         dst[o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * k + j] = (float)s.WComp[k * SkeletonLayout.BalanceCells + j];
+            // the subtropical renormalisation per meridional cell (R_j, Skeleton.Renormalise, GEN-1 item 1), floats 36-39 (float4 9)
+            if (s.SubR != null)
+                for (int j = 0; j < SkeletonLayout.BalanceCells; j++) dst[o + RdfPackLayout.SubRFloat + j] = (float)s.SubR[j];
             for (int k = 0; k < RdfPackLayout.Phases; k++) dst[o + 8 + k] = (float)Belts.Phase(b, k, s.Ut);
             return ok;
         }

@@ -412,7 +412,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 t[i].SinLatT = Math.Sin(la);
                 t[i].CosLatT = Math.Cos(la);
             }
-            var c = new SkeletonSnapshot { Ut = s.Ut, DeclinationLag = s.DeclinationLag, Templates = t, WComp = s.WComp };
+            var c = new SkeletonSnapshot { Ut = s.Ut, DeclinationLag = s.DeclinationLag, Templates = t, WComp = s.WComp, SubR = s.SubR };
             foreach (SkeletonSystem y in s.Systems)
             {
                 bool moves = y.Kind == SystemKind.MigratoryHigh || y.Kind == SystemKind.TropicalCyclone || y.Kind == SystemKind.Mcs
@@ -437,7 +437,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     Kind = y.Kind, Id = y.Id, ParentId = y.ParentId, Hs = y.Hs, Entity = y.Entity, Tracked = y.Tracked, Position = y.Position,
                     LatRad = la, LonRad = lo, Age = y.Age, Window = y.Window, Stage = y.Stage, RadiusM = y.RadiusM, Template = y.Template, Tc = tc,
                     AxisRad = y.AxisRad, Aspect = y.Aspect, Strength = y.Strength, McsRadiusM = y.McsRadiusM, MotionEast = y.MotionEast,
-                    PressurePa = y.PressurePa, AxisEastM = y.AxisEastM, AxisNorthM = y.AxisNorthM,
+                    PressurePa = y.PressurePa, AxisEastM = y.AxisEastM, AxisNorthM = y.AxisNorthM, RenormR = y.RenormR,
                 });
             }
             return c;

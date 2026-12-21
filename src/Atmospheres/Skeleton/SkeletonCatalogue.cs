@@ -29,6 +29,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double AxisRad, Aspect, Strength, McsRadiusM, MotionEast;
         // anticyclones: pressure (Pa, reference), semi-axes (body m)
         internal double PressurePa, AxisEastM, AxisNorthM;
+        // migratory highs: the share of the high's own subsidence the warm-conveyor mask removed, returned inside its ellipse (R_h,
+        // Skeleton.Renormalise, GEN-1 item 1); 0 for every other system
+        internal double RenormR;
     }
 
     // THE CATALOGUE AT ONE UT (immutable once built).
@@ -42,6 +45,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double[] WComp;
         // the cell coefficients the fold guard raised to its bound in this snapshot (Skeleton.Balance; 0 in every measured snapshot, P20)
         internal int WCompClamped;
+        // the subtropical subsidence's renormalisation per meridional cell (R_j, Skeleton.Renormalise, GEN-1 item 1): the mid / high levels'
+        // sub x (1 - M_s) x (1 + sum_j phi_j R_j) keeps each cell's sub integral; null = no renormalisation
+        internal double[] SubR;
 
         // cyclones (LC1/LC2 parents, secondary waves, polar lows) of a hemisphere whose window exceeds minWindow (P2 T6 count)
         internal int Cyclones(int hs, double minWindow)

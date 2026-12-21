@@ -250,6 +250,8 @@ namespace ReDefinition.Atmospheres.Regime
             for (int i = 0; i < c.Length; i++) c[i] = a > 0.0 ? (1.0 - a) * c0[i] + a * c1[i] : c0[i];
             snap.WComp = c;
             snap.WCompClamped = Math.Max(s0.WCompClamped, s1.WCompClamped);
+            // the warm-conveyor renormalisations (GEN-1 item 1) are a function of this snapshot's own geometry: computed, not interpolated
+            sk.Renormalise(snap);
             return snap;
         }
 

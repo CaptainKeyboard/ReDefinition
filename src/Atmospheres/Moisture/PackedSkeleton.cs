@@ -201,10 +201,10 @@ namespace ReDefinition.Atmospheres.Moisture
                 }
                 sub = Fm.Max(0.4f * sub, Fm.Min(1f, sum));
             }
-            float wBelt = (float)S.WBeltE * belt - (m == 0 ? 0.5f : 1f) * (float)S.WSubE * sub;
 
-            // ---- cyclone templates: level m's slabs and descent; the pressure gradient at wind levels 1-3 and the level-1 Laplacian
-            float asc = 0f, desc = 0f, envSum = 0f;
+            // ---- cyclone templates: level m's slabs and descent; the pressure gradient at wind levels 1-3 and the level-1 Laplacian; the band's
+            // own slab and the warm-conveyor masks (GEN-1 item 1, Skeleton.Sample)
+            float asc = 0f, desc = 0f, envSum = 0f, bandA = 0f, ms = 0f, mb = 0f;
             float ge1 = 0f, gn1 = 0f, ge2 = 0f, gn2 = 0f, ge3 = 0f, gn3 = 0f, lap1 = 0f;
             for (int i = 0; i < nT; i++)
             {
@@ -247,7 +247,12 @@ namespace ReDefinition.Atmospheres.Moisture
                         fracture = 1f - 0.9f * GF * Fm.Exp(-fa * fa);
                     }
                     float band = prof * taper * frontsOn * fracture;
-                    if (band > 0f) Slab(ref asc, amp * band, 0.05f, 1f - 0.6f * Fm.Clamp(along / lc, 0f, 1f), zm);
+                    if (band > 0f)
+                    {
+                        float tBand = 1f - 0.6f * Fm.Clamp(along / lc, 0f, 1f);
+                        Slab(ref asc, amp * band, 0.05f, tBand, zm);
+                        Slab(ref bandA, amp * band, 0.05f, tBand, zm);
+                    }
                 }
                 // warm-front shield
                 float xw = x * sTw + y * cTw, d = x * -cTw + y * sTw;
@@ -324,6 +329,23 @@ namespace ReDefinition.Atmospheres.Moisture
                 float env15 = Fm.Exp(-(rho * rho) / (2.25f * L * L));
                 float ws = headOnly ? 0f : Fm.SmoothStep(0f, wc, n) * Fm.SmoothStep(0f, Fm.Max(0.35f * ds, 3f * minW), -dc) * env15 * fade;
                 if (ws > 0f) Slab(ref asc, 0.3f * omg * ws, 0f, 0.12f, zm);
+                // the warm-conveyor masks (CycloneTemplates.WcbMasks)
+                if (!headOnly)
+                {
+                    float cullRho = Sl[p + 8];
+                    float pm = (1f - Fm.SmoothStep((float)CycloneTemplates.WcbPlateauInL * L, (float)CycloneTemplates.WcbPlateauOutL * L, rho))
+                               * (1f - Fm.SmoothStep((float)CycloneTemplates.WcbCullTaper * cullRho, cullRho, rho)) * fade;
+                    if (pm > 0f)
+                    {
+                        float swm = Fm.SmoothStep(0f, Fm.Max(0.35f * ds, 3f * minW), -dc);
+                        if (swm > 0f)
+                        {
+                            float eTm = Fm.Max(0.5f * wc, minW);
+                            mb = Fm.Max(mb, Fm.SmoothStep(0f, wc, n) * swm * pm);
+                            ms = Fm.Max(ms, Fm.SmoothStep(-0.5f * wc - eTm, 0f, n) * swm * pm);
+                        }
+                    }
+                }
 
                 // pressure bumps at levels 1 (untilted), 2 (0.15 L west), 3 (0.3 L west), amplitudes 1 / 0.9 / 0.7
                 for (int k = 1; k < 4; k++)
@@ -336,6 +358,7 @@ namespace ReDefinition.Atmospheres.Moisture
                         Bump(xs, y, 1.6f * L, 0f, 0.8f * L, 0.6f * pAmp, ref gx, ref gy, ref lap);
                         float bx = 0.5f * lc * -sTc - 0.8f * L * cTc, by = 0.5f * lc * -cTc - 0.8f * L * -sTc;
                         Bump(xs, y, bx, by, 0.6f * L, 0.4f * pAmp, ref gx, ref gy, ref lap);
+                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref gx, ref gy, ref lap);
                     }
                     float dpdE = 0f, dpdN = 0f;
                     if (rho > 1f)
@@ -354,7 +377,26 @@ namespace ReDefinition.Atmospheres.Moisture
                     else { ge3 += f * dpdE; gn3 += f * dpdN; }
                 }
             }
-            float wFront = (float)S.WFrontE * (asc + envSum) - (float)S.WDryE * desc;
+            // the meridional cells (Skeleton.CellWeights) for the subtropical renormalisation and the mass balance
+            float hc = (float)S.BalanceCellBlendDeg * Fm.Deg, shc = (float)S.BeltSeasonFactor * declLag;
+            float scl = (float)S.SubtropicalLatDeg * Fm.Deg, itc = (float)S.ItczSeasonFactor * declLag;
+            float s0 = Fm.SmoothStep(-scl + shc - hc, -scl + shc + hc, lat), s1 = Fm.SmoothStep(itc - hc, itc + hc, lat);
+            float s2 = Fm.SmoothStep(scl + shc - hc, scl + shc + hc, lat);
+            float wFront, wBelt;
+            if (m == 0)
+            {
+                wFront = (float)S.WFrontE * (asc + envSum) - (float)S.WDryE * desc;
+                wBelt = (float)S.WBeltE * belt - 0.5f * (float)S.WSubE * sub;
+            }
+            else
+            {
+                // GEN-1 item 1 (Skeleton.Sample): the band at WBandE, the dry slot and the subtropical subsidence x (1 - M_s), the latter
+                // renormalised per cell (R_j, header floats 36-39)
+                int rb = o + RdfPackLayout.SubRFloat;
+                float subR = Sl[rb] * (1f - s0) + Sl[rb + 1] * (s0 - s1) + Sl[rb + 2] * (s1 - s2) + Sl[rb + 3] * s2;
+                wFront = Fm.Max((float)S.WFrontE * asc, (float)S.WBandE * bandA) + (float)S.WFrontE * envSum - (float)S.WDryE * desc * (1f - ms);
+                wBelt = (float)S.WBeltE * belt - (float)S.WSubE * sub * (1f - ms) * (1f + subR);
+            }
 
             // ---- anticyclones
             float wHigh = 0f;
@@ -383,7 +425,11 @@ namespace ReDefinition.Atmospheres.Moisture
                 gn2 += (float)S.HighLevelAmp(2) * hn;
                 ge3 += (float)S.HighLevelAmp(3) * he;
                 gn3 += (float)S.HighLevelAmp(3) * hn;
-                if (Sl[p + 5] > 0.5f) wHigh -= (m == 0 ? 0.5f : 1f) * (float)S.WHighE * Sl[p + 6] * wgt;
+                if (Sl[p + 5] > 0.5f)
+                {
+                    if (m == 0) wHigh -= 0.5f * (float)S.WHighE * Sl[p + 6] * wgt;
+                    else wHigh -= (float)S.WHighE * Sl[p + 6] * wgt * (1f - ms) * (1f + Sl[p + 7]);
+                }
             }
 
             // ---- tropical cyclones
@@ -543,13 +589,10 @@ namespace ReDefinition.Atmospheres.Moisture
             w = (wFront + wBelt + wHigh + wTc + mcs) * WF + share * (wEk + wOro);
             // the mass balance per meridional cell (Skeleton.Balance / CellWeights; header floats 24 + 4 m + j)
             {
-                float hc = (float)S.BalanceCellBlendDeg * Fm.Deg, sh = (float)S.BeltSeasonFactor * declLag;
-                float sc = (float)S.SubtropicalLatDeg * Fm.Deg, itc = (float)S.ItczSeasonFactor * declLag;
-                float s0 = Fm.SmoothStep(-sc + sh - hc, -sc + sh + hc, lat), s1 = Fm.SmoothStep(itc - hc, itc + hc, lat);
-                float s2 = Fm.SmoothStep(sc + sh - hc, sc + sh + hc, lat);
                 int cb = o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * m;
                 float comp = Sl[cb] * (1f - s0) + Sl[cb + 1] * (s0 - s1) + Sl[cb + 2] * (s1 - s2) + Sl[cb + 3] * s2;
-                w -= comp * (1f - Fm.SmoothStep(0f, (float)S.BalanceAscentE * WF, w));
+                // the warm sector proper keeps out of the compensation at the mid / high levels (x (1 - M_b), GEN-1 item 1)
+                w -= comp * (1f - Fm.SmoothStep(0f, (float)S.BalanceAscentE * WF, w)) * (m == 0 ? 1f : 1f - mb);
             }
             zetaAbs = (Fm.Abs(zetaGeo) + Fm.Abs(zetaTc)) * St;
         }
@@ -565,6 +608,47 @@ namespace ReDefinition.Atmospheres.Moisture
             gx += amp * g1 * 2f * dx / w2;
             gy += amp * g1 * 2f * dy / w2;
             lap += amp * (g2 * 4f * e / w2 + g1 * 4f / w2);
+        }
+
+        // smoothstep and its first two derivatives (CycloneTemplates.SmoothD)
+        private static float SmoothD(float a, float b, float x, out float d1, out float d2)
+        {
+            float h = b - a, t = (x - a) / h;
+            if (t <= 0f || t >= 1f)
+            {
+                d1 = d2 = 0f;
+                return t <= 0f ? 0f : 1f;
+            }
+            d1 = 6f * t * (1f - t) / h;
+            d2 = (6f - 12f * t) / (h * h);
+            return t * t * (3f - 2f * t);
+        }
+
+        // the line trough on the cold-front band (CycloneTemplates.LineTrough, GEN-1 item 1): gradient and Laplacian
+        private static void LineTrough(float xs, float y, float sTc, float cTc, float kappa, float lc, float wc, float amp, ref float gx, ref float gy,
+            ref float lap)
+        {
+            float dcx = -sTc, dcy = -cTc, ecx = cTc, ecy = -sTc;
+            float a = xs * dcx + y * dcy;
+            if (!(a > -0.05f * lc && a < lc)) return;
+            float n = xs * ecx + y * ecy - kappa * a * a;
+            float w2 = wc * wc;
+            float e = n * n / w2;
+            if (e >= (float)CycloneTemplates.BumpCut) return;
+            float g, g1, g2;
+            CompactGauss(e, (float)CycloneTemplates.BumpCut, out g, out g1, out g2);
+            float s1d1, s1d2, s2d1, s2d2;
+            float s1 = SmoothD(-0.05f * lc, 0.15f * lc, a, out s1d1, out s1d2);
+            float s2 = SmoothD(0.85f * lc, lc, a, out s2d1, out s2d2);
+            float tau = s1 * (1f - s2), tau1 = s1d1 * (1f - s2) - s1 * s2d1, tau2 = s1d2 * (1f - s2) - 2f * s1d1 * s2d1 - s1 * s2d2;
+            float nx = ecx - 2f * kappa * a * dcx, ny = ecy - 2f * kappa * a * dcy;
+            float ex = 2f * n * nx / w2, ey = 2f * n * ny / w2;
+            float gn2 = 1f + 4f * kappa * kappa * a * a;
+            float lapE = 2f * (gn2 - 2f * kappa * n) / w2;
+            float eDotA = -4f * n * kappa * a / w2;
+            gx += amp * (g1 * tau * ex + g * tau1 * dcx);
+            gy += amp * (g1 * tau * ey + g * tau1 * dcy);
+            lap += amp * (tau * (g2 * (ex * ex + ey * ey) + g1 * lapE) + 2f * g1 * tau1 * eDotA + g * tau2);
         }
 
         // the geostrophic wind (reference m/s) of a body pressure gradient with the Coriolis cap and the tanh saturation

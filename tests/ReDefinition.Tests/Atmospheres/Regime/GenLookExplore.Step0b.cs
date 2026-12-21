@@ -60,11 +60,17 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                         CycloneTemplates.Evaluate(tp[i], sinLat, cosLat, lat, lon, zL, zM, zH, false, ref to);
             double err = 0;
             double[] asc = { to.AscentLow, to.AscentMid, to.AscentHigh }, env = { to.EnvLow, to.EnvMid, to.EnvHigh };
+            double[] bnd = { to.BandLow, to.BandMid, to.BandHigh };
+            // GEN-1 item 1 (Skeleton.Sample): mid / high levels with the band at WBandE, the masks and the subtropical renormalisation
+            double c0, c1, c2, c3;
+            s.CellWeights(lat, snap.DeclinationLag, out c0, out c1, out c2, out c3);
+            double subR = snap.SubR != null ? snap.SubR[0] * c0 + snap.SubR[1] * c1 + snap.SubR[2] * c2 + snap.SubR[3] * c3 : 0.0;
             for (int k = 0; k < 3; k++)
             {
-                double a = T.WFrontE * asc[k], e = T.WFrontE * env[k], d = -T.WDryE * to.Descent;
+                double keep = k == 0 ? 1.0 : 1.0 - sc.Ms;
+                double a = k == 0 ? T.WFrontE * asc[k] : Math.Max(T.WFrontE * asc[k], T.WBandE * bnd[k]), e = T.WFrontE * env[k], d = -T.WDryE * to.Descent * keep;
                 err = Math.Max(err, Math.Abs((a + e + d) * wf - sc.WFrontal[k]));
-                double bp = T.WBeltE * belt, sn = -(k == 0 ? 0.5 : 1.0) * T.WSubE * sub;
+                double bp = T.WBeltE * belt, sn = k == 0 ? -0.5 * T.WSubE * sub : -T.WSubE * sub * keep * (1.0 + subR);
                 err = Math.Max(err, Math.Abs((bp + sn) * wf - sc.WBelts[k]));
                 double ek = EkShare[k] * sc.WEkman / wf, oro = EkShare[k] * sc.WOrographic / wf;
                 t[k, 0] = a;
