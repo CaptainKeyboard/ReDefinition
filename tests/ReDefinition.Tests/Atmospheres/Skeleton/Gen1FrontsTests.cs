@@ -66,8 +66,8 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             }
         }
 
-        // the balance closes every cell at every level with the masked descent weight (Sample subtracts C x weight x (1 - M_b) at the mid / high
-        // levels), and the fold guard does not act
+        // the balance closes every cell at every level (rev 7: Sample subtracts C x weight(w_raw) at every level, the templates' own ascent
+        // returned inside them, 5.1 (C)), and the fold guard does not act
         [TestMethod]
         public void TheMaskedBalanceClosesEveryCell()
         {
@@ -139,7 +139,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                         for (int k = 0; k < 3; k++)
                         {
                             m[k, j] += phi[j] * o.W[k] / wf;
-                            d[k, j] += phi[j] * phi[j] * s.BalanceWeight(o.W[k]) * (k == 0 ? 1.0 : 1.0 - o.Mb);
+                            d[k, j] += phi[j] * phi[j] * s.BalanceWeight(o.W[k]);
                         }
                     }
                 }

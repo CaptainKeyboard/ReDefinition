@@ -225,8 +225,10 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\([^;]*tgx, tgy, tl\);"), "the trough's gradient kept apart");
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfBalanced\(g1\.x - gTr1\.x, g1\.y - gTr1\.y,"), "the orographic wind without the trough");
                 // GEN1-ITEM1-CHECK F2: the masked shader formulas themselves (no GPU parity runs in the suite)
-                Assert.IsTrue(Regex.IsMatch(code, @"comp \* \(1\.0 - RdfSmooth\(0\.0, SR_BalanceAscentE \* WF, w\)\) \* (mbk|\(m == 0 \? 1\.0 : 1\.0 - mb\))")
-                              && (code.Contains("mbk = 1.0 - mb;") || code.Contains("(m == 0 ? 1.0 : 1.0 - mb)")), "the comp factor (1 - mb)");
+                // rev 7: the cell-wide remainder by the raw w's descent weight alone (no mask factor)
+                Assert.IsTrue(Regex.IsMatch(code, @"comp \* \(1\.0 - RdfSmooth\(0\.0, SR_BalanceAscentE \* WF, w\)\);")
+                              && !code.Contains("1.0 - mb"), "the comp factor without (1 - mb)");
+                Assert.IsTrue(Regex.IsMatch(code, @"\(SR_WDryE \* desc \+ [A-Za-z0-9 ?:=()]+\) \* \(1\.0 - ms\)"), "the dry slot and the templates' own compensation x (1 - ms)");
                 Assert.IsTrue(Regex.IsMatch(code, @"SR_WSubE \* sub \* \(1\.0 - ms\) \* \(1\.0 \+ subR\)"), "the subtropical line (1 - ms)(1 + subR)");
                 Assert.IsTrue(Regex.IsMatch(code, @"SR_WHighE \* Bq\.z \* wgt \* \(1\.0 - ms\) \* \(1\.0 \+ Bq\.w\)"), "the high line (1 + R_h)");
                 Assert.IsTrue(Regex.IsMatch(code, @"max\(SR_WFrontE \* asc(\[m\])?, SR_WBandE \* bandA(\[m\])?\)"), "the band line max(front, band)");

@@ -404,7 +404,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     double[] c = snap.WComp;
                     int b = k * SkeletonLayout.BalanceCells;
                     double comp = c[b] * c0 + c[b + 1] * c1 + c[b + 2] * c2 + c[b + 3] * c3;
-                    o.W[k] -= comp * BalanceWeight(o.W[k]) * (k == 0 ? 1.0 : 1.0 - mb);
+                    o.W[k] -= comp * BalanceWeight(o.W[k]);
                 }
             }
         }
@@ -502,8 +502,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                 CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
                 for (int k = 0; k < 3; k++)
                 {
-                    // the warm sector proper keeps out of the cell-wide compensation at the mid / high levels (x (1 - M_b), as Sample)
-                    double bw = BalanceWeight(o.W[k]) * (k == 0 ? 1.0 : 1.0 - o.Mb);
+                    // rev 7: the cell-wide remainder is spread by the descent weight of the raw w alone, at every level (no mask factor: with
+                    // the templates' own ascent returned inside them (5.1 (C)), the (1 - M_b) weight of rev 5 left level 1's closure at
+                    // 5.35 mm/s and level 2's rising share at 58.8 % (P18 bars 3.4 mm/s, 35-55 %); the mask-free weight 2.68 mm/s, 54.6 %)
+                    double bw = BalanceWeight(o.W[k]);
                     for (int j = 0; j < nc; j++)
                     {
                         if (phi[j] == 0.0) continue;

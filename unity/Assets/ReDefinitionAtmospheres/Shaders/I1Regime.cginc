@@ -614,25 +614,24 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     [unroll] for (int m = 0; m < 3; m++)
     {
         // GEN-1 item 1 (Skeleton.Sample), mid / high levels: the band at WBandE, the dry slot, the templates' own compensation (5.1 (C)) and
-        // the subtropical subsidence x (1 - M_s), the latter renormalised per cell (R_j); the cell-wide balance x (1 - M_b)
-        float wFront, wBelt, mbk;
+        // the subtropical subsidence x (1 - M_s), the latter renormalised per cell (R_j); the cell-wide remainder by the raw w's descent
+        // weight alone (rev 7, Skeleton.Balance)
+        float wFront, wBelt;
         if (m == 0)
         {
             wFront = SR_WFrontE * (asc[m] + envS[m]) - SR_WDryE * desc;
             wBelt = SR_WBeltE * belt - 0.5 * SR_WSubE * sub;
-            mbk = 1.0;
         }
         else
         {
             wFront = max(SR_WFrontE * asc[m], SR_WBandE * bandA[m]) + SR_WFrontE * envS[m] - (SR_WDryE * desc + (m == 1 ? tComp1 : tComp2)) * (1.0 - ms);
             wBelt = SR_WBeltE * belt - SR_WSubE * sub * (1.0 - ms) * (1.0 + subR);
-            mbk = 1.0 - mb;
         }
         float share = m == 0 ? 1.0 : (m == 1 ? 0.5 : 0.0);
         float w = (wFront + wBelt + wHigh[m] + wTc[m] + mcs[m]) * WF + share * (wEk + wOro);
         float4 cab = _RdfSlots[o + RDF_BalanceFloat / 4 + m];
         float comp = cab.x * cw.x + cab.y * cw.y + cab.z * cw.z + cab.w * cw.w;
-        so.w[m] = w - comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w)) * mbk;
+        so.w[m] = w - comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
         if (m == 1)
         {
             so.probe[0] = wFront * WF;
@@ -641,7 +640,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             so.probe[3] = wTc[m] * WF;
             so.probe[4] = mcs[m] * WF;
             so.probe[7] = w;
-            so.probe[8] = comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w)) * mbk;
+            so.probe[8] = comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
             so.probe[9] = asc[m];
             so.probe[10] = envS[m];
             so.probe[11] = desc;

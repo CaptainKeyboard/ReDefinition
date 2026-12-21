@@ -862,8 +862,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     {
         float4 ca = _RdfSlots[o + RDF_BalanceFloat / 4 + m];
         float comp = ca.x * cw.x + ca.y * cw.y + ca.z * cw.z + ca.w * cw.w;
-        // the warm sector proper keeps out of the compensation at the mid / high levels (x (1 - M_b), GEN-1 item 1)
-        w -= comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w)) * (m == 0 ? 1.0 : 1.0 - mb);
+        // the cell-wide remainder by the raw w's descent weight alone (rev 7, Skeleton.Balance)
+        w -= comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
     }
     zetaAbs = (abs(zetaGeo) + abs(zetaTc)) * St;
 }

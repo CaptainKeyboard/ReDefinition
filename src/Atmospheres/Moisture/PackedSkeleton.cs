@@ -633,8 +633,8 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 int cb = o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * m;
                 float comp = Sl[cb] * (1f - s0) + Sl[cb + 1] * (s0 - s1) + Sl[cb + 2] * (s1 - s2) + Sl[cb + 3] * s2;
-                // the warm sector proper keeps out of the compensation at the mid / high levels (x (1 - M_b), GEN-1 item 1)
-                w -= comp * (1f - Fm.SmoothStep(0f, (float)S.BalanceAscentE * WF, w)) * (m == 0 ? 1f : 1f - mb);
+                // the cell-wide remainder by the raw w's descent weight alone (rev 7, Skeleton.Balance)
+                w -= comp * (1f - Fm.SmoothStep(0f, (float)S.BalanceAscentE * WF, w));
             }
             zetaAbs = (Fm.Abs(zetaGeo) + Fm.Abs(zetaTc)) * St;
         }
