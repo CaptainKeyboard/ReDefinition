@@ -107,65 +107,95 @@ namespace ReDefinition.Atmospheres
         // now span one whole 1x front window (15.3 s at grid L0 512) so a new front with held keyframes comes within them; the bar unchanged
         private const int PositionTries = 16;
         private const double PositionRetrySeconds = 1.0;
+        // [CLAUDE] the readback's limit (unchanged) and the CPU twin's on its worker (it took 1.36 s as one main-thread frame, k20 062207)
+        private const double PositionReadbackLimitS = 5.0;
+        private const double PositionTwinLimitS = 5.0;
         private bool positionDone;
 
         private IEnumerable<ProbeWait> PositionRows(string p)
         {
+            int tries = 0;
             for (int k = 0; k < PositionTries; k++)
             {
                 positionDone = false;
-                foreach (ProbeWait w in PositionTry(p, k == PositionTries - 1)) yield return w;
-                if (positionDone) yield break;
+                tries = k + 1;
+                foreach (ProbeWait w in PositionTry(p, k, k == PositionTries - 1)) yield return w;
+                if (positionDone) break;
                 yield return ProbeWait.Seconds(PositionRetrySeconds);
+            }
+            Emit(p + "position.tries", tries);
+        }
+
+        // STUB-OVERCAST-ROW (k20 20261221-062207: 16 tries failed under one merged state): the front's inputs are taken as a snapshot in the
+        // frame the gate holds, so a later swap or slot rewrite cannot spoil the read: one command buffer, executed in that frame, copies the
+        // newer front's level-0 cover texel at the vessel into a probe-owned 1 x 1 target and requests the readbacks of the two packed
+        // keyframes and of that copy (a readback in a command buffer copies the resource at its place in the GPU's order; Unity 2019.4 has
+        // no buffer-to-buffer copy, so the readback's own staging copy is the keyframes' snapshot). No CPU wait: the readbacks complete
+        // asynchronously and the probe polls them once a frame. Each try writes one KSP.log line with every condition (PositionLine); the
+        // CPU twin (FieldChainBake.Fields + Texel) runs on a worker task and is polled once a frame.
+        private RenderTexture positionCoverCopy;
+
+        private sealed class PositionSnapshot
+        {
+            internal uint[] A, B;
+            internal ushort Cu, Deck;
+            internal bool DoneA, DoneB, DoneCover, ErrA, ErrB, ErrCover;
+            internal bool Done { get { return DoneA && DoneB && DoneCover; } }
+            internal bool Error { get { return ErrA || ErrB || ErrCover; } }
+        }
+
+        // the gate's named conditions (null: the gate holds)
+        private static string PositionGate(DensityField.Chain.FieldChainGpu g, Vessel v, DensityField.Host.BodyFrame frame)
+        {
+            if (g == null) return "no_chain";
+            if (!g.Ready) return "not_ready";
+            if (v == null) return "no_vessel";
+            if (frame == null) return "no_body_frame";
+            if (!S0FieldHost.ChainNewerSourceHolds) return "source_lost";
+            return null;
+        }
+
+        private static string PositionGateText(string gate)
+        {
+            switch (gate)
+            {
+                case "no_chain": return "no chain shown";
+                case "not_ready": return "the chain has no front yet";
+                case "no_vessel": return "no active vessel";
+                case "no_body_frame": return "no body frame";
+                case "source_lost": return "the newer front's keyframes left their source slots";
+                default: return gate;
             }
         }
 
-        private IEnumerable<ProbeWait> PositionTry(string p, bool last)
+        private IEnumerable<ProbeWait> PositionTry(string p, int k, bool last)
         {
             positionDone = true;
+            string cellId = p.Substring("S0.cell.".Length).TrimEnd('.');
             DensityField.Chain.FieldChainGpu g = S0FieldHost.ShownChain;
             Vessel v = GameGlobals.ActiveVessel;
             DensityField.Host.BodyFrame frame = S0FieldHost.LastBody;
-            if (g == null || !g.Ready || v == null || frame == null || !S0FieldHost.ChainNewerSourceHolds)
+            int swaps0 = g != null ? g.Swaps : -1;
+            string gate = PositionGate(g, v, frame);
+            if (gate != null)
             {
                 // a front whose keyframes left their slots is retried as well (the next front holds its own)
+                PositionLine(k, cellId, "gate_failed", gate, 0, null, swaps0, swaps0, null, null, default(Vector4), null, null);
                 if (!last)
                 {
                     positionDone = false;
                     yield break;
                 }
                 Emit(p + "position.valid", false);
-                Row(p + "position.state", "not measured: no chain front with its keyframes still held, or no vessel");
+                Row(p + "position.state", "not measured: gate " + gate + " (" + PositionGateText(gate) + ")");
                 yield break;
             }
             ComputeBuffer a = g.NewerBufferA, b = g.NewerBufferB;
             Vector4 blend = g.NewerBlend;
-            int srcN = g.NewerSourceN, n = g.N, s = DensityField.Chain.FieldChainBake.Size(n);
-            UnityEngine.Rendering.AsyncGPUReadbackRequest ra = UnityEngine.Rendering.AsyncGPUReadback.Request(a);
-            UnityEngine.Rendering.AsyncGPUReadbackRequest rb = UnityEngine.Rendering.AsyncGPUReadback.Request(b);
-            UnityEngine.Rendering.AsyncGPUReadbackRequest rc = UnityEngine.Rendering.AsyncGPUReadback.Request(g.NewerCover, 0, 0, s, 0, s, 0, 6,
-                TextureFormat.RGBAHalf);
-            double until = Time.realtimeSinceStartup + 5.0;
-            while (!(ra.done && rb.done && rc.done) && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
-            // the same front and its keyframes still held after the readback (a swap or a rewritten slot between: not measured)
-            if (!(ra.done && rb.done && rc.done) || ra.hasError || rb.hasError || rc.hasError || !S0FieldHost.ChainNewerSourceHolds
-                || !ReferenceEquals(g.NewerBufferA, a) || !ReferenceEquals(g.NewerBufferB, b) || g.NewerBlend != blend)
-            {
-                if (!last)
-                {
-                    positionDone = false;
-                    yield break;
-                }
-                Emit(p + "position.valid", false);
-                Row(p + "position.state", "not measured: the readback failed or the front changed during it");
-                yield break;
-            }
-            uint[] pa = ra.GetData<uint>().ToArray(), pb = rb.GetData<uint>().ToArray();
-            int per = s * s * 4;
-            var level0 = new ushort[6 * per];
-            for (int f = 0; f < 6; f++) Unity.Collections.NativeArray<ushort>.Copy(rc.GetData<ushort>(f), 0, level0, f * per, per);
-            // the texel by KSP's latitude / longitude (the L0 frame: x lat 0 / lon 0, y the north pole, z lat 0 / lon 90 E)
-            double lat = v.latitude * Math.PI / 180.0, lon = v.longitude * Math.PI / 180.0;
+            int srcN = g.NewerSourceN, n = g.N;
+            // the texel by KSP's latitude / longitude in the gate's frame (the L0 frame: x lat 0 / lon 0, y the north pole, z lat 0 / lon 90 E)
+            double vLat = v.latitude, vLon = v.longitude;
+            double lat = vLat * Math.PI / 180.0, lon = vLon * Math.PI / 180.0;
             int face, i, j;
             Texel(n, Math.Cos(lat) * Math.Cos(lon), Math.Sin(lat), Math.Cos(lat) * Math.Sin(lon), out face, out i, out j);
             // the texel by the body frame of the vessel's world position (the field's mapping: body (X, Y, Z) -> L0 (X, Z, Y))
@@ -174,17 +204,103 @@ namespace ReDefinition.Atmospheres
             int face2, i2, j2;
             Texel(n, bd.X, bd.Z, bd.Y, out face2, out i2, out j2);
             int offset = face2 == face ? Math.Max(Math.Abs(i2 - i), Math.Abs(j2 - j)) : int.MaxValue;
-            var fa = new DensityField.Chain.FieldChainBake.Fields(pa, srcN);
-            var fb = new DensityField.Chain.FieldChainBake.Fields(pb, srcN);
-            var cover = new double[4];
-            var height = new double[4];
-            DensityField.Chain.FieldChainBake.Texel(fa, fb, blend.x, blend.y, blend.z, blend.w, n, face, i, j, cover, height);
-            int k = ((face * s + j) * s + i) * 4;
-            double gpuCu = FieldQuery.HalfPrecision.FromBits(level0[k]), gpuDeck = FieldQuery.HalfPrecision.FromBits(level0[k + 1]);
+
+            // the snapshot, in this frame
+            if (positionCoverCopy == null || !positionCoverCopy.IsCreated())
+            {
+                ReleasePositionCopies();
+                positionCoverCopy = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                {
+                    name = "S0 position cover texel copy", filterMode = FilterMode.Point, useMipMap = false, autoGenerateMips = false,
+                };
+                positionCoverCopy.Create();
+            }
+            var snap = new PositionSnapshot();
+            var cb = new UnityEngine.Rendering.CommandBuffer { name = "S0 position snapshot" };
+            cb.CopyTexture(g.NewerCover, face, 0, i, j, 1, 1, positionCoverCopy, 0, 0, 0, 0);
+            cb.RequestAsyncReadback(a, r =>
+            {
+                snap.ErrA = r.hasError;
+                if (!r.hasError) snap.A = r.GetData<uint>().ToArray();
+                snap.DoneA = true;
+            });
+            cb.RequestAsyncReadback(b, r =>
+            {
+                snap.ErrB = r.hasError;
+                if (!r.hasError) snap.B = r.GetData<uint>().ToArray();
+                snap.DoneB = true;
+            });
+            cb.RequestAsyncReadback(positionCoverCopy, 0, TextureFormat.RGBAHalf, r =>
+            {
+                snap.ErrCover = r.hasError;
+                if (!r.hasError)
+                {
+                    Unity.Collections.NativeArray<ushort> t = r.GetData<ushort>();
+                    snap.Cu = t[0];
+                    snap.Deck = t[1];
+                }
+                snap.DoneCover = true;
+            });
+            Graphics.ExecuteCommandBuffer(cb);
+            cb.Release();
+
+            int frames = 0;
+            double until = Time.realtimeSinceStartup + PositionReadbackLimitS;
+            while (!snap.Done && Time.realtimeSinceStartup < until)
+            {
+                yield return ProbeWait.Frames(1);
+                frames++;
+            }
+            string fail = !snap.Done ? "readback_timeout" : snap.Error ? "readback_error" : null;
+            if (fail != null)
+            {
+                PositionLine(k, cellId, fail, "ok", frames, snap, swaps0, g.Swaps, g, a, blend, b, null);
+                if (!last)
+                {
+                    positionDone = false;
+                    yield break;
+                }
+                Emit(p + "position.valid", false);
+                Row(p + "position.state", "not measured: " + fail + " (" + PositionSnapText(snap) + ")");
+                yield break;
+            }
+
+            // the CPU twin on a worker (the snapshot's keyframes, the gate's blend and texel: they belong together by construction)
+            uint[] pa = snap.A, pb = snap.B;
+            float bx = blend.x, by = blend.y, bz = blend.z, bw = blend.w;
+            int tf = face, ti = i, tj = j;
+            double t0 = Time.realtimeSinceStartup;
+            System.Threading.Tasks.Task<double[]> twin = System.Threading.Tasks.Task.Run(() =>
+            {
+                var fa = new DensityField.Chain.FieldChainBake.Fields(pa, srcN);
+                var fb = new DensityField.Chain.FieldChainBake.Fields(pb, srcN);
+                var c = new double[4];
+                var h = new double[4];
+                DensityField.Chain.FieldChainBake.Texel(fa, fb, bx, by, bz, bw, n, tf, ti, tj, c, h);
+                return c;
+            });
+            double twinUntil = t0 + PositionTwinLimitS;
+            while (!twin.IsCompleted && Time.realtimeSinceStartup < twinUntil) yield return ProbeWait.Frames(1);
+            double twinMs = (Time.realtimeSinceStartup - t0) * 1000.0;
+            if (!twin.IsCompleted || twin.IsFaulted || twin.IsCanceled)
+            {
+                // the twin's failure is not a race: no retry
+                string why = !twin.IsCompleted ? "twin_timeout" : "twin_error";
+                string detail = !twin.IsCompleted
+                    ? "the CPU twin did not finish within " + N(PositionTwinLimitS, "0") + " s"
+                    : "the CPU twin threw " + (twin.Exception != null ? twin.Exception.GetBaseException().GetType().Name + ": " + twin.Exception.GetBaseException().Message : "(cancelled)");
+                PositionLine(k, cellId, why, "ok", frames, snap, swaps0, g.Swaps, g, a, blend, b, why + " " + N(twinMs, "0") + " ms");
+                Emit(p + "position.valid", false);
+                Row(p + "position.state", "not measured: " + why + " (" + detail + ")");
+                yield break;
+            }
+            double[] cover = twin.Result;
+            PositionLine(k, cellId, "ok", "ok", frames, snap, swaps0, g.Swaps, g, a, blend, b, "ok " + N(twinMs, "0") + " ms");
+            double gpuCu = FieldQuery.HalfPrecision.FromBits(snap.Cu), gpuDeck = FieldQuery.HalfPrecision.FromBits(snap.Deck);
             double d = Math.Max(Math.Abs(gpuCu - cover[0]), Math.Abs(gpuDeck - cover[1]));
             Emit(p + "position.valid", true);
-            Emit(p + "position.vessel_lat_deg", v.latitude);
-            Emit(p + "position.vessel_lon_deg", v.longitude);
+            Emit(p + "position.vessel_lat_deg", vLat);
+            Emit(p + "position.vessel_lon_deg", vLon);
             Emit(p + "position.chain_cu", gpuCu);
             Emit(p + "position.twin_cu", cover[0]);
             Emit(p + "position.chain_deck", gpuDeck);
@@ -192,6 +308,49 @@ namespace ReDefinition.Atmospheres
             Emit(p + "position.diff_max", d);
             Emit(p + "position.texel_offset", offset == int.MaxValue ? double.NaN : offset);
             Emit(p + "position.ok", d <= PositionTolerance && offset <= 1);
+        }
+
+        private static string PositionSnapText(PositionSnapshot s)
+        {
+            return "a " + ReadbackText(s.DoneA, s.ErrA) + ", b " + ReadbackText(s.DoneB, s.ErrB) + ", cover " + ReadbackText(s.DoneCover, s.ErrCover);
+        }
+
+        private static string ReadbackText(bool done, bool err)
+        {
+            return !done ? "pending" : err ? "err" : "ok";
+        }
+
+        private static string Bit(bool b)
+        {
+            return b ? "1" : "0";
+        }
+
+        // ONE KSP.log line per try (not a result row): its result, the gate's condition, the readback's frames and each request, the swaps
+        // before -> after, the source flag after, the front unchanged after (diagnostic only: the snapshot no longer depends on it), the pot's
+        // guard, the twin
+        private void PositionLine(int k, string cellId, string result, string gate, int frames, PositionSnapshot snap, int swaps0, int swaps1,
+            DensityField.Chain.FieldChainGpu g, ComputeBuffer a, Vector4 blend, ComputeBuffer b, string twin)
+        {
+            bool guard = S0FieldHost.Pot != null && S0FieldHost.Pot.Guard;
+            Say("position try " + (k + 1).ToString(CultureInfo.InvariantCulture) + "/" + PositionTries.ToString(CultureInfo.InvariantCulture) + " " + cellId
+                + ": result " + result + "; gate " + gate + ", frames " + frames.ToString(CultureInfo.InvariantCulture)
+                + ", readback " + (snap != null ? PositionSnapText(snap) : "-")
+                + ", swaps " + swaps0.ToString(CultureInfo.InvariantCulture) + "->" + swaps1.ToString(CultureInfo.InvariantCulture)
+                + ", holds_after " + Bit(S0FieldHost.ChainNewerSourceHolds)
+                + ", bufA_same " + (g != null && a != null ? Bit(ReferenceEquals(g.NewerBufferA, a)) : "-")
+                + ", bufB_same " + (g != null && b != null ? Bit(ReferenceEquals(g.NewerBufferB, b)) : "-")
+                + ", blend_same " + (g != null && a != null ? Bit(g.NewerBlend == blend) : "-")
+                + ", guard " + Bit(guard)
+                + ", twin " + (twin ?? "-"));
+        }
+
+        // the probe-owned copy target freed (EndScenario)
+        private void ReleasePositionCopies()
+        {
+            if (positionCoverCopy == null) return;
+            positionCoverCopy.Release();
+            UnityEngine.Object.Destroy(positionCoverCopy);
+            positionCoverCopy = null;
         }
 
         // the level-0 texel (face, column, row; gutter included) of an L0-frame direction on a chain of n interior texels
