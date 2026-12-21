@@ -706,6 +706,7 @@ namespace ReDefinition.Atmospheres
 
         // SAV-1 item 0 (a): the non-field frame ms per pose key (state host_off: our clouds off at the pose), for the unassigned rows
         private readonly Dictionary<string, double> nonFieldMs = new Dictionary<string, double>();
+        private readonly Dictionary<string, double> nonFieldGpuMs = new Dictionary<string, double>();
 
         // SAV-1 item 0 (a): the pot-idle probe switch on the host's pot (BackgroundGpuPot.Idle)
         private static void SetPotIdle(bool on)
@@ -849,10 +850,18 @@ namespace ReDefinition.Atmospheres
         // span) and frame - non-field - sum. A host_off state records the non-field frame. Returns the march's mean ms (NaN when host off).
         private double SavSplitRows(string q, string key, string state, List<G0Window> list, double frameMs, double potSpentMs)
         {
+            // D-GF-68 (sav0 20261221-071553: unassigned_ms -0.44 .. -0.59): the host-off frame (7.1-7.8 ms, ~130 fps) is a wall-clock frame
+            // not bound by the GPU, so it overstates the non-field GPU work; the GPU-only split compares the proxy's frame GPU span (on and off)
+            // with the field's segments, beside the main thread's ms of both
+            double gpuSpan = Pool(list, w => w.GpuBatches(g => g.SpanMs)).Mean, mainMs = Pool(list, w => w.FrameBatches(f => f.MainMs)).Mean;
+            Emit(q + "gpu_span_ms", gpuSpan);
+            Emit(q + "main_ms", mainMs);
             if (state == S0Cells.HostOffState)
             {
                 nonFieldMs[key] = frameMs;
+                nonFieldGpuMs[key] = gpuSpan;
                 Emit(q + "nonfield_frame_ms", frameMs);
+                Emit(q + "nonfield_gpu_span_ms", gpuSpan);
                 return double.NaN;
             }
             double sum = 0.0, march = double.NaN;
@@ -873,6 +882,12 @@ namespace ReDefinition.Atmospheres
             Emit(q + "nonfield_frame_ms", known ? nonField : double.NaN);
             Emit(q + "unassigned_ms", known ? frameMs - nonField - span : double.NaN);
             Emit(q + "unassigned_vs_sum_ms", known ? frameMs - nonField - sum : double.NaN);
+            // D-GF-68: the GPU-only unassigned ms (frame GPU span on - non-field GPU span - the field's segments)
+            double nonFieldGpu;
+            bool knownGpu = nonFieldGpuMs.TryGetValue(key, out nonFieldGpu);
+            Emit(q + "nonfield_gpu_span_ms", knownGpu ? nonFieldGpu : double.NaN);
+            Emit(q + "unassigned_gpu_ms", knownGpu ? gpuSpan - nonFieldGpu - sum : double.NaN);
+            Emit(q + "gpu_span_minus_frame_ms", gpuSpan - frameMs);
             return march;
         }
 
