@@ -299,7 +299,9 @@ namespace ReDefinition.Atmospheres
         {
             if (start == "k17") return K17();
             if (start == "k20") return K20();
-            if (start == "k20b") return K20b();
+            // D-GF-88: k20v8 = k20b's list; its start passes -s0Cells gf3.v8_5000km (the V8 cells, natural and overcast, with the scene,
+            // host and weather cells Filter always keeps): the one-cell start of the twin row
+            if (start == "k20b" || start == "k20v8") return K20b();
             if (start == "k20c") return K20c();
             if (start == "k20t") return K20t();
             if (start == "k20m") return K20m();

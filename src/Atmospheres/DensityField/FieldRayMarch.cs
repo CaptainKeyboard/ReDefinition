@@ -113,6 +113,36 @@ namespace ReDefinition.Atmospheres.DensityField
             }
         }
 
+        // D-GF-88 THE FIELD'S OWN OPACITY OVER A RING (the weather player's gf-v8c twin loop, shared with S0Probe's in-game twin): rays
+        // points uniform over the disc of radius rPx about (cx, cy) (camera pixel coordinates, y up; the point is the ray's, Pixel adds no
+        // further half pixel), each with its own STBN offset, all from System.Random(seed) in the order rho, phi, xi; the mean of Pixel's
+        // alpha (1 - the coverage march's expected transmittance) under the product rule. The clear-air foot slope of the frame
+        // (Footprint(k, 1)) is set for the march and put back after. NaN for no rays.
+        internal static double RingOpacity(DensityFieldSlice f, MarchCamera cam, PlaceFrame place, MarchConstants k, double cx, double cy, double rPx,
+            int rays, int seed, Counts counts)
+        {
+            if (rays <= 0) return double.NaN;
+            var rng = new Random(seed);
+            var rule = new Rule();
+            float slope = f.ClearFootSlope;
+            f.ClearFootSlope = Footprint(k, 1f);
+            double sum = 0.0;
+            try
+            {
+                for (int i = 0; i < rays; i++)
+                {
+                    double rho = rPx * Math.Sqrt(rng.NextDouble()), phi = 2.0 * Math.PI * rng.NextDouble();
+                    float px = (float)(cx + rho * Math.Cos(phi) - 0.5), py = (float)(cy + rho * Math.Sin(phi) - 0.5);
+                    sum += Pixel(f, cam, place, k, px, py, (float)rng.NextDouble(), rule, counts);
+                }
+            }
+            finally
+            {
+                f.ClearFootSlope = slope;
+            }
+            return sum / rays;
+        }
+
         private static float PixelCore(DensityFieldSlice f, MarchCamera cam, PlaceFrame place, MarchConstants k, float px, float py, float xi, Rule rule,
             Counts c, out float lum)
         {

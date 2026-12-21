@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
 
 namespace ReDefinition.Tests.Atmospheres.S0Series
@@ -81,6 +82,73 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsFalse(FieldHostFrame.FineSteps, "off by default");
             S0Cell v8 = S0Cells.ForStart("k20b").Find(x => x.Id == "gf3.v8_5000km");
             Assert.IsTrue(Array.IndexOf(v8.States, "coarse_diag") >= 0 && Array.IndexOf(v8.States, "coarse_fine") >= 0);
+        }
+
+        // D-GF-88: the V8 one-cell start k20v8 is k20b's list under the series' -s0Cells gf3.v8_5000km: the two V8 cells (natural, overcast)
+        // with the scene, host and weather cells, nothing else
+        [TestMethod]
+        public void TheV8OneCellStartRunsOnlyTheV8Cells()
+        {
+            List<S0Cell> cells = S0Follow.Filter(S0Cells.ForStart("k20v8"), "gf3.v8_5000km");
+            var ids = cells.ConvertAll(x => x.Id);
+            CollectionAssert.Contains(ids, "gf3.v8_5000km");
+            CollectionAssert.Contains(ids, "gf3.v8_5000km" + S0Cells.OvercastSuffix);
+            foreach (S0Cell c in cells)
+            {
+                bool kept = c.Kind == S0CellKind.Scene || c.Kind == S0CellKind.HostBuild || c.Kind == S0CellKind.HostOffCheck
+                            || c.Kind == S0CellKind.FieldI1Wait || c.Kind == S0CellKind.OvercastForce;
+                Assert.IsTrue(kept || c.Id.StartsWith("gf3.v8_5000km", StringComparison.Ordinal), c.Id);
+            }
+            Assert.AreEqual(S0Cells.ForStart("k20b").Count, S0Cells.ForStart("k20v8").Count, "k20v8 is k20b's list");
+        }
+
+        // D-GF-88: the in-game twin's terrain chain from read-back texels (FieldTerrainChain.FromTexels): the GPU's RG lift max chain split
+        // into lift and spread, the terrain copied, bit for bit the chain it was read from; without a lift texture the lift is 0
+        [TestMethod]
+        public void TheTerrainChainFromTexelsIsTheChainItWasReadFrom()
+        {
+            const int n = 32;
+            FieldChainRead w = FieldChainRead.FromFunction(n, (x, y, z, c, h) =>
+            {
+                c[0] = 0.3 + 0.2 * x;
+                c[1] = 0.1;
+                h[0] = c[0] * (150.0 + 40.0 * y);
+                h[1] = c[1] * 200.0;
+            });
+            FieldTerrainChain g = FieldTerrainChain.FromFunction(n, (x, y, z, o) =>
+            {
+                o[0] = (float)(400.0 + 300.0 * z);
+                o[1] = (float)(100.0 * x);
+                return true;
+            }, "test");
+            var types = new[] { new ReDefinition.Atmospheres.DensityField.FieldType(), new ReDefinition.Atmospheres.DensityField.FieldType() };
+            types[0].BaseM = 133f;
+            types[0].TopM = 383f;
+            types[1].BaseM = 197f;
+            types[1].TopM = 286f;
+            g.BakeLift(w, FieldTerrainChain.Params(types, 700f, 900f));
+            var liftRg = new ushort[g.Levels][];
+            for (int l = 0; l < g.Levels; l++)
+            {
+                liftRg[l] = new ushort[2 * g.Lift[l].Length];
+                for (int k = 0; k < g.Lift[l].Length; k++)
+                {
+                    liftRg[l][2 * k] = g.Lift[l][k];
+                    liftRg[l][2 * k + 1] = g.Spread[l][k];
+                }
+            }
+            FieldTerrainChain r = FieldTerrainChain.FromTexels(n, g.Terrain, liftRg, g.LiftMaxM, "read back");
+            Assert.IsTrue(g.LiftMaxM > 0f, "the test chain lifts something");
+            Assert.AreEqual(g.LiftMaxM, r.LiftMaxM);
+            for (int l = 0; l < g.Levels; l++)
+            {
+                CollectionAssert.AreEqual(g.Terrain[l], r.Terrain[l], "terrain level " + l);
+                CollectionAssert.AreEqual(g.Lift[l], r.Lift[l], "lift level " + l);
+                CollectionAssert.AreEqual(g.Spread[l], r.Spread[l], "spread level " + l);
+            }
+            FieldTerrainChain none = FieldTerrainChain.FromTexels(n, g.Terrain, null, g.LiftMaxM, "no lift");
+            Assert.AreEqual(0f, none.LiftMaxM);
+            foreach (ushort b in none.Lift[0]) Assert.AreEqual((ushort)0, b);
         }
 
         // GF-PKG-3 item 4: the tracking station cell runs last before the off check (the start does not go back to the flight), and the
