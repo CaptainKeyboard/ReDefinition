@@ -80,6 +80,7 @@ namespace ReDefinition.Atmospheres.Regime
                 ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, ForcedDeep = eValue, ForcedDeepWeight = eWeight, Climate = b.Climate,
                 // the state's alive cell list (the same list as the full classes' at that UT, R38; WarpTierFrame.CellPack)
                 Cells = CellSteering.Gather(cells, latRad, lonRad),
+                Dsst = b.DsstAt(latRad, lonRad),
             };
             RegimeDiagnosis.Diagnose(ref x, o);
         }

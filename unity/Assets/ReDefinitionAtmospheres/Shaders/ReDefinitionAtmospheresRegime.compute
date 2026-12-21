@@ -55,7 +55,7 @@ void RegimeI1(uint3 id : SV_DispatchThreadID)
     float2 weights;
     RegApplyForces(pv, RDF_B(0), RDF_B(5) > 0.0 ? RDF_B(5) : 1.0, rh, s, dForce, weights);
     RegRecord r = RegDiagnose(lat, RdfWaterAt(lat, lon), RdfHEffAt(lat, lon), rh, naturalRh, dForce, weights, s, RDF_B(2), RDF_B(5),
-        RDF_B(4), RdfSteering(lat), _RegParams.x, RegGatherCells(pv, RegCellTile(t, RDF_CUBE_N)));
+        RDF_B(4), RdfSteering(lat), _RegParams.x, RegGatherCells(pv, RegCellTile(t, RDF_CUBE_N)), RdfDsstAt(lat, lon));
     if (_RegParams.y > 0.5) RegStore(_RegI1, t, r);
     RegPack(_RegPacked, t, r);
 }
@@ -97,7 +97,7 @@ void WarpTierI1(uint3 id : SV_DispatchThreadID)
     float2 weights;
     RegApplyForces(pv, RDF_B(0), wf, rh, s, dForce, weights);
     RegRecord r = RegDiagnose(lat, water, heff, rh, naturalRh, dForce, weights, s, sv, RDF_B(5), RDF_B(4), RdfSteering(lat), _RegParams.x,
-        RegGatherCells(pv, RegCellTile(t, (uint)_RegCellParams.z)));
+        RegGatherCells(pv, RegCellTile(t, (uint)_RegCellParams.z)), RdfDsstAt(lat, lon));
     if (_RegParams.y > 0.5) RegStore(_WarpI1, t, r);
     RegPack(_WarpPacked, t, r);
 }

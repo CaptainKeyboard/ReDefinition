@@ -56,6 +56,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             double[] keyUts = P19RdfTests.KeyUts(Keys, Seed);
             var tx = new List<Tx>();
             var snaps = new SkeletonSnapshot[Keys];
+            string cacheDir = Environment.GetEnvironmentVariable("P21C_CAL_CACHE");
+            if (!string.IsNullOrEmpty(cacheDir)) Directory.CreateDirectory(cacheDir);
+            else cacheDir = null;
+            string tm = Environment.GetEnvironmentVariable("P21C_CAL_TRACE_MAX");
+            int traceMax = string.IsNullOrEmpty(tm) ? Keys : int.Parse(tm, CultureInfo.InvariantCulture), traced = 0, missing = 0;
             for (int k = 0; k < Keys; k++)
             {
                 var rng = new Random(Seed + k);
@@ -72,9 +77,27 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                             P19RdfTests.Arrival(texel, out la, out lo);
                             pts.Add(new Tx { Band = bnd, Key = k, La = la, Lo = lo });
                         }
+                snaps[k] = s.At(keyUts[k]);
+                // GEN-1 item 3: the traced RH per key can be kept in P21C_CAL_CACHE (the RDF field does not depend on the diagnosis), so the
+                // 16 keys are traced over several invocations under the runner's 10-minute hang limit; P21C_CAL_TRACE_MAX new keys per
+                // invocation; the fit runs only when every key is in the cache
+                string keyFile = cacheDir == null ? null : Path.Combine(cacheDir, "key" + k + "_" + F(keyUts[k], "0") + ".rh");
+                if (keyFile != null && File.Exists(keyFile))
+                {
+                    double[] v = File.ReadAllLines(keyFile).Select(x => double.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+                    Assert.AreEqual(3 * pts.Count, v.Length, keyFile);
+                    for (int i = 0; i < pts.Count; i++)
+                        for (int m = 0; m < 3; m++) pts[i].Rh[m] = v[3 * i + m];
+                    tx.AddRange(pts);
+                    continue;
+                }
+                if (traced >= traceMax)
+                {
+                    missing++;
+                    continue;
+                }
                 var cache = new RdfGridRasterCache(s);
                 var cpu = new RdfGridCpu(s, keyUts[k], cache.Get);
-                snaps[k] = s.At(keyUts[k]);
                 Parallel.For(0, pts.Count, i =>
                 {
                     Tx t = pts[i];
@@ -83,9 +106,17 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 });
                 tx.AddRange(pts);
                 cache.Clear();
+                traced++;
+                if (keyFile != null)
+                    File.WriteAllLines(keyFile, pts.SelectMany(t => t.Rh).Select(x => x.ToString("R", CultureInfo.InvariantCulture)));
                 Console.WriteLine("key " + k + " traced");
             }
 
+            if (missing > 0)
+            {
+                Console.WriteLine(missing + " keys still to trace (P21C_CAL_TRACE_MAX " + traceMax + "): run again");
+                return;
+            }
             // one evaluation: per band the lidar-view means (low, mid, high) and the total cover
             Func<double[], double[,]> eval = bv =>
             {

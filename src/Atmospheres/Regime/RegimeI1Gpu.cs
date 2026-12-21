@@ -153,6 +153,8 @@ namespace ReDefinition.Atmospheres.Regime
 
         private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdSlots = Shader.PropertyToID("_RdfSlots");
         private static readonly int IdWater = Shader.PropertyToID("_RdfWater"), IdHEff = Shader.PropertyToID("_RdfHEff");
+        // GEN-1 item 3: the east-basin dSST raster (RdfDsstAt)
+        internal static readonly int IdDsst = Shader.PropertyToID("_RdfDsst");
         private static readonly int IdLatLon = Shader.PropertyToID("_RegLatLon"), IdRh = Shader.PropertyToID("_RegRh");
         private static readonly int IdI1 = Shader.PropertyToID("_RegI1"), IdDispatch = Shader.PropertyToID("_RegDispatch");
         private static readonly int IdParams = Shader.PropertyToID("_RegParams");
@@ -182,7 +184,7 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly int[] dispatchParams = new int[4];
         private readonly Vector4 parameters;
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition regime I1" };
-        private ComputeBuffer slot, latLon, water, heff;
+        private ComputeBuffer slot, latLon, water, heff, dsst;
         private readonly ComputeBuffer[] i1 = new ComputeBuffer[RdfKeyframePlan.Held];
         // GPF-1 item 2: the packed weather state per held keyframe (FieldChainState, 16 B per texel; the chain's bake reads it)
         private readonly ComputeBuffer[] packed = new ComputeBuffer[RdfKeyframePlan.Held];
@@ -269,10 +271,12 @@ namespace ReDefinition.Atmospheres.Regime
                     water.SetData(b.Water ?? new float[1]);
                     heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
                     heff.SetData(b.HEff ?? new float[1]);
+                    dsst = new ComputeBuffer(b.Dsst != null ? b.Dsst.Length : 1, 4);
+                    dsst.SetData(b.Dsst ?? new float[1]);
                     column = RdfGridGpu.ColumnBuffer(b);
                     columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
                     columnCells = RdfGridGpu.ColumnCellsBuffer(b);
-                }, 4.0 * ((b.Water != null ? b.Water.Length : 1) + (b.HEff != null ? b.HEff.Length : 1)) / 1048576.0);
+                }, 4.0 * ((b.Water != null ? b.Water.Length : 1) + (b.HEff != null ? b.HEff.Length : 1) + (b.Dsst != null ? b.Dsst.Length : 1)) / 1048576.0);
             }
             else
             {
@@ -280,6 +284,7 @@ namespace ReDefinition.Atmospheres.Regime
                 {
                     water = tables.WaterBuffer;
                     heff = tables.HEffBuffer;
+                    dsst = tables.DsstBuffer;
                     column = tables.ColumnNodes;
                     columnAxes = tables.ColumnAxes;
                     columnCells = tables.ColumnCells;
@@ -335,7 +340,7 @@ namespace ReDefinition.Atmospheres.Regime
                 // the shared tables count with the RDF host (once)
                 long n = (long)slot.count * slot.stride + (long)latLon.count * latLon.stride + Cells.Bytes;
                 if (ownsTables)
-                    n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
+                    n += (long)water.count * 4 + (long)heff.count * 4 + (long)dsst.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
                 for (int k = 0; k < i1.Length; k++) n += (long)i1[k].count * 4 + (long)packed[k].count * packed[k].stride;
                 return n / 1048576.0;
@@ -379,6 +384,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdSlots, slot);
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
+            cb.SetComputeBufferParam(cs, kernel, IdDsst, dsst);
             cb.SetComputeBufferParam(cs, kernel, IdColumn, column);
             cb.SetComputeBufferParam(cs, kernel, IdColumnAxes, columnAxes);
             cb.SetComputeBufferParam(cs, kernel, IdColumnCells, columnCells);
@@ -439,14 +445,14 @@ namespace ReDefinition.Atmospheres.Regime
 
         public void Dispose()
         {
-            foreach (ComputeBuffer x in ownsTables ? new[] { slot, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, latLon })
+            foreach (ComputeBuffer x in ownsTables ? new[] { slot, latLon, water, heff, dsst, column, columnAxes, columnCells } : new[] { slot, latLon })
                 if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
             {
                 if (i1[k] != null) i1[k].Release();
                 if (packed[k] != null) packed[k].Release();
             }
-            slot = latLon = water = heff = column = columnAxes = columnCells = null;
+            slot = latLon = water = heff = dsst = column = columnAxes = columnCells = null;
             // GF-BIND: a staged start released before its last step has no cells yet
             if (Cells != null) Cells.Dispose();
             cb.Release();

@@ -324,6 +324,18 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             double glob = WMean(c, water, w, h, deg, (i, la) => true);
             o.AppendLine("N1 global total cover " + Fx(glob));
             bl.Add("N1 global total cover", glob);
+            // GEN-1 item 3: total cover, Sc+St and Cu per 10-deg band (both hemispheres, all surfaces; the key's own grid, not the GOCCP lidar
+            // view of N1c)
+            var bandLine = new StringBuilder("GEN1 per 10-deg band (|lat|) total / Sc+St / Cu:");
+            for (int bnd = 0; bnd < 9; bnd++)
+            {
+                double l0 = bnd * 10.0, l1 = l0 + 10.0;
+                Func<int, double, bool> inBand = (i, la) => Math.Abs(la) >= l0 && Math.Abs(la) < l1;
+                double tb = WMean(c, water, w, h, deg, inBand), sb = WMean(low, water, w, h, deg, inBand), cb2 = WMean(cu, water, w, h, deg, inBand);
+                bandLine.Append(" " + (int)l0 + "-" + (int)l1 + " " + Fx(tb) + "/" + Fx(sb) + "/" + Fx(cb2));
+                bl.Add("GEN1 total " + (int)l0 + "-" + (int)l1, tb);
+            }
+            o.AppendLine(bandLine.ToString());
 
             // N4 / G1 front bands: on band (ColdFront >= 0.5) vs 4-5 deg off it on the cold / warm side
             Func<float, Func<int, double, bool>> cls = k => (i, la) => Math.Abs(band[i] - k) < 0.01f;

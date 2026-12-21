@@ -144,7 +144,7 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly Vector4[] stagingV = new Vector4[RdfPackLayout.SlotFloat4];
         private readonly Vector4[] tcV = new Vector4[RdfGridRaster.TcFloat4];
         private readonly int[] dispatchParams = new int[4];
-        private ComputeBuffer slots, raster, tc, state, nodes, done, steps, water, heff, arrival;
+        private ComputeBuffer slots, raster, tc, state, nodes, done, steps, water, heff, dsst, arrival;
         private readonly ComputeBuffer[] outRh = new ComputeBuffer[RdfKeyframePlan.Held];
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition RDF grid" };
         private readonly Action<AsyncGPUReadbackRequest> onFinishedRead;
@@ -216,6 +216,8 @@ namespace ReDefinition.Atmospheres.Moisture
             }, RdfGrid.Trajectories * 4 / mib);
             StageTable(stage, "rdf.water", b.Water, x => water = x);
             StageTable(stage, "rdf.heff", b.HEff, x => heff = x);
+            // GEN-1 item 3: the east-basin dSST raster (6.3 MB at grid L0 512), uploaded in the same 2 MB pieces; read by the regime passes only
+            StageTable(stage, "rdf.dsst", b.Dsst, x => dsst = x);
             stage("rdf.arrival", () =>
             {
                 arrival = new ComputeBuffer(RdfGrid.NodeCount, 8);
@@ -268,7 +270,7 @@ namespace ReDefinition.Atmospheres.Moisture
             get
             {
                 long b = 0;
-                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells,
+                foreach (ComputeBuffer x in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, dsst, arrival, column, columnAxes, columnCells,
                              lists[0], lists[1], listCount, listArgs })
                     if (x != null) b += (long)x.count * x.stride;
                 for (int k = 0; k < RdfKeyframePlan.Held; k++) b += (long)outRh[k].count * outRh[k].stride;
@@ -280,6 +282,7 @@ namespace ReDefinition.Atmospheres.Moisture
         // CLEAN-1 the body's read-only tables, shared with the regime pass (RegimeI1Gpu; released by this host only)
         internal ComputeBuffer WaterBuffer { get { return water; } }
         internal ComputeBuffer HEffBuffer { get { return heff; } }
+        internal ComputeBuffer DsstBuffer { get { return dsst; } }
         internal ComputeBuffer ColumnNodes { get { return column; } }
         internal ComputeBuffer ColumnAxes { get { return columnAxes; } }
         internal ComputeBuffer ColumnCells { get { return columnCells; } }
@@ -453,13 +456,13 @@ namespace ReDefinition.Atmospheres.Moisture
 
         public void Dispose()
         {
-            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, arrival, column, columnAxes, columnCells,
+            foreach (ComputeBuffer b in new[] { slots, raster, tc, state, nodes, done, steps, water, heff, dsst, arrival, column, columnAxes, columnCells,
                          lists[0], lists[1], listCount, listArgs }) if (b != null) b.Release();
             lists[0] = lists[1] = listCount = listArgs = null;
             column = columnAxes = columnCells = null;
             for (int k = 0; k < RdfKeyframePlan.Held; k++)
                 if (outRh[k] != null) outRh[k].Release();
-            slots = raster = tc = state = nodes = done = steps = water = heff = arrival = null;
+            slots = raster = tc = state = nodes = done = steps = water = heff = dsst = arrival = null;
             cb.Release();
         }
     }

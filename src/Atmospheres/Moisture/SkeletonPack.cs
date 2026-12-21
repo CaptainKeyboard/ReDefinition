@@ -215,7 +215,8 @@ namespace ReDefinition.Atmospheres.Moisture
             c[8] = (float)b.SkeletonTexelM;
             c[9] = (float)Belts.HighSemiAxisM(b);
             c[10] = (float)b.Ref.OmegaE;
-            c[11] = (b.Water != null ? 1f : 0f) + (b.HEff != null ? 2f : 0f) + (b.OceanWithoutRaster ? 4f : 0f);
+            // flags: 1 water, 2 h_eff, 4 ocean without raster, 8 the east-basin dSST raster (GEN-1 item 3; only the regime passes read it)
+            c[11] = (b.Water != null ? 1f : 0f) + (b.HEff != null ? 2f : 0f) + (b.OceanWithoutRaster ? 4f : 0f) + (b.Dsst != null ? 8f : 0f);
             for (int k = 0; k < 6; k++) c[12 + k] = (float)b.HighLongitudes[k];
             // the steering's parts (the trade speed recovered from ClimatologicalSteering's own function at the equator, where it is -trade)
             steer.AtLatitude(0.0, out e0, out n0);

@@ -32,6 +32,8 @@ namespace ReDefinition.Atmospheres.Regime
         internal BodyWeather Weather;
         // the steered deep cells at the texel (CellSteering.Gather of the keyframe's alive list; zeros without cells)
         internal CellSteer Cells;
+        // the east-basin sea-surface temperature anomaly (K, SkeletonBody.DsstAt; 0 without): enters the column's anomaly term only
+        internal double Dsst;
     }
 
     // THE RAIN BREAKDOWN of one texel (the raining area's inputs, P20a R2 F3): the in-cloud rate per genus (Cb: the ORGANISED share's, the
@@ -584,7 +586,10 @@ namespace ReDefinition.Atmospheres.Regime
             double hE = Math.Max(0.0, x.HEffBodyM * x.Sv);
             double wf = x.WFactor > 0.0 ? x.WFactor : 1.0;
             double wL = s.W[0] / wf, wM = s.W[1] / wf, wH = s.W[2] / wf;
-            double tAnom = s.TAnomK, warmFront = Clamp01(s.WarmFront);
+            // the column's anomaly term: the skeleton's air-mass anomaly plus the east-basin sea-surface anomaly (GEN-1 item 3, R8 a: through
+            // the term ColumnT fades to 0 at AnomTopE, so T700 stays and EIS rises by ~-dSST); fog and the cold-air-outbreak index keep the
+            // air-mass anomaly alone (airAnom)
+            double airAnom = s.TAnomK, tAnom = airAnom + x.Dsst, warmFront = Clamp01(s.WarmFront);
             BodyWeather c = x.Weather;
             // THE STEERED CELLS UNDER A FORCED REGIME (D-P22-R2-4; as D-P21C-8: forced I11 regimes carry no free deep convection): the
             // cells' contribution times (1 - the forced deep weight); at weight 1 no cell steers (top included)
@@ -700,7 +705,10 @@ namespace ReDefinition.Atmospheres.Regime
             // with D = D_n (1 - w) + v written as (1 - w)(1 - S) + S (D - v) + v.
             double fw = x.ForcedDecoupledWeight, fv = x.ForcedDecoupled;
             double formCu = (1.0 - fw) * (1.0 - stable) + stable * (decoupled - fv) + fv;
-            double cu = fLs * formCu * (1.0 - cb);
+            // THE SATURATING CUMULUS LAW (GEN-1 item 3, GENERATOR-DESIGN 5.3, check F6): the closure's cumuliform share x = fLs D_form
+            // saturates at CuSatCover, Cu = C_s (1 - exp(-x / C_s)) (1 - Cb); the stratiform share stays fLs (1 - D_form)
+            double cuX = fLs * formCu;
+            double cu = R.CuSatCover * (1.0 - Math.Exp(-cuX / R.CuSatCover)) * (1.0 - cb);
             double fStrat = fLs * (1.0 - formCu);
             double stShare = R.StShareMax * Smooth(R.StLoK, R.StHiK, eis);
             double st = fStrat * stShare, sc = fStrat - st;
@@ -791,12 +799,12 @@ namespace ReDefinition.Atmospheres.Regime
 
             // ---- 6. fog (index 0..1), regime scalars
             double windLowE = Math.Sqrt(s.WindE[1] * s.WindE[1] + s.WindN[1] * s.WindN[1]) / (x.SpeedFactor > 0.0 ? x.SpeedFactor : 1.0);
-            double fogAdv = water * Smooth(R.FogRhLo, 1.0, rhSfc) * Smooth(0.0, R.FogWarmK, tAnom);
+            double fogAdv = water * Smooth(R.FogRhLo, 1.0, rhSfc) * Smooth(0.0, R.FogWarmK, airAnom);
             double fogFront = Smooth(R.FogRhLo, 1.0, rhSfc) * warmFront * (rate > 0.0 ? 1.0 : 0.0);
             double fogRad = (1.0 - water) * Smooth(R.FogRadRhLo, 1.0, rhSfc) * Clamp01(1.0 - fL - fM) * (1.0 - Smooth(0.0, R.FogCalmE, windLowE)) * R.FogNightShare;
             double fog = Math.Max(fogAdv, Math.Max(fogFront, fogRad));
             double vis = R.ClearVisM * Math.Pow(R.FogVisOnsetM / R.ClearVisM, Smooth(0.0, 0.05, fog)) * Math.Pow(R.FogVisDenseM / R.FogVisOnsetM, fog);
-            double cao = water * Smooth(0.0, 4.0, -tAnom);
+            double cao = water * Smooth(0.0, 4.0, -airAnom);
             double blTopE = Math.Max(amount[Sc] > 0f ? topE[Sc] : 0.0, Math.Max(amount[St] > 0f ? topE[St] : 0.0, amount[Cu] > 0f ? baseE[Cu] : 0.0));
             if (!(blTopE > hE)) blTopE = hE + R.BlDepthDefaultE;
 

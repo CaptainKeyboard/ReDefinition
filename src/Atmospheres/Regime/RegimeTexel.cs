@@ -29,6 +29,7 @@ namespace ReDefinition.Atmospheres.Regime
                 SpeedFactor = b.SpeedFactor, UpEast = ue, UpNorth = un, LvBodyM = lvBodyM, Weather = b.RequiredWeather,
                 ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, ForcedDeep = eValue, ForcedDeepWeight = eWeight, Climate = climate ?? b.Climate,
                 Cells = CellSteering.Gather(cells, latRad, lonRad),
+                Dsst = b.DsstAt(latRad, lonRad),
             };
             RegimeDiagnosis.Diagnose(ref x, o, rain);
         }

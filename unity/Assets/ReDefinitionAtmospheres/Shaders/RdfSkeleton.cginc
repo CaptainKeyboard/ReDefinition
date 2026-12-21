@@ -119,6 +119,9 @@ float4 _RdfBody[8];
 // P11's L0 raster (6 x RDF_CUBE_N^2, L0Cube index order): water share 0/1 and h_eff (body m); flags in _RdfBody[2].w (1 water, 2 h_eff, 4 ocean)
 StructuredBuffer<float> _RdfWater;
 StructuredBuffer<float> _RdfHEff;
+// GEN-1 item 3: the east-basin sea-surface temperature anomaly (K, SkeletonBody.Dsst, same order; flag 8 in _RdfBody[2].w); only the
+// regime passes read it
+StructuredBuffer<float> _RdfDsst;
 
 #define RDF_B(i) (_RdfBody[(i) >> 2][(i) & 3])
 
@@ -170,7 +173,7 @@ void RdfLocate(float3 d, out int face, out float gx, out float gy)
     gy = (RdfAtan2(v, 1.0) * 4.0 / RDF_PI + 1.0) * 0.5 * RDF_CUBE_N - 0.5;
 }
 
-float RdfCubeRead(int which, int idx) { return which == 0 ? _RdfWater[idx] : _RdfHEff[idx]; }
+float RdfCubeRead(int which, int idx) { return which == 0 ? _RdfWater[idx] : which == 1 ? _RdfHEff[idx] : _RdfDsst[idx]; }
 
 float RdfCubeTexel(int which, int face, int row, int col)
 {
@@ -216,6 +219,14 @@ float RdfHEffAt(float lat, float lon)
     int flags = (int)_RdfBody[2].w;
     if ((flags & 2) == 0) return 0.0;
     return RdfCube(1, lat, lon);
+}
+
+// the east-basin sea-surface anomaly (K; SkeletonBody.DsstAt), 0 without the raster
+float RdfDsstAt(float lat, float lon)
+{
+    int flags = (int)_RdfBody[2].w;
+    if ((flags & 8) == 0) return 0.0;
+    return RdfCube(2, lat, lon);
 }
 
 // ---- the climatological steering (ClimatologicalSteering.AtLatitude)
