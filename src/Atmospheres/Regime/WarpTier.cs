@@ -251,6 +251,19 @@ namespace ReDefinition.Atmospheres.Regime
             for (int i = 0; i < c.Length; i++) c[i] = a > 0.0 ? (1.0 - a) * c0[i] + a * c1[i] : c0[i];
             snap.WComp = c;
             snap.WCompClamped = Math.Max(s0.WCompClamped, s1.WCompClamped);
+            // the masks' guard (D-GF-70) is interpolated like the closure; the warm-conveyor renormalisations (GEN-1 item 1) are a function of
+            // this snapshot's own geometry and that guard: computed, not interpolated
+            if (s0.MaskK != null || s1.MaskK != null)
+            {
+                var mk = new double[SkeletonLayout.BalanceCells];
+                for (int j = 0; j < mk.Length; j++)
+                {
+                    double g0 = s0.MaskK != null ? s0.MaskK[j] : 1.0, g1 = s1.MaskK != null ? s1.MaskK[j] : 1.0;
+                    mk[j] = a > 0.0 ? (1.0 - a) * g0 + a * g1 : g0;
+                }
+                snap.MaskK = mk;
+            }
+            sk.Renormalise(snap);
             return snap;
         }
 

@@ -73,6 +73,11 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double EnvLow, EnvMid, EnvHigh;
         // INPUT: the share of the envelope's ascent the place's subtropical descent removes (0..1) [OLD ST 226-228]
         internal double EnvelopeCut;
+        // GEN-1 item 1 (GENERATOR-DESIGN 5.1 REV 5, D-GF-64): the cold-front band's own slab per level (slab units, max over templates; the
+        // mid / high levels rise at WBandE there), and the warm-conveyor masks (max over templates): Ms for the subsidence terms (warm sector
+        // and band core), Mb for the balance weight (warm sector proper)
+        internal double BandLow, BandMid, BandHigh;
+        internal double Ms, Mb;
 
         internal void Clear(double envelopeCut)
         {
@@ -339,6 +344,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                 {
                     double tBand = 1.0 - 0.6 * DMath.Clamp(along / s.Lc, 0.0, 1.0);
                     Slab(ref o, s.Amp * band, 0.05, tBand, zL, zM, zH);
+                    double bL = s.Amp * band * Window(0.05, tBand, zL), bM = s.Amp * band * Window(0.05, tBand, zM), bH = s.Amp * band * Window(0.05, tBand, zH);
+                    if (bL > o.BandLow) o.BandLow = bL;
+                    if (bM > o.BandMid) o.BandMid = bM;
+                    if (bH > o.BandHigh) o.BandHigh = bH;
                 }
                 double sn = s.Wc + minW;
                 double near = DMath.Exp(-(n * n) / (sn * sn)) * taper * nearOn * fracture;
@@ -455,6 +464,14 @@ namespace ReDefinition.Atmospheres.Skeleton
                 }
             }
 
+            // ---- the warm-conveyor masks (GEN-1 item 1)
+            {
+                double ms, mb;
+                WcbMasks(s, rho, n, dc, out ms, out mb);
+                if (ms > o.Ms) o.Ms = ms;
+                if (mb > o.Mb) o.Mb = mb;
+            }
+
             // ---- warm and cold sector [OLD ST 557-573]
             double env15 = DMath.Exp(-(rho * rho) / (2.25 * L * L));
             double ws = s.HeadOnly ? 0.0 : DMath.SmoothStep(0.0, s.Wc, n) * DMath.SmoothStep(0.0, DMath.Max(0.35 * s.Ds, 3.0 * minW), -dc) * env15 * fade;
@@ -476,6 +493,123 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double wsT = 0.5 * (1.0 + DMath.Tanh(n / s.Wc)) * 0.5 * (1.0 + DMath.Tanh(-d / (0.15 * s.Ds)));
                 o.TAnom += 0.6 * s.Bk * DMath.Exp(-(rho * rho) / (4.0 * L * L)) * (wsT - s.WsMean) * fade;
             }
+        }
+
+        // THE WARM-CONVEYOR MASKS (GENERATOR-DESIGN 5.1 REV 5 (M), owner D-GF-64): per template, in its frame,
+        //   P   = (1 - ss(2.5 L, 3.5 L, rho_T)) (1 - ss(0.85 CullRho, CullRho, rho_T)) fade (HeadOnly ? 0 : 1)
+        //   S_w = ss(0, max(0.35 Ds, 3 minW), -dc)            (the warm-front side, as ws)
+        //   M_b = ss(0, Wc, n) S_w P                          (the warm sector proper: the balance weight)
+        //   M_s = ss(-0.5 Wc - eT, 0, n) S_w P                (the warm sector AND the band core: the subsidence terms)
+        // The plateau covers the measured warm-sector path distances (1.4-2.5 L from C, step 0); CullRho >= 4 L, so both tapers end inside
+        // the cull. The four copies (PackedSkeleton, RdfSkeleton.cginc, I1Regime.cginc) read the same constants (P19's define test).
+        internal const double WcbPlateauInL = 2.5, WcbPlateauOutL = 3.5, WcbCullTaper = 0.85;
+
+        internal static void WcbMasks(in CycloneTemplate s, double rho, double n, double dc, out double ms, out double mb)
+        {
+            ms = mb = 0.0;
+            if (s.HeadOnly || !s.Valid) return;
+            double cull = CullRho(s);
+            double p = (1.0 - DMath.SmoothStep(WcbPlateauInL * s.L, WcbPlateauOutL * s.L, rho)) * (1.0 - DMath.SmoothStep(WcbCullTaper * cull, cull, rho)) * (1.0 - s.GD);
+            if (!(p > 0.0)) return;
+            double sw = DMath.SmoothStep(0.0, DMath.Max(0.35 * s.Ds, 3.0 * s.MinW), -dc);
+            if (!(sw > 0.0)) return;
+            double eT = DMath.Max(0.5 * s.Wc, s.MinW);
+            mb = DMath.SmoothStep(0.0, s.Wc, n) * sw * p;
+            ms = DMath.SmoothStep(-0.5 * s.Wc - eT, 0.0, n) * sw * p;
+        }
+
+        // the masks at a place, max over the snapshot's templates (Skeleton.Renormalise's quadratures)
+        internal static void MasksAt(CycloneTemplate[] t, double latRad, double lonRad, out double ms, out double mb)
+        {
+            ms = mb = 0.0;
+            if (t == null) return;
+            double sinLat = DMath.Sin(latRad), cosLat = DMath.Cos(latRad);
+            for (int i = 0; i < t.Length; i++)
+            {
+                if (t[i].HeadOnly || !InReach(t[i], sinLat, cosLat, lonRad)) continue;
+                CycloneTemplate s = t[i];
+                double x, y, rho, bf, gamma;
+                Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
+                if (rho > CullRho(s)) continue;
+                double along = -x * s.SinTc - y * s.CosTc, n = x * s.CosTc - y * s.SinTc - s.Kappa * along * along;
+                double xw = x * s.SinTw + y * s.CosTw, d = -x * s.CosTw + y * s.SinTw;
+                double dc = d - 0.25 * (xw - 0.45 * s.Lw) * (xw - 0.45 * s.Lw) / s.L;
+                double a, b;
+                WcbMasks(s, rho, n, dc, out a, out b);
+                if (a > ms) ms = a;
+                if (b > mb) mb = b;
+            }
+        }
+
+        // THE LINE TROUGH ON THE COLD-FRONT BAND (GENERATOR-DESIGN 5.1 (D) [CLAUDE]): a compact Gaussian in the band normal n of width Wc,
+        // tapered along the band like the slab, amplitude LineTroughPAmp x PAmp x (1 - GD). Its geostrophic wind runs front-parallel on both
+        // sides of the band. p = A g(e) tau(a), e = n^2 / Wc^2, n = nRaw - Kappa a^2 (a: along): grad n = e_c - 2 Kappa a d_c, |grad n|^2 =
+        // 1 + 4 Kappa^2 a^2, Lap n = -2 Kappa; Lap p = A (tau (g'' |grad e|^2 + g' Lap e) + 2 g' tau' grad e . grad a + g tau''). The frame
+        // point (xs, y) already carries the level's westward tilt.
+        internal const double LineTroughPAmp = -0.3;
+
+        // smoothstep and its first two derivatives in x
+        private static double SmoothD(double a, double b, double x, out double d1, out double d2)
+        {
+            double h = b - a, t = (x - a) / h;
+            if (t <= 0.0 || t >= 1.0)
+            {
+                d1 = d2 = 0.0;
+                return t <= 0.0 ? 0.0 : 1.0;
+            }
+            d1 = 6.0 * t * (1.0 - t) / h;
+            d2 = (6.0 - 12.0 * t) / (h * h);
+            return t * t * (3.0 - 2.0 * t);
+        }
+
+        internal static void LineTrough(in CycloneTemplate s, double xs, double y, double amp, ref double p, ref double gx, ref double gy, ref double lap)
+        {
+            double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
+            double a = xs * dcx + y * dcy;
+            if (!(a > -0.05 * s.Lc && a < s.Lc)) return;
+            double n = xs * ecx + y * ecy - s.Kappa * a * a;
+            double w2 = s.Wc * s.Wc;
+            double e = n * n / w2;
+            if (e >= BumpCut) return;
+            double g, g1, g2;
+            CompactGauss(e, BumpCut, out g, out g1, out g2);
+            double s1d1, s1d2, s2d1, s2d2;
+            double s1 = SmoothD(-0.05 * s.Lc, 0.15 * s.Lc, a, out s1d1, out s1d2);
+            double s2 = SmoothD(0.85 * s.Lc, s.Lc, a, out s2d1, out s2d2);
+            double tau = s1 * (1.0 - s2), tau1 = s1d1 * (1.0 - s2) - s1 * s2d1, tau2 = s1d2 * (1.0 - s2) - 2.0 * s1d1 * s2d1 - s1 * s2d2;
+            double nx = ecx - 2.0 * s.Kappa * a * dcx, ny = ecy - 2.0 * s.Kappa * a * dcy;
+            double ex = 2.0 * n * nx / w2, ey = 2.0 * n * ny / w2;
+            double gn2 = 1.0 + 4.0 * s.Kappa * s.Kappa * a * a;
+            double lapE = 2.0 * (gn2 - 2.0 * s.Kappa * n) / w2;
+            double eDotA = -4.0 * n * s.Kappa * a / w2;
+            p += amp * g * tau;
+            gx += amp * (g1 * tau * ex + g * tau1 * dcx);
+            gy += amp * (g1 * tau * ey + g * tau1 * dcy);
+            lap += amp * (tau * (g2 * (ex * ex + ey * ey) + g1 * lapE) + 2.0 * g1 * tau1 * eDotA + g * tau2);
+        }
+
+        // the line trough's part of Pressure alone (diagnostics: its Ekman share, D-GF-70 (2))
+        private static bool TroughPressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
+            out double dpdE, out double dpdN, out double lap)
+        {
+            p = dpdE = dpdN = lap = 0.0;
+            double x, y, rho, bf, gamma;
+            Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
+            if (rho > CullRho(s) || s.HeadOnly) return false;
+            double gx = 0.0, gy = 0.0;
+            LineTrough(s, x + shiftM, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref p, ref gx, ref gy, ref lap);
+            if (rho > 1.0)
+            {
+                double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
+                double dRho = gx * sbf + gy * cbf;
+                double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
+                double c = rho / s.RadiusM;
+                double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
+                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
+                dpdE = dRho * sg + tang * cg;
+                dpdN = dRho * cg - tang * sg;
+            }
+            return true;
         }
 
         // THE ENVELOPE PAIR'S SHAPE at the arc distance rho (body m) from T: (core - EnvRing x ring) x the 3-4 L fade
@@ -550,20 +684,35 @@ namespace ReDefinition.Atmospheres.Skeleton
             lap += amp * (g2 * 4.0 * e / w2 + g1 * 4.0 / w2);
         }
 
-        // THE TEMPLATE'S PRESSURE (Pa, reference amplitudes) at a place [OLD ST 575-596]: the low at C, the ridge east of T, the trough behind
-        // the band; shiftM moves the whole pattern WEST by shiftM (body metres, frame x) for the PV-blob flow's westward tilt with height
+        // THE TEMPLATE'S PRESSURE (Pa, reference amplitudes) at a place [OLD ST 575-596]: the low at C, the ridge east of T, the post-frontal
+        // RIDGE 0.8 L behind the band (+0.4 PAmp; the old comment's "trough behind the band" was wrong, GENERATOR-DESIGN R4: it is kept as the
+        // real post-frontal ridge) and the line trough on the band (LineTrough, GEN-1 item 1); shiftM moves the whole pattern WEST by shiftM (body metres, frame x) for the PV-blob flow's westward tilt with height
         // [NEW]. Out: anomaly, gradient (Pa per body metre, east and north) and Laplacian (Pa per body metre^2). Returns false out of reach.
         internal static bool Pressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
-            out double dpdE, out double dpdN, out double lap)
+            out double dpdE, out double dpdN, out double lap, bool troughOnly = false)
         {
-            p = dpdE = dpdN = lap = 0.0;
+            double te, tn;
+            if (troughOnly)
+            {
+                p = dpdE = dpdN = lap = 0.0;
+                if (!InReach(s, sinLat, cosLat, lonRad)) return false;
+                return TroughPressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap);
+            }
+            return Pressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap, out te, out tn);
+        }
+
+        // the same, with the line trough's own gradient part (east, north; inside dpdE / dpdN) for the orographic lift's wind (D-GF-76)
+        internal static bool Pressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
+            out double dpdE, out double dpdN, out double lap, out double troughE, out double troughN)
+        {
+            p = dpdE = dpdN = lap = troughE = troughN = 0.0;
             if (!InReach(s, sinLat, cosLat, lonRad)) return false;
             double x, y, rho, bf, gamma;
             Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
             double L = s.L;
             if (rho > CullRho(s)) return false;
             double xs = x + shiftM;
-            double gx = 0.0, gy = 0.0;
+            double gx = 0.0, gy = 0.0, tgx = 0.0, tgy = 0.0, tp = 0.0, tl = 0.0;
             Bump(xs, y, s.Cx, s.Cy, 0.6 * L, -s.PAmp, ref p, ref gx, ref gy, ref lap);
             if (!s.HeadOnly)
             {
@@ -571,18 +720,27 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
                 double bx = 0.5 * s.Lc * dcx - 0.8 * L * ecx, by = 0.5 * s.Lc * dcy - 0.8 * L * ecy;
                 Bump(xs, y, bx, by, 0.6 * L, 0.4 * s.PAmp, ref p, ref gx, ref gy, ref lap);
+                LineTrough(s, xs, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref tp, ref tgx, ref tgy, ref tl);
+                p += tp;
+                gx += tgx;
+                gy += tgy;
+                lap += tl;
             }
             if (rho > 1.0)
             {
                 // frame -> east / north [OLD ST 585-596]
                 double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
-                double dRho = gx * sbf + gy * cbf;
-                double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
                 double c = rho / s.RadiusM;
-                double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
+                double sc = s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9);
                 double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
+                double dRho = gx * sbf + gy * cbf;
+                double tang = s.Hs * rho * (gx * cbf - gy * sbf) / sc;
                 dpdE = dRho * sg + tang * cg;
                 dpdN = dRho * cg - tang * sg;
+                double tRho = tgx * sbf + tgy * cbf;
+                double tTang = s.Hs * rho * (tgx * cbf - tgy * sbf) / sc;
+                troughE = tRho * sg + tTang * cg;
+                troughN = tRho * cg - tTang * sg;
             }
             return true;
         }

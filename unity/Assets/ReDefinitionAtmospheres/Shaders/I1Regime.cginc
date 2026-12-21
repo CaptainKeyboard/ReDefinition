@@ -201,9 +201,13 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     }
 
     // ---- cyclone templates (all three levels; T anomaly and warm-front rim)
-    float asc[3] = { 0.0, 0.0, 0.0 }, envS[3] = { 0.0, 0.0, 0.0 };
+    float asc[3] = { 0.0, 0.0, 0.0 }, envS[3] = { 0.0, 0.0, 0.0 }, bandA[3] = { 0.0, 0.0, 0.0 };
     float desc = 0.0, tAnom = 0.0, warmFront = 0.0, dryMid = 0.0, dryHigh = 0.0;
+    // the warm-conveyor masks (GEN-1 item 1, CycloneTemplates.WcbMasks; max over templates)
+    float ms = 0.0, mb = 0.0;
     float2 g1 = 0, g2 = 0, g3 = 0;
+    // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
+    float2 gTr1 = 0;
     float lap1 = 0.0;
     [loop] for (int i = 0; i < nT; i++)
     {
@@ -250,7 +254,12 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             float band = prof * taper * frontsOn * fracture;
             if (band > 0.0)
             {
-                [unroll] for (int m = 0; m < 3; m++) RdfSlab(asc[m], amp * band, 0.05, 1.0 - 0.6 * saturate(along / lc), zl3[m]);
+                float tBand = 1.0 - 0.6 * saturate(along / lc);
+                [unroll] for (int m = 0; m < 3; m++)
+                {
+                    RdfSlab(asc[m], amp * band, 0.05, tBand, zl3[m]);
+                    RdfSlab(bandA[m], amp * band, 0.05, tBand, zl3[m]);
+                }
             }
         }
         // warm-front shield and its rim (the front nearness)
@@ -367,6 +376,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             dryMid = max(dryMid, 0.5 * ws);
             dryHigh = max(dryHigh, 0.5 * ws);
         }
+        // the warm-conveyor masks
+        if (!headOnly) RdfWcbMasks(rho, n, dc, L, Cq.x, fade, wc, ds, minW, ms, mb);
         // cold sector's drying aloft (CycloneTemplates.Evaluate: 0.3 cs)
         {
             float csv = headOnly ? 0.0 : RdfSmooth(-2.0 * wc, -6.0 * wc, n) * exp(-(rho * rho) / (4.0 * L * L)) * (GM + GO + GD);
@@ -384,28 +395,47 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         {
             float tilt = k == 1 ? SR_CycloneLevelTilt1 : (k == 2 ? SR_CycloneLevelTilt2 : SR_CycloneLevelTilt3);
             float xs = x + tilt * L;
-            float gx = 0.0, gy = 0.0, lap = 0.0;
+            float gx = 0.0, gy = 0.0, lap = 0.0, tgx = 0.0, tgy = 0.0, tl = 0.0;
             RdfBump(xs, y, cx, cy, 0.6 * L, -pAmp, gx, gy, lap);
             if (!headOnly)
             {
                 RdfBump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * pAmp, gx, gy, lap);
                 float bx = 0.5 * lc * -sTc - 0.8 * L * cTc, by = 0.5 * lc * -cTc - 0.8 * L * -sTc;
                 RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp, gx, gy, lap);
+                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, tgx, tgy, tl);
+                gx += tgx;
+                gy += tgy;
+                lap += tl;
             }
-            float2 dp = 0;
+            float2 dp = 0, tdp = 0;
             if (rho > 1.0)
             {
-                float dRho = gx * sbf + gy * cbf;
-                float dBeta = hs * rho * (gx * cbf - gy * sbf);
                 float c = rho / R;
-                float tang = dBeta / (R * max(sin(c), 1e-9));
+                float scc = R * max(sin(c), 1e-9);
                 float sg = sin(gamma), cg = cos(gamma);
+                float dRho = gx * sbf + gy * cbf;
+                float tang = hs * rho * (gx * cbf - gy * sbf) / scc;
                 dp = float2(dRho * sg + tang * cg, dRho * cg - tang * sg);
+                if (k == 1)
+                {
+                    float tRho = tgx * sbf + tgy * cbf;
+                    float tTang = hs * rho * (tgx * cbf - tgy * sbf) / scc;
+                    tdp = float2(tRho * sg + tTang * cg, tRho * cg - tTang * sg);
+                }
             }
-            if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; }
+            if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; gTr1 += SR_CycloneLevelAmp1 * tdp; }
             else if (k == 2) g2 += SR_CycloneLevelAmp2 * dp;
             else g3 += SR_CycloneLevelAmp3 * dp;
         }
+    }
+
+    // the meridional cells and the masks' guard per cell (Skeleton.MaskScale, D-GF-70)
+    float4 cw = RdfCellWeights(lat, declLag);
+    {
+        float4 mkq = _RdfSlots[o + RDF_MaskKFloat / 4];
+        float mk = mkq.x * cw.x + mkq.y * cw.y + mkq.z * cw.z + mkq.w * cw.w;
+        ms *= mk;
+        mb *= mk;
     }
 
     // ---- anticyclones
@@ -428,7 +458,11 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         g3 += SR_HighLevelAmp3 * hg;
         if (Bq.y > 0.5)
         {
-            [unroll] for (int m = 0; m < 3; m++) wHigh[m] -= (m == 0 ? 0.5 : 1.0) * SR_WHighE * Bq.z * wgt;
+            // GEN-1 item 1: the mid / high levels' high subsidence x (1 - M_s) x (1 + R_h) (Skeleton.Sample)
+            wHigh[0] -= 0.5 * SR_WHighE * Bq.z * wgt;
+            float hm = SR_WHighE * Bq.z * wgt * (1.0 - ms) * (1.0 + Bq.w);
+            wHigh[1] -= hm;
+            wHigh[2] -= hm;
         }
     }
 
@@ -555,7 +589,9 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             float dLon = texelM / (R * max(cosLat, 1e-6)), dLat = texelM / R;
             float dhdx = (RdfHEffAt(lat, lon + dLon) - RdfHEffAt(lat, lon - dLon)) / (2.0 * texelM);
             float dhdy = (RdfHEffAt(lat + dLat, lon) - RdfHEffAt(lat - dLat, lon)) / (2.0 * texelM);
-            float2 w1 = so.wind[1];
+            // the level-1 wind without the line trough's balanced part (Skeleton.Sample, D-GF-76)
+            float2 bo = RdfBalanced(g1.x - gTr1.x, g1.y - gTr1.y, Sh, SR_AirDensityE, fe, vsat);
+            float2 w1 = float2(SF * (SR_LevelSurfaceFactor1 * u0 + SR_LevelJetFactor1 * jet) + SF * bo.x + t1.x, SF * (SR_LevelSurfaceFactor1 * v0c) + SF * bo.y + t1.y);
             float uE = sqrt(w1.x * w1.x + w1.y * w1.y) * Sh / St;
             float frn = uE / (SR_BruntE * hh * Sv);
             float ramp = min(1.0, hh / (sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));
@@ -564,19 +600,30 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     }
 
     // ---- w per level with the mass balance per meridional cell
-    float hc = SR_BalanceCellBlendDeg * RDF_DEG, shs = SR_BeltSeasonFactor * declLag;
-    float scl = SR_SubtropicalLatDeg * RDF_DEG, itc = SR_ItczSeasonFactor * declLag;
-    float s0 = RdfSmooth(-scl + shs - hc, -scl + shs + hc, lat), s1 = RdfSmooth(itc - hc, itc + hc, lat);
-    float s2 = RdfSmooth(scl + shs - hc, scl + shs + hc, lat);
+    float4 rj = _RdfSlots[o + RDF_SubRFloat / 4];
+    float subR = rj.x * cw.x + rj.y * cw.y + rj.z * cw.z + rj.w * cw.w;
     [unroll] for (int m = 0; m < 3; m++)
     {
-        float wFront = SR_WFrontE * (asc[m] + envS[m]) - SR_WDryE * desc;
-        float wBelt = SR_WBeltE * belt - (m == 0 ? 0.5 : 1.0) * SR_WSubE * sub;
+        // GEN-1 item 1 (Skeleton.Sample), mid / high levels: the band at WBandE, the dry slot and the subtropical subsidence x (1 - M_s),
+        // the latter renormalised per cell (R_j); the compensation x (1 - M_b)
+        float wFront, wBelt, mbk;
+        if (m == 0)
+        {
+            wFront = SR_WFrontE * (asc[m] + envS[m]) - SR_WDryE * desc;
+            wBelt = SR_WBeltE * belt - 0.5 * SR_WSubE * sub;
+            mbk = 1.0;
+        }
+        else
+        {
+            wFront = max(SR_WFrontE * asc[m], SR_WBandE * bandA[m]) + SR_WFrontE * envS[m] - SR_WDryE * desc * (1.0 - ms);
+            wBelt = SR_WBeltE * belt - SR_WSubE * sub * (1.0 - ms) * (1.0 + subR);
+            mbk = 1.0 - mb;
+        }
         float share = m == 0 ? 1.0 : (m == 1 ? 0.5 : 0.0);
         float w = (wFront + wBelt + wHigh[m] + wTc[m] + mcs[m]) * WF + share * (wEk + wOro);
         float4 cab = _RdfSlots[o + RDF_BalanceFloat / 4 + m];
-        float comp = cab.x * (1.0 - s0) + cab.y * (s0 - s1) + cab.z * (s1 - s2) + cab.w * s2;
-        so.w[m] = w - comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+        float comp = cab.x * cw.x + cab.y * cw.y + cab.z * cw.z + cab.w * cw.w;
+        so.w[m] = w - comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w)) * mbk;
         if (m == 1)
         {
             so.probe[0] = wFront * WF;
@@ -585,7 +632,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             so.probe[3] = wTc[m] * WF;
             so.probe[4] = mcs[m] * WF;
             so.probe[7] = w;
-            so.probe[8] = comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
+            so.probe[8] = comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w)) * mbk;
             so.probe[9] = asc[m];
             so.probe[10] = envS[m];
             so.probe[11] = desc;

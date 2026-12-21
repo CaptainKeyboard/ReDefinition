@@ -54,6 +54,14 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             double deg = string.IsNullOrEmpty(ds) ? 0.5 : double.Parse(ds, CultureInfo.InvariantCulture);
             string dayList = Environment.GetEnvironmentVariable("GENLOOK_DAYS");
             double[] days = string.IsNullOrEmpty(dayList) ? new[] { 0.0, 2.0, 5.0 } : dayList.Split(',').Select(x => double.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+            // GENERATOR-DESIGN P0 (GenLookExplore.P0.cs): the prediction run before item 1; only the P0 outputs, no maps. GENLOOK_P0=1: rev 5
+            // (p0/), GENLOOK_P0=6: rev 6 (p0-rev6/)
+            string p0 = Environment.GetEnvironmentVariable("GENLOOK_P0");
+            if (p0 == "1" || p0 == "6")
+            {
+                RunP0(dir, days, p0 == "6" ? 6 : 5);
+                return;
+            }
 
             Skel s = P19RdfTests.Kerbin();
             SkeletonBody b = s.Body;
