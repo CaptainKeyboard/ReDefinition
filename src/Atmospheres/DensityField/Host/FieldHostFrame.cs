@@ -328,7 +328,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // The next frame: constants, the previous frame's, the slice / slot / jitter of this frame index (FieldScene TimedCell: slice
-        // = i mod STBN slices, slot = SlotOrder[i mod 9], jitter Halton(slice + 1) - 1/2).
+        // = i mod STBN slices, slot = SlotOf(i, cell): D-GF-80 the product's cell 4 SlotOrder4[i mod 16], the cell 3 compare SlotOrder[i mod 9];
+        // jitter Halton(slice + 1) - 1/2).
         internal HostFrame Step(HostPose p)
         {
             var o = new HostFrame();

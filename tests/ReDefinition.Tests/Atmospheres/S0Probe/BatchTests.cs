@@ -266,7 +266,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             double h3 = 0.10;
             Assert.AreEqual(S0Cells.KillBudgetMs, h3 + S0Cells.KillBarMs(h3) - S0Cells.FixMs, 1e-12);
             bool idle;
-            Assert.AreEqual("coarse_sparse", S0Cells.BaseState("coarse_sparse_idle", out idle));
+            Assert.AreEqual(S0Cells.Cell3State, S0Cells.BaseState(S0Cells.Cell3State + S0Cells.IdleSuffix, out idle));
             Assert.IsTrue(idle);
             Assert.AreEqual("coarse", S0Cells.BaseState("coarse", out idle));
             Assert.IsFalse(idle);

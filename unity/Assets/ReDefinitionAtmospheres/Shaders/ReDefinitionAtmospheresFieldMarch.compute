@@ -147,10 +147,12 @@ float4 FsHistory(float2 uv, int2 size)
 
 // SAV-1 V1b THE VARIANCE CLIP OVER THE WIDER SPARSE NEIGHBOURHOOD (D-GF-69: the cause at distance is the 3 x 3 lattice min / max box;
 // _FsTemporalMotion.x 1, FieldHostRenderer.ReconVarianceClip): the 4 x 4 lattice samples around px (step n, depth-counted as the box's), their
-// mean m and standard deviation s per channel; the history is clipped toward m along the line to it (Salvi 2016's clip, Karis 2014 credited)
+// mean m and standard deviation s per channel; the history is clipped toward the box centre c along the line to it (Salvi 2016's clip,
+// Karis 2014 credited)
 // into m +- gamma s, gamma rising with the reprojection motion from FS_CLIP_GAMMA0 (still) to FS_CLIP_GAMMA1 (>= FS_CLIP_MOTION_PX px per
 // frame): a still view keeps a tight clip against ghosts, a moving one keeps the sub-lattice detail the min / max box cut. Never wider than
-// the 16 samples' min / max. Cost (estimate): 7 colour + 7 distance loads more than the 3 x 3 box per screen pixel, ~0.05-0.1 ms at 1080p.
+// the 16 samples' min / max. Cost: 16 colour + 16 distance loads per screen pixel on top of the 3 x 3 box loop (which still runs: it gates
+// the branch through cnt); sav0 measured the accumulate 0.42 -> 0.71-0.74 ms at 1080p (D-GF-80, SAV1-CHECK). D-GF-80: on in the product.
 #define FS_CLIP_GAMMA0 1.25
 #define FS_CLIP_GAMMA1 2.5
 #define FS_CLIP_MOTION_PX 8.0

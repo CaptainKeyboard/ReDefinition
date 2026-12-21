@@ -447,7 +447,8 @@ namespace ReDefinition.Atmospheres
                     for (int j = 0; j < lat.height; j++)
                         for (int i = 0; i < lat.width; i++)
                         {
-                            // the lattice texel's pixel: the middle of its Cell x Cell block (the slot of the last march is within +-1 px)
+                            // the lattice texel's pixel: the middle of its n x n block (the slot of the last march is within +-n / 2 px: +-2
+                            // at the product's cell 4)
                             double dx = (n * i + n / 2 + 0.5) / sx - c.x, dy = (n * j + n / 2 + 0.5) / sy - c.y;
                             if (dx * dx + dy * dy > rPx * rPx) continue;
                             sa += Alpha(colour, lat.width, i, j);

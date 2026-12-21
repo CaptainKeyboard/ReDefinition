@@ -199,14 +199,15 @@ namespace ReDefinition.WeatherPlayer
             Sink.Flag("gm.completed", true);
         }
 
+        // the product's switches (D-GF-80: cell 4 + V1b; SAV1-CHECK fix 2: a later scene in the same player process renders the product)
         private static void ResetSwitches()
         {
             FieldHostFrame.FullRays = false;
-            FieldHostFrame.SparseRays = false;
+            FieldHostFrame.SparseRays = FieldHostFrame.SparseRaysDefault;
             FieldHostRenderer.ReconClampOff = false;
             FieldHostRenderer.ReconPointHistory = false;
             FieldHostRenderer.ReconMotionWeightOff = false;
-            FieldHostRenderer.ReconVarianceClip = false;
+            FieldHostRenderer.ReconVarianceClip = FieldHostRenderer.ReconVarianceClipDefault;
         }
 
         // the cell switches of a variant (cell 1: the reference)
@@ -240,6 +241,8 @@ namespace ReDefinition.WeatherPlayer
             // R: cell 1, still, for the sampled frames only (re-check R3)
             ResetSwitches();
             SetCell(FieldHostFrame.FullCell);
+            // the reference keeps the plain box clamp (as in the D-GF-69 / D-GF-71 runs)
+            FieldHostRenderer.ReconVarianceClip = false;
             foreach (Sample s in samples)
             {
                 core.Reset();
