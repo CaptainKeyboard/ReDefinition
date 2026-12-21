@@ -263,8 +263,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // D-GF-49 (replaces D-GF-35's urgent b_gen outside the budget): the generator's steps are booked in the frame's ONE pot
                 // (BackgroundGpuPot) by their estimates before dispatch, inside B less the chain's reserve (GF-BUGS-4 check F1 / F4: no
                 // borrowing ahead, rev 4 B4 / B7); urgent - the bracket would end within GeneratorLeadRealS real seconds (cold start, cut,
-                // overcast force, warp) - is a row (B5 priority 2 runs before the tier); steps are cut to <= B / 4 (trace) or sliced finer
-                // (raster / init / regime) so they fit; a step that does not fit waits for the next frame
+                // overcast force, warp) - is a row (B5 priority 2 runs before the tier); steps are cut to <= B / 4 (trace), to what is left
+                // (raster, by its cost model, D-GF-97) or sliced finer (init / regime) so they fit; a step that does not fit waits for the next frame
                 double lead = Math.Max(1.0, t.Rate) * GeneratorLeadRealS;
                 int la, lb;
                 double lal;

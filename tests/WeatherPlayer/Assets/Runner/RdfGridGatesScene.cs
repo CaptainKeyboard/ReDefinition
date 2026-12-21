@@ -43,7 +43,7 @@ namespace ReDefinition.WeatherPlayer
     //    kind); gpu.cold.slow<i>.* for each slow cold dispatch (kind, ms, position, raster, upload); gpu.cold.first20.max_ms and
     //    gpu.cold.rest.max_ms (the first 20 timed cold dispatches against the rest, MERGE-DECISION-CHECK 6.2); gpu.frame_total.max_ms.
     // -mode scene -scene rdf-grid-gates [-terrainDir <folder>] [-rgUts a,b,c] [-rgTexels n] [-rgAnalytic 0|1] [-rgSkipTiming 0|1]
-    //   [-rgTimedRasters n] [-rgStepsPerFrame n] [-rgRasterSlices n] [-rgIterationBudget n] [-rgMaxIterations n] [-rgWorker 0|1]
+    //   [-rgTimedRasters n] [-rgStepsPerFrame n] [-rgIterationBudget n] [-rgMaxIterations n] [-rgWorker 0|1]
     //   [-rgGpuLoadBlits n]. Table rdf-grid-gates.txt.
     [WeatherScene("rdf-grid-gates")]
     public sealed class RdfGridGatesScene : WeatherSceneBase
@@ -140,13 +140,14 @@ namespace ReDefinition.WeatherPlayer
             RdfSnapshotWorker worker = useWorker ? new RdfSnapshotWorker(new Skeleton(body)) : null;
 
             using (worker)
-            using (var host = new RdfGridGpu(cs, body, sk, worker, Arg("-rgRasterSlices", RdfGridSequencer.DefaultRasterSlices),
-                       Arg("-rgIterationBudget", RdfGridSequencer.DefaultIterationBudget), Arg("-rgMaxIterations", RdfGridSequencer.DefaultMaxIterations)))
+            using (var host = new RdfGridGpu(cs, body, sk, worker, Arg("-rgIterationBudget", RdfGridSequencer.DefaultIterationBudget),
+                       Arg("-rgMaxIterations", RdfGridSequencer.DefaultMaxIterations)))
             {
                 RdfGridSequencer seq = host.Sequencer;
                 Sink.Info("rdfgrid.ring_rasters", seq.Ring.Size);
                 Sink.Info("rdfgrid.rasters_per_keyframe", seq.RastersPerKeyframe);
-                Sink.Info("rdfgrid.raster_slices", seq.Ring.Slices);
+                // D-GF-97: the raster's steps follow the cost model and the dispatch bar (no fixed slice count)
+                Sink.Info("rdfgrid.raster_dispatches", RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity));
                 Sink.Info("rdfgrid.iteration_budget", seq.IterationBudget);
                 Sink.Info("rdfgrid.max_iterations", seq.MaxIterations);
                 Sink.Info("rdfgrid.trajectories", RdfGrid.Trajectories);

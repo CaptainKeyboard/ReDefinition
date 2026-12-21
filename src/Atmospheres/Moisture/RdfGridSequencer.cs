@@ -31,19 +31,21 @@ namespace ReDefinition.Atmospheres.Moisture
         internal bool RoundEnd;
     }
 
-    // THE RASTER RING (engine-free): slot = raster index mod Size; per slot the index it holds and the raster slices dispatched for it. A
-    // raster is READY when all its slices are dispatched (GPU order: every later dispatch sees it).
+    // THE RASTER RING (engine-free): slot = raster index mod Size; per slot the index it holds and the raster ITEMS dispatched for it (a
+    // cursor: the steps of one raster may differ in size, D-GF-97). A raster is READY when all its Items are dispatched (GPU order: every
+    // later dispatch sees it).
     internal sealed class RdfRasterRing
     {
-        internal readonly int Size, Slices;
+        // the items of one raster: 3 levels x RasterTexels (the kernel RdfGridRaster's item range)
+        internal const int Items = 3 * RdfGrid.RasterTexels;
+        internal readonly int Size;
         private readonly long[] held;
         private readonly int[] done;
 
-        internal RdfRasterRing(int size, int slices)
+        internal RdfRasterRing(int size)
         {
-            if (size < 1 || slices < 1) throw new ArgumentOutOfRangeException("size");
+            if (size < 1) throw new ArgumentOutOfRangeException("size");
             Size = size;
-            Slices = slices;
             held = new long[size];
             done = new int[size];
             Reset();
@@ -63,11 +65,11 @@ namespace ReDefinition.Atmospheres.Moisture
         internal bool Ready(long index)
         {
             int s = SlotOf(index);
-            return held[s] == index && done[s] >= Slices;
+            return held[s] == index && done[s] >= Items;
         }
 
-        // the slices already dispatched for index (-1: the slot holds another raster or nothing)
-        internal int SlicesDone(long index)
+        // the items already dispatched for index (-1: the slot holds another raster or nothing)
+        internal int ItemsDone(long index)
         {
             int s = SlotOf(index);
             return held[s] == index ? done[s] : -1;
@@ -82,17 +84,19 @@ namespace ReDefinition.Atmospheres.Moisture
             done[s] = 0;
         }
 
-        internal void SliceDone(long index)
+        // a step over [first, first + count) of index was dispatched (the steps of a raster come in item order)
+        internal void StepDone(long index, int first, int count)
         {
             int s = SlotOf(index);
-            if (held[s] == index && done[s] < Slices) done[s]++;
+            if (held[s] == index && first == done[s]) done[s] = Math.Min(Items, first + Math.Max(0, count));
         }
     }
 
     // THE KEYFRAME BUILD SEQUENCE of the gridded RDF (engine-free; RdfGridGpu runs it). For the keyframe RdfKeyframePlan hands out (a plan
     // made with ONE slice: the whole keyframe is one work item, Completed once the sequence ends):
-    //   1. every raster of the keyframe's window that the ring does not hold READY: its pack (worker) is uploaded, then RasterSlices
-    //      dispatches over its 3 x RasterTexels items; one raster at a time (one staging slot);
+    //   1. every raster of the keyframe's window that the ring does not hold READY: its pack (worker) is uploaded, then steps over its
+    //      3 x RasterTexels items, each as large as RasterStepMaxMs and the dispatch bar allow by the raster cost model (D-GF-97); one
+    //      raster at a time (one staging slot);
     //   2. Init over all trajectories (InitSlices dispatches);
     //   3. Trace rounds over the ACTIVE trajectories (RdfGridGpu's compacted work list; the step's First / Count name the whole set and
     //      are not read by the trace), each <= Budget iterations per trajectory, Budget = clamp(IterationBudget / active, 1,
@@ -109,18 +113,23 @@ namespace ReDefinition.Atmospheres.Moisture
         // iterations per trajectory bounds the latency-bound tail rounds (few active trajectories).
         // P21 (D-P21-6 (1)): after MOD's column read (keyframe 28.1 -> 33.8 ms measured, p21-t2g) a 500 000-iteration dispatch reached
         // 0.517 ms; the budget is scaled by 28.1 / 33.8 (416 000) and rounded down to 400 000 [CLAUDE] for margin under 0.5 ms
-        // D-GF-49 (draft B4): raster 6 -> 24 and init 1 -> 4 slices so a step stays <= B / 4 at B 0.5 ms (0.093 / 0.083 ms est.) and fits
-        // the lowest pose's B ~0.13 ms (a 0.37 / 0.33 ms step never did: the generator only moved when urgent, outside the budget)
-        internal const int DefaultRasterSlices = 24, DefaultInitSlices = 4, DefaultUpsampleSlices = 2;
+        // D-GF-49 (draft B4): init 1 -> 4 slices so a step stays <= B / 4 at B 0.5 ms (0.083 ms est.) and fits the lowest pose's B ~0.13 ms.
+        // (D-GF-49 also cut the raster 6 -> 24 slices on a model that took slicing as free; D-GF-97 replaces the fixed count: RasterStepMs)
+        internal const int DefaultInitSlices = 4, DefaultUpsampleSlices = 2;
         // the slice counts the step costs below were measured at
-        internal const int MeasuredRasterSlices = 6, MeasuredInitSlices = 1, MeasuredUpsampleSlices = 2;
+        internal const int MeasuredInitSlices = 1, MeasuredUpsampleSlices = 2;
         internal const int DefaultIterationBudget = 400000, DefaultMaxIterations = 32;
+        // [PLAN P2-v4 8] THE DISPATCH BAR: no generator dispatch above 0.5 ms GPU, cold or steady (the players' i1.gpu.dispatch_max_ms and
+        // rdfgrid.gpu.dispatch_max_ms bars); every step's estimate stays within it, whatever the caller's budget
+        internal const double DispatchBarMs = 0.5;
         // GPF-1 item 1 (D-GF-33): a round over the active work list runs in SLICES of at most TraceSlice list entries; the budget per
         // trajectory is IterationBudget / min(active, TraceSlice) (4 at full slices). Measured at 532 512 trajectories (rdf-res-cost,
         // gpf1-512-rdfcost2): one whole-list pass of one iteration per trajectory took up to 1.42 ms (the 192 B state read and written per
         // pass); slices of 100 000 x 4 iterations measured keyframe 160.7 ms (trace 149.8 ms in 576 dispatches, max 0.546 ms;
-        // gpf1-512-rdfcost3): 90 000 [CLAUDE] keeps the maximum under 0.5 ms (linear: ~0.49 ms) and amortises the state
-        internal const int DefaultTraceSlice = 90000;
+        // gpf1-512-rdfcost3). D-GF-97: the slice is the most entries whose estimate at the full slice's 4 iterations stays within the
+        // dispatch bar (89 285; the earlier 90 000 estimated 0.504 ms and measured up to 0.509 ms)
+        internal const int TraceFullSliceIterations = 4;
+        internal const int DefaultTraceSlice = (int)(DispatchBarMs / (TraceFullSliceIterations * TraceMsPerEntryIteration));
         internal int TraceSlice = DefaultTraceSlice;
         // the round's slice size, iteration budget and active upper bound, latched at its first slice (GPF-1-ITEM1-CHECK F3: a TraceSlice
         // changed mid-round must not skip or double list entries); the round's cursor (the next list entry)
@@ -147,16 +156,66 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // GPF-1-ITEM1-CHECK F1: the ESTIMATED GPU ms of a step, so the host can dispatch several steps per frame inside its budget (one step per
         // frame made a 512 keyframe ~650 frames: R0 kept pace only to ~46x at 50 fps). [MEASURED] rdf-res-cost gpf1-512-rdfcost3 (512):
-        // raster slice max 0.37, init 0.33, upsample 0.04 ms; trace: a full slice of 100 000 entries x 4 iterations reached 0.546 ms ->
-        // 1.4e-6 ms per entry-iteration (state traffic included); entries past the round's active upper bound cost nothing
-        internal const double RasterStepMs = 0.37, InitStepMs = 0.33, UpsampleStepMs = 0.04, TraceMsPerEntryIteration = 1.4e-6;
+        // init 0.33, upsample 0.04 ms; trace: a full slice of 100 000 entries x 4 iterations reached 0.546 ms -> 1.4e-6 ms per
+        // entry-iteration (state traffic included); entries past the round's active upper bound cost nothing
+        internal const double InitStepMs = 0.33, UpsampleStepMs = 0.04, TraceMsPerEntryIteration = 1.4e-6;
+
+        // D-GF-97 THE RASTER COST MODEL: slicing is not free. A raster cut into n dispatches costs n x o + W GPU ms: every dispatch pays a fixed
+        // part (its partial last wave on the 46 SMs; the UAV dispatches run one after another) besides its share of the work W. [MEASURED]
+        // rdf-res-cost, A4500, raster 128, the same two runs for both lines:
+        //   per raster (mean):   1.92 ms at 6 dispatches (gpf1-512-rdfcost3, D-GF-33 / D-GF-55), 3.58 ms at 24 (atmo/s0 5732ca13, D-GF-97)
+        //                        -> o = 0.0922 ms per dispatch, W = 1.367 ms: the per-raster sums (keyframe, cold catch-up E1);
+        //   dispatch maximum:    0.37 ms at 6, 0.176 ms at 24 -> per dispatch oMax + WMax x share, oMax = 0.1113 ms, WMax = 1.552 ms:
+        //                        a step's ESTIMATE (as every step estimate here, a maximum: the pot's booking and the dispatch bar).
+        internal const double RasterMsAt6 = 1.92, RasterMsAt24 = 3.58, RasterMaxMsAt6 = 0.37, RasterMaxMsAt24 = 0.176;
+        internal const double RasterDispatchMs = (RasterMsAt24 - RasterMsAt6) / (24 - 6), RasterWorkMs = RasterMsAt6 - 6 * RasterDispatchMs;
+        internal const double RasterWorkMaxMs = (RasterMaxMsAt6 - RasterMaxMsAt24) / (1.0 / 6 - 1.0 / 24), RasterDispatchMaxMs = RasterMaxMsAt24 - RasterWorkMaxMs / 24;
+
+        // the estimated (maximum) GPU ms of a raster step over count items
+        internal static double RasterStepMs(int count)
+        {
+            return RasterDispatchMaxMs + RasterWorkMaxMs * Math.Max(0, count) / RdfRasterRing.Items;
+        }
+
+        // the most items one raster step may take within ms (0: not even one item fits)
+        internal static int RasterItemsWithin(double ms)
+        {
+            if (!(ms > RasterDispatchMaxMs)) return 0;
+            if (double.IsInfinity(ms)) return RdfRasterRing.Items;
+            return (int)Math.Min(RdfRasterRing.Items, Math.Floor((ms - RasterDispatchMaxMs) / RasterWorkMaxMs * RdfRasterRing.Items + 1e-9));
+        }
+
+        // THE SLICE COUNT FROM THE BUDGET: the dispatches a whole raster takes when every step may cost capMs (and at most the dispatch bar):
+        // the fewest that fit, equal in size (0: no step fits)
+        internal static int RasterDispatchesWithin(double capMs)
+        {
+            int fit = RasterItemsWithin(Math.Min(capMs, DispatchBarMs));
+            return fit < 1 ? 0 : (RdfRasterRing.Items + fit - 1) / fit;
+        }
+
+        // the mean GPU ms of one raster built in n dispatches (n x o + W)
+        internal static double RasterMs(int dispatches) { return dispatches * RasterDispatchMs + RasterWorkMs; }
+
+        // the size of the next raster step: the most the step may cost (the host's pot: what the frame has left; infinity: the players),
+        // always within the dispatch bar. Set before Next (RdfGridHostCore.Next); never changes a result (the raster is pure per item)
+        internal double RasterStepMaxMs = double.PositiveInfinity;
+
+        // the items of the next step of a raster with `left` items to go: the rest cut into the fewest equal steps that fit the cap (one
+        // item when none fits: the host then defers it, its estimate is above the cap)
+        internal int RasterStepItems(int left)
+        {
+            int fit = RasterItemsWithin(Math.Min(RasterStepMaxMs, DispatchBarMs));
+            if (fit < 1) return Math.Min(1, left);
+            int n = (left + fit - 1) / fit;
+            return (left + n - 1) / n;
+        }
 
         internal double EstimateMs(RdfGridStep s)
         {
             switch (s.Kind)
             {
+                case RdfGridStepKind.Raster: return RasterStepMs(s.Count);
                 // linear in the items of a slice (the measured slice max scaled by the slice counts)
-                case RdfGridStepKind.Raster: return RasterStepMs * MeasuredRasterSlices / Ring.Slices;
                 case RdfGridStepKind.Init: return InitStepMs * MeasuredInitSlices / InitSlices;
                 case RdfGridStepKind.Upsample: return UpsampleStepMs * MeasuredUpsampleSlices / UpsampleSlices;
                 case RdfGridStepKind.Trace:
@@ -191,13 +250,13 @@ namespace ReDefinition.Atmospheres.Moisture
         // the raster whose pack is in the staging slot (long.MinValue: none)
         private long staged = long.MinValue;
 
-        internal RdfGridSequencer(RdfSchedule schedule, int rasterSlices = DefaultRasterSlices, int initSlices = DefaultInitSlices,
-            int upsampleSlices = DefaultUpsampleSlices, int iterationBudget = DefaultIterationBudget, int maxIterations = DefaultMaxIterations)
+        internal RdfGridSequencer(RdfSchedule schedule, int initSlices = DefaultInitSlices, int upsampleSlices = DefaultUpsampleSlices,
+            int iterationBudget = DefaultIterationBudget, int maxIterations = DefaultMaxIterations)
         {
             if (initSlices < 1 || upsampleSlices < 1 || iterationBudget < 1 || maxIterations < 1) throw new ArgumentOutOfRangeException("initSlices");
             Schedule = schedule;
             RastersPerKeyframe = RdfGrid.RastersPerKeyframe(schedule);
-            Ring = new RdfRasterRing(RdfGrid.RingSize(schedule), rasterSlices);
+            Ring = new RdfRasterRing(RdfGrid.RingSize(schedule));
             InitSlices = initSlices;
             UpsampleSlices = upsampleSlices;
             IterationBudget = iterationBudget;
@@ -259,10 +318,10 @@ namespace ReDefinition.Atmospheres.Moisture
                         if (Ring.Ready(index)) continue;
                         w.RasterIndex = index;
                         w.RingSlot = Ring.SlotOf(index);
-                        int done = Ring.SlicesDone(index);
+                        int done = Ring.ItemsDone(index);
                         if (done <= 0 || staged != index)
                         {
-                            // a new raster (or one whose pack left the staging slot): upload its pack, slice 0
+                            // a new raster (or one whose pack left the staging slot): upload its pack, item 0
                             if (!packReady(index))
                             {
                                 w.Kind = RdfGridStepKind.WaitPack;
@@ -272,7 +331,8 @@ namespace ReDefinition.Atmospheres.Moisture
                             done = 0;
                         }
                         w.Kind = RdfGridStepKind.Raster;
-                        SliceRange(3 * RdfGrid.RasterTexels, Ring.Slices, done, out w.First, out w.Count);
+                        w.First = done;
+                        w.Count = RasterStepItems(RdfRasterRing.Items - done);
                         return w;
                     }
                     stage = Stage.Init;
@@ -334,7 +394,7 @@ namespace ReDefinition.Atmospheres.Moisture
                         Ring.Begin(w.RasterIndex);
                         staged = w.RasterIndex;
                     }
-                    Ring.SliceDone(w.RasterIndex);
+                    Ring.StepDone(w.RasterIndex, w.First, w.Count);
                     break;
                 case RdfGridStepKind.Init:
                     if (stage != Stage.Init) return;
