@@ -110,6 +110,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private RenderTexture workColour, workStats, workSteps;
         // the two light volumes of LightLaySchedule (drawn / being re-laid)
         private readonly RenderTexture[] volumes = new RenderTexture[2];
+        // GF-BLOCKS (D-GF-51): each volume's column frames (_FsLvFrame; the fill writes them beside its volume, the march reads the drawn one's)
+        private readonly RenderTexture[] frames = new RenderTexture[2];
         private readonly LightLaySchedule lay = new LightLaySchedule();
         private readonly Vector4[] drawOrigins = new Vector4[FieldLightVolume.Cascades], fillOrigins = new Vector4[FieldLightVolume.Cascades];
         private float zBase, zTop;
@@ -229,6 +231,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             internal State State;
             // the history this frame reads (colour, d_c) and both light volumes, as the capture copied them at Before
             internal Texture HistoryColour, HistoryDistance, Volume0, Volume1;
+            // GF-BLOCKS: both volumes' column frames (null: not captured)
+            internal Texture Frame0, Frame1;
         }
 
         private Restore pendingRestore;
@@ -257,6 +261,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal RenderTexture Volume(int i)
         {
             return volumes[i];
+        }
+
+        internal RenderTexture FrameVolume(int i)
+        {
+            return frames[i];
         }
 
         // THE PER-FRAME CONSTANTS AS UPLOADED (I11-S "raw constant buffers as uploaded"; the values the frame's SetVector calls passed, by
@@ -1023,15 +1032,47 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     }
                     if (SessionCache) shared.Add(v);
                     volumes[i] = v;
-                }, Mb(8L * FieldLightVolume.GridN * FieldLightVolume.GridN * FieldLightVolume.GridNz * FieldLightVolume.Cascades));
+                    // GF-BLOCKS (D-GF-51): the volume's column frames, laid anew by every fill (not cached)
+                    frames[i] = NewFrameVolume("S0 field light frame " + i);
+                    if (!frames[i].IsCreated())
+                    {
+                        UnityEngine.Object.DestroyImmediate(frames[i]);
+                        frames[i] = null;
+                        throw new InvalidOperationException("the light frame volume " + i + " could not be created");
+                    }
+                    owned.Add(frames[i]);
+                }, Mb(8L * FieldLightVolume.GridN * FieldLightVolume.GridN * FieldLightVolume.GridNz * FieldLightVolume.Cascades
+                      + 16L * FieldLightVolume.GridN * FieldLightVolume.GridN * FieldLightVolume.FrameRes * FieldLightVolume.FrameRes
+                      * (FieldLightVolume.Cascades - FieldLightVolume.StoredFrameFrom)));
             }
             s.Add("renderer.light", () => BindLightUniforms(f));
         }
 
+        // GF-BLOCKS (D-GF-51) a light volume's column frames: (h_eff, Delta, offset, 0) at FrameRes x FrameRes points of each column of the
+        // cascades from StoredFrameFrom on (slice c - StoredFrameFrom), ARGBFloat (float: TtInverse's lower piece divides by 1 - Delta / H_b,
+        // so half's 2 - 4 m steps at km heights would be amplified), bilinear
+        internal static RenderTexture NewFrameVolume(string name)
+        {
+            int n = FieldLightVolume.GridN * FieldLightVolume.FrameRes;
+            var t = new RenderTexture(n, n, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
+            {
+                name = name, dimension = TextureDimension.Tex3D, volumeDepth = FieldLightVolume.Cascades - FieldLightVolume.StoredFrameFrom,
+                enableRandomWrite = true,
+                filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
+            };
+            t.Create();
+            return t;
+        }
+
         private void BindLightUniforms(DensityFieldSlice f)
         {
-            foreach (int k in MarchKernels) cs.SetTexture(k, "_FsLv", volumes[0]);
+            foreach (int k in MarchKernels)
+            {
+                cs.SetTexture(k, "_FsLv", volumes[0]);
+                cs.SetTexture(k, "_FsLvFrame", frames[0]);
+            }
             cs.SetTexture(kFill, "_FsLvOut", volumes[0]);
+            cs.SetTexture(kFill, "_FsLvFrameOut", frames[0]);
             FieldLightVolume.ShellRange(f, out zBase, out zTop);
             lay.Reset();
             cs.SetVector("_FsLvGrid", new Vector4(FieldLightVolume.VoxelM0, FieldLightVolume.Cascades, FieldLightVolume.GridN, FieldLightVolume.GridNz));
@@ -1141,6 +1182,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             cmd.SetComputeVectorParam(cs, "_FsLvFill", lvFill);
             cmd.SetComputeVectorParam(cs, "_FsLvCam", lvFillCam);
             cmd.SetComputeTextureParam(cs, kFill, "_FsLvOut", volumes[lay.FillVolume]);
+            cmd.SetComputeTextureParam(cs, kFill, "_FsLvFrameOut", frames[lay.FillVolume]);
             cmd.DispatchCompute(cs, kFill, FieldLightVolume.GridN / 8, FieldLightVolume.GridN / 8, LightFillDepth);
             Mark(SegLightFill);
             if (!lay.Laid)
@@ -1197,8 +1239,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (kLaneClear >= 0) cmd.DispatchCompute(cs, kLaneClear, 1, 1, 1);
             // the drawn volume on BOTH march kernels every frame: a kernel the gate picks after frames of the other must not read the volume
             // bound at its last own frame (the lay schedule swaps the drawn volume between the two)
-            cmd.SetComputeTextureParam(cs, kMarch, "_FsLv", volumes[lay.DrawVolume]);
-            if (kQueue >= 0) cmd.SetComputeTextureParam(cs, kQueue, "_FsLv", volumes[lay.DrawVolume]);
+            BindDrawnVolume(kMarch);
+            if (kQueue >= 0) BindDrawnVolume(kQueue);
             // the budget gate's kernel instead of the march while its switch is on (measurement only)
             bool stub = BudgetStubs && kStub >= 0;
             if (stub) BindStubs();
@@ -1206,7 +1248,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (stub)
             {
                 queue = false;
-                cmd.SetComputeTextureParam(cs, kStub, "_FsLv", volumes[lay.DrawVolume]);
+                BindDrawnVolume(kStub);
                 cmd.DispatchCompute(cs, kStub, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             }
             else if (queue) cmd.DispatchCompute(cs, kQueue, (width / f.Cell + QueueTile - 1) / QueueTile, (height / f.Cell + QueueTile - 1) / QueueTile, 1);
@@ -1303,7 +1345,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             workSlot = f.Slot;
             workStepsData = null;
             workStatsData = null;
-            cmd.SetComputeTextureParam(cs, kWork, "_FsLv", volumes[lay.DrawVolume]);
+            BindDrawnVolume(kWork);
             cmd.DispatchCompute(cs, kWork, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             int w = width, h = height, cell = f.Cell, slot = f.Slot, gen = workGeneration;
             workPending += 2;
@@ -1353,6 +1395,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (r.HistoryDistance != null) cmd.CopyTexture(r.HistoryDistance, HistoryDistance);
             if (r.Volume0 != null) cmd.CopyTexture(r.Volume0, volumes[0]);
             if (r.Volume1 != null) cmd.CopyTexture(r.Volume1, volumes[1]);
+            // GF-BLOCKS: the volumes' column frames (a capture made before D-GF-51 has none: its replay reads the frames its fills write)
+            if (r.Frame0 != null) cmd.CopyTexture(r.Frame0, frames[0]);
+            if (r.Frame1 != null) cmd.CopyTexture(r.Frame1, frames[1]);
+        }
+
+        // the drawn light volume and its column frames on a march kernel (in the frame's command buffer)
+        private void BindDrawnVolume(int k)
+        {
+            cmd.SetComputeTextureParam(cs, k, "_FsLv", volumes[lay.DrawVolume]);
+            cmd.SetComputeTextureParam(cs, k, "_FsLvFrame", frames[lay.DrawVolume]);
         }
 
         private void Draw(int pass)

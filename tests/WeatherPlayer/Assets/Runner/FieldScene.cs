@@ -155,7 +155,7 @@ namespace ReDefinition.WeatherPlayer
         // every light-fill kernel
         private int[] FillKernels { get { return new[] { kFillProduct, kFillFs5, kFillFs7 }; } }
         // the light volume (FieldLightVolume's layout), the laid window and the round-robin frame counter
-        private RenderTexture lightVolume;
+        private RenderTexture lightVolume, lightFrameVolume;
         private FieldLightVolume lightLay;
         private int lightFrame;
         private DensityFieldSlice productField;
@@ -303,7 +303,10 @@ namespace ReDefinition.WeatherPlayer
             Parity(ref parityOk);
             yield return Frames(1);
             Sink.Flag(parityKey + ".parity.gating_bars_pass", parityOk);
-            if (!parityOk)
+            // GF-BLOCKS (D-GF-51) "-timingNoGate": a timing pair on a scene whose gate misses before and after the change under test (the
+            // terrain map's density parity, -terrainDir) still times its views; the missed gate stays a failed row of the run
+            bool noGate = Array.IndexOf(Environment.GetCommandLineArgs(), "-timingNoGate") >= 0;
+            if (!parityOk && !noGate)
             {
                 Debug.Log("WEATHERPLAYER fs8: a gating parity bar missed: the views are not run");
                 yield break;
@@ -316,7 +319,7 @@ namespace ReDefinition.WeatherPlayer
             bool lightOk = true;
             LightGate(ref lightOk);
             yield return Frames(1);
-            if (!lightOk)
+            if (!lightOk && !noGate)
             {
                 Debug.Log("WEATHERPLAYER fs8: a gating light bar missed: the views are not run");
                 yield break;
@@ -1006,6 +1009,9 @@ namespace ReDefinition.WeatherPlayer
                 };
                 lightVolume.Create();
                 owned.Add(lightVolume);
+                // GF-BLOCKS (D-GF-51): the columns' frames (the product renderer's layout)
+                lightFrameVolume = ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.NewFrameVolume("fs8light frame");
+                owned.Add(lightFrameVolume);
                 Sink.Info("fs8.light.near_voxels", FieldLight.NearVoxels);
                 // FS13 (1) / (5): the light's routed lengths and the tap rule the CPU twin uses (the GPU's FS_TAP_POINTS / FS_TAP_JITTER twin)
                 Sink.Info("fs8.light.voxel_m0", FieldLightVolume.VoxelM0);
@@ -1018,9 +1024,18 @@ namespace ReDefinition.WeatherPlayer
                 for (int c = 0; c < FieldLightVolume.Cascades; c++) Sink.Info("fs8.light.c" + c + ".voxel_m", FieldLightVolume.VoxelOf(c));
                 Sink.Info("fs8.light.volume_bytes", FieldLightVolume.GridN * FieldLightVolume.GridN * FieldLightVolume.GridNz * FieldLightVolume.Cascades * 8);
             }
-            foreach (int km in MarchKernels) cs.SetTexture(km, "_FsLv", lightVolume);
+            foreach (int km in MarchKernels)
+            {
+                cs.SetTexture(km, "_FsLv", lightVolume);
+                cs.SetTexture(km, "_FsLvFrame", lightFrameVolume);
+            }
             cs.SetTexture(kLightProbe, "_FsLv", lightVolume);
-            foreach (int kf in FillKernels) cs.SetTexture(kf, "_FsLvOut", lightVolume);
+            cs.SetTexture(kLightProbe, "_FsLvFrame", lightFrameVolume);
+            foreach (int kf in FillKernels)
+            {
+                cs.SetTexture(kf, "_FsLvOut", lightVolume);
+                cs.SetTexture(kf, "_FsLvFrameOut", lightFrameVolume);
+            }
             float zb, zt;
             FieldLightVolume.ShellRange(f, out zb, out zt);
             Sink.Info("fs8.light.volume_z_base_m", zb);

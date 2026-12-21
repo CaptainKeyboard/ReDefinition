@@ -87,25 +87,77 @@ namespace ReDefinition.Atmospheres.DensityField
         // 0's delta_0 before), so the volume follows the terrain-following, base-shifted layer that holds the cloud; null: the flat frame.
         internal Terrain.FieldVerticalMap Vertical;
 
-        internal float FrameZ(float x, float y, float z)
+        // footM: the frame's footprint on the chains (FieldVerticalMap.FrameZ; 0 the level-0 read)
+        internal float FrameZ(float x, float y, float z, float footM = 0f)
         {
-            return Vertical == null ? z : Vertical.FrameZ(x, y, z);
+            return Vertical == null ? z : Vertical.FrameZ(x, y, z, footM);
         }
 
-        internal float RealZ(float x, float y, float zv)
+        internal float RealZ(float x, float y, float zv, float footM = 0f)
         {
-            return Vertical == null ? zv : Vertical.RealZ(x, y, zv);
+            return Vertical == null ? zv : Vertical.RealZ(x, y, zv, footM);
         }
 
-        // the volume's top and base as real heights above (x, y)
-        internal float TopRealM(float x, float y)
+        // the volume's top and base as real heights above (x, y) (in the frame at footprint footM)
+        internal float TopRealM(float x, float y, float footM = 0f)
         {
-            return RealZ(x, y, ZTopM);
+            return RealZ(x, y, ZTopM, footM);
         }
 
-        internal float BaseRealM(float x, float y)
+        internal float BaseRealM(float x, float y, float footM = 0f)
         {
-            return RealZ(x, y, ZBaseM);
+            return RealZ(x, y, ZBaseM, footM);
+        }
+
+        // GF-BLOCKS (D-GF-51; k20b 20261220-180602 gf4.map_300km: grey blocks with stepped hard edges over land in the far level) THE COLUMN'S
+        // STORED FRAME (twin: the LightFill kernel's write of _FsLvFrameOut, FieldLightFillBody; the read FieldLvFrame). A coarse cascade laid
+        // each column in the frame read at LEVEL 0 at its voxel centre (one point of the level-0 terrain and offsets standing for a voxel of up
+        // to 17 km) and every read between voxels took the level-0 frame at its own point: a far sample landed slices away from the height its
+        // column was laid for (|frame(q) - frame(voxel centre)| p90 c3 50 m, c4 147 m, c5 273 - 587 m at 8.3 m slices), lit or shadowed per
+        // voxel. Now the column of cascade c is laid in the frame at its fill footprint (FillFootM, smooth at the voxel's scale), the fill stores
+        // that frame (h_eff, Delta, offset) at FrameRes x FrameRes points of each column, and a read takes it with ONE bilinear fetch (the first
+        // fix read the frame at q at the fill footprint: three chain fetches per cascade read, ~0.4 ms in the polar overcast pose, D-GF-51).
+        // Cascades c >= StoredFrameFrom only: c0 - c2 (fill footprint <= 268 m, the chains' level 0) lay and read in the level-0 frame as
+        // before (the read's one chain frame read at q is cheaper there than the stored fetch: timing pair 20261221 flight_20km, D-GF-51).
+        internal const int StoredFrameFrom = 3;
+
+        // the footprint of the frame cascade c lays its columns in: its fill footprint from StoredFrameFrom on, else 0 (level 0)
+        internal float LayFootM(int c, float x, float y)
+        {
+            return c < StoredFrameFrom ? 0f : FillFootM(c, x, y);
+        }
+
+        internal void ColumnFrame(int c, int i, int j, out float hEff, out float dReal, out float off)
+        {
+            float v = VoxelOf(c);
+            FrameAt(c, OriginX[c] + (i + 0.5f) * v, OriginY[c] + (j + 0.5f) * v, out hEff, out dReal, out off);
+        }
+
+        // the frame of cascade c at (x, y): at its lay footprint there
+        internal void FrameAt(int c, float x, float y, out float hEff, out float dReal, out float off)
+        {
+            if (Vertical == null)
+            {
+                hEff = dReal = off = 0f;
+                return;
+            }
+            Vertical.Frame(x, y, LayFootM(c, x, y), out hEff, out dReal, out off);
+        }
+
+        // the stored frames' samples per voxel and axis (twin CloudFieldLight.cginc FS_LV_FRAME_RES; _FsLvFrame GridN FrameRes texels a side,
+        // sample (m, n) of cascade c at Origin + (m + 1/2) voxel / FrameRes, each the frame at its own point and fill footprint). Measured
+        // (GfBlocksLightFrameTests, home raster, land points, p90 against the frame at q itself, the first fix's read that removed the blocks
+        // in k20b 20261220-203639): 1 sample a voxel c3 / c4 / c5 0.95 / 9.8 / 18.0 m, 2: 0.05 / 1.3 / 5.0 m, 3: 0.02 / 0.49 / 1.8 m, 4:
+        // 0.01 / 0.18 / 0.66 m at 8.3 m slices; against the voxel centre's lay (the gf-blocks bar, 2 slices) c5 2: 18.4 m (misses), 3: 13.0 m
+        // (the first fix: 7.1 m). 3: odd, so the middle sample is the column centre (the read there lands exactly on the laid slice); 7 MB a
+        // volume (cascades 3 - 5), 9 frames per column once per refresh cycle (the fill of slice 0).
+        internal const int FrameRes = 3;
+
+        // sample (m, n) of cascade c (c >= StoredFrameFrom; GPU slice c - StoredFrameFrom)
+        internal void FrameSample(int c, int m, int n, out float hEff, out float dReal, out float off)
+        {
+            float s = VoxelOf(c) / FrameRes;
+            FrameAt(c, OriginX[c] + (m + 0.5f) * s, OriginY[c] + (n + 0.5f) * s, out hEff, out dReal, out off);
         }
 
         // FS12 (3) THE WINDOWS' CENTRE FOR A VIEW. A camera at or below the volume's top (ground, near and in-layer views): its own chart
@@ -189,8 +241,8 @@ namespace ReDefinition.Atmospheres.DensityField
             float v = VoxelOf(c);
             x = OriginX[c] + (i + 0.5f) * v;
             y = OriginY[c] + (j + 0.5f) * v;
-            // P17: the slice's real height above (x, y)
-            z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM);
+            // P17: the slice's real height above (x, y); GF-BLOCKS: in the column's frame (ColumnFrame, at LayFootM)
+            z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM, LayFootM(c, x, y));
         }
 
         // The fill of one voxel of cascade c (the LightFill kernel): the optical depths up and down from the centre.
@@ -198,21 +250,25 @@ namespace ReDefinition.Atmospheres.DensityField
         {
             float x, y, z;
             VoxelCentre(c, i, j, k, out x, out y, out z);
-            DirectTau(ext, x, y, z, FillFootM(c, x, y), out up, out down);
+            DirectTau(ext, x, y, z, FillFootM(c, x, y), out up, out down, LayFootM(c, x, y));
         }
 
         // The fill's marches from any point (also the CPU checks' "direct march at the read point"). The tap length is at most the voxel and
         // at most FillSlices slices of the volume along l (DzM FillSlices / mu0): the vertical structure (cloud tops, bases) is resolved at
         // every cascade (FS8: with the voxel alone a coarse cascade took one tap over the whole path and smeared the deck's top upward).
-        internal void DirectTau(FieldLight.Extinction ext, float x, float y, float z, float footM, out float up, out float down)
+        // frameFootM: the footprint of the frame of the top and base (GF-BLOCKS: the fill passes the column's LayFootM; < 0: footM, the
+        // LightProbe's FieldLvFillTau)
+        internal void DirectTau(FieldLight.Extinction ext, float x, float y, float z, float footM, out float up, out float down, float frameFootM = -1f)
         {
             float stepM = Math.Min(footM, FillSlices * DzM / FieldLight.Mu0(LightZ));
+            float fm = frameFootM < 0f ? footM : frameFootM;
             // FS15 (1): the fill reads without the far soft mean (DensityFieldSlice.FillQuery)
             DensityFieldSlice.FillQuery = true;
             try
             {
-                up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y), z, LightZ), footM, stepM);
-                down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y), z, LightZ), footM, stepM);
+                // GF-BLOCKS: the top and base in the column's frame
+                up = March(ext, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y, fm), z, LightZ), footM, stepM);
+                down = March(ext, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y, fm), z, LightZ), footM, stepM);
             }
             finally
             {
@@ -229,7 +285,7 @@ namespace ReDefinition.Atmospheres.DensityField
             VoxelCentre(c, i, j, k, out x, out y, out z);
             // (FS14 phase F (1): a box mean of the finer cascade's fills was built and REMOVED (coordinator 12-08): the read jump at the
             // window edge was the same with and without it (0.045 / 0.099 on two fields), at x1.74 fill taps, ~+0.23 ms; FS14-REPORT F1)
-            DirectTau(cover, x, y, z, FillFootM(c, x, y), out up, out down, out union);
+            DirectTau(cover, x, y, z, FillFootM(c, x, y), out up, out down, out union, LayFootM(c, x, y));
         }
 
         // FS14 phase E (2) THE CASCADE HANDOVER (twin ReDefinitionAtmospheresFieldMarchBody.cginc FieldLightFillBody / CloudFieldLight.cginc
@@ -251,16 +307,19 @@ namespace ReDefinition.Atmospheres.DensityField
             return vc * (float)Math.Pow(CascadeRatio, t);
         }
 
-        internal void DirectTau(FieldLight.Cover cover, float x, float y, float z, float footM, out float up, out float down, out float union)
+        internal void DirectTau(FieldLight.Cover cover, float x, float y, float z, float footM, out float up, out float down, out float union,
+            float frameFootM = -1f)
         {
             float stepM = Math.Min(footM, FillSlices * DzM / FieldLight.Mu0(LightZ));
+            float fm = frameFootM < 0f ? footM : frameFootM;
             float uu, ud;
             // FS15 (1): the fill reads without the far soft mean (DensityFieldSlice.FillQuery)
             DensityFieldSlice.FillQuery = true;
             try
             {
-                up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y), z, LightZ), footM, stepM, out uu);
-                down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y), z, LightZ), footM, stepM, out ud);
+                up = MarchUnion(cover, x, y, z, LightX, LightY, LightZ, FieldLight.PathUpM(TopRealM(x, y, fm), z, LightZ), footM, stepM, out uu);
+                down = MarchUnion(cover, x, y, z, -LightX, -LightY, -LightZ, FieldLight.PathDownM(BaseRealM(x, y, fm), z, LightZ), footM, stepM,
+                    out ud);
             }
             finally
             {
@@ -413,14 +472,69 @@ namespace ReDefinition.Atmospheres.DensityField
             return Math.Min(Math.Max(Math.Max(lp, lf), floor), Cascades);
         }
 
-        // Trilinear read of cascade c's stored pair (clamp addressing, slice centres of the cascade), decoded. stored(c, i, j, k) is the
-        // texel (up, down).
+        // GF-BLOCKS: cascade c's frame height of the real height z at (x, y): the stored frame samples (FrameSample) blended bilinearly
+        // (clamp addressing; twin FieldLvSample's one fetch of _FsLvFrame), then z_v of that frame.
+        internal float StoredFrameZ(int c, float x, float y, float z)
+        {
+            if (Vertical == null) return z;
+            int nf = GridN * FrameRes;
+            float v = VoxelOf(c) / FrameRes;
+            float gx = Math.Max(0f, Math.Min(nf - 1f, (x - OriginX[c]) / v - 0.5f));
+            float gy = Math.Max(0f, Math.Min(nf - 1f, (y - OriginY[c]) / v - 0.5f));
+            int i0 = Math.Min((int)gx, nf - 2), j0 = Math.Min((int)gy, nf - 2);
+            float fx = gx - i0, fy = gy - j0, sh = 0f, sd = 0f, so = 0f;
+            for (int dj = 0; dj < 2; dj++)
+            for (int di = 0; di < 2; di++)
+            {
+                float wgt = (di == 0 ? 1f - fx : fx) * (dj == 0 ? 1f - fy : fy);
+                if (!(wgt > 0f)) continue;
+                float h, d, o;
+                FrameSample(c, i0 + di, j0 + dj, out h, out d, out o);
+                sh += wgt * h;
+                sd += wgt * d;
+                so += wgt * o;
+            }
+            return Vertical.FrameZOf(sh, sd, so, z);
+        }
+
+        // The frame height a read of cascade c takes (twin FieldLvRead): the level-0 frame at q below StoredFrameFrom (one chain read per
+        // read), the stored frames from it on.
+        internal float ReadFrameZ(int c, float x, float y, float z)
+        {
+            return c < StoredFrameFrom ? FrameZ(x, y, z) : StoredFrameZ(c, x, y, z);
+        }
+
+        // The frame heights of a read of c0 and c0 + 1 (twin FieldLvRead): c0 + 1 takes c0's where both lay at one footprint at q (the window
+        // fade band: c0 + 1 fills with c0's voxel inside c0's window, and c0's fill footprint there is its own voxel), or both read level 0.
+        private void PairFrameZ(int c0, bool second, float x, float y, float z, out float zA, out float zB)
+        {
+            zA = c0 < Cascades ? ReadFrameZ(c0, x, y, z) : z;
+            zB = zA;
+            if (!second) return;
+            int c1 = c0 + 1;
+            if (c1 < StoredFrameFrom) return;
+            if (c0 >= StoredFrameFrom)
+            {
+                float f0 = FillFootM(c0, x, y), f1 = FillFootM(c1, x, y);
+                if (Math.Abs(f1 - f0) <= 1e-3f * f1) return;
+            }
+            zB = StoredFrameZ(c1, x, y, z);
+        }
+
+        // Trilinear read of cascade c's stored pair (clamp addressing, slice centres of the cascade), decoded; the slice coordinate in the
+        // frame the read takes (ReadFrameZ); above z_top no depth up. stored(c, i, j, k) is the texel (up, down).
         internal void ReadStored(int c, float x, float y, float z, Func<int, int, int, int, float[]> stored, out float up, out float down)
+        {
+            ReadStoredAt(c, x, y, ReadFrameZ(c, x, y, z), stored, out up, out down);
+        }
+
+        // the same at the frame height zv
+        private void ReadStoredAt(int c, float x, float y, float zv, Func<int, int, int, int, float[]> stored, out float up, out float down)
         {
             float v = VoxelOf(c);
             float gx = Math.Max(0f, Math.Min(GridN - 1f, (x - OriginX[c]) / v - 0.5f));
             float gy = Math.Max(0f, Math.Min(GridN - 1f, (y - OriginY[c]) / v - 0.5f));
-            float gz = Math.Max(0f, Math.Min(GridNz - 1f, (FrameZ(x, y, z) - ZBaseM) / DzM - 0.5f));
+            float gz = Math.Max(0f, Math.Min(GridNz - 1f, (zv - ZBaseM) / DzM - 0.5f));
             int i0 = Math.Min((int)gx, GridN - 2), j0 = Math.Min((int)gy, GridN - 2), k0 = Math.Min((int)gz, GridNz - 2);
             float fx = gx - i0, fy = gy - j0, fz = gz - k0;
             float su = 0f, sd = 0f, sn = 0f;
@@ -435,7 +549,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 sd += wgt * s[1];
                 sn += wgt * (s.Length > 2 ? s[2] : 1f);
             }
-            up = Decode(su);
+            up = zv >= ZTopM ? 0f : Decode(su);
             down = Decode(sd);
             lastUnion = sn;
         }
@@ -450,11 +564,12 @@ namespace ReDefinition.Atmospheres.DensityField
             up = down = union = 0f;
             fetches = 0;
             int c0 = Math.Min((int)Math.Floor(level), Cascades);
-            float f = level - c0;
+            float f = level - c0, zA, zB;
+            PairFrameZ(c0, c0 + 1 < Cascades && f > 0f, x, y, z, out zA, out zB);
             if (c0 < Cascades && f < 1f)
             {
                 float u, d;
-                ReadStored(c0, x, y, z, stored, out u, out d);
+                ReadStoredAt(c0, x, y, zA, stored, out u, out d);
                 up += (1f - f) * u;
                 down += (1f - f) * d;
                 union += (1f - f) * lastUnion;
@@ -463,27 +578,27 @@ namespace ReDefinition.Atmospheres.DensityField
             if (c0 + 1 < Cascades && f > 0f)
             {
                 float u, d;
-                ReadStored(c0 + 1, x, y, z, stored, out u, out d);
+                ReadStoredAt(c0 + 1, x, y, zB, stored, out u, out d);
                 up += f * u;
                 down += f * d;
                 union += f * lastUnion;
                 fetches++;
             }
-            if (FrameZ(x, y, z) >= ZTopM) up = 0f;
         }
 
-        // The volume's optical depths (up, down) at q at the level lambda (Level): (1 - f) R(c0) + f R(c0 + 1), R(Cascades) = 0. Above z_top:
-        // up 0. fetches: the cascades read (0 .. 2).
+        // The volume's optical depths (up, down) at q at the level lambda (Level): (1 - f) R(c0) + f R(c0 + 1), R(Cascades) = 0. Above z_top
+        // (per cascade in its stored frame, ReadStored): up 0. fetches: the cascades read (0 .. 2).
         internal void Read(float x, float y, float z, float level, Func<int, int, int, int, float[]> stored, out float up, out float down, out int fetches)
         {
             up = down = 0f;
             fetches = 0;
             int c0 = Math.Min((int)Math.Floor(level), Cascades);
-            float f = level - c0;
+            float f = level - c0, zA, zB;
+            PairFrameZ(c0, c0 + 1 < Cascades && f > 0f, x, y, z, out zA, out zB);
             if (c0 < Cascades && f < 1f)
             {
                 float u, d;
-                ReadStored(c0, x, y, z, stored, out u, out d);
+                ReadStoredAt(c0, x, y, zA, stored, out u, out d);
                 up += (1f - f) * u;
                 down += (1f - f) * d;
                 fetches++;
@@ -491,12 +606,11 @@ namespace ReDefinition.Atmospheres.DensityField
             if (c0 + 1 < Cascades && f > 0f)
             {
                 float u, d;
-                ReadStored(c0 + 1, x, y, z, stored, out u, out d);
+                ReadStoredAt(c0 + 1, x, y, zB, stored, out u, out d);
                 up += f * u;
                 down += f * d;
                 fetches++;
             }
-            if (FrameZ(x, y, z) >= ZTopM) up = 0f;
         }
     }
 }

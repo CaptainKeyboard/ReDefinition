@@ -36,6 +36,11 @@
 #define FS_LV_CASCADES 6
 
 Texture3D<float4> _FsLv;                 // the cascaded light volume: (exp(-up / k), exp(-down / k), union cover, 0) per voxel (FS13 (b): ARGBHalf)
+Texture3D<float4> _FsLvFrame;            // GF-BLOCKS (D-GF-51): per cascade c >= FS_LV_FRAME_FROM (slice c - FS_LV_FRAME_FROM) the frame its columns
+                                         // are laid in, (h_eff, Delta, offset, 0) at the fill footprint, FS_LV_FRAME_RES^2 samples a column
+                                         // (ARGBFloat, 384 x 384 x 3; written by LightFill, read by FieldLvStoredZ)
+#define FS_LV_FRAME_RES 3                // twin FieldLightVolume.FrameRes
+#define FS_LV_FRAME_FROM 3               // twin FieldLightVolume.StoredFrameFrom
 float4 _FsLvGrid;                        // x cascade 0's voxel (m), y cascades, z grid N (x, y), w slices per cascade
 float4 _FsLvOrigin[FS_LV_CASCADES];      // per cascade: xy the window's origin (chart m), z its voxel (m), w this frame's first slice to
                                          // fill (< 0: not filled in this frame; FS9 (5a))
@@ -244,7 +249,8 @@ float3 FieldLvFillTauAt(float3 p, float vox, FsFrame fr)
 
 float3 FieldLvFillTau(float3 p, float vox)
 {
-    return FieldLvFillTauAt(p, vox, FieldFrameAt(p.xy));
+    // GF-BLOCKS: the frame at the fill's footprint (twin FieldLightVolume.DirectTau's TopRealM / BaseRealM at footM)
+    return FieldLvFillTauAt(p, vox, FieldFrameAtFoot(p.xy, vox));
 }
 
 int FieldLvCascades()
@@ -313,37 +319,65 @@ float FieldLvVoxelAt(float level)
     return _FsLvGrid.x * exp2(_FsLightPath.y * level);
 }
 
-// ONE trilinear fetch of cascade c, decoded (twin FieldLightVolume.ReadStored); the slice coordinate is clamped to the cascade's slice
-// centres.
+// GF-BLOCKS (D-GF-51) cascade c's (c >= FS_LV_FRAME_FROM) frame height of q.z: the frame its columns are laid in (at the fill
+// footprint), stored by the fill at FS_LV_FRAME_RES^2 points a column and blended bilinearly by ONE fetch (the volume's uv: the frame
+// texture's texels subdivide the columns; slice c - FS_LV_FRAME_FROM; twin FieldLightVolume.StoredFrameZ). Before: the level-0 frame
+// at q, which put a coarse column's far samples slices off its lay (grey blocks, k20b 20261220-180602).
+float FieldLvStoredZ(int c, float3 q)
+{
+    float4 o = _FsLvOrigin[c];
+    float2 uv = (q.xy - o.xy) / (o.z * _FsLvGrid.z);
+    float4 fs = _FsLvFrame.SampleLevel(fs_linear_clamp_sampler,
+                                       float3(uv, ((float)(c - FS_LV_FRAME_FROM) + 0.5) / (float)(FS_LV_CASCADES - FS_LV_FRAME_FROM)), 0);
+    return TtInverse(q.z, fs.x, fs.y, _FsTerrainInfo.y) - fs.z;
+}
+
+// ONE trilinear fetch of cascade c at the frame height zv, decoded (twin FieldLightVolume.ReadStored); the slice coordinate is clamped
+// to the cascade's slice centres; above z_top no depth up.
 float3 FieldLvSample(int c, float3 q, float zv)
 {
     float4 o = _FsLvOrigin[c];
     float nz = _FsLvGrid.w;
     float2 uv = (q.xy - o.xy) / (o.z * _FsLvGrid.z);
     float dz = (_FsLvZ.y - _FsLvZ.x) / nz;
-    // S0 P17: the slice coordinate in the volume's frame (zv = FieldFrameZ(q.xy, q.z), taken once by FieldLvRead; twin
-    // FieldLightVolume.ReadStored)
     float gz = clamp((zv - _FsLvZ.x) / dz - 0.5, 0.0, nz - 1.0);
     float4 s = _FsLv.SampleLevel(fs_linear_clamp_sampler, float3(uv, ((float)c * nz + gz + 0.5) / (nz * _FsLvGrid.y)), 0);
-    return float3(-_FsLvZ.w * log(max(s.xy, FS_LV_MIN_STORED)), s.z);
+    float3 t = float3(-_FsLvZ.w * log(max(s.xy, FS_LV_MIN_STORED)), s.z);
+    if (zv >= _FsLvZ.y) t.x = 0.0;
+    return t;
 }
 
 // The volume's optical depths (up, down) at q at the level lambda: (1 - f) R(c0) + f R(c0 + 1), R(cascades) = 0; above z_top up = 0
-// (twin FieldLightVolume.Read). One fetch site.
+// (per cascade, in the frame it takes; twin FieldLightVolume.Read / PairFrameZ). One fetch site. The frame height: c < FS_LV_FRAME_FROM
+// the level-0 frame at q (one chain read per read, as before: cheaper than the stored fetch where c0 - c2 are read, timing pair 20261221);
+// from FS_LV_FRAME_FROM on the stored frame, and c0 + 1 reuses c0's where both lay at one fill footprint at q (the window fade band).
 float3 FieldLvRead(float3 q, float level)
 {
     int nc = FieldLvCascades();
     int c0 = min((int)floor(level), nc);
     float f = level - (float)c0;
     float3 t = 0.0;
-    // GPF-1: the frame height once per read (one chain read at q, not one per cascade and one for the top test)
-    float zv = FieldFrameZ(q.xy, q.z);
+    bool terr = _FsTerrainInfo.x > 0.5;
+    float zv = q.z;
+    [branch]
+    if (terr && c0 < FS_LV_FRAME_FROM) zv = FieldFrameZ(q.xy, q.z);
+    float footPrev = -1.0;
     [loop]
     for (int k = 0; k < 2; k++)
     {
         int c = c0 + k;
         float wk = k == 0 ? 1.0 - f : f;
-        if (c < nc && wk > 0.0) t += wk * FieldLvSample(c, q, zv);
+        if (c < nc && wk > 0.0)
+        {
+            [branch]
+            if (terr && c >= FS_LV_FRAME_FROM)
+            {
+                float foot = FieldLvFillFoot(c, q.xy);
+                if (!(abs(foot - footPrev) <= 1e-3 * foot)) zv = FieldLvStoredZ(c, q);
+                footPrev = foot;
+            }
+            t += wk * FieldLvSample(c, q, zv);
+        }
     }
 #if defined(FS_LIGHT_COUNT)
     int cc = min(c0, FS_LV_CASCADES - 1);
@@ -351,7 +385,6 @@ float3 FieldLvRead(float3 q, float level)
                         (f > 0.0 && c0 + 1 < nc) ? 1.0 : 0.0);
     if (c0 < nc) g_lightCascade += one;
 #endif
-    if (zv >= _FsLvZ.y) t.x = 0.0;
     return t;
 }
 
