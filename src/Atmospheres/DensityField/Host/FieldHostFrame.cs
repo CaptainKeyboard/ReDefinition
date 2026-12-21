@@ -116,10 +116,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // gf-pkg-6 item 3 (weather player field-i1 -fiMotion, a 20 deg/s pan and a 300 m/s flight at 60 fps against each cell's converged
         // still): cell 4 smears under motion, sharpness (opacity gradients, moving / still) flight_20km .82-.88 vs cell 3's .93-.95,
         // low_above .76-.79 vs .93-.95, error +5-26 %; the bar [CLAUDE] (error <= 1.25 x cell 3's and sharpness >= cell 3's - .05) is
-        // missed, so the default stays off
+        // missed, so the default stayed off.
+        // D-GF-80 (OWNER 12-21 "Überall + V1b"; SAV-1, sav0 071553: cell 4 saves 3.0-3.7 ms march in the heavy poses): cell 4 with the V1b
+        // variance clip (FieldHostRenderer.ReconVarianceClip) is THE PRODUCT DEFAULT everywhere; cell 3 (the box clamp) stays a compare
+        // switch (SparseRays off, ReconVarianceClip off: the S0 state coarse_cell3)
         internal const int SparseCell = 4;
         internal static readonly int[] SlotOrder4 = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
-        internal static volatile bool SparseRays;
+        internal const bool SparseRaysDefault = true;
+        internal static volatile bool SparseRays = SparseRaysDefault;
 
         // SAV-1 item 0 (d) THE MOTION TOOL'S REFERENCE (SAVINGS-DESIGN rev 2 6: R = the pose rendered still with cell 1, every pixel marched
         // every frame, >= 64 accumulated jittered frames): a player-only switch, over SparseRays; never set in the game

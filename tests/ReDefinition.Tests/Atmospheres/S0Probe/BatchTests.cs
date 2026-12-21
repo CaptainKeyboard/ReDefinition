@@ -210,8 +210,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 Assert.AreEqual(4, quarters.Count, "frames " + 4 * g + ".." + (4 * g + 3));
             }
             for (int i = 0; i < 9; i++) Assert.AreEqual(FieldHostFrame.SlotOrder[i], FieldHostFrame.SlotOf(i, FieldHostFrame.Cell));
-            FieldHostFrame.SparseRays = false;
-            Assert.AreEqual(FieldHostFrame.Cell, FieldHostFrame.ActiveCell, "default: today's cell");
+            // D-GF-80 (OWNER): cell 4 is the product default (was cell 3 until the SAV-1 measurements); cell 3 is the compare switch
+            Assert.IsTrue(FieldHostFrame.SparseRaysDefault);
+            Assert.AreEqual(FieldHostFrame.SparseCell, FieldHostFrame.ActiveCell, "default: the product's cell 4");
         }
 
         // SAV-1 item 0 (a) / (b): the sav0 start: the non-field cells (host off) before the weather, then field.i1_wait and the overcast
@@ -232,7 +233,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 Assert.IsTrue(cells.IndexOf(off) < i1, key + ": the non-field frame before the weather");
                 Assert.IsTrue(cells.IndexOf(pair) > force, key + ": under the overcast force");
                 CollectionAssert.AreEqual(new[] { S0Cells.HostOffState }, off.States);
-                CollectionAssert.AreEqual(new[] { "coarse", "coarse_idle", "coarse_sparse_idle" }, pair.States);
+                // D-GF-80: the product (cell 4 + V1b) live and idle, the cell 3 compare switch idle
+                CollectionAssert.AreEqual(new[] { "coarse", "coarse_idle", "coarse_cell3_idle" }, pair.States);
                 Assert.AreEqual(key, off.PoseKey);
                 Assert.AreEqual(key, pair.PoseKey);
                 Assert.IsTrue(pair.KeepLanes && pair.WorkRows && !off.WorkRows);
@@ -286,9 +288,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             finally
             {
                 FieldHostFrame.FullRays = false;
-                FieldHostFrame.SparseRays = false;
+                FieldHostFrame.SparseRays = FieldHostFrame.SparseRaysDefault;
             }
-            Assert.AreEqual(FieldHostFrame.Cell, FieldHostFrame.ActiveCell);
+            Assert.AreEqual(FieldHostFrame.SparseCell, FieldHostFrame.ActiveCell, "D-GF-80: the product's cell 4");
             // the cause split's switches: off = the product's _FsTemporalMotion
             UnityEngine.Vector4 m = FieldHostRenderer.TemporalMotion(false, false);
             Assert.AreEqual(FieldHostFrame.MotionWeight, m.y);
@@ -296,9 +298,11 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(0f, m.w);
             Assert.AreEqual(0f, FieldHostRenderer.TemporalMotion(true, false).y, "motion weight off: wNew = NewWeight");
             Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, true).w, "clamp off");
-            Assert.AreEqual(0f, m.x, "the product: the 3 x 3 min / max box");
+            Assert.AreEqual(0f, m.x, "the cell 3 compare switch: the 3 x 3 min / max box");
             Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, false, true).x, "V1b: the variance clip");
-            Assert.IsFalse(FieldHostRenderer.ReconVarianceClip, "V1b off by default");
+            // D-GF-80 (OWNER): V1b is the product's clip with cell 4
+            Assert.IsTrue(FieldHostRenderer.ReconVarianceClip, "V1b on by default");
+            Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, false, FieldHostRenderer.ReconVarianceClipDefault).x);
         }
 
         // D-GF-71 (SAV1-METRIC-CHECK F7): a projection whose P22 rounded to -1 (far / near beyond float, the player's 1e7 / 0.5) gives a

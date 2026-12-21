@@ -1308,8 +1308,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // (_FsTemporalMotion.y 0: wNew = NewWeight always), the history's box clamp off (_FsTemporalMotion.w 1; new diagnostic)
         internal static volatile bool ReconPointHistory, ReconMotionWeightOff, ReconClampOff;
         // SAV-1 V1b (D-GF-69, SAVINGS-DESIGN rev 2 item 1 V1b): the history's variance clip over the 4 x 4 sparse lattice neighbourhood,
-        // gamma rising with motion (FieldMarch.compute FsVarianceClip, _FsTemporalMotion.x 1); a switch until measured, off by default
-        internal static volatile bool ReconVarianceClip;
+        // gamma rising with motion (FieldMarch.compute FsVarianceClip, _FsTemporalMotion.x 1). D-GF-80: ON by default with cell 4 (the
+        // product); off only in the cell 3 compare state (the 3 x 3 min / max box)
+        internal const bool ReconVarianceClipDefault = true;
+        internal static volatile bool ReconVarianceClip = ReconVarianceClipDefault;
 
         internal static Vector4 TemporalMotion(bool motionWeightOff, bool clampOff, bool varianceClip = false)
         {

@@ -384,7 +384,10 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             OccupiedRegion region = Region(place);
             var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             MarchCamera cam = HarnessCamera("orbit_nadir", region.TopM);
-            int[] slotOrder = { 0, 4, 8, 1, 5, 6, 2, 3, 7 };
+            // D-GF-80 (OWNER: cell 4 + V1b the product default everywhere): the product's frames run FieldScene's cell 4 with its 4 x 4 Bayer
+            // slot order (FieldScene.SlotOrder4); FieldScene's cell 3 order stays the compare switch's (TheCellThreeCompareSwitchKeepsFieldScenesOrder)
+            int[] slotOrder = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
+            Assert.IsTrue(FieldHostFrame.SparseRays, "the product default");
             MarchCamera previous = null;
             for (int i = 0; i < 40; i++)
             {
@@ -392,8 +395,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
                 HostFrame f = host.Step(WorldPose(ci, place.RadiusM, place.Up * 1.5e11, 100.0 + i / 60.0));
                 Assert.AreEqual(i % SpatioTemporalBlueNoise.DefaultSlices, f.Slice, "slice " + i);
                 Assert.AreEqual(f.Slice, (int)f.Constants.Limits[3], "the STBN slice in _MarchLimits.w");
-                Assert.AreEqual(slotOrder[i % 9], f.Slot, "slot " + i);
-                Assert.AreEqual(3, f.Cell);
+                Assert.AreEqual(slotOrder[i % 16], f.Slot, "slot " + i);
+                Assert.AreEqual(4, f.Cell);
                 Assert.AreEqual(FieldHostFrame.Halton(f.Slice + 1, 2) - 0.5f, f.JitterX);
                 Assert.AreEqual(FieldHostFrame.Halton(f.Slice + 1, 3) - 0.5f, f.JitterY);
                 Assert.AreEqual(i > 0, f.HistoryValid, "history from the second frame on");
@@ -409,6 +412,31 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.AreEqual(1f / 3f, FieldHostFrame.Halton(1, 3), 1e-7f);
             host.Reset();
             Assert.IsFalse(host.Step(WorldPose(cam, place.RadiusM, place.Up, 0.0)).HistoryValid, "a reset starts a fresh history");
+        }
+
+        // D-GF-80: cell 3 (the pre-D-GF-80 product) stays a compare switch (SparseRays off) with FieldScene's 3 x 3 slot order
+        [TestMethod]
+        public void TheCellThreeCompareSwitchKeepsFieldScenesOrder()
+        {
+            PlaceFrame place = S0MarchPoses.Place;
+            OccupiedRegion region = Region(place);
+            var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
+            MarchCamera cam = HarnessCamera("orbit_nadir", region.TopM);
+            int[] slotOrder = { 0, 4, 8, 1, 5, 6, 2, 3, 7 };
+            try
+            {
+                FieldHostFrame.SparseRays = false;
+                for (int i = 0; i < 20; i++)
+                {
+                    HostFrame f = host.Step(WorldPose(cam, place.RadiusM, place.Up * 1.5e11, 100.0 + i / 60.0));
+                    Assert.AreEqual(slotOrder[i % 9], f.Slot, "slot " + i);
+                    Assert.AreEqual(3, f.Cell);
+                }
+            }
+            finally
+            {
+                FieldHostFrame.SparseRays = FieldHostFrame.SparseRaysDefault;
+            }
         }
 
         [TestMethod]

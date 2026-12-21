@@ -29,12 +29,14 @@ namespace ReDefinition.Atmospheres
         {
             S0FieldHost.WideBound = state == "wide";
             S0FieldHost.FarLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine"
-                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal) || state == "coarse_sparse";
+                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal) || state == S0Cells.Cell3State;
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
             FieldHostRenderer.DiagnosticOutputs = state == "coarse_diag" || state == "coarse_fine";
             FieldHostFrame.FineSteps = state == "coarse_fine";
-            // gf-pkg-5 item 4: coarse_sparse = the product (coarse level on) with the lever "fewer rays per frame" (cell 4)
-            FieldHostFrame.SparseRays = state == "coarse_sparse";
+            // D-GF-80: every state runs the product's cell 4 + V1b except coarse_cell3 (the compare switch: cell 3, the 3 x 3 box clamp)
+            bool cell3 = state == S0Cells.Cell3State;
+            FieldHostFrame.SparseRays = !cell3 && FieldHostFrame.SparseRaysDefault;
+            FieldHostRenderer.ReconVarianceClip = !cell3 && FieldHostRenderer.ReconVarianceClipDefault;
         }
 
         // the product's switches (GF-BUGS-1 item 4: the coarse level on)
@@ -45,7 +47,8 @@ namespace ReDefinition.Atmospheres
             FieldHostRenderer.BudgetStubs = false;
             FieldHostRenderer.DiagnosticOutputs = false;
             FieldHostFrame.FineSteps = false;
-            FieldHostFrame.SparseRays = false;
+            FieldHostFrame.SparseRays = FieldHostFrame.SparseRaysDefault;
+            FieldHostRenderer.ReconVarianceClip = FieldHostRenderer.ReconVarianceClipDefault;
             SetPotIdle(false);
         }
 
@@ -438,13 +441,14 @@ namespace ReDefinition.Atmospheres
                     double sx = acc.width / (double)System.Math.Max(1, cam.pixelWidth), sy = acc.height / (double)System.Math.Max(1, cam.pixelHeight);
                     Unity.Collections.NativeArray<ushort> colour = rc.GetData<ushort>();
                     Unity.Collections.NativeArray<float> stats = rs.GetData<float>();
-                    int n = FieldHostFrame.Cell;
+                    // D-GF-80: the lattice of the cell the targets were drawn with (the product's cell 4, or a compare state's)
+                    int n = FieldHostFrame.ActiveCell;
                     double sa = 0.0, sc = 0.0, sq = 0.0, se = 0.0;
                     for (int j = 0; j < lat.height; j++)
                         for (int i = 0; i < lat.width; i++)
                         {
                             // the lattice texel's pixel: the middle of its Cell x Cell block (the slot of the last march is within +-1 px)
-                            double dx = (n * i + 1 + 0.5) / sx - c.x, dy = (n * j + 1 + 0.5) / sy - c.y;
+                            double dx = (n * i + n / 2 + 0.5) / sx - c.x, dy = (n * j + n / 2 + 0.5) / sy - c.y;
                             if (dx * dx + dy * dy > rPx * rPx) continue;
                             sa += Alpha(colour, lat.width, i, j);
                             int k = (j * st.width + i) * 4;
@@ -902,22 +906,21 @@ namespace ReDefinition.Atmospheres
             Emit(q + "band.far_with_clear_ms_est", rows != null ? rows.FarMarchMs(marchMs, true) : double.NaN);
         }
 
-        // SAV-1 item 0 (a) THE KILL RULE (D-GF-66 (b), SAVINGS-DESIGN rev 2 5 item 0 (a), re-check R1): cell 4's march saving against cell 3,
-        // both with the pot idle, against the bar KillBudgetMs + FixMs - h3 (2.77 ms at h 0.10); the frame-based check h4 - FixMs >= 2.67 beside it
+        // SAV-1 THE NET SAVING (D-GF-66 (b) / (f), D-GF-80): the product (cell 4 + V1b, its motion fix included in the measurement) against
+        // the cell 3 compare switch, both with the pot idle: the march and frame saving, h of both, the kill bar KillBudgetMs + FixMs - h3 on
+        // the march saving (a record now), and the merge bar's headroom h_product >= KillBudgetMs (2.67 ms) with the pot idle
         private void KillRows(string p, Dictionary<string, double[]> kill)
         {
             double[] c3, c4;
-            if (!kill.TryGetValue("coarse" + S0Cells.IdleSuffix, out c3) || !kill.TryGetValue("coarse_sparse" + S0Cells.IdleSuffix, out c4)) return;
+            if (!kill.TryGetValue(S0Cells.Cell3State + S0Cells.IdleSuffix, out c3) || !kill.TryGetValue("coarse" + S0Cells.IdleSuffix, out c4)) return;
             double h3 = S0Cells.HeadroomMs(c3[0]), h4 = S0Cells.HeadroomMs(c4[0]), saving = c3[1] - c4[1], bar = S0Cells.KillBarMs(h3);
             Emit(p + "kill.march_saving_ms", saving);
             Emit(p + "kill.frame_saving_ms", c3[0] - c4[0]);
             Emit(p + "kill.h3_ms", h3);
-            Emit(p + "kill.h4_ms", h4);
+            Emit(p + "kill.h_product_ms", h4);
             Emit(p + "kill.bar_ms", bar);
             Emit(p + "kill.march_pass", saving >= bar ? 1 : 0);
-            Emit(p + "kill.h_after_est_ms", h3 + saving - S0Cells.FixMs);
-            Emit(p + "kill.h4_after_fix_ms", h4 - S0Cells.FixMs);
-            Emit(p + "kill.frame_pass", h4 - S0Cells.FixMs >= S0Cells.KillBudgetMs ? 1 : 0);
+            Emit(p + "kill.budget_pass", h4 >= S0Cells.KillBudgetMs ? 1 : 0);
         }
     }
 }

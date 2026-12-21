@@ -512,9 +512,9 @@ namespace ReDefinition.Atmospheres
         // D-GF-66 (b) / (d) / (f) / (g)): the scenes, the host and, before the weather, the NON-FIELD frame at each kill-rule pose (our clouds
         // off: state HostOffState), then the generator's I1, the overcast force and per heavy pose one compare cell with the product's lane
         // setting and SavWindowFrames frames per state:
-        //   coarse              the product (cell 3, the background pot live; its spend is the pot.* rows)
-        //   coarse_idle         cell 3 with the pot idle (BackgroundGpuPot.Idle: only the chain's reserve, priority 1)
-        //   coarse_sparse_idle  cell 4 (SparseRays) with the pot idle
+        //   coarse              the product (D-GF-80: cell 4 + V1b; the background pot live, its spend the pot.* rows)
+        //   coarse_idle         the product with the pot idle (BackgroundGpuPot.Idle: only the chain's reserve, priority 1)
+        //   coarse_cell3_idle   the cell 3 compare switch (box clamp) with the pot idle: the net saving against it (kill.*)
         // per state the segment split (seg.*), the unassigned ms (frame - non-field - the field's segments), h = 20 - frame - 0.05, the work
         // rows with the d_c band split and the band's march ms; per cell the kill rule (KillBarMs). Poses: SavPoses (R1: low_above_overcast
         // joins n89_5 / n70 / flight_20km).
@@ -524,7 +524,8 @@ namespace ReDefinition.Atmospheres
         internal const double WorkRowsPlanSeconds = 1.0;
         // a GF1 place cell's anchor wait in the plan (S0Follow.AnchorWaitSeconds is its bound; measured 0-9 s in the k20 place cells)
         internal const double AnchorPlanSeconds = 10.0;
-        internal static readonly string[] SavStates = { "coarse", "coarse" + IdleSuffix, "coarse_sparse" + IdleSuffix };
+        internal const string Cell3State = "coarse_cell3";
+        internal static readonly string[] SavStates = { "coarse", "coarse" + IdleSuffix, Cell3State + IdleSuffix };
 
         // the kill-rule poses: key, the GF1 place (null: an S0 view of that id)
         internal static readonly string[][] SavPoses =
@@ -548,7 +549,7 @@ namespace ReDefinition.Atmospheres
             return KillBudgetMs + FixMs - h3Ms;
         }
 
-        // a state's batch part and whether it runs with the pot idle ("coarse_sparse_idle" -> "coarse_sparse", true)
+        // a state's batch part and whether it runs with the pot idle ("coarse_cell3_idle" -> "coarse_cell3", true)
         internal static string BaseState(string state, out bool idle)
         {
             idle = state.EndsWith(IdleSuffix, StringComparison.Ordinal);
@@ -646,11 +647,13 @@ namespace ReDefinition.Atmospheres
                 v8,
                 // gf-pkg-5 item 4 THE LEVER "FEWER RAYS PER FRAME" in the two heaviest views (k20b 20261219-083238: bg.flight_20km_overcast march
                 // 10.79 ms, 52.2 fps; bg.low_above_overcast 10.18 ms, 54.1 fps): under the overcast force, the product (coarse) against the
-                // product with cell 4 (coarse_sparse), segments, fps and a picture each
+                // product with cell 4 (D-GF-80: since then the product is cell 4 + V1b, the pair runs coarse_cell3 / coarse), segments, fps
+                // and a picture each
                 Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
                     "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"),
-                Compare("sparse.flight_20km" + OvercastSuffix, "flight_20km", "GF-PKG-5", new[] { "coarse", "coarse_sparse" }),
-                Compare("sparse.low_above" + OvercastSuffix, "low_above", "GF-PKG-5", new[] { "coarse", "coarse_sparse" }),
+                // D-GF-80: the product is cell 4 + V1b; the pair is the cell 3 compare switch (coarse_cell3) against it
+                Compare("sparse.flight_20km" + OvercastSuffix, "flight_20km", "GF-PKG-5", new[] { "coarse_cell3", "coarse" }),
+                Compare("sparse.low_above" + OvercastSuffix, "low_above", "GF-PKG-5", new[] { "coarse_cell3", "coarse" }),
                 Cell("gf5.rebind", S0CellKind.BodyRebind, null, "GF5", RebindSeconds,
                     "home rows + orbit set + the rebind's wait (<= " + RebindWaitSeconds + " s: first-visit tables about 255 s, the build, the generator's I1) + "
                     + "a settle, " + CompareFrames + " frames, the screen opacity and a picture + the orbit set home and its wait (<= " + ReturnWaitSeconds + " s)"),
