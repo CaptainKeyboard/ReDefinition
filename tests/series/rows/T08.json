@@ -36,10 +36,6 @@
     { "series": "player-T08", "section": "T08", "metric": "ab.outside_drops_max_diff", "max": 0.00195, "unit": "luma", "note": "droplet-check A/B: outside the drops the picture is untouched" },
 
     { "series": "player-T08", "section": "T08", "metric": "cost.wet_gbuffer_ms_at_1080p", "max": 0.3, "unit": "ms", "note": "wet-cost (exclusive lock): the overlay with puddles and rings in Unity's deferred G-buffer, scaled from 1280 x 720 to 1920 x 1080 (measured 0.074 ms at 720p, 0.166 ms at 1080p, A4500)" },
-    { "series": "player-T08", "section": "T08", "metric": "cost.droplet_host_ms_at_1080p", "max": 0.25, "unit": "ms", "note": "wet-cost (exclusive lock): the droplet host composite at full wetness, scaled to 1920 x 1080 (measured 0.062 ms at 720p, 0.141 ms at 1080p, A4500)" },
-
-    { "series": "K-T1", "section": "T08", "package": "T08", "start": "wet", "metric": "T08.wet_overlay_runs_on_deferred_mod", "equals": 1, "required": false, "note": "K-T1 record (probe not written: the series definition K-T1 does not exist yet): the overlay draws in the game with the installed Deferred mod and with Parallax terrain in the picture; whether the diffuse change reaches the lit picture there is what the player cannot say (the player has Unity's own deferred lighting)" },
-    { "series": "K-T1", "section": "T08", "package": "T08", "start": "wet", "metric": "T08.wet_time_constants", "min": 0, "required": false, "note": "K-T1 record (probe not written): the time of the layer to dry from saturation in a forced dry spell against DryTimeS, and the 6 h jump against the stepwise state (L0 rows WetnessModelTests cover the maths)" },
-    { "series": "K-T1", "section": "T08", "package": "T08", "start": "droplets", "metric": "T08.droplets_iva_mask_ok", "equals": 1, "required": false, "note": "K-T1 record (probe not written): in the IVA the droplets use the interior mask of their own and leave the cabin clear (the frost's rows D37.iva_mask_ok say whether that mask works in the game)" }
+    { "series": "player-T08", "section": "T08", "metric": "cost.droplet_host_ms_at_1080p", "max": 0.25, "unit": "ms", "note": "wet-cost (exclusive lock): the droplet host composite at full wetness, scaled to 1920 x 1080 (measured 0.062 ms at 720p, 0.141 ms at 1080p, A4500)" }
   ]
 }
