@@ -1470,16 +1470,8 @@ namespace ReDefinition.Atmospheres.DensityField
             float w0 = FarSoftK * (float)Foot.LambdaMinM / (FarSoftPerGenus ? t.FootScale : Types[0].FootScale);
             float x = FieldType.Clamp01((float)(Math.Log(Math.Max(w, 1e-6f) / w0) / Math.Log(2.0)));
             float s = x * x * (3f - 2f * x);
-            // D-GF-58 B (ORBIT-FINER-DESIGN 2, check F8 / F14 fallback): the soft mean ramps back to the Nyquist box over the octave from
-            // w1 = FarSoftDownK / FarSoftK x w0 (300 m at W-v 3.5, above flight_20km's horizon 294 m: no flight pose changes; 300 km nadir
-            // keeps today's box; the limb, the map and 5 000 km read the 2 w box). The billow displacement's footprint follows (FS15 (1b)).
-            float xd = FieldType.Clamp01((float)(Math.Log(Math.Max(w, 1e-6f) / (w0 * (FarSoftDownK / FarSoftK))) / Math.Log(2.0)));
-            float sd = xd * xd * (3f - 2f * xd);
-            return (float)Math.Pow(0.5f * FarSoftN, s * (1f - sd));
+            return (float)Math.Pow(0.5f * FarSoftN, s);
         }
-
-        // D-GF-58 B: w1 in units of the band's short wavelength (body m) like FarSoftK: 1.125 x 300 / 64 (w1 300 m where w0 is 64 m)
-        internal const float FarSoftDownK = 5.2734375f;
 
         // MEASUREMENT (FS15): false = the FS14 read (no GPU twin)
         internal static bool FarSoftOn = true;
@@ -1488,8 +1480,7 @@ namespace ReDefinition.Atmospheres.DensityField
         // FS15 (1): set during the light volume's fill (FieldLightVolume.DirectTau): the fill reads the field without the far soft mean
         // (measured with it: flight_3km's luminance changed in 46 % of the pixels through the coarse cascades); the near tap reads as the
         // view sample (with the volume also sharp, the soft view samples over sharp near taps made dark specks: 349 at orbit_nadir).
-        // GPU twin g_fsLightQuery (CloudFieldLight.cginc FieldLightCK). It also steers the chain read's lambda (FieldChainRead.Lambda, D-GF-58:
-        // the fill keeps lambda_8). Per thread (GF-ORBIT2 check F8): a CPU chain read or march on another thread during a twin fill keeps its
+        // GPU twin g_fsLightQuery (CloudFieldLight.cginc FieldLightCK). Per thread: a CPU march on another thread during a twin fill keeps its
         // own mode.
         [ThreadStatic] internal static bool FillQuery;
 

@@ -141,18 +141,7 @@ namespace ReDefinition.Atmospheres.DensityField
                 hEff = dReal = off = 0f;
                 return;
             }
-            // GF-ORBIT2 check F1 (D-GF-58 F1): the fill's frame keeps lambda_8 like its density reads (GPU: g_fsLightQuery around
-            // FieldLightFillBody's FieldFrameAtFoot calls); the stored frames (FrameSample) follow
-            bool keep = DensityFieldSlice.FillQuery;
-            DensityFieldSlice.FillQuery = true;
-            try
-            {
-                Vertical.Frame(x, y, LayFootM(c, x, y), out hEff, out dReal, out off);
-            }
-            finally
-            {
-                DensityFieldSlice.FillQuery = keep;
-            }
+            Vertical.Frame(x, y, LayFootM(c, x, y), out hEff, out dReal, out off);
         }
 
         // the stored frames' samples per voxel and axis (twin CloudFieldLight.cginc FS_LV_FRAME_RES; _FsLvFrame GridN FrameRes texels a side,
@@ -253,17 +242,7 @@ namespace ReDefinition.Atmospheres.DensityField
             x = OriginX[c] + (i + 0.5f) * v;
             y = OriginY[c] + (j + 0.5f) * v;
             // P17: the slice's real height above (x, y); GF-BLOCKS: in the column's frame (ColumnFrame, at LayFootM)
-            // GF-ORBIT2 check F1: under FillQuery (lambda_8, the GPU fill's frame read)
-            bool keep = DensityFieldSlice.FillQuery;
-            DensityFieldSlice.FillQuery = true;
-            try
-            {
-                z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM, LayFootM(c, x, y));
-            }
-            finally
-            {
-                DensityFieldSlice.FillQuery = keep;
-            }
+            z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM, LayFootM(c, x, y));
         }
 
         // The fill of one voxel of cascade c (the LightFill kernel): the optical depths up and down from the centre.

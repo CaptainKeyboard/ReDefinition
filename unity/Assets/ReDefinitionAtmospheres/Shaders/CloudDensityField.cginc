@@ -84,20 +84,18 @@ float3 FieldLocalDir(float3 d)
 // GPF-1 item 3 (b) THE WEATHER CHAIN READ (DESIGN-GPU-FIELD rev 3 3.1 / 3.3; D-GF-19; twin src/Atmospheres/DensityField/Chain/
 // FieldChainRead.cs): the covers and the types' base offsets come from the chain (FieldChainGpu: levels l >= 0 of the L0Cube faces, one
 // Texture2DArray pair with a gutter that halves per level, so one uv holds at every level) at the sample's body direction and the level
-// lambda = clamp(log2(k wF / L0 texel), 0, Levels - 1) (k 2.6, 8 in the light fill: D-GF-58), one hardware trilinear read per texture. The chart point (a, e, pz along the
+// lambda = clamp(log2(8 wF / L0 texel), 0, Levels - 1), one hardware trilinear read per texture. The chart point (a, e, pz along the
 // place frame's Meridian / East / Pole) goes into the L0 frame by the rows _FsChainM0..2 (valid for the geographic and the anchor chart).
 // Heights are premultiplied by their amounts: delta_t = height_t / amount_t - BaseM_t (0 where the amount is 0), a convex combination of
 // the texels' own deltas, so the per-texel delta range bounds it. _FsChain.x 0 (no bake yet): no weather (covers 0).
 Texture2DArray<float4> _FsChainCover;    // RGBAHalf: Cu amount, deck amount, total cover, precip rate
 Texture2DArray<float4> _FsChainHeight;   // RGBAHalf: Cu amount x Cu base, deck amount x deck base, deck amount x deck top, 0 (body m)
-float4 _FsChain;                         // x 1 = bound, y N (level-0 interior texels a side), z levels, w k / L0 texel (1/m; D-GF-58 A:
-                                         // the far read's k = FieldChainRead.ReadK 2.6)
+float4 _FsChain;                         // x 1 = bound, y N (level-0 interior texels a side), z levels, w 8 / L0 texel (1/m)
 float4 _FsChainSize;                     // x level-0 texels a side (gutter included), y level-0 gutter, z the level-0 texel's lower-bound
                                          // length (m: R (pi / 2) / N x 0.7071), w R (m)
 float4 _FsChainM0, _FsChainM1, _FsChainM2;   // xyz the L0 frame's rows over (a, e, pz); w: R cos lat0, R, lat0 (the chart's own numbers,
                                              // MarchConstants.PlaceLat's; the chain read does not depend on the march's uniforms)
-float4 _FsChainBase;                     // x, y the types' BaseM (m), z 8 / L0 texel (1/m; the production rule lambda_8, read by
-                                         // the light fill: D-GF-58 F1)
+float4 _FsChainBase;                     // x, y the types' BaseM (m)
 Texture2DArray<float2> _FsChainTerrain;  // GPF-1 item 4: RGHalf h_eff, Delta (the terrain chain, FieldVertAt)
 float4 _FsTerrainInfo;                   // x on, y H_b (m), z the chart Jacobian on, w the largest lift (m)
 SamplerState fs_trilinear_clamp_sampler;
@@ -149,12 +147,10 @@ float3 FieldChainUvw(float2 xy)
     return float3((_FsChainSize.y + (u + 1.0) * 0.5 * _FsChain.y) / _FsChainSize.x, face);
 }
 
-// the level of footprint wF (m) (twin FieldChainRead.Lambda). D-GF-58 A: the read texel s = max(k w, min(8 w, L0)), k 2.6 (_FsChain.w);
-// with no level < 0 that clamps to log2(k w / L0). The light volume's fill (g_fsLightQuery, FieldLightCK) keeps lambda_8 (_FsChainBase.z,
-// check F1); GPF-3's production keys stay on lambda_8 (check F3, FieldChainRead.ProductionLambda).
+// the level of footprint wF (m)
 float FieldChainLambda(float wF)
 {
-    return clamp(log2(max(wF * (g_fsLightQuery ? _FsChainBase.z : _FsChain.w), 1e-6)), 0.0, _FsChain.z - 1.0);
+    return clamp(log2(max(wF * _FsChain.w, 1e-6)), 0.0, _FsChain.z - 1.0);
 }
 
 // D-GF-34 the BRILINEAR read level (twin FieldChainRead.ReadLevel): one level except in a band of FS_CHAIN_BRILINEAR_BAND levels

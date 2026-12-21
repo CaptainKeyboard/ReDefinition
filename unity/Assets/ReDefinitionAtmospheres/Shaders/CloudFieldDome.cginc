@@ -398,7 +398,6 @@ float FieldFarWeight(int type, float w)
 // share as the excursion probability over the larger box (cover x mean optical depth); 1 below 64 m (near views, flight_3km)
 #define FS_FAR_SOFT_K 1.125          // twin DensityFieldSlice.FarSoftK
 #define FS_FAR_SOFT_N 4.0            // twin DensityFieldSlice.FarSoftN (FS15 (1a): 4)
-#define FS_FAR_SOFT_DOWN_K 5.2734375 // twin DensityFieldSlice.FarSoftDownK (D-GF-58 B: w1 300 m)
 float FieldFarSoftFactor(int type, float w)
 {
     if (g_fsLightQuery) return 1.0;
@@ -406,10 +405,7 @@ float FieldFarSoftFactor(int type, float w)
     float w0 = FS_FAR_SOFT_K * _FsSizeLaw.y / _FsDome[0].x;
     float x = saturate(log2(max(w, 1e-6) / w0));
     float s = x * x * (3.0 - 2.0 * x);
-    // D-GF-58 B: back to the Nyquist box over the octave from w1 = FS_FAR_SOFT_DOWN_K / FS_FAR_SOFT_K x w0 (300 m at W-v 3.5; no flight pose)
-    float xd = saturate(log2(max(w, 1e-6) / (w0 * (FS_FAR_SOFT_DOWN_K / FS_FAR_SOFT_K))));
-    float sd = xd * xd * (3.0 - 2.0 * xd);
-    return pow(0.5 * FS_FAR_SOFT_N, s * (1.0 - sd));
+    return pow(0.5 * FS_FAR_SOFT_N, s);
 }
 
 float FieldFootReadLod(int type, float w)

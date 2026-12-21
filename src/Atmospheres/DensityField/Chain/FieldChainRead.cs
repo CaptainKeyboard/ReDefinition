@@ -12,7 +12,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
     // total cover, precip; Height: premultiplied Cu base, deck base, deck top, 0), level 0 FieldChainBake's layout (N interior + Gutter a
     // side), every further level the box mean of the one below rounded to half (the GPU's GenerateMips on ARGBHalf). The read is the GPU's:
     // the chart point (x, y) through the place frame (PlaceFrame.Inverse, float) into the L0 frame, the face and its equal-angle coordinates,
-    // the level lambda = clamp(log2(k wF / L0 texel), 0, Levels - 1) (k = ReadK 2.6, 8 in the light fill; D-GF-58) and the hardware trilinear (bilinear per level, then the level lerp; with
+    // the level lambda = clamp(log2(8 wF / L0 texel), 0, Levels - 1) and the hardware trilinear (bilinear per level, then the level lerp; with
     // WeightBits the weights quantised as the sampler's). Two fills: FromBake (FieldChainBake.Texel over every level-0 texel, the game's
     // chain twin) and FromFunction (an analytic weather per direction, the synthetic tests and the player's stub field). The texels are
     // public (Cover / Height per level) so a host uploads them bit for bit (FieldChainUpload).
@@ -31,31 +31,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal readonly float[] M = new float[9];
         // the types' BaseM (m)
         internal float Base0, Base1;
-        // the level-0 texel's lower-bound length (m), the far read's ReadKNow / the L0 texel (1 / m) and the production rule's ProductionK /
-        // the L0 texel (1 / m): _FsChainSize.z, _FsChain.w, _FsChainBase.z
-        internal float TexelLowM, LambdaPerM, LambdaPerM8;
-
-        // D-GF-58 A (ORBIT-FINER-DESIGN 1, its check F1 / F2 / F3 / F7) THE LEVEL RULE. The read texel is s = max(ReadK w, min(ProductionK w, L0)):
-        // where ProductionK w <= L0 (w <= 230 m on Kerbin) s = 8 w, the owner's k_px 8 rule (D-GF-12 (1)) wherever it selects levels < 0; beyond,
-        // ReadK pixels per texel. While the chain has no level < 0 both branches clamp to lambda = max(0, log2(ReadK w / L0)), so LambdaPerM =
-        // ReadK / L0 texel. ReadK 2.6 = 2^1.375: under the brilinear band (finer level alone up to a fraction 0.375) the read texel stays
-        // >= 2 px (2.0 - 3.4 px); k 2 went to 1.54 px (check F2). Fallback 4 (shimmer at cover edges in the pan).
-        // The light volume's fill keeps lambda_8 (check F1: its coarse cascades exist in every flight pose; DensityFieldSlice.FillQuery, GPU
-        // g_fsLightQuery), and GPF-3's production selection, priority, rings and the l0* region stay on lambda_8 (check F3; ProductionLambda).
-        // Both constants live outside the FieldTables hash (namespace DensityField.Chain): a read rule, not a table input.
-        internal const float ProductionK = 8f;
-        internal const float ReadK = 2.6f;
-        // MEASUREMENT (D-GF-58, the WeatherPlayer's timing triple k 8 / 4 / 2.6): NaN = ReadK
-        internal static float ReadKOverride = float.NaN;
-
-        internal static float ReadKNow { get { return float.IsNaN(ReadKOverride) ? ReadK : ReadKOverride; } }
-
-        // the production rule's level lambda_8 = log2(ProductionK wF / L0 texel), unclamped (GPF-3: refined levels l < 0 where it is negative;
-        // l0* where it is < 2): the selection key D-GF-12 (1) budgets, never the read's lambda
-        internal static double ProductionLambda(double wF, double texelM)
-        {
-            return Math.Log(Math.Max(ProductionK * wF / texelM, 1e-12), 2.0);
-        }
+        // the level-0 texel's lower-bound length (m) and 8 / the L0 texel (1 / m): _FsChainSize.z, _FsChain.w
+        internal float TexelLowM, LambdaPerM;
         // GPU filter emulation (WaveletNoiseTile.Quantise; 0 = exact)
         internal int WeightBits;
         internal bool WeightRound = true;
@@ -211,8 +188,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Base1 = base1;
             double texel = 0.5 * Math.PI * place.RadiusM / N;
             TexelLowM = (float)(place.RadiusM * 0.5 * Math.PI / N * FaceMetricLow);
-            LambdaPerM = (float)(ReadKNow / texel);
-            LambdaPerM8 = (float)(ProductionK / texel);
+            LambdaPerM = (float)(8.0 / texel);
         }
 
         // the rows _FsChainM0..2 (xyz) of a place frame
@@ -305,10 +281,9 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             total = Clamp01(c2);
         }
 
-        // the read's level (twin FieldChainLambda): ReadK per texel, lambda_8 during the light volume's fill (D-GF-58 F1)
         internal float Lambda(float wF)
         {
-            double l = Math.Log(Math.Max(wF * (DensityFieldSlice.FillQuery ? LambdaPerM8 : LambdaPerM), 1e-6f), 2.0);
+            double l = Math.Log(Math.Max(wF * LambdaPerM, 1e-6f), 2.0);
             return (float)Math.Max(0.0, Math.Min(Levels - 1, l));
         }
 
@@ -332,12 +307,6 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             float u, v;
             int face;
             Uvw(x, y, out u, out v, out face);
-            SampleUv(face, u, v, wF, out4);
-        }
-
-        // the same at texture coordinates (u, v) of a face (the gate tests' direct read of a cover block)
-        internal void SampleUv(int face, float u, float v, float wF, float[] out4)
-        {
             float lam = ReadLevel(Lambda(wF));
             int l0 = (int)Math.Floor(lam);
             float fl = WeightBits > 0 ? WaveletNoiseTile.Quantise(lam - l0, WeightBits, WeightRound) : lam - l0;

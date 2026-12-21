@@ -36,7 +36,6 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
         // (B) the same top in the frame of the voxel centre q lies in (the gf-blocks test's measure, as the fill lays it): bar p90 within 2
         //     slices (level-0 frame before: p90 c3 / c4 / c5 50 / 147 / 273 - 587 m at 8.3 m slices, D-GF-48 (1); the line "before" this
         //     test prints is that measure on this raster).
-        // The references (A) and (B) are the fill's frames: under DensityFieldSlice.FillQuery (lambda_8, D-GF-58 F1; GF-ORBIT2 check F1).
         [TestMethod]
         public void ACascadeReadsTheFrameItsColumnsWereLaidIn()
         {
@@ -66,8 +65,8 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
                     float cx, cy, cz;
                     v.VoxelCentre(c, vi, vj, 0, out cx, out cy, out cz);
                     float tq = Top(w, g, qx, qy, vox, topM, hb, c4), tc = Top(w, g, cx, cy, vox, topM, hb, c4);
-                    float read = v.StoredFrameZ(c, qx, qy, tq), first = FillFrameZ(v, qx, qy, tq, v.FillFootM(c, qx, qy));
-                    float lay = FillFrameZ(v, cx, cy, tc, v.FillFootM(c, cx, cy));
+                    float read = v.StoredFrameZ(c, qx, qy, tq), first = v.FrameZ(qx, qy, tq, v.FillFootM(c, qx, qy));
+                    float lay = v.FrameZ(cx, cy, tc, v.FillFootM(c, cx, cy));
                     eOld.Add(Math.Abs(v.FrameZ(qx, qy, tq) - v.FrameZ(cx, cy, tc)));
                     eA.Add(Math.Abs(read - first));
                     eB.Add(Math.Abs(read - lay));
@@ -177,8 +176,8 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
                     float cx, cy, cz;
                     v.VoxelCentre(c1, vi, vj, 0, out cx, out cy, out cz);
                     float tc = Top(w, g, cx, cy, vox1, topM, hb, c4);
-                    float own = v.StoredFrameZ(c1, qx, qy, tq), truth = FillFrameZ(v, qx, qy, tq, f1);
-                    float lay = FillFrameZ(v, cx, cy, tc, v.FillFootM(c1, cx, cy));
+                    float own = v.StoredFrameZ(c1, qx, qy, tq), truth = v.FrameZ(qx, qy, tq, f1);
+                    float lay = v.FrameZ(cx, cy, tc, v.FillFootM(c1, cx, cy));
                     eS.Add(Math.Abs(zB - own));
                     eL.Add(Math.Abs(zB - lay));
                     eT.Add(Math.Abs(zB - truth));
@@ -208,112 +207,13 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             Assert.AreEqual(0, fails.Count, string.Join("; ", fails));
         }
 
-        // GF-ORBIT2 check F1 (D-GF-58 F1: the fill keeps lambda_8, its light is today's in every flight pose): the fill's lay frame
-        // (ColumnFrame, VoxelCentre's z), its stored frames (FrameSample, StoredFrameZ) and the top / base of its marches (TopRealM / BaseRealM
-        // at LayFootM, as DirectTau evaluates them under FillQuery) are bit for bit the same with the far read at ReadK and at k 8 (today), in
-        // every cascade, for two lay centres. EXPECTATION BASELINE (must differ): the frame at the fill footprint read outside FillQuery (the
-        // march's lambda) changes with k in the coarse cascades.
-        [TestMethod]
-        public void TheFillsFramesKeepTheK8Rule()
-        {
-            DensityFieldSlice f;
-            FieldTerrainChain g;
-            FieldLightVolume v0 = Volume(out f, out g);
-            FieldChainRead w = f.Weather;
-            float perM = w.LambdaPerM;
-            Assert.IsTrue(w.LambdaPerM8 > perM, "the far read is finer than k 8 (ReadK " + FieldChainRead.ReadK + ")");
-            var rng = new Random(23);
-            int compared = 0, baselineDiffers = 0;
-            try
-            {
-                foreach (float[] centre in new[] { new[] { 0f, 0f }, new[] { 61234f, -38211f } })
-                {
-                    var v = new FieldLightVolume(centre[0], centre[1], v0.ZBaseM, v0.ZTopM, 0.3f, 0.3f, 0.9f) { Vertical = f.Vertical };
-                    for (int c = 0; c < FieldLightVolume.Cascades; c++)
-                    for (int t = 0; t < 150; t++)
-                    {
-                        int i = rng.Next(FieldLightVolume.GridN), j = rng.Next(FieldLightVolume.GridN), k = rng.Next(FieldLightVolume.GridNz);
-                        int m = rng.Next(FieldLightVolume.GridN * FieldLightVolume.FrameRes), n = rng.Next(FieldLightVolume.GridN * FieldLightVolume.FrameRes);
-                        var vals = new float[2][];
-                        var plain = new float[2];
-                        for (int pass = 0; pass < 2; pass++)
-                        {
-                            w.LambdaPerM = pass == 0 ? w.LambdaPerM8 : perM;
-                            float h, d, o, sh, sd, so, x, y, z;
-                            v.ColumnFrame(c, i, j, out h, out d, out o);
-                            v.VoxelCentre(c, i, j, k, out x, out y, out z);
-                            float[] st = new float[3];
-                            if (c >= FieldLightVolume.StoredFrameFrom) v.FrameSample(c, m, n, out st[0], out st[1], out st[2]);
-                            sh = st[0];
-                            sd = st[1];
-                            so = st[2];
-                            float lay = v.LayFootM(c, x, y), top, bas;
-                            bool keep = DensityFieldSlice.FillQuery;
-                            DensityFieldSlice.FillQuery = true;
-                            try
-                            {
-                                top = v.TopRealM(x, y, lay);
-                                bas = v.BaseRealM(x, y, lay);
-                            }
-                            finally
-                            {
-                                DensityFieldSlice.FillQuery = keep;
-                            }
-                            float read = c >= FieldLightVolume.StoredFrameFrom ? v.StoredFrameZ(c, x + 0.37f * FieldLightVolume.VoxelOf(c), y, z) : 0f;
-                            vals[pass] = new[] { h, d, o, z, sh, sd, so, top, bas, read };
-                            plain[pass] = v.FrameZ(x, y, z, v.FillFootM(c, x, y));
-                        }
-                        for (int q = 0; q < vals[0].Length; q++)
-                            Assert.AreEqual(Bits(vals[0][q]), Bits(vals[1][q]),
-                                "cascade " + c + " value " + q + " at (" + i + ", " + j + ", " + k + "): k 8 " + vals[0][q] + ", ReadK " + vals[1][q]);
-                        if (Bits(plain[0]) != Bits(plain[1])) baselineDiffers++;
-                        compared++;
-                    }
-                }
-            }
-            finally
-            {
-                w.LambdaPerM = perM;
-            }
-            Console.WriteLine(compared + " voxels bit-identical at ReadK and k 8 (lay frame, voxel z, stored frame sample and read, top, base); the frame"
-                              + " outside FillQuery differs in " + baselineDiffers);
-            Assert.IsTrue(baselineDiffers > 0, "expectation baseline: the march's frame at the fill footprint changes with k somewhere");
-        }
-
-        private static int Bits(float v) { return BitConverter.ToInt32(BitConverter.GetBytes(v), 0); }
-
-        // the frame height at footprint footM as the fill reads it (lambda_8 under DensityFieldSlice.FillQuery, D-GF-58 F1)
-        private static float FillFrameZ(FieldLightVolume v, float x, float y, float z, float footM)
-        {
-            bool keep = DensityFieldSlice.FillQuery;
-            DensityFieldSlice.FillQuery = true;
-            try
-            {
-                return v.FrameZ(x, y, z, footM);
-            }
-            finally
-            {
-                DensityFieldSlice.FillQuery = keep;
-            }
-        }
-
-        // the real height of type 0's top at chart (x, y) read at footprint wS as the fill reads it (under FillQuery: lambda_8, D-GF-58 F1;
-        // the volume's columns hold the fill's cloud)
+        // the real height of type 0's top at chart (x, y) read at footprint wS
         private static float Top(FieldChainRead w, FieldTerrainChain g, float x, float y, float wS, float topM, float hb, float[] c4)
         {
-            bool keep = DensityFieldSlice.FillQuery;
-            DensityFieldSlice.FillQuery = true;
-            try
-            {
-                float he, dl;
-                g.Sample(w, x, y, wS, out he, out dl);
-                w.Sample(x, y, wS, c4);
-                return TerrainTransform.Forward(topM + c4[2], he, dl, hb);
-            }
-            finally
-            {
-                DensityFieldSlice.FillQuery = keep;
-            }
+            float he, dl;
+            g.Sample(w, x, y, wS, out he, out dl);
+            w.Sample(x, y, wS, c4);
+            return TerrainTransform.Forward(topM + c4[2], he, dl, hb);
         }
     }
 }

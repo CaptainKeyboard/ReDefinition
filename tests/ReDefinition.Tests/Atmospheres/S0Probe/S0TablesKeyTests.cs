@@ -149,7 +149,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         // 0x22334db093ce51fc; FieldLightVolume.StoredFrameFrom / FrameRes (01f056c8, D-GF-51, no table input): -> 0x23e4ee0c211d81fd;
         // DensityFieldSlice.FarSoftDownK (f9806cf8, D-GF-58 B: the soft mean's ramp changes FootReadLod above 300 m, which the calibration
         // reads; the re-bake is wanted): -> 0xb9ce3fdccafc9ce9. Before: 0xba8b43082664d768.
-        private const ulong KeyBeforeGf1 = 0xb9ce3fdccafc9ce9UL;
+        // gf-bugs-4 (2026-12-21, D-GF-63): gf-orbit2 reverted out of the package (git revert -m 1 f9806cf8); FarSoftDownK is gone, so the
+        // key is 01f056c8's again: 0xb9ce3fdccafc9ce9 -> 0x23e4ee0c211d81fd (FieldTablesDigestTests unchanged). Before: 0xb9ce3fdccafc9ce9.
+        private const ulong KeyBeforeGf1 = 0x23e4ee0c211d81fdUL;
 
         [TestMethod]
         public void TheTablesKeyIsTheOneBeforeTheFollowWork()
