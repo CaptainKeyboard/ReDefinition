@@ -407,6 +407,10 @@ namespace ReDefinition.Atmospheres
             Emit(p + "frames.cores_mean", okN > 0 ? okCores / okN : double.NaN);
             Emit(p + "frames.over20_other_cores_mean", otherN > 0 ? otherCores / otherN : double.NaN);
             Emit(p + "frames.cpu_cores_machine", Environment.ProcessorCount);
+            // the bytes allocated over the window (managed heap growth between frames, all threads) and the heap at its end
+            Emit(p + "frames.alloc_mb", frames.AllocatedBytes / 1048576.0);
+            Emit(p + "frames.heap_mb", frames.HeapBytes / 1048576.0);
+            Emit(p + "frames.worker_cap", S0FieldHost.CapThreads);
         }
 
         // the frames of a wait: each frame's real ms (Time.unscaledDeltaTime read in the frame after), whether a gen-0 garbage collection
@@ -434,7 +438,15 @@ namespace ReDefinition.Atmospheres
                 double cpu = process.TotalProcessorTime.TotalMilliseconds;
                 Cores.Add(double.IsNaN(cpuPrev) || !(ms > 0.0) ? double.NaN : (cpu - cpuPrev) / ms);
                 cpuPrev = cpu;
+                // the managed heap's growth between samples (all threads; a collection's drop is not counted): the bytes allocated
+                long heap = GC.GetTotalMemory(false);
+                if (heapPrev >= 0 && heap > heapPrev) AllocatedBytes += heap - heapPrev;
+                heapPrev = heap;
+                HeapBytes = heap;
             }
+
+            private long heapPrev = -1;
+            internal long AllocatedBytes, HeapBytes;
         }
     }
 }

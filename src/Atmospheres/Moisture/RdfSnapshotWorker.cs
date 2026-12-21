@@ -180,7 +180,8 @@ namespace ReDefinition.Atmospheres.Moisture
                 RdfPackedSnapshot pack;
                 lock (gate)
                 {
-                    if (requests.Count == 0)
+                    // LOAD PATH: threads past the shared worker cap wait (WorkerCap.Threads: the Space Center keeps its cores)
+                    if (requests.Count == 0 || k >= Math.Max(1, WorkerCap.Threads))
                     {
                         Monitor.Wait(gate, 50);
                         continue;

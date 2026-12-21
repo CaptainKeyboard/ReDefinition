@@ -44,6 +44,41 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.IsTrue(ReDefinition.Atmospheres.S0Cells.ForStart("k20l").Exists(c => c.Id == "lp.standin"));
         }
 
+        // KSC contention (k20l 221842 vs k20lb 221550): the pre-warm's CPU work keeps to the physical cores less the game's own (3 busy in
+        // the KSC); capped, the snapshot worker still builds every request (threads past the cap wait) and a capped loop gives the same bits
+        [TestMethod]
+        public void TheWorkerCapLeavesTheGameItsCoresAndLosesNoWork()
+        {
+            Assert.AreEqual(3, ReDefinition.Atmospheres.WorkerCap.For(12), "12 logical = 6 physical, less the game's 3");
+            Assert.AreEqual(1, ReDefinition.Atmospheres.WorkerCap.For(4), "at least one");
+            Assert.AreEqual(5, ReDefinition.Atmospheres.WorkerCap.For(16));
+            try
+            {
+                var sums = new double[2];
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    if (pass == 1) ReDefinition.Atmospheres.WorkerCap.Set(1);
+                    var a = new double[1000];
+                    ReDefinition.Atmospheres.DensityField.FieldParallel.For(0, a.Length, i => a[i] = Math.Sqrt(i) * 1.5);
+                    foreach (double x in a) sums[pass] += x;
+                }
+                Assert.AreEqual(sums[0], sums[1], "the same bits capped");
+                ReDefinition.Atmospheres.Skeleton.Skeleton s0 = MoistureTests.P19RdfTests.Kerbin();
+                var sks = new[] { new ReDefinition.Atmospheres.Skeleton.Skeleton(s0.Body), new ReDefinition.Atmospheres.Skeleton.Skeleton(s0.Body) };
+                using (var w = new RdfSnapshotWorker(sks))
+                {
+                    long li = 1000000;
+                    for (int i = 0; i < 6; i++) w.Request(li + i);
+                    w.WaitIdle(120000);
+                    Assert.AreEqual(6, w.Built, "every request built with one thread of two");
+                }
+            }
+            finally
+            {
+                ReDefinition.Atmospheres.WorkerCap.Clear();
+            }
+        }
+
         // check F3: a GameLoaded cut that also carries a content change (TimeRecord.ContentChanged) drops the keyframes
         [TestMethod]
         public void ALoadThatAlsoChangesTheContentDropsTheKeyframes()

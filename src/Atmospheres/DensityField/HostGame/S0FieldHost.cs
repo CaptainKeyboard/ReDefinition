@@ -528,6 +528,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             StopGenerator();
             generatorTried = false;
             generatorPrep = null;
+            terrainPrebuild = null;
             bindStart = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
@@ -670,6 +671,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private volatile int buildGeneration;
         private bool buildPrewarm;
         internal static int AbandonedBuilds { get; private set; }
+        // the worker cap in force (0: none; WorkerCap)
+        internal static int CapThreads { get; private set; }
         // check F6: the generator's own fronts swapped in (count, pot clock of the last); check F2: fade mixes run beyond the pot
         internal static int GeneratorFronts { get; private set; }
         internal static double GeneratorFrontS { get; private set; } = double.NaN;
@@ -1050,6 +1053,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 int n = chain.Gpu.N;
                 float[] h = raster.Heights, he = raster.HEff;
                 bool ocean = raster.Ocean;
+                // LOAD PATH: the build started with the field build (PrewarmTasks) when it is of this raster and chain size
+                if (terrainPrebuild != null && ReferenceEquals(terrainPrebuildHEff, he) && n == L0Cube.N && !terrainPrebuild.IsFaulted)
+                {
+                    System.Threading.Tasks.Task<FieldTerrainChain> pre = terrainPrebuild;
+                    terrainPrebuild = null;
+                    terrainBuild = pre.ContinueWith(x =>
+                    {
+                        terrainBuildHMin = terrainPrebuildHMin;
+                        return x.Result;
+                    });
+                    terrainBuildHEff = he;
+                    TerrainChainStatus = "building (pre-warmed)";
+                    return;
+                }
                 // LOAD PATH (k20l 215558: chain.terrain_finish 17.8 ms on the main thread): the lowest h_eff over the raster (1.5 M texels)
                 // on the build's pool thread too
                 terrainBuild = System.Threading.Tasks.Task.Run(() =>
@@ -1147,6 +1164,41 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the uploaded terrain chain bound: the H_b range, the chain's lift pass from the next bake
         // (RunTerrainChain hands it to the renderer with the lifted front; D-GF-30: the light volume keeps the stub's z range - the global
         // spread S widened it by ~2 x 2.2 km and darkened the coarse cascades, k20 K-S0-20261220-020133 flight_20km_overcast; S stays a row)
+        // LOAD PATH (k20l 221842: 24 GC frames in the Space Center against 8 without the host, up to 155.9 ms): the one-off CPU work of
+        // the generator's start (its record, SkeletonBody, the 5 skeletons, the cell steering tables: GeneratorPrep) and of the terrain
+        // chain (FieldTerrainChain.FromRasters: 6 faces of N 512 + gutters with their levels, tens of MB of float arrays
+        // and their temporaries) start with the field build - in the main menu when the build starts there - instead of after the bind in
+        // the Space Center. Both depend only on the body's facts and raster, not on the game's UT or the GPU; RunGenerator and
+        // RunTerrainChain take the finished tasks
+        private System.Threading.Tasks.Task<FieldTerrainChain> terrainPrebuild;
+        private float[] terrainPrebuildHEff;
+        private volatile float terrainPrebuildHMin = float.MaxValue;
+
+        private void PrewarmTasks(TerrainRaster raster)
+        {
+            if (generator == null && generatorStart == null && generatorPrep == null && !generatorTried)
+            {
+                double year = home.orbit != null ? home.orbit.period : 0.0, radius = home.Radius;
+                GeneratorFacts facts = Facts();
+                generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius));
+            }
+            if (terrainPrebuild == null && raster != null && raster.Heights != null && raster.HEff != null)
+            {
+                int n = L0Cube.N;
+                float[] h = raster.Heights, he = raster.HEff;
+                bool ocean = raster.Ocean;
+                terrainPrebuildHEff = he;
+                terrainPrebuild = System.Threading.Tasks.Task.Run(() =>
+                {
+                    float lowest = float.MaxValue;
+                    for (int k = 0; k < he.Length; k++)
+                        if (he[k] < lowest) lowest = he[k];
+                    terrainPrebuildHMin = lowest;
+                    return FieldTerrainChain.FromRasters(n, h, he, ocean);
+                });
+            }
+        }
+
         // the raster's h_eff the terrain chain was built from and its lowest value (the build task's; float.MaxValue: none)
         private float[] terrainBuildHEff;
         private volatile float terrainBuildHMin = float.MaxValue;
@@ -2026,6 +2078,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (!enabled)
             {
+                WorkerCap.Clear();
                 Unhook();
                 // P20: off ends the input (the next bind starts on the stub's chart, Bind)
                 StopInput();
@@ -2076,6 +2129,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             LoadPath.HostScene role = LoadPath.SceneOf(scene == GameScenes.FLIGHT, scene == GameScenes.TRACKSTATION, scene == GameScenes.MAINMENU,
                 scene == GameScenes.SPACECENTER, scene == GameScenes.EDITOR);
             if (scene != lastScene) NoteSceneEntry(scene);
+            // LOAD PATH (k20l 221842 vs k20lb 221550): our CPU work is capped while the host pre-warms in a scene the player sees (the Space
+            // Center, the editors: WorkerCap.For), uncapped in the main menu and in the flight
+            if (role == LoadPath.HostScene.Prewarm && scene != GameScenes.MAINMENU) WorkerCap.Set(WorkerCap.For(Environment.ProcessorCount));
+            else WorkerCap.Clear();
+            CapThreads = WorkerCap.Threads == WorkerCap.Unlimited ? 0 : WorkerCap.Threads;
             if (role == LoadPath.HostScene.None || !GameGlobals.Present || scene != lastScene)
             {
                 // GF1 (D-GF-1): a scene switch or a quickload resets the anchor at the next nadir (never the old frame)
@@ -2313,6 +2371,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
             }) { IsBackground = true, Name = "ReDefinition S0 field build", Priority = System.Threading.ThreadPriority.BelowNormal };
             worker.Start();
+            PrewarmTasks(raster);
             Say("on, building the field on a worker thread");
         }
 
@@ -2817,6 +2876,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         public void Shutdown()
         {
+            WorkerCap.Clear();
             Unhook();
             StopInput();
             StopGenerator();
