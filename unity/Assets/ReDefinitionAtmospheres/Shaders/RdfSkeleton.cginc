@@ -678,6 +678,9 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
     // the meridional cells (the subtropical renormalisation and the mass balance)
     float4 cw = RdfCellWeights(lat, declLag);
+    // rev 7b: the masks act only in the extratropical cells (Skeleton.Sample: M x (c0 + c3))
+    ms *= cw.x + cw.w;
+    mb *= cw.x + cw.w;
     float wFront, wBelt;
     if (m == 0)
     {

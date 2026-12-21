@@ -200,7 +200,10 @@ namespace ReDefinition.Atmospheres.Skeleton
             // returns inside the template as its compensating descent (GENERATOR-DESIGN 5.1 (C), x (1 - M_s)); the rest through the balance
             double c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0;
             CellWeights(latRad, snap.DeclinationLag, out c0, out c1, out c2, out c3);
-            double ms = to.Ms, mb = to.Mb;
+            // rev 7b: the masks act only in the extratropical cells, M x X(lat), X = c0 + c3 (GENERATOR-DESIGN 5.1 REV 6 M6 1; the body's own
+            // cell partition, so the warm-conveyor masks never reach into the Hadley cells' subtropical descent)
+            double xe = c0 + c3;
+            double ms = to.Ms * xe, mb = to.Mb * xe;
             o.Ms = ms;
             o.Mb = mb;
             double subR = 0.0;
@@ -396,7 +399,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 o.WTc[k] *= wf;
                 o.WMcs[k] *= wf;
                 double ek = k == 0 ? o.WEkman : (k == 1 ? 0.5 * o.WEkman : 0.0);
-                double oro = k == 0 ? o.WOrographic : (k == 1 ? 0.5 * o.WOrographic : 0.0);
+                double oro = OrographicShare(k) * o.WOrographic;
                 o.W[k] = o.WFrontal[k] + o.WBelts[k] + o.WHighs[k] + o.WTc[k] + o.WMcs[k] + ek + oro;
                 // the mass balance per meridional cell (Balance): the cells' compensation, removed where the air does not rise
                 if (snap.WComp != null)
@@ -486,7 +489,11 @@ namespace ReDefinition.Atmospheres.Skeleton
             snap.WComp = null;
             // the warm-conveyor renormalisations first: the raw w below carries them (GEN-1 item 1). The templates' own ascent is already
             // returned inside each template (GENERATOR-DESIGN 5.1 (C), CycloneTemplates.SetCompensation), so the cell-wide balance below
-            // carries only the remainder and needs no mask guard (rev 7 removes the 0.6 guard of D-GF-70, PATCH-AUDIT C1)
+            // carries only the remainder and needs no mask guard (rev 7 removes the 0.6 guard of D-GF-70, PATCH-AUDIT C1). Rev 7b (PATCH-AUDIT
+            // C2): the orographic w is a local forced ascent / descent pair over the terrain, not a part of the meridional circulation, so the
+            // cell integrals M_j leave it out. Measured mass-neutral as built: net / gross per cell +0.005 / +0.025 / +0.019 / +0.010 on 20 000
+            // uniform points (12 Kerbin UTs); the 512 Fibonacci points mis-integrate it (-0.005 / -0.081 / +0.342 / +0.021), which is what set
+            // the cell 3 fold acts (D-GF-70 (2), D-GF-76, rev 7)
             Renormalise(snap);
             int n = SkeletonLayout.BalancePoints, nc = SkeletonLayout.BalanceCells;
             var o = new SkeletonSample();
@@ -502,14 +509,13 @@ namespace ReDefinition.Atmospheres.Skeleton
                 CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
                 for (int k = 0; k < 3; k++)
                 {
-                    // rev 7: the cell-wide remainder is spread by the descent weight of the raw w alone, at every level (no mask factor: with
-                    // the templates' own ascent returned inside them (5.1 (C)), the (1 - M_b) weight of rev 5 left level 1's closure at
-                    // 5.35 mm/s and level 2's rising share at 58.8 % (P18 bars 3.4 mm/s, 35-55 %); the mask-free weight 2.68 mm/s, 54.6 %)
+                    // rev 7: the cell-wide remainder is spread by the descent weight of the raw w alone, at every level (V2; with (C) in,
+                    // the (1 - M_b) weight missed P18 in rev 7 and N3c in rev 7b, GEN1-ITEM1-REV7.md)
                     double bw = BalanceWeight(o.W[k]);
                     for (int j = 0; j < nc; j++)
                     {
                         if (phi[j] == 0.0) continue;
-                        m[k, j] += phi[j] * o.W[k];
+                        m[k, j] += phi[j] * (o.W[k] - OrographicShare(k) * o.WOrographic);
                         for (int q = 0; q < nc; q++) d[k, j, q] += phi[j] * phi[q] * bw;
                     }
                 }
@@ -556,6 +562,19 @@ namespace ReDefinition.Atmospheres.Skeleton
         // geometry (templates, highs, belts); sets snap.SubR and every migratory high's RenormR.
         internal const int RenormHighRadii = 8, RenormHighAzimuths = 16;
 
+        // the orographic lift's share per w level (BL top 1, mid 0.5, high 0; Sample)
+        internal static double OrographicShare(int k) { return k == 0 ? 1.0 : (k == 1 ? 0.5 : 0.0); }
+
+        // the warm-conveyor masks at a place as Sample applies them: max over the templates x X(lat) = c0 + c3 (rev 7b)
+        internal void ExtratropicalMasks(SkeletonSnapshot snap, double lat, double lon, out double ms, out double mb)
+        {
+            CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
+            double c0, c1, c2, c3;
+            CellWeights(lat, snap.DeclinationLag, out c0, out c1, out c2, out c3);
+            ms *= c0 + c3;
+            mb *= c0 + c3;
+        }
+
         internal void Renormalise(SkeletonSnapshot snap)
         {
             snap.SubR = null;
@@ -578,7 +597,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                         if (Math.Abs(lat) >= 0.5 * Math.PI) continue;
                         double lon = DMath.WrapPi(y.LonRad + rr * Math.Cos(th) * y.AxisEastM / (a * Math.Cos(lat)));
                         double ms, mb;
-                        CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
+                        ExtratropicalMasks(snap, lat, lon, out ms, out mb);
                         rem += g * rr * ms;
                         keep += g * rr * (1.0 - ms);
                     }
@@ -597,7 +616,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double belt, sub, ms, mb;
                 Belts.At(Body, lat, lon, snap.Ut, out belt, out sub);
                 if (!(sub > 0.0)) continue;
-                CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
+                ExtratropicalMasks(snap, lat, lon, out ms, out mb);
                 CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
                 for (int j = 0; j < nc; j++)
                 {

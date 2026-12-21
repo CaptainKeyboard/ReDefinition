@@ -444,8 +444,10 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         }
     }
 
-    // the meridional cells
+    // the meridional cells; rev 7b: the masks act only in the extratropical cells (Skeleton.Sample: M x (c0 + c3))
     float4 cw = RdfCellWeights(lat, declLag);
+    ms *= cw.x + cw.w;
+    mb *= cw.x + cw.w;
 
     // ---- anticyclones
     float wHigh[3] = { 0.0, 0.0, 0.0 };

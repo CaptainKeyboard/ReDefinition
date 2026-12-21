@@ -228,6 +228,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 // rev 7: the cell-wide remainder by the raw w's descent weight alone (no mask factor)
                 Assert.IsTrue(Regex.IsMatch(code, @"comp \* \(1\.0 - RdfSmooth\(0\.0, SR_BalanceAscentE \* WF, w\)\);")
                               && !code.Contains("1.0 - mb"), "the comp factor without (1 - mb)");
+                Assert.IsTrue(Regex.IsMatch(code, @"ms \*= cw\.x \+ cw\.w;\s*mb \*= cw\.x \+ cw\.w;"), "the masks x X(lat) = c0 + c3 (rev 7b)");
                 Assert.IsTrue(Regex.IsMatch(code, @"\(SR_WDryE \* desc \+ [A-Za-z0-9 ?:=()]+\) \* \(1\.0 - ms\)"), "the dry slot and the templates' own compensation x (1 - ms)");
                 Assert.IsTrue(Regex.IsMatch(code, @"SR_WSubE \* sub \* \(1\.0 - ms\) \* \(1\.0 \+ subR\)"), "the subtropical line (1 - ms)(1 + subR)");
                 Assert.IsTrue(Regex.IsMatch(code, @"SR_WHighE \* Bq\.z \* wgt \* \(1\.0 - ms\) \* \(1\.0 \+ Bq\.w\)"), "the high line (1 + R_h)");

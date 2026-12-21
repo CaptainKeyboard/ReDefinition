@@ -419,6 +419,12 @@ namespace ReDefinition.Atmospheres.Moisture
             float scl = (float)S.SubtropicalLatDeg * Fm.Deg, itc = (float)S.ItczSeasonFactor * declLag;
             float s0 = Fm.SmoothStep(-scl + shc - hc, -scl + shc + hc, lat), s1 = Fm.SmoothStep(itc - hc, itc + hc, lat);
             float s2 = Fm.SmoothStep(scl + shc - hc, scl + shc + hc, lat);
+            // rev 7b: the masks act only in the extratropical cells (Skeleton.Sample: M x (c0 + c3))
+            {
+                float xe = (1f - s0) + s2;
+                ms *= xe;
+                mb *= xe;
+            }
             float wFront, wBelt;
             if (m == 0)
             {

@@ -41,7 +41,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     lon -= 2.0 * Math.PI * Math.Floor((lon + Math.PI) / (2.0 * Math.PI));
                     double belt, sub, ms, mb;
                     Belts.At(s.Body, lat, lon, snap.Ut, out belt, out sub);
-                    CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
+                    s.ExtratropicalMasks(snap, lat, lon, out ms, out mb);
                     Assert.IsTrue(mb <= ms + 1e-12, "M_b inside M_s");
                     s.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
                     msMax = Math.Max(msMax, ms);
@@ -91,7 +91,8 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     for (int k = 0; k < 3; k++)
                         for (int j = 0; j < nc; j++)
                         {
-                            m[k, j] += phi[j] * o.W[k] / wf;
+                            // rev 7b: the closure leaves the orographic pair out (Skeleton.Balance)
+                            m[k, j] += phi[j] * (o.W[k] - Skeleton.OrographicShare(k) * o.WOrographic) / wf;
                             mAbs[k, j] += phi[j] * Math.Abs(o.W[k]) / wf;
                         }
                 }
