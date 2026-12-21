@@ -310,6 +310,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal ComputeBuffer RasterBuffer { get { return raster; } }
         internal ComputeBuffer NodeBuffer { get { return nodes; } }
         internal ComputeBuffer StateBuffer { get { return state; } }
+        // the TC records per ring slot (the player's purity diagnosis, D-GF-97)
+        internal ComputeBuffer TcBuffer { get { return tc; } }
 
         // a cut: drops the ring, the keyframe in progress, the packs and the worker's queue
         internal void Reset()

@@ -102,6 +102,30 @@ namespace ReDefinition.WeatherPlayer
 
         private static RdfSliceWork Work(double ut, int buffer) { return new RdfSliceWork { Any = true, Buffer = buffer, KeyUt = ut, Slice = 0, First = 0, Count = 1 }; }
 
+        // D-GF-97 purity diagnosis: an FNV-1a hash per raster of the keyframe's window (its ring slot) and per TC slot, read back from the GPU
+        private static ulong[] WindowHashes(RdfGridGpu host, RdfGridSequencer seq, double ut)
+        {
+            int perRaster = 3 * RdfGrid.RasterTexels;
+            var buf = new ulong[perRaster];
+            var tcBuf = new Vector4[RdfGridRaster.TcFloat4];
+            var h = new ulong[2 * seq.RastersPerKeyframe];
+            long key = WeatherLattice.Reference.KeyIndex(ut);
+            for (int k = 0; k < seq.RastersPerKeyframe; k++)
+            {
+                int slot = seq.Ring.SlotOf(key - k);
+                host.RasterBuffer.GetData(buf, 0, slot * perRaster, perRaster);
+                ulong a = 14695981039346656037UL;
+                for (int e = 0; e < perRaster; e++) a = (a ^ buf[e]) * 1099511628211UL;
+                host.TcBuffer.GetData(tcBuf, 0, slot * RdfGridRaster.TcFloat4, RdfGridRaster.TcFloat4);
+                ulong b = 14695981039346656037UL;
+                foreach (Vector4 v in tcBuf)
+                    for (int c = 0; c < 4; c++) b = (b ^ (ulong)(uint)BitConverter.ToInt32(BitConverter.GetBytes(v[c]), 0)) * 1099511628211UL;
+                h[2 * k] = a;
+                h[2 * k + 1] = b;
+            }
+            return h;
+        }
+
         private static double Clamp01(double x) { return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x); }
 
         public override IEnumerator Run()
@@ -162,6 +186,7 @@ namespace ReDefinition.WeatherPlayer
                 var loadMs = new List<double>();
                 bool guardTripped = false;
                 double[] firstNodes = null;
+                ulong[] firstHashes = null;
                 var parityQ = new List<double>[14];
                 for (int q = 0; q < 14; q++) parityQ[q] = new List<double>();
                 var parityTc = new List<double>[14];
@@ -194,6 +219,14 @@ namespace ReDefinition.WeatherPlayer
                         Sink.Info("rdfgrid.worker.prefetch_s." + key, pf.Elapsed.TotalSeconds);
                     }
                     seq.Begin(w.KeyUt, w.Buffer);
+                    // D-GF-97: the game-like load runs for 20 frames BEFORE the first timed dispatch, as p20b-i1-parity's background frames
+                    // do (the prefetch above leaves the GPU idle ~2 s; the first timed raster step measured 4.39 ms on the clock ramp)
+                    if (timing && loadBlits > 0)
+                        for (int f = 0; f < 20; f++)
+                        {
+                            Load();
+                            yield return null;
+                        }
                     // ---- the keyframe (timed dispatches where asked; otherwise several steps per frame)
                     while (true)
                     {
@@ -290,6 +323,7 @@ namespace ReDefinition.WeatherPlayer
                     if (ki == 0)
                     {
                         firstNodes = nodes.Select(x => (double)x).ToArray();
+                        firstHashes = WindowHashes(host, seq, ut);
                         if (timing)
                         {
                             Sink.Info("rdfgrid.gpu.cold.trace_rounds", kindMs[RdfGridStepKind.Trace].Count);
@@ -559,6 +593,31 @@ namespace ReDefinition.WeatherPlayer
                     for (int i = 0; i < again.Length; i++) if (Bits(again[i]) != Bits((float)firstNodes[i])) differ++;
                     Sink.Flag("rdfgrid.purity.complete", done);
                     Sink.AtMost("rdfgrid.purity.nodes_differ", differ, 0);
+                    // D-GF-97 diagnosis: which input differs - the window's rasters or TC slots (GPU-built again), or neither (then the trace)
+                    if (firstHashes != null)
+                    {
+                        ulong[] h = WindowHashes(host, seq, uts[0]);
+                        int rastersDiffer = 0, tcDiffer = 0;
+                        var which = new List<string>();
+                        for (int k = 0; k < seq.RastersPerKeyframe; k++)
+                        {
+                            bool r = h[2 * k] != firstHashes[2 * k], c = h[2 * k + 1] != firstHashes[2 * k + 1];
+                            if (r) rastersDiffer++;
+                            if (c) tcDiffer++;
+                            if ((r || c) && which.Count < 16) which.Add("k" + k + (r ? "R" : "") + (c ? "T" : ""));
+                        }
+                        Sink.Info("rdfgrid.purity.rasters_differ", rastersDiffer);
+                        Sink.Info("rdfgrid.purity.tc_differ", tcDiffer);
+                        table.Add("purity: " + differ + " nodes differ; window rasters differ " + rastersDiffer + ", TC slots differ " + tcDiffer + ": "
+                                  + string.Join(" ", which.ToArray()));
+                        int shown = 0;
+                        for (int i = 0; i < again.Length && shown < 24; i++)
+                        {
+                            if (Bits(again[i]) == Bits((float)firstNodes[i])) continue;
+                            table.Add("purity node " + i + " (level " + i / RdfGrid.NodeCount + "): first " + Fs(firstNodes[i], "0.000000") + " again " + Fs(again[i], "0.000000"));
+                            shown++;
+                        }
+                    }
                 }
 
                 // ---- the count-form rows

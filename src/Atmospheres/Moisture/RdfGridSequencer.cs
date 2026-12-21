@@ -162,14 +162,20 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // D-GF-97 THE RASTER COST MODEL: slicing is not free. A raster cut into n dispatches costs n x o + W GPU ms: every dispatch pays a fixed
         // part (its partial last wave on the 46 SMs; the UAV dispatches run one after another) besides its share of the work W. [MEASURED]
-        // rdf-res-cost, A4500, raster 128, the same two runs for both lines:
-        //   per raster (mean):   1.92 ms at 6 dispatches (gpf1-512-rdfcost3, D-GF-33 / D-GF-55), 3.58 ms at 24 (atmo/s0 5732ca13, D-GF-97)
-        //                        -> o = 0.0922 ms per dispatch, W = 1.367 ms: the per-raster sums (keyframe, cold catch-up E1);
-        //   dispatch maximum:    0.37 ms at 6, 0.176 ms at 24 -> per dispatch oMax + WMax x share, oMax = 0.1113 ms, WMax = 1.552 ms:
-        //                        a step's ESTIMATE (as every step estimate here, a maximum: the pot's booking and the dispatch bar).
-        internal const double RasterMsAt6 = 1.92, RasterMsAt24 = 3.58, RasterMaxMsAt6 = 0.37, RasterMaxMsAt24 = 0.176;
-        internal const double RasterDispatchMs = (RasterMsAt24 - RasterMsAt6) / (24 - 6), RasterWorkMs = RasterMsAt6 - 6 * RasterDispatchMs;
-        internal const double RasterWorkMaxMs = (RasterMaxMsAt6 - RasterMaxMsAt24) / (1.0 / 6 - 1.0 / 24), RasterDispatchMaxMs = RasterMaxMsAt24 - RasterWorkMaxMs / 24;
+        // A4500, raster 128, the generator code of joint1 (GEN-1 included), at 24 dispatches (joint1 5def16eb) and at 4 (raster-slices
+        // 0ae21b89, gen-gpu-parity with -i1GpuLoadBlits 200):
+        //   per raster (mean, rdf-res-cost rc.key.raster_ms): 3.782 ms at 24, 1.933 ms at 4 -> o = 0.0925 ms per dispatch, W = 1.563 ms:
+        //                        the per-raster sums (keyframe, cold catch-up E1);
+        //   dispatch maximum (p20b-i1-parity, cold rasters after the clock ramp; the bar i1.gpu.dispatch_max_ms is taken there): 0.220 ms
+        //                        at 24 (no load), 0.655 ms at 4 (game-like load) -> per dispatch oMax + WMax x share, oMax = 0.133 ms,
+        //                        WMax = 2.088 ms: a step's ESTIMATE (as every step estimate here, a maximum: the pot's booking and the bar).
+        // (D-GF-97's first fit through 1.92 / 3.58 ms and 0.37 / 0.176 ms of older code chose 4 dispatches at 0.499 ms; measured 0.655 ms)
+        internal const int RasterLoDispatches = 4, RasterHiDispatches = 24;
+        internal const double RasterMsAtLo = 1.933, RasterMsAtHi = 3.782, RasterMaxMsAtLo = 0.655, RasterMaxMsAtHi = 0.220;
+        internal const double RasterDispatchMs = (RasterMsAtHi - RasterMsAtLo) / (RasterHiDispatches - RasterLoDispatches);
+        internal const double RasterWorkMs = RasterMsAtLo - RasterLoDispatches * RasterDispatchMs;
+        internal const double RasterWorkMaxMs = (RasterMaxMsAtLo - RasterMaxMsAtHi) / (1.0 / RasterLoDispatches - 1.0 / RasterHiDispatches);
+        internal const double RasterDispatchMaxMs = RasterMaxMsAtHi - RasterWorkMaxMs / RasterHiDispatches;
 
         // the estimated (maximum) GPU ms of a raster step over count items
         internal static double RasterStepMs(int count)
