@@ -27,14 +27,16 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             var r = new float[9];
             FieldChainRead.FrameRows(place, r);
             double texel = 0.5 * Math.PI * place.RadiusM / n;
-            u[0] = new Vector4(on ? 1f : 0f, n, FieldChainBake.Levels, (float)(8.0 / texel));
+            // D-GF-58 A: w the far read's k / L0 texel, _FsChainBase.z the production rule's 8 / L0 texel (the light fill's read; FieldChainRead
+            // LambdaPerM / LambdaPerM8, the same doubles)
+            u[0] = new Vector4(on ? 1f : 0f, n, FieldChainBake.Levels, (float)(FieldChainRead.ReadKNow / texel));
             u[1] = new Vector4(FieldChainBake.Size(n), FieldChainBake.Gutter, (float)(place.RadiusM * 0.5 * Math.PI / n * FieldChainRead.FaceMetricLow),
                 (float)place.RadiusM);
             // w: the chart's R cos lat0, R, lat0 (as MarchConstants.PlaceLat and FieldChainRead.SetFrame)
             u[2] = new Vector4(r[0], r[1], r[2], (float)(place.RadiusM * Math.Cos(place.LatitudeRad)));
             u[3] = new Vector4(r[3], r[4], r[5], (float)place.RadiusM);
             u[4] = new Vector4(r[6], r[7], r[8], (float)place.LatitudeRad);
-            u[5] = new Vector4(base0, base1, 0f, 0f);
+            u[5] = new Vector4(base0, base1, (float)(FieldChainRead.ProductionK / texel), 0f);
             return u;
         }
 

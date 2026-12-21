@@ -1470,8 +1470,16 @@ namespace ReDefinition.Atmospheres.DensityField
             float w0 = FarSoftK * (float)Foot.LambdaMinM / (FarSoftPerGenus ? t.FootScale : Types[0].FootScale);
             float x = FieldType.Clamp01((float)(Math.Log(Math.Max(w, 1e-6f) / w0) / Math.Log(2.0)));
             float s = x * x * (3f - 2f * x);
-            return (float)Math.Pow(0.5f * FarSoftN, s);
+            // D-GF-58 B (ORBIT-FINER-DESIGN 2, check F8 / F14 fallback): the soft mean ramps back to the Nyquist box over the octave from
+            // w1 = FarSoftDownK / FarSoftK x w0 (300 m at W-v 3.5, above flight_20km's horizon 294 m: no flight pose changes; 300 km nadir
+            // keeps today's box; the limb, the map and 5 000 km read the 2 w box). The billow displacement's footprint follows (FS15 (1b)).
+            float xd = FieldType.Clamp01((float)(Math.Log(Math.Max(w, 1e-6f) / (w0 * (FarSoftDownK / FarSoftK))) / Math.Log(2.0)));
+            float sd = xd * xd * (3f - 2f * xd);
+            return (float)Math.Pow(0.5f * FarSoftN, s * (1f - sd));
         }
+
+        // D-GF-58 B: w1 in units of the band's short wavelength (body m) like FarSoftK: 1.125 x 300 / 64 (w1 300 m where w0 is 64 m)
+        internal const float FarSoftDownK = 5.2734375f;
 
         // MEASUREMENT (FS15): false = the FS14 read (no GPU twin)
         internal static bool FarSoftOn = true;
