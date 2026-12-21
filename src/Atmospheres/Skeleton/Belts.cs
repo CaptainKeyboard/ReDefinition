@@ -15,6 +15,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         // RdfSkeleton.cginc and I1Regime.cginc are pinned to these by P18SkeletonTests.TheTwinCopiesCarryTheBeltAndClipConstants.
         internal const double Meander0 = 0.0198, Meander1 = 0.0148, Meander2 = 0.0105, Meander3 = 0.0073;
         internal const double WidthWave0 = 0.154, WidthWave1 = 0.096, WidthMin = 0.8, WidthMax = 1.25;
+        // the subtropical descent's width modulation about the table's SubWidth2 (generator audit 2026-12-21 #12): the old literal
+        // 0.0256 (1.4 + 0.5 sin) [OLD Generator.cs:1664] is SubWidth2 (1 + 0.5 / 1.4 sin) with SubWidth2 = 0.0256 x 1.4. Pinned in the
+        // twins (PackedSkeleton.cs, RdfSkeleton.cginc, I1Regime.cginc) by P18SkeletonTests.TheTwinCopiesCarryTheBeltAndClipConstants.
+        internal const double SubWidthWave = 0.357142857;
 
         // The belt terms at a place and time: belt = the ITCZ's presence 0..1; sub = the subtropical descent 0..1 (zonal belt and highs).
         internal static void At(SkeletonBody b, double latRad, double lonRad, double ut, out double belt, out double sub)
@@ -43,7 +47,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             if (la < 1.3)
             {
                 subOff = 0.08 * DMath.Sin(2.0 * lonRad + Phase(b, 8, ut)) + 0.06 * DMath.Sin(3.0 * lonRad + Phase(b, 9, ut)) + 0.04 * DMath.Sin(5.0 * lonRad + Phase(b, 10, ut));
-                subW2 = 0.0256 * (1.4 + 0.5 * DMath.Sin(4.0 * lonRad + Phase(b, 12, ut)));
+                subW2 = b.Ref.SubWidth2 * (1.0 + SubWidthWave * DMath.Sin(4.0 * lonRad + Phase(b, 12, ut)));
             }
             belt = DMath.Exp(-(beltLat * beltLat) / beltW2);
             double e1 = b.Ref.SubtropicalLatDeg * SkeletonUnits.Deg + subOff;
@@ -123,11 +127,12 @@ namespace ReDefinition.Atmospheres.Skeleton
             return b.Ref.JetLatDeg * SkeletonUnits.Deg + b.Ref.BeltSeasonFactor * hs * b.DeclinationLag(ut);
         }
 
-        // The hemisphere's winter weight 0..1 at ut [OLD Generator.cs:375]
+        // The hemisphere's winter weight 0..1 at ut [OLD Generator.cs:375]: the lagged declination over the BODY's obliquity, 1 at the
+        // hemisphere's solstice on any tilt (audit 2026-12-21 G3 #9: the old divisor 0.4084 was Earth's 23.4 deg)
         internal static double Winter(SkeletonBody b, int hs, double ut)
         {
             if (b.ObliquityRad == 0.0) return 0.0;
-            return DMath.Clamp(-hs * b.DeclinationLag(ut) / 0.4084, 0.0, 1.0);
+            return DMath.Clamp(-hs * b.DeclinationLag(ut) / b.ObliquityRad, 0.0, 1.0);
         }
     }
 }

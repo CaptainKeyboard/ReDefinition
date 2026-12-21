@@ -250,6 +250,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         // positive; seasonal on a tilted body, SubtropicalLatDeg at obliquity 0)
         private double PhiH(int hs, double ut) { return hs * Belts.HighLatitude(Body, hs, Body.DeclinationLag(ut)); }
 
+        // the tropical cyclone's extratropical fade width poleward of phi_H (deg) [CLAUDE: the old fixed 30-40 deg fade's width]
+        internal const double TcFadeDeg = 10.0;
+
         private CycloneTemplate ParentTemplate(CycloneDraw c, int hs, double lat, double lon, double u, double ut)
         {
             double amp, pAmp, bk;
@@ -535,10 +538,13 @@ namespace ReDefinition.Atmospheres.Skeleton
                         double lat, lon;
                         if (!Place(e, ut, out p, out lat, out lon)) continue;
                         double v = (ut - t0) / life;
-                        // intensity: the life window, weakened over land and in the extratropics [CLAUDE]
+                        // intensity: the life window, weakened over land and in the extratropics [CLAUDE]: the extratropical fade runs over
+                        // [phi_H, phi_H + 10 deg] of the body's seasonal subtropical-high latitude (generator audit 2026-12-21 #10; before
+                        // it the fixed 30-40 deg, the same on an obliquity-0 body)
                         double la = lat < 0.0 ? -lat : lat;
+                        double phiH = PhiH(hs, ut);
                         double w = DMath.SmoothStep(0.0, 0.3, v) * (1.0 - DMath.SmoothStep(0.7, 1.0, v)) * (0.3 + 0.7 * Body.WaterAt(lat, lon))
-                                   * (1.0 - DMath.SmoothStep(30.0 * SkeletonUnits.Deg, 40.0 * SkeletonUnits.Deg, la));
+                                   * (1.0 - DMath.SmoothStep(phiH, phiH + TcFadeDeg * SkeletonUnits.Deg, la));
                         TropicalCycloneState tc = TropicalCyclones.Build(Body, hs, lat, lon, hk, w);
                         e.RadiusM = tc.ReachM;
                         snap.Systems.Add(new SkeletonSystem

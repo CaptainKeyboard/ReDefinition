@@ -490,6 +490,93 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     .Select(x => double.Parse(x.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
                 Assert.IsTrue(fades.Length > 0, file + ": no clip fade");
                 foreach (double f in fades) Assert.AreEqual(CycloneTemplates.ClipFade, f, 0.0, file + ": clip fade");
+                // the subtropical width: the table's SubWidth2 times (1 + SubWidthWave sin), no literal base width (generator audit #12)
+                System.Text.RegularExpressions.Match sw = System.Text.RegularExpressions.Regex.Match(text, @"subW2 = ([^;]*)" + @"\(4");
+                Assert.IsTrue(sw.Success, file + ": no subtropical width statement");
+                string swText = sw.Groups[1].Value;
+                StringAssert.Contains(swText, "SubWidth2", file + ": the base width is the table's SubWidth2: " + swText);
+                Assert.IsFalse(swText.Contains("0.0256"), file + ": literal base width " + swText);
+                System.Text.RegularExpressions.Match sa = System.Text.RegularExpressions.Regex.Match(swText, num + @"\s*\*\s*(?:Fm\.Sin|sin)$");
+                Assert.IsTrue(sa.Success, file + ": no width wave in " + swText);
+                Assert.AreEqual(Belts.SubWidthWave, double.Parse(sa.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 0.0, file + ": width wave");
+            }
+            Assert.AreEqual(0.5 / 1.4, Belts.SubWidthWave, 1e-9, "the old 0.0256 (1.4 + 0.5 sin) about the table's 0.0256 x 1.4");
+            Assert.AreEqual(0.0256 * 1.4, DynamicsReferenceTable.Earth.SubWidth2, 0.0, "the table's mean subtropical width");
+        }
+
+        // generator audit 2026-12-21 #9 (G3): the hemisphere's winter weight is the lagged declination over the BODY's obliquity, so it
+        // reaches 1 at the hemisphere's solstice on any tilt. Independent form: -hs dLag / obliquity = hs cos(2 pi (ut / year - lag)). On a
+        // 10 deg body the old divisor 0.4084 (Earth's 23.4 deg) gave at most 0.43; on a 40 deg body it saturated over 59 % of the half
+        // year. Obliquity 0 keeps 0.
+        [TestMethod]
+        public void TheWinterWeightFollowsTheBodysObliquity()
+        {
+            foreach (double tiltDeg in new[] { 10.0, 23.4, 40.0 })
+            {
+                var b = new SkeletonBody(Sheet(), KerbinRadius, tiltDeg * Math.PI / 180.0, KerbinYear, Seed, Raster());
+                double lag = b.Ref.CirculationLagYearFraction, worst = 0.0, peakN = 0.0;
+                for (int i = 0; i < 400; i++)
+                {
+                    double ut = 1e7 + KerbinYear * i / 400.0;
+                    double x = 2.0 * Math.PI * (ut / KerbinYear - Math.Floor(ut / KerbinYear)) - 2.0 * Math.PI * lag;
+                    for (int hs = -1; hs <= 1; hs += 2)
+                    {
+                        double want = Math.Max(0.0, Math.Min(1.0, hs * Math.Cos(x)));
+                        double got = Belts.Winter(b, hs, ut);
+                        worst = Math.Max(worst, Math.Abs(got - want));
+                        if (hs == 1) peakN = Math.Max(peakN, got);
+                    }
+                }
+                Console.WriteLine("obliquity " + tiltDeg + " deg: northern winter weight peak " + peakN.ToString("0.0000") + ", worst error " + worst.ToString("0.0e+0"));
+                Assert.IsTrue(worst < 1e-9, tiltDeg + " deg: the winter weight is hs cos(phase), worst error " + worst);
+                Assert.IsTrue(peakN > 0.999, tiltDeg + " deg: the winter weight reaches 1 at the solstice");
+            }
+            Assert.AreEqual(0.0, Belts.Winter(Kerbin(), 1, 1e7 + 0.3 * KerbinYear), "obliquity 0: no winter");
+        }
+
+        // generator audit 2026-12-21 #10: a tropical cyclone's extratropical fade runs over [phi_H, phi_H + 10 deg] of the body's seasonal
+        // subtropical-high latitude (phi_H = SubtropicalLatDeg + BeltSeasonFactor hs dLag), not over a fixed 30-40 deg. Every TC's window is
+        // recomputed from its age, place and the snapshot's declination on a 40 deg body (phi_H 21-39 deg) and on Kerbin (phi_H 30 deg, the
+        // old fade bit for bit). The 40 deg body must hold TCs whose fixed-fade window differs, or the check would not see the rule.
+        [TestMethod]
+        public void TheTropicalCycloneFadeFollowsTheBodysSubtropicalHighs()
+        {
+            var bodies = new[]
+            {
+                Tuple.Create("Kerbin", Kerbin()),
+                Tuple.Create("Kerbin tilted 40 deg", new SkeletonBody(Sheet(), KerbinRadius, 40.0 * Math.PI / 180.0, KerbinYear, Seed, Raster())),
+            };
+            const double deg = Math.PI / 180.0;
+            foreach (var bd in bodies)
+            {
+                SkeletonBody b = bd.Item2;
+                var sk = new Skeleton(b);
+                int tcs = 0, differ = 0;
+                double worst = 0.0;
+                for (int i = 0; i < 96; i++)
+                {
+                    double ut = 1e7 + Math.Floor(KerbinYear * i / 96.0 / 600.0) * 600.0;
+                    SkeletonSnapshot s = sk.At(ut);
+                    foreach (SkeletonSystem y in s.Systems)
+                    {
+                        if (y.Kind != SystemKind.TropicalCyclone) continue;
+                        tcs++;
+                        double la = Math.Abs(y.LatRad), v = y.Age;
+                        double phiH = y.Hs * Belts.HighLatitude(b, y.Hs, b.DeclinationLag(ut));
+                        double life = AtmoSim.Core.DMath.SmoothStep(0.0, 0.3, v) * (1.0 - AtmoSim.Core.DMath.SmoothStep(0.7, 1.0, v))
+                                      * (0.3 + 0.7 * b.WaterAt(y.LatRad, y.LonRad));
+                        double want = life * (1.0 - AtmoSim.Core.DMath.SmoothStep(phiH, phiH + 10.0 * deg, la));
+                        double fixedFade = life * (1.0 - AtmoSim.Core.DMath.SmoothStep(30.0 * deg, 40.0 * deg, la));
+                        worst = Math.Max(worst, Math.Abs(y.Window - want));
+                        if (Math.Abs(fixedFade - want) > 0.01) differ++;
+                    }
+                }
+                Console.WriteLine(bd.Item1 + ": " + tcs + " TC states over one year, window worst error " + worst.ToString("0.0e+0") + ", " + differ
+                                  + " differ from the fixed 30-40 deg fade by > 0.01");
+                Assert.IsTrue(tcs > 0, bd.Item1 + ": TCs occur");
+                Assert.IsTrue(worst < 1e-12, bd.Item1 + ": the window follows phi_H");
+                if (b.ObliquityRad == 0.0) Assert.AreEqual(0, differ, "obliquity 0: the old fade unchanged");
+                else Assert.IsTrue(differ > 0, bd.Item1 + ": the seasonal phi_H moves some windows");
             }
         }
 
