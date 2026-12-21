@@ -39,11 +39,12 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 {
                     double lat = Math.Asin(1.0 - (2.0 * i + 1.0) / n), lon = golden * i;
                     lon -= 2.0 * Math.PI * Math.Floor((lon + Math.PI) / (2.0 * Math.PI));
-                    double belt, sub, ms, mb;
+                    double belt, sub;
                     Belts.At(s.Body, lat, lon, snap.Ut, out belt, out sub);
-                    s.ExtratropicalMasks(snap, lat, lon, out ms, out mb);
-                    Assert.IsTrue(mb <= ms + 1e-12, "M_b inside M_s");
+                    double ms = s.ExtratropicalMask(snap, lat, lon);
                     s.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
+                    // rev 7b: the mask acts only in the extratropical cells (x X = c0 + c3)
+                    if (phi[0] + phi[3] == 0.0) Assert.AreEqual(0.0, ms, "no warm-conveyor mask inside a Hadley cell");
                     msMax = Math.Max(msMax, ms);
                     double r = 0.0;
                     for (int j = 0; j < nc; j++) r += phi[j] * snap.SubR[j];
@@ -135,11 +136,11 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     s.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
                     for (int j = 0; j < nc; j++)
                     {
-                        mbm[j] += phi[j] * o.Mb;
+                        mbm[j] += phi[j] * o.Ms;
                         ps[j] += phi[j];
                         for (int k = 0; k < 3; k++)
                         {
-                            m[k, j] += phi[j] * o.W[k] / wf;
+                            m[k, j] += phi[j] * (o.W[k] - Skeleton.OrographicShare(k) * o.WOrographic) / wf;
                             d[k, j] += phi[j] * phi[j] * s.BalanceWeight(o.W[k]);
                         }
                     }
@@ -192,7 +193,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     for (int j = 0; j < nc; j++)
                         if (c[k * nc + j] < -0.99 * bound)
                             line.Append(" [level " + k + " cell " + j + ": c " + (c[k * nc + j] / wf).ToString("0.00000") + " m/s ref, M_j " + m[k, j].ToString("0.000")
-                                        + ", D_jj " + d[k, j].ToString("0.0") + ", mean M_b " + (mbm[j] / ps[j]).ToString("0.000") + "]");
+                                        + ", D_jj " + d[k, j].ToString("0.0") + ", mean M_s " + (mbm[j] / ps[j]).ToString("0.000") + "]");
                 Console.WriteLine(line);
             }
         }

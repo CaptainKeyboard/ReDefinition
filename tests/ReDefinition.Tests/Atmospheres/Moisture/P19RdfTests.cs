@@ -214,7 +214,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             foreach (string text in new[] { sk, reg })
             {
                 string code = Regex.Replace(Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");
-                Assert.IsTrue(Regex.IsMatch(code, @"RdfWcbMasks\(rho,"), "mask call");
+                Assert.IsTrue(Regex.IsMatch(code, @"RdfWcbMask\(rho, n, dc, L, Cq\.x, fade, wc, ds, minW, ms\);"), "mask call (M_s only, rev 7)");
+                Assert.IsFalse(Regex.IsMatch(code, @"\bmb\b"), "no balance mask M_b left (rev 7)");
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\(xs,\s*y,.*SK_LineTroughPAmp \* pAmp \* fade"), "line trough call");
                 Assert.IsTrue(code.Contains("SR_WBandE"), "band constant");
                 Assert.IsTrue(code.Contains("RDF_SubRFloat"), "R_j read");
@@ -226,9 +227,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfBalanced\(g1\.x - gTr1\.x, g1\.y - gTr1\.y,"), "the orographic wind without the trough");
                 // GEN1-ITEM1-CHECK F2: the masked shader formulas themselves (no GPU parity runs in the suite)
                 // rev 7: the cell-wide remainder by the raw w's descent weight alone (no mask factor)
-                Assert.IsTrue(Regex.IsMatch(code, @"comp \* \(1\.0 - RdfSmooth\(0\.0, SR_BalanceAscentE \* WF, w\)\);")
-                              && !code.Contains("1.0 - mb"), "the comp factor without (1 - mb)");
-                Assert.IsTrue(Regex.IsMatch(code, @"ms \*= cw\.x \+ cw\.w;\s*mb \*= cw\.x \+ cw\.w;"), "the masks x X(lat) = c0 + c3 (rev 7b)");
+                Assert.IsTrue(Regex.IsMatch(code, @"comp \* \(1\.0 - RdfSmooth\(0\.0, SR_BalanceAscentE \* WF, w\)\);"), "the comp factor without a mask (rev 7)");
+                Assert.IsTrue(Regex.IsMatch(code, @"ms \*= cw\.x \+ cw\.w;"), "the mask x X(lat) = c0 + c3 (rev 7b)");
                 Assert.IsTrue(Regex.IsMatch(code, @"\(SR_WDryE \* desc \+ [A-Za-z0-9 ?:=()]+\) \* \(1\.0 - ms\)"), "the dry slot and the templates' own compensation x (1 - ms)");
                 Assert.IsTrue(Regex.IsMatch(code, @"SR_WSubE \* sub \* \(1\.0 - ms\) \* \(1\.0 \+ subR\)"), "the subtropical line (1 - ms)(1 + subR)");
                 Assert.IsTrue(Regex.IsMatch(code, @"SR_WHighE \* Bq\.z \* wgt \* \(1\.0 - ms\) \* \(1\.0 \+ Bq\.w\)"), "the high line (1 + R_h)");

@@ -356,15 +356,14 @@ void RdfLineTrough(float xs, float y, float sTc, float cTc, float kappa, float l
     lap += amp * (tau * (g.z * (ex * ex + ey * ey) + g.y * lapE) + 2.0 * g.y * tau1 * eDotA + g.x * tau2);
 }
 
-// THE WARM-CONVEYOR MASKS of one template (CycloneTemplates.WcbMasks, GEN-1 item 1), max-combined into ms / mb; rho, n, dc in the frame
-void RdfWcbMasks(float rho, float n, float dc, float L, float cullRho, float fade, float wc, float ds, float minW, inout float ms, inout float mb)
+// THE WARM-CONVEYOR MASK of one template (CycloneTemplates.WcbMask, GEN-1 item 1), max-combined into ms; rho, n, dc in the frame
+void RdfWcbMask(float rho, float n, float dc, float L, float cullRho, float fade, float wc, float ds, float minW, inout float ms)
 {
     float pm = (1.0 - RdfSmooth(SK_WcbPlateauInL * L, SK_WcbPlateauOutL * L, rho)) * (1.0 - RdfSmooth(SK_WcbCullTaper * cullRho, cullRho, rho)) * fade;
     if (!(pm > 0.0)) return;
     float swm = RdfSmooth(0.0, max(0.35 * ds, 3.0 * minW), -dc);
     if (!(swm > 0.0)) return;
     float eTm = max(0.5 * wc, minW);
-    mb = max(mb, RdfSmooth(0.0, wc, n) * swm * pm);
     ms = max(ms, RdfSmooth(-0.5 * wc - eTm, 0.0, n) * swm * pm);
 }
 
@@ -498,7 +497,7 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
 
     // ---- cyclone templates (with the band's own slab and the warm-conveyor masks, GEN-1 item 1)
-    float asc = 0.0, desc = 0.0, envSum = 0.0, bandA = 0.0, ms = 0.0, mb = 0.0, tComp = 0.0;
+    float asc = 0.0, desc = 0.0, envSum = 0.0, bandA = 0.0, ms = 0.0, tComp = 0.0;
     float2 g1 = 0, g2 = 0, g3 = 0;
     // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
     float2 gTr1 = 0;
@@ -635,8 +634,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
         float env15 = exp(-(rho * rho) / (2.25 * L * L));
         float ws = headOnly ? 0.0 : RdfSmooth(0.0, wc, n) * RdfSmooth(0.0, max(0.35 * ds, 3.0 * minW), -dc) * env15 * fade;
         if (ws > 0.0) RdfSlab(asc, 0.3 * omg * ws, 0.0, 0.12, zm);
-        // the warm-conveyor masks
-        if (!headOnly) RdfWcbMasks(rho, n, dc, L, Cq.x, fade, wc, ds, minW, ms, mb);
+        // the warm-conveyor mask
+        if (!headOnly) RdfWcbMask(rho, n, dc, L, Cq.x, fade, wc, ds, minW, ms);
 
         // pressure bumps, levels 1-3
         [unroll] for (int k = 1; k < 4; k++)
@@ -678,9 +677,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
     // the meridional cells (the subtropical renormalisation and the mass balance)
     float4 cw = RdfCellWeights(lat, declLag);
-    // rev 7b: the masks act only in the extratropical cells (Skeleton.Sample: M x (c0 + c3))
+    // rev 7b: the mask acts only in the extratropical cells (Skeleton.Sample: M_s x (c0 + c3))
     ms *= cw.x + cw.w;
-    mb *= cw.x + cw.w;
     float wFront, wBelt;
     if (m == 0)
     {

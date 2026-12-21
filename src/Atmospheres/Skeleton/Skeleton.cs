@@ -29,9 +29,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         // relative vorticity (reference 1/s) of the balanced flow at the BL top (Laplacian(p) / (rho |f|_capped), hemisphere-signed) and of
         // the TCs (Holland, hemisphere-signed); P19's vortex substep rule reads |ZetaGeoE| + |ZetaTcE|
         internal double ZetaGeoE, ZetaTcE;
-        // the warm-conveyor masks at the place (GEN-1 item 1; CycloneTemplates.WcbMasks, max over templates): M_s on the subsidence terms,
-        // M_b on the balance weight, both at the mid and high levels only
-        internal double Ms, Mb;
+        // the warm-conveyor mask at the place (GEN-1 item 1; CycloneTemplates.WcbMask, max over templates, x X(lat) = c0 + c3): M_s on the
+        // subsidence terms at the mid and high levels only
+        internal double Ms;
         // how many systems were in reach (the cost row's count)
         internal int SystemsInReach;
 
@@ -52,7 +52,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             WEkman = WOrographic = 0.0;
             Belt = Sub = PressurePa = TAnomK = ColdFront = WarmFront = DryMid = DryHigh = Froude = 0.0;
             ZetaGeoE = ZetaTcE = 0.0;
-            Ms = Mb = 0.0;
+            Ms = 0.0;
             SystemsInReach = 0;
         }
     }
@@ -203,9 +203,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             // rev 7b: the masks act only in the extratropical cells, M x X(lat), X = c0 + c3 (GENERATOR-DESIGN 5.1 REV 6 M6 1; the body's own
             // cell partition, so the warm-conveyor masks never reach into the Hadley cells' subtropical descent)
             double xe = c0 + c3;
-            double ms = to.Ms * xe, mb = to.Mb * xe;
+            double ms = to.Ms * xe;
             o.Ms = ms;
-            o.Mb = mb;
             double subR = 0.0;
             if (snap.SubR != null) subR = snap.SubR[0] * c0 + snap.SubR[1] * c1 + snap.SubR[2] * c2 + snap.SubR[3] * c3;
             o.WBelts[1] = T.WBeltE * belt - T.WSubE * sub * (1.0 - ms) * (1.0 + subR);
@@ -565,14 +564,12 @@ namespace ReDefinition.Atmospheres.Skeleton
         // the orographic lift's share per w level (BL top 1, mid 0.5, high 0; Sample)
         internal static double OrographicShare(int k) { return k == 0 ? 1.0 : (k == 1 ? 0.5 : 0.0); }
 
-        // the warm-conveyor masks at a place as Sample applies them: max over the templates x X(lat) = c0 + c3 (rev 7b)
-        internal void ExtratropicalMasks(SkeletonSnapshot snap, double lat, double lon, out double ms, out double mb)
+        // the warm-conveyor mask at a place as Sample applies it: max over the templates x X(lat) = c0 + c3 (rev 7b)
+        internal double ExtratropicalMask(SkeletonSnapshot snap, double lat, double lon)
         {
-            CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
             double c0, c1, c2, c3;
             CellWeights(lat, snap.DeclinationLag, out c0, out c1, out c2, out c3);
-            ms *= c0 + c3;
-            mb *= c0 + c3;
+            return CycloneTemplates.MaskAt(snap.Templates, lat, lon) * (c0 + c3);
         }
 
         internal void Renormalise(SkeletonSnapshot snap)
@@ -596,8 +593,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                         double lat = y.LatRad + rr * Math.Sin(th) * y.AxisNorthM / a;
                         if (Math.Abs(lat) >= 0.5 * Math.PI) continue;
                         double lon = DMath.WrapPi(y.LonRad + rr * Math.Cos(th) * y.AxisEastM / (a * Math.Cos(lat)));
-                        double ms, mb;
-                        ExtratropicalMasks(snap, lat, lon, out ms, out mb);
+                        double ms = ExtratropicalMask(snap, lat, lon);
                         rem += g * rr * ms;
                         keep += g * rr * (1.0 - ms);
                     }
@@ -613,10 +609,10 @@ namespace ReDefinition.Atmospheres.Skeleton
             {
                 double z = 1.0 - (2.0 * i + 1.0) / n;
                 double lat = Math.Asin(z), lon = DMath.WrapPi(golden * i);
-                double belt, sub, ms, mb;
+                double belt, sub;
                 Belts.At(Body, lat, lon, snap.Ut, out belt, out sub);
                 if (!(sub > 0.0)) continue;
-                ExtratropicalMasks(snap, lat, lon, out ms, out mb);
+                double ms = ExtratropicalMask(snap, lat, lon);
                 CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
                 for (int j = 0; j < nc; j++)
                 {

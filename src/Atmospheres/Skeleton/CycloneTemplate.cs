@@ -77,10 +77,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         // INPUT: the share of the envelope's ascent the place's subtropical descent removes (0..1) [OLD ST 226-228]
         internal double EnvelopeCut;
         // GEN-1 item 1 (GENERATOR-DESIGN 5.1 REV 5, D-GF-64): the cold-front band's own slab per level (slab units, max over templates; the
-        // mid / high levels rise at WBandE there), and the warm-conveyor masks (max over templates): Ms for the subsidence terms (warm sector
-        // and band core), Mb for the balance weight (warm sector proper)
+        // mid / high levels rise at WBandE there), and the warm-conveyor mask Ms (max over templates) for the subsidence terms (warm sector
+        // and band core)
         internal double BandLow, BandMid, BandHigh;
-        internal double Ms, Mb;
+        internal double Ms;
         // GENERATOR-DESIGN 5.1 (C): the templates' compensating descent at the mid / high level (m/s ref, >= 0, SUMMED over the templates)
         internal double CompMid, CompHigh;
 
@@ -479,12 +479,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                 }
             }
 
-            // ---- the warm-conveyor masks (GEN-1 item 1)
+            // ---- the warm-conveyor mask (GEN-1 item 1)
             {
-                double ms, mb;
-                WcbMasks(s, rho, n, dc, out ms, out mb);
+                double ms = WcbMask(s, rho, n, dc);
                 if (ms > o.Ms) o.Ms = ms;
-                if (mb > o.Mb) o.Mb = mb;
             }
 
             // ---- warm and cold sector [OLD ST 557-573]
@@ -510,34 +508,33 @@ namespace ReDefinition.Atmospheres.Skeleton
             }
         }
 
-        // THE WARM-CONVEYOR MASKS (GENERATOR-DESIGN 5.1 REV 5 (M), owner D-GF-64): per template, in its frame,
+        // THE WARM-CONVEYOR MASK (GENERATOR-DESIGN 5.1 REV 5 (M), owner D-GF-64): per template, in its frame,
         //   P   = (1 - ss(2.5 L, 3.5 L, rho_T)) (1 - ss(0.85 CullRho, CullRho, rho_T)) fade (HeadOnly ? 0 : 1)
         //   S_w = ss(0, max(0.35 Ds, 3 minW), -dc)            (the warm-front side, as ws)
-        //   M_b = ss(0, Wc, n) S_w P                          (the warm sector proper: the balance weight)
         //   M_s = ss(-0.5 Wc - eT, 0, n) S_w P                (the warm sector AND the band core: the subsidence terms)
         // The plateau covers the measured warm-sector path distances (1.4-2.5 L from C, step 0); CullRho >= 4 L, so both tapers end inside
-        // the cull. The four copies (PackedSkeleton, RdfSkeleton.cginc, I1Regime.cginc) read the same constants (P19's define test).
+        // the cull. Skeleton.Sample applies it x X(lat) = c0 + c3 (rev 7b). Rev 5's balance mask M_b is gone: the cell-wide balance spreads
+        // its remainder by the raw w's descent weight alone (rev 7, GEN1-ITEM1-REV7.md). The four copies (PackedSkeleton, RdfSkeleton.cginc,
+        // I1Regime.cginc) read the same constants (P19's define test).
         internal const double WcbPlateauInL = 2.5, WcbPlateauOutL = 3.5, WcbCullTaper = 0.85;
 
-        internal static void WcbMasks(in CycloneTemplate s, double rho, double n, double dc, out double ms, out double mb)
+        internal static double WcbMask(in CycloneTemplate s, double rho, double n, double dc)
         {
-            ms = mb = 0.0;
-            if (s.HeadOnly || !s.Valid) return;
+            if (s.HeadOnly || !s.Valid) return 0.0;
             double cull = CullRho(s);
             double p = (1.0 - DMath.SmoothStep(WcbPlateauInL * s.L, WcbPlateauOutL * s.L, rho)) * (1.0 - DMath.SmoothStep(WcbCullTaper * cull, cull, rho)) * (1.0 - s.GD);
-            if (!(p > 0.0)) return;
+            if (!(p > 0.0)) return 0.0;
             double sw = DMath.SmoothStep(0.0, DMath.Max(0.35 * s.Ds, 3.0 * s.MinW), -dc);
-            if (!(sw > 0.0)) return;
+            if (!(sw > 0.0)) return 0.0;
             double eT = DMath.Max(0.5 * s.Wc, s.MinW);
-            mb = DMath.SmoothStep(0.0, s.Wc, n) * sw * p;
-            ms = DMath.SmoothStep(-0.5 * s.Wc - eT, 0.0, n) * sw * p;
+            return DMath.SmoothStep(-0.5 * s.Wc - eT, 0.0, n) * sw * p;
         }
 
-        // the masks at a place, max over the snapshot's templates (Skeleton.Renormalise's quadratures)
-        internal static void MasksAt(CycloneTemplate[] t, double latRad, double lonRad, out double ms, out double mb)
+        // the mask at a place, max over the snapshot's templates (Skeleton.Renormalise's quadratures; without X(lat))
+        internal static double MaskAt(CycloneTemplate[] t, double latRad, double lonRad)
         {
-            ms = mb = 0.0;
-            if (t == null) return;
+            double ms = 0.0;
+            if (t == null) return 0.0;
             double sinLat = DMath.Sin(latRad), cosLat = DMath.Cos(latRad);
             for (int i = 0; i < t.Length; i++)
             {
@@ -549,11 +546,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double along = -x * s.SinTc - y * s.CosTc, n = x * s.CosTc - y * s.SinTc - s.Kappa * along * along;
                 double xw = x * s.SinTw + y * s.CosTw, d = -x * s.CosTw + y * s.SinTw;
                 double dc = d - 0.25 * (xw - 0.45 * s.Lw) * (xw - 0.45 * s.Lw) / s.L;
-                double a, b;
-                WcbMasks(s, rho, n, dc, out a, out b);
+                double a = WcbMask(s, rho, n, dc);
                 if (a > ms) ms = a;
-                if (b > mb) mb = b;
             }
+            return ms;
         }
 
         // THE LINE TROUGH ON THE COLD-FRONT BAND (GENERATOR-DESIGN 5.1 (D) [CLAUDE]): a compact Gaussian in the band normal n of width Wc,

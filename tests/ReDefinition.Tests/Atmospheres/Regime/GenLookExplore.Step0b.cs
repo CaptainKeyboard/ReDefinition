@@ -181,7 +181,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                         }
                         err = Math.Max(err, LevelTerms(s, snap, lat, lon, sc, lt));
                         double w1 = sc.W[1] / wf;
-                        bag.Add(new[] { w1, lt[1, 0], lt[1, TD1], along / t.Lc, pt * fo * fracture, i, n / t.Wc, t.GD });
+                        bag.Add(new[] { w1, lt[1, 0], lt[1, TD1], along / t.Lc, pt * fo * fracture, i, n / t.Wc, t.GD, t.W });
                     }
                 }
                 lock (gate) maxErr = Math.Max(maxErr, err);
@@ -209,6 +209,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var perT = all.GroupBy(x => (int)x[5]).Select(gp => Median(gp.Select(x => x[0]))).OrderBy(x => x).ToList();
             o.AppendLine("   per-template core median w_mid ref cm/s (sorted): " + string.Join(" ", perT.Select(Cm)) + "; templates with median >= 4 cm/s "
                          + perT.Count(x => x >= 0.04) + "/" + perT.Count);
+            // the P0 subset (GENERATOR-DESIGN rev 5 K9: mature templates, W >= 0.5 and GD < 0.05)
+            var perM = all.Where(x => x[8] >= 0.5 && x[7] < 0.05).GroupBy(x => (int)x[5]).Select(gp => Median(gp.Select(x => x[0]))).ToList();
+            o.AppendLine("   mature (W >= 0.5, GD < 0.05) templates with median >= 4 cm/s " + perM.Count(x => x >= 0.04) + "/" + perM.Count);
             bl.Add("(1) N2 core w_mid ref cm/s median", 100.0 * Median(all.Select(x => x[0])));
             bl.Add("(1) N2 core w_mid ref cm/s mean", all.Count > 0 ? 100.0 * all.Average(x => x[0]) : double.NaN);
             bl.Add("(1) N2 core share >= 4 cm/s ref", Share(all.Select(x => x[0] >= 0.04)));

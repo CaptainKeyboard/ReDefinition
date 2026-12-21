@@ -203,8 +203,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     // ---- cyclone templates (all three levels; T anomaly and warm-front rim)
     float asc[3] = { 0.0, 0.0, 0.0 }, envS[3] = { 0.0, 0.0, 0.0 }, bandA[3] = { 0.0, 0.0, 0.0 };
     float desc = 0.0, tAnom = 0.0, warmFront = 0.0, dryMid = 0.0, dryHigh = 0.0;
-    // the warm-conveyor masks (GEN-1 item 1, CycloneTemplates.WcbMasks; max over templates)
-    float ms = 0.0, mb = 0.0;
+    // the warm-conveyor mask (GEN-1 item 1, CycloneTemplates.WcbMask; max over templates)
+    float ms = 0.0;
     // the templates' own compensating descent at the mid / high level (GENERATOR-DESIGN 5.1 (C), CycloneTemplates.CompShape; summed)
     float tComp1 = 0.0, tComp2 = 0.0;
     float2 g1 = 0, g2 = 0, g3 = 0;
@@ -392,7 +392,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             dryHigh = max(dryHigh, 0.5 * ws);
         }
         // the warm-conveyor masks
-        if (!headOnly) RdfWcbMasks(rho, n, dc, L, Cq.x, fade, wc, ds, minW, ms, mb);
+        if (!headOnly) RdfWcbMask(rho, n, dc, L, Cq.x, fade, wc, ds, minW, ms);
         // cold sector's drying aloft (CycloneTemplates.Evaluate: 0.3 cs)
         {
             float csv = headOnly ? 0.0 : RdfSmooth(-2.0 * wc, -6.0 * wc, n) * exp(-(rho * rho) / (4.0 * L * L)) * (GM + GO + GD);
@@ -444,10 +444,9 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         }
     }
 
-    // the meridional cells; rev 7b: the masks act only in the extratropical cells (Skeleton.Sample: M x (c0 + c3))
+    // the meridional cells; rev 7b: the mask acts only in the extratropical cells (Skeleton.Sample: M_s x (c0 + c3))
     float4 cw = RdfCellWeights(lat, declLag);
     ms *= cw.x + cw.w;
-    mb *= cw.x + cw.w;
 
     // ---- anticyclones
     float wHigh[3] = { 0.0, 0.0, 0.0 };

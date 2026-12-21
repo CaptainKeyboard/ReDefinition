@@ -222,7 +222,7 @@ namespace ReDefinition.Atmospheres.Moisture
 
             // ---- cyclone templates: level m's slabs and descent; the pressure gradient at wind levels 1-3 and the level-1 Laplacian; the band's
             // own slab and the warm-conveyor masks (GEN-1 item 1, Skeleton.Sample)
-            float asc = 0f, desc = 0f, envSum = 0f, bandA = 0f, ms = 0f, mb = 0f, tComp = 0f;
+            float asc = 0f, desc = 0f, envSum = 0f, bandA = 0f, ms = 0f, tComp = 0f;
             float ge1 = 0f, gn1 = 0f, ge2 = 0f, gn2 = 0f, ge3 = 0f, gn3 = 0f, lap1 = 0f;
             // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
             float trE1 = 0f, trN1 = 0f;
@@ -356,7 +356,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 float env15 = Fm.Exp(-(rho * rho) / (2.25f * L * L));
                 float ws = headOnly ? 0f : Fm.SmoothStep(0f, wc, n) * Fm.SmoothStep(0f, Fm.Max(0.35f * ds, 3f * minW), -dc) * env15 * fade;
                 if (ws > 0f) Slab(ref asc, 0.3f * omg * ws, 0f, 0.12f, zm);
-                // the warm-conveyor masks (CycloneTemplates.WcbMasks)
+                // the warm-conveyor mask (CycloneTemplates.WcbMask)
                 if (!headOnly)
                 {
                     float cullRho = Sl[p + 8];
@@ -368,7 +368,6 @@ namespace ReDefinition.Atmospheres.Moisture
                         if (swm > 0f)
                         {
                             float eTm = Fm.Max(0.5f * wc, minW);
-                            mb = Fm.Max(mb, Fm.SmoothStep(0f, wc, n) * swm * pm);
                             ms = Fm.Max(ms, Fm.SmoothStep(-0.5f * wc - eTm, 0f, n) * swm * pm);
                         }
                     }
@@ -419,12 +418,8 @@ namespace ReDefinition.Atmospheres.Moisture
             float scl = (float)S.SubtropicalLatDeg * Fm.Deg, itc = (float)S.ItczSeasonFactor * declLag;
             float s0 = Fm.SmoothStep(-scl + shc - hc, -scl + shc + hc, lat), s1 = Fm.SmoothStep(itc - hc, itc + hc, lat);
             float s2 = Fm.SmoothStep(scl + shc - hc, scl + shc + hc, lat);
-            // rev 7b: the masks act only in the extratropical cells (Skeleton.Sample: M x (c0 + c3))
-            {
-                float xe = (1f - s0) + s2;
-                ms *= xe;
-                mb *= xe;
-            }
+            // rev 7b: the mask acts only in the extratropical cells (Skeleton.Sample: M_s x (c0 + c3))
+            ms *= (1f - s0) + s2;
             float wFront, wBelt;
             if (m == 0)
             {
