@@ -104,6 +104,8 @@ namespace ReDefinition.Atmospheres
                     HistoryDistance = Raw2D(S0Capture.HistoryDistance),
                     Volume0 = Raw3D(S0Capture.Volume0),
                     Volume1 = Raw3D(S0Capture.Volume1),
+                    Frame0 = Capture.Blob(S0Capture.Frame0) != null ? Raw3D(S0Capture.Frame0) : null,
+                    Frame1 = Capture.Blob(S0Capture.Frame1) != null ? Raw3D(S0Capture.Frame1) : null,
                 });
             }
             catch (Exception e)
