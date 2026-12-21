@@ -51,9 +51,6 @@ namespace ReDefinition.Atmospheres.Skeleton
         // the subtropical subsidence's renormalisation per meridional cell (R_j, Skeleton.Renormalise, GEN-1 item 1): the mid / high levels'
         // sub x (1 - M_s) x (1 + sum_j phi_j R_j) keeps each cell's sub integral; null = no renormalisation
         internal double[] SubR;
-        // the masks' guard per meridional cell (Skeleton.Balance, D-GF-70): M_s and M_b are scaled by sum_j phi_j MaskK_j so that each cell's
-        // masked descent weight stays >= MaskGuardShare of its unmasked one; null = 1
-        internal double[] MaskK;
 
         // cyclones (LC1/LC2 parents, secondary waves, polar lows) of a hemisphere whose window exceeds minWindow (P2 T6 count)
         internal int Cyclones(int hs, double minWindow)
@@ -632,12 +629,15 @@ namespace ReDefinition.Atmospheres.Skeleton
             AddCyclones(snap, templates, ut);
             snap.Templates = templates.ToArray();
             ChainFamily(snap, snap.Templates);
-            // the envelope pairs' constants, the subtropical cut taken at the triple point (D-P18-2)
+            // the envelope pairs' constants, the subtropical cut taken at the triple point (D-P18-2); then each template's own compensation
+            // (GENERATOR-DESIGN 5.1 (C)), on the final band (after ChainFamily) and the final envelope amplitude
+            double zM = T.WHeightRefM(1) / T.TroposphereE, zH = T.WHeightRefM(2) / T.TroposphereE;
             for (int i = 0; i < snap.Templates.Length; i++)
             {
                 double belt, sub;
                 Belts.At(Body, snap.Templates[i].LatT, snap.Templates[i].LonT, ut, out belt, out sub);
                 CycloneTemplates.SetEnvelope(ref snap.Templates[i], sub);
+                CycloneTemplates.SetCompensation(ref snap.Templates[i], T, zM, zH);
             }
             AddSubtropicalHighs(snap, ut);
             AddMigratoryHighs(snap, ut);

@@ -7,20 +7,20 @@
 #define RDF_SKELETON_INCLUDED
 
 // ---- RdfPackLayout
-#define RDF_Header 11
+#define RDF_Header 10
 #define RDF_BalanceFloat 24
 #define RDF_BalanceLevelFloats 4
-#define RDF_TemplateStride 10
+#define RDF_TemplateStride 11
 #define RDF_HighStride 2
 #define RDF_TcStride 4
 #define RDF_McsStride 3
-#define RDF_TemplateBase 11
-#define RDF_HighBase 491
-#define RDF_TcBase 555
-#define RDF_McsBase 587
-#define RDF_SlotFloat4 971
-// the masks' guard per cell (Skeleton.Balance, D-GF-70): header floats 40-43 = float4 10
-#define RDF_MaskKFloat 40
+#define RDF_TemplateBase 10
+#define RDF_HighBase 538
+#define RDF_TcBase 602
+#define RDF_McsBase 634
+#define RDF_SlotFloat4 1018
+// a template's own compensation (CycloneTemplates.SetCompensation, GENERATOR-DESIGN 5.1 (C)): CompMid / CompHigh in its floats 40-41
+#define RDF_CompFloat 40
 #define RDF_SlotCount 544
 // the subtropical renormalisation R_j per cell (Skeleton.Renormalise, GEN-1 item 1): header floats 36-39 = float4 9
 #define RDF_SubRFloat 36
@@ -368,6 +368,23 @@ void RdfWcbMasks(float rho, float n, float dc, float L, float cullRho, float fad
     ms = max(ms, RdfSmooth(-0.5 * wc - eTm, 0.0, n) * swm * pm);
 }
 
+// THE COMPENSATION'S SHAPE of one template (CycloneTemplates.CompShape, GENERATOR-DESIGN 5.1 (C)): the max of the cold-sector and the dry
+// slot's geometry, faded over 3-4 L; x, y, rho, n in the frame
+float RdfCompShape(float x, float y, float rho, float n, float L, float wc, float dsAx, float dsAy, float hs, float minW)
+{
+    if (!(rho < 4.0 * L)) return 0.0;
+    float v = RdfSmooth(-2.0 * wc, -6.0 * wc, n) * exp(-(rho * rho) / (4.0 * L * L));
+    float al = (x * dsAx + y * dsAy) / L;
+    if (al > 0.0 && al < 1.1)
+    {
+        float perpM = abs(-x * dsAy + y * dsAx - 0.3 * hs * al * al * L);
+        float hwM = (0.08 + 0.3 * sqrt(al)) * L, eD = max(0.5 * hwM, 2.0 * minW);
+        float eA = max(0.2, 2.0 * minW / L);
+        v = max(v, (1.0 - RdfSmooth(hwM - eD, hwM, perpM)) * RdfSmooth(0.0, eA, al) * (1.0 - RdfSmooth(1.1 - eA, 1.1, al)));
+    }
+    return v * (1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho));
+}
+
 // the meridional cells' weights (Skeleton.CellWeights): (1 - s0, s0 - s1, s1 - s2, s2)
 float4 RdfCellWeights(float lat, float declLag)
 {
@@ -481,7 +498,7 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
 
     // ---- cyclone templates (with the band's own slab and the warm-conveyor masks, GEN-1 item 1)
-    float asc = 0.0, desc = 0.0, envSum = 0.0, bandA = 0.0, ms = 0.0, mb = 0.0;
+    float asc = 0.0, desc = 0.0, envSum = 0.0, bandA = 0.0, ms = 0.0, mb = 0.0, tComp = 0.0;
     float2 g1 = 0, g2 = 0, g3 = 0;
     // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
     float2 gTr1 = 0;
@@ -586,12 +603,20 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
                 desc = max(desc, 0.6 * GS * core);
             }
         }
-        // envelope: a pair with zero integral on the sphere, summed (CycloneTemplates.Evaluate / SetEnvelope, D-P18-2)
+        // envelope: level 0 the pair with zero integral on the sphere, the mid / high levels the core alone (its ascent returns through the
+        // template's own compensation, GENERATOR-DESIGN 5.1 (C)); summed (CycloneTemplates.Evaluate / SetEnvelope, D-P18-2)
         if (envAmp > 0.0)
         {
             float ea = SR_EnvelopeCoreL * L, eb = SR_EnvelopeRingL * L, r2 = rho * rho;
-            float dog = exp(-r2 / (ea * ea)) - envRing * exp(-r2 / (eb * eb));
+            float dog = exp(-r2 / (ea * ea)) - (m == 0 ? envRing : 0.0) * exp(-r2 / (eb * eb));
             envSum += envAmp * dog * (1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho)) * RdfWindowZ(0.05, 0.7, zm);
+        }
+        // the template's own compensating descent (CycloneTemplates.SetCompensation / CompShape, GENERATOR-DESIGN 5.1 (C)), mid / high only
+        if (m > 0)
+        {
+            float4 Kq = _RdfSlots[p + 10];
+            float ck = m == 1 ? Kq.x : Kq.y;
+            if (ck > 0.0) tComp += ck * RdfCompShape(x, y, rho, n, L, wc, dsAx, dsAy, hs, minW);
         }
         // dry slot
         if (!headOnly && (GM + GO + GD) > 0.0)
@@ -653,13 +678,6 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
     // the meridional cells (the subtropical renormalisation and the mass balance)
     float4 cw = RdfCellWeights(lat, declLag);
-    // the masks' guard per cell (Skeleton.MaskScale, D-GF-70)
-    {
-        float4 mkq = _RdfSlots[o + RDF_MaskKFloat / 4];
-        float mk = mkq.x * cw.x + mkq.y * cw.y + mkq.z * cw.z + mkq.w * cw.w;
-        ms *= mk;
-        mb *= mk;
-    }
     float wFront, wBelt;
     if (m == 0)
     {
@@ -668,11 +686,11 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
     else
     {
-        // GEN-1 item 1 (Skeleton.Sample): the band at WBandE, the dry slot and the subtropical subsidence x (1 - M_s), the latter renormalised
-        // per cell (R_j)
+        // GEN-1 item 1 (Skeleton.Sample): the band at WBandE, the dry slot, the templates' own compensation and the subtropical subsidence
+        // x (1 - M_s), the latter renormalised per cell (R_j)
         float4 rj = _RdfSlots[o + RDF_SubRFloat / 4];
         float subR = rj.x * cw.x + rj.y * cw.y + rj.z * cw.z + rj.w * cw.w;
-        wFront = max(SR_WFrontE * asc, SR_WBandE * bandA) + SR_WFrontE * envSum - SR_WDryE * desc * (1.0 - ms);
+        wFront = max(SR_WFrontE * asc, SR_WBandE * bandA) + SR_WFrontE * envSum - (SR_WDryE * desc + tComp) * (1.0 - ms);
         wBelt = SR_WBeltE * belt - SR_WSubE * sub * (1.0 - ms) * (1.0 + subR);
     }
 

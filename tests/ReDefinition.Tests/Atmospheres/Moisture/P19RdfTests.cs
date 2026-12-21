@@ -204,9 +204,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(CycloneTemplates.WcbCullTaper, def("SK_WcbCullTaper"), 0.0, "cull taper");
             Assert.AreEqual(CycloneTemplates.LineTroughPAmp, def("SK_LineTroughPAmp"), 0.0, "line trough amplitude");
             Assert.AreEqual(RdfPackLayout.SubRFloat, def("RDF_SubRFloat"), 0.0, "R_j header float");
-            Assert.AreEqual(RdfPackLayout.MaskKFloat, def("RDF_MaskKFloat"), 0.0, "guard header float");
-            Assert.IsTrue(RdfPackLayout.MaskKFloat >= RdfPackLayout.SubRFloat + SkeletonLayout.BalanceCells
-                          && RdfPackLayout.MaskKFloat + SkeletonLayout.BalanceCells <= RdfPackLayout.Header * 4, "the guard inside the header");
+            // GENERATOR-DESIGN 5.1 (C), rev 7: the template's own compensation in its floats 40-41 (the 0.6 mask guard is gone)
+            Assert.AreEqual(RdfPackLayout.CompFloat, def("RDF_CompFloat"), 0.0, "compensation template float");
+            Assert.IsTrue(RdfPackLayout.CompFloat >= 40 && RdfPackLayout.CompFloat + 2 <= RdfPackLayout.TemplateStride * 4, "the compensation inside the template");
             Assert.IsTrue(RdfPackLayout.SubRFloat >= RdfPackLayout.BalanceFloat + 3 * RdfPackLayout.BalanceLevelFloats
                           && RdfPackLayout.SubRFloat + SkeletonLayout.BalanceCells <= RdfPackLayout.Header * 4, "R_j inside the free header floats");
             Assert.AreEqual(0.050, DynamicsReferenceTable.Earth.WBandE, 0.0, "WBandE (D-GF-64)");
@@ -218,8 +218,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\(xs,\s*y,.*SK_LineTroughPAmp \* pAmp \* fade"), "line trough call");
                 Assert.IsTrue(code.Contains("SR_WBandE"), "band constant");
                 Assert.IsTrue(code.Contains("RDF_SubRFloat"), "R_j read");
-                Assert.IsTrue(Regex.IsMatch(code, @"_RdfSlots\[o \+ RDF_MaskKFloat / 4\]"), "the masks' guard read (D-GF-70)");
-                Assert.IsTrue(Regex.IsMatch(code, @"ms \*= mk;\s*mb \*= mk;"), "both masks scaled by the guard");
+                Assert.IsFalse(code.Contains("RDF_MaskKFloat") || Regex.IsMatch(code, @"ms \*= mk;"), "no mask guard (rev 7)");
+                Assert.IsTrue(Regex.IsMatch(code, @"_RdfSlots\[p \+ 10\]") && code.Contains("RdfCompShape(x, y, rho, n, L, wc, dsAx, dsAy, hs, minW)"),
+                    "the template's own compensation read and shaped (5.1 (C))");
                 // D-GF-76: the orographic lift's wind is the level-1 wind without the line trough's balanced part
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\([^;]*tgx, tgy, tl\);"), "the trough's gradient kept apart");
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfBalanced\(g1\.x - gTr1\.x, g1\.y - gTr1\.y,"), "the orographic wind without the trough");

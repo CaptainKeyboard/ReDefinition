@@ -205,6 +205,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     float desc = 0.0, tAnom = 0.0, warmFront = 0.0, dryMid = 0.0, dryHigh = 0.0;
     // the warm-conveyor masks (GEN-1 item 1, CycloneTemplates.WcbMasks; max over templates)
     float ms = 0.0, mb = 0.0;
+    // the templates' own compensating descent at the mid / high level (GENERATOR-DESIGN 5.1 (C), CycloneTemplates.CompShape; summed)
+    float tComp1 = 0.0, tComp2 = 0.0;
     float2 g1 = 0, g2 = 0, g3 = 0;
     // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
     float2 gTr1 = 0;
@@ -347,12 +349,25 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
                 desc = max(desc, 0.6 * GS * core);
             }
         }
-        // envelope
+        // envelope: level 0 the pair, the mid / high levels the core alone (GENERATOR-DESIGN 5.1 (C))
         if (envAmp > 0.0)
         {
             float ea = SR_EnvelopeCoreL * L, eb = SR_EnvelopeRingL * L, r2 = rho * rho;
-            float dog = (exp(-r2 / (ea * ea)) - envRing * exp(-r2 / (eb * eb))) * (1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho));
-            [unroll] for (int m = 0; m < 3; m++) envS[m] += envAmp * dog * RdfWindowZ(0.05, 0.7, zl3[m]);
+            float fd = 1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho);
+            float core = exp(-r2 / (ea * ea)) * fd;
+            envS[0] += envAmp * (core - envRing * exp(-r2 / (eb * eb)) * fd) * RdfWindowZ(0.05, 0.7, zl3[0]);
+            envS[1] += envAmp * core * RdfWindowZ(0.05, 0.7, zl3[1]);
+            envS[2] += envAmp * core * RdfWindowZ(0.05, 0.7, zl3[2]);
+        }
+        // the template's own compensating descent (CycloneTemplates.SetCompensation / CompShape, GENERATOR-DESIGN 5.1 (C))
+        {
+            float4 Kq = _RdfSlots[p + 10];
+            if (Kq.x > 0.0 || Kq.y > 0.0)
+            {
+                float csh = RdfCompShape(x, y, rho, n, L, wc, dsAx, dsAy, hs, minW);
+                tComp1 += Kq.x * csh;
+                tComp2 += Kq.y * csh;
+            }
         }
         // dry slot
         if (!headOnly && (GM + GO + GD) > 0.0)
@@ -429,14 +444,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         }
     }
 
-    // the meridional cells and the masks' guard per cell (Skeleton.MaskScale, D-GF-70)
+    // the meridional cells
     float4 cw = RdfCellWeights(lat, declLag);
-    {
-        float4 mkq = _RdfSlots[o + RDF_MaskKFloat / 4];
-        float mk = mkq.x * cw.x + mkq.y * cw.y + mkq.z * cw.z + mkq.w * cw.w;
-        ms *= mk;
-        mb *= mk;
-    }
 
     // ---- anticyclones
     float wHigh[3] = { 0.0, 0.0, 0.0 };
@@ -604,8 +613,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     float subR = rj.x * cw.x + rj.y * cw.y + rj.z * cw.z + rj.w * cw.w;
     [unroll] for (int m = 0; m < 3; m++)
     {
-        // GEN-1 item 1 (Skeleton.Sample), mid / high levels: the band at WBandE, the dry slot and the subtropical subsidence x (1 - M_s),
-        // the latter renormalised per cell (R_j); the compensation x (1 - M_b)
+        // GEN-1 item 1 (Skeleton.Sample), mid / high levels: the band at WBandE, the dry slot, the templates' own compensation (5.1 (C)) and
+        // the subtropical subsidence x (1 - M_s), the latter renormalised per cell (R_j); the cell-wide balance x (1 - M_b)
         float wFront, wBelt, mbk;
         if (m == 0)
         {
@@ -615,7 +624,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         }
         else
         {
-            wFront = max(SR_WFrontE * asc[m], SR_WBandE * bandA[m]) + SR_WFrontE * envS[m] - SR_WDryE * desc * (1.0 - ms);
+            wFront = max(SR_WFrontE * asc[m], SR_WBandE * bandA[m]) + SR_WFrontE * envS[m] - (SR_WDryE * desc + (m == 1 ? tComp1 : tComp2)) * (1.0 - ms);
             wBelt = SR_WBeltE * belt - SR_WSubE * sub * (1.0 - ms) * (1.0 + subR);
             mbk = 1.0 - mb;
         }

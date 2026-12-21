@@ -44,10 +44,6 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
                     Assert.IsTrue(mb <= ms + 1e-12, "M_b inside M_s");
                     s.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
-                    // the guarded masks (D-GF-70)
-                    double gk = Skeleton.MaskScale(snap, phi[0], phi[1], phi[2], phi[3]);
-                    ms *= gk;
-                    mb *= gk;
                     msMax = Math.Max(msMax, ms);
                     double r = 0.0;
                     for (int j = 0; j < nc; j++) r += phi[j] * snap.SubR[j];
@@ -191,7 +187,6 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 var line = new System.Text.StringBuilder("ut " + ut + ":");
                 line.Append(" level-0 M_j per cell (front / belts / highs / tc / mcs / ekman (of it trough) / oro / oro without the trough's wind): "
                             + string.Join(" | ", Enumerable.Range(0, nc).Select(j => string.Join(" ", Enumerable.Range(0, 9).Select(q => tm[q, j].ToString("0.000"))))));
-                line.Append(" MaskK " + (snap.MaskK == null ? "none" : string.Join(" ", snap.MaskK.Select(v => v.ToString("0.000")))) + ";");
                 for (int k = 0; k < 3; k++)
                     for (int j = 0; j < nc; j++)
                         if (c[k * nc + j] < -0.99 * bound)
@@ -271,6 +266,60 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             Console.WriteLine(checkedPts + " points: gradient error max " + worstG.ToString("0.0e+0") + " of A / Wc, Laplacian error max " + worstL.ToString("0.0e+0") + " of A / Wc^2");
             Assert.IsTrue(worstG < 1e-4, "gradient");
             Assert.IsTrue(worstL < 1e-2, "Laplacian");
+        }
+
+        // GENERATOR-DESIGN 5.1 (C), rev 7: each template's own mid / high ascent returns inside it. Independent sphere quadrature (160 radii x
+        // 720 azimuths about T, area element R sin(rho / R)) of ONE template's evaluated w at the mid / high level (max-combined slabs at
+        // WFrontE / WBandE + the envelope core) against its compensation CompMid / CompHigh x CompShape. The per-part integral counts
+        // overlapping slabs twice, so the evaluated ascent is at most the returned descent; the difference goes to the cell-wide balance.
+        // Gross-error guard only (a unit, Jacobian or window slip moves the ratio by a factor): evaluated / returned in [0.5, 1.02].
+        [TestMethod]
+        public void TheTemplatesOwnAscentReturnsInsideIt()
+        {
+            Skeleton s = P19RdfTests.Kerbin();
+            DynamicsReferenceTable T = s.Body.Ref;
+            double zL = T.WHeightRefM(0) / T.TroposphereE, zM = T.WHeightRefM(1) / T.TroposphereE, zH = T.WHeightRefM(2) / T.TroposphereE;
+            double R = s.Body.RadiusM;
+            int checkedT = 0;
+            foreach (double day in Days)
+            {
+                SkeletonSnapshot snap = s.At(KeyUt(s, day));
+                foreach (CycloneTemplate t in snap.Templates)
+                {
+                    if (!t.Valid || !(t.CompMid > 0.0 || t.CompHigh > 0.0)) continue;
+                    const int nr = 160, na = 720;
+                    double top = Math.Min(4.0 * t.L, Math.PI * R), dr = top / nr, da = 2.0 * Math.PI / na;
+                    var asc = new double[2];
+                    var ret = new double[2];
+                    for (int ir = 0; ir < nr; ir++)
+                    {
+                        double rho = (ir + 0.5) * dr, wA = dr * da * R * Math.Sin(rho / R);
+                        for (int ia = 0; ia < na; ia++)
+                        {
+                            double th = (ia + 0.5) * da, x = rho * Math.Sin(th), y = rho * Math.Cos(th);
+                            double lat, lon;
+                            CycloneTemplates.FrameToLatLon(t, x, y, out lat, out lon);
+                            var to = new TemplateOutput();
+                            to.Clear(0.0);
+                            CycloneTemplates.Evaluate(t, Math.Sin(lat), Math.Cos(lat), lat, lon, zL, zM, zH, false, ref to);
+                            asc[0] += wA * (Math.Max(T.WFrontE * to.AscentMid, T.WBandE * to.BandMid) + T.WFrontE * to.EnvMid);
+                            asc[1] += wA * (Math.Max(T.WFrontE * to.AscentHigh, T.WBandE * to.BandHigh) + T.WFrontE * to.EnvHigh);
+                            ret[0] += wA * to.CompMid;
+                            ret[1] += wA * to.CompHigh;
+                        }
+                    }
+                    for (int k = 0; k < 2; k++)
+                    {
+                        if (!(ret[k] > 0.0)) continue;
+                        double q = asc[k] / ret[k];
+                        Console.WriteLine("day " + day + " template L " + (t.L / 1000.0).ToString("0") + " km, stage " + t.StageName + ", level " + (k + 1) + ": evaluated ascent / returned "
+                                          + q.ToString("0.000"));
+                        Assert.IsTrue(q >= 0.5 && q <= 1.02, "the template's own ascent and its return agree (level " + (k + 1) + ")");
+                    }
+                    checkedT++;
+                }
+            }
+            Assert.IsTrue(checkedT > 0, "templates with a compensation");
         }
     }
 }

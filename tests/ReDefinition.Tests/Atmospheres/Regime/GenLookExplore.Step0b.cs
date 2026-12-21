@@ -26,7 +26,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     {
         private static readonly string[] TermNames =
         {
-            "tmpl ascent", "env +", "env - (D2)", "dry slot", "belt +", "subtrop -", "migr highs (D4)", "Ekman +", "Ekman - (D3)", "orographic", "TC", "MCS",
+            "tmpl ascent", "env +", "env - (D2)", "dry slot + (C)", "belt +", "subtrop -", "migr highs (D4)", "Ekman +", "Ekman - (D3)", "orographic", "TC", "MCS",
             "compensation (D1)"
         };
 
@@ -61,6 +61,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             double err = 0;
             double[] asc = { to.AscentLow, to.AscentMid, to.AscentHigh }, env = { to.EnvLow, to.EnvMid, to.EnvHigh };
             double[] bnd = { to.BandLow, to.BandMid, to.BandHigh };
+            // GENERATOR-DESIGN 5.1 (C): the templates' own compensating descent joins the dry-slot term (both are the cyclone's descent)
+            double[] cmp = { 0.0, to.CompMid, to.CompHigh };
             // GEN-1 item 1 (Skeleton.Sample): mid / high levels with the band at WBandE, the masks and the subtropical renormalisation
             double c0, c1, c2, c3;
             s.CellWeights(lat, snap.DeclinationLag, out c0, out c1, out c2, out c3);
@@ -68,7 +70,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             for (int k = 0; k < 3; k++)
             {
                 double keep = k == 0 ? 1.0 : 1.0 - sc.Ms;
-                double a = k == 0 ? T.WFrontE * asc[k] : Math.Max(T.WFrontE * asc[k], T.WBandE * bnd[k]), e = T.WFrontE * env[k], d = -T.WDryE * to.Descent * keep;
+                double a = k == 0 ? T.WFrontE * asc[k] : Math.Max(T.WFrontE * asc[k], T.WBandE * bnd[k]), e = T.WFrontE * env[k], d = -(T.WDryE * to.Descent + cmp[k]) * keep;
                 err = Math.Max(err, Math.Abs((a + e + d) * wf - sc.WFrontal[k]));
                 double bp = T.WBeltE * belt, sn = k == 0 ? -0.5 * T.WSubE * sub : -T.WSubE * sub * keep * (1.0 + subR);
                 err = Math.Max(err, Math.Abs((bp + sn) * wf - sc.WBelts[k]));
