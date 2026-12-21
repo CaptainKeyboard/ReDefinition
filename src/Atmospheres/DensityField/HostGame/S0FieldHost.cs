@@ -91,38 +91,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the last drawn frame's body frame and the layers' middle height above the sea (m; the probe's drawable reference)
         internal static BodyFrame LastBody { get; private set; }
         internal static double LayerMidM { get; private set; } = double.NaN;
-
-        // D-GF-88 THE DRAWN FRAME'S FIELD INPUTS (S0Probe's in-game twin of the field's opacity, FieldRayMarch.RingOpacity): the last frame
-        // that touched the screen - its frame core result (camera, constants), the place, the CPU field and what the renderer bound for it
-        // (FieldHostRenderer.ChainCoverDrawn ...; null textures: off). One instance, overwritten per drawn frame (no allocation); the probe
-        // copies the fields in the frame it requests its readbacks.
-        internal sealed class DrawnInputs
-        {
-            internal HostFrame Frame;
-            internal PlaceFrame Place;
-            internal DensityFieldSlice Field;
-            internal Texture Cover, Height, Terrain, Lift;
-            internal int ChainN;
-            internal float LiftMaxM, BlendDepthM;
-            // the drawn frame's UT (renderer.SetTime: the field's advection phase)
-            internal double RenderUt = double.NaN;
-            internal int FrameCount = -1;
-
-            // V8-TWIN-CHECK F3: nothing of a released field or renderer kept (host off, rebind, failure)
-            internal void Clear()
-            {
-                Frame = null;
-                Place = null;
-                Field = null;
-                Cover = Height = Terrain = Lift = null;
-                ChainN = 0;
-                LiftMaxM = BlendDepthM = 0f;
-                RenderUt = double.NaN;
-                FrameCount = -1;
-            }
-        }
-
-        internal static readonly DrawnInputs LastDrawn = new DrawnInputs();
         // GF5 rows: the bound body's name and the rebinds since the game started
         internal static string BoundBody { get; private set; } = "";
         internal static int BodyRebinds { get; private set; }
@@ -450,7 +418,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldGpuBytes = FieldSharedBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
-            LastDrawn.Clear();
             LastPasses = new string[0];
             field = null;
             stub = null;
@@ -1771,7 +1738,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     FieldGpuBytes = FieldSharedBytes = 0;
                     AccumulatedColour = null;
                     MarchColourLattice = MarchStatsLattice = null;
-                    LastDrawn.Clear();
                     if (phase == Phase.Running) phase = Phase.Binding;
                 }
                 // N3 / GF-BUGS-4 split check L1: off releases the session cache too (nothing of the field stays on the GPU)
@@ -2152,7 +2118,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             FieldGpuBytes = FieldSharedBytes = 0;
             AccumulatedColour = null;
             MarchColourLattice = MarchStatsLattice = null;
-            LastDrawn.Clear();
             Say("FAILED: " + why);
         }
 
@@ -2310,19 +2275,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     AccumulatedColour = renderer.AccumulatedColour;
                     MarchColourLattice = renderer.MarchColourLattice;
                     MarchStatsLattice = renderer.MarchStatsLattice;
-                    DrawnInputs d = LastDrawn;
-                    d.Frame = f;
-                    d.Place = frameCore.Place;
-                    d.Field = field;
-                    d.Cover = renderer.ChainCoverDrawn;
-                    d.Height = renderer.ChainHeightDrawn;
-                    d.ChainN = renderer.ChainNDrawn;
-                    d.Terrain = renderer.TerrainDrawn;
-                    d.Lift = renderer.LiftDrawn;
-                    d.LiftMaxM = renderer.LiftMaxM;
-                    d.BlendDepthM = renderer.BlendDepthDrawnM;
-                    d.RenderUt = pose.RenderUt;
-                    d.FrameCount = Time.frameCount;
                 }
                 // GF2: the fade's frame (measured one frame later) and state; the sun per place at the camera and the rect's corners
                 prevFadeFrame = renderer.LastFadeWeight > 0f && FieldHostPlan.TouchesScreen(LastPasses);

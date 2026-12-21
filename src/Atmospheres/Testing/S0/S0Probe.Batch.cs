@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using ReDefinition.Atmospheres.CloudRender;
-using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
 using UnityEngine;
@@ -265,7 +264,7 @@ namespace ReDefinition.Atmospheres
         // chart are retired with the cube (the chain has no chart edge).
         private const double PlanetDiscShare = 0.98;
 
-        private IEnumerable<ProbeWait> PlanetCover(string q, Camera mapCam = null, bool twinCell = false)
+        private IEnumerable<ProbeWait> PlanetCover(string q, Camera mapCam = null)
         {
             // GF-PKG-4 item 1: the lift the shell-wide bound reaches above the flat top (the cause fix: it was 0, the flat top)
             Emit(q + "planet.wide_bound_lift_m", S0FieldHost.WideBoundLiftM);
@@ -282,12 +281,9 @@ namespace ReDefinition.Atmospheres
             // D-GF-28: the drawable cover on the sampled pixels (all / inner ring) and their realised opacity
             double drSum = 0.0, reSum = 0.0, drN = 0.0, innerDr = 0.0, innerRe2 = 0.0, innerN2 = 0.0;
             double innerCu = 0.0, innerDeck = 0.0, innerSum = 0.0, innerTotal = 0.0;
-            // D-GF-88: the field's own opacity on the inner ring (TwinRun): the V8 cells (twinCell; the nadir ring's rays are short, ~5
-            // queries each) in the states that draw the weather chain over the whole shell
-            bool twinWanted = twinCell && S0FieldHost.FarLevel;
-            TwinReads twinReads = null;
-            string twinState = twinWanted ? "not run: no accumulation, camera or body" : "not run: the state does not draw the far level";
-            double twin = double.NaN;
+            // D-GF-92: the inner ring's march lattice (the same frame's) and its texels
+            double innerLattice = double.NaN;
+            int innerLatticeTexels = 0;
             ushort[] chain0 = null;
             int chainN = S0FieldHost.ShownChainN;
             RenderTexture chainTex = S0FieldHost.ShownChainCover;
@@ -317,12 +313,21 @@ namespace ReDefinition.Atmospheres
                 double rPx = System.Math.Tan(ang) / System.Math.Tan(0.5 * cam.fieldOfView * System.Math.PI / 180.0) * 0.5 * cam.pixelHeight * PlanetDiscShare;
                 double sx = rt.width / (double)System.Math.Max(1, cam.pixelWidth), sy = rt.height / (double)System.Math.Max(1, cam.pixelHeight);
                 UnityEngine.Rendering.AsyncGPUReadbackRequest req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt);
-                // D-GF-88: the twin's inputs as the renderer bound them for the frame whose accumulation is read: snapshot and a GPU copy of
-                // the shown chain in this frame; their readbacks only after the accumulation's is in (k20v8 20261221-140419: a failed twin
-                // readback in the same frame took the accumulation's with it)
-                if (twinWanted) twinReads = TwinSnapshot(out twinState);
+                // D-GF-92: the march's own lattice (ARGBHalf, a = 1 - T; always made, FieldHostRenderer.EnsureTargets) of the same frame, for
+                // the inner ring's realised - lattice (the reconstruction's loss); its own readback, read on its own
+                RenderTexture lat = S0FieldHost.MarchColourLattice;
+                int latCell = FieldHostFrame.ActiveCell;
+                bool latWanted = lat != null && mapCam == null;
+                UnityEngine.Rendering.AsyncGPUReadbackRequest latReq = latWanted ? UnityEngine.Rendering.AsyncGPUReadback.Request(lat) : default(UnityEngine.Rendering.AsyncGPUReadbackRequest);
                 double until = Time.realtimeSinceStartup + 5.0;
-                while (!req.done && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                while ((!req.done || latWanted && !latReq.done) && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                if (latWanted && latReq.done && !latReq.hasError && c.z > 0f)
+                {
+                    Unity.Collections.NativeArray<ushort> ld = latReq.GetData<ushort>();
+                    int lw = lat.width;
+                    innerLattice = InnerLatticeMean(lat.width, lat.height, latCell, sx, sy, c.x, c.y, FieldHostFrame.DiscInnerShare * rPx,
+                        (i, j) => Alpha(ld, lw, i, j), out innerLatticeTexels);
+                }
                 if (req.done && !req.hasError && c.z > 0f)
                 {
                     Unity.Collections.NativeArray<ushort> data = req.GetData<ushort>();
@@ -401,51 +406,7 @@ namespace ReDefinition.Atmospheres
                         mean = sum / pixels;
                         share = over / (double)pixels;
                     }
-                    // D-GF-88: the twin's ring (the probe's ring: centre c, DiscInnerShare of rPx, in the probe camera's pixels)
-                    if (twinReads != null)
-                    {
-                        twinReads.Cx = c.x;
-                        twinReads.Cy = c.y;
-                        twinReads.RPx = FieldHostFrame.DiscInnerShare * rPx;
-                        twinReads.Cam = cam;
-                    }
                 }
-                else if (twinReads != null)
-                {
-                    twinState = "not run: the accumulation's readback failed or the body is behind the camera";
-                    ReleaseTwinCopies(twinReads);
-                }
-            }
-            // D-GF-88: the twin after the accumulation's rows are in hand; its own readbacks (from the copies), its errors only in twin_state
-            if (twinReads != null && twinReads.Cam != null)
-            {
-                try
-                {
-                    twinReads.RequestReads();
-                    double untilT = Time.realtimeSinceStartup + 5.0;
-                    while (!twinReads.Done && Time.realtimeSinceStartup < untilT) yield return ProbeWait.Frames(1);
-                    twinReads.ReadMs = (Time.realtimeSinceStartup - twinReads.T0) * 1000.0;
-                    string why = TwinPrepare(twinReads);
-                    if (why == null)
-                    {
-                        // the terrain chain (CPU, from P11's rasters as the host built it) and the lift pass on a worker
-                        System.Threading.Tasks.Task<string> lift = TwinLiftTask(twinReads);
-                        double untilL = Time.realtimeSinceStartup + TwinLiftLimitS;
-                        while (lift != null && !lift.IsCompleted && Time.realtimeSinceStartup < untilL) yield return ProbeWait.Frames(1);
-                        if (lift != null && !lift.IsCompleted) why = "not run: the twin's terrain / lift build did not finish within " + TwinLiftLimitS + " s";
-                        else if (lift != null && lift.IsFaulted) why = "not run: the twin's terrain / lift build threw " + lift.Exception.GetBaseException().Message;
-                        else if (lift != null && lift.Result != null) why = lift.Result;
-                    }
-                    twinState = why ?? TwinMarch(twinReads, out twin);
-                }
-                finally
-                {
-                    ReleaseTwinCopies(twinReads);
-                }
-                // V8-TWIN-CHECK F1: the readbacks' and the march's garbage collected here, after the state's timed window, not in a later one
-                long g0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                System.GC.Collect();
-                twinReads.GcMs = (System.Diagnostics.Stopwatch.GetTimestamp() - g0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
             Emit(q + "planet.disc_pixels", pixels);
             Emit(q + "planet.realised_mean_opacity", mean);
@@ -466,31 +427,12 @@ namespace ReDefinition.Atmospheres
             Emit(q + "planet.inner.deck", innerN2 > 0 ? innerDeck / innerN2 : double.NaN);
             Emit(q + "planet.inner.disjoint_sum", innerN2 > 0 ? innerSum / innerN2 : double.NaN);
             Emit(q + "planet.inner.total_cover", innerN2 > 0 ? innerTotal / innerN2 : double.NaN);
-            // D-GF-88: the field's own opacity on the inner ring (the CPU twin of the drawn frame) - the V8 bar's reference; drawable (the
-            // opaque random-overlap union of the covers) stays a record beside it
-            double innerRealised = innerN > 0 ? innerRe / innerN : double.NaN, innerDrawable = innerN2 > 0 ? innerDr / innerN2 : double.NaN;
-            if (twinCell)
-            {
-                Row(q + "planet.inner.twin_state", twinState);
-                Emit(q + "planet.inner.twin", twin);
-                Emit(q + "planet.inner.realised_minus_twin_abs", System.Math.Abs(innerRealised - twin));
-                Emit(q + "planet.inner.twin_minus_drawable", twin - innerDrawable);
-            }
-            if (twinReads != null)
-            {
-                Emit(q + "planet.inner.twin_rays", TwinRays);
-                Emit(q + "planet.inner.twin_queries_per_ray", twinReads.Counts.Samples / (double)TwinRays);
-                Emit(q + "planet.inner.twin_cap_hits", twinReads.Counts.CapHits);
-                Emit(q + "planet.inner.twin_terrain", twinReads.In.Terrain != null ? 1.0 : 0.0);
-                Emit(q + "planet.inner.twin_frame_lag", twinReads.RequestFrame - twinReads.In.FrameCount);
-                Emit(q + "planet.inner.twin_read_ms", twinReads.ReadMs);
-                Emit(q + "planet.inner.twin_build_ms", twinReads.BuildMs);
-                Emit(q + "planet.inner.twin_lift_ms", twinReads.LiftMs);
-                Emit(q + "planet.inner.twin_lift_max_m", twinReads.LiftMaxM);
-                Emit(q + "planet.inner.twin_drawn_lift_max_m", twinReads.In.LiftMaxM);
-                Emit(q + "planet.inner.twin_march_ms", twinReads.MarchMs);
-                Emit(q + "planet.inner.twin_gc_ms", twinReads.GcMs);
-            }
+            // D-GF-92 (D-GF-88 superseded): the V8 bar's reference is the march's own lattice on the inner ring of the same frame (the
+            // reconstruction's loss; the march's correctness against its CPU twin is the weather player's gf-v8c bar); drawable stays a record
+            double innerRealised = innerN > 0 ? innerRe / innerN : double.NaN;
+            Emit(q + "planet.inner.lattice", innerLattice);
+            Emit(q + "planet.inner.lattice_texels", innerLatticeTexels);
+            Emit(q + "planet.inner.realised_minus_lattice_abs", System.Math.Abs(innerRealised - innerLattice));
             // GF-PKG-3 item 1 (diagnosis; states with the march's diagnostic outputs): the march's own lattice samples over the same disc
             // BEFORE the reconstruction (their mean opacity against realised_mean_opacity splits the loss into march and reconstruction),
             // and the march stats of those rays: the share that hit N_max (the remainder integrated in the cap's samples), the mean field
@@ -501,275 +443,23 @@ namespace ReDefinition.Atmospheres
             }
         }
 
-        // D-GF-88 THE IN-GAME TWIN OF THE FIELD'S OPACITY ON THE INNER RING (weather player gf-v8c, v8c-ab da4e9e54: the GPU lattice equals the
-        // CPU twin FieldRayMarch.Pixel within .001, the reconstruction loses <= .004, while drawable 1 - (1 - cu)(1 - deck) assumes opaque
-        // layers with random overlap and stands up to .04 above the field's own opacity at Cu .321 + deck .060). The inputs are the ones the
-        // renderer bound for the drawn frame (S0FieldHost.LastDrawn). The weather chain's shown cover / height (RGBAHalf) are copied on the GPU
-        // in that frame (Graphics.CopyTexture into probe-owned targets) and read back from the copies only after the accumulation's readback
-        // is in, straight into a reused CPU chain (FieldChainRead.Blank). With the terrain on: the terrain chain rebuilt on the CPU from P11's
-        // rasters exactly as the host built and uploaded it (FieldTerrainChain.FromRasters; bit for bit by construction) and the lift max
-        // chain by the lift pass's CPU twin on the twin's own chain at the drawn H_b (BakeLift; a bound for that chain), both on a worker,
-        // and an identity vertical map at the drawn H_b (the GPU's _FsTerrainInfo; terrain off: no vertical map, as the shader's vertOn
-        // false). k20v8 20261221-140419: the RG16F textures (terrain, lift) cannot be read back on this platform ("'R16G16_SFloat' doesn't
-        // support ReadPixels usage"), so the twin reads none. The frame's camera, constants and place; the CPU field (tables) at the drawn
-        // frame's advection UT (DrawnInputs.RenderUt). TwinRays rays as gf-v8c (FieldRayMarch.RingOpacity, seed TwinSeed) over the probe's
-        // own inner ring, on the main thread AFTER the state's timed window (the field's weather, vertical map and advection UT are swapped
-        // for the march and put back in the same call, so no frame sees them), then a GC.Collect there; its ms are rows. Every twin failure
-        // lands in twin_state only.
-        internal const int TwinRays = 1500, TwinSeed = 23;
-        internal const double TwinLiftLimitS = 10.0;
-
-        private sealed class TwinReads
+        // D-GF-92 THE INNER RING'S LATTICE MEAN: the mean of alpha(i, j) over the lattice texels (w x h, cell n) whose pixel - the middle of
+        // the texel's n x n block in the accumulation's pixels, (n i + n / 2 + 0.5, n j + n / 2 + 0.5), over (sx, sy) into the camera's - lies
+        // within rIn of (cx, cy) (LatticeRows' mapping; the slot of the last march is within +-n / 2 px); NaN with no texel
+        internal static double InnerLatticeMean(int w, int h, int n, double sx, double sy, double cx, double cy, double rIn, System.Func<int, int, float> alpha,
+            out int texels)
         {
-            internal readonly S0FieldHost.DrawnInputs In = new S0FieldHost.DrawnInputs();
-            // the probe-owned GPU copies of the shown cover / height (the drawn frame's) and their readbacks
-            internal RenderTexture CoverCopy, HeightCopy;
-            internal UnityEngine.Rendering.AsyncGPUReadbackRequest[] Cover, Height;
-            internal readonly FieldRayMarch.Counts Counts = new FieldRayMarch.Counts();
-            internal double T0, ReadMs = double.NaN, BuildMs = double.NaN, LiftMs = double.NaN, MarchMs = double.NaN, GcMs = double.NaN;
-            internal double LiftMaxM = double.NaN;
-            internal int RequestFrame;
-            // the ring in the probe camera's pixels (set once the accumulation is read)
-            internal double Cx, Cy, RPx;
-            internal Camera Cam;
-            // the worker's terrain chain (with the twin chain's lift) and the raster it was built from
-            internal FieldTerrainChain TerrainChain;
-            internal object TerrainRaster;
-
-            internal void RequestReads()
-            {
-                int side = FieldChainBake.Size(In.ChainN);
-                T0 = Time.realtimeSinceStartup;
-                Cover = RequestLevels(CoverCopy, side, TextureFormat.RGBAHalf);
-                Height = RequestLevels(HeightCopy, side, TextureFormat.RGBAHalf);
-            }
-
-            internal bool Done { get { return AllDone(Cover) && AllDone(Height); } }
-            internal bool Error { get { return AnyError(Cover) || AnyError(Height); } }
-
-            private static bool AllDone(UnityEngine.Rendering.AsyncGPUReadbackRequest[] r)
-            {
-                if (r == null) return true;
-                for (int i = 0; i < r.Length; i++)
-                    if (!r[i].done) return false;
-                return true;
-            }
-
-            private static bool AnyError(UnityEngine.Rendering.AsyncGPUReadbackRequest[] r)
-            {
-                if (r == null) return false;
-                for (int i = 0; i < r.Length; i++)
-                    if (r[i].done && r[i].hasError) return true;
-                return false;
-            }
-        }
-
-        // the drawn frame's inputs copied and the shown cover / height copied on the GPU in this frame; null with the reason when a part is
-        // missing or the copy fails
-        private static TwinReads TwinSnapshot(out string state)
-        {
-            S0FieldHost.DrawnInputs d = S0FieldHost.LastDrawn;
-            if (d.Frame == null || d.Place == null || d.Field == null || d.Field.Types.Length < 2)
-            {
-                state = "not run: no drawn frame";
-                return null;
-            }
-            if (d.Cover == null || d.Height == null || d.ChainN <= 0)
-            {
-                state = "not run: the renderer drew without the weather chain";
-                return null;
-            }
-            var t = new TwinReads { T0 = Time.realtimeSinceStartup, RequestFrame = Time.frameCount };
-            t.In.Frame = d.Frame;
-            t.In.Place = d.Place;
-            t.In.Field = d.Field;
-            t.In.Cover = d.Cover;
-            t.In.Height = d.Height;
-            t.In.ChainN = d.ChainN;
-            t.In.Terrain = d.Terrain;
-            t.In.Lift = d.Terrain != null ? d.Lift : null;
-            t.In.LiftMaxM = d.LiftMaxM;
-            t.In.BlendDepthM = d.BlendDepthM;
-            t.In.RenderUt = d.RenderUt;
-            t.In.FrameCount = d.FrameCount;
-            int side = FieldChainBake.Size(d.ChainN);
-            try
-            {
-                t.CoverCopy = ChainCopy(d.Cover, side, "cover");
-                t.HeightCopy = ChainCopy(d.Height, side, "height");
-            }
-            catch (System.Exception e)
-            {
-                ReleaseTwinCopies(t);
-                state = "not run: the GPU copy of the shown chain failed: " + e.GetType().Name + ": " + e.Message;
-                return null;
-            }
-            state = "copied";
-            return t;
-        }
-
-        // a probe-owned copy of a shown chain texture (RGBAHalf, 6 slices, every level; the chain's own layout, FieldChainGpu.NewTexture)
-        private static RenderTexture ChainCopy(Texture src, int side, string name)
-        {
-            var desc = new RenderTextureDescriptor(side, side, RenderTextureFormat.ARGBHalf, 0)
-            {
-                dimension = UnityEngine.Rendering.TextureDimension.Tex2DArray, volumeDepth = 6, useMipMap = true, autoGenerateMips = false,
-                mipCount = FieldChainBake.Levels, sRGB = false,
-            };
-            var rt = new RenderTexture(desc) { name = "S0 twin chain " + name + " copy" };
-            rt.Create();
-            try
-            {
-                Graphics.CopyTexture(src, rt);
-            }
-            catch
-            {
-                rt.Release();
-                Object.Destroy(rt);
-                throw;
-            }
-            return rt;
-        }
-
-        private static void ReleaseTwinCopies(TwinReads t)
-        {
-            foreach (RenderTexture rt in new[] { t.CoverCopy, t.HeightCopy })
-            {
-                if (rt == null) continue;
-                rt.Release();
-                Object.Destroy(rt);
-            }
-            t.CoverCopy = t.HeightCopy = null;
-        }
-
-        private static UnityEngine.Rendering.AsyncGPUReadbackRequest[] RequestLevels(Texture tex, int side, TextureFormat format)
-        {
-            var r = new UnityEngine.Rendering.AsyncGPUReadbackRequest[FieldChainBake.Levels];
-            for (int l = 0; l < r.Length; l++)
-            {
-                int s = side >> l;
-                r[l] = UnityEngine.Rendering.AsyncGPUReadback.Request(tex, l, 0, s, 0, s, 0, 6, format);
-            }
-            return r;
-        }
-
-        // V8-TWIN-CHECK F1: the twin's CPU chains and identity map, kept from twin to twin (filled in place from the readbacks: no ~130 MB of
-        // garbage per twin landing in later timed windows); released with the probe
-        private FieldChainRead twinChain;
-        private FieldTerrainChain twinTerrain;
-        private object twinTerrainRaster;
-        private DensityField.Terrain.FieldVerticalMap twinIdentity;
-        private object twinIdentityMap;
-        private float twinIdentityGroundM = float.NaN, twinIdentityHbM = float.NaN;
-
-        // the levels' readbacks copied straight into dst ([((slice * s + y) * s + x) * ch + c], 6 slices per level)
-        private static void CopyLevels(UnityEngine.Rendering.AsyncGPUReadbackRequest[] r, ushort[][] dst, int side, int ch)
-        {
-            for (int l = 0; l < r.Length; l++)
-            {
-                int s = side >> l, per = s * s * ch;
-                for (int f = 0; f < 6; f++) Unity.Collections.NativeArray<ushort>.Copy(r[l].GetData<ushort>(f), 0, dst[l], f * per, per);
-            }
-        }
-
-        // the twin chain filled from the copies' readbacks and framed (main thread); null, or the state text of a failure
-        private string TwinPrepare(TwinReads t)
-        {
-            if (!t.Done) return "not run: the twin's readbacks did not complete within 5 s";
-            if (t.Error) return "not run: a twin readback failed";
-            S0FieldHost.DrawnInputs d = t.In;
-            DensityField.DensityFieldSlice f = d.Field;
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            int side = FieldChainBake.Size(d.ChainN);
-            if (twinChain == null || twinChain.N != d.ChainN) twinChain = FieldChainRead.Blank(d.ChainN);
-            CopyLevels(t.Cover, twinChain.Cover, side, 4);
-            CopyLevels(t.Height, twinChain.Height, side, 4);
-            twinChain.SetFrame(d.Place, f.Types[0].BaseM, f.Types[1].BaseM);
-            twinChain.Ground = null;
-            t.BuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            return null;
-        }
-
-        // with the terrain on: the terrain chain from P11's rasters as the host built it (FieldTerrainChain.FromRasters at the chain's N; kept
-        // per raster) and the lift pass's CPU twin on the twin chain at the drawn H_b, on a worker (it touches only the probe's own chains);
-        // null without terrain. The task's result: null, or the state text of a failure
-        private System.Threading.Tasks.Task<string> TwinLiftTask(TwinReads t)
-        {
-            S0FieldHost.DrawnInputs d = t.In;
-            if (d.Terrain == null) return null;
-            TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(GameGlobals.HomeBody);
-            BodyParameters.TerrainRaster raster = listed != null ? listed.Raster : null;
-            if (raster == null || raster.Heights == null || raster.HEff == null)
-                return System.Threading.Tasks.Task.Run(() => "not run: the terrain was drawn but the home raster is gone");
-            int n = d.ChainN;
-            FieldTerrainChain kept = twinTerrain != null && twinTerrain.N == n && ReferenceEquals(twinTerrainRaster, raster) ? twinTerrain : null;
-            float[] h = raster.Heights, he = raster.HEff;
-            bool ocean = raster.Ocean;
-            FieldTerrainChain.LiftParams p = FieldTerrainChain.Params(d.Field.Types, d.BlendDepthM, d.BlendDepthM);
-            FieldChainRead w = twinChain;
-            t.TerrainRaster = raster;
-            return System.Threading.Tasks.Task.Run(() =>
-            {
-                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                FieldTerrainChain g = kept ?? FieldTerrainChain.FromRasters(n, h, he, ocean);
-                g.BakeLift(w, p);
-                t.TerrainChain = g;
-                t.LiftMaxM = g.LiftMaxM;
-                t.LiftMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                return (string)null;
-            });
-        }
-
-        // the twin over the probe's ring (scaled to the drawn camera's pixels); the state text
-        private string TwinMarch(TwinReads t, out double twin)
-        {
-            twin = double.NaN;
-            S0FieldHost.DrawnInputs d = t.In;
-            DensityField.DensityFieldSlice f = d.Field;
-            FieldChainRead w = twinChain;
-            DensityField.Terrain.FieldVerticalMap vm = null;
-            if (d.Terrain != null)
-            {
-                if (t.TerrainChain == null) return "not run: no terrain chain for a frame drawn with terrain";
-                twinTerrain = t.TerrainChain;
-                twinTerrainRaster = t.TerrainRaster;
-                w.Ground = t.TerrainChain;
-                if (twinIdentity == null || !ReferenceEquals(twinIdentityMap, f.Map) || twinIdentityGroundM != f.GroundM || twinIdentityHbM != d.BlendDepthM)
+            double s = 0.0;
+            texels = 0;
+            for (int j = 0; j < h; j++)
+                for (int i = 0; i < w; i++)
                 {
-                    twinIdentity = DensityField.Terrain.FieldVerticalMap.Identity(f.Map, f.GroundM, d.BlendDepthM);
-                    twinIdentityMap = f.Map;
-                    twinIdentityGroundM = f.GroundM;
-                    twinIdentityHbM = d.BlendDepthM;
+                    double dx = (n * i + n / 2 + 0.5) / sx - cx, dy = (n * j + n / 2 + 0.5) / sy - cy;
+                    if (dx * dx + dy * dy > rIn * rIn) continue;
+                    s += alpha(i, j);
+                    texels++;
                 }
-                vm = twinIdentity;
-            }
-            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
-            Camera cam = t.Cam;
-            double cx = t.Cx, cy = t.Cy, rPx = t.RPx;
-            MarchCamera mc = d.Frame.Camera;
-            double kx = mc.Width / (double)System.Math.Max(1, cam.pixelWidth), ky = mc.Height / (double)System.Math.Max(1, cam.pixelHeight);
-            DensityField.Terrain.FieldVerticalMap vm0 = f.Vertical;
-            FieldChainRead w0 = f.Weather;
-            double ut0 = f.AdvectionUt;
-            try
-            {
-                // V8-TWIN-CHECK F2: the drawn frame's advection UT (the live field holds the latest frame's)
-                if (!double.IsNaN(d.RenderUt)) f.SetAdvectionUt(d.RenderUt);
-                // the identity map (or none) first, so SetWeather hands the twin chain to it and never to the live vertical map
-                f.Vertical = vm;
-                f.SetWeather(w);
-                twin = FieldRayMarch.RingOpacity(f, mc, d.Place, d.Frame.Constants, cx * kx, cy * ky, rPx * ky, TwinRays, TwinSeed, t.Counts);
-            }
-            finally
-            {
-                f.Vertical = null;
-                f.SetWeather(w0);
-                f.Vertical = vm0;
-                f.SetAdvectionUt(ut0);
-            }
-            t.MarchMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t1) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            return "ok (" + (d.Terrain != null ? "terrain on, H_b " + d.BlendDepthM.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m" : "terrain off")
-                   + ", frame lag " + (t.RequestFrame - d.FrameCount).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+            return texels > 0 ? s / texels : double.NaN;
         }
 
         private IEnumerable<ProbeWait> LatticeRows(string q, Camera cam, CelestialBody body, RenderTexture acc)
@@ -1184,7 +874,7 @@ namespace ReDefinition.Atmospheres
                         Emit(q + "nan_pixels_sum", S0FieldHost.MarchNanPixelsSum);
                         Emit(q + "nan_pixels_max", S0FieldHost.MarchNanPixelsMax);
                         Emit(q + "nan_frames", S0FieldHost.MarchNanFrames);
-                        foreach (ProbeWait w in PlanetCover(q, null, true)) yield return w;
+                        foreach (ProbeWait w in PlanetCover(q)) yield return w;
                     }
                     if (s != S0Cells.NoPictureState)
                     {

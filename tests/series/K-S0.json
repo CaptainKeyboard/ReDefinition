@@ -56,7 +56,7 @@
     },
     {
       "id": "k20v8",
-      "description": "D-GF-88 THE V8 ONE-CELL START: k20b's cell list (S0Cells.ForStart) filtered by -s0Cells gf3.v8_5000km - the scenes, the S0 field host, field.i1_wait, gf3.v8_5000km (off, coarse, coarse_stubs, coarse_diag, coarse_fine), field.overcast, gf3.v8_5000km_overcast (off, coarse, coarse_stubs), host.off_check. Per coarse state the inner ring's realised opacity against the in-game CPU twin of the drawn frame (planet.inner.twin, realised_minus_twin_abs, twin_minus_drawable, twin_*_ms). Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
+      "description": "D-GF-92 THE V8 ONE-CELL START: k20b's cell list (S0Cells.ForStart) filtered by -s0Cells gf3.v8_5000km - the scenes, the S0 field host, field.i1_wait, gf3.v8_5000km (off, coarse, coarse_stubs, coarse_diag, coarse_fine), field.overcast, gf3.v8_5000km_overcast (off, coarse, coarse_stubs), host.off_check. Per state the inner ring's realised opacity against the march's own lattice of the same frame (D-GF-92: planet.inner.lattice, lattice_texels, realised_minus_lattice_abs; the bar on coarse). Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
       "configuration": "Release",
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using ReDefinition.Atmospheres.CloudRender;
-using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
 
 namespace ReDefinition.Tests.Atmospheres.S0Series
@@ -102,45 +101,28 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(S0Cells.ForStart("k20b").Count, S0Cells.ForStart("k20v8").Count, "k20v8 is k20b's list");
         }
 
-        // D-GF-88 (k20v8 20261221-140419: RG16F cannot be read back): the in-game twin reads no RG16F texture. Its terrain chain is the host's
-        // rebuilt from the same rasters (FieldTerrainChain.FromRasters is deterministic: bit for bit equal on a second build, as the uploaded
-        // chain), and its lift is the lift pass's CPU twin at the drawn H_b alone, never above the host's lift over its H_b range (lo <= H_b
-        // <= hi) on the same chain, texel by texel
+        // D-GF-92: the inner ring's lattice mean (S0Probe.InnerLatticeMean): a lattice texel stands for the middle pixel of its n x n block;
+        // a uniform lattice gives its own value, a lattice opaque only inside half the ring's radius a quarter of it, and the texel count
+        // is the ring's area over n^2 (product cell 4 at 1920 x 1080, the accumulation at the screen's size)
         [TestMethod]
-        public void TheTwinsTerrainChainIsTheHostsAndItsLiftStaysWithinTheHostsRange()
+        public void TheInnerLatticeMeanReadsTheRingsTexels()
         {
-            const int n = 32, rn = 16;
-            var heights = new float[6 * rn * rn];
-            var hEff = new float[6 * rn * rn];
-            var rng = new Random(5);
-            for (int i = 0; i < heights.Length; i++)
+            const int w = 1920, h = 1080, n = 4;
+            int lw = FieldHostRenderer.LatticeSize(w, n), lh = FieldHostRenderer.LatticeSize(h, n);
+            double cx = 960.0, cy = 540.0, r = 160.0;
+            int texels;
+            double uniform = ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, cx, cy, r, (i, j) => 0.4f, out texels);
+            Assert.AreEqual(0.4, uniform, 1e-6);
+            Assert.AreEqual(Math.PI * r * r / (n * n), texels, 0.02 * Math.PI * r * r / (n * n), "texels " + texels);
+            double half = ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, cx, cy, r, (i, j) =>
             {
-                hEff[i] = (float)(1000.0 * rng.NextDouble() - 100.0);
-                heights[i] = hEff[i] + (float)(600.0 * (rng.NextDouble() - 0.5));
-            }
-            FieldTerrainChain a = FieldTerrainChain.FromRasters(n, heights, hEff, true);
-            FieldTerrainChain b = FieldTerrainChain.FromRasters(n, heights, hEff, true);
-            for (int l = 0; l < a.Levels; l++) CollectionAssert.AreEqual(a.Terrain[l], b.Terrain[l], "terrain level " + l);
-            FieldChainRead w = FieldChainRead.FromFunction(n, (x, y, z, c, h) =>
-            {
-                c[0] = 0.3 + 0.2 * x;
-                c[1] = 0.1;
-                h[0] = c[0] * (150.0 + 40.0 * y);
-                h[1] = c[1] * 200.0;
-            });
-            var types = new[] { new ReDefinition.Atmospheres.DensityField.FieldType(), new ReDefinition.Atmospheres.DensityField.FieldType() };
-            types[0].BaseM = 133f;
-            types[0].TopM = 383f;
-            types[1].BaseM = 197f;
-            types[1].TopM = 286f;
-            a.BakeLift(w, FieldTerrainChain.Params(types, 700f, 1200f));
-            b.BakeLift(w, FieldTerrainChain.Params(types, 900f, 900f));
-            Assert.IsTrue(b.LiftMaxM > 0f, "the test chain lifts something at the drawn H_b");
-            Assert.IsTrue(b.LiftMaxM <= a.LiftMaxM, "the twin's largest lift " + b.LiftMaxM + " above the host's " + a.LiftMaxM);
-            for (int l = 0; l < a.Levels; l++)
-                for (int k = 0; k < a.Lift[l].Length; k++)
-                    Assert.IsTrue(ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(b.Lift[l][k])
-                                  <= ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(a.Lift[l][k]), "level " + l + " texel " + k);
+                double dx = n * i + n / 2 + 0.5 - cx, dy = n * j + n / 2 + 0.5 - cy;
+                return dx * dx + dy * dy <= 0.25 * r * r ? 1f : 0f;
+            }, out texels);
+            Assert.AreEqual(0.25, half, 0.02);
+            int none;
+            Assert.IsTrue(double.IsNaN(ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, -5000.0, -5000.0, r, (i, j) => 1f, out none)));
+            Assert.AreEqual(0, none);
         }
 
         // GF-PKG-3 item 4: the tracking station cell runs last before the off check (the start does not go back to the flight), and the

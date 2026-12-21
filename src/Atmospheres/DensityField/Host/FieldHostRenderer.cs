@@ -664,15 +664,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         internal bool ChainBound { get { return chainBoundCover != null && !ReferenceEquals(chainBoundCover, chainStandIn); } }
 
-        // D-GF-88 (S0Probe's in-game twin of the field's opacity): what the last ChainFrame bound - the weather chain's shown cover / height
-        // and its N (null: the stand-in), the terrain chain and the lift max chain (null: off / the stand-in) and H_b
-        internal Texture ChainCoverDrawn { get { return ChainBound ? chainBoundCover : null; } }
-        internal Texture ChainHeightDrawn { get { return ChainBound ? chainBoundHeight : null; } }
-        internal int ChainNDrawn { get { return chainN; } }
-        internal Texture TerrainDrawn { get { return terrainBound != null && !ReferenceEquals(terrainBound, chainStandIn) ? terrainBound : null; } }
-        internal Texture LiftDrawn { get { return liftBound != null && !ReferenceEquals(liftBound, chainStandIn) ? liftBound : null; } }
-        internal float BlendDepthDrawnM { get { return blendDepthM; } }
-
         private void ChainFrame()
         {
             if (field == null) return;
