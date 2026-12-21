@@ -144,7 +144,12 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         // of the field namespaces, so the tables re-bake once. The part-2 removals leave the key unchanged. Before: 0x43a5bb63a8eced7d.
         // gf-bugs-2 (2026-12-20, D-GF-44): renewed for the V8 march's DensityFieldSlice.NoBodyWidthM const (the march's horizontal overlap
         // cap, no table input; FieldTablesDigestTests unchanged), the tables re-bake once. Before: 0x6715210b1eb93a8c.
-        private const ulong KeyBeforeGf1 = 0xba8b43082664d768UL;
+        // gf-bugs-4 (2026-12-21): renewed for new consts of the hashed DensityField namespace (the key hashes every const there; the tables
+        // re-bake once): BodyNoiseLattice's consts and tables (50b351c8, GPF-2 lattice, not wired, no table input): 0xba8b43082664d768 ->
+        // 0x22334db093ce51fc; FieldLightVolume.StoredFrameFrom / FrameRes (01f056c8, D-GF-51, no table input): -> 0x23e4ee0c211d81fd;
+        // DensityFieldSlice.FarSoftDownK (f9806cf8, D-GF-58 B: the soft mean's ramp changes FootReadLod above 300 m, which the calibration
+        // reads; the re-bake is wanted): -> 0xb9ce3fdccafc9ce9. Before: 0xba8b43082664d768.
+        private const ulong KeyBeforeGf1 = 0xb9ce3fdccafc9ce9UL;
 
         [TestMethod]
         public void TheTablesKeyIsTheOneBeforeTheFollowWork()
