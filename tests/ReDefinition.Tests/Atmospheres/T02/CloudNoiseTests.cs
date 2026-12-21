@@ -3,7 +3,7 @@ using System.Diagnostics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T02
 {
     // The noise and shape model (package T02): the integer hash against its NumPy twin (tools/weather_metrics/noise_model.py), the
     // generated volumes (periodic, sizes, golden bytes), the curl field, the untiling of the lookup against the harness's repetition

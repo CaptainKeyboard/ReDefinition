@@ -4,7 +4,7 @@ using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T07
 {
     // The schedule of the lightning (package T07): deterministic from the seed and the time, monotone in the level and the strength, gated by
     // the warp rate and the cover, the lattice stable under a change of the scan's centre, and the photosensitivity limit.

@@ -8,7 +8,7 @@ using ReDefinition.Atmospheres;
 using ReDefinition.Atmospheres.Audio;
 using UnityEngine;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T07
 {
     // Writes the numbers behind the aid pictures of the lightning (package T07) to build/weather-series/T07-geometry/: bolts (their strands),
     // an hour of the event timeline of a storm, the envelope of a flash and the thunder clips. tools/weather_metrics/lightning.py draws them.

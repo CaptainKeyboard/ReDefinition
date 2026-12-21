@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T06
 {
     // The pure parts of the far view (package T06): the optical depth of the air between a camera and a cloud against the closed forms and a
     // fine numeric integral, the shape noise's mean against the numeric mean of the sample, the hand-over weights and the map fade. The shader

@@ -1,7 +1,7 @@
 using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.CloudRender
 {
     // S0 P04d design study (far / orbit site design): the EXACT column mass of one P03 cumulus site inside a vertical prism over an
     // axis-aligned box, the closed form the study's PCP bake (tests/WeatherPlayer/Assets/Runner/S0FarStudyResources/Resources/

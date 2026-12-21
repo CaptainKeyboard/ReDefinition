@@ -7,7 +7,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using ReDefinition.Core;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T04
 {
     // A source of one hard-edged patch of cloud on a body so large that its curvature is invisible on the scale of the test (the
     // reference renderer's flat planet, tools/weather_metrics/parity_ref.py FLAT_RADIUS): the layer is the shell between two altitudes

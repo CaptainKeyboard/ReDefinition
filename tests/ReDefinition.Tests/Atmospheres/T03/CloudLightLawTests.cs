@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T03
 {
     // THE LAW of the clouds' light (master plan 47.1 (A), the third design; CloudLightMath.Streams, Leak, Source, Beam, Light, SkyShares): its functions against
     // numbers computed once by the offline law (the Python the design was measured with) and, as a whole, against photon walks of a slab that follow every

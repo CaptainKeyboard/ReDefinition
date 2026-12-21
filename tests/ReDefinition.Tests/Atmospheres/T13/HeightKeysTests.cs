@@ -5,7 +5,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using ReDefinition.Tests.Atmospheres.T10;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T13
 {
     // E40 HKEYS: the keys height* of a body's CLOUDS node are the numbers of the height variation (CloudHeightRules -> HeightTuning.TakeNumbers -> HeightPlan / HeightMapBuilder / the
     // layer pass's uniforms). Every key changes the CPU maps (or the CPU twin of the density) the way the number says, a body without keys is the compiled numbers of before, a second

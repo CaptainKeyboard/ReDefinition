@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.MarchLibrary;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.MarchLibrary
 {
     // S0 package P04f (overlap law, D3-P02 open e3), PHASE 1 STUDY COPY - not production code. A float transcription of the candidate Step()
     // of .local/work/s0/P04f-STUDY.md: the union of the cloudy set follows the step's union factor q (q = prod over sites of

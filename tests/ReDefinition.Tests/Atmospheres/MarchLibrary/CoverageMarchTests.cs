@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.MarchLibrary;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.MarchLibrary
 {
     // S0 package P02: the shared march library (P3-v4 2.2 L-b as amended by DECISIONS D3-P02; WP9; INTEGRATION C1, C22, C23), CPU twin.
     // - Exact limit (1): a resolved field (c_vol in {0, 1}, r = 0), also with continuous media, equals the multiplicative march

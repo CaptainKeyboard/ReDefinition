@@ -7,7 +7,7 @@ using ReDefinition.Atmospheres;
 using ReDefinition.Atmospheres.Audio;
 using UnityEngine;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T07
 {
     // The flash envelope, the bolt geometry, the thunder policy and the thunder sound (package T07).
     [TestClass]
