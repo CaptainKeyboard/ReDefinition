@@ -321,7 +321,11 @@ void FieldLightFillBody(uint3 id)
     // GPF-1: the column's frame once (one chain read), shared with the fill's paths up and down; GF-BLOCKS (D-GF-51): at the fill's
     // footprint (twin FieldLightVolume.ColumnFrame)
     // c < FS_LV_FRAME_FROM: the level-0 frame as before (twin FieldLightVolume.LayFootM)
+    // GF-ORBIT2 check F1 (D-GF-58 F1): the fill's frame reads keep lambda_8 like its density reads (g_fsLightQuery; twin
+    // FieldLightVolume.FrameAt / VoxelCentre under DensityFieldSlice.FillQuery): the light stays today's in every flight pose
+    g_fsLightQuery = true;
     FsFrame fr = FieldFrameAtFoot(p.xy, c >= FS_LV_FRAME_FROM ? foot : 0.0);
+    g_fsLightQuery = false;
     p.z = FieldRealZOf(fr, _FsLvZ.x + (k + 0.5) * dz);
     // the frame for every read of this cascade (FieldLvStoredZ): FS_LV_FRAME_RES^2 samples of the column, each at its own point and fill
     // footprint (twin FieldLightVolume.FrameSample), written by the thread of slice 0 (once per refresh cycle of the cascade: a lay fills
@@ -339,7 +343,9 @@ void FieldLightFillBody(uint3 id)
             {
                 uint2 t = id.xy * FS_LV_FRAME_RES + uint2(a, b);
                 float2 ps = o.xy + (float2(t) + 0.5) * sub;
+                g_fsLightQuery = true;   // GF-ORBIT2 check F1: lambda_8 (twin FrameSample -> FrameAt under FillQuery)
                 FsFrame fs = FieldFrameAtFoot(ps, FieldLvFillFoot(c, ps));
+                g_fsLightQuery = false;
                 _FsLvFrameOut[uint3(t, (uint)(c - FS_LV_FRAME_FROM))] = float4(fs.hEff, fs.dReal, fs.off, 0.0);
             }
         }

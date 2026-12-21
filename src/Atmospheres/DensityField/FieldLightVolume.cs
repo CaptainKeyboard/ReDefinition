@@ -141,7 +141,18 @@ namespace ReDefinition.Atmospheres.DensityField
                 hEff = dReal = off = 0f;
                 return;
             }
-            Vertical.Frame(x, y, LayFootM(c, x, y), out hEff, out dReal, out off);
+            // GF-ORBIT2 check F1 (D-GF-58 F1): the fill's frame keeps lambda_8 like its density reads (GPU: g_fsLightQuery around
+            // FieldLightFillBody's FieldFrameAtFoot calls); the stored frames (FrameSample) follow
+            bool keep = DensityFieldSlice.FillQuery;
+            DensityFieldSlice.FillQuery = true;
+            try
+            {
+                Vertical.Frame(x, y, LayFootM(c, x, y), out hEff, out dReal, out off);
+            }
+            finally
+            {
+                DensityFieldSlice.FillQuery = keep;
+            }
         }
 
         // the stored frames' samples per voxel and axis (twin CloudFieldLight.cginc FS_LV_FRAME_RES; _FsLvFrame GridN FrameRes texels a side,
@@ -242,7 +253,17 @@ namespace ReDefinition.Atmospheres.DensityField
             x = OriginX[c] + (i + 0.5f) * v;
             y = OriginY[c] + (j + 0.5f) * v;
             // P17: the slice's real height above (x, y); GF-BLOCKS: in the column's frame (ColumnFrame, at LayFootM)
-            z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM, LayFootM(c, x, y));
+            // GF-ORBIT2 check F1: under FillQuery (lambda_8, the GPU fill's frame read)
+            bool keep = DensityFieldSlice.FillQuery;
+            DensityFieldSlice.FillQuery = true;
+            try
+            {
+                z = RealZ(x, y, ZBaseM + (k + 0.5f) * DzM, LayFootM(c, x, y));
+            }
+            finally
+            {
+                DensityFieldSlice.FillQuery = keep;
+            }
         }
 
         // The fill of one voxel of cascade c (the LightFill kernel): the optical depths up and down from the centre.
@@ -263,6 +284,7 @@ namespace ReDefinition.Atmospheres.DensityField
             float stepM = Math.Min(footM, FillSlices * DzM / FieldLight.Mu0(LightZ));
             float fm = frameFootM < 0f ? footM : frameFootM;
             // FS15 (1): the fill reads without the far soft mean (DensityFieldSlice.FillQuery)
+            bool keep = DensityFieldSlice.FillQuery;
             DensityFieldSlice.FillQuery = true;
             try
             {
@@ -272,7 +294,7 @@ namespace ReDefinition.Atmospheres.DensityField
             }
             finally
             {
-                DensityFieldSlice.FillQuery = false;
+                DensityFieldSlice.FillQuery = keep;
             }
         }
 
@@ -314,6 +336,7 @@ namespace ReDefinition.Atmospheres.DensityField
             float fm = frameFootM < 0f ? footM : frameFootM;
             float uu, ud;
             // FS15 (1): the fill reads without the far soft mean (DensityFieldSlice.FillQuery)
+            bool keep = DensityFieldSlice.FillQuery;
             DensityFieldSlice.FillQuery = true;
             try
             {
@@ -323,7 +346,7 @@ namespace ReDefinition.Atmospheres.DensityField
             }
             finally
             {
-                DensityFieldSlice.FillQuery = false;
+                DensityFieldSlice.FillQuery = keep;
             }
             union = Math.Max(uu, ud);
         }
@@ -506,7 +529,7 @@ namespace ReDefinition.Atmospheres.DensityField
 
         // The frame heights of a read of c0 and c0 + 1 (twin FieldLvRead): c0 + 1 takes c0's where both lay at one footprint at q (the window
         // fade band: c0 + 1 fills with c0's voxel inside c0's window, and c0's fill footprint there is its own voxel), or both read level 0.
-        private void PairFrameZ(int c0, bool second, float x, float y, float z, out float zA, out float zB)
+        internal void PairFrameZ(int c0, bool second, float x, float y, float z, out float zA, out float zB)
         {
             zA = c0 < Cascades ? ReadFrameZ(c0, x, y, z) : z;
             zB = zA;

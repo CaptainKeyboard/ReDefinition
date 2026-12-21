@@ -1012,6 +1012,10 @@ namespace ReDefinition.WeatherPlayer
                 // GF-BLOCKS (D-GF-51): the columns' frames (the product renderer's layout)
                 lightFrameVolume = ReDefinition.Atmospheres.DensityField.Host.FieldHostRenderer.NewFrameVolume("fs8light frame");
                 owned.Add(lightFrameVolume);
+                // blocks2 check F7: an uncreated frame volume would drop the fill and march dispatches silently (the renderer checks it too)
+                bool frameOk = lightFrameVolume.IsCreated();
+                Sink.Flag("fs8.light.frame_volume_created", frameOk);
+                formatsOk &= frameOk;
                 Sink.Info("fs8.light.near_voxels", FieldLight.NearVoxels);
                 // FS13 (1) / (5): the light's routed lengths and the tap rule the CPU twin uses (the GPU's FS_TAP_POINTS / FS_TAP_JITTER twin)
                 Sink.Info("fs8.light.voxel_m0", FieldLightVolume.VoxelM0);

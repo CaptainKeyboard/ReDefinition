@@ -1395,7 +1395,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (r.HistoryDistance != null) cmd.CopyTexture(r.HistoryDistance, HistoryDistance);
             if (r.Volume0 != null) cmd.CopyTexture(r.Volume0, volumes[0]);
             if (r.Volume1 != null) cmd.CopyTexture(r.Volume1, volumes[1]);
-            // GF-BLOCKS: the volumes' column frames (a capture made before D-GF-51 has none: its replay reads the frames its fills write)
+            // GF-BLOCKS: the volumes' column frames (a capture made before D-GF-51 has none and is refused by S0CaptureReplay.Begin: the
+            // drawn volume is not re-laid, so its coarse cascades would read uninitialised frames until their slice 0 refilled)
             if (r.Frame0 != null) cmd.CopyTexture(r.Frame0, frames[0]);
             if (r.Frame1 != null) cmd.CopyTexture(r.Frame1, frames[1]);
         }

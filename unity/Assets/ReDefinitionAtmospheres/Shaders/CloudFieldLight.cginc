@@ -250,7 +250,11 @@ float3 FieldLvFillTauAt(float3 p, float vox, FsFrame fr)
 float3 FieldLvFillTau(float3 p, float vox)
 {
     // GF-BLOCKS: the frame at the fill's footprint (twin FieldLightVolume.DirectTau's TopRealM / BaseRealM at footM)
-    return FieldLvFillTauAt(p, vox, FieldFrameAtFoot(p.xy, vox));
+    // GF-ORBIT2 check F1: the frame read keeps the fill's lambda_8 (g_fsLightQuery; twin DirectTau's TopRealM / BaseRealM under FillQuery)
+    g_fsLightQuery = true;
+    FsFrame fr = FieldFrameAtFoot(p.xy, vox);
+    g_fsLightQuery = false;
+    return FieldLvFillTauAt(p, vox, fr);
 }
 
 int FieldLvCascades()

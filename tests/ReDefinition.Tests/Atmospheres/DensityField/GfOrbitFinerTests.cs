@@ -196,9 +196,9 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         //     (pure reads), Fs7FieldTests.EdgeMoves' estimator (crossings along rows and columns, nearest partner within 8 px), in pixels of the
         //     footprint where the read crosses lambda l + 0.5. On the dump the L0 cover carries content down to the texel (G: 0.8 x the
         //     k^-8/3 law at 1.8 km), so a level change removes the octave at the finer texel and those features' crossings move by up to half a
-        //     coarse texel or vanish (p95 2-7 px at ReadK and at k 8 alike, capped by the 8 px match): here the gate is that no median move
-        //     at ReadK exceeds today's (k 8) at the same level change and iso value; the 1 px bar is gated on the isolated weather-scale edge
-        //     (AWeatherEdgeMovesAtMostOnePixelAtALevelChange), the case the check's estimate (<= 0.3 px) is about.
+        //     coarse texel or vanish (p95 2-7 px at ReadK and at k 8 alike, capped by the 8 px match): the gate (GF-ORBIT2 check F2) is the
+        //     median move <= 1 px at ReadK per level change and iso value, p95 printed; the max <= 1 px bar is gated on the isolated
+        //     weather-scale edge (AWeatherEdgeMovesAtMostOnePixelAtALevelChange), the case the check's estimate (<= 0.3 px) is about.
         [TestMethod]
         public void TheFarReadKeepsCoverAndEdgesAcrossLevelsOnTheWeatherDump()
         {
@@ -221,7 +221,6 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                 Console.WriteLine("== lat " + F(p[0]) + " lon " + F(p[1]) + ": face " + blk.Face + ", " + F(blk.KmPerTexel) + " km per texel, dump " + F(watch.Elapsed.TotalSeconds)
                                   + " s; low cover mean " + F(blk.CuA.Select((c, i) => 1.0 - (1.0 - c) * (1.0 - blk.DeckA[i])).Average()));
                 float keep = FieldChainRead.ReadKOverride;
-                var medianFar = new Dictionary<string, double>();
                 try
                 {
                     foreach (float k in new[] { FieldChainRead.ReadK, 8f })
@@ -261,10 +260,10 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                                 }
                                 double p50 = sh[sh.Length / 2], p95 = sh[(int)(0.95 * (sh.Length - 1))], max = sh[sh.Length - 1];
                                 line.Add("c " + F(iso) + " p50/p95/max " + F(p50) + "/" + F(p95) + "/" + F(max) + " (" + sh.Length + ", unmatched " + unmatched + ")");
-                                string key = l + "/" + F(iso);
-                                if (gate) medianFar[key] = p50;
-                                else if (medianFar.ContainsKey(key) && medianFar[key] > p50)
-                                    fails.Add("lat " + F(p[0]) + " (b) level " + l + " c " + F(iso) + " median " + F(medianFar[key]) + " px above today's " + F(p50));
+                                // GF-ORBIT2 check F2: D-GF-58's bar on the dump, median move <= 1 px at ReadK per level change and iso
+                                // value (p95 reported); the comparison with k 8 held by construction (pure levels, only the pixel differs)
+                                if (gate && !(p50 <= 1.0))
+                                    fails.Add("lat " + F(p[0]) + " (b) level " + l + " c " + F(iso) + " median " + F(p50) + " px > 1 (p95 " + F(p95) + ")");
                             }
                             Console.WriteLine("  k " + F(k) + " (b) level " + l + " -> " + (l + 1) + " (px " + F(pxM / 1000.0) + " km) edge shift px: " + string.Join("; ", line));
                         }
