@@ -216,8 +216,9 @@ namespace ReDefinition.Atmospheres.Moisture
             }, RdfGrid.Trajectories * 4 / mib);
             StageTable(stage, "rdf.water", b.Water, x => water = x);
             StageTable(stage, "rdf.heff", b.HEff, x => heff = x);
-            // GEN-1 item 3: the east-basin dSST raster (6.3 MB at grid L0 512), uploaded in the same 2 MB pieces; read by the regime passes only
-            StageTable(stage, "rdf.dsst", b.Dsst, x => dsst = x);
+            // GEN-1 item 3: the east-basin dSST raster, half-packed (3.1 MB at grid L0 512), uploaded in the same 2 MB pieces; read by the
+            // regime passes only
+            StageTable(stage, "rdf.dsst", b.DsstPacked, x => dsst = x);
             stage("rdf.arrival", () =>
             {
                 arrival = new ComputeBuffer(RdfGrid.NodeCount, 8);
@@ -249,7 +250,13 @@ namespace ReDefinition.Atmospheres.Moisture
         // a 4 B stride: the managed element is the buffer's stride)
         private static void StageTable(Action<string, Action, double> stage, string name, float[] table, Action<ComputeBuffer> set)
         {
-            float[] data = table ?? new float[1];
+            StageTable<float>(stage, name, table, set);
+        }
+
+        // the same for any 4-byte element (GEN-1 item 3: the half-packed dSST raster, uint)
+        private static void StageTable<T>(Action<string, Action, double> stage, string name, T[] table, Action<ComputeBuffer> set) where T : struct
+        {
+            T[] data = table ?? new T[1];
             ComputeBuffer buf = null;
             stage(name + "_create", () =>
             {

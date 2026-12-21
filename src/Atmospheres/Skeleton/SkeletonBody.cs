@@ -117,6 +117,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             for (int k = 0; k < 3; k++) WHeightsM[k] = Ref.WHeightRefM(k) / Sv;
             HighLongitudes = BuildHighLongitudes();
             Dsst = BuildEastBasinDsst(this);
+            DsstPacked = PackHalves(Dsst);
         }
 
         // THE EAST-BASIN SEA-SURFACE TEMPERATURE ANOMALY (GEN-1 item 3; GENERATOR-DESIGN rev 3 5.3 medium, checks F12 / R8): per grid-L0
@@ -129,6 +130,45 @@ namespace ReDefinition.Atmospheres.Skeleton
         // The regime reads it ONLY in the column's fading anomaly term (RegimeDiagnosis.Diagnose: tAnom + dSST, ColumnT fades it to 0 at
         // RegimeReference.AnomTopE), so T700 stays and EIS rises by ~-dSST (R8 a; a column-wide offset would leave EIS unchanged).
         internal readonly float[] Dsst;
+        // the GPU's copy (3.1 MB at grid L0 512): two halves per uint, texel 2k in the low 16 bits, 2k + 1 in the high (RdfSkeleton.cginc
+        // RdfCubeRead f16tof32); Dsst holds exactly these half values, so the CPU and GPU read the same field; null without a raster
+        internal readonly uint[] DsstPacked;
+
+        // IEEE 754 binary16 for the anomaly's range (|v| <= 65504): round to nearest even; |v| below the smallest normal half (6.1e-5) -> 0
+        internal static ushort FloatToHalf(float v)
+        {
+            if (!(Math.Abs(v) >= 6.103515625e-05f)) return 0;
+            uint b = BitConverter.ToUInt32(BitConverter.GetBytes(Math.Max(-65504f, Math.Min(65504f, v))), 0);
+            uint sign = (b >> 16) & 0x8000u;
+            int exp = (int)((b >> 23) & 0xffu) - 127 + 15;
+            uint mant = b & 0x7fffffu, m = mant >> 13, rest = mant & 0x1fffu;
+            if (rest > 0x1000u || (rest == 0x1000u && (m & 1u) != 0u))
+            {
+                m++;
+                if (m == 0x400u)
+                {
+                    m = 0u;
+                    exp++;
+                }
+            }
+            return (ushort)(sign | ((uint)exp << 10) | m);
+        }
+
+        internal static float HalfToFloat(ushort h)
+        {
+            uint exp = (uint)(h >> 10) & 0x1fu, mant = (uint)h & 0x3ffu, sign = (uint)(h & 0x8000) << 16;
+            if (exp == 0u) return 0f;
+            uint b = sign | ((exp - 15u + 127u) << 23) | (mant << 13);
+            return BitConverter.ToSingle(BitConverter.GetBytes(b), 0);
+        }
+
+        internal static uint[] PackHalves(float[] v)
+        {
+            if (v == null) return null;
+            var p = new uint[(v.Length + 1) / 2];
+            for (int i = 0; i < v.Length; i++) p[i >> 1] |= (uint)FloatToHalf(v[i]) << (16 * (i & 1));
+            return p;
+        }
         internal const double DsstAmpK = 4.0, DsstOffDeg = 9.0, DsstSpanDeg = 25.0, DsstLoDeg = 20.0, DsstPeakDeg = 7.5, DsstHiDeg = 5.0;
         // the parallel's sampling step (deg) of the land scan; the texels read the scan's grid bilinearly
         internal const double DsstStepDeg = 0.25;
@@ -200,7 +240,8 @@ namespace ReDefinition.Atmospheres.Skeleton
                     int x1 = (x0 + 1) % nLon, row = (latDeg >= 0.0 ? 0 : rows) + y0;
                     double v0 = grid[row * nLon + x0] * (1.0 - tx) + grid[row * nLon + x1] * tx;
                     double v1 = grid[(row + 1) * nLon + x0] * (1.0 - tx) + grid[(row + 1) * nLon + x1] * tx;
-                    dsst[i] = (float)(v0 * (1.0 - ty) + v1 * ty);
+                    // stored at half precision: the GPU reads the same values from the half-packed buffer (DsstPacked)
+                    dsst[i] = HalfToFloat(FloatToHalf((float)(v0 * (1.0 - ty) + v1 * ty)));
                 }
             });
             return dsst;

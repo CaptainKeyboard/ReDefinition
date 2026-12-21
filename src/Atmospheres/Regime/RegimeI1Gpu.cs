@@ -271,12 +271,12 @@ namespace ReDefinition.Atmospheres.Regime
                     water.SetData(b.Water ?? new float[1]);
                     heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
                     heff.SetData(b.HEff ?? new float[1]);
-                    dsst = new ComputeBuffer(b.Dsst != null ? b.Dsst.Length : 1, 4);
-                    dsst.SetData(b.Dsst ?? new float[1]);
+                    dsst = new ComputeBuffer(b.DsstPacked != null ? b.DsstPacked.Length : 1, 4);
+                    dsst.SetData(b.DsstPacked ?? new uint[1]);
                     column = RdfGridGpu.ColumnBuffer(b);
                     columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
                     columnCells = RdfGridGpu.ColumnCellsBuffer(b);
-                }, 4.0 * ((b.Water != null ? b.Water.Length : 1) + (b.HEff != null ? b.HEff.Length : 1) + (b.Dsst != null ? b.Dsst.Length : 1)) / 1048576.0);
+                }, 4.0 * ((b.Water != null ? b.Water.Length : 1) + (b.HEff != null ? b.HEff.Length : 1) + (b.DsstPacked != null ? b.DsstPacked.Length : 1)) / 1048576.0);
             }
             else
             {
