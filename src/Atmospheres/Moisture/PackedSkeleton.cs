@@ -170,10 +170,11 @@ namespace ReDefinition.Atmospheres.Moisture
             float beltW2 = (float)S.BeltWidth2, subOff = 0f, subW2 = (float)S.SubWidth2;
             if (Fm.Abs(beltLat) < 0.9f)
             {
-                float mer = 0.060f * Fm.Sin(lon + Sl[ph + 0]) + 0.045f * Fm.Sin(2f * lon + Sl[ph + 1]) + 0.032f * Fm.Sin(3f * lon + Sl[ph + 2])
-                            + 0.022f * Fm.Sin(4f * lon + Sl[ph + 3]);
+                // GEN-1 item 4: the 3-degree meander and the 0.8-1.25 width modulation (Belts.At)
+                float mer = 0.0198f * Fm.Sin(lon + Sl[ph + 0]) + 0.0148f * Fm.Sin(2f * lon + Sl[ph + 1]) + 0.0105f * Fm.Sin(3f * lon + Sl[ph + 2])
+                            + 0.0073f * Fm.Sin(4f * lon + Sl[ph + 3]);
                 beltLat -= mer + 0.9f * itczLat * (1f - moist);
-                float wmv = Fm.Clamp(1f + 0.40f * Fm.Sin(3f * lon + Sl[ph + 11]) + 0.25f * Fm.Sin(5f * lon + Sl[ph + 4]), 0.55f, 1.6f);
+                float wmv = Fm.Clamp(1f + 0.154f * Fm.Sin(3f * lon + Sl[ph + 11]) + 0.096f * Fm.Sin(5f * lon + Sl[ph + 4]), 0.8f, 1.25f);
                 beltW2 = (float)S.BeltWidth2 * wmv * wmv;
             }
             else beltLat = 9f;
@@ -230,7 +231,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 float envAmp = Sl[p + 38], envRing = Sl[p + 39];
 
                 float fade = 1f - GD;
-                float clip = Fm.SmoothStep(clipLat - 0.2618f, clipLat, hs * lat);
+                float clip = Fm.SmoothStep(clipLat - 0.1745f, clipLat, hs * lat);
                 float frontsOn = headOnly ? 0f : fade * clip;
                 // cold-front band
                 float along = x * -sTc + y * -cTc;

@@ -29,7 +29,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     public partial class GenLookExplore
     {
         private static readonly string[] Fields = { "total", "low_strat", "cu", "ns", "mid", "high", "cb", "water", "w_mid", "p_anom", "cold_front", "warm_front", "rh_low", "rh_mid", "rh_high",
-            "band_class", "w_mcs_high" };
+            "band_class", "w_mcs_high", "precip" };
 
         private static string OutDir()
         {
@@ -112,9 +112,26 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     grid[14][i] = (float)rh[2];
                     grid[15][i] = BandClass(snap, b.RadiusM, la, lo, sc.ColdFront);
                     grid[16][i] = (float)sc.WMcs[2];
+                    grid[17][i] = rec["precip_rate"];
                     return sc;
                 }, sc => { });
                 double tAll = watch.Elapsed.TotalSeconds;
+                // GEN-1 G8 / N1b (P22's operator on this grid): the area share of texel-mean rate >= 0.2 mm/h, tropical 20 S-20 N and
+                // 60 S-60 N, and the global total cover (cos-weighted)
+                {
+                    double wT = 0.0, aT = 0.0, w6 = 0.0, a6 = 0.0, wG = 0.0, cG = 0.0;
+                    for (int i = 0; i < nLat * nLon; i++)
+                    {
+                        double latDeg = 90.0 - (i / nLon + 0.5) * deg, cw = Math.Cos(latDeg * Math.PI / 180.0);
+                        bool wet = grid[17][i] >= 0.2f;
+                        wG += cw;
+                        cG += cw * grid[0][i];
+                        if (Math.Abs(latDeg) <= 20.0) { aT += cw; if (wet) wT += cw; }
+                        if (Math.Abs(latDeg) <= 60.0) { a6 += cw; if (wet) w6 += cw; }
+                    }
+                    summary.AppendLine(tag + ": N1b rain fraction (rate >= 0.2 mm/h) 20S-20N " + F(wT / aT, "0.0000") + ", 60S-60N " + F(w6 / a6, "0.0000") + "; N1 total cover " + F(cG / wG, "0.0000")
+                                       + "; alive cells " + pack.Count);
+                }
                 for (int f = 0; f < Fields.Length; f++)
                 {
                     var bytes = new byte[grid[f].Length * 4];

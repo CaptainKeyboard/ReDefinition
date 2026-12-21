@@ -186,7 +186,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             JetLatDeg = 48.0;
             BeltSeasonFactor = 0.22;
             CirculationLagYearFraction = 0.05;
-            BeltWidth2 = 0.06;
+            // GEN-1 item 4 (GENERATOR-DESIGN rev 3, 5.4 minimal A): the ITCZ's e-folding half-width 4.0 deg [CLAUDE] = (4 deg in rad)^2;
+            // before it 0.06 (14.0 deg, FWHM 23.4 deg) [OLD Generator.cs:1651]
+            BeltWidth2 = 0.0049;
             SubWidth2 = 0.0256 * 1.4;
             BeltWaveSpeedMinE = 3.0;
             BeltWaveSpeedSpanE = 6.0;
@@ -269,7 +271,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             McsLifeMaxE = 18.0 * 3600.0;
             McsRadiusMin = 0.18;
             McsRadiusMax = 0.42;
-            McsShare = 0.03;
+            // GEN-1 item 4 (5.4 minimal B): the acceptance share x belt0 normalised by the belt's area, 0.03 x (14.0 / 4.0) = 0.105, so the
+            // narrower ITCZ keeps the alive-cell count (D-P21-4 band 840-1 800)
+            McsShare = 0.105;
             McsLatMaxDeg = 35.0;
             SquallShare = 0.3;
             SquallAspectMin = 3.0;
@@ -278,7 +282,11 @@ namespace ReDefinition.Atmospheres.Skeleton
             WDryE = 0.05;
             WSubE = 0.005;
             WHighE = 0.008;
-            WBeltE = 0.004;
+            // GEN-1 item 4 (5.4 minimal A, FALLBACK pending its D-ID): x 1.75 with the 4-deg belt (half the old w integral); before it 0.004.
+            // The design's x 3.5 (14.0 / 4.0, the full w integral) measured: tropical rain fraction 0.08 -> 0.19, 60S-60N 0.067 -> 0.109 (above
+            // P22 T1-3's 0.099), and the deep-cell share 10-20 deg at 1.304 x WWLLN (bar 1.30) through the mass balance's compensating
+            // descent on the belt's flanks; x 1.75: tropical 0.094, 60S-60N 0.073, 10-20 deg at 1.226 (GENERATOR-DESIGN item 4 report)
+            WBeltE = 0.007;
             WMcsE = 0.2;
             WTcEyewallE = 1.0;
             WTcBandE = 0.3;

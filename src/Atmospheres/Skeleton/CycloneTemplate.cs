@@ -218,6 +218,13 @@ namespace ReDefinition.Atmospheres.Skeleton
             lon = DMath.WrapPi(s.LonT + DMath.Atan2(DMath.Sin(b) * DMath.Sin(c) * s.CosLatT, DMath.Cos(c) - s.SinLatT * sinLat));
         }
 
+        // the cold front's normal coordinate n at a frame point (Evaluate's n: across the curved band, > 0 on the warm side, < 0 cold)
+        internal static double FrontNormal(in CycloneTemplate s, double x, double y)
+        {
+            double along = x * -s.SinTc + y * -s.CosTc;
+            return x * s.CosTc + y * -s.SinTc - s.Kappa * along * along;
+        }
+
         internal static void LatLonToFrame(in CycloneTemplate s, double lat, double lon, out double x, out double y)
         {
             double rho, bf, gamma;
@@ -266,6 +273,11 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         private const double WindowEdge = 0.15;
 
+        // the fronts' fade width (rad) below the clip latitude: 10 deg, so with the clip at the subtropical-high latitude phi_H the fade
+        // spans [phi_H - 10, phi_H] (Earth 20-30 deg; before GEN-1 item 4: 15 deg under phi_H - 15). The literal 0.1745 is the same in
+        // PackedSkeleton.cs, RdfSkeleton.cginc and I1Regime.cginc.
+        internal const double ClipFade = 0.1745;
+
         private static double Window(double b, double t, double z)
         {
             return DMath.SmoothStep(b - WindowEdge, b, z) * (1.0 - DMath.SmoothStep(t, t + WindowEdge, z));
@@ -299,7 +311,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             double L = s.L, minW = s.MinW;
             if (rho > CullRho(s)) return;
             double fade = 1.0 - s.GD;
-            double clip = DMath.SmoothStep(s.ClipLat - 0.2618, s.ClipLat, s.Hs * latRad);
+            // the fronts fade in over ClipFade (10 deg) equatorward of the clip latitude (GEN-1 item 4, GENERATOR-DESIGN rev 3 5.4 C)
+            double clip = DMath.SmoothStep(s.ClipLat - ClipFade, s.ClipLat, s.Hs * latRad);
             double frontsOn = s.HeadOnly ? 0.0 : fade * clip;
             double nearOn = frontsOn * DMath.Min(1.0, s.W);
 
@@ -498,7 +511,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             }
             s.EnvRing = ir > 0.0 ? ic / ir : 0.0;
             double headOn = s.HeadOnly ? 1.0 : (s.GM + s.GO + s.GD);
-            double clip = DMath.SmoothStep(s.ClipLat - 0.2618, s.ClipLat, s.Hs * s.LatT);
+            double clip = DMath.SmoothStep(s.ClipLat - ClipFade, s.ClipLat, s.Hs * s.LatT);
             double frontsOn = s.HeadOnly ? 0.0 : (1.0 - s.GD) * clip;
             double cut = cutAtT < 0.0 ? 0.0 : (cutAtT > 1.0 ? 1.0 : cutAtT);
             s.EnvAmp = s.EnvelopeShare * s.Amp * DMath.Max(headOn, frontsOn) * (1.0 - cut);

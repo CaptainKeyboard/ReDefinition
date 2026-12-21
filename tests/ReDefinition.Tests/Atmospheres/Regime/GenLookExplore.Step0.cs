@@ -626,12 +626,25 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var sw = new List<double>();
             var par = new List<double>();
             var sc = new SkeletonSample();
+            // GEN-1 item 4 (N14b / N15): per child its birth anchor's water and |lat| against the subtropical-high latitude at its birth UT
+            var plBirthWater = new List<double>();
+            var swBirthPole = new List<bool>();
+            var mcs = new List<double>();
             for (int d = 0; d < 60; d++)
             {
                 SkeletonSnapshot snap = s.At(base0 + d * 21600.0);
+                int nMcs = 0;
                 foreach (SkeletonSystem y in snap.Systems)
                 {
                     double la = Math.Abs(y.LatRad * 180.0 / Math.PI);
+                    if (y.Kind == SystemKind.Mcs || y.Kind == SystemKind.SquallLine) nMcs++;
+                    if (y.Kind == SystemKind.PolarLow || y.Kind == SystemKind.SecondaryWave)
+                    {
+                        var ba = y.Entity.BirthAnchor;
+                        double bLat = Math.Atan2(ba.Z, Math.Sqrt(ba.X * ba.X + ba.Y * ba.Y)), bLon = Math.Atan2(ba.Y, ba.X);
+                        if (y.Kind == SystemKind.PolarLow) plBirthWater.Add(s.Body.WaterAt(bLat, bLon));
+                        else swBirthPole.Add(y.Hs * bLat >= y.Hs * Belts.HighLatitude(s.Body, y.Hs, s.Body.DeclinationLag(y.Entity.BirthUt)) - 1e-12);
+                    }
                     if (y.Kind == SystemKind.PolarLow)
                     {
                         s.Sample(snap, y.LatRad, y.LonRad, sc);
@@ -640,7 +653,18 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     else if (y.Kind == SystemKind.SecondaryWave) sw.Add(la);
                     else if (y.Kind == SystemKind.CycloneNorwegian || y.Kind == SystemKind.CycloneShapiroKeyser) par.Add(la);
                 }
+                mcs.Add(nMcs);
             }
+            o.AppendLine();
+            o.AppendLine("## GEN-1 item 4 catalogue rows over 60 key UTs");
+            o.AppendLine("N14b polar-low count " + pl.Count + " (RECORD, expected 60-165, below 60 = stop); share born over water >= 0.9 " + Fx(Share(plBirthWater.Select(x => x >= 0.9))));
+            o.AppendLine("N15 secondary-wave count " + sw.Count + "; share born poleward of Belts.HighLatitude " + Fx(Share(swBirthPole)));
+            o.AppendLine("MCS + squall systems per key: mean " + Fx(mcs.Count > 0 ? mcs.Average() : double.NaN) + " min " + Fx(mcs.Count > 0 ? mcs.Min() : double.NaN) + " max " + Fx(mcs.Count > 0 ? mcs.Max() : double.NaN));
+            bl.Add("N14b polar-low count (60 keys)", pl.Count);
+            bl.Add("N14 polar low share born over water (60 keys)", Share(plBirthWater.Select(x => x >= 0.9)));
+            bl.Add("N15 secondary-wave count (60 keys)", sw.Count);
+            bl.Add("N15 secondary share born poleward of phi_H (60 keys)", Share(swBirthPole));
+            bl.Add("MCS + squall per key mean (60 keys)", mcs.Count > 0 ? mcs.Average() : double.NaN);
             o.AppendLine();
             o.AppendLine("## catalogue over 60 key UTs (1 day apart)");
             o.AppendLine("N14 polar lows " + pl.Count + ": |lat| min " + Fx(pl.Count > 0 ? pl.Min(x => x[0]) : double.NaN) + " median " + Fx(Median(pl.Select(x => x[0]))) + "; share |lat| >= 55 "

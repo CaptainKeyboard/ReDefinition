@@ -20,15 +20,17 @@ namespace ReDefinition.Atmospheres.Skeleton
             double moist = b.WaterAt(latRad, lonRad);
             double beltLat = latRad - itczLat;
             double beltW2 = b.Ref.BeltWidth2, subOff = 0.0, subW2 = b.Ref.SubWidth2;
-            // the belt meanders (four travelling waves, up to 9 degrees) and shifts toward the summer hemisphere over land (monsoon); the
-            // dry zone meanders too [OLD Generator.cs:1656-1672]
+            // the belt meanders (four travelling waves, up to 3 degrees in sum) and shifts toward the summer hemisphere over land (monsoon);
+            // the dry zone meanders too [OLD Generator.cs:1656-1672]. GEN-1 item 4 (GENERATOR-DESIGN rev 3, 5.4 minimal A): the old 9.1-degree
+            // meander sum (0.060 + 0.045 + 0.032 + 0.022 rad) scaled by 0.3293 to 3 degrees, the width modulation 0.55-1.6 narrowed to
+            // 0.8-1.25 (amplitudes x 0.25 / 0.65) [CLAUDE]. The literals are the same in PackedSkeleton.cs, RdfSkeleton.cginc and I1Regime.cginc.
             double dl = beltLat < 0.0 ? -beltLat : beltLat;
             if (dl < 0.9)
             {
-                double mer = 0.060 * DMath.Sin(lonRad + Phase(b, 0, ut)) + 0.045 * DMath.Sin(2.0 * lonRad + Phase(b, 1, ut))
-                             + 0.032 * DMath.Sin(3.0 * lonRad + Phase(b, 2, ut)) + 0.022 * DMath.Sin(4.0 * lonRad + Phase(b, 3, ut));
+                double mer = 0.0198 * DMath.Sin(lonRad + Phase(b, 0, ut)) + 0.0148 * DMath.Sin(2.0 * lonRad + Phase(b, 1, ut))
+                             + 0.0105 * DMath.Sin(3.0 * lonRad + Phase(b, 2, ut)) + 0.0073 * DMath.Sin(4.0 * lonRad + Phase(b, 3, ut));
                 beltLat -= mer + 0.9 * itczLat * (1.0 - moist);
-                double wm = DMath.Clamp(1.0 + 0.40 * DMath.Sin(3.0 * lonRad + Phase(b, 11, ut)) + 0.25 * DMath.Sin(5.0 * lonRad + Phase(b, 4, ut)), 0.55, 1.6);
+                double wm = DMath.Clamp(1.0 + 0.154 * DMath.Sin(3.0 * lonRad + Phase(b, 11, ut)) + 0.096 * DMath.Sin(5.0 * lonRad + Phase(b, 4, ut)), 0.8, 1.25);
                 beltW2 = b.Ref.BeltWidth2 * wm * wm;
             }
             else beltLat = 9.0;

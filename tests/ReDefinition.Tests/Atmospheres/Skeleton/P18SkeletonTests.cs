@@ -338,6 +338,67 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             Assert.IsTrue(children > 0);
         }
 
+        // GEN-1 item 4 (GENERATOR-DESIGN rev 3, N14 / N15, 5.7 with check R5): every child is born by its relative rule, checked on the
+        // parent's template at the child's birth UT (SkeletonCatalogue.ParentTemplateAt) by independent geometry. Polar low: the birth point
+        // B lies on the line from P0 along -e_c, where P0 is on T's meridian 500-1 000 km reference-equivalent poleward of T (the frame is
+        // azimuthal-equidistant about T, so T's meridian is the straight line along (sin Rot, cos Rot) in both hemispheres and frame length is
+        // arc length); n(B) <= -2 Wc; water >= 0.9 at B. Secondary wave: B on the band axis at (0.3-0.5) Lc and poleward of
+        // Belts.HighLatitude at its birth UT. The counts are printed (the 60-key record is GenLookExplore's N14b).
+        [TestMethod]
+        public void ChildrenAreBornByTheirRelativeRules()
+        {
+            Skeleton sk = NewSkeleton();
+            SkeletonBody b = sk.Body;
+            double dMin = b.BodyLength(SkeletonCatalogue.PolarLowOffsetMinE), dMax = b.BodyLength(SkeletonCatalogue.PolarLowOffsetMinE + SkeletonCatalogue.PolarLowOffsetSpanE);
+            var seen = new HashSet<long>();
+            int polar = 0, secondary = 0;
+            double tMin = double.MaxValue, tMax = 0.0;
+            foreach (double ut in SpreadUts(60, 0xB1A7UL))
+            {
+                SkeletonSnapshot s = sk.At(ut);
+                foreach (SkeletonSystem y in s.Systems)
+                {
+                    if (y.Kind != SystemKind.PolarLow && y.Kind != SystemKind.SecondaryWave) continue;
+                    if (!seen.Add(y.Id)) continue;
+                    SkeletonSystem p = s.Systems.First(q => q.Id == y.ParentId);
+                    double tb = y.Entity.BirthUt;
+                    CycloneTemplate pt;
+                    Assert.IsTrue(sk.Catalogue.ParentTemplateAt(p, tb, out pt), "the parent's template at the child's birth");
+                    Vec3d a = y.Entity.BirthAnchor;
+                    double latB = Math.Atan2(a.Z, Math.Sqrt(a.X * a.X + a.Y * a.Y)), lonB = Math.Atan2(a.Y, a.X);
+                    double bx, by;
+                    CycloneTemplates.LatLonToFrame(pt, latB, lonB, out bx, out by);
+                    double along = bx * -pt.SinTc + by * -pt.CosTc;
+                    double nRaw = bx * pt.CosTc + by * -pt.SinTc;
+                    if (y.Kind == SystemKind.PolarLow)
+                    {
+                        polar++;
+                        double n = nRaw - pt.Kappa * along * along;
+                        Assert.IsTrue(n <= -2.0 * pt.Wc + 1e-6 * pt.Wc, "polar low on the cold side: n / Wc " + n / pt.Wc);
+                        Assert.IsTrue(b.WaterAt(latB, lonB) >= 0.9, "polar low over water: " + b.WaterAt(latB, lonB));
+                        // B = t (sin Rot, cos Rot) - s e_c, e_c = (cos Tc, -sin Tc)
+                        double sr = Math.Sin(pt.Rot), cr = Math.Cos(pt.Rot);
+                        double det = sr * pt.SinTc + cr * pt.CosTc;
+                        double t = (bx * pt.SinTc + by * pt.CosTc) / det, sc = (sr * by - cr * bx) / det;
+                        tMin = Math.Min(tMin, t);
+                        tMax = Math.Max(tMax, t);
+                        Assert.IsTrue(t >= dMin * (1.0 - 1e-6) && t <= dMax * (1.0 + 1e-6), "poleward offset of P0 " + t / 1000.0 + " km, band " + dMin / 1000.0 + "-" + dMax / 1000.0);
+                        Assert.IsTrue(sc >= -1e-6 * pt.Wc, "the step from P0 goes along -e_c: " + sc);
+                    }
+                    else
+                    {
+                        secondary++;
+                        Assert.AreEqual(0.0, nRaw, 1e-6 * pt.Lc, "secondary wave on the band axis");
+                        Assert.IsTrue(along >= 0.3 * pt.Lc * (1.0 - 1e-6) && along <= 0.5 * pt.Lc * (1.0 + 1e-6), "secondary wave at (0.3-0.5) Lc: " + along / pt.Lc);
+                        double hl = y.Hs * Belts.HighLatitude(b, y.Hs, b.DeclinationLag(tb));
+                        Assert.IsTrue(y.Hs * latB >= hl - 1e-12, "secondary wave poleward of the subtropical highs: " + (latB * 180.0 / Math.PI) + " vs " + (hl * 180.0 / Math.PI));
+                    }
+                }
+            }
+            Console.WriteLine("children over 60 UTs: polar lows " + polar + " (P0 offset " + (tMin / 1000.0).ToString("0.0") + "-" + (tMax / 1000.0).ToString("0.0") + " km body), secondary waves " + secondary);
+            Assert.IsTrue(polar > 0 && secondary > 0, "both child classes occur");
+        }
+
         [TestMethod]
         public void NorwegianAndShapiroKeyserCyclonesRunThroughTheirStages()
         {

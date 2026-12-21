@@ -22,7 +22,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     // round-1 keyframe (its I1 record's rh bytes, 1/255). Operator (the design's): texel-mean rate >= 0.2 mm/h, 60S-60N, area-weighted per
     // band. Also T1-1 (global total cover), the per-band wet share and amount, the parts and the cell overflow. Needs the main checkout's
     // build/WeatherPlayer/p22-batch0*-keys/cover-player.f64, .local/work/s0/p22-1703/packed.npy and .local/work/s0/terrain (Inconclusive
-    // without). Writes .local/work/s0/p22-round2/e2/e2.csv and e2-summary.txt.
+    // without). Writes .local/work/s0/p22-round2/e2/e2.csv and e2-summary.txt (or into P22_E2_OUT).
     [TestClass]
     public class P22RainE2Explore
     {
@@ -222,7 +222,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var d56 = Enumerable.Range(0, Keys).Select(k => bandMmKey[5][k] - bandMmKey[4][k]).ToArray();
             s.AppendLine("Kerbin row: 50-60 minus 40-50 amount " + F(d56.Average(), "0.000") + " mm/day (paired SE " + F(Se(d56, keyUt, day), "0.000") + ")");
             Console.WriteLine(s.ToString());
-            string outDir = Path.Combine(root, ".local", "work", "s0", "p22-round2", "e2");
+            // P22_E2_OUT redirects the output (a later package's before / after runs keep the round-2 record untouched)
+            string outDir = Environment.GetEnvironmentVariable("P22_E2_OUT");
+            if (string.IsNullOrEmpty(outDir)) outDir = Path.Combine(root, ".local", "work", "s0", "p22-round2", "e2");
             Directory.CreateDirectory(outDir);
             File.WriteAllText(Path.Combine(outDir, "e2.csv"), csv.ToString());
             File.WriteAllText(Path.Combine(outDir, "e2-summary.txt"), s.ToString());

@@ -167,9 +167,10 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     float beltW2 = SR_BeltWidth2, subOff = 0.0, subW2 = SR_SubWidth2;
     if (abs(beltLat) < 0.9)
     {
-        float mer = 0.060 * sin(lon + phA.x) + 0.045 * sin(2.0 * lon + phA.y) + 0.032 * sin(3.0 * lon + phA.z) + 0.022 * sin(4.0 * lon + phA.w);
+        // GEN-1 item 4: the 3-degree meander and the 0.8-1.25 width modulation (Belts.At)
+        float mer = 0.0198 * sin(lon + phA.x) + 0.0148 * sin(2.0 * lon + phA.y) + 0.0105 * sin(3.0 * lon + phA.z) + 0.0073 * sin(4.0 * lon + phA.w);
         beltLat -= mer + 0.9 * itczLat * (1.0 - moist);
-        float wmv = clamp(1.0 + 0.40 * sin(3.0 * lon + phC.w) + 0.25 * sin(5.0 * lon + phB.x), 0.55, 1.6);
+        float wmv = clamp(1.0 + 0.154 * sin(3.0 * lon + phC.w) + 0.096 * sin(5.0 * lon + phB.x), 0.8, 1.25);
         beltW2 = SR_BeltWidth2 * wmv * wmv;
     }
     else beltLat = 9.0;
@@ -228,7 +229,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         float envAmp = Jq.z, envRing = Jq.w;
 
         float fade = 1.0 - GD;
-        float clip = RdfSmooth(clipLat - 0.2618, clipLat, hs * lat);
+        float clip = RdfSmooth(clipLat - 0.1745, clipLat, hs * lat);
         float frontsOn = headOnly ? 0.0 : fade * clip;
         float nearOn = frontsOn * min(1.0, wSys);
         // cold-front band
