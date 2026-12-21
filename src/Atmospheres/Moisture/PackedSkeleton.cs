@@ -382,6 +382,13 @@ namespace ReDefinition.Atmospheres.Moisture
             float scl = (float)S.SubtropicalLatDeg * Fm.Deg, itc = (float)S.ItczSeasonFactor * declLag;
             float s0 = Fm.SmoothStep(-scl + shc - hc, -scl + shc + hc, lat), s1 = Fm.SmoothStep(itc - hc, itc + hc, lat);
             float s2 = Fm.SmoothStep(scl + shc - hc, scl + shc + hc, lat);
+            // the masks' guard per cell (Skeleton.MaskScale, D-GF-70), header floats 40-43
+            {
+                int kb = o + RdfPackLayout.MaskKFloat;
+                float mk = Sl[kb] * (1f - s0) + Sl[kb + 1] * (s0 - s1) + Sl[kb + 2] * (s1 - s2) + Sl[kb + 3] * s2;
+                ms *= mk;
+                mb *= mk;
+            }
             float wFront, wBelt;
             if (m == 0)
             {

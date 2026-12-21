@@ -412,7 +412,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 t[i].SinLatT = Math.Sin(la);
                 t[i].CosLatT = Math.Cos(la);
             }
-            var c = new SkeletonSnapshot { Ut = s.Ut, DeclinationLag = s.DeclinationLag, Templates = t, WComp = s.WComp, SubR = s.SubR };
+            var c = new SkeletonSnapshot { Ut = s.Ut, DeclinationLag = s.DeclinationLag, Templates = t, WComp = s.WComp, SubR = s.SubR, MaskK = s.MaskK };
             foreach (SkeletonSystem y in s.Systems)
             {
                 bool moves = y.Kind == SystemKind.MigratoryHigh || y.Kind == SystemKind.TropicalCyclone || y.Kind == SystemKind.Mcs

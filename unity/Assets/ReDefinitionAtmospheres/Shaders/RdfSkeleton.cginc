@@ -7,18 +7,20 @@
 #define RDF_SKELETON_INCLUDED
 
 // ---- RdfPackLayout
-#define RDF_Header 10
+#define RDF_Header 11
 #define RDF_BalanceFloat 24
 #define RDF_BalanceLevelFloats 4
 #define RDF_TemplateStride 10
 #define RDF_HighStride 2
 #define RDF_TcStride 4
 #define RDF_McsStride 3
-#define RDF_TemplateBase 10
-#define RDF_HighBase 490
-#define RDF_TcBase 554
-#define RDF_McsBase 586
-#define RDF_SlotFloat4 970
+#define RDF_TemplateBase 11
+#define RDF_HighBase 491
+#define RDF_TcBase 555
+#define RDF_McsBase 587
+#define RDF_SlotFloat4 971
+// the masks' guard per cell (Skeleton.Balance, D-GF-70): header floats 40-43 = float4 10
+#define RDF_MaskKFloat 40
 #define RDF_SlotCount 544
 // the subtropical renormalisation R_j per cell (Skeleton.Renormalise, GEN-1 item 1): header floats 36-39 = float4 9
 #define RDF_SubRFloat 36
@@ -628,6 +630,13 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
     // the meridional cells (the subtropical renormalisation and the mass balance)
     float4 cw = RdfCellWeights(lat, declLag);
+    // the masks' guard per cell (Skeleton.MaskScale, D-GF-70)
+    {
+        float4 mkq = _RdfSlots[o + RDF_MaskKFloat / 4];
+        float mk = mkq.x * cw.x + mkq.y * cw.y + mkq.z * cw.z + mkq.w * cw.w;
+        ms *= mk;
+        mb *= mk;
+    }
     float wFront, wBelt;
     if (m == 0)
     {

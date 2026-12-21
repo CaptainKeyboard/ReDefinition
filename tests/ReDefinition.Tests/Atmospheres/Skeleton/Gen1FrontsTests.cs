@@ -43,8 +43,12 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     Belts.At(s.Body, lat, lon, snap.Ut, out belt, out sub);
                     CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
                     Assert.IsTrue(mb <= ms + 1e-12, "M_b inside M_s");
-                    msMax = Math.Max(msMax, ms);
                     s.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
+                    // the guarded masks (D-GF-70)
+                    double gk = Skeleton.MaskScale(snap, phi[0], phi[1], phi[2], phi[3]);
+                    ms *= gk;
+                    mb *= gk;
+                    msMax = Math.Max(msMax, ms);
                     double r = 0.0;
                     for (int j = 0; j < nc; j++) r += phi[j] * snap.SubR[j];
                     for (int j = 0; j < nc; j++)
@@ -113,10 +117,12 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             double golden = Math.PI * (3.0 - Math.Sqrt(5.0));
             var o = new SkeletonSample();
             var phi = new double[nc];
+            string only = Environment.GetEnvironmentVariable("GEN1_DIAG_UT");
             foreach (double ut in P19RdfTests.KeyUts(240, 18))
             {
+                if (!string.IsNullOrEmpty(only) && ut != double.Parse(only, System.Globalization.CultureInfo.InvariantCulture)) continue;
                 SkeletonSnapshot snap = s.At(ut);
-                if (snap.WCompClamped == 0) continue;
+                if (snap.WCompClamped == 0 && string.IsNullOrEmpty(only)) continue;
                 s.Balance(snap, 1e6);
                 double[] c = snap.WComp;
                 snap.WComp = null;
@@ -141,8 +147,38 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                         }
                     }
                 }
+                // level 0 term split per cell (D-GF-70 (2)): M_j of each w part, and the line trough's own Ekman share
+                var tm = new double[8, nc];
+                DynamicsReferenceTable T = s.Body.Ref;
+                for (int i = 0; i < n; i++)
+                {
+                    double lat = Math.Asin(1.0 - (2.0 * i + 1.0) / n), lon = golden * i;
+                    lon -= 2.0 * Math.PI * Math.Floor((lon + Math.PI) / (2.0 * Math.PI));
+                    s.Sample(snap, lat, lon, o);
+                    s.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
+                    double lapT = 0.0, gnT = 0.0, sinLat = Math.Sin(lat), cosLat = Math.Cos(lat);
+                    foreach (CycloneTemplate t in snap.Templates)
+                    {
+                        double p, de, dn, lp;
+                        if (!CycloneTemplates.Pressure(t, sinLat, cosLat, lon, 0.0, out p, out de, out dn, out lp, true)) continue;
+                        lapT += lp;
+                        gnT += dn;
+                    }
+                    double fE = TropicalCyclones.CoriolisE(T, lat);
+                    double fCap = 2.0 * T.OmegaE * Math.Sin(T.CoriolisCapDeg * Math.PI / 180.0);
+                    double af = Math.Max(Math.Abs(fE), fCap);
+                    double ek = Math.Sqrt(T.EkmanViscosityE / (2.0 * af));
+                    double dfdy = Math.Abs(fE) > fCap ? 2.0 * T.OmegaE * cosLat * (lat < 0.0 ? -1.0 : 1.0) / (s.Body.RadiusM * s.Body.Sh) : 0.0;
+                    double wEkT = ek * ((lapT / (s.Body.Sh * s.Body.Sh) - 1.5 / af * dfdy * gnT / s.Body.Sh) / (T.AirDensityE * af));
+                    double[] parts = { o.WFrontal[0] / wf, o.WBelts[0] / wf, o.WHighs[0] / wf, o.WTc[0] / wf, o.WMcs[0] / wf, o.WEkman / wf, wEkT, o.WOrographic / wf };
+                    for (int j = 0; j < nc; j++)
+                        for (int q = 0; q < 8; q++) tm[q, j] += phi[j] * parts[q];
+                }
                 snap.WComp = c;
                 var line = new System.Text.StringBuilder("ut " + ut + ":");
+                line.Append(" level-0 M_j per cell (front / belts / highs / tc / mcs / ekman (of it trough) / oro): "
+                            + string.Join(" | ", Enumerable.Range(0, nc).Select(j => string.Join(" ", Enumerable.Range(0, 8).Select(q => tm[q, j].ToString("0.000"))))));
+                line.Append(" MaskK " + (snap.MaskK == null ? "none" : string.Join(" ", snap.MaskK.Select(v => v.ToString("0.000")))) + ";");
                 for (int k = 0; k < 3; k++)
                     for (int j = 0; j < nc; j++)
                         if (c[k * nc + j] < -0.99 * bound)

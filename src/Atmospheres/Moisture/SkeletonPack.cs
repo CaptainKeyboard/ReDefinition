@@ -20,7 +20,9 @@ namespace ReDefinition.Atmospheres.Moisture
     {
         // SubRFloat: the subtropical renormalisation R_j per cell (GEN-1 item 1) in header floats 36-39; a high's R_h in its float 7
         internal const int SubRFloat = 36;
-        internal const int Header = 10, BalanceFloat = 24, BalanceLevelFloats = 4, TemplateStride = 10, HighStride = 2, TcStride = 4, McsStride = 3;
+        // MaskKFloat: the masks' guard per cell (D-GF-70, Skeleton.Balance) in header floats 40-43 (float4 10; the header grew from 10 to 11)
+        internal const int MaskKFloat = 40;
+        internal const int Header = 11, BalanceFloat = 24, BalanceLevelFloats = 4, TemplateStride = 10, HighStride = 2, TcStride = 4, McsStride = 3;
         internal const int TemplateCap = 48, HighCap = 32, TcCap = 8, McsCap = 128;
         internal const int TemplateBase = Header;
         internal const int HighBase = TemplateBase + TemplateCap * TemplateStride;
@@ -135,6 +137,8 @@ namespace ReDefinition.Atmospheres.Moisture
             // the subtropical renormalisation per meridional cell (R_j, Skeleton.Renormalise, GEN-1 item 1), floats 36-39 (float4 9)
             if (s.SubR != null)
                 for (int j = 0; j < SkeletonLayout.BalanceCells; j++) dst[o + RdfPackLayout.SubRFloat + j] = (float)s.SubR[j];
+            // the masks' guard per cell (D-GF-70), 1 without a guard
+            for (int j = 0; j < SkeletonLayout.BalanceCells; j++) dst[o + RdfPackLayout.MaskKFloat + j] = s.MaskK != null ? (float)s.MaskK[j] : 1f;
             for (int k = 0; k < RdfPackLayout.Phases; k++) dst[o + 8 + k] = (float)Belts.Phase(b, k, s.Ut);
             return ok;
         }

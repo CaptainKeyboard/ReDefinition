@@ -204,6 +204,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(CycloneTemplates.WcbCullTaper, def("SK_WcbCullTaper"), 0.0, "cull taper");
             Assert.AreEqual(CycloneTemplates.LineTroughPAmp, def("SK_LineTroughPAmp"), 0.0, "line trough amplitude");
             Assert.AreEqual(RdfPackLayout.SubRFloat, def("RDF_SubRFloat"), 0.0, "R_j header float");
+            Assert.AreEqual(RdfPackLayout.MaskKFloat, def("RDF_MaskKFloat"), 0.0, "guard header float");
+            Assert.IsTrue(RdfPackLayout.MaskKFloat >= RdfPackLayout.SubRFloat + SkeletonLayout.BalanceCells
+                          && RdfPackLayout.MaskKFloat + SkeletonLayout.BalanceCells <= RdfPackLayout.Header * 4, "the guard inside the header");
             Assert.IsTrue(RdfPackLayout.SubRFloat >= RdfPackLayout.BalanceFloat + 3 * RdfPackLayout.BalanceLevelFloats
                           && RdfPackLayout.SubRFloat + SkeletonLayout.BalanceCells <= RdfPackLayout.Header * 4, "R_j inside the free header floats");
             Assert.AreEqual(0.050, DynamicsReferenceTable.Earth.WBandE, 0.0, "WBandE (D-GF-64)");
@@ -215,6 +218,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\(xs,\s*y,.*SK_LineTroughPAmp \* pAmp \* fade"), "line trough call");
                 Assert.IsTrue(code.Contains("SR_WBandE"), "band constant");
                 Assert.IsTrue(code.Contains("RDF_SubRFloat"), "R_j read");
+                Assert.IsTrue(Regex.IsMatch(code, @"_RdfSlots\[o \+ RDF_MaskKFloat / 4\]"), "the masks' guard read (D-GF-70)");
+                Assert.IsTrue(Regex.IsMatch(code, @"ms \*= mk;\s*mb \*= mk;"), "both masks scaled by the guard");
                 // no copy keeps the old unmasked mid / high subsidence line
                 Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? 0\.5 : 1\.0\) \* SR_WSubE"), "unmasked subtropical line left");
                 Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? 0\.5 : 1\.0\) \* SR_WHighE"), "unmasked high line left");

@@ -575,6 +575,30 @@ namespace ReDefinition.Atmospheres.Skeleton
             lap += amp * (tau * (g2 * (ex * ex + ey * ey) + g1 * lapE) + 2.0 * g1 * tau1 * eDotA + g * tau2);
         }
 
+        // the line trough's part of Pressure alone (diagnostics: its Ekman share, D-GF-70 (2))
+        private static bool TroughPressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
+            out double dpdE, out double dpdN, out double lap)
+        {
+            p = dpdE = dpdN = lap = 0.0;
+            double x, y, rho, bf, gamma;
+            Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
+            if (rho > CullRho(s) || s.HeadOnly) return false;
+            double gx = 0.0, gy = 0.0;
+            LineTrough(s, x + shiftM, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref p, ref gx, ref gy, ref lap);
+            if (rho > 1.0)
+            {
+                double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
+                double dRho = gx * sbf + gy * cbf;
+                double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
+                double c = rho / s.RadiusM;
+                double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
+                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
+                dpdE = dRho * sg + tang * cg;
+                dpdN = dRho * cg - tang * sg;
+            }
+            return true;
+        }
+
         // THE ENVELOPE PAIR'S SHAPE at the arc distance rho (body m) from T: (core - EnvRing x ring) x the 3-4 L fade
         internal static double EnvelopeShape(in CycloneTemplate s, double rho)
         {
@@ -652,10 +676,11 @@ namespace ReDefinition.Atmospheres.Skeleton
         // real post-frontal ridge) and the line trough on the band (LineTrough, GEN-1 item 1); shiftM moves the whole pattern WEST by shiftM (body metres, frame x) for the PV-blob flow's westward tilt with height
         // [NEW]. Out: anomaly, gradient (Pa per body metre, east and north) and Laplacian (Pa per body metre^2). Returns false out of reach.
         internal static bool Pressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
-            out double dpdE, out double dpdN, out double lap)
+            out double dpdE, out double dpdN, out double lap, bool troughOnly = false)
         {
             p = dpdE = dpdN = lap = 0.0;
             if (!InReach(s, sinLat, cosLat, lonRad)) return false;
+            if (troughOnly) return TroughPressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap);
             double x, y, rho, bf, gamma;
             Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
             double L = s.L;

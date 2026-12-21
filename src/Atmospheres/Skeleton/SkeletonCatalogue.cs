@@ -48,6 +48,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         // the subtropical subsidence's renormalisation per meridional cell (R_j, Skeleton.Renormalise, GEN-1 item 1): the mid / high levels'
         // sub x (1 - M_s) x (1 + sum_j phi_j R_j) keeps each cell's sub integral; null = no renormalisation
         internal double[] SubR;
+        // the masks' guard per meridional cell (Skeleton.Balance, D-GF-70): M_s and M_b are scaled by sum_j phi_j MaskK_j so that each cell's
+        // masked descent weight stays >= MaskGuardShare of its unmasked one; null = 1
+        internal double[] MaskK;
 
         // cyclones (LC1/LC2 parents, secondary waves, polar lows) of a hemisphere whose window exceeds minWindow (P2 T6 count)
         internal int Cyclones(int hs, double minWindow)

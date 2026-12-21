@@ -416,6 +416,15 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         }
     }
 
+    // the meridional cells and the masks' guard per cell (Skeleton.MaskScale, D-GF-70)
+    float4 cw = RdfCellWeights(lat, declLag);
+    {
+        float4 mkq = _RdfSlots[o + RDF_MaskKFloat / 4];
+        float mk = mkq.x * cw.x + mkq.y * cw.y + mkq.z * cw.z + mkq.w * cw.w;
+        ms *= mk;
+        mb *= mk;
+    }
+
     // ---- anticyclones
     float wHigh[3] = { 0.0, 0.0, 0.0 };
     [loop] for (int ih = 0; ih < nH; ih++)
@@ -576,7 +585,6 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     }
 
     // ---- w per level with the mass balance per meridional cell
-    float4 cw = RdfCellWeights(lat, declLag);
     float4 rj = _RdfSlots[o + RDF_SubRFloat / 4];
     float subR = rj.x * cw.x + rj.y * cw.y + rj.z * cw.z + rj.w * cw.w;
     [unroll] for (int m = 0; m < 3; m++)
