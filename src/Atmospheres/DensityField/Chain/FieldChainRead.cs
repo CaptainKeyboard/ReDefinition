@@ -44,7 +44,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // g_fsLightQuery), and GPF-3's production selection, priority, rings and the l0* region stay on lambda_8 (check F3; ProductionLambda).
         // Both constants live outside the FieldTables hash (namespace DensityField.Chain): a read rule, not a table input.
         internal const float ProductionK = 8f;
-        internal const float ReadK = 2.6f;
+        internal const float ReadK = 8f; // ISOLATION RUN (A off) - was 2.6f
         // MEASUREMENT (D-GF-58, the WeatherPlayer's timing triple k 8 / 4 / 2.6): NaN = ReadK
         internal static float ReadKOverride = float.NaN;
 

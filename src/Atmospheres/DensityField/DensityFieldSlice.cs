@@ -1479,7 +1479,7 @@ namespace ReDefinition.Atmospheres.DensityField
         }
 
         // D-GF-58 B: w1 in units of the band's short wavelength (body m) like FarSoftK: 1.125 x 300 / 64 (w1 300 m where w0 is 64 m)
-        internal const float FarSoftDownK = 5.2734375f;
+        internal const float FarSoftDownK = 1.0e9f; // ISOLATION RUN (B off) - was 5.2734375f
 
         // MEASUREMENT (FS15): false = the FS14 read (no GPU twin)
         internal static bool FarSoftOn = true;
