@@ -318,39 +318,140 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void RunWarpTier(TimeRecord t)
         {
-            if (warpTierFailed) return;
+            if (warpTierFailed || warpTier == null) return;
             try
             {
-                if (warpTier == null)
-                {
-                    if (t.RateClass != RateClass.W || regimeCompute == null || generatorBody == null) return;
-                    warpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator, false);
-                    warpTier.Gpu.Forces = generator.Forces;
-                    SayWarpTier("started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
-                }
                 warpTier.MinStateRealS = WarpStateMinRealS;
                 // D-GF-49: the tier's slice is the W weather's source: booked in the pot inside B less the chain's reserve (check F4: no
-                // borrowing ahead)
-                warpTier.Frame(t, pot.Left() >= warpTier.SliceMs);
+                // borrowing ahead); A3 H5: a state's upload (slot, heads, cell list) booked the same way, by its bytes
+                warpTier.Frame(t, pot.Left() >= warpTier.SliceMs, pot.Left());
                 if (warpTier.DispatchedSlice) pot.TrySpend(warpTier.SliceMs);
+                if (warpTier.UploadedState) pot.TrySpend(warpTier.UploadMsLast);
                 if (warpTier.HeldSlice) WarpTierSlicesHeld++;
+                if (warpTier.HeldUpload) WarpTierUploadsHeld++;
                 WarpTierStates = warpTier.Frames;
                 WarpTierStrideS = warpTier.Plan.StrideS;
             }
             catch (Exception e)
             {
-                warpTierFailed = true;
+                FailWarpTier(e);
+            }
+        }
+
+        private void FailWarpTier(Exception e)
+        {
+            warpTierFailed = true;
+            try
+            {
+                if (warpTier != null) warpTier.Dispose();
+            }
+            catch (Exception)
+            {
+                // the tier's release failed as well; the status below names the first failure
+            }
+            warpTier = null;
+            DropPendingWarpTier();
+            Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
+            SayWarpTier("FAILED (off until the host is switched on again): " + inner.GetType().Name + ": " + inner.Message);
+        }
+
+        // A3 H1 THE WARP TIER'S STAGED START (D-GF-54 / GF-BIND, rev 4 B8; field-host audit 2026-12-21 #1: the tier was built in ONE main-
+        // thread frame the first time I12 named class W - the worker's Skeleton, its threads, the slot / heads / 3 MB lat/lon upload, the
+        // held states' buffers - neither staged nor booked). Now as the generator's start: at the first frame I12 names W the CPU part (the
+        // worker's Skeleton, the tier grid's lat/lon table) on a pool thread; then the constructor (no GPU object, no upload; StartSteps
+        // "warp_tier.construct", off the frame's headroom like the generator's) and its staged steps (StartSteps "warp_tier.*") within the
+        // frame's start budget, called in Tick before the producers like the other starts; the tier is used once its start is done
+        // (until then the field reads no tier bracket, as before the tier existed). Rows: WarpTierStartS (from W named to the tier done),
+        // ClassWatch (the worst frame of a class change)
+        private System.Threading.Tasks.Task<ReDefinition.Atmospheres.Skeleton.Skeleton> warpTierPrep;
+        private WarpTierHost pendingWarpTier;
+        private StagedStart warpTierStart;
+        private double warpTierStartS0 = double.NaN;
+        internal static double WarpTierStartS { get; private set; } = double.NaN;
+        internal static long WarpTierUploadsHeld { get; private set; }
+
+        private void RunWarpTierStart()
+        {
+            if (warpTier != null || warpTierFailed || generator == null || !TimeService.Running) return;
+            try
+            {
+                if (warpTierStart != null)
+                {
+                    RunStart(warpTierStart);
+                    if (!warpTierStart.Done) return;
+                    warpTier = pendingWarpTier;
+                    pendingWarpTier = null;
+                    warpTierStart = null;
+                    warpTier.Gpu.Forces = generator.Forces;
+                    WarpTierStartS = PotClockS() - warpTierStartS0;
+                    SayWarpTier("started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
+                    return;
+                }
+                if (warpTierPrep == null)
+                {
+                    if (TimeService.Current.RateClass != RateClass.W || regimeCompute == null || generatorBody == null) return;
+                    SkeletonBody body = generatorBody;
+                    const int n = WarpTierGrid.DefaultN;
+                    warpTierStartS0 = PotClockS();
+                    warpTierPrep = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        WarpTierGrid.LatLonTable(n);
+                        return new ReDefinition.Atmospheres.Skeleton.Skeleton(body);
+                    });
+                    SayWarpTier("starting (its CPU part on a pool thread)");
+                    return;
+                }
+                if (!warpTierPrep.IsCompleted) return;
+                // GF-BUGS-4 check F8: the constructor is start work too; not in a tick whose start budget another start already spent
+                if (startRanThisTick && pot.StartBudgetMs(StartFloorMs()) <= 0.0) return;
+                System.Threading.Tasks.Task<ReDefinition.Atmospheres.Skeleton.Skeleton> prep = warpTierPrep;
+                warpTierPrep = null;
+                ReDefinition.Atmospheres.Skeleton.Skeleton sk = prep.Result;
+                var start = new StagedStart();
+                long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                pendingWarpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator, false,
+                    sk, (nm, a, mb) => start.Add(nm, a, mb));
+                double constructMs = (System.Diagnostics.Stopwatch.GetTimestamp() - c0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                StartSteps.Record("warp_tier.construct", constructMs);
+                NoteStartMs(constructMs);
+                startRanThisTick = true;
+                warpTierStart = start;
+                SayWarpTier("starting (" + start.Count + " staged steps)");
+            }
+            catch (Exception e)
+            {
+                FailWarpTier(e);
+            }
+        }
+
+        // a warp tier start in progress released with what its steps made
+        private void DropPendingWarpTier()
+        {
+            if (pendingWarpTier != null)
+            {
                 try
                 {
-                    if (warpTier != null) warpTier.Dispose();
+                    pendingWarpTier.Dispose();
                 }
                 catch (Exception)
                 {
-                    // the tier's release failed as well; the status below names the first failure
+                    // a half-made tier's release failed; nothing of it is used
                 }
-                warpTier = null;
-                SayWarpTier("FAILED (off until the host is switched on again): " + e.GetType().Name + ": " + e.Message);
             }
+            pendingWarpTier = null;
+            warpTierStart = null;
+            warpTierPrep = null;
+            warpTierStartS0 = double.NaN;
+        }
+
+        // A3 H1 THE WORST FRAME OF A WARP-CLASS CHANGE (rev 4 B8 rows): every running host frame's I12 class, the frame that just ended and
+        // the host's tick (ClassChangeWatch; the probe's warp pass reads it per rate, HostOffCheck over the host time)
+        internal static readonly ClassChangeWatch ClassWatch = new ClassChangeWatch();
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void NoteClassFrame(double tickMs)
+        {
+            if (TimeService.Running) ClassWatch.Frame(TimeService.Current.RateClass, Time.unscaledDeltaTime * 1000.0, tickMs);
         }
 
         private static void SayWarpTier(string status)
@@ -520,6 +621,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static long GeneratorStepsDeferred { get; private set; }
         internal static long WarpTierSlicesHeld { get; private set; }
         internal static long ChainMixesHeld { get; private set; }
+        // A3 H5: the bake's copies (mips, lift level copies) booked with their bands since the game started (estimated GPU ms)
+        internal static double ChainCopyMsTotal { get; private set; }
+        // A3 H3: chains / terrain chains whose render textures were lost (each started again through its staged path)
+        internal static int ChainTargetLosses { get; private set; }
+        internal static int TerrainTargetLosses { get; private set; }
         internal static double PotClockS() { return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency; }
         internal static long GeneratorUrgentDispatches { get; private set; }
         internal static long GeneratorDeferredFrames { get; private set; }
@@ -682,6 +788,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             try
             {
+                // A3 H3 (rev 4 C.1: RenderTexture loss is a non-initial event): a chain whose targets (the three sets, the shown pair, the
+                // lift copy) lost their GPU side is released with its terrain chain and started again through its staged start (chainTried
+                // cleared: the next tick makes it; the terrain chain follows it as at a bind); no weather is drawn until its first bake
+                if (chain.Gpu.TargetsLost())
+                {
+                    ChainTargetLosses++;
+                    StopChain();
+                    SayChain("render textures lost: starting again (staged)");
+                    return;
+                }
                 TimeRecord t = TimeService.Current;
                 // D-GF-49: what the pot has left for the chain (with the reserve the frame kept for it); its bake bands and mix are booked
                 // after Run (estimates; the MinRows band and the first mix after a swap are the named exceptions)
@@ -718,6 +834,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 bool mixAllowed = budget >= chain.MixMs;
                 chain.Run(mixAllowed);
                 pot.Charge(chain.SpentMsLastRun);
+                ChainCopyMsTotal += chain.CopyMsLastRun;
                 ChainMixesHeld = chain.MixesHeld;
                 chainSpentLastMs = chain.SpentMsLastRun;
                 if (chain.Gpu.Swaps != swaps0)
@@ -803,6 +920,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void RunTerrainChain()
         {
             if (chain == null || field == null) return;
+            // A3 H3 (rev 4 C.1): a bound terrain chain that lost its render texture is released and built again through its staged upload
+            // (the next ticks: worker build, StageTerrain, BindTerrainChain); the chain's lift pass stops at once (no bake reads the lost
+            // texture; the bake in progress is dropped) and the field draws flat until the new one is bound
+            RenderTexture terrainRt = terrainTex as RenderTexture;
+            if (!ReferenceEquals(terrainRt, null) && FieldChainGpu.Lost(terrainRt))
+            {
+                TerrainTargetLosses++;
+                chain.Gpu.SetTerrain(null, null);
+                chain.Reset();
+                StopTerrainChain();
+                TerrainChainStatus = "render texture lost: building again (staged)";
+                return;
+            }
             // a staged upload pending (RunTerrainStart): no new build; the flat field until it is bound
             if (terrainTex == null && terrainBuild == null && terrainStart == null && !terrainFailed)
             {
@@ -1028,6 +1158,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 SayWarpTier("off");
             }
             warpTier = null;
+            // A3 H1: a tier start in progress is released with what its steps made
+            DropPendingWarpTier();
             warpTierFailed = false;
             ChainReadsWarpTier = false;
             ChainShowsWarpTier = false;
@@ -1717,6 +1849,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF-BUGS-4 rebind fix: the terrain chain's staged upload, a start like the others
                 RunTerrainStart();
                 double tChainStart = tickWatch.Elapsed.TotalMilliseconds;
+                // A3 H1: the warp tier's staged start, a start like the others (before the producers; in the generator's part)
+                RunWarpTierStart();
                 RunGenerator();
                 double tGen = tickWatch.Elapsed.TotalMilliseconds;
                 RunChart();
@@ -1744,6 +1878,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 TickMsTotal += ms;
                 TickFrames++;
                 if (ms > TickMsMax) TickMsMax = ms;
+                NoteClassFrame(ms);
             }
         }
 

@@ -373,6 +373,68 @@ namespace ReDefinition.Atmospheres.TimeBase
         }
     }
 
+    // A3 H1 THE WORST FRAME OF A WARP-CLASS CHANGE (engine-free; rev 4 B8 rows "fps p99 and min in every window after ... class change";
+    // field-host audit 2026-12-21 #1: the warp tier's start at the first class W had no row). Per running host frame: the I12 class, the
+    // real ms of the frame that just ended and the host tick's ms. A class change opens a window: the change's tick and the Window - 1
+    // ticks after it (tick ms), and the Window frames that end after the change (frame ms; the change tick's own frame is read one tick
+    // later). Rows since ResetRows (the probe's warp pass, per rate): changes, changes into W, the worst frame / tick ms in any window, the
+    // worst frame of windows into W; FrameMaxMsAll over the host's life; Last the last change ("R0 -> W").
+    internal sealed class ClassChangeWatch
+    {
+        internal const int Window = BackgroundGpuPot.Window;
+
+        private bool have, toW;
+        private RateClass last;
+        private int frameLeft, tickLeft;
+
+        internal int Changes { get; private set; }
+        internal int ChangesToW { get; private set; }
+        internal double FrameMaxMs { get; private set; } = double.NaN;
+        internal double TickMaxMs { get; private set; } = double.NaN;
+        internal double ToWFrameMaxMs { get; private set; } = double.NaN;
+        internal double FrameMaxMsAll { get; private set; } = double.NaN;
+        internal string Last { get; private set; } = "";
+
+        internal void ResetRows()
+        {
+            Changes = ChangesToW = 0;
+            FrameMaxMs = TickMaxMs = ToWFrameMaxMs = double.NaN;
+        }
+
+        private static double Max(double a, double b) { return double.IsNaN(a) ? b : Math.Max(a, b); }
+
+        internal void Frame(RateClass cls, double lastFrameMs, double tickMs)
+        {
+            // the frame that just ended (it ran the tick before this one)
+            if (frameLeft > 0)
+            {
+                frameLeft--;
+                if (lastFrameMs >= 0.0 && !double.IsInfinity(lastFrameMs))
+                {
+                    FrameMaxMs = Max(FrameMaxMs, lastFrameMs);
+                    FrameMaxMsAll = Max(FrameMaxMsAll, lastFrameMs);
+                    if (toW) ToWFrameMaxMs = Max(ToWFrameMaxMs, lastFrameMs);
+                }
+            }
+            if (have && cls != last)
+            {
+                Changes++;
+                toW = cls == RateClass.W;
+                if (toW) ChangesToW++;
+                Last = last + " -> " + cls;
+                frameLeft = Window;
+                tickLeft = Window;
+            }
+            have = true;
+            last = cls;
+            if (tickLeft > 0)
+            {
+                tickLeft--;
+                if (tickMs >= 0.0) TickMaxMs = Max(TickMaxMs, tickMs);
+            }
+        }
+    }
+
     internal struct PotWindow
     {
         // FirstLoadFrames: frames of an open first load (H2); FirstLoadGuardFrames: of them under the guard (0 by construction)

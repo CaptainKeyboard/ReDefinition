@@ -24,6 +24,12 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // reads + 2 writes = 48 B, at ~600 GB/s: 0.065 ms at N 256) until the parity scene measures it; taken off the bake's budget
         internal const double MixMsEstimate = 0.065;
 
+        // [CLAUDE] A3 H5: the GPU bandwidth MixMsEstimate assumes (~600 GB/s), for the bake's copies (mips, lift level copies) booked with
+        // their band (FieldChainGpu.NextStepCopyBytes); like the mix an estimate until a GPU timestamp measures it (S0Probe chain.mix_gpu)
+        internal const double GpuBytesPerMs = 6e8;
+
+        internal static double GpuMs(long bytes) { return bytes / GpuBytesPerMs; }
+
         // GPF-1-ITEM1-CHECK F2: the estimate scales with the texels (N^2): ~0.26 ms at N 512
         internal double MixMs { get { double k = Gpu.N / 256.0; return MixMsEstimate * k * k; } }
         // [CLAUDE] frames between a bake's last band and its swap (the lift readback's latency)
@@ -115,6 +121,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // GF-BUGS-4 check F1: the last Run held a weight-only mix back (the host sizes the chain's reserve from what it needed, not only from
         // what it got: a starved chain would else shrink its own reserve)
         internal bool MixHeldLastRun { get; private set; }
+        // A3 H5: the estimated GPU ms of the bake's copies in the last Run (part of SpentMsLastRun; the host's row sums them)
+        internal double CopyMsLastRun { get; private set; }
         private int mixedSwaps = -1;
 
         // The bake's bands within the budget, the swap when the clock allows it, the shown pair's mix. mixAllowed false (D-GF-49: the pot has
@@ -123,17 +131,26 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal void Run(bool mixAllowed = true)
         {
             SpentMsLastRun = 0.0;
+            CopyMsLastRun = 0.0;
             MixedLastRun = false;
             MixHeldLastRun = false;
             if (Gpu.Baking)
             {
                 int rows = RowsFor(budgetMs), n = DispatchesFor(budgetMs);
+                double room = Math.Max(0.0, budgetMs - MixMs);
                 for (int k = 0; k < n && Gpu.Baking; k++)
                 {
+                    // A3 H5: a band is booked with the copies it records (the mips after the last bake band, a lift level's copy); a further
+                    // band whose dispatch and copies would go beyond the budget less the mix waits for the next frame (the first band runs as
+                    // before: the MinRows exception)
+                    double dispatchMs = Math.Min(rows, Gpu.Size) * (double)Gpu.Size * NsPerTexel * 1e-6;
+                    double copyMs = GpuMs(Gpu.NextStepCopyBytes(rows));
+                    if (k > 0 && SpentMsLastRun + dispatchMs + copyMs > room + 1e-12) break;
                     if (!Gpu.Step(rows)) break;
                     Dispatches++;
-                    LastDispatchMs = Math.Min(rows, Gpu.Size) * (double)Gpu.Size * NsPerTexel * 1e-6;
-                    SpentMsLastRun += LastDispatchMs;
+                    LastDispatchMs = dispatchMs;
+                    SpentMsLastRun += dispatchMs + copyMs;
+                    CopyMsLastRun += copyMs;
                 }
             }
             if (Gpu.Done && Clock.CanSwap(Gpu.BakeUt))

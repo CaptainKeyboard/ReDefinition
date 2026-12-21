@@ -52,6 +52,25 @@ namespace ReDefinition.Atmospheres
             SetPotIdle(false);
         }
 
+        // A3 H5 THE CHAIN MIX'S GPU ROWS over windows: the frames with a timed mix (G0GpuSample.ChainMixMs between FieldChainGpu.MixMark's
+        // markers), their median, p95 and max (ms), and the estimate the host books (FieldChainFeed.MixMs at the shown chain's N)
+        private void MixRows(string q, List<G0Window> windows)
+        {
+            var ms = new List<double>();
+            foreach (G0Window w in windows)
+                foreach (G0GpuSample g in w.Gpu)
+                    if (!double.IsNaN(g.ChainMixMs) && g.ChainMixMs >= 0.0)
+                        ms.Add(g.ChainMixMs);
+            ms.Sort();
+            int n = ms.Count;
+            Emit(q + "chain.mix_gpu_frames", n);
+            Emit(q + "chain.mix_gpu_ms_p50", n > 0 ? ms[(n - 1) / 2] : double.NaN);
+            Emit(q + "chain.mix_gpu_ms_p95", n > 0 ? ms[System.Math.Min(n - 1, System.Math.Max(0, (int)System.Math.Ceiling(0.95 * n) - 1))] : double.NaN);
+            Emit(q + "chain.mix_gpu_ms_max", n > 0 ? ms[n - 1] : double.NaN);
+            int cn = S0FieldHost.ShownChainN;
+            Emit(q + "chain.mix_ms_est", cn > 0 ? FieldChainFeed.MixMsEstimate * (cn / 256.0) * (cn / 256.0) : double.NaN);
+        }
+
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
         // timeWarpAltitudeLimits, x 1.1), the field drawing; per rails rate of the cell (S0Cell.Rates: k20m every class, k20b S0Cells.GateWarpRates) a ramp wait and a WarpWindowSeconds window:
         // fps, frame tail (1 % low, p99), the generator's worker CPU per frame (its summed ms over the window / the frames) and the chain's
@@ -111,6 +130,8 @@ namespace ReDefinition.Atmospheres
                     int idx = System.Math.Min(RateIndex(tw.warpRates, (float)rate), v != null ? tw.GetMaxRateForAltitude(v.altitude, body) : 0);
                     // GF-PKG-4 code check F5: the rate set is the probe's own work (lead mark, cleared once the rate is reached)
                     foreach (ProbeWait w in BeginProbeWork()) yield return w;
+                    // A3 H1: the class changes of this rate's ramp and window (the warp tier's start at the first W among them)
+                    S0FieldHost.ClassWatch.ResetRows();
                     TimeWarp.SetRate(idx, true, false);
                     foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 6.0)) yield return w;
                     MarkProbeWork(false);
@@ -165,6 +186,21 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "warp_tier.stride_s", S0FieldHost.WarpTierStrideS);
                     Emit(q + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
                     Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
+                    // A3 H1 (rev 4 B8): the worst frame after a class change in this rate's ramp and window (Window frames from each
+                    // change; record rows, no bar here: the 50 fps floor is the gate), the tier's staged start (seconds from W named to
+                    // done; its steps in host_tick_start_*.warp_tier*) and the state uploads held for room (A3 H5)
+                    TimeBase.ClassChangeWatch cw = S0FieldHost.ClassWatch;
+                    Emit(q + "class_change.count", cw.Changes);
+                    Emit(q + "class_change.to_w", cw.ChangesToW);
+                    Emit(q + "class_change.frame_ms_max", cw.FrameMaxMs);
+                    Emit(q + "class_change.tick_ms_max", cw.TickMaxMs);
+                    Emit(q + "class_change.to_w_frame_ms_max", cw.ToWFrameMaxMs);
+                    Row(q + "class_change.last", cw.Last ?? "");
+                    Emit(q + "warp_tier.start_s", S0FieldHost.WarpTierStartS);
+                    Emit(q + "warp_tier.uploads_held", S0FieldHost.WarpTierUploadsHeld);
+                    // A3 H5 (rev 4 D.3 / H): the chain mix's GPU time per mixed frame in this window (proxy timestamps; the estimate
+                    // FieldChainFeed.MixMs sizes the chain's reserve and the warp limits and stays until a decision on these numbers)
+                    MixRows(q, list);
                     // GPF-1 Done VRAM row with the tier bound (from 1 000x, class W)
                     VramRows(q);
                     // GF-PKG-3 item 3 (k20b 20261219-035147: every x<rate> and _midblend picture showed only sky): the pictures from the

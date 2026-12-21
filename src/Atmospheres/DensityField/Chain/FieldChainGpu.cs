@@ -151,6 +151,20 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal RenderTexture NewerCover { get { return newer >= 0 ? cover[newer] : null; } }
         internal RenderTexture NewerHeight { get { return newer >= 0 ? height[newer] : null; } }
 
+        // A3 H3 (rev 4 C.1 "RenderTexture loss", a non-initial event): whether a made target lost its GPU side (a device reset or a mode
+        // change releases render textures; their contents are gone even where Unity creates them again on the next use). The host checks
+        // it every frame and starts the chain anew through its staged start
+        internal bool TargetsLost()
+        {
+            for (int k = 0; k < 3; k++)
+                if (Lost(cover[k]) || Lost(height[k]) || Lost(lift[k]))
+                    return true;
+            return Lost(coverShown) || Lost(heightShown) || Lost(liftPrev);
+        }
+
+        // a made target that is gone (destroyed: Unity's null) or released
+        internal static bool Lost(RenderTexture t) { return !ReferenceEquals(t, null) && (t == null || !t.IsCreated()); }
+
         // 8 RGBAHalf (three sets' cover / height, the shown pair) + 4 RGHalf (three lifts, the level copy), with their mips
         internal long Bytes { get { return 8L * 6 * Size * Size * 8 * 4 / 3 + 4L * 6 * Size * Size * 4 * 4 / 3; } }
 
@@ -227,6 +241,54 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             }
             return steps + 1;
         }
+
+        // A3 H5 (rev 4 B2: every producer in the pot) THE COPIES A BAKE STEP RECORDS BESIDES ITS DISPATCH (GPU bytes; the feed books them):
+        // the back set's GenerateMips of cover and height after the last bake band (per array and level l >= 1 the parent's four texels
+        // read and one written: 6 x (Size >> l)^2 x 8 B x 5) and, per lift level, the CopyTexture into the level copy (6 x (Size >> l)^2 x
+        // 4 B read and written)
+        internal static long MipBytes(int size)
+        {
+            long b = 0;
+            for (int l = 1; l < FieldChainBake.Levels; l++)
+            {
+                long s = Math.Max(1, size >> l);
+                b += Slices * s * s * 8L * 5L;
+            }
+            return 2L * b;
+        }
+
+        internal static long LiftCopyBytes(int size, int level)
+        {
+            long s = Math.Max(1, size >> level);
+            return 2L * Slices * s * s * 4L;
+        }
+
+        // the copy bytes the next Step(maxRows) records (0: its band ends neither the bake's faces nor a lift level, or no dispatch)
+        internal long NextStepCopyBytes(int maxRows = int.MaxValue)
+        {
+            return StepCopyBytes(Size, maxRows, bakeSlice, bakeRow, liftLevel, liftSlice, liftRow);
+        }
+
+        // engine-free: Step's band rule (the same rows) at a position of the bake
+        internal static long StepCopyBytes(int size, int maxRows, int bakeSlice, int bakeRow, int liftLevel, int liftSlice, int liftRow)
+        {
+            if (bakeSlice < 0 || (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels)) return 0L;
+            long want = Math.Max(Group, ((long)Math.Max(maxRows, 1) + Group - 1) / Group * Group);
+            if (bakeSlice < Slices)
+            {
+                long rows = Math.Min(want, size - bakeRow);
+                return bakeSlice == Slices - 1 && bakeRow + rows >= size ? MipBytes(size) : 0L;
+            }
+            int s = size >> liftLevel;
+            long wantL = Math.Max(Group, (long)(want / LiftCostRatio) / Group * Group);
+            long rowsL = Math.Min(wantL, s - liftRow);
+            return liftSlice == Slices - 1 && liftRow + rowsL >= s ? LiftCopyBytes(size, liftLevel) : 0L;
+        }
+
+        // A3 H5 THE MIX'S GPU TIMESTAMPS (rev 4 D.3 / H: the 0.26 ms mix estimate sizes the chain's reserve and the warp limits, never measured
+        // in the game): the test DLL's probe sets MixMark (G0Sampler's proxy markers; false before the mix's dispatches, true after); null (the
+        // default) records nothing
+        internal static Action<CommandBuffer, bool> MixMark;
 
         // ONE dispatch of the bake: at most maxRows rows (rounded up to the group height) of the current face (int.MaxValue: the rest of the
         // face); the last bake band generates the back set's mips; then the lift pass's bands (with a terrain chain), the readback; then
@@ -395,6 +457,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Mixes++;
             MixW = w;
             mixCb.Clear();
+            Action<CommandBuffer, bool> mark = MixMark;
+            if (mark != null) mark(mixCb, false);
             mixCb.SetComputeVectorParam(cs, IdMixW, new Vector4((float)w, 0f, 0f, 0f));
             mixCb.SetComputeTextureParam(cs, mixKernel, IdMixCoverO, cover[older]);
             mixCb.SetComputeTextureParam(cs, mixKernel, IdMixHeightO, height[older]);
@@ -410,6 +474,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 mixCb.SetComputeTextureParam(cs, mixKernel, IdMixHeight, heightShown, l);
                 mixCb.DispatchCompute(cs, mixKernel, (s + Group - 1) / Group, (s + Group - 1) / Group, Slices);
             }
+            if (mark != null) mark(mixCb, true);
             Graphics.ExecuteCommandBuffer(mixCb);
         }
 

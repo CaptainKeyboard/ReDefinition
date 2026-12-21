@@ -27,6 +27,8 @@ namespace ReDefinition.Atmospheres
         // without segment markers.
         internal double[] Segments;
         internal double SegmentSpanMs;
+        // A3 H5: the weather chain's mix between its two markers (FieldChainGpu.MixMark); NaN in a frame without a mix
+        internal double ChainMixMs;
     }
 
     // The samples of one window.
@@ -130,6 +132,8 @@ namespace ReDefinition.Atmospheres
         internal const int PresentId = 1;
         internal const int FrameBeginId = 900001, DummyBeginId = 900002, DummyEndId = 900003, PairBeginId = 900004, PairEndId = 900005;
         internal const int BracketBeginId = 900006, BracketEndId = 900007;
+        // A3 H5: the weather chain's mix (FieldChainGpu.MixMark: before its dispatches, after them)
+        internal const int ChainMixBeginId = 900008, ChainMixEndId = 900009;
         // S0 P08: the segment markers of a pass (FieldHostRenderer.SegmentMark: index 0 before the first pass, i after pass i), at 900100 + i.
         internal const int SegmentBaseId = 900100, SegmentSlots = 16;
         private const int Capacity = 4096;
@@ -487,7 +491,8 @@ namespace ReDefinition.Atmospheres
                 PairMs = Between(count, PairBeginId, PairEndId),
                 BracketMs = Between(count, BracketBeginId, BracketEndId),
                 Segments = seg,
-                SegmentSpanMs = span
+                SegmentSpanMs = span,
+                ChainMixMs = Between(count, ChainMixBeginId, ChainMixEndId)
             });
         }
 
@@ -519,6 +524,12 @@ namespace ReDefinition.Atmospheres
         internal void MarkSegment(CommandBuffer buffer, int k)
         {
             if (markerFunc != IntPtr.Zero && k >= 0 && k < SegmentSlots) buffer.IssuePluginEvent(markerFunc, SegmentBaseId + k);
+        }
+
+        // A3 H5: the weather chain mix's markers (FieldChainGpu.MixMark; end false before its dispatches, true after); nothing without the proxy
+        internal void MarkChainMix(CommandBuffer buffer, bool end)
+        {
+            if (markerFunc != IntPtr.Zero) buffer.IssuePluginEvent(markerFunc, end ? ChainMixEndId : ChainMixBeginId);
         }
 
         // The milliseconds from the first marker of id a to the first marker of id b after it, in the frame read; NaN where one is missing.

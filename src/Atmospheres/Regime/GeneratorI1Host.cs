@@ -254,7 +254,8 @@ namespace ReDefinition.Atmospheres.Regime
             if (Rdf.LastStep.Kind != RdfGridStepKind.None)
             {
                 LastDispatch = 1;
-                return Rdf.Sequencer.EstimateMs(Rdf.LastStep);
+                // A3 H5: with the raster pack's upload (RdfGridHostCore.StepMs; Next deferred the step on the same sum)
+                return Rdf.Core.StepMs(Rdf.LastStep);
             }
             if (Rdf.LastStepDeferred)
             {
@@ -264,6 +265,12 @@ namespace ReDefinition.Atmospheres.Regime
             if (!rdfDone) return -1.0;
             // the regime pass of this keyframe
             Regime.Sequence.Begin(w.KeyUt, w.Buffer);
+            // A3 H5 (rev 4 B2: every producer in the pot): the keyframe's two uploads before its regime pass (the alive cell list, the
+            // snapshot's slot; main-thread SetData) are booked by their bytes at the measured upload rate (CellsUploadMs, PackUploadMs) with
+            // the step: each part (cells, pack, slice) runs only while the ms so far plus its own fit maxMs; a part that does not fit waits
+            // for the next step (the step returns what it did; held back with nothing done: deferred). maxMs infinite (the players): all
+            // three in one step as before
+            double ms = 0.0;
             if (!Regime.Sequence.CellsUploaded)
             {
                 if (!KeyCellsReady(w.KeyUt))
@@ -283,26 +290,41 @@ namespace ReDefinition.Atmospheres.Regime
                     }
                     return -1.0;
                 }
+                double cellsMs = CellsUploadMs(cells);
+                if (cellsMs > maxMs)
+                {
+                    deferred = true;
+                    return -1.0;
+                }
                 Regime.UploadCells(cells);
+                ms += cellsMs;
             }
             if (!Regime.Sequence.PackUploaded)
             {
                 if (!Rdf.Core.KeyPackReady(w.KeyUt))
                 {
                     KeyPackWaits++;
-                    return -1.0;
+                    return ms > 0.0 ? ms : -1.0;
                 }
                 if (!Rdf.Core.KeyPackFits)
                 {
                     // never a truncated snapshot: the keyframe is not made Ready (the plan holds the last ready bracket, P20A-CHECK C5c)
                     KeyPackOverflows++;
+                    return ms > 0.0 ? ms : -1.0;
+                }
+                if (ms + PackUploadMs > maxMs)
+                {
+                    if (ms > 0.0) return ms;
+                    deferred = true;
                     return -1.0;
                 }
                 Regime.UploadPack(Rdf.Core.KeyPackFloats);
+                ms += PackUploadMs;
             }
             // D-GF-49: a regime slice that does not fit maxMs waits (its uploads above are kept)
-            if (!Regime.Sequence.Complete && RegimeSliceMs > maxMs)
+            if (!Regime.Sequence.Complete && ms + RegimeSliceMs > maxMs)
             {
+                if (ms > 0.0) return ms;
                 deferred = true;
                 return -1.0;
             }
@@ -314,8 +336,13 @@ namespace ReDefinition.Atmospheres.Regime
                 KeyframesReady++;
                 completed = true;
             }
-            return stepped ? RegimeSliceMs : (completed ? 0.0 : -1.0);
+            if (stepped) return ms + RegimeSliceMs;
+            return completed || ms > 0.0 ? ms : -1.0;
         }
+
+        // A3 H5: the estimated ms of a keyframe's cell list upload (CellSteeringPack.UploadBytes) and of its snapshot slot (UploadPack)
+        internal static double CellsUploadMs(CellSteeringPack cells) { return DensityField.Host.StagedStart.UploadMs(cells.UploadBytes); }
+        internal static double PackUploadMs { get { return DensityField.Host.StagedStart.UploadMs(RegimeI1Gpu.PackUploadBytes); } }
 
         // the reader's bracket (both I1 keyframes complete) at weatherUt; I1(buffer) gives the keyframe
         internal bool TryBracket(double weatherUt, out int bufA, out int bufB, out double alpha) { return Plan.TryBracket(weatherUt, out bufA, out bufB, out alpha); }

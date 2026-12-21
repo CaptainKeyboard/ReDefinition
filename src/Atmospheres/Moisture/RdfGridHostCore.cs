@@ -90,7 +90,7 @@ namespace ReDefinition.Atmospheres.Moisture
             Sequencer.RasterStepMaxMs = maxMs;
             if (Sequencer.Complete) return none;
             RdfGridStep s = Sequencer.Next(packReady);
-            if (s.Kind != RdfGridStepKind.None && s.Kind != RdfGridStepKind.WaitPack && Sequencer.EstimateMs(s) > maxMs)
+            if (s.Kind != RdfGridStepKind.None && s.Kind != RdfGridStepKind.WaitPack && StepMs(s) > maxMs)
             {
                 Deferred = true;
                 return none;
@@ -101,6 +101,18 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // the last Next held its step back: it did not fit maxMs
         internal bool Deferred { get; private set; }
+
+        // A3 H5 (rev 4 B2): the raster pack's upload (RdfGridGpu.Upload: the TC records and the stripped slot, SetData on the main thread)
+        // is part of its raster step's cost; booked with the step at the measured upload rate (StagedStart.UploadMs)
+        internal const long PackUploadBytes = ((long)RdfGridRaster.TcFloat4 + RdfPackLayout.SlotFloat4) * 16;
+
+        internal static double UploadMs(RdfGridStep s)
+        {
+            return s.Kind == RdfGridStepKind.Raster && s.UploadPack ? DensityField.Host.StagedStart.UploadMs(PackUploadBytes) : 0.0;
+        }
+
+        // a step's estimate with its upload (the host books this, RdfGridHostCore.Next defers on it)
+        internal double StepMs(RdfGridStep s) { return Sequencer.EstimateMs(s) + UploadMs(s); }
 
         private bool PackReady(long index) { return HavePack(LatticeOfRaster(index)); }
 

@@ -46,6 +46,11 @@ namespace ReDefinition.Atmospheres.Regime
 
         internal bool Fits { get { return ListOverflow == 0 && ItemOverflow == 0; } }
 
+        // A3 H5: the bytes CellSteeringGpu.Upload sends for this pack (its cells, two float4 each, and the used part of the index) and the
+        // most any pack sends (the buffers' capacities: the bound a caller books before it holds the pack)
+        internal long UploadBytes { get { return 2L * Count * 16 + (Tiles + 1L + Items) * 4; } }
+        internal const long MaxUploadBytes = 2L * CellCapacity * 16 + (long)IndexLength * 4;
+
         // an empty pack (no cell steers)
         internal void Clear(double bodyRadiusM, int gridN)
         {
