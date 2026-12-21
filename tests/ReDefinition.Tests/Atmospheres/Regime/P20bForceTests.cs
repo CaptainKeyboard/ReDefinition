@@ -93,12 +93,15 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
 
         // Recover the three fractions from the genus split. Cb suppresses Cu and adds anvil Ci, so recover
         // the low amount before Cu suppression and use the uncontaminated Cc share for the high level.
+        // GEN-1 item 3: Cu = C_s (1 - exp(-x / C_s)) (1 - Cb) saturates, so the closure's cumuliform share x (the part of the low
+        // fraction the forces mix linearly, D-P21D-8) is the law's inverse x = -C_s ln(1 - Cu / ((1 - Cb) C_s)).
         private static double[] States(I1Record record)
         {
             float[] a = record.Amount;
+            double cs = RegimeReference.CuSatCover;
             return new[]
             {
-                a[G.Ns] + a[G.Sc] + a[G.St] + a[G.Cu] / (1.0 - a[G.Cb]),
+                a[G.Ns] + a[G.Sc] + a[G.St] - cs * Math.Log(1.0 - a[G.Cu] / (1.0 - a[G.Cb]) / cs),
                 (double)a[G.Ns] + a[G.As] + a[G.Ac],
                 a[G.Cs] + a[G.Cc] / RegimeReference.CcShare,
                 (double)a[G.Cb],

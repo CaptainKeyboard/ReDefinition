@@ -160,13 +160,26 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             // lidar low is then reported, not fitted.
             Func<double[,], int, int, double> model = (mm, bnd, c) => c == 0 ? mm[bnd, 3] : mm[bnd, c];
             Func<int, int, double> target = (bnd, c) => c == 0 ? P21CCoverExplore.Goccp[bnd, 0] : P21CCoverExplore.Goccp[bnd, c + 1];
+            // GEN-1 item 3 (GENERATOR-DESIGN rev 3 5.3, check F7): P21C_CAL_LOW_TOL > 0 fits the LOW class only to the edge of that tolerance
+            // (the D-P21C-4 DONE criterion +-0.1 per band): the error inside the tolerance counts as 0, so the low threshold departs from W&F's
+            // 0.95 no further than the criterion needs and a trade-band shortfall from the saturated Cu stays visible instead of being filled
+            // by a low threshold. Default 0: the fit of 2026-12-15 (every class to 0.005).
+            string lt = Environment.GetEnvironmentVariable("P21C_CAL_LOW_TOL");
+            double lowTol = string.IsNullOrEmpty(lt) ? 0.0 : double.Parse(lt, CultureInfo.InvariantCulture);
+            Func<double[,], int, int, double> fitErr = (mm, bnd, c) =>
+            {
+                double e = model(mm, bnd, c) - target(bnd, c);
+                if (c != 0 || !(lowTol > 0.0)) return e;
+                return Math.Sign(e) * Math.Max(0.0, Math.Abs(e) - lowTol);
+            };
+            W("low-class tolerance " + F(lowTol));
             double[] B = Enumerable.Repeat(RegimeReference.ClosureB, 3 * Bands).ToArray();
             double[,] M = eval(B);
             for (int it = 0; it < MaxIter; it++)
             {
                 double worst = 0.0;
                 for (int bnd = 0; bnd < Bands; bnd++)
-                    for (int c = 0; c < 3; c++) worst = Math.Max(worst, Math.Abs(model(M, bnd, c) - target(bnd, c)));
+                    for (int c = 0; c < 3; c++) worst = Math.Max(worst, Math.Abs(fitErr(M, bnd, c)));
                 W("iteration " + it + ": largest |lidar mean - GOCCP| " + F(worst) + "; B low " + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[k])))
                   + " | mid " + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[Bands + k]))) + " | high "
                   + string.Join(" ", Enumerable.Range(0, Bands).Select(k => F(B[2 * Bands + k]))));
@@ -182,7 +195,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 for (int bnd = 0; bnd < Bands; bnd++)
                     for (int c = 0; c < 3; c++)
                     {
-                        double err = model(M, bnd, c) - target(bnd, c);
+                        double err = fitErr(M, bnd, c);
                         double step = Math.Max(-StepMax, Math.Min(StepMax, -Damp * err / slope[bnd, c]));
                         B[c * Bands + bnd] = Math.Max(BMin, Math.Min(c == 0 ? BMaxLow : BMaxStratiform, B[c * Bands + bnd] + step));
                     }

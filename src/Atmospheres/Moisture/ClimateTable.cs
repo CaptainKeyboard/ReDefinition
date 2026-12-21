@@ -86,11 +86,16 @@ namespace ReDefinition.Atmospheres.Moisture
         // (with HRW01's mean tau on every upper layer the emulated lidar sees no low cloud under any upper cloud; fitting it forced a total of
         // 0.99 at 40-70 deg). Derivation run 2026-12-15 (p21c/cal_derivation_r7.txt, the script at 01d30cbe with B <= 1.30 low and B <= 1.00
         // mid / high): largest residual 0.028 (14 iterations); the mid and high bounds 1.00 are active at 0-10 deg.
+        // RE-DERIVED 2026-12-21 for GEN-1 item 3 (GENERATOR-DESIGN rev 3 5.3 order: the east-basin dSST, the saturating Cu law and ClosureA
+        // 17.16 in place; the same script, sample and bounds; the traced RH cached per key, genlook/gen1-low/cal/cal_derivation_gen1.txt):
+        // total = GOCCP in every band (judged against the D-P21C-4 DONE criterion +-0.1 per band), largest residual 0.049 (the high class
+        // at 0-10 deg, B at its bound 1.00, and at 80-90); the low threshold at 10-20 deg falls to 0.378 (was 0.828): the saturated Cu no
+        // longer fills the trade band, the fit raises the low closure's fraction there.
         internal static readonly double[] CoverBDerived =
         {
-            0.9395, 0.8283, 0.8110, 0.7695, 0.8710, 0.7881, 0.7315, 0.7415, 0.6408,
-            1.0000, 0.6432, 0.3000, 0.3122, 0.5430, 0.6094, 0.6774, 0.6251, 0.5088,
-            1.0000, 0.5459, 0.3402, 0.5089, 0.7001, 0.8378, 0.9566, 0.7389, 0.3000,
+            0.7595, 0.3778, 0.6737, 0.7716, 0.8718, 0.7888, 0.7293, 0.7349, 0.6329,
+            0.9686, 0.7116, 0.3000, 0.3118, 0.5318, 0.6021, 0.6789, 0.6247, 0.5164,
+            1.0000, 0.5932, 0.3605, 0.5041, 0.6974, 0.8517, 0.9713, 0.7474, 0.3000,
         };
 
         // THE DEEP TRIGGER'S UNRESOLVED SPREAD (P21D, D-P21D-1..3; RegimeDiagnosis.DeepDrive), rows [row x Bands + band]: 0 Oh (class offset of
