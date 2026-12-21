@@ -396,19 +396,19 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Console.WriteLine("tail round floor: " + s.Count + " entries, " + est.ToString("0.00000") + " ms (entries floor 4 500 gave "
                               + (4500 * 32 * RdfGridSequencer.TraceMsPerEntryIteration).ToString("0.000") + " ms)");
             Assert.IsTrue(est <= RdfGridSequencer.MinTraceStepMs + 1e-12 && est >= 0.9 * RdfGridSequencer.MinTraceStepMs);
-            Assert.AreEqual(539, s.Count);
+            Assert.AreEqual(523, s.Count);
             // a B below the floor (here 0.01 ms for the generator): the floor follows it, the step fits, the keyframe moves on
             seq.TraceStepFloorMs = 0.005;
             seq.TraceStepMaxMs = 0.001;
             s = seq.Next(i => true);
-            Assert.AreEqual(107, s.Count);
+            Assert.AreEqual(104, s.Count);
             Assert.IsTrue(seq.EstimateMs(s) <= 0.005 + 1e-12);
             seq.TraceStepFloorMs = 0.0;
             seq.TraceStepMaxMs = 0.0;
             s = seq.Next(i => true);
             Assert.AreEqual(1, s.Count, "at least one entry");
-            // budget 4 (a full round): the floor's entries ~4 317 (D-GF-98's measured trace estimate), near rev 4 B4's 4 500
-            Assert.AreEqual(4317, new RdfGridSequencer(sch).TraceFloorEntries(4));
+            // budget 4 (a full round): the floor's entries ~4 185 (D-GF-98's highest measured trace rate), near rev 4 B4's 4 500
+            Assert.AreEqual(4185, new RdfGridSequencer(sch).TraceFloorEntries(4));
         }
 
         // GF-BUGS-4 check F2: the generator's step limit never caps the spend below B (rev 4 B1 cap 4.0 ms at the smallest steps)
@@ -448,9 +448,9 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.AreEqual(RdfGridSequencer.RasterWorkMs, RdfGridSequencer.RasterMs(12), 1e-12);
             Assert.IsTrue(RdfGridSequencer.RasterMs(13) > RdfGridSequencer.RasterWorkMs);
             for (int n = 1; n < 96; n++) Assert.IsTrue(RdfGridSequencer.RasterMs(n) <= RdfGridSequencer.RasterMs(n + 1));
-            // the step maximum: the least-squares line through the four measured maxima (0.134 + 2.126 x share), each point within 0.02 ms
-            Assert.AreEqual(0.134, RdfGridSequencer.RasterDispatchMaxMs, 1e-3);
-            Assert.AreEqual(2.126, RdfGridSequencer.RasterWorkMaxMs, 1e-3);
+            // the step maximum: the least-squares line through the four measured raster maxima (0.127 + 2.137 x share), each within 0.02 ms
+            Assert.AreEqual(0.127, RdfGridSequencer.RasterDispatchMaxMs, 1e-3);
+            Assert.AreEqual(2.137, RdfGridSequencer.RasterWorkMaxMs, 1e-3);
             int items = RdfRasterRing.Items;
             for (int i = 0; i < RdfGridSequencer.RasterMaxShare.Length; i++)
                 Assert.AreEqual(RdfGridSequencer.RasterMaxMs[i], RdfGridSequencer.RasterDispatchMaxMs + RdfGridSequencer.RasterWorkMaxMs * RdfGridSequencer.RasterMaxShare[i], 0.02);
@@ -466,30 +466,38 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             }
         }
 
-        // D-GF-97 / D-GF-98 ONE STEP RULE ON EVERY PATH (no fixed count): every step is as large as the caller's ms and the 0.5 ms bar allow,
-        // the rest of a raster cut into the fewest equal steps. Players and the initial build (B_init 2.31 ms): the bar decides (6 steps); a
-        // steady frame: what the pot has left; nothing fits below the fixed part (the host defers). The trace slice from its measured maxima.
+        // D-GF-97 / D-GF-98 ONE STEP RULE ON EVERY PATH (no fixed count): every step is as large as the caller's ms and the SIZING TARGET
+        // (the 0.5 ms bar / the measured spread of the repeated maxima, per kind) allow, the rest of a raster cut into the fewest equal steps.
+        // Players and the initial build (B_init 2.31 ms): the target decides (8 steps; the cost is flat to ~12.7); a steady frame: what the
+        // pot has left; nothing fits below the fixed part (the host defers). The trace slice: its mean measured rate within bar / spread.
         [TestMethod]
         public void TheRasterStepFollowsTheBudgetAndTheDispatchBar()
         {
+            Console.WriteLine("raster spread " + RdfGridSequencer.RasterSpread.ToString("0.0000") + ", target " + RdfGridSequencer.RasterStepTargetMs.ToString("0.0000")
+                              + " ms; trace spread " + RdfGridSequencer.TraceSpread.ToString("0.0000") + ", mean rate " + RdfGridSequencer.TraceRateMeanMs.ToString("0.0000e0")
+                              + ", highest " + RdfGridSequencer.TraceMsPerEntryIteration.ToString("0.0000e0"));
+            Assert.AreEqual(0.4803 / 0.3932, RdfGridSequencer.RasterSpread, 1e-9);
+            Assert.AreEqual(0.5 / RdfGridSequencer.RasterSpread, RdfGridSequencer.RasterStepTargetMs, 1e-12);
             int cold = RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity);
-            Assert.AreEqual(cold, RdfGridSequencer.RasterDispatchesWithin(BackgroundGpuPot.InitialCapMs), "the initial build: the bar decides");
-            Assert.AreEqual(6, cold, "6 dispatches of <= 0.5 ms by the measured maxima");
-            Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + cold - 1) / cold) <= RdfGridSequencer.DispatchBarMs);
-            Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + cold - 2) / (cold - 1)) > RdfGridSequencer.DispatchBarMs, "one fewer breaks the bar");
-            // the trace slice: at 4 iterations its maximum at the rate bound (the highest measured rate plus the measured spread) stays within
-            // the bar, one entry more would not; at the highest measured rate alone it keeps ~1.6 % margin
+            Assert.AreEqual(cold, RdfGridSequencer.RasterDispatchesWithin(BackgroundGpuPot.InitialCapMs), "the initial build: the target decides");
+            Assert.AreEqual(8, cold, "8 steps within bar / spread by the measured maxima");
+            Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + cold - 1) / cold) <= RdfGridSequencer.RasterStepTargetMs);
+            Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + cold - 2) / (cold - 1)) > RdfGridSequencer.RasterStepTargetMs, "one fewer breaks the target");
+            Assert.AreEqual(RdfGridSequencer.RasterMs(6), RdfGridSequencer.RasterMs(cold), 1e-12, "8 steps cost what 6 cost (work-bound)");
+            // the trace slice: the mean measured rate at 4 iterations within bar / spread, one entry more would not be; at the highest
+            // measured rate the full slice stays under the bar
             int sl = RdfGridSequencer.DefaultTraceSlice;
-            Assert.IsTrue(sl * 4 * RdfGridSequencer.TraceSliceRateBoundMs <= RdfGridSequencer.DispatchBarMs);
-            Assert.IsTrue((sl + 1) * 4 * RdfGridSequencer.TraceSliceRateBoundMs > RdfGridSequencer.DispatchBarMs);
+            double target = RdfGridSequencer.DispatchBarMs / RdfGridSequencer.TraceSpread;
+            Assert.IsTrue(sl * 4 * RdfGridSequencer.TraceRateMeanMs <= target);
+            Assert.IsTrue((sl + 1) * 4 * RdfGridSequencer.TraceRateMeanMs > target);
             double atHighest = sl * 4 * RdfGridSequencer.TraceMsPerEntryIteration;
             Console.WriteLine("trace slice " + sl + ": " + atHighest.ToString("0.0000") + " ms at the highest measured rate");
-            Assert.IsTrue(atHighest <= 0.4925 && atHighest >= 0.49, "expected max ~0.492 ms");
+            Assert.IsTrue(atHighest < RdfGridSequencer.DispatchBarMs);
             double perRaster = RdfGridSequencer.RasterMs(cold);
             // steady frames: the step shrinks with what is left, the raster takes more dispatches; below the fixed part nothing fits
             Assert.AreEqual(9, RdfGridSequencer.RasterDispatchesWithin(0.375));
             Assert.IsTrue(RdfGridSequencer.RasterDispatchesWithin(0.2) > RdfGridSequencer.RasterDispatchesWithin(0.375));
-            Assert.AreEqual(0, RdfGridSequencer.RasterDispatchesWithin(0.13));
+            Assert.AreEqual(0, RdfGridSequencer.RasterDispatchesWithin(0.12));
             Console.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
                 "dispatches per raster / mean ms per raster: cold {0} / {1:0.000}; B-left 0.375: {2} / {3:0.000}; 0.2: {4} / {5:0.000}; old 24 slices {6:0.000}",
                 cold, perRaster, RdfGridSequencer.RasterDispatchesWithin(0.375), RdfGridSequencer.RasterMs(RdfGridSequencer.RasterDispatchesWithin(0.375)),

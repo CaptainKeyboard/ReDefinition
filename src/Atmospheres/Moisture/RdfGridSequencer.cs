@@ -121,23 +121,50 @@ namespace ReDefinition.Atmospheres.Moisture
         internal const int DefaultIterationBudget = 400000, DefaultMaxIterations = 32;
         // [PLAN P2-v4 8] THE DISPATCH BAR: no generator dispatch above 0.5 ms GPU, cold or steady (the players' i1.gpu.dispatch_max_ms and
         // rdfgrid.gpu.dispatch_max_ms bars); every step's estimate stays within it, whatever the caller's budget. ONE step rule for every
-        // path (D-GF-98 revised: fewer, larger raster steps on a first load bought nothing - 3 steps 2.024 ms, 6 steps 2.013 ms per raster)
+        // path (D-GF-98 revised: fewer, larger raster steps on a first load bought nothing - 3 steps 2.024 ms, 6 steps 2.013 ms per raster).
+        // Steps are SIZED below it by the measured run-to-run spread of their maxima, per kind (RasterStepTargetMs, DefaultTraceSlice)
         internal const double DispatchBarMs = 0.5;
         // GPF-1 item 1 (D-GF-33): a round over the active work list runs in SLICES of at most TraceSlice list entries; the budget per
         // trajectory is IterationBudget / min(active, TraceSlice) (4 at full slices). Measured at 532 512 trajectories (rdf-res-cost,
         // gpf1-512-rdfcost2): one whole-list pass of one iteration per trajectory took up to 1.42 ms (the 192 B state read and written per
         // pass); slices of 100 000 x 4 iterations measured keyframe 160.7 ms (trace 149.8 ms in 576 dispatches, max 0.546 ms;
         // gpf1-512-rdfcost3).
-        // THE SLICE (D-GF-98): a trace slice's maximum per entry-iteration was measured three times on the current kernel (game-like load):
-        //   0.509 ms and 0.5089 ms at 89 285 x 4 (rdf-grid-gates cold, 0ae21b89 / bc21b984) -> 1.4249e-6 (TraceRateLowMs),
-        //   0.5079 ms at 87 706 x 4 (p20b-i1-parity steady, 73bfc0da)                     -> 1.4477e-6 (TraceMsPerEntryIteration, the highest).
-        // The rate is not a constant: between the runs it moved by hi - lo = 2.3e-8 (1.6 %). The slice takes the highest rate PLUS that
-        // measured spread, rate bound 2 hi - lo = 1.4705e-6, so a run as far above the highest as the highest was above the lowest still stays
-        // within the bar: slice = floor(0.5 / (4 x 1.4705e-6)) = 85 002 (expected max 0.492 ms at the highest measured rate)
+        // THE SLICE (D-GF-98, sizing below the bar by the measured spread): the trace dispatch maximum of a full slice (4 iterations) in the
+        // two barred scenes (game-like load), as ms per entry-iteration (the slice changed between the runs), 12 repeats:
+        //   p20b cold / steady:  0ae21b89 (89 285) 0.5079 / 0.5095; bc21b984 (89 285) 0.4985 / 0.5055; 73bfc0da (87 706) 0.4966 / 0.5079;
+        //                        916fdbe4 (85 002) 0.4922 / 0.4905
+        //   rdf-grid-gates:      0ae21b89 (89 285) 0.5079; bc21b984 (89 285) 0.5089; 916fdbe4 (85 002) cold 0.5077 / steady 0.4902
+        // -> rates 1.3958e-6 .. 1.4932e-6: spread max / min = 1.0698, mean 1.4330e-6. The slice puts the MEAN within bar / spread:
+        // floor(0.5 / 1.0698 / (4 x 1.4330e-6)) = 81 542 (at the highest rate 0.487 ms). Note: 85 002 lowered the maxima only ~2 % against
+        // 89 285 (-4.8 % entries), so a fixed part may take some of the reduction; the next run shows it
         internal const int TraceFullSliceIterations = 4;
-        internal const double TraceRateLowMs = 0.5089 / (TraceFullSliceIterations * 89285.0);
-        internal const double TraceSliceRateBoundMs = 2 * TraceMsPerEntryIteration - TraceRateLowMs;
-        internal const int DefaultTraceSlice = (int)(DispatchBarMs / (TraceFullSliceIterations * TraceSliceRateBoundMs));
+        internal static readonly double[] TraceMaxMsRepeats = { 0.5079, 0.5095, 0.4985, 0.5055, 0.4966, 0.5079, 0.4922, 0.4905, 0.5079, 0.5089, 0.5077, 0.4902 };
+        internal static readonly int[] TraceEntriesRepeats = { 89285, 89285, 89285, 89285, 87706, 87706, 85002, 85002, 89285, 89285, 85002, 85002 };
+        internal static readonly double TraceRateMeanMs = MeanRate(), TraceSpread = MaxRate() / MinRate();
+        internal static readonly int DefaultTraceSlice = (int)(DispatchBarMs / TraceSpread / (TraceFullSliceIterations * TraceRateMeanMs));
+
+        private static double RateOf(int i) { return TraceMaxMsRepeats[i] / (TraceFullSliceIterations * (double)TraceEntriesRepeats[i]); }
+
+        private static double MeanRate()
+        {
+            double s = 0.0;
+            for (int i = 0; i < TraceMaxMsRepeats.Length; i++) s += RateOf(i);
+            return s / TraceMaxMsRepeats.Length;
+        }
+
+        private static double MaxRate()
+        {
+            double m = 0.0;
+            for (int i = 0; i < TraceMaxMsRepeats.Length; i++) m = Math.Max(m, RateOf(i));
+            return m;
+        }
+
+        private static double MinRate()
+        {
+            double m = double.MaxValue;
+            for (int i = 0; i < TraceMaxMsRepeats.Length; i++) m = Math.Min(m, RateOf(i));
+            return m;
+        }
         internal int TraceSlice = DefaultTraceSlice;
         // the round's slice size, iteration budget and active upper bound, latched at its first slice (GPF-1-ITEM1-CHECK F3: a TraceSlice
         // changed mid-round must not skip or double list entries); the round's cursor (the next list entry)
@@ -164,11 +191,11 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // GPF-1-ITEM1-CHECK F1: the ESTIMATED GPU ms of a step, so the host can dispatch several steps per frame inside its budget (one step per
         // frame made a 512 keyframe ~650 frames: R0 kept pace only to ~46x at 50 fps). [MEASURED] rdf-res-cost gpf1-512-rdfcost3 (512):
-        // init 0.33, upsample 0.04 ms. Trace (D-GF-98, the current kernel): the highest measured rate, 0.5079 ms at 87 706 entries x 4
-        // iterations (p20b-i1-parity steady on raster-slices 73bfc0da, game-like load; the GPF-1 figure was 0.546 ms at 100 000 -> 1.4e-6):
-        // 1.4477e-6 ms per entry-iteration (state traffic included); entries past the round's active upper bound cost nothing
+        // init 0.33, upsample 0.04 ms. Trace (D-GF-98, the current kernel): the step ESTIMATE is the highest measured rate of the repeats
+        // above (0.5077 ms at 85 002 entries x 4, rdf-grid-gates cold on 916fdbe4: 1.4932e-6 ms per entry-iteration, state traffic included;
+        // the GPF-1 figure was 1.4e-6); entries past the round's active upper bound cost nothing
         internal const double InitStepMs = 0.33, UpsampleStepMs = 0.04;
-        internal const double TraceMsPerEntryIteration = 0.5079 / (TraceFullSliceIterations * 87706.0);
+        internal static readonly double TraceMsPerEntryIteration = MaxRate();
 
         // D-GF-97 / D-GF-98 THE RASTER COST MODEL, fitted to EVERY measured point (A4500, raster 128, the generator code of joint1, GEN-1
         // included; rdf-res-cost rc.key.raster_ms / rc.cold.raster_ms, the mean GPU ms of one whole raster):
@@ -185,12 +212,33 @@ namespace ReDefinition.Atmospheres.Moisture
         internal static readonly double RasterWorkMs = MeanOfFewSteps(),
             RasterDispatchMs = RasterMeanMs[RasterMeanMs.Length - 1] / RasterMeanSteps[RasterMeanSteps.Length - 1];
         //   the STEP MAXIMUM (p20b-i1-parity, the bar i1.gpu.dispatch_max_ms is taken there; game-like load, after the clock ramp), share =
-        //   1 / steps: 24 steps 0.220 (joint1, no load) | 6 steps 0.4985 (bc21b984) | 4 steps 0.655 (0ae21b89) | 3 steps 0.846 (73bfc0da's
-        //   first-load maximum, the 3-step rasters): least squares max = oMax + WMax x share -> oMax 0.134 ms, WMax 2.126 ms; a step's
-        //   ESTIMATE (as every step estimate here, a maximum: the pot's booking and the bar)
+        //   1 / steps, the RASTER kind's cold maximum per run: 24 steps 0.220 (joint1, no load) | 6 steps 0.4803 (bc21b984) | 4 steps 0.655
+        //   (0ae21b89) | 3 steps 0.8457 (73bfc0da): least squares max = oMax + WMax x share -> oMax 0.127 ms, WMax 2.137 ms; a step's
+        //   ESTIMATE (as every step estimate here, a maximum: the pot's booking and the bar). (916fdbe4 fitted 0.4985 at 6 steps: that row
+        //   was the trace, not the raster)
         internal static readonly double[] RasterMaxShare = { 1.0 / 24, 1.0 / 6, 1.0 / 4, 1.0 / 3 };
-        internal static readonly double[] RasterMaxMs = { 0.220, 0.4985, 0.655, 0.846 };
+        internal static readonly double[] RasterMaxMs = { 0.220, 0.4803, 0.655, 0.8457 };
         internal static readonly double RasterWorkMaxMs = MaxSlope(), RasterDispatchMaxMs = MaxIntercept();
+        //   THE SIZING TARGET (D-GF-98): the 6-step raster maximum repeated in the barred scenes (game-like load): p20b cold / steady
+        //   bc21b984 0.4803 / 0.4022, 73bfc0da steady 0.4002, 916fdbe4 0.4782 / 0.3942, rdf-grid-gates 916fdbe4 0.3932 -> spread max / min
+        //   = 1.2215; a raster step is sized so the fit stays within bar / spread = 0.409 ms -> 8 steps (est. 0.400 ms; cost flat to ~12.7)
+        internal static readonly double[] RasterStepMaxRepeats = { 0.4803, 0.4022, 0.4002, 0.4782, 0.3942, 0.3932 };
+        internal static readonly double RasterSpread = Max(RasterStepMaxRepeats) / Min(RasterStepMaxRepeats);
+        internal static readonly double RasterStepTargetMs = DispatchBarMs / RasterSpread;
+
+        private static double Max(double[] v)
+        {
+            double m = double.MinValue;
+            foreach (double x in v) m = Math.Max(m, x);
+            return m;
+        }
+
+        private static double Min(double[] v)
+        {
+            double m = double.MaxValue;
+            foreach (double x in v) m = Math.Min(m, x);
+            return m;
+        }
 
         private static double MeanOfFewSteps()
         {
@@ -247,11 +295,11 @@ namespace ReDefinition.Atmospheres.Moisture
             return (int)Math.Min(RdfRasterRing.Items, Math.Floor((ms - RasterDispatchMaxMs) / RasterWorkMaxMs * RdfRasterRing.Items + 1e-9));
         }
 
-        // THE SLICE COUNT FROM THE BUDGET: the dispatches a whole raster takes when every step may cost capMs (and at most the dispatch bar):
-        // the fewest that fit, equal in size (0: no step fits)
+        // THE SLICE COUNT FROM THE BUDGET: the dispatches a whole raster takes when every step may cost capMs (and at most the sizing target
+        // bar / spread, RasterStepTargetMs): the fewest that fit, equal in size (0: no step fits)
         internal static int RasterDispatchesWithin(double capMs)
         {
-            int fit = RasterItemsWithin(Math.Min(capMs, DispatchBarMs));
+            int fit = RasterItemsWithin(Math.Min(capMs, RasterStepTargetMs));
             return fit < 1 ? 0 : (RdfRasterRing.Items + fit - 1) / fit;
         }
 
@@ -259,14 +307,15 @@ namespace ReDefinition.Atmospheres.Moisture
         internal static double RasterMs(int dispatches) { return Math.Max(RasterWorkMs, dispatches * RasterDispatchMs); }
 
         // the size of the next raster step: the most the step may cost (the host's pot: what the frame has left; infinity: the players),
-        // always within the dispatch bar. Set before Next (RdfGridHostCore.Next); never changes a result (the raster is pure per item)
+        // always within the sizing target (bar / measured spread). Set before Next (RdfGridHostCore.Next); never changes a result (the raster
+        // is pure per item)
         internal double RasterStepMaxMs = double.PositiveInfinity;
 
         // the items of the next step of a raster with `left` items to go: the rest cut into the fewest equal steps that fit the cap (one
         // item when none fits: the host then defers it, its estimate is above the cap)
         internal int RasterStepItems(int left)
         {
-            int fit = RasterItemsWithin(Math.Min(RasterStepMaxMs, DispatchBarMs));
+            int fit = RasterItemsWithin(Math.Min(RasterStepMaxMs, RasterStepTargetMs));
             if (fit < 1) return Math.Min(1, left);
             int n = (left + fit - 1) / fit;
             return (left + n - 1) / n;
