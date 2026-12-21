@@ -1,12 +1,11 @@
-# 2026-12-21 renewed once on joint1 after merging gen1-levers (d371ff1e) onto bugs-a4 (bc75b943), written by MOD_SNAPSHOT_WRITE=1.
-# Both intents together: gen1-levers (GEN-1 item 1 rev 7c: (E') the storm-track pattern speed from the level-2 westerly, (F) the band's
-# high-level slab top floored at 0.85; the pack gains slot 28, the post-frontal ridge share) and bugs-a4 (generator audit G3 #12: the
-# subtropical width from the table's SubWidth2, a rounding-level change in every skeleton sample). The pack equals gen1-levers' pack
-# (bugs-a4 left the pack unchanged). Previous: bugs-a4 skeleton 910AAEF50BE0AE6F, pack 09963DDF9D479A5A, float_skeleton 43474DE8C7D1293F,
-# rdf_double 8B4D792F01DB9C04, regime C0B2BF42F26E57B4; gen1-levers skeleton 31ABBEDF3FA76B1B, pack BE3FE6CBD1B75A24, float_skeleton
-# 56F46D525051C980, rdf_double 5972FA7B67D05A82, regime E7C3875B174FB458.
+# 2026-12-22 renewed on joint1 for the CoverB re-fit after gen1-levers (GEN1-ITEM1-KINEMATIC 8 step 1, D-GF-115), written by
+# MOD_SNAPSHOT_WRITE=1. Only the regime line moves: the diagnosis reads the re-derived ClimateTable.CoverBDerived (the TierRh re-fit is
+# read by the warp tier only, not by this chain). Previous (joint1 f10e4092, merge of gen1-levers onto bugs-a4): regime BF2C07CB7AE58F8E;
+# skeleton, pack, float_skeleton and rdf_double unchanged. Before that: bugs-a4 skeleton 910AAEF50BE0AE6F, float_skeleton
+# 43474DE8C7D1293F, rdf_double 8B4D792F01DB9C04, regime C0B2BF42F26E57B4, pack 09963DDF9D479A5A; gen1-levers skeleton 31ABBEDF3FA76B1B,
+# float_skeleton 56F46D525051C980, rdf_double 5972FA7B67D05A82, regime E7C3875B174FB458, pack BE3FE6CBD1B75A24.
 skeleton 2CD8666FC7F97D0F 51600
 pack BE3FE6CBD1B75A24 16324
 float_skeleton E5988FFC3F1C1157 14400
 rdf_double E01370792BC8C655 288
-regime BF2C07CB7AE58F8E 8160
+regime ECDBBA64EA026844 8160

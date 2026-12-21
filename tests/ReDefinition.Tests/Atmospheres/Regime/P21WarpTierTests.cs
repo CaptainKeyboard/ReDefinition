@@ -332,8 +332,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         // THE EMULATOR CALIBRATION (ClimateTable.TierRhOcean / TierRhLand): on Kerbin key UTs outside the derivation's sample, the tier's mean
         // total cover per 10-degree band against the full classes' (the double gridded RDF + the same diagnosis) on the same texels. Bars
         // [CLAUDE, from the derivation's validation: global gap 0.050, largest band gap 0.110 on 4 key UTs]: the area-weighted global gap
-        // <= 0.07 and every band's <= 0.20 (2 key UTs here: a band mean of 80 texels of two synoptic states); without the calibration the
-        // global gap is >= 0.15 (measured 0.22: the miss the table repairs)
+        // <= 0.07 and every band's <= 0.20 (2 key UTs here: a band mean of 80 texels of two synoptic states). TEST POWER (D-GF-115,
+        // 2026-12-22): without the calibration the largest band gap is >= 0.15, so the calibration has something to repair in at least one
+        // band. It was a global gap >= 0.15 (measured 0.22, then -0.157 / -0.122 / -0.137 as the templates improved); better templates
+        // shrink the uncalibrated global gap, which is wanted, so the global form is no quality bar. Measured on joint1 after the re-fit:
+        // uncalibrated global -0.137, largest uncalibrated band gap 0.421.
         [TestMethod]
         public void TheCalibratedTierCoverMatchesTheFullClasses()
         {
@@ -359,7 +362,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 return s / w;
             };
             Console.WriteLine("global gap before " + global(before).ToString("0.000") + ", after " + global(after).ToString("0.000"));
-            Assert.IsTrue(Math.Abs(global(before)) >= 0.15, "the template alone misses the full cover");
+            Assert.IsTrue(before.Max(Math.Abs) >= 0.15, "test power: the template alone misses the full cover in at least one band");
             Assert.IsTrue(Math.Abs(global(after)) <= 0.07, "global cover gap");
             for (int b = 0; b < nb; b++) Assert.IsTrue(Math.Abs(after[b]) <= 0.20, "band " + b + " cover gap " + after[b].ToString("0.000"));
         }
