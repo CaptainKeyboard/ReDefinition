@@ -65,7 +65,7 @@
     {"series": "K-S0", "section": "P20", "start": "k20v8", "metric": "S0.cell.gf3.v8_5000km.coarse.planet.inner.realised_minus_lattice_abs", "max": 0.05, "note": "D-GF-92: the k20b V8 bar on the V8 one-cell start"},
     {"series": "K-S0", "section": "P20", "start": "k20v8", "metric": "S0.cell.gf3.v8_5000km.coarse.planet.inner.realised", "note": "record"},
     {"series": "K-S0", "section": "P20", "start": "k20v8", "metric": "S0.cell.gf3.v8_5000km.coarse.planet.inner.lattice", "note": "record (D-GF-92)"},
-    {"series": "K-S0", "section": "P20", "start": "k20v8", "metric": "S0.cell.gf3.v8_5000km.coarse.planet.inner.lattice_texels", "min": 1000, "note": "D-GF-92: the lattice was read (inner ring ~ pi (0.35 rPx)^2 / 16 texels at cell 4)"},
+    {"series": "K-S0", "section": "P20", "start": "k20v8", "metric": "S0.cell.gf3.v8_5000km.coarse.planet.inner.lattice_texels", "min": 200, "note": "D-GF-92: the lattice was read. The inner ring has 3 758 pixels at 1080p (k20b inner.pixels), so at cell 4 (1/16) it holds ~235 lattice texels; 200 = that count minus the slot-edge texels (the first min 1000 was an arithmetic slip: it forgot the / 16; k20v8 20261221 read 237)"},
     {"series": "K-S0", "section": "P20", "start": "k20v8", "metric": "S0.cell.gf3.v8_5000km.coarse.planet.inner.drawable", "note": "record"},
     {"series": "K-S0", "section": "P20", "start": "k20v8", "metric": "S0.cell.gf3.v8_5000km.coarse.planet.inner.realised_minus_drawable_abs", "note": "record (D-GF-92)"},
     {"series": "K-S0", "section": "P20", "start": "k20v8", "metric": "S0.cell.gf3.v8_5000km_overcast.coarse.planet.inner.realised_minus_lattice_abs", "note": "record (D-GF-92): the same under the overcast force"},
