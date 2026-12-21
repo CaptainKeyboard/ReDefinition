@@ -26,6 +26,23 @@ namespace ReDefinition.Atmospheres.Moisture
             if (v > asc) asc = v;
         }
 
+        // the compensation's shape of one template (CycloneTemplates.CompShape, GENERATOR-DESIGN 5.1 (C)): the max of the cold-sector and the
+        // dry slot's geometry, faded over 3-4 L
+        private static float CompShape(float x, float y, float rho, float n, float L, float wc, float dsAx, float dsAy, float hs, float minW)
+        {
+            if (!(rho < 4f * L)) return 0f;
+            float v = Fm.SmoothStep(-2f * wc, -6f * wc, n) * Fm.Exp(-(rho * rho) / (4f * L * L));
+            float al = (x * dsAx + y * dsAy) / L;
+            if (al > 0f && al < 1.1f)
+            {
+                float perpM = Fm.Abs(-x * dsAy + y * dsAx - 0.3f * hs * al * al * L);
+                float hwM = (0.08f + 0.3f * Fm.Sqrt(al)) * L, eD = Fm.Max(0.5f * hwM, 2f * minW);
+                float eA = Fm.Max(0.2f, 2f * minW / L);
+                v = Fm.Max(v, (1f - Fm.SmoothStep(hwM - eD, hwM, perpM)) * Fm.SmoothStep(0f, eA, al) * (1f - Fm.SmoothStep(1.1f - eA, 1.1f, al)));
+            }
+            return v * (1f - Fm.SmoothStep(3f * L, 4f * L, rho));
+        }
+
         internal static float LogSpiral(float r, float psi, float rh, float k, float phi0, float phiMax, float minW)
         {
             if (phiMax <= 0f || r <= 0f) return 0f;
@@ -205,10 +222,8 @@ namespace ReDefinition.Atmospheres.Moisture
 
             // ---- cyclone templates: level m's slabs and descent; the pressure gradient at wind levels 1-3 and the level-1 Laplacian; the band's
             // own slab and the warm-conveyor masks (GEN-1 item 1, Skeleton.Sample)
-            float asc = 0f, desc = 0f, envSum = 0f, bandA = 0f, ms = 0f, mb = 0f;
+            float asc = 0f, desc = 0f, envSum = 0f, bandA = 0f, ms = 0f, tComp = 0f;
             float ge1 = 0f, gn1 = 0f, ge2 = 0f, gn2 = 0f, ge3 = 0f, gn3 = 0f, lap1 = 0f;
-            // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
-            float trE1 = 0f, trN1 = 0f;
             for (int i = 0; i < nT; i++)
             {
                 int p = o + (RdfPackLayout.TemplateBase + i * RdfPackLayout.TemplateStride) * 4;
@@ -307,12 +322,20 @@ namespace ReDefinition.Atmospheres.Moisture
                         desc = Fm.Max(desc, 0.6f * GS * core);
                     }
                 }
-                // broad weak ascent as a pair with zero integral on the sphere, summed (CycloneTemplates.Evaluate / SetEnvelope, D-P18-2)
+                // broad weak ascent, summed (CycloneTemplates.Evaluate / SetEnvelope, D-P18-2): level 0 the pair with zero integral on the
+                // sphere, the mid / high levels the core alone (its ascent returns through the template's own compensation, GENERATOR-DESIGN 5.1 (C))
                 if (envAmp > 0f)
                 {
                     float ea = (float)S.EnvelopeCoreL * L, eb = (float)S.EnvelopeRingL * L, r2 = rho * rho;
-                    float dog = Fm.Exp(-r2 / (ea * ea)) - envRing * Fm.Exp(-r2 / (eb * eb));
+                    float dog = Fm.Exp(-r2 / (ea * ea));
+                    if (m == 0) dog -= envRing * Fm.Exp(-r2 / (eb * eb));
                     envSum += envAmp * dog * (1f - Fm.SmoothStep(3f * L, 4f * L, rho)) * Window(0.05f, 0.7f, zm);
+                }
+                // the template's own compensating descent (CycloneTemplates.SetCompensation / CompShape, GENERATOR-DESIGN 5.1 (C)), mid / high only
+                if (m > 0)
+                {
+                    float ck = Sl[p + RdfPackLayout.CompFloat + (m == 1 ? 0 : 1)];
+                    if (ck > 0f) tComp += ck * CompShape(x, y, rho, n, L, wc, dsAx, dsAy, hs, minW);
                 }
                 // dry slot
                 if (!headOnly && (GM + GO + GD) > 0f)
@@ -332,7 +355,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 float env15 = Fm.Exp(-(rho * rho) / (2.25f * L * L));
                 float ws = headOnly ? 0f : Fm.SmoothStep(0f, wc, n) * Fm.SmoothStep(0f, Fm.Max(0.35f * ds, 3f * minW), -dc) * env15 * fade;
                 if (ws > 0f) Slab(ref asc, 0.3f * omg * ws, 0f, 0.12f, zm);
-                // the warm-conveyor masks (CycloneTemplates.WcbMasks)
+                // the warm-conveyor mask (CycloneTemplates.WcbMask)
                 if (!headOnly)
                 {
                     float cullRho = Sl[p + 8];
@@ -344,7 +367,6 @@ namespace ReDefinition.Atmospheres.Moisture
                         if (swm > 0f)
                         {
                             float eTm = Fm.Max(0.5f * wc, minW);
-                            mb = Fm.Max(mb, Fm.SmoothStep(0f, wc, n) * swm * pm);
                             ms = Fm.Max(ms, Fm.SmoothStep(-0.5f * wc - eTm, 0f, n) * swm * pm);
                         }
                     }
@@ -354,38 +376,28 @@ namespace ReDefinition.Atmospheres.Moisture
                 for (int k = 1; k < 4; k++)
                 {
                     float xs = x + (float)S.CycloneLevelTilt(k) * L;
-                    float gx = 0f, gy = 0f, lap = 0f, tgx = 0f, tgy = 0f, tl = 0f;
+                    float gx = 0f, gy = 0f, lap = 0f;
                     Bump(xs, y, cx, cy, 0.6f * L, -pAmp, ref gx, ref gy, ref lap);
                     if (!headOnly)
                     {
                         Bump(xs, y, 1.6f * L, 0f, 0.8f * L, 0.6f * pAmp, ref gx, ref gy, ref lap);
                         float bx = 0.5f * lc * -sTc - 0.8f * L * cTc, by = 0.5f * lc * -cTc - 0.8f * L * -sTc;
                         Bump(xs, y, bx, by, 0.6f * L, 0.4f * pAmp, ref gx, ref gy, ref lap);
-                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref tgx, ref tgy, ref tl);
-                        gx += tgx;
-                        gy += tgy;
-                        lap += tl;
+                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref gx, ref gy, ref lap);
                     }
-                    float dpdE = 0f, dpdN = 0f, tE = 0f, tN = 0f;
+                    float dpdE = 0f, dpdN = 0f;
                     if (rho > 1f)
                     {
-                        float c = rho / R;
-                        float sc = R * Fm.Max(Fm.Sin(c), 1e-9f);
-                        float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
                         float dRho = gx * sbf + gy * cbf;
-                        float tang = hs * rho * (gx * cbf - gy * sbf) / sc;
+                        float dBeta = hs * rho * (gx * cbf - gy * sbf);
+                        float c = rho / R;
+                        float tang = dBeta / (R * Fm.Max(Fm.Sin(c), 1e-9f));
+                        float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
                         dpdE = dRho * sg + tang * cg;
                         dpdN = dRho * cg - tang * sg;
-                        if (k == 1)
-                        {
-                            float tRho = tgx * sbf + tgy * cbf;
-                            float tTang = hs * rho * (tgx * cbf - tgy * sbf) / sc;
-                            tE = tRho * sg + tTang * cg;
-                            tN = tRho * cg - tTang * sg;
-                        }
                     }
                     float f = (float)S.CycloneLevelAmp(k);
-                    if (k == 1) { ge1 += f * dpdE; gn1 += f * dpdN; lap1 += lap; trE1 += f * tE; trN1 += f * tN; }
+                    if (k == 1) { ge1 += f * dpdE; gn1 += f * dpdN; lap1 += lap; }
                     else if (k == 2) { ge2 += f * dpdE; gn2 += f * dpdN; }
                     else { ge3 += f * dpdE; gn3 += f * dpdN; }
                 }
@@ -395,13 +407,8 @@ namespace ReDefinition.Atmospheres.Moisture
             float scl = (float)S.SubtropicalLatDeg * Fm.Deg, itc = (float)S.ItczSeasonFactor * declLag;
             float s0 = Fm.SmoothStep(-scl + shc - hc, -scl + shc + hc, lat), s1 = Fm.SmoothStep(itc - hc, itc + hc, lat);
             float s2 = Fm.SmoothStep(scl + shc - hc, scl + shc + hc, lat);
-            // the masks' guard per cell (Skeleton.MaskScale, D-GF-70), header floats 40-43
-            {
-                int kb = o + RdfPackLayout.MaskKFloat;
-                float mk = Sl[kb] * (1f - s0) + Sl[kb + 1] * (s0 - s1) + Sl[kb + 2] * (s1 - s2) + Sl[kb + 3] * s2;
-                ms *= mk;
-                mb *= mk;
-            }
+            // rev 7b: the mask acts only in the extratropical cells (Skeleton.Sample: M_s x (c0 + c3))
+            ms *= (1f - s0) + s2;
             float wFront, wBelt;
             if (m == 0)
             {
@@ -410,11 +417,11 @@ namespace ReDefinition.Atmospheres.Moisture
             }
             else
             {
-                // GEN-1 item 1 (Skeleton.Sample): the band at WBandE, the dry slot and the subtropical subsidence x (1 - M_s), the latter
-                // renormalised per cell (R_j, header floats 36-39)
+                // GEN-1 item 1 (Skeleton.Sample): the band at WBandE, the dry slot, the templates' own compensation and the subtropical
+                // subsidence x (1 - M_s), the latter renormalised per cell (R_j, header floats 36-39)
                 int rb = o + RdfPackLayout.SubRFloat;
                 float subR = Sl[rb] * (1f - s0) + Sl[rb + 1] * (s0 - s1) + Sl[rb + 2] * (s1 - s2) + Sl[rb + 3] * s2;
-                wFront = Fm.Max((float)S.WFrontE * asc, (float)S.WBandE * bandA) + (float)S.WFrontE * envSum - (float)S.WDryE * desc * (1f - ms);
+                wFront = Fm.Max((float)S.WFrontE * asc, (float)S.WBandE * bandA) + (float)S.WFrontE * envSum - ((float)S.WDryE * desc + tComp) * (1f - ms);
                 wBelt = (float)S.WBeltE * belt - (float)S.WSubE * sub * (1f - ms) * (1f + subR);
             }
 
@@ -598,15 +605,12 @@ namespace ReDefinition.Atmospheres.Moisture
                     float dLon = texelM / (R * Fm.Max(cosLat, 1e-6f)), dLat = texelM / R;
                     float dhdx = (heff(lat, lon + dLon) - heff(lat, lon - dLon)) / (2f * texelM);
                     float dhdy = (heff(lat + dLat, lon) - heff(lat - dLat, lon)) / (2f * texelM);
-                    // the level-1 wind without the line trough's balanced part (Skeleton.Sample, D-GF-76)
-                    float o1e, o1n;
-                    Balanced(ge1 - trE1, gn1 - trN1, Sh, rhoA, fe, vsat, out o1e, out o1n);
-                    o1e = SF * ((float)S.LevelSurfaceFactor(1) * u0 + (float)S.LevelJetFactor(1) * jet) + SF * o1e + te1;
-                    o1n = SF * ((float)S.LevelSurfaceFactor(1) * v0c) + SF * o1n + tn1;
-                    float uE = Fm.Sqrt(o1e * o1e + o1n * o1n) * Sh / St;
+                    // the level-1 wind (Skeleton.Sample; rev 7b: the orographic pair is out of the cell closure, so the D-GF-76 wind without
+                    // the line trough is gone)
+                    float uE = Fm.Sqrt(w1e * w1e + w1n * w1n) * Sh / St;
                     float fr = uE / ((float)S.BruntE * h0 * Sv);
                     float ramp = Fm.Min(1f, h0 / (Fm.Sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));
-                    wOro = ramp * Fm.Min(1f, fr) * (o1e * dhdx + o1n * dhdy);
+                    wOro = ramp * Fm.Min(1f, fr) * (w1e * dhdx + w1n * dhdy);
                 }
             }
 
@@ -616,8 +620,8 @@ namespace ReDefinition.Atmospheres.Moisture
             {
                 int cb = o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * m;
                 float comp = Sl[cb] * (1f - s0) + Sl[cb + 1] * (s0 - s1) + Sl[cb + 2] * (s1 - s2) + Sl[cb + 3] * s2;
-                // the warm sector proper keeps out of the compensation at the mid / high levels (x (1 - M_b), GEN-1 item 1)
-                w -= comp * (1f - Fm.SmoothStep(0f, (float)S.BalanceAscentE * WF, w)) * (m == 0 ? 1f : 1f - mb);
+                // the cell-wide remainder by the raw w's descent weight alone (rev 7, Skeleton.Balance)
+                w -= comp * (1f - Fm.SmoothStep(0f, (float)S.BalanceAscentE * WF, w));
             }
             zetaAbs = (Fm.Abs(zetaGeo) + Fm.Abs(zetaTc)) * St;
         }

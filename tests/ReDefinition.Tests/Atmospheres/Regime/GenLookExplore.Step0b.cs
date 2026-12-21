@@ -26,7 +26,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     {
         private static readonly string[] TermNames =
         {
-            "tmpl ascent", "env +", "env - (D2)", "dry slot", "belt +", "subtrop -", "migr highs (D4)", "Ekman +", "Ekman - (D3)", "orographic", "TC", "MCS",
+            "tmpl ascent", "env +", "env - (D2)", "dry slot + (C)", "belt +", "subtrop -", "migr highs (D4)", "Ekman +", "Ekman - (D3)", "orographic", "TC", "MCS",
             "compensation (D1)"
         };
 
@@ -61,6 +61,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             double err = 0;
             double[] asc = { to.AscentLow, to.AscentMid, to.AscentHigh }, env = { to.EnvLow, to.EnvMid, to.EnvHigh };
             double[] bnd = { to.BandLow, to.BandMid, to.BandHigh };
+            // GENERATOR-DESIGN 5.1 (C): the templates' own compensating descent joins the dry-slot term (both are the cyclone's descent)
+            double[] cmp = { 0.0, to.CompMid, to.CompHigh };
             // GEN-1 item 1 (Skeleton.Sample): mid / high levels with the band at WBandE, the masks and the subtropical renormalisation
             double c0, c1, c2, c3;
             s.CellWeights(lat, snap.DeclinationLag, out c0, out c1, out c2, out c3);
@@ -68,7 +70,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             for (int k = 0; k < 3; k++)
             {
                 double keep = k == 0 ? 1.0 : 1.0 - sc.Ms;
-                double a = k == 0 ? T.WFrontE * asc[k] : Math.Max(T.WFrontE * asc[k], T.WBandE * bnd[k]), e = T.WFrontE * env[k], d = -T.WDryE * to.Descent * keep;
+                double a = k == 0 ? T.WFrontE * asc[k] : Math.Max(T.WFrontE * asc[k], T.WBandE * bnd[k]), e = T.WFrontE * env[k], d = -(T.WDryE * to.Descent + cmp[k]) * keep;
                 err = Math.Max(err, Math.Abs((a + e + d) * wf - sc.WFrontal[k]));
                 double bp = T.WBeltE * belt, sn = k == 0 ? -0.5 * T.WSubE * sub : -T.WSubE * sub * keep * (1.0 + subR);
                 err = Math.Max(err, Math.Abs((bp + sn) * wf - sc.WBelts[k]));
@@ -179,7 +181,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                         }
                         err = Math.Max(err, LevelTerms(s, snap, lat, lon, sc, lt));
                         double w1 = sc.W[1] / wf;
-                        bag.Add(new[] { w1, lt[1, 0], lt[1, TD1], along / t.Lc, pt * fo * fracture, i, n / t.Wc, t.GD });
+                        bag.Add(new[] { w1, lt[1, 0], lt[1, TD1], along / t.Lc, pt * fo * fracture, i, n / t.Wc, t.GD, t.W });
                     }
                 }
                 lock (gate) maxErr = Math.Max(maxErr, err);
@@ -207,6 +209,9 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var perT = all.GroupBy(x => (int)x[5]).Select(gp => Median(gp.Select(x => x[0]))).OrderBy(x => x).ToList();
             o.AppendLine("   per-template core median w_mid ref cm/s (sorted): " + string.Join(" ", perT.Select(Cm)) + "; templates with median >= 4 cm/s "
                          + perT.Count(x => x >= 0.04) + "/" + perT.Count);
+            // the P0 subset (GENERATOR-DESIGN rev 5 K9: mature templates, W >= 0.5 and GD < 0.05)
+            var perM = all.Where(x => x[8] >= 0.5 && x[7] < 0.05).GroupBy(x => (int)x[5]).Select(gp => Median(gp.Select(x => x[0]))).ToList();
+            o.AppendLine("   mature (W >= 0.5, GD < 0.05) templates with median >= 4 cm/s " + perM.Count(x => x >= 0.04) + "/" + perM.Count);
             bl.Add("(1) N2 core w_mid ref cm/s median", 100.0 * Median(all.Select(x => x[0])));
             bl.Add("(1) N2 core w_mid ref cm/s mean", all.Count > 0 ? 100.0 * all.Average(x => x[0]) : double.NaN);
             bl.Add("(1) N2 core share >= 4 cm/s ref", Share(all.Select(x => x[0] >= 0.04)));

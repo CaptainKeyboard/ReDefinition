@@ -45,6 +45,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         // the envelope pair as w (SetEnvelope, D-P18-2): the core's amplitude (slab units) and the ring's weight that makes the pair's
         // integral over the sphere exactly 0
         internal double EnvAmp, EnvRing;
+        // GENERATOR-DESIGN 5.1 (C), the per-template compensation (SetCompensation): the template's own mid / high ascent integral returned
+        // as descent CompMid / CompHigh (m/s ref) x CompShape (its cold sector and dry intrusion), so the template's net w is 0 at those levels
+        internal double CompMid, CompHigh;
         internal double RadiusM, CullCos, MinW;
 
         // the frontal stages' names (for the list and the tests)
@@ -74,10 +77,12 @@ namespace ReDefinition.Atmospheres.Skeleton
         // INPUT: the share of the envelope's ascent the place's subtropical descent removes (0..1) [OLD ST 226-228]
         internal double EnvelopeCut;
         // GEN-1 item 1 (GENERATOR-DESIGN 5.1 REV 5, D-GF-64): the cold-front band's own slab per level (slab units, max over templates; the
-        // mid / high levels rise at WBandE there), and the warm-conveyor masks (max over templates): Ms for the subsidence terms (warm sector
-        // and band core), Mb for the balance weight (warm sector proper)
+        // mid / high levels rise at WBandE there), and the warm-conveyor mask Ms (max over templates) for the subsidence terms (warm sector
+        // and band core)
         internal double BandLow, BandMid, BandHigh;
-        internal double Ms, Mb;
+        internal double Ms;
+        // GENERATOR-DESIGN 5.1 (C): the templates' compensating descent at the mid / high level (m/s ref, >= 0, SUMMED over the templates)
+        internal double CompMid, CompHigh;
 
         internal void Clear(double envelopeCut)
         {
@@ -441,12 +446,22 @@ namespace ReDefinition.Atmospheres.Skeleton
             // (inside the cull), SUMMED (signed). Its integral over the SPHERE is exactly 0 (the system's own mass compensation): the ring's
             // weight EnvRing and the amplitude EnvAmp (share x Amp x presence x the subtropical cut, all taken at the triple point) are
             // per-template constants (SetEnvelope), so no factor that varies over the footprint breaks the balance.
+            // GENERATOR-DESIGN 5.1 (C): at the mid / high levels the ring is dropped and the core's ascent joins the template's own integral,
+            // returned by the compensation below; level 0 keeps the pair (its ascent stays with the cell-wide balance)
             if (s.EnvAmp > 0.0)
             {
-                double v = s.EnvAmp * EnvelopeShape(s, rho);
-                o.EnvLow += v * Window(0.05, 0.7, zL);
-                o.EnvMid += v * Window(0.05, 0.7, zM);
-                o.EnvHigh += v * Window(0.05, 0.7, zH);
+                o.EnvLow += s.EnvAmp * EnvelopeShape(s, rho) * Window(0.05, 0.7, zL);
+                double core = s.EnvAmp * EnvelopeCore(s, rho);
+                o.EnvMid += core * Window(0.05, 0.7, zM);
+                o.EnvHigh += core * Window(0.05, 0.7, zH);
+            }
+
+            // ---- GENERATOR-DESIGN 5.1 (C): the template's compensating descent in its cold sector and dry intrusion (summed)
+            if (s.CompMid > 0.0 || s.CompHigh > 0.0)
+            {
+                double csh = CompShape(s, x, y, rho, n);
+                o.CompMid += s.CompMid * csh;
+                o.CompHigh += s.CompHigh * csh;
             }
 
             // ---- dry slot [OLD ST 537-555]
@@ -464,12 +479,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                 }
             }
 
-            // ---- the warm-conveyor masks (GEN-1 item 1)
+            // ---- the warm-conveyor mask (GEN-1 item 1)
             {
-                double ms, mb;
-                WcbMasks(s, rho, n, dc, out ms, out mb);
+                double ms = WcbMask(s, rho, n, dc);
                 if (ms > o.Ms) o.Ms = ms;
-                if (mb > o.Mb) o.Mb = mb;
             }
 
             // ---- warm and cold sector [OLD ST 557-573]
@@ -495,34 +508,33 @@ namespace ReDefinition.Atmospheres.Skeleton
             }
         }
 
-        // THE WARM-CONVEYOR MASKS (GENERATOR-DESIGN 5.1 REV 5 (M), owner D-GF-64): per template, in its frame,
+        // THE WARM-CONVEYOR MASK (GENERATOR-DESIGN 5.1 REV 5 (M), owner D-GF-64): per template, in its frame,
         //   P   = (1 - ss(2.5 L, 3.5 L, rho_T)) (1 - ss(0.85 CullRho, CullRho, rho_T)) fade (HeadOnly ? 0 : 1)
         //   S_w = ss(0, max(0.35 Ds, 3 minW), -dc)            (the warm-front side, as ws)
-        //   M_b = ss(0, Wc, n) S_w P                          (the warm sector proper: the balance weight)
         //   M_s = ss(-0.5 Wc - eT, 0, n) S_w P                (the warm sector AND the band core: the subsidence terms)
         // The plateau covers the measured warm-sector path distances (1.4-2.5 L from C, step 0); CullRho >= 4 L, so both tapers end inside
-        // the cull. The four copies (PackedSkeleton, RdfSkeleton.cginc, I1Regime.cginc) read the same constants (P19's define test).
+        // the cull. Skeleton.Sample applies it x X(lat) = c0 + c3 (rev 7b). Rev 5's balance mask M_b is gone: the cell-wide balance spreads
+        // its remainder by the raw w's descent weight alone (rev 7, GEN1-ITEM1-REV7.md). The four copies (PackedSkeleton, RdfSkeleton.cginc,
+        // I1Regime.cginc) read the same constants (P19's define test).
         internal const double WcbPlateauInL = 2.5, WcbPlateauOutL = 3.5, WcbCullTaper = 0.85;
 
-        internal static void WcbMasks(in CycloneTemplate s, double rho, double n, double dc, out double ms, out double mb)
+        internal static double WcbMask(in CycloneTemplate s, double rho, double n, double dc)
         {
-            ms = mb = 0.0;
-            if (s.HeadOnly || !s.Valid) return;
+            if (s.HeadOnly || !s.Valid) return 0.0;
             double cull = CullRho(s);
             double p = (1.0 - DMath.SmoothStep(WcbPlateauInL * s.L, WcbPlateauOutL * s.L, rho)) * (1.0 - DMath.SmoothStep(WcbCullTaper * cull, cull, rho)) * (1.0 - s.GD);
-            if (!(p > 0.0)) return;
+            if (!(p > 0.0)) return 0.0;
             double sw = DMath.SmoothStep(0.0, DMath.Max(0.35 * s.Ds, 3.0 * s.MinW), -dc);
-            if (!(sw > 0.0)) return;
+            if (!(sw > 0.0)) return 0.0;
             double eT = DMath.Max(0.5 * s.Wc, s.MinW);
-            mb = DMath.SmoothStep(0.0, s.Wc, n) * sw * p;
-            ms = DMath.SmoothStep(-0.5 * s.Wc - eT, 0.0, n) * sw * p;
+            return DMath.SmoothStep(-0.5 * s.Wc - eT, 0.0, n) * sw * p;
         }
 
-        // the masks at a place, max over the snapshot's templates (Skeleton.Renormalise's quadratures)
-        internal static void MasksAt(CycloneTemplate[] t, double latRad, double lonRad, out double ms, out double mb)
+        // the mask at a place, max over the snapshot's templates (Skeleton.Renormalise's quadratures; without X(lat))
+        internal static double MaskAt(CycloneTemplate[] t, double latRad, double lonRad)
         {
-            ms = mb = 0.0;
-            if (t == null) return;
+            double ms = 0.0;
+            if (t == null) return 0.0;
             double sinLat = DMath.Sin(latRad), cosLat = DMath.Cos(latRad);
             for (int i = 0; i < t.Length; i++)
             {
@@ -534,11 +546,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double along = -x * s.SinTc - y * s.CosTc, n = x * s.CosTc - y * s.SinTc - s.Kappa * along * along;
                 double xw = x * s.SinTw + y * s.CosTw, d = -x * s.CosTw + y * s.SinTw;
                 double dc = d - 0.25 * (xw - 0.45 * s.Lw) * (xw - 0.45 * s.Lw) / s.L;
-                double a, b;
-                WcbMasks(s, rho, n, dc, out a, out b);
+                double a = WcbMask(s, rho, n, dc);
                 if (a > ms) ms = a;
-                if (b > mb) mb = b;
             }
+            return ms;
         }
 
         // THE LINE TROUGH ON THE COLD-FRONT BAND (GENERATOR-DESIGN 5.1 (D) [CLAUDE]): a compact Gaussian in the band normal n of width Wc,
@@ -620,6 +631,203 @@ namespace ReDefinition.Atmospheres.Skeleton
             return (DMath.Exp(-r2 / (a * a)) - s.EnvRing * DMath.Exp(-r2 / (b * b))) * (1.0 - DMath.SmoothStep(3.0 * s.L, 4.0 * s.L, rho));
         }
 
+        // the envelope's core alone (the mid / high levels, GENERATOR-DESIGN 5.1 (C): the ring is dropped there)
+        internal static double EnvelopeCore(in CycloneTemplate s, double rho)
+        {
+            double a = s.EnvelopeCoreL * s.L;
+            return DMath.Exp(-rho * rho / (a * a)) * (1.0 - DMath.SmoothStep(3.0 * s.L, 4.0 * s.L, rho));
+        }
+
+        // THE COMPENSATION'S SHAPE (GENERATOR-DESIGN 5.1 (C): "compensated inside the template by descent in its cold sector and dry intrusion
+        // (ColdSector, Descent shapes; Browning 1997 [V])"): the max of the cold-sector shape (Evaluate's cs) and the dry slot's tongue (Evaluate's
+        // dry slot), both as GEOMETRY without their stage weights (the stage weights sit in the ascent integral, so a wave-stage template's
+        // band is returned too), faded to 0 over 3-4 L like the envelope (inside the cull, CullRho >= 4 L). 0..1.
+        internal static double CompShape(in CycloneTemplate s, double x, double y, double rho, double n)
+        {
+            double L = s.L;
+            if (!(rho < 4.0 * L)) return 0.0;
+            double v = DMath.SmoothStep(-2.0 * s.Wc, -6.0 * s.Wc, n) * DMath.Exp(-(rho * rho) / (4.0 * L * L));
+            double al = (x * s.DsAx + y * s.DsAy) / L;
+            if (al > 0.0 && al < 1.1)
+            {
+                double perpM = DMath.Abs(-x * s.DsAy + y * s.DsAx - 0.3 * s.Hs * al * al * L);
+                double hwM = (0.08 + 0.3 * DMath.Sqrt(al)) * L, eD = DMath.Max(0.5 * hwM, 2.0 * s.MinW);
+                double eA = DMath.Max(0.2, 2.0 * s.MinW / L);
+                double dsg = (1.0 - DMath.SmoothStep(hwM - eD, hwM, perpM)) * DMath.SmoothStep(0.0, eA, al) * (1.0 - DMath.SmoothStep(1.1 - eA, 1.1, al));
+                if (dsg > v) v = dsg;
+            }
+            return v * (1.0 - DMath.SmoothStep(3.0 * L, 4.0 * L, rho));
+        }
+
+        // the latitude (rad) of a frame point (FrameToLatLon's latitude alone)
+        private static double FrameLat(in CycloneTemplate s, double x, double y)
+        {
+            double bf = DMath.Atan2(x, y) - s.Rot;
+            double b = s.Hs > 0 ? bf : DMath.Pi - bf;
+            double c = DMath.Sqrt(x * x + y * y) / s.RadiusM;
+            return DMath.Asin(DMath.Clamp(s.SinLatT * DMath.Cos(c) + s.CosLatT * DMath.Sin(c) * DMath.Cos(b), -1.0, 1.0));
+        }
+
+        // the sphere's area element against the frame's plane one at frame radius rho: R sin(rho / R) / rho
+        private static double AreaJ(in CycloneTemplate s, double rho)
+        {
+            double c = rho / s.RadiusM;
+            return c > 1e-9 ? DMath.Sin(c) / c : 1.0;
+        }
+
+        // THE PER-TEMPLATE COMPENSATION (GENERATOR-DESIGN 5.1 medium (C), rev 5 K3 "(C) returns ONLY the template's own ascent: slab including
+        // WBandE, shield, head / arc, envelope core"; rev 7 replaces the 0.6 mask guard, PATCH-AUDIT C1). Per level (mid zM, high zH): the
+        // template's ascent integral over the SPHERE (m/s ref x m^2), PER PART as 5.1 specifies (not on a coarse grid):
+        //   band   WBandE Amp (1 - GD) x closed-form cross profile (0.75 Wc + (eL + eT) / 2; n = nRaw - Kappa a^2 has Jacobian 1) x a 1-D
+        //          quadrature along the band (CompAlongNodes) of taper x fracture x clip(latitude) x Window(0.05, tBand, z) x the sphere factor;
+        //   shield WFrontE x a 2-D quadrature in its own (xw, d) frame (CompShieldNodes^2; the rim's curvature and the edge make it
+        //          non-separable) with the clip and the sphere factor per node;
+        //   head   WFrontE Amp headOn x pi (0.6 Rh)^2 Window(0.05, 1, z) (closed form, sphere factor at C);
+        //   arc    WFrontE 0.8 Amp (1 - GD) Window(0.05, 0.8, z) x wb sqrt(pi) x a 1-D quadrature of the arc over its angle (CompArcNodes);
+        //   core   WFrontE EnvAmp Window(0.05, 0.7, z) x the core's sphere integral (Simpson, EnvelopeNodes);
+        // the warm sector's slab [0, 0.12] has no mid / high part. The parts are summed (Sample max-combines overlapping slabs; the overlap's
+        // excess and the (1 - M_s) cut return through the cell-wide balance, which closes any field). The descent is CompMid / CompHigh x
+        // CompShape with Comp = integral / the shape's sphere integral (polar quadrature CompRadii x CompAzimuths about T). Pure; once per
+        // template build (the catalogue, after ChainFamily and SetEnvelope).
+        internal const int CompAlongNodes = 96, CompShieldNodes = 32, CompArcNodes = 64, CompRadii = 32, CompAzimuths = 64;
+
+        internal static void SetCompensation(ref CycloneTemplate s, DynamicsReferenceTable table, double zM, double zH)
+        {
+            s.CompMid = s.CompHigh = 0.0;
+            if (!s.Valid) return;
+            double L = s.L, R = s.RadiusM, minW = s.MinW;
+            // the shape's sphere integral
+            double top = DMath.Min(4.0 * L, DMath.Pi * R), dr = top / CompRadii, dt = DMath.TwoPi / CompAzimuths, shape = 0.0;
+            for (int ir = 0; ir < CompRadii; ir++)
+            {
+                double rho = (ir + 0.5) * dr, wr = dr * dt * R * DMath.Sin(rho / R);
+                for (int ia = 0; ia < CompAzimuths; ia++)
+                {
+                    double th = (ia + 0.5) * dt, x = rho * DMath.Sin(th), y = rho * DMath.Cos(th);
+                    shape += wr * CompShape(s, x, y, rho, FrontNormal(s, x, y));
+                }
+            }
+            if (!(shape > 0.0)) return;
+            double fade = 1.0 - s.GD;
+            double mid = 0.0, high = 0.0;
+            // ---- the band
+            if (!s.HeadOnly && fade > 0.0)
+            {
+                double eL = DMath.Max(0.25 * s.Wc, minW), eT = DMath.Max(0.5 * s.Wc, minW);
+                double across = 0.75 * s.Wc + 0.5 * (eL + eT);
+                double a0 = -0.05 * s.Lc, da = (1.05 * s.Lc) / CompAlongNodes;
+                double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
+                double sm = 0.0, sh = 0.0;
+                for (int i = 0; i < CompAlongNodes; i++)
+                {
+                    double a = a0 + (i + 0.5) * da;
+                    double taper = DMath.SmoothStep(-0.05 * s.Lc, 0.15 * s.Lc, a) * (1.0 - DMath.SmoothStep(0.85 * s.Lc, s.Lc, a));
+                    if (!(taper > 0.0)) continue;
+                    double fracture = 1.0;
+                    if (s.ShapiroKeyser && s.GF > 0.0)
+                    {
+                        double fa = a / (0.6 * L);
+                        fracture = 1.0 - 0.9 * s.GF * DMath.Exp(-fa * fa);
+                    }
+                    double nRaw = s.Kappa * a * a, x = a * dcx + nRaw * ecx, y = a * dcy + nRaw * ecy;
+                    double rho = DMath.Sqrt(x * x + y * y);
+                    double clip = DMath.SmoothStep(s.ClipLat - ClipFade, s.ClipLat, s.Hs * FrameLat(s, x, y));
+                    double tBand = 1.0 - 0.6 * DMath.Clamp(a / s.Lc, 0.0, 1.0);
+                    double v = taper * fracture * clip * AreaJ(s, rho) * da;
+                    sm += v * Window(0.05, tBand, zM);
+                    sh += v * Window(0.05, tBand, zH);
+                }
+                double k = table.WBandE * s.Amp * fade * across;
+                mid += k * sm;
+                high += k * sh;
+            }
+            // ---- the warm-front shield
+            if (!s.HeadOnly && fade > 0.0)
+            {
+                double dwx = s.SinTw, dwy = s.CosTw, ewx = -s.CosTw, ewy = s.SinTw;
+                double xw0 = -0.35 * L, xw1 = s.Lw + 0.2 * L, d0 = -(0.35 * s.Ds + 2.0 * minW), d1 = s.Ds * (1.0 + s.C) + minW;
+                double dx = (xw1 - xw0) / CompShieldNodes, dd = (d1 - d0) / CompShieldNodes;
+                double sm = 0.0, sh = 0.0;
+                for (int i = 0; i < CompShieldNodes; i++)
+                {
+                    double xw = xw0 + (i + 0.5) * dx;
+                    double q = (xw - s.X0) / s.Lw;
+                    double edge = s.Ds * (1.0 + s.C * (1.0 - q * q));
+                    double ax0 = (xw - 0.45 * s.Lw) / (0.62 * s.Lw);
+                    edge *= 1.0 - 0.45 * DMath.Min(1.0, ax0 * ax0);
+                    if (edge < 0.3 * s.Ds) edge = 0.3 * s.Ds;
+                    double e = minW / edge, eRim = DMath.Max(0.2, e);
+                    for (int j = 0; j < CompShieldNodes; j++)
+                    {
+                        double d = d0 + (j + 0.5) * dd;
+                        double dc = d - 0.25 * (xw - 0.45 * s.Lw) * (xw - 0.45 * s.Lw) / L;
+                        double rel = d / edge, relRim = dc / edge;
+                        double hwA = 0.62 * s.Lw * (1.0 - 0.45 * rel * rel);
+                        double ax = (xw - 0.45 * s.Lw) / hwA;
+                        double taper = ax < 0.0 ? 1.0 - DMath.SmoothStep(0.35, 1.0, -ax) : 1.0 - DMath.SmoothStep(0.15, 1.0, ax);
+                        double a = DMath.SmoothStep(0.02 - eRim, 0.02, relRim) * (1.0 - DMath.SmoothStep(1.0 - e, 1.0, rel)) * taper;
+                        if (!(a > 0.0)) continue;
+                        double x = xw * dwx + d * ewx, y = xw * dwy + d * ewy;
+                        double rho = DMath.Sqrt(x * x + y * y);
+                        double clip = DMath.SmoothStep(s.ClipLat - ClipFade, s.ClipLat, s.Hs * FrameLat(s, x, y));
+                        double v = a * clip * AreaJ(s, rho) * dx * dd;
+                        double b = 0.75 * DMath.Clamp(rel, 0.0, 1.0);
+                        sm += v * Window(b, 1.0, zM);
+                        sh += v * Window(b, 1.0, zH);
+                    }
+                }
+                double k = table.WFrontE * s.Amp * fade;
+                mid += k * sm;
+                high += k * sh;
+            }
+            // ---- the head
+            {
+                double headOn = s.HeadOnly ? 1.0 : (s.GM + s.GO + s.GD);
+                if (headOn > 0.0)
+                {
+                    double r6 = 0.6 * s.Rh;
+                    double v = table.WFrontE * s.Amp * headOn * DMath.Pi * r6 * r6 * AreaJ(s, DMath.Sqrt(s.Cx * s.Cx + s.Cy * s.Cy));
+                    mid += v * Window(0.05, 1.0, zM);
+                    high += v * Window(0.05, 1.0, zH);
+                }
+            }
+            // ---- the Shapiro-Keyser arc
+            if (s.ShapiroKeyser && (s.GB > 0.0 || s.GS > 0.0) && fade > 0.0)
+            {
+                double rb = 0.7 * s.Rh, wb = DMath.Max(0.12 * L, minW);
+                double start = DMath.Atan2(-s.Cy, -s.Cx);
+                double ext = DMath.Min(DMath.TwoPi, s.GB * 1.5 * DMath.Pi + s.GS * 0.5 * DMath.Pi);
+                double dp = DMath.TwoPi / CompArcNodes, sum = 0.0;
+                for (int i = 0; i < CompArcNodes; i++)
+                {
+                    double phi = (i + 0.5) * dp;
+                    double arc = DMath.SmoothStep(0.0, 0.3, phi) * (1.0 - DMath.SmoothStep(ext - 0.5, ext, phi));
+                    if (!(arc > 0.0)) continue;
+                    double x = s.Cx + rb * DMath.Cos(start + phi), y = s.Cy + rb * DMath.Sin(start + phi);
+                    sum += arc * rb * AreaJ(s, DMath.Sqrt(x * x + y * y)) * dp;
+                }
+                double v = table.WFrontE * 0.8 * s.Amp * fade * wb * DMath.Sqrt(DMath.Pi) * sum;
+                mid += v * Window(0.05, 0.8, zM);
+                high += v * Window(0.05, 0.8, zH);
+            }
+            // ---- the envelope's core
+            if (s.EnvAmp > 0.0)
+            {
+                double topE = DMath.Min(4.0 * L, DMath.Pi * R), h = topE / EnvelopeNodes, ic = 0.0;
+                for (int i = 0; i <= EnvelopeNodes; i++)
+                {
+                    double rho = i * h;
+                    double wgt = (i == 0 || i == EnvelopeNodes ? 1.0 : (i % 2 == 1 ? 4.0 : 2.0)) * DMath.Sin(rho / R);
+                    ic += wgt * EnvelopeCore(s, rho);
+                }
+                double v = table.WFrontE * s.EnvAmp * ic * h / 3.0 * DMath.TwoPi * R;
+                mid += v * Window(0.05, 0.7, zM);
+                high += v * Window(0.05, 0.7, zH);
+            }
+            s.CompMid = mid / shape;
+            s.CompHigh = high / shape;
+        }
+
         // THE ENVELOPE PAIR'S CONSTANTS (D-P18-2; the catalogue calls it once per template with the subtropical descent share at T):
         // EnvRing = I_core / I_ring, I = integral over the spherical cap of exp(-rho^2 / r^2) x fade(rho) x 2 pi R sin(rho / R) d rho
         // (Simpson, EnvelopeNodes intervals, the fade's knee at 3 L on a node), so the pair's integral over the sphere is 0 (the plane
@@ -691,28 +899,15 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal static bool Pressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
             out double dpdE, out double dpdN, out double lap, bool troughOnly = false)
         {
-            double te, tn;
-            if (troughOnly)
-            {
-                p = dpdE = dpdN = lap = 0.0;
-                if (!InReach(s, sinLat, cosLat, lonRad)) return false;
-                return TroughPressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap);
-            }
-            return Pressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap, out te, out tn);
-        }
-
-        // the same, with the line trough's own gradient part (east, north; inside dpdE / dpdN) for the orographic lift's wind (D-GF-76)
-        internal static bool Pressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
-            out double dpdE, out double dpdN, out double lap, out double troughE, out double troughN)
-        {
-            p = dpdE = dpdN = lap = troughE = troughN = 0.0;
+            p = dpdE = dpdN = lap = 0.0;
             if (!InReach(s, sinLat, cosLat, lonRad)) return false;
+            if (troughOnly) return TroughPressure(s, sinLat, cosLat, lonRad, shiftM, out p, out dpdE, out dpdN, out lap);
             double x, y, rho, bf, gamma;
             Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
             double L = s.L;
             if (rho > CullRho(s)) return false;
             double xs = x + shiftM;
-            double gx = 0.0, gy = 0.0, tgx = 0.0, tgy = 0.0, tp = 0.0, tl = 0.0;
+            double gx = 0.0, gy = 0.0;
             Bump(xs, y, s.Cx, s.Cy, 0.6 * L, -s.PAmp, ref p, ref gx, ref gy, ref lap);
             if (!s.HeadOnly)
             {
@@ -720,27 +915,19 @@ namespace ReDefinition.Atmospheres.Skeleton
                 double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
                 double bx = 0.5 * s.Lc * dcx - 0.8 * L * ecx, by = 0.5 * s.Lc * dcy - 0.8 * L * ecy;
                 Bump(xs, y, bx, by, 0.6 * L, 0.4 * s.PAmp, ref p, ref gx, ref gy, ref lap);
-                LineTrough(s, xs, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref tp, ref tgx, ref tgy, ref tl);
-                p += tp;
-                gx += tgx;
-                gy += tgy;
-                lap += tl;
+                LineTrough(s, xs, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref p, ref gx, ref gy, ref lap);
             }
             if (rho > 1.0)
             {
                 // frame -> east / north [OLD ST 585-596]
                 double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
-                double c = rho / s.RadiusM;
-                double sc = s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9);
-                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
                 double dRho = gx * sbf + gy * cbf;
-                double tang = s.Hs * rho * (gx * cbf - gy * sbf) / sc;
+                double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
+                double c = rho / s.RadiusM;
+                double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
+                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
                 dpdE = dRho * sg + tang * cg;
                 dpdN = dRho * cg - tang * sg;
-                double tRho = tgx * sbf + tgy * cbf;
-                double tTang = s.Hs * rho * (tgx * cbf - tgy * sbf) / sc;
-                troughE = tRho * sg + tTang * cg;
-                troughN = tRho * cg - tTang * sg;
             }
             return true;
         }

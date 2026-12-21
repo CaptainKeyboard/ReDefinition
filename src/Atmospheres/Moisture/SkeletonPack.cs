@@ -11,7 +11,7 @@ namespace ReDefinition.Atmospheres.Moisture
     //   header 10 float4: (declLag, nTemplates, nHighs, nTcs) (nMcs, -, -, -) then the 13 belt-wave phases (rad, reduced in double) in floats
     //   8-20; the mass balance per level m and meridional cell j (Skeleton.Balance, D-P18-2) in floats 24 + 4 m + j (float4 6 + m);
     //   template and TC centres are unit vectors (P16 frame) in their first three floats
-    //   templates  TemplateCap x 10 float4 (CycloneTemplate fields of Evaluate / Pressure, full classes; the warp-tier spiral is not packed)
+    //   templates  TemplateCap x 11 float4 (CycloneTemplate fields of Evaluate / Pressure, full classes; the warp-tier spiral is not packed)
     //   highs      HighCap x 2 float4
     //   TCs        TcCap x 4 float4
     //   MCS        McsCap x 3 float4
@@ -20,9 +20,10 @@ namespace ReDefinition.Atmospheres.Moisture
     {
         // SubRFloat: the subtropical renormalisation R_j per cell (GEN-1 item 1) in header floats 36-39; a high's R_h in its float 7
         internal const int SubRFloat = 36;
-        // MaskKFloat: the masks' guard per cell (D-GF-70, Skeleton.Balance) in header floats 40-43 (float4 10; the header grew from 10 to 11)
-        internal const int MaskKFloat = 40;
-        internal const int Header = 11, BalanceFloat = 24, BalanceLevelFloats = 4, TemplateStride = 10, HighStride = 2, TcStride = 4, McsStride = 3;
+        // a template's own compensation (GENERATOR-DESIGN 5.1 (C), CycloneTemplates.SetCompensation): CompMid / CompHigh in its floats 40-41
+        // (float4 10; the template stride grew from 10 to 11, the 0.6 mask guard's header float4 10 is gone, rev 7)
+        internal const int CompFloat = 40;
+        internal const int Header = 10, BalanceFloat = 24, BalanceLevelFloats = 4, TemplateStride = 11, HighStride = 2, TcStride = 4, McsStride = 3;
         internal const int TemplateCap = 48, HighCap = 32, TcCap = 8, McsCap = 128;
         internal const int TemplateBase = Header;
         internal const int HighBase = TemplateBase + TemplateCap * TemplateStride;
@@ -137,8 +138,6 @@ namespace ReDefinition.Atmospheres.Moisture
             // the subtropical renormalisation per meridional cell (R_j, Skeleton.Renormalise, GEN-1 item 1), floats 36-39 (float4 9)
             if (s.SubR != null)
                 for (int j = 0; j < SkeletonLayout.BalanceCells; j++) dst[o + RdfPackLayout.SubRFloat + j] = (float)s.SubR[j];
-            // the masks' guard per cell (D-GF-70), 1 without a guard
-            for (int j = 0; j < SkeletonLayout.BalanceCells; j++) dst[o + RdfPackLayout.MaskKFloat + j] = s.MaskK != null ? (float)s.MaskK[j] : 1f;
             for (int k = 0; k < RdfPackLayout.Phases; k++) dst[o + 8 + k] = (float)Belts.Phase(b, k, s.Ut);
             return ok;
         }
@@ -207,6 +206,9 @@ namespace ReDefinition.Atmospheres.Moisture
             // the envelope pair's per-template constants (CycloneTemplates.SetEnvelope, D-P18-2)
             d[p + 38] = (float)t.EnvAmp;
             d[p + 39] = (float)t.EnvRing;
+            // the template's own compensation (GENERATOR-DESIGN 5.1 (C)), m/s ref per unit CompShape
+            d[p + RdfPackLayout.CompFloat] = (float)t.CompMid;
+            d[p + RdfPackLayout.CompFloat + 1] = (float)t.CompHigh;
         }
 
         // The body constants (BodyFloat4 float4 = 32 floats); the HLSL reads them as _RdfBody[8].

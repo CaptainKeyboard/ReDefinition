@@ -39,15 +39,12 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 {
                     double lat = Math.Asin(1.0 - (2.0 * i + 1.0) / n), lon = golden * i;
                     lon -= 2.0 * Math.PI * Math.Floor((lon + Math.PI) / (2.0 * Math.PI));
-                    double belt, sub, ms, mb;
+                    double belt, sub;
                     Belts.At(s.Body, lat, lon, snap.Ut, out belt, out sub);
-                    CycloneTemplates.MasksAt(snap.Templates, lat, lon, out ms, out mb);
-                    Assert.IsTrue(mb <= ms + 1e-12, "M_b inside M_s");
+                    double ms = s.ExtratropicalMask(snap, lat, lon);
                     s.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
-                    // the guarded masks (D-GF-70)
-                    double gk = Skeleton.MaskScale(snap, phi[0], phi[1], phi[2], phi[3]);
-                    ms *= gk;
-                    mb *= gk;
+                    // rev 7b: the mask acts only in the extratropical cells (x X = c0 + c3)
+                    if (phi[0] + phi[3] == 0.0) Assert.AreEqual(0.0, ms, "no warm-conveyor mask inside a Hadley cell");
                     msMax = Math.Max(msMax, ms);
                     double r = 0.0;
                     for (int j = 0; j < nc; j++) r += phi[j] * snap.SubR[j];
@@ -70,8 +67,8 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             }
         }
 
-        // the balance closes every cell at every level with the masked descent weight (Sample subtracts C x weight x (1 - M_b) at the mid / high
-        // levels), and the fold guard does not act
+        // the balance closes every cell at every level (rev 7: Sample subtracts C x weight(w_raw) at every level, the templates' own ascent
+        // returned inside them, 5.1 (C)), and the fold guard does not act
         [TestMethod]
         public void TheMaskedBalanceClosesEveryCell()
         {
@@ -95,7 +92,8 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     for (int k = 0; k < 3; k++)
                         for (int j = 0; j < nc; j++)
                         {
-                            m[k, j] += phi[j] * o.W[k] / wf;
+                            // rev 7b: the closure leaves the orographic pair out (Skeleton.Balance)
+                            m[k, j] += phi[j] * (o.W[k] - Skeleton.OrographicShare(k) * o.WOrographic) / wf;
                             mAbs[k, j] += phi[j] * Math.Abs(o.W[k]) / wf;
                         }
                 }
@@ -138,12 +136,12 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     s.CellWeights(lat, snap.DeclinationLag, out phi[0], out phi[1], out phi[2], out phi[3]);
                     for (int j = 0; j < nc; j++)
                     {
-                        mbm[j] += phi[j] * o.Mb;
+                        mbm[j] += phi[j] * o.Ms;
                         ps[j] += phi[j];
                         for (int k = 0; k < 3; k++)
                         {
-                            m[k, j] += phi[j] * o.W[k] / wf;
-                            d[k, j] += phi[j] * phi[j] * s.BalanceWeight(o.W[k]) * (k == 0 ? 1.0 : 1.0 - o.Mb);
+                            m[k, j] += phi[j] * (o.W[k] - Skeleton.OrographicShare(k) * o.WOrographic) / wf;
+                            d[k, j] += phi[j] * phi[j] * s.BalanceWeight(o.W[k]);
                         }
                     }
                 }
@@ -191,12 +189,11 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 var line = new System.Text.StringBuilder("ut " + ut + ":");
                 line.Append(" level-0 M_j per cell (front / belts / highs / tc / mcs / ekman (of it trough) / oro / oro without the trough's wind): "
                             + string.Join(" | ", Enumerable.Range(0, nc).Select(j => string.Join(" ", Enumerable.Range(0, 9).Select(q => tm[q, j].ToString("0.000"))))));
-                line.Append(" MaskK " + (snap.MaskK == null ? "none" : string.Join(" ", snap.MaskK.Select(v => v.ToString("0.000")))) + ";");
                 for (int k = 0; k < 3; k++)
                     for (int j = 0; j < nc; j++)
                         if (c[k * nc + j] < -0.99 * bound)
                             line.Append(" [level " + k + " cell " + j + ": c " + (c[k * nc + j] / wf).ToString("0.00000") + " m/s ref, M_j " + m[k, j].ToString("0.000")
-                                        + ", D_jj " + d[k, j].ToString("0.0") + ", mean M_b " + (mbm[j] / ps[j]).ToString("0.000") + "]");
+                                        + ", D_jj " + d[k, j].ToString("0.0") + ", mean M_s " + (mbm[j] / ps[j]).ToString("0.000") + "]");
                 Console.WriteLine(line);
             }
         }
@@ -271,6 +268,61 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             Console.WriteLine(checkedPts + " points: gradient error max " + worstG.ToString("0.0e+0") + " of A / Wc, Laplacian error max " + worstL.ToString("0.0e+0") + " of A / Wc^2");
             Assert.IsTrue(worstG < 1e-4, "gradient");
             Assert.IsTrue(worstL < 1e-2, "Laplacian");
+        }
+
+        // GENERATOR-DESIGN 5.1 (C), rev 7: each template's own mid / high ascent returns inside it. Independent sphere quadrature (160 radii x
+        // 720 azimuths about T, area element R sin(rho / R)) of ONE template's evaluated w at the mid / high level (max-combined slabs at
+        // WFrontE / WBandE + the envelope core) against its compensation CompMid / CompHigh x CompShape. The per-part integral counts
+        // overlapping slabs twice, so the evaluated ascent is at most the returned descent; the difference goes to the cell-wide balance.
+        // Measured 0.87-1.01 (3 keys); q < 1 because SetCompensation SUMS the parts while Sample MAX-combines overlapping slabs (up to 13 %
+        // over-return per template, returned through the cell-wide balance). Bar [0.85, 1.02]: the measured floor less a margin.
+        [TestMethod]
+        public void TheTemplatesOwnAscentReturnsInsideIt()
+        {
+            Skeleton s = P19RdfTests.Kerbin();
+            DynamicsReferenceTable T = s.Body.Ref;
+            double zL = T.WHeightRefM(0) / T.TroposphereE, zM = T.WHeightRefM(1) / T.TroposphereE, zH = T.WHeightRefM(2) / T.TroposphereE;
+            double R = s.Body.RadiusM;
+            int checkedT = 0;
+            foreach (double day in Days)
+            {
+                SkeletonSnapshot snap = s.At(KeyUt(s, day));
+                foreach (CycloneTemplate t in snap.Templates)
+                {
+                    if (!t.Valid || !(t.CompMid > 0.0 || t.CompHigh > 0.0)) continue;
+                    const int nr = 160, na = 720;
+                    double top = Math.Min(4.0 * t.L, Math.PI * R), dr = top / nr, da = 2.0 * Math.PI / na;
+                    var asc = new double[2];
+                    var ret = new double[2];
+                    for (int ir = 0; ir < nr; ir++)
+                    {
+                        double rho = (ir + 0.5) * dr, wA = dr * da * R * Math.Sin(rho / R);
+                        for (int ia = 0; ia < na; ia++)
+                        {
+                            double th = (ia + 0.5) * da, x = rho * Math.Sin(th), y = rho * Math.Cos(th);
+                            double lat, lon;
+                            CycloneTemplates.FrameToLatLon(t, x, y, out lat, out lon);
+                            var to = new TemplateOutput();
+                            to.Clear(0.0);
+                            CycloneTemplates.Evaluate(t, Math.Sin(lat), Math.Cos(lat), lat, lon, zL, zM, zH, false, ref to);
+                            asc[0] += wA * (Math.Max(T.WFrontE * to.AscentMid, T.WBandE * to.BandMid) + T.WFrontE * to.EnvMid);
+                            asc[1] += wA * (Math.Max(T.WFrontE * to.AscentHigh, T.WBandE * to.BandHigh) + T.WFrontE * to.EnvHigh);
+                            ret[0] += wA * to.CompMid;
+                            ret[1] += wA * to.CompHigh;
+                        }
+                    }
+                    for (int k = 0; k < 2; k++)
+                    {
+                        if (!(ret[k] > 0.0)) continue;
+                        double q = asc[k] / ret[k];
+                        Console.WriteLine("day " + day + " template L " + (t.L / 1000.0).ToString("0") + " km, stage " + t.StageName + ", level " + (k + 1) + ": evaluated ascent / returned "
+                                          + q.ToString("0.000"));
+                        Assert.IsTrue(q >= 0.85 && q <= 1.02, "the template's own ascent and its return agree (level " + (k + 1) + ")");
+                    }
+                    checkedT++;
+                }
+            }
+            Assert.IsTrue(checkedT > 0, "templates with a compensation");
         }
     }
 }

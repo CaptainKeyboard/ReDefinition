@@ -7,20 +7,20 @@
 #define RDF_SKELETON_INCLUDED
 
 // ---- RdfPackLayout
-#define RDF_Header 11
+#define RDF_Header 10
 #define RDF_BalanceFloat 24
 #define RDF_BalanceLevelFloats 4
-#define RDF_TemplateStride 10
+#define RDF_TemplateStride 11
 #define RDF_HighStride 2
 #define RDF_TcStride 4
 #define RDF_McsStride 3
-#define RDF_TemplateBase 11
-#define RDF_HighBase 491
-#define RDF_TcBase 555
-#define RDF_McsBase 587
-#define RDF_SlotFloat4 971
-// the masks' guard per cell (Skeleton.Balance, D-GF-70): header floats 40-43 = float4 10
-#define RDF_MaskKFloat 40
+#define RDF_TemplateBase 10
+#define RDF_HighBase 538
+#define RDF_TcBase 602
+#define RDF_McsBase 634
+#define RDF_SlotFloat4 1018
+// a template's own compensation (CycloneTemplates.SetCompensation, GENERATOR-DESIGN 5.1 (C)): CompMid / CompHigh in its floats 40-41
+#define RDF_CompFloat 40
 #define RDF_SlotCount 544
 // the subtropical renormalisation R_j per cell (Skeleton.Renormalise, GEN-1 item 1): header floats 36-39 = float4 9
 #define RDF_SubRFloat 36
@@ -356,16 +356,32 @@ void RdfLineTrough(float xs, float y, float sTc, float cTc, float kappa, float l
     lap += amp * (tau * (g.z * (ex * ex + ey * ey) + g.y * lapE) + 2.0 * g.y * tau1 * eDotA + g.x * tau2);
 }
 
-// THE WARM-CONVEYOR MASKS of one template (CycloneTemplates.WcbMasks, GEN-1 item 1), max-combined into ms / mb; rho, n, dc in the frame
-void RdfWcbMasks(float rho, float n, float dc, float L, float cullRho, float fade, float wc, float ds, float minW, inout float ms, inout float mb)
+// THE WARM-CONVEYOR MASK of one template (CycloneTemplates.WcbMask, GEN-1 item 1), max-combined into ms; rho, n, dc in the frame
+void RdfWcbMask(float rho, float n, float dc, float L, float cullRho, float fade, float wc, float ds, float minW, inout float ms)
 {
     float pm = (1.0 - RdfSmooth(SK_WcbPlateauInL * L, SK_WcbPlateauOutL * L, rho)) * (1.0 - RdfSmooth(SK_WcbCullTaper * cullRho, cullRho, rho)) * fade;
     if (!(pm > 0.0)) return;
     float swm = RdfSmooth(0.0, max(0.35 * ds, 3.0 * minW), -dc);
     if (!(swm > 0.0)) return;
     float eTm = max(0.5 * wc, minW);
-    mb = max(mb, RdfSmooth(0.0, wc, n) * swm * pm);
     ms = max(ms, RdfSmooth(-0.5 * wc - eTm, 0.0, n) * swm * pm);
+}
+
+// THE COMPENSATION'S SHAPE of one template (CycloneTemplates.CompShape, GENERATOR-DESIGN 5.1 (C)): the max of the cold-sector and the dry
+// slot's geometry, faded over 3-4 L; x, y, rho, n in the frame
+float RdfCompShape(float x, float y, float rho, float n, float L, float wc, float dsAx, float dsAy, float hs, float minW)
+{
+    if (!(rho < 4.0 * L)) return 0.0;
+    float v = RdfSmooth(-2.0 * wc, -6.0 * wc, n) * exp(-(rho * rho) / (4.0 * L * L));
+    float al = (x * dsAx + y * dsAy) / L;
+    if (al > 0.0 && al < 1.1)
+    {
+        float perpM = abs(-x * dsAy + y * dsAx - 0.3 * hs * al * al * L);
+        float hwM = (0.08 + 0.3 * sqrt(al)) * L, eD = max(0.5 * hwM, 2.0 * minW);
+        float eA = max(0.2, 2.0 * minW / L);
+        v = max(v, (1.0 - RdfSmooth(hwM - eD, hwM, perpM)) * RdfSmooth(0.0, eA, al) * (1.0 - RdfSmooth(1.1 - eA, 1.1, al)));
+    }
+    return v * (1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho));
 }
 
 // the meridional cells' weights (Skeleton.CellWeights): (1 - s0, s0 - s1, s1 - s2, s2)
@@ -481,10 +497,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
 
     // ---- cyclone templates (with the band's own slab and the warm-conveyor masks, GEN-1 item 1)
-    float asc = 0.0, desc = 0.0, envSum = 0.0, bandA = 0.0, ms = 0.0, mb = 0.0;
+    float asc = 0.0, desc = 0.0, envSum = 0.0, bandA = 0.0, ms = 0.0, tComp = 0.0;
     float2 g1 = 0, g2 = 0, g3 = 0;
-    // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
-    float2 gTr1 = 0;
     float lap1 = 0.0;
     [loop] for (int i = 0; i < nT; i++)
     {
@@ -586,12 +600,21 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
                 desc = max(desc, 0.6 * GS * core);
             }
         }
-        // envelope: a pair with zero integral on the sphere, summed (CycloneTemplates.Evaluate / SetEnvelope, D-P18-2)
+        // envelope: level 0 the pair with zero integral on the sphere, the mid / high levels the core alone (its ascent returns through the
+        // template's own compensation, GENERATOR-DESIGN 5.1 (C)); summed (CycloneTemplates.Evaluate / SetEnvelope, D-P18-2)
         if (envAmp > 0.0)
         {
             float ea = SR_EnvelopeCoreL * L, eb = SR_EnvelopeRingL * L, r2 = rho * rho;
-            float dog = exp(-r2 / (ea * ea)) - envRing * exp(-r2 / (eb * eb));
+            float dog = exp(-r2 / (ea * ea));
+            if (m == 0) dog -= envRing * exp(-r2 / (eb * eb));
             envSum += envAmp * dog * (1.0 - RdfSmooth(3.0 * L, 4.0 * L, rho)) * RdfWindowZ(0.05, 0.7, zm);
+        }
+        // the template's own compensating descent (CycloneTemplates.SetCompensation / CompShape, GENERATOR-DESIGN 5.1 (C)), mid / high only
+        if (m > 0)
+        {
+            float4 Kq = _RdfSlots[p + RDF_CompFloat / 4];
+            float ck = m == 1 ? Kq.x : Kq.y;
+            if (ck > 0.0) tComp += ck * RdfCompShape(x, y, rho, n, L, wc, dsAx, dsAy, hs, minW);
         }
         // dry slot
         if (!headOnly && (GM + GO + GD) > 0.0)
@@ -610,56 +633,42 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
         float env15 = exp(-(rho * rho) / (2.25 * L * L));
         float ws = headOnly ? 0.0 : RdfSmooth(0.0, wc, n) * RdfSmooth(0.0, max(0.35 * ds, 3.0 * minW), -dc) * env15 * fade;
         if (ws > 0.0) RdfSlab(asc, 0.3 * omg * ws, 0.0, 0.12, zm);
-        // the warm-conveyor masks
-        if (!headOnly) RdfWcbMasks(rho, n, dc, L, Cq.x, fade, wc, ds, minW, ms, mb);
+        // the warm-conveyor mask
+        if (!headOnly) RdfWcbMask(rho, n, dc, L, Cq.x, fade, wc, ds, minW, ms);
 
         // pressure bumps, levels 1-3
         [unroll] for (int k = 1; k < 4; k++)
         {
             float tilt = k == 1 ? SR_CycloneLevelTilt1 : (k == 2 ? SR_CycloneLevelTilt2 : SR_CycloneLevelTilt3);
             float xs = x + tilt * L;
-            float gx = 0.0, gy = 0.0, lap = 0.0, tgx = 0.0, tgy = 0.0, tl = 0.0;
+            float gx = 0.0, gy = 0.0, lap = 0.0;
             RdfBump(xs, y, cx, cy, 0.6 * L, -pAmp, gx, gy, lap);
             if (!headOnly)
             {
                 RdfBump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * pAmp, gx, gy, lap);
                 float bx = 0.5 * lc * -sTc - 0.8 * L * cTc, by = 0.5 * lc * -cTc - 0.8 * L * -sTc;
                 RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp, gx, gy, lap);
-                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, tgx, tgy, tl);
-                gx += tgx;
-                gy += tgy;
-                lap += tl;
+                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, gx, gy, lap);
             }
-            float2 dp = 0, tdp = 0;
+            float2 dp = 0;
             if (rho > 1.0)
             {
-                float c = rho / R;
-                float scc = R * max(sin(c), 1e-9);
-                float sg = sin(gamma), cg = cos(gamma);
                 float dRho = gx * sbf + gy * cbf;
-                float tang = hs * rho * (gx * cbf - gy * sbf) / scc;
+                float dBeta = hs * rho * (gx * cbf - gy * sbf);
+                float c = rho / R;
+                float tang = dBeta / (R * max(sin(c), 1e-9));
+                float sg = sin(gamma), cg = cos(gamma);
                 dp = float2(dRho * sg + tang * cg, dRho * cg - tang * sg);
-                if (k == 1)
-                {
-                    float tRho = tgx * sbf + tgy * cbf;
-                    float tTang = hs * rho * (tgx * cbf - tgy * sbf) / scc;
-                    tdp = float2(tRho * sg + tTang * cg, tRho * cg - tTang * sg);
-                }
             }
-            if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; gTr1 += SR_CycloneLevelAmp1 * tdp; }
+            if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; }
             else if (k == 2) g2 += SR_CycloneLevelAmp2 * dp;
             else g3 += SR_CycloneLevelAmp3 * dp;
         }
     }
     // the meridional cells (the subtropical renormalisation and the mass balance)
     float4 cw = RdfCellWeights(lat, declLag);
-    // the masks' guard per cell (Skeleton.MaskScale, D-GF-70)
-    {
-        float4 mkq = _RdfSlots[o + RDF_MaskKFloat / 4];
-        float mk = mkq.x * cw.x + mkq.y * cw.y + mkq.z * cw.z + mkq.w * cw.w;
-        ms *= mk;
-        mb *= mk;
-    }
+    // rev 7b: the mask acts only in the extratropical cells (Skeleton.Sample: M_s x (c0 + c3))
+    ms *= cw.x + cw.w;
     float wFront, wBelt;
     if (m == 0)
     {
@@ -668,11 +677,11 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     }
     else
     {
-        // GEN-1 item 1 (Skeleton.Sample): the band at WBandE, the dry slot and the subtropical subsidence x (1 - M_s), the latter renormalised
-        // per cell (R_j)
+        // GEN-1 item 1 (Skeleton.Sample): the band at WBandE, the dry slot, the templates' own compensation and the subtropical subsidence
+        // x (1 - M_s), the latter renormalised per cell (R_j)
         float4 rj = _RdfSlots[o + RDF_SubRFloat / 4];
         float subR = rj.x * cw.x + rj.y * cw.y + rj.z * cw.z + rj.w * cw.w;
-        wFront = max(SR_WFrontE * asc, SR_WBandE * bandA) + SR_WFrontE * envSum - SR_WDryE * desc * (1.0 - ms);
+        wFront = max(SR_WFrontE * asc, SR_WBandE * bandA) + SR_WFrontE * envSum - (SR_WDryE * desc + tComp) * (1.0 - ms);
         wBelt = SR_WBeltE * belt - SR_WSubE * sub * (1.0 - ms) * (1.0 + subR);
     }
 
@@ -828,13 +837,11 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
             float dLon = texelM / (R * max(cosLat, 1e-6)), dLat = texelM / R;
             float dhdx = (RdfHEffAt(lat, lon + dLon) - RdfHEffAt(lat, lon - dLon)) / (2.0 * texelM);
             float dhdy = (RdfHEffAt(lat + dLat, lon) - RdfHEffAt(lat - dLat, lon)) / (2.0 * texelM);
-            // the level-1 wind without the line trough's balanced part (Skeleton.Sample, D-GF-76)
-            float2 bo = RdfBalanced(g1.x - gTr1.x, g1.y - gTr1.y, Sh, SR_AirDensityE, fe, vsat);
-            float2 wo = float2(SF * (SR_LevelSurfaceFactor1 * u0 + SR_LevelJetFactor1 * jet) + SF * bo.x + t1.x, SF * (SR_LevelSurfaceFactor1 * v0c) + SF * bo.y + t1.y);
-            float uE = sqrt(wo.x * wo.x + wo.y * wo.y) * Sh / St;
+            // the level-1 wind (Skeleton.Sample; rev 7b: the orographic pair is out of the cell closure, the D-GF-76 wind is gone)
+            float uE = sqrt(w1.x * w1.x + w1.y * w1.y) * Sh / St;
             float fr = uE / (SR_BruntE * hh * Sv);
             float ramp = min(1.0, hh / (sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));
-            wOro = ramp * min(1.0, fr) * (wo.x * dhdx + wo.y * dhdy);
+            wOro = ramp * min(1.0, fr) * (w1.x * dhdx + w1.y * dhdy);
         }
     }
 
@@ -844,8 +851,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     {
         float4 ca = _RdfSlots[o + RDF_BalanceFloat / 4 + m];
         float comp = ca.x * cw.x + ca.y * cw.y + ca.z * cw.z + ca.w * cw.w;
-        // the warm sector proper keeps out of the compensation at the mid / high levels (x (1 - M_b), GEN-1 item 1)
-        w -= comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w)) * (m == 0 ? 1.0 : 1.0 - mb);
+        // the cell-wide remainder by the raw w's descent weight alone (rev 7, Skeleton.Balance)
+        w -= comp * (1.0 - RdfSmooth(0.0, SR_BalanceAscentE * WF, w));
     }
     zetaAbs = (abs(zetaGeo) + abs(zetaTc)) * St;
 }

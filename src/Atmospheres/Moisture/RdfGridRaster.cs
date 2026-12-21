@@ -74,7 +74,7 @@ namespace ReDefinition.Atmospheres.Moisture
 
         internal static SkeletonSnapshot WithoutTcs(SkeletonSnapshot s)
         {
-            var c = new SkeletonSnapshot { Ut = s.Ut, DeclinationLag = s.DeclinationLag, Templates = s.Templates, WComp = s.WComp, WCompClamped = s.WCompClamped, SubR = s.SubR, MaskK = s.MaskK };
+            var c = new SkeletonSnapshot { Ut = s.Ut, DeclinationLag = s.DeclinationLag, Templates = s.Templates, WComp = s.WComp, WCompClamped = s.WCompClamped, SubR = s.SubR };
             foreach (SkeletonSystem y in s.Systems)
                 if (y.Kind != SystemKind.TropicalCyclone) c.Systems.Add(y);
             return c;
