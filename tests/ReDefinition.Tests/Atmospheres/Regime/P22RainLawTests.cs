@@ -138,7 +138,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 {
                     ns++;
                     double hE = Math.Max(0.0, b.HEffAt(lat, lon) * b.Sv), baseE = hE + R.NsBaseE;
-                    double want = RegimeDiagnosis.NsRainMmH(b.RequiredWeather, lat, baseE, Math.Max(R.NsTopE, baseE + 2000.0), sc.TAnomK,
+                    // the column's anomaly term: air-mass anomaly + the east-basin dSST (GEN-1 item 3, RegimeDiagnosis.Diagnose)
+                    double want = RegimeDiagnosis.NsRainMmH(b.RequiredWeather, lat, baseE, Math.Max(R.NsTopE, baseE + 2000.0), sc.TAnomK + b.DsstAt(lat, lon),
                         Math.Max(0.0, Math.Min(1.0, sc.WarmFront)));
                     Assert.AreEqual(want, r[RegimeDiagnosis.Ns], 1e-9 * Math.Max(1.0, want), "the Ns column law");
                 }
