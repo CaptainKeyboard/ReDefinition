@@ -22,7 +22,9 @@ namespace ReDefinition.Atmospheres.TimeBase
     // owner's work done anyway (the MinRows band, the first mix after a swap); work beyond what the frame had becomes a debt paid from the
     // next frames' B first (OverFrames counts frames whose booked spend went beyond B: a row, never silent).
     // STAGED STARTS (check F6): the host's starts take the frame's headroom first (NoteStart, StartBudgetMs) and the producers get what is
-    // left, so start + producers stay within h (the 45 fps frame only in a body's first load, StartFirstLoad, <= 3 s).
+    // left, so start + producers stay within h (the 45 fps frame only in a body's first load, StartFirstLoad, <= 3 s). A REBIND's starts
+    // may take a floor of F ms per frame regardless of h (D-GF-64 (4) "Kurzer Einbruch ok", StartBudgetMs(floorMs), RebindStartFloor):
+    // the producers get nothing in such a frame and its sample stays out of the p95 rings.
     internal sealed class BackgroundGpuPot
     {
         // [OWNER D-FPS-8] 50 fps; [CLAUDE] the margin (rev 4 B1), the caps (rev 4 B1), the window (frames), the step share (rev 4 B4)
@@ -90,6 +92,9 @@ namespace ReDefinition.Atmospheres.TimeBase
         internal void BeginFrame(double lastFrameMs, double nowS)
         {
             double lastSpent = 0.0, lastStart = startSpent;
+            // D-GF-64 (4): the last frame's starts went beyond its headroom on the rebind's floor (StartBudgetMs(floorMs))
+            bool lastFloor = frameOpen && floorFrame && lastStart > FrameHeadroomMs + 1e-9;
+            floorFrame = false;
             if (frameOpen)
             {
                 lastSpent = Spent;
@@ -105,10 +110,18 @@ namespace ReDefinition.Atmospheres.TimeBase
             frameOpen = true;
             Frames++;
             if (!(lastFrameMs >= 0.0) || double.IsInfinity(lastFrameMs)) lastFrameMs = 0.0;
-            frameMs[at] = Math.Max(0.0, lastFrameMs - lastStart);
-            baseMs[at] = Math.Max(0.0, lastFrameMs - lastStart - lastSpent);
-            at = (at + 1) % Window;
-            if (count < Window) count++;
+            if (lastFloor)
+            {
+                // a floor frame's sample stays out of the rings (the uploads' render-thread and GPU share is not in lastStart)
+                FloorFrames++;
+            }
+            else
+            {
+                frameMs[at] = Math.Max(0.0, lastFrameMs - lastStart);
+                baseMs[at] = Math.Max(0.0, lastFrameMs - lastStart - lastSpent);
+                at = (at + 1) % Window;
+                if (count < Window) count++;
+            }
             double pBase = P95(baseMs), pRaw = P95(frameMs);
             HeadroomBase = FrameTargetMs - MarginMs - pBase;
             HeadroomRaw = FrameTargetMs - MarginMs - pRaw;
@@ -238,6 +251,28 @@ namespace ReDefinition.Atmospheres.TimeBase
         // <= 3 s, the 45 fps frame 1000 / 45 - m - p95 base; 0 under the guard). The tick's first start step runs regardless (StagedStart
         // firstAlways), so 0 means one step.
         internal double StartBudgetMs() { return Math.Max(0.0, Room()); }
+
+        // D-GF-64 (4) THE REBIND'S START FLOOR: the starts of a rebind (RebindStartFloor) may take at least floorMs this frame, whatever
+        // the headroom or the guard says. A frame whose starts went beyond its headroom on the floor is a FLOOR FRAME: the producers get
+        // nothing in it (Room is then below 0, Left 0), and at the next BeginFrame its sample stays out of the p95 rings and the guard
+        // (check F7 extended: the start's dip is the owner's allowance, not the view's frame time). floorMs 0: StartBudgetMs()
+        internal double StartBudgetMs(double floorMs)
+        {
+            double room = Math.Max(0.0, Room());
+            if (!(floorMs > 0.0)) return room;
+            double floor = floorMs - startSpent;
+            if (floor > room)
+            {
+                floorFrame = true;
+                return floor;
+            }
+            return room;
+        }
+
+        // this frame took the rebind's floor (StartBudgetMs(floorMs) gave more than the headroom); the floor frames so far
+        private bool floorFrame;
+        internal bool FloorFrame { get { return floorFrame; } }
+        internal long FloorFrames { get; private set; }
 
         private void Record(double nowS)
         {

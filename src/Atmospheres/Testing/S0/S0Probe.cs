@@ -961,6 +961,19 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "host_tick_start_step_ms_sum." + g, r.SumMs);
                 Emit(p + "host_tick_start_steps." + g, r.Steps);
             }
+            // D-GF-64 (4): the last completed rebind's start under the floor (RebindStartFloor; NaN / 0 without a rebind): its start seconds
+            // (first to last start frame), seconds from the rebind, start frames, the longest start frame (ms, all starts of a tick), the
+            // frames above FloorMs + tolerance (indivisible steps only), the frames that used the floor; the floor frames the pot kept out
+            RebindStartFloor rf = S0FieldHost.RebindFloor;
+            Emit(p + "host_rebind_floor_ms", RebindStartFloor.FloorMs);
+            Emit(p + "host_rebind_completed", rf.Completed);
+            Emit(p + "host_rebind_start_s", rf.StartS);
+            Emit(p + "host_rebind_total_s", rf.TotalS);
+            Emit(p + "host_rebind_start_frames", rf.StartFrames);
+            Emit(p + "host_rebind_start_frame_ms_max", rf.StartFrameMaxMs);
+            Emit(p + "host_rebind_frames_above_floor", rf.FramesAboveFloor);
+            Emit(p + "host_rebind_floor_used_frames", rf.FloorUsedFrames);
+            Emit(p + "pot_floor_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.FloorFrames : 0);
             Emit(p + "host_tick_frames", S0FieldHost.TickFrames);
             // S0 P20: the field's input over the probe's host time
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");

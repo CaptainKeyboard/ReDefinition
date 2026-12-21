@@ -16,7 +16,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         // a start whose steps advance a fake clock by their ms
         private static StagedStart Fake(double[] ms, double[] mb, List<int> ran, double[] clock)
         {
-            var s = new StagedStart { NowMs = () => clock[0] };
+            // its own cost model (D-GF-64 (4): framed plain steps are learned by name; the game's Shared model would carry them between tests)
+            var s = new StagedStart { NowMs = () => clock[0], Costs = new UploadCostModel() };
             for (int i = 0; i < ms.Length; i++)
             {
                 int k = i;
