@@ -152,7 +152,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             pendingRegime = null;
             // D-GF-49 / draft B3: the first build of a body this session is the initial build (the pot's B_init for <= 3 s real), counted
             // from the frame the staged start completes; a body built before (SOI return, host off / on) builds at the ordinary B
-            if (InitialBodies.Add(home.bodyName))
+            if (Initials.TakeInitial(home.bodyName))
             {
                 pot.StartInitial(PotClockS());
                 InitialBuilds++;
@@ -445,6 +445,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the generator (a rebind binds another body's radius).
         private FieldChainFeed chain;
         private bool chainTried;
+        // H6 (a): the chain is a rebuild after a failure (RunChain's catch); its failures so far and the rebuilds they started (rows)
+        private bool chainRestartedUnbaked;
+        internal static int ChainFailures { get; private set; }
+        internal static int ChainRestarts { get; private set; }
         // GF-BIND: the chain being started (its targets and warm-up staged)
         private FieldChainFeed pendingChain;
         private StagedStart chainStart;
@@ -487,9 +491,31 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private double chainSpentLastMs;
         // the pot of the running host (the probe's window rows; null while off)
         internal static BackgroundGpuPot Pot { get; private set; }
-        // the bodies whose initial build ran this session (draft C.1: only the first entry is an initial event)
-        private static readonly System.Collections.Generic.HashSet<string> InitialBodies = new System.Collections.Generic.HashSet<string>();
+        // the I3 initial events (rev 4 C.1: a body's first entry this session, and game / save load and revert - AUDIT 2026-12-21 H4): the
+        // bodies whose first load and initial build ran since the last game-state reset (InitialEvents)
+        internal static readonly InitialEvents Initials = new InitialEvents();
         internal static int InitialBuilds { get; private set; }
+        // the initial builds a game-state reset started for the running generator (a row; H4)
+        internal static int ResetInitialBuilds { get; private set; }
+        // the pot clock (PotClockS) of the last game-state reset the host took (NaN: none; the probe's window start)
+        internal static double ResetSeenAtS { get; private set; } = double.NaN;
+
+        // H4: a game-state reset (TimeService GameLoaded / Revert cut) makes the next entries initial again; the running generator's cold
+        // catch-up after the cut is the initial build (B_init for <= 3 s, rev 4 B3 / C.1)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void ObserveGameReset()
+        {
+            string running = generator != null && home != null ? home.bodyName : null;
+            int resets = Initials.Resets;
+            bool initial = Initials.ObserveReset(TimeService.Current.GameResetCounter, running);
+            if (Initials.Resets != resets) ResetSeenAtS = PotClockS();
+            if (!initial) return;
+            pot.StartInitial(PotClockS());
+            InitialBuilds++;
+            ResetInitialBuilds++;
+            AtmospheresLog.Say("S0 field host: game-state reset (" + TimeService.Current.Cut + "): the catch-up of " + running
+                               + " is an initial build (H4)");
+        }
         internal static double PotBMsLast { get; private set; } = double.NaN;
         internal static long GeneratorStepsDeferred { get; private set; }
         internal static long WarpTierSlicesHeld { get; private set; }
@@ -734,7 +760,21 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             catch (Exception e)
             {
-                SayChain("stopped: " + e.GetType().Name + ": " + e.Message);
+                // AUDIT 2026-12-21 H6 (a): the chain is made anew from the next tick (RunChain -> a staged start within the frame's start
+                // budget) unless the failed chain is itself such a rebuild that never swapped in a bake: one rebuild per bind's chain and
+                // per front that worked after it, so a failure that repeats before any bake (a fault of this bind, not of the moment) ends
+                // the chain until the next bind or off / on instead of looping. Every failure is logged with its count (ChainFailures, ChainRestarts rows)
+                ChainFailures++;
+                bool restart = !chainRestartedUnbaked || chain.Gpu.Swaps > 0;
+                string what = e.GetType().Name + ": " + e.Message;
+                if (restart)
+                {
+                    ChainRestarts++;
+                    chainRestartedUnbaked = true;
+                    chainTried = false;
+                    SayChain("stopped (failure " + ChainFailures + ": " + what + "); made anew from the next tick");
+                }
+                else SayChain("stopped (failure " + ChainFailures + ": " + what + ", again before a bake of the rebuilt chain); off until the next bind");
                 ShownChainCover = null;
                 ShownChain = null;
                 ChainNewerSourceHolds = false;
@@ -966,6 +1006,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             chain = null;
             DropPendingChain();
             chainTried = false;
+            chainRestartedUnbaked = false;
             ChainBound = false;
             ShownChainCover = null;
             ShownChain = null;
@@ -1657,6 +1698,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // the rest; the pot takes the last tick's start ms off the frame time it reads (left in, they would poison the p95 right when
             // the initial build begins)
             startRanThisTick = false;
+            // H4: a game-state reset is seen before the pot's frame opens, so this frame's B is already the initial build's
+            if (TimeService.Running) ObserveGameReset();
             if (enabled) OpenPotFrame();
             Phase phaseBefore = phase;
             Step();
@@ -1664,7 +1707,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // D-GF-41: which build phase holds the longest step frame
             if (tStep > TickPartMaxMs[0]) StepMaxPhase = phaseBefore + " -> " + phase;
             Running = enabled && phase == Phase.Running;
-            if (Running)
+            // H6 (c): no producer work on the main menu's clock (see Step)
+            if (Running && !(TimeService.Running && TimeService.Current.MenuClock))
             {
                 // D-GF-49: one background pot per frame for the generator, the warp tier and the chain (the window takes one frame time)
                 BeginPotFrame();
@@ -1689,6 +1733,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             else TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
             if (enabled) TickRebindFloor();
+            CloseFirstLoadWithoutInitial();
             StartSteps.EndTick();
             BufferAttached = renderer != null && renderer.Attached;
             // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
@@ -1771,6 +1816,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (renderer != null) renderer.Detach();
                 lastScene = scene;
                 Say("on, waiting for the flight scene or the tracking station");
+                // AUDIT 2026-12-21 H6 (c): the phase stays Running, so in the KSC scene (and the editors) Tick still runs the generator and
+                // the chain. Intended: DESIGN-GPU-FIELD-REV4 C.1 keeps the field RESIDENT across flight <-> KSC <-> TS (that switch is a
+                // non-initial event at B), C.4 "avoid catch-ups" keeps the bracket and the shown pair current while the game's UT runs (KSC
+                // warp included), so the return is warm instead of an E1 / E2 / E5 catch-up; B2 books that work in the one pot, sized from
+                // this scene's own frame time, so it costs no frame below 50 fps. Not so in the main menu (no game UT, TimeRecord.MenuClock):
+                // there Tick holds the producers (keyframes of the menu clock are dropped by the GameLoaded cut of the next load)
                 return;
             }
             // GF5 (D-BODY-1): the bound body against the active one (S0BodyBinding: rebind to another body with an atmosphere, keep on an
@@ -1969,8 +2020,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private string bindCreateError;
         // check F8: a start step already ran this tick (a further start's first step then needs the budget too)
         private bool startRanThisTick;
-        // the bodies whose first load opened the start's 45 fps allowance this session (check F6)
-        private static readonly System.Collections.Generic.HashSet<string> FirstLoadBodies = new System.Collections.Generic.HashSet<string>();
 
         private double RunStart(StagedStart s)
         {
@@ -2019,8 +2068,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // check F6: a body's first load this session opens the start's 45 fps allowance (<= 3 s); a rebind to a body loaded before does not
         private void OpenFirstLoad()
         {
-            if (home == null || InitialBodies.Contains(home.bodyName) || !FirstLoadBodies.Add(home.bodyName)) return;
+            if (home == null || !Initials.OpenFirstLoad(home.bodyName)) return;
             pot.StartFirstLoad(PotClockS());
+        }
+
+        // H2: an open first load keeps the pot's guard off until the initial build it leads to (StartInitial at the generator's start) or
+        // until no initial build can follow it: the host off, failed, off on this body or rebinding, or the generator refused / failed
+        private void CloseFirstLoadWithoutInitial()
+        {
+            if (!pot.FirstLoadOpen) return;
+            bool binding = phase == Phase.Binding || phase == Phase.Running;
+            bool generatorGone = generator == null && generatorStart == null && generatorPrep == null && generatorTried;
+            if (!enabled || !binding || generatorGone) pot.EndFirstLoad();
         }
 
         private void Bind()

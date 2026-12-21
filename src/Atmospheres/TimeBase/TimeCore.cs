@@ -71,7 +71,7 @@ namespace ReDefinition.Atmospheres.TimeBase
         private double awaitingSince = double.NaN;
         private bool requestedThisFrame;
         private ScenePhase phase = ScenePhase.Ready;
-        private long cutCounter;
+        private long cutCounter, gameResetCounter;
 
         // the weather time
         private bool speedOn;
@@ -320,10 +320,12 @@ namespace ReDefinition.Atmospheres.TimeBase
                 pending = CutReason.None;
                 awaitingScene = false;
                 cutCounter++;
+                if (r.Cut == CutReason.GameLoaded || r.Cut == CutReason.Revert) gameResetCounter++;
                 classes.Reset();
                 anchorPending = true;
             }
             r.CutCounter = cutCounter;
+            r.GameResetCounter = gameResetCounter;
 
             r.UtPrevStep = prevStepUt;
             r.UtLastStep = lastStepUt;

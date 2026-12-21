@@ -459,6 +459,68 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.IsFalse(init.Initial);
         }
 
+        // AUDIT 2026-12-21 H2: a body's first load is an I3 window from its first start frame (StartFirstLoad at the bind), not only from
+        // the initial build (StartInitial, when the generator's staged start completes seconds later). Its start frames aim at 45 fps and
+        // their GPU share stays in the frame time (NoteStart takes only the main thread's ms off): the guard must not fire in them, nor in
+        // the gap up to StartInitial past the 3 s allowance, nor for Window frames after; a guard running from the scene's load is dropped
+        [TestMethod]
+        public void TheGuardDoesNotFireInsideAFirstLoad()
+        {
+            var pot = new BackgroundGpuPot();
+            double t = Feed(pot, 19.82, 60);
+            // the scene's own load left the guard running
+            t = Feed(pot, 20.5, 4, t);
+            Assert.IsTrue(pot.Guard);
+            long triggers = pot.GuardTriggers;
+            pot.StartFirstLoad(t);
+            Assert.IsFalse(pot.Guard, "a guard from before the first load is dropped");
+            Assert.IsTrue(pot.FirstLoadOpen);
+            double firstLoadStart = t;
+            // 4 s of start frames: up to 2 ms of main-thread start work taken off, 1 ms of upload GPU left in each real frame (raw 20.82 > 20)
+            for (int i = 0; i < 200; i++)
+            {
+                double start = Math.Min(2.0, pot.StartBudgetMs());
+                pot.NoteStart(start);
+                pot.TrySpend(pot.Left());
+                t += Dt;
+                pot.BeginFrame(19.82 + start + 1.0 + pot.Spent, t);
+                Assert.IsFalse(pot.Guard, "frame " + i + " of the first load");
+                Assert.IsTrue(!pot.FirstLoad || pot.FrameHeadroomMs > 0.0, "the starts keep their 45 fps budget, frame " + i);
+            }
+            Assert.IsFalse(pot.FirstLoad, "the 45 fps allowance itself ends after 3 s");
+            Assert.IsTrue(pot.FirstLoadOpen, "the guard stays off until the initial build takes over");
+            // the generator's start completes: the initial build takes over without a gap
+            pot.StartInitial(t);
+            Assert.IsFalse(pot.FirstLoadOpen);
+            // 3 s of initial build (150 frames) and most of the Window frames after it
+            for (int i = 0; i < 150 + BackgroundGpuPot.Window - 10; i++)
+            {
+                pot.TrySpend(pot.Left());
+                t += Dt;
+                pot.BeginFrame(19.82 + 1.0 + pot.Spent, t);
+                Assert.IsFalse(pot.Guard, "initial build and its window, frame " + i);
+            }
+            Assert.AreEqual(triggers, pot.GuardTriggers, "no trigger from the first load to the end of the initial window");
+            PotWindow w = pot.WindowOf(firstLoadStart + 0.5 * Dt, firstLoadStart + 200.5 * Dt);
+            Assert.AreEqual(200, w.FirstLoadFrames);
+            Assert.AreEqual(0, w.FirstLoadGuardFrames);
+            // past the window a real overload (no I3 event) still triggers the guard
+            Feed(pot, 21.0, 20, t);
+            Assert.IsTrue(pot.Guard);
+            Assert.AreEqual(triggers + 1, pot.GuardTriggers);
+            // a first load that leads to no initial build (the generator refused) ends by EndFirstLoad: the guard is back after Window frames
+            var refused = new BackgroundGpuPot();
+            double tr = Feed(refused, 19.82, 60);
+            refused.StartFirstLoad(tr);
+            tr = Feed(refused, 21.0, 20, tr);
+            Assert.IsFalse(refused.Guard);
+            refused.EndFirstLoad();
+            tr = Feed(refused, 21.0, BackgroundGpuPot.Window - 1, tr);
+            Assert.IsFalse(refused.Guard, "Window frames after the first load");
+            Feed(refused, 21.0, 1, tr);
+            Assert.IsTrue(refused.Guard);
+        }
+
         // GF-BUGS-4 check F7: the staged starts' ms are taken off the frame time the pot reads, so start frames do not poison the p95 (and so
         // B_init) right when the initial build begins
         [TestMethod]

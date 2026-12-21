@@ -353,6 +353,43 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.AreEqual(CutReason.Revert, k.Records.Find(r => r.Cut != CutReason.None).Cut);
         }
 
+        // AUDIT 2026-12-21 H4: the field host takes game-state resets (rev 4 C.1 initial events) by TimeRecord.GameResetCounter, so a
+        // frame it misses does not lose one. Counted: GameLoaded and Revert cuts; not: a scene switch, a time jump
+        [TestMethod]
+        public void GameLoadsAndRevertsAreCountedScenesAndJumpsAreNot()
+        {
+            KspClock k = Running();
+            Assert.AreEqual(0, k.Records[k.Records.Count - 1].GameResetCounter);
+            // a scene switch (flight -> KSC)
+            k.Core.SceneLoadRequested();
+            k.Frames(5);
+            k.Core.LevelLoaded();
+            k.Frames(5);
+            // a time jump
+            k.Ut += 1000.0;
+            k.Frames(5);
+            Assert.AreEqual(0, k.Records[k.Records.Count - 1].GameResetCounter, "scene switch and jump are no game-state reset");
+            // a revert
+            k.Core.GameStateLoaded(k.Real);
+            k.Core.Reverted(k.Real);
+            k.Core.SceneLoadRequested();
+            k.Frames(10);
+            k.Ut -= 120.0;
+            k.Core.LevelLoaded();
+            k.Frames(10);
+            TimeRecord revert = k.Records.FindLast(r => r.Cut != CutReason.None);
+            Assert.AreEqual(CutReason.Revert, revert.Cut);
+            Assert.AreEqual(1, revert.GameResetCounter, "counted in the cut's own frame");
+            // a quickload
+            k.Core.GameStateLoaded(k.Real);
+            k.Core.SceneLoadRequested();
+            k.Frames(5);
+            k.Core.LevelLoaded();
+            k.Frames(10);
+            Assert.AreEqual(CutReason.GameLoaded, k.Records.FindLast(r => r.Cut != CutReason.None).Cut);
+            Assert.AreEqual(2, k.Records[k.Records.Count - 1].GameResetCounter, "and kept in every later record");
+        }
+
         [TestMethod]
         public void AGameLoadWaitsForItsSceneLoadAndIsEmittedAloneAfterTheGrace()
         {

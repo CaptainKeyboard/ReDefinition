@@ -504,21 +504,31 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Done = false;
         }
 
+        // AUDIT 2026-12-21 H6 (b): the 12 targets are released AND destroyed (Release alone frees the GPU memory but keeps the native
+        // RenderTexture objects until UnloadUnusedAssets: 12 per rebind / off / chain failure), as FieldHostRenderer does
         public void Dispose()
         {
             for (int k = 0; k < 3; k++)
             {
-                if (cover[k] != null) cover[k].Release();
-                if (height[k] != null) height[k].Release();
-                if (lift[k] != null) lift[k].Release();
+                Free(cover[k]);
+                Free(height[k]);
+                Free(lift[k]);
                 cover[k] = height[k] = lift[k] = null;
             }
-            foreach (RenderTexture t in new[] { coverShown, heightShown, liftPrev })
-                if (t != null) t.Release();
+            Free(coverShown);
+            Free(heightShown);
+            Free(liftPrev);
             coverShown = heightShown = liftPrev = null;
             older = newer = -1;
             cb.Release();
             mixCb.Release();
+        }
+
+        private static void Free(RenderTexture t)
+        {
+            if (t == null) return;
+            t.Release();
+            UnityEngine.Object.Destroy(t);
         }
     }
 }
