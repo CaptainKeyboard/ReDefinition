@@ -1,5 +1,13 @@
-skeleton 2BA0C9327AADC2C5 51600
-pack E61E72E8E4AE7D2D 15556
-float_skeleton 941C371262153719 14400
-rdf_double B2E1323AEAF98CA2 288
-regime C363D8D0491F2483 8160
+# 2026-12-21 renewed once on joint1 (the joint game gate: sav1 = atmo/s0 5732ca13 + GEN-1 item 4 + SAV-1, then gf-rebind, gen1-low,
+# gen1-fronts), written by MOD_SNAPSHOT_WRITE=1 on the merged code, not hand-merged. Every line moves on purpose, from three generator
+# items together: GEN-1 item 4 (gen1-tropics, 4-deg ITCZ with 3-deg meander, MCS acceptance x3.5, front clip at phi_H, polar lows and
+# secondary waves by relative rules; skeleton 52589 -> 51600, float_skeleton 14676 -> 14400), GEN-1 item 3 (gen1-low, east-basin dSST
+# raster, saturating cumulus law, CoverB as a smoothed monotone latitude curve; regime and rdf lines), GEN-1 item 1 (gen1-fronts, fronts
+# as conveyor bands rev 5 D-GF-64, masks' guard per cell D-GF-70, orographic lift without the line trough D-GF-76; the pack header grew
+# to 11 float4, count 15556 -> 15572). SAV-1 and gf-rebind do not touch the generator. Previous (sav1 ef0c491d): skeleton
+# 2BA0C9327AADC2C5, pack E61E72E8E4AE7D2D, float_skeleton 941C371262153719, rdf_double B2E1323AEAF98CA2, regime C363D8D0491F2483.
+skeleton 6012BC01B4A91658 51600
+pack 8DC9E923B7120990 15572
+float_skeleton 7F7B6462FB1B1CB1 14400
+rdf_double 1526413A41D77135 288
+regime 3E469333FF337BCA 8160
