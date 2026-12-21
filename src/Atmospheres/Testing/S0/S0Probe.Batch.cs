@@ -29,7 +29,9 @@ namespace ReDefinition.Atmospheres
         {
             S0FieldHost.WideBound = state == "wide";
             S0FieldHost.FarLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine"
-                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal) || state == "coarse_sparse";
+                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal) || state == "coarse_sparse" || state == "coarse_sparse30";
+            // D-GF-74: coarse_sparse30 = the product with cell 4 + V1b only beyond 30 km (FieldHostFrame.SparseFar)
+            FieldHostFrame.SparseFar = state == "coarse_sparse30";
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
             FieldHostRenderer.DiagnosticOutputs = state == "coarse_diag" || state == "coarse_fine";
             FieldHostFrame.FineSteps = state == "coarse_fine";
@@ -46,6 +48,7 @@ namespace ReDefinition.Atmospheres
             FieldHostRenderer.DiagnosticOutputs = false;
             FieldHostFrame.FineSteps = false;
             FieldHostFrame.SparseRays = false;
+            FieldHostFrame.SparseFar = false;
             SetPotIdle(false);
         }
 
@@ -918,6 +921,15 @@ namespace ReDefinition.Atmospheres
             Emit(p + "kill.h_after_est_ms", h3 + saving - S0Cells.FixMs);
             Emit(p + "kill.h4_after_fix_ms", h4 - S0Cells.FixMs);
             Emit(p + "kill.frame_pass", h4 - S0Cells.FixMs >= S0Cells.KillBudgetMs ? 1 : 0);
+            // D-GF-74: cell 4 + V1b only beyond 30 km against cell 3 (both pot idle; its fix is built in: no FixMs)
+            double[] c30;
+            if (!kill.TryGetValue("coarse_sparse30" + S0Cells.IdleSuffix, out c30)) return;
+            double h30 = S0Cells.HeadroomMs(c30[0]);
+            Emit(p + "sparse30.march_saving_ms", c3[1] - c30[1]);
+            Emit(p + "sparse30.frame_saving_ms", c3[0] - c30[0]);
+            Emit(p + "sparse30.h_ms", h30);
+            Emit(p + "sparse30.share_of_cell4_saving", saving > 0.0 ? (c3[1] - c30[1]) / saving : double.NaN);
+            Emit(p + "sparse30.budget_pass", h30 >= S0Cells.KillBudgetMs ? 1 : 0);
         }
     }
 }

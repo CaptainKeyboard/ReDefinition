@@ -237,6 +237,11 @@
     {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.coarse_idle.unassigned_ms", "note": "record (SAVINGS-DESIGN 2.2 UNASSIGNED ~0.8-1.0 ms): frame - non-field - the field's segment span"},
     {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.coarse_idle.work.band.measured", "equals": 1, "note": "the d_c band split read back (MarchWork writes d_c into stats.w)"},
     {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.coarse_idle.band.far_ms_est", "note": "record (D-GF-66 (d)): the march ms beyond 100 km by iteration share; P41-B is built only on >= 0.5 ms SAVED in a heavy pose"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.sparse30.march_saving_ms", "note": "record (D-GF-74): cell 3 - (cell 4 + V1b beyond 30 km) march ms, pot idle; estimate 2.4-2.75 ms"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n70_overcast.sparse30.march_saving_ms", "note": "record (D-GF-74)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.flight_20km_overcast.sparse30.march_saving_ms", "note": "record (D-GF-74)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.low_above_overcast.sparse30.march_saving_ms", "note": "record (D-GF-74): low_above is mostly nearer than 30 km: a small saving expected"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.sparse30.budget_pass", "note": "record (D-GF-74): h >= 2.67 ms with the far-only lattice, pot idle"},
     {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.nonfield.n89_5.host_off.nonfield_frame_ms", "note": "record: the frame without our clouds at the pose (the non-field part of the split)"}
   ]
 }

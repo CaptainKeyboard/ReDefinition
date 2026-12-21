@@ -43,15 +43,28 @@ RWStructuredBuffer<float4> _FsProbeStage;
 RWStructuredBuffer<float4> _FsDump;
 uint _FsProbeCount;
 
+// D-GF-74 THE FAR-ONLY SPARSE LATTICE (owner 12-21: cell 4 + V1b only where the cloud lies beyond 30 km; FieldHostFrame.SparseFar):
+// two lattices in one frame, cell 3 (the _MarchColour / _MarchStats targets) and cell 4 (_MarchColour4 / _MarchStats4, _FsInterleave4); per
+// pixel the weight of the cell 4 reconstruction w = saturate((d - near) / (far - near)) from the PREVIOUS frame's accumulated d_c at the pixel
+// (_FsHistDist; clear sky counts as far; no history: w .5, both). The cell 3 march skips its lattice pixels with w >= 1, the cell 4 march
+// those with w <= 0 (a skipped texel gets d_c -1: FsLatValid); Accumulate runs the reconstruction of each lattice the pixel needs (g_lat4
+// selects the lattice for FsCell / FsSlot / FsStore / FsLatColour / FsLatDc) and blends them by w over the band (no hard switch: no
+// flicker between the lattices). _FsMix: x 1 = on, y near (m), z far (m), w 1 = this march dispatch is the cell 4 one.
+Texture2D<float4> _MarchColour4;
+Texture2D<float4> _MarchStats4;
+float4 _FsInterleave4;  // x 4, y the cell 4 slot of this frame
+float4 _FsMix;
+static bool g_lat4 = false;
+
 int FsCell()
 {
-    return max(1, (int)(_FsInterleave.x + 0.5));
+    return max(1, (int)((g_lat4 ? _FsInterleave4.x : _FsInterleave.x) + 0.5));
 }
 
 int2 FsSlot()
 {
     int n = FsCell();
-    int s = (int)(_FsInterleave.y + 0.5) % (n * n);
+    int s = (int)((g_lat4 ? _FsInterleave4.y : _FsInterleave.y) + 0.5) % (n * n);
     return int2(s % n, s / n);
 }
 
@@ -81,6 +94,30 @@ int2 FsStore(int2 px)
 {
     if (_FsInterleave.z < 0.5) return px;
     return (px - FsSlot()) / FsCell();
+}
+
+// D-GF-74: the current lattice's colour / d_c at its lattice pixel q, whether q was marched (not skipped by the far-only selection), and
+// the pixel's cell 4 weight
+float4 FsLatColour(int2 q)
+{
+    return g_lat4 ? _MarchColour4.Load(int3(FsStore(q), 0)) : _MarchColour[FsStore(q)];
+}
+
+float FsLatDc(int2 q)
+{
+    return g_lat4 ? _MarchStats4.Load(int3(FsStore(q), 0)).x : _MarchStats[FsStore(q)].x;
+}
+
+bool FsLatValid(int2 q)
+{
+    return _FsMix.x < 0.5 || FsLatDc(q) >= 0.0;
+}
+
+float FsFarWeight(int2 px)
+{
+    if (_FsTemporal.y < 0.5) return 0.5;
+    float d = _FsHistDist.Load(int3(px, 0));
+    return saturate((d - _FsMix.y) / max(_FsMix.z - _FsMix.y, 1.0));
 }
 
 // CLEAN-1 (R28): whether this frame writes the diagnostic outputs (_MarchSteps, _FsRejectOut); off under _FsInterleave.w 1
@@ -141,6 +178,19 @@ void MarchBody(uint3 id)
 {
     uint2 px = FsLatticePixel(id.xy);
     if (FsOutsideTarget(px)) return;
+    // D-GF-74: the far-only selection (this dispatch's lattice is not needed at this pixel: a marker instead of a march); the product March
+    // kernel only (FS_MIX_SELECT: it alone reads _FsHistDist here)
+#if defined(FS_MIX_SELECT)
+    if (_FsMix.x > 0.5)
+    {
+        float w = FsFarWeight((int2)px);
+        if (_FsMix.w > 0.5 ? w <= 0.0 : w >= 1.0)
+        {
+            _MarchStats[FsStore((int2)px)] = float4(-1.0, 0.0, 0.0, 0.0);
+            return;
+        }
+    }
+#endif
     float dist = _MarchDistance.Load(int3(px, 0));
     MarchOut o = MarchPixel(px, dist);
     MarchWrite(px, o);

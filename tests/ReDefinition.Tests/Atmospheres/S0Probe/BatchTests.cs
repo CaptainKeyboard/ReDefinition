@@ -232,7 +232,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 Assert.IsTrue(cells.IndexOf(off) < i1, key + ": the non-field frame before the weather");
                 Assert.IsTrue(cells.IndexOf(pair) > force, key + ": under the overcast force");
                 CollectionAssert.AreEqual(new[] { S0Cells.HostOffState }, off.States);
-                CollectionAssert.AreEqual(new[] { "coarse", "coarse_idle", "coarse_sparse_idle" }, pair.States);
+                CollectionAssert.AreEqual(new[] { "coarse", "coarse_idle", "coarse_sparse_idle", "coarse_sparse30_idle" }, pair.States);
                 Assert.AreEqual(key, off.PoseKey);
                 Assert.AreEqual(key, pair.PoseKey);
                 Assert.IsTrue(pair.KeepLanes && pair.WorkRows && !off.WorkRows);
@@ -299,6 +299,43 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(0f, m.x, "the product: the 3 x 3 min / max box");
             Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, false, true).x, "V1b: the variance clip");
             Assert.IsFalse(FieldHostRenderer.ReconVarianceClip, "V1b off by default");
+        }
+
+        // D-GF-74: the far-only sparse lattice: off by default; on, the frame keeps cell 3 and carries the cell 4 slot (both lattices); the
+        // whole-screen switches override it; the band about the owner's 30 km
+        [TestMethod]
+        public void TheFarOnlySparseLatticeRunsBothLatticesInOneFrame()
+        {
+            Assert.IsFalse(FieldHostFrame.SparseFar, "off until the runs pass");
+            Assert.IsTrue(FieldHostFrame.SparseFarNearM < 30000f && FieldHostFrame.SparseFarFarM > 30000f);
+            var place = new PlaceFrame(0.0, 0.0, Kerbin);
+            var region = new OccupiedRegion(500.0, 3000.0, place.Up * (Kerbin + 1750.0), 100000.0, 0.0);
+            var core = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.TierMedium), 100f);
+            var pose = new HostPose
+            {
+                CameraWorld = place.Up * (Kerbin + 20000.0), ForwardWorld = place.North, UpWorld = place.Up, RightWorld = place.East,
+                SunWorld = place.Up * 1.5e11, Body = ReDefinition.Atmospheres.DensityField.Host.BodyFrame.FromSurfacePoints(new Double3(0, 0, 0), new Double3(Kerbin, 0, 0),
+                    new Double3(0, Kerbin, 0), new Double3(0, 0, Kerbin)), FovYDeg = 60.0, Width = 1920, Height = 1080, DisplayHeight = 1080,
+            };
+            try
+            {
+                FieldHostFrame.SparseFar = true;
+                for (int i = 0; i < 16; i++)
+                {
+                    HostFrame f = core.Step(pose);
+                    Assert.IsTrue(f.Mixed);
+                    Assert.AreEqual(FieldHostFrame.Cell, f.Cell);
+                    Assert.AreEqual(FieldHostFrame.SlotOf(f.Index, FieldHostFrame.SparseCell), f.Slot4);
+                }
+                FieldHostFrame.SparseRays = true;
+                Assert.IsFalse(FieldHostFrame.MixedLattices, "cell 4 everywhere overrides");
+            }
+            finally
+            {
+                FieldHostFrame.SparseFar = false;
+                FieldHostFrame.SparseRays = false;
+            }
+            Assert.IsFalse(core.Step(pose).Mixed);
         }
 
         // D-GF-71 (SAV1-METRIC-CHECK F7): a projection whose P22 rounded to -1 (far / near beyond float, the player's 1e7 / 0.5) gives a
