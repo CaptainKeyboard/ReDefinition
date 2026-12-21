@@ -1,11 +1,9 @@
-# 2026-12-21 renewed on joint1-fix (GEN-1 item 1 rev 7 / 7b, GEN1-ITEM1-REV7.md), written by MOD_SNAPSHOT_WRITE=1. Every line moves on
-# purpose: the per-template compensation (C) and the envelope core alone at the mid / high levels, the 0.6 mask guard removed, the
-# cell-wide weight without M_b, the mask x X(lat) = c0 + c3, the orographic pair out of the cell closure, the orographic lift back on the
-# one level-1 wind (D-GF-76's wind without the line trough removed, GEN1-ITEM1-REV7-CHECK F1); the pack header 11 -> 10 float4 and the
-# template stride 10 -> 11 float4 (count 15572 -> 16324). Previous (joint1 7d4e83a6): skeleton 6012BC01B4A91658, pack 8DC9E923B7120990,
-# float_skeleton 7F7B6462FB1B1CB1, rdf_double 1526413A41D77135, regime 3E469333FF337BCA.
-skeleton 316BDD9A32E2A0D8 51600
-pack 09963DDF9D479A5A 16324
-float_skeleton C364A4410DB78D51 14400
-rdf_double BFF9BC94A2458EC8 288
-regime C06D77977838DD35 8160
+# 2026-12-21 renewed on gen1-levers (GEN-1 item 1 rev 7c, GEN1-ITEM1-REV7.md), written by MOD_SNAPSHOT_WRITE=1. Every line moves on
+# purpose: (E') the storm-track pattern speed from the table's level-2 westerly (19 m/s ref, was 12: every track moves) and (F) the
+# band's high-level slab top floored at 0.85 (Sample and (C)'s band integral). Previous (joint1-fix df6d0f01 / 4bf343e5): skeleton
+# 316BDD9A32E2A0D8, pack 09963DDF9D479A5A, float_skeleton C364A4410DB78D51, rdf_double BFF9BC94A2458EC8, regime C06D77977838DD35.
+skeleton 31ABBEDF3FA76B1B 51600
+pack BE3FE6CBD1B75A24 16324
+float_skeleton 56F46D525051C980 14400
+rdf_double 5972FA7B67D05A82 288
+regime E7C3875B174FB458 8160
