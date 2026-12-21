@@ -332,9 +332,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             kAccum = cs.FindKernel("Accumulate");
             kFill = cs.FindKernel("LightFill");
             kWork = cs.HasKernel(WorkKernel) ? cs.FindKernel(WorkKernel) : -1;
-            // D-GF-77 the far-only lattice's tile classes (a bundle without them runs cell 3 only: Frame's mixed path needs both)
-            kClassify = cs.HasKernel("MixClassify") ? cs.FindKernel("MixClassify") : -1;
-            kDilate = cs.HasKernel("MixDilate") ? cs.FindKernel("MixDilate") : -1;
             kStub = cs.HasKernel(StubKernel) ? cs.FindKernel(StubKernel) : -1;
             bool lanes = cs.HasKernel(QueueKernel) && cs.HasKernel(LaneClearKernel) && cs.HasKernel(LaneCountKernel);
             kQueue = lanes ? cs.FindKernel(QueueKernel) : -1;
@@ -1150,7 +1147,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // K1-FIXES-CHECK N3: the depth texture asked for every frame, as the layer pass does (another module may clear the flag);
             // Detach still removes it only where Attach added it
             cam.depthTextureMode |= DepthTextureMode.Depth;
-            EnsureTargets(cam.pixelWidth, cam.pixelHeight, f.Cell, f.Mixed);
+            EnsureTargets(cam.pixelWidth, cam.pixelHeight, f.Cell);
             cmd.Clear();
             if (restoring)
             {
@@ -1256,52 +1253,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 BindDrawnVolume(kStub);
                 cmd.DispatchCompute(cs, kStub, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             }
-            bool mixed = f.Mixed && !stub && kClassify >= 0 && kDilate >= 0;
-            if (mixed)
-            {
-                // D-GF-74 / D-GF-77 the two lattices: the tile classes from the previous frame's accumulated d_c (MixClassify, MixDilate),
-                // then cell 3 over the tiles that need it and cell 4 into its own targets over the tiles that need it, each on the kernel
-                // the lane gate picks (MarchQueue pulls only the rays its tile needs); the gate's count is not run in this mode (the share
-                // stays the last measured)
-                float diag = diagnosticTargets ? 0f : 1f;
-                var mix = new Vector4(1f, FieldHostFrame.SparseFarNearM, FieldHostFrame.SparseFarFarM, 0f);
-                cmd.SetComputeVectorParam(cs, "_FsMix", mix);
-                cmd.SetComputeTextureParam(cs, kClassify, "_FsHistDist", histDist);
-                cmd.SetComputeTextureParam(cs, kClassify, "_FsMixTilesOut", mixTiles);
-                cmd.DispatchCompute(cs, kClassify, (mixTiles.width + 7) / 8, (mixTiles.height + 7) / 8, 1);
-                cmd.SetComputeTextureParam(cs, kDilate, "_FsMixTiles", mixTiles);
-                cmd.SetComputeTextureParam(cs, kDilate, "_FsMixTilesDOut", mixTilesD);
-                cmd.DispatchCompute(cs, kDilate, (mixTiles.width + 7) / 8, (mixTiles.height + 7) / 8, 1);
-                int k = queue ? kQueue : kMarch;
-                DispatchMarch(k, queue, f.Cell);
-                int n4 = FieldHostFrame.SparseCell;
-                cmd.SetComputeVectorParam(cs, "_FsInterleave", new Vector4(n4, f.Slot4, 1f, diag));
-                cmd.SetComputeVectorParam(cs, "_FsMix", new Vector4(mix.x, mix.y, mix.z, 1f));
-                cmd.SetComputeTextureParam(cs, k, "_MarchColour", cloud4);
-                cmd.SetComputeTextureParam(cs, k, "_MarchStats", stats4);
-                DispatchMarch(k, queue, n4);
-                // back to cell 3 for the accumulate (and the next frames' bindings)
-                cmd.SetComputeTextureParam(cs, k, "_MarchColour", cloud);
-                cmd.SetComputeTextureParam(cs, k, "_MarchStats", stats);
-                cmd.SetComputeVectorParam(cs, "_FsInterleave", new Vector4(f.Cell, f.Slot, 1f, diag));
-                cmd.SetComputeVectorParam(cs, "_FsInterleave4", new Vector4(n4, f.Slot4, 1f, 0f));
-                cmd.SetComputeVectorParam(cs, "_FsMix", new Vector4(1f, FieldHostFrame.SparseFarNearM, FieldHostFrame.SparseFarFarM, 0f));
-            }
-            else
-            {
-                cmd.SetComputeVectorParam(cs, "_FsMix", Vector4.zero);
-                if (stub) { }
-                else if (queue) cmd.DispatchCompute(cs, kQueue, (width / f.Cell + QueueTile - 1) / QueueTile, (height / f.Cell + QueueTile - 1) / QueueTile, 1);
-                else cmd.DispatchCompute(cs, kMarch, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
-                if (kLaneCount >= 0) cmd.DispatchCompute(cs, kLaneCount, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
-            }
+            else if (queue) cmd.DispatchCompute(cs, kQueue, (width / f.Cell + QueueTile - 1) / QueueTile, (height / f.Cell + QueueTile - 1) / QueueTile, 1);
+            else cmd.DispatchCompute(cs, kMarch, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
+            if (kLaneCount >= 0) cmd.DispatchCompute(cs, kLaneCount, (width / f.Cell + 7) / 8, (height / f.Cell + 7) / 8, 1);
             Mark(SegMarch);
             LastMarchQueued = queue;
-            if (laneBuf != null && !mixed) cmd.RequestAsyncReadback(laneBuf, laneArrived);
+            if (laneBuf != null) cmd.RequestAsyncReadback(laneBuf, laneArrived);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchColour", cloud);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchStats", stats);
-            cmd.SetComputeTextureParam(cs, kAccum, "_MarchColour4", mixed ? cloud4 : cloud);
-            cmd.SetComputeTextureParam(cs, kAccum, "_MarchStats4", mixed ? stats4 : stats);
             cmd.SetComputeTextureParam(cs, kAccum, "_MarchDistance", merged);
             cmd.SetComputeTextureParam(cs, kAccum, "_FsHistory", hist);
             cmd.SetComputeTextureParam(cs, kAccum, "_FsHistDist", histDist);
@@ -1557,23 +1516,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private int targetCell = FieldHostFrame.Cell;
 
         // The march's targets at the camera's internal size (FieldScene.CreateTargets, the product's part), recreated on a size change.
-        // D-GF-74: the far-only cell 4 lattice's colour and d_c targets (made only while the frame runs both lattices); D-GF-77 the tile
-        // classes and their dilation (FS_MIX_TILE = MixTilePx px tiles; always made: the march kernels declare them)
-        private RenderTexture cloud4, stats4, mixTiles, mixTilesD;
-        private bool targetMixed;
-        internal const int MixTilePx = 16;
-        private int kClassify = -1, kDilate = -1;
-
-        private void DispatchMarch(int k, bool queue, int n)
-        {
-            if (queue) cmd.DispatchCompute(cs, k, (width / n + QueueTile - 1) / QueueTile, (height / n + QueueTile - 1) / QueueTile, 1);
-            else cmd.DispatchCompute(cs, k, (width / n + 7) / 8, (height / n + 7) / 8, 1);
-        }
-
-        private void EnsureTargets(int w, int h, int cell, bool mixed = false)
+        private void EnsureTargets(int w, int h, int cell)
         {
             bool diagnostics = DiagnosticOutputs;
-            if (w == width && h == height && merged != null && diagnostics == diagnosticTargets && cell == targetCell && mixed == targetMixed) return;
+            if (w == width && h == height && merged != null && diagnostics == diagnosticTargets && cell == targetCell) return;
             ReleaseTargets();
             width = w;
             height = h;
@@ -1628,21 +1574,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 iters = Rt(RenderTextureFormat.RFloat, true, "S0 march iterations (lattice)", lw, lh);
                 foreach (int k in new[] { kMarch, kQueue, kLaneCount }) cs.SetTexture(k, "_MarchIters", iters);
             }
-            // D-GF-77 the tile classes (bound to both march kernels: FS_MIX_SELECT declares them)
-            int tw = (w + MixTilePx - 1) / MixTilePx, th = (h + MixTilePx - 1) / MixTilePx;
-            mixTiles = Rt(RenderTextureFormat.RFloat, true, "S0 far-only tile classes", tw, th);
-            mixTilesD = Rt(RenderTextureFormat.RFloat, true, "S0 far-only tile classes (dilated)", tw, th);
-            cs.SetTexture(kMarch, "_FsMixTilesD", mixTilesD);
-            if (kQueue >= 0) cs.SetTexture(kQueue, "_FsMixTilesD", mixTilesD);
-            // D-GF-74 the cell 4 lattice's targets
-            targetMixed = mixed;
-            cloud4 = stats4 = null;
-            if (mixed)
-            {
-                int l4w = LatticeSize(w, FieldHostFrame.SparseCell), l4h = LatticeSize(h, FieldHostFrame.SparseCell);
-                cloud4 = Rt(RenderTextureFormat.ARGBHalf, true, "S0 march colour (cell 4 lattice, far only)", l4w, l4h);
-                stats4 = Rt(RenderTextureFormat.RFloat, true, "S0 march d_c R32F (cell 4 lattice, far only)", l4w, l4h);
-            }
             // (the work kernel's targets: EnsureWorkTargets at a request, CLEAN-1)
             pingPong = false;
             // S2: new targets hold no history (their content after Create is undefined)
@@ -1668,7 +1599,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (r != null) UnityEngine.Object.Destroy(r);
             targets.Clear();
             merged = null;
-            cloud4 = stats4 = mixTiles = mixTilesD = null;
             workColour = workStats = workSteps = null;
             workPending = 0;
             workGeneration++;

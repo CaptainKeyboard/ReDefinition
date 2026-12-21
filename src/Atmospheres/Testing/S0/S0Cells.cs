@@ -524,8 +524,7 @@ namespace ReDefinition.Atmospheres
         internal const double WorkRowsPlanSeconds = 1.0;
         // a GF1 place cell's anchor wait in the plan (S0Follow.AnchorWaitSeconds is its bound; measured 0-9 s in the k20 place cells)
         internal const double AnchorPlanSeconds = 10.0;
-        // D-GF-74: + coarse_sparse30_idle (cell 4 + V1b only beyond 30 km, the owner's choice)
-        internal static readonly string[] SavStates = { "coarse", "coarse" + IdleSuffix, "coarse_sparse" + IdleSuffix, "coarse_sparse30" + IdleSuffix };
+        internal static readonly string[] SavStates = { "coarse", "coarse" + IdleSuffix, "coarse_sparse" + IdleSuffix };
 
         // the kill-rule poses: key, the GF1 place (null: an S0 view of that id)
         internal static readonly string[][] SavPoses =

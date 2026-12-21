@@ -96,9 +96,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // GF2 fix: sin of the star's angular radius seen from the body (its disc sets in over +-alpha at a sample's limb; 0 = a point)
         internal float SunSinRadius;
         internal int Slice, Slot, Cell;
-        // D-GF-74: the frame runs cell 3 and the far-only cell 4 (Slot4 its slot)
-        internal bool Mixed;
-        internal int Slot4;
         internal float JitterX, JitterY;
         internal bool HistoryValid;
         internal double DtUt;               // game seconds since the previous frame (the clouds' reprojection shift)
@@ -128,16 +125,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // every frame, >= 64 accumulated jittered frames): a player-only switch, over SparseRays; never set in the game
         internal const int FullCell = 1;
         internal static volatile bool FullRays;
-
-        // D-GF-74 (OWNER 12-21 "Nur ab 30 km"): SparseRays only where the cloud lies beyond 30 km: the frame marches cell 3 where the previous
-        // frame's d_c is nearer than SparseFarNearM, cell 4 (with V1b) beyond SparseFarFarM, both over the band between and blends the two
-        // reconstructions by distance (FieldMarch.compute _FsMix). [CLAUDE] the band 27-33 km about the owner's 30 km. A product switch, off
-        // until the sav0 / gf-motion runs pass (then the default); SparseRays / FullRays (whole screen) override it
-        internal static volatile bool SparseFar;
-        internal const float SparseFarNearM = 27000f, SparseFarFarM = 33000f;
-
-        // whether the next frame runs the two lattices (SparseFar on, neither whole-screen switch)
-        internal static bool MixedLattices { get { return SparseFar && !SparseRays && !FullRays; } }
 
         // the cell of the next frame (the switch read once per frame)
         internal static int ActiveCell { get { return FullRays ? FullCell : SparseRays ? SparseCell : Cell; } }
@@ -347,9 +334,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             o.Slice = (int)(frame % SpatioTemporalBlueNoise.DefaultSlices);
             o.Cell = ActiveCell;
             o.Slot = SlotOf(frame, o.Cell);
-            // D-GF-74: the far-only cell 4 lattice's slot beside the cell 3 one
-            o.Mixed = MixedLattices;
-            o.Slot4 = SlotOf(frame, SparseCell);
             o.JitterX = Halton(o.Slice + 1, 2) - 0.5f;
             o.JitterY = Halton(o.Slice + 1, 3) - 0.5f;
             o.Constants = MarchConstants.Build(cam, p.DisplayHeight, place, region, FineSteps ? Fine(settings) : settings, lvM, o.Slice);

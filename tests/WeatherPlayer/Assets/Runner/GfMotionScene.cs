@@ -91,7 +91,7 @@ namespace ReDefinition.WeatherPlayer
         {
             internal string Name;
             internal int Cell;
-            internal bool ClampOff, Point, MotionOff, Own, VarianceClip, SparseFar;
+            internal bool ClampOff, Point, MotionOff, Own, VarianceClip;
         }
 
         private sealed class Sample
@@ -171,11 +171,7 @@ namespace ReDefinition.WeatherPlayer
             int splitCell = (int)ArgD("-gmSplitCell", FieldHostFrame.SparseCell);
             foreach (string s in ArgList("-gmSplit", "clamp_off,point,motion_off"))
                 variants.Add(new Variant { Name = "c" + splitCell + "_" + s, Cell = splitCell, ClampOff = s == "clamp_off", Point = s == "point", MotionOff = s == "motion_off",
-                    VarianceClip = s == "v1b", Own = s == "v1b" || s == "30km",
-                    // D-GF-74 c4_30km: cell 3 near, cell 4 + V1b beyond 30 km (FieldHostFrame.SparseFar), the frame's cell stays 3
-                    SparseFar = s == "30km" });
-            foreach (Variant v in variants)
-                if (v.SparseFar) v.Cell = FieldHostFrame.Cell;
+                    VarianceClip = s == "v1b", Own = s == "v1b" });
             string[] poses = ArgList("-gmPoses", "flight_20km,low_above");
             string[] motions = ArgList("-gmMotions", "pan20,pan90,fly300");
             foreach (string id in poses)
@@ -211,7 +207,6 @@ namespace ReDefinition.WeatherPlayer
             FieldHostRenderer.ReconPointHistory = false;
             FieldHostRenderer.ReconMotionWeightOff = false;
             FieldHostRenderer.ReconVarianceClip = false;
-            FieldHostFrame.SparseFar = false;
         }
 
         // the cell switches of a variant (cell 1: the reference)
@@ -262,7 +257,6 @@ namespace ReDefinition.WeatherPlayer
                 FieldHostRenderer.ReconPointHistory = v.Point;
                 FieldHostRenderer.ReconMotionWeightOff = v.MotionOff;
                 FieldHostRenderer.ReconVarianceClip = v.VarianceClip;
-                FieldHostFrame.SparseFar = v.SparseFar;
                 // the motion: the lay and FrameSettle frames at the start pose, then the moving frames (render UT at 60 fps)
                 core.Reset();
                 int settle = FieldHostRenderer.LayFrames + FrameSettle;
