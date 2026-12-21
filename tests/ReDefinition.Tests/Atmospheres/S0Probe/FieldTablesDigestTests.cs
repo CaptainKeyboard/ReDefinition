@@ -17,7 +17,12 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
     {
         // 2026-12-19 gf-pkg-7: version 3 (the calibration's method changed; the computed state's digest is the same)
         private const int PinnedVersion = 3;
-        private const ulong PinnedDigest = 0x5e1f4864d25bed71UL;   // pinned 2026-12-13 on the R4 worktree (net48 test runtime)
+        // 2026-12-21 gf-bugs-4: renewed without a version bump, no computed value changed. The digest moved at 50b351c8 (gf-bugs-3 merge)
+        // only by the NAME of the new class DensityField.BodyNoiseLattice (no static readonly scalar; with it left out of the key classes
+        // 50b351c8 gives 0x5e1f4864d25bed71 again), and ComputedDigest now tags a class only before its first hashed scalar, so a class
+        // without one no longer moves it. Before: 0x5e1f4864d25bed71 (pinned 2026-12-13 on the R4 worktree, net48 test runtime), then
+        // 0xb9d2c96156180904 (50b351c8 .. f9806cf8, red).
+        private const ulong PinnedDigest = 0xac9866f209c108d8UL;
 
         [TestMethod]
         public void TheComputedTablesStateIsPinnedToTablesVersion()

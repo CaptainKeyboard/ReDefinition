@@ -246,8 +246,9 @@ namespace ReDefinition.Atmospheres.Regime
             preparation = b.Climate.PrepareConvection();
             stage("regime.slot", () => slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16), RdfPackLayout.SlotFloat4 * 16 / 1048576.0);
             stage("regime.latlon_create", () => latLon = new ComputeBuffer(L0Cube.Count, 8), L0Cube.Count * 8 / 1048576.0);
-            // the 12.6 MB lat/lon table in chunks of whole texels (a Vector2 per texel: the managed element is the buffer's stride)
-            const int texelsPerChunk = 262144;
+            // the 12.6 MB lat/lon table in chunks of whole texels (a Vector2 per texel: the managed element is the buffer's stride); GF-BUGS-4
+            // rebind fix: 64 KiB per step (was 2 MB), estimate 0.11 ms within the lowest pose's headroom (StagedUpload.UnitBytes)
+            const int texelsPerChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 8);
             Vector2[] chunk = null;
             for (int s0 = 0; s0 < L0Cube.Count; s0 += texelsPerChunk)
             {

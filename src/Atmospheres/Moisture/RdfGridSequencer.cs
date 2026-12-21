@@ -126,13 +126,24 @@ namespace ReDefinition.Atmospheres.Moisture
         // changed mid-round must not skip or double list entries); the round's cursor (the next list entry)
         private int roundCursor, roundBudget, roundSliceSize = 1;
         internal int RoundActive { get; private set; }
-        // D-GF-49 (draft B4): the largest estimated ms of the NEXT trace step (the host's pot: <= B / 4 and <= what is left); a step takes
-        // entries = floor(TraceStepMaxMs / (budget x TraceMsPerEntryIteration)), at least MinTraceEntries, at most the round's slice size.
-        // The cursor walks the list, so a size changed between steps of a round neither skips nor doubles entries (the iteration budget
-        // stays latched per round). Infinity: full slices (the players)
+        // D-GF-49 (rev 4 B4): the largest estimated ms of the NEXT trace step (the host's pot: <= B / 4 and <= what is left); a step takes
+        // entries = floor(TraceStepMaxMs / (budget x TraceMsPerEntryIteration)), at least the floor's entries, at most the round's slice
+        // size. The cursor walks the list, so a size changed between steps of a round neither skips nor doubles entries (the iteration
+        // budget stays latched per round). Infinity: full slices (the players)
         internal double TraceStepMaxMs = double.PositiveInfinity;
-        // [CLAUDE] the floor (~0.025 ms at 4 iterations; draft B4 floor 4 500 entries, dispatch overhead unmeasured: check R13)
-        internal const int MinTraceEntries = 4500;
+        // [CLAUDE] GF-BUGS-4 check F5: the floor in ESTIMATED MS, not entries (rev 4 B4 "floor 4 500 (~0.025 ms)": 4 464 entries at budget
+        // 4, 558 in a tail round's budget 32), so a floor step costs the same in every round; dispatch overhead unmeasured (check R13 / F12)
+        internal const double MinTraceStepMs = 0.025;
+        // the floor the host allows (<= MinTraceStepMs and <= the spender's whole share of B: a floor step never exceeds B and never stalls
+        // a keyframe at a small B); a floor step has at least one entry
+        internal double TraceStepFloorMs = MinTraceStepMs;
+
+        // the floor's entries at an iteration budget (at least one; its estimate never above the floor ms)
+        internal int TraceFloorEntries(int budget)
+        {
+            double floorMs = Math.Max(0.0, Math.Min(MinTraceStepMs, TraceStepFloorMs));
+            return (int)Math.Max(1.0, Math.Floor(floorMs / (Math.Max(1, budget) * TraceMsPerEntryIteration) + 1e-9));
+        }
 
         // GPF-1-ITEM1-CHECK F1: the ESTIMATED GPU ms of a step, so the host can dispatch several steps per frame inside its budget (one step per
         // frame made a 512 keyframe ~650 frames: R0 kept pace only to ~46x at 50 fps). [MEASURED] rdf-res-cost gpf1-512-rdfcost3 (512):
@@ -294,7 +305,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     if (!double.IsInfinity(TraceStepMaxMs))
                     {
                         double fit = Math.Floor(Math.Max(0.0, TraceStepMaxMs) / (roundBudget * TraceMsPerEntryIteration));
-                        count = (int)Math.Min(roundSliceSize, Math.Max(Math.Min(MinTraceEntries, roundSliceSize), fit));
+                        count = (int)Math.Min(roundSliceSize, Math.Max(Math.Min(TraceFloorEntries(roundBudget), roundSliceSize), fit));
                     }
                     w.Kind = RdfGridStepKind.Trace;
                     w.First = roundCursor;

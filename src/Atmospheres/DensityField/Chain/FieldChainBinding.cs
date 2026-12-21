@@ -99,6 +99,18 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             return t;
         }
 
+        // GF-BUGS-4 rebind fix: the game's terrain chain (UploadTerrain(r, false)[0], ~8.5 MB at N 512 in one frame) as staged steps: a
+        // GPU-only 2D-array target (RGHalf, 6 layers, r.Levels mips, trilinear, clamp: the same as the one-step texture), the texels in 64 KiB
+        // pieces (Host.StagedTextures), then got(the texture). The one-step upload is the fallback where the platform cannot copy into render
+        // textures. keep collects what was made (the caller releases it if the start is dropped).
+        internal static void StageTerrain(FieldTerrainChain r, Host.StagedStart s, List<UnityEngine.Object> keep, Action<Texture> got)
+        {
+            int side = r.Side(0);
+            Host.StagedTextures.Stage(s, "chain.terrain", true, UnityEngine.Rendering.TextureDimension.Tex2DArray, side, side, 6, r.Levels, TextureFormat.RGHalf,
+                FilterMode.Trilinear, TextureWrapMode.Clamp, r.Terrain, 2, 4, 4.0 * side * side * 6 * 4 / 3 / 1048576.0, () => UploadTerrain(r, false)[0], got,
+                keep, "ReDefinition terrain chain");
+        }
+
         // 1 x 1 stand-ins (zero) for a kernel set that has no chain yet; added to keep
         internal static Texture2DArray StandIn(List<UnityEngine.Object> keep)
         {

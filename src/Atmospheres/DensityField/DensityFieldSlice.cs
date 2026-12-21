@@ -1480,8 +1480,9 @@ namespace ReDefinition.Atmospheres.DensityField
         // FS15 (1): set during the light volume's fill (FieldLightVolume.DirectTau): the fill reads the field without the far soft mean
         // (measured with it: flight_3km's luminance changed in 46 % of the pixels through the coarse cascades); the near tap reads as the
         // view sample (with the volume also sharp, the soft view samples over sharp near taps made dark specks: 349 at orbit_nadir).
-        // GPU twin g_fsLightQuery (CloudFieldLight.cginc FieldLightCK).
-        internal static bool FillQuery;
+        // GPU twin g_fsLightQuery (CloudFieldLight.cginc FieldLightCK). Per thread: a CPU march on another thread during a twin fill keeps its
+        // own mode.
+        [ThreadStatic] internal static bool FillQuery;
 
         // The billow read k's lod at footprint w for the volume period periodM (the type's BillowPeriodM).
         internal float BillowLod(int k, float w, float periodM)
