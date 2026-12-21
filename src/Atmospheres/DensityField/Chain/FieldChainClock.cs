@@ -10,8 +10,20 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
     // The next bake starts when ShownUt is within one bake time D of Tn, for the target UT max(Tn + W, UT + D), W = max(MinWindowS, D):
     // it is done when the shown UT reaches Tn, so the windows follow each other without a hold. A finished bake waits until ShownUt has
     // reached Tn (the shown pair is then exactly the newer front), then the fronts rotate: older = newer, newer = the bake.
+    // GF-BUGS-4 PACING (k20b 20261221-030054: with the shared pot's B up to 4 ms a bake took ~21 frames, the window d x Margin ~26 frames,
+    // smooth.min_window_frames 17.7 / 18.4 and max_step_w 0.106 / 0.111 at 1000x / 100000x): the window also spans at least MinWindowFrames
+    // frames of the weather's motion (PaceSpanS, from the UT's step per frame), a bake is started only for a front at least that far past
+    // the newer one (CanStart: a source behind the UT is not taken in short steps), and the shown UT moves by at most MaxFrameW of the span
+    // per frame (a hitch frame becomes lag the catch-up takes back, not a step).
     internal sealed class FieldChainClock
     {
+        // [CLAUDE] the shortest window in frames of the weather's motion: D-GF-31's row counts the span at the catch-up speed, so it reads
+        // >= 40 / CatchUp = 26.7 frames (bar 20)
+        internal const double MinWindowFrames = 40.0;
+        // [CLAUDE] the largest weight step of the shown pair in one frame
+        internal const double MaxFrameW = 0.05;
+        // [CLAUDE] the share by which the frame's UT step estimate falls toward a shorter step per frame (it rises at once)
+        internal const double PaceFall = 0.05;
         // [CLAUDE] the shortest window (s game): a quarter of a level-0 texel at the body's largest pattern speed (D-GF-19's rebake lag)
         internal readonly double MinWindowS;
         // [CLAUDE] the bake time's margin (the budget and the frame time move during a bake)
@@ -54,8 +66,21 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the weather UT behind the shown one (s game)
         internal double LagS(double ut) { return HasFront ? ut - ShownUt : double.NaN; }
 
-        // the window for a bake time d (s game)
+        // the window for a bake time d (s game) (the cut's scale; the bake's window is also >= PaceSpanS)
         internal double Window(double d) { return Math.Max(MinWindowS, d * Margin); }
+
+        // the weather UT's step per frame (s game): rises at once, falls by PaceFall per frame
+        internal double FrameGameS { get; private set; }
+
+        // the shortest span between two fronts (s game): MinWindowFrames frames of the weather's motion
+        internal double PaceSpanS { get { return MinWindowFrames * FrameGameS; } }
+
+        // whether a bake for UT t may start: the first front and a jump always; else t at least PaceSpanS past the newer front
+        internal bool CanStart(double t)
+        {
+            if (!HasFront || ForceNext) return true;
+            return t > NewerUt && t - NewerUt >= 0.999 * PaceSpanS;
+        }
 
         // One frame at weather UT ut; d the bake's expected time (s game). Moves ShownUt. A CUT - the UT going back (a revert) or forward by
         // more than MaxStepWindows windows in one frame (a time skip) - makes the next swap a jump; true: the bake in progress is for
@@ -69,11 +94,14 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 ForceNext = true;
                 return true;
             }
+            FrameGameS = step >= FrameGameS ? step : FrameGameS + (step - FrameGameS) * PaceFall;
             if (!HasFront) return false;
             double w0 = W;
             // (a front ahead of the UT is allowed: the first front and a jump are baked for the UT they land at)
             double s = ShownUt;
             if (s < ut) s = Math.Min(ut, s + step * (ut - s > step ? CatchUp : 1.0));
+            double span = NewerUt - OlderUt;
+            if (span > 0.0) s = Math.Min(s, ShownUt + MaxFrameW * span);
             ShownUt = Math.Min(s, NewerUt);
             MaxStepW = Math.Max(MaxStepW, Math.Abs(W - w0));
             return false;
@@ -89,7 +117,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 return true;
             }
             if (ShownUt < NewerUt - d * Margin) return false;
-            WindowS = Window(d);
+            WindowS = Math.Max(Window(d), PaceSpanS);
             target = Math.Max(NewerUt + WindowS, ut + d * Margin);
             return true;
         }

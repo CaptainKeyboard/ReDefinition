@@ -97,11 +97,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         }
 
         // Starts the bake of keyframes a (UT ta) and b (UT tb > ta) at the target clamped into the bracket. False (nothing started): the
-        // clamped UT is not past the newer front (the source is not ahead yet; a jump starts anyway).
+        // clamped UT is not the clock's pace span past the newer front (the source is not far enough ahead yet; a jump starts anyway).
         internal bool Start(ComputeBuffer a, ComputeBuffer b, int sourceN, double ta, double tb, double target)
         {
             double t = Math.Max(ta, Math.Min(tb, target));
-            if (Clock.HasFront && !Clock.ForceNext && !(t > Clock.NewerUt)) return false;
+            if (!Clock.CanStart(t)) return false;
             Gpu.Begin(a, b, sourceN, ta, tb, t, radiusM);
             BakesStarted++;
             return true;

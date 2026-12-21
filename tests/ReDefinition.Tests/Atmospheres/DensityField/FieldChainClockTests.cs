@@ -17,21 +17,25 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
         private sealed class Run
         {
             internal int Frames, Jumps, Swaps;
-            internal double MaxStepW, MaxLagS, MaxShownAheadS;
+            internal double MaxStepW, MaxLagS, MaxShownAheadS, MinSpanS, MeanDt;
         }
 
         // fps frames per real s at a warp rate; bakeFrames per bake; the source holds keyframes up to floor(ut / step) x step (step 0: any
-        // UT); the UT starts at 1e6 s
-        private static Run Simulate(double rate, int bakeFrames, double seconds, double fps = 60.0, double sourceStepS = 0.0, double settleS = 5.0)
+        // UT); the UT starts at 1e6 s; frameScale(k) the k-th frame's length over 1 / fps (null: 1)
+        private static Run Simulate(double rate, int bakeFrames, double seconds, double fps = 60.0, double sourceStepS = 0.0, double settleS = 5.0,
+            Func<int, double> frameScale = null)
         {
             var c = new FieldChainClock(MinWindowS);
-            double ut = 1e6, dt = 1.0 / fps, d = bakeFrames * dt * rate;
+            double ut = 1e6, dtSum = 0.0;
             int left = -1;
             double bakeUt = double.NaN;
             var r = new Run();
             int settle = (int)(settleS * fps), frames = (int)(seconds * fps);
             for (int k = 0; k < settle + frames; k++)
             {
+                // the feed's BakeGameS: the bake's frames at this frame's length
+                double dt = (frameScale != null ? frameScale(k) : 1.0) / fps, d = bakeFrames * dt * rate;
+                if (k >= settle) dtSum += dt;
                 ut += rate * dt;
                 c.Frame(ut, d);
                 double target;
@@ -40,7 +44,7 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                     // the source's newest keyframe (behind the UT, as the warp tier's newest state)
                     double tb = sourceStepS > 0.0 ? Math.Floor(ut / sourceStepS) * sourceStepS : double.PositiveInfinity;
                     double t = Math.Min(target, tb);
-                    if (!c.HasFront || c.ForceNext || t > c.NewerUt)
+                    if (c.CanStart(t))
                     {
                         bakeUt = t;
                         left = bakeFrames;
@@ -68,7 +72,60 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             r.Jumps = c.Jumps - r.Jumps;
             r.Swaps = c.Swaps - r.Swaps;
             r.MaxStepW = c.MaxStepW;
+            r.MinSpanS = c.MinSpanS;
+            r.MeanDt = dtSum / Math.Max(1, frames);
             return r;
+        }
+
+        // S0Probe's D-GF-31 row: the shortest span over the game seconds of a mean frame at the catch-up speed
+        private static double MinWindowFrames(Run r, double rate)
+        {
+            return r.MinSpanS / (FieldChainClock.CatchUp * rate * r.MeanDt);
+        }
+
+        // GF-BUGS-4 (k20b 20261221-030054: min_window_frames 17.7 / 18.4, max_step_w 0.106 / 0.111): with the shared pot's B up to 4 ms a
+        // bake takes few frames (4: one band frame + the readback, the floor; 13: B 4 ms at N 512 by the feed's estimates; 21: k20b's,
+        // 17.7 x CatchUp / Margin), so the window d x Margin alone would be 5 - 26 frames. The pacing keeps every window >= 40 frames of the
+        // weather's motion at 160 fps, the weight step <= 0.05 (also with a 3x hitch frame), no jump, the lag within one pace span + a bake
+        [TestMethod]
+        public void UnderTheSharedPotEachBlendLastsTheWindowAndTheWeightMovesSmoothly()
+        {
+            foreach (double rate in new[] { 1000.0, 100000.0 })
+                foreach (int bake in new[] { 4, 13, 21 })
+                    foreach (bool hitches in new[] { false, true })
+                    {
+                        // frame times jitter +-20 %, every 97th frame a 3x hitch
+                        var rng = new Random(bake * 31 + (int)Math.Log10(rate));
+                        Func<int, double> scale = hitches ? k => (k % 97 == 0 ? 3.0 : 0.8 + 0.4 * rng.NextDouble()) : (Func<int, double>)null;
+                        Run r = Simulate(rate, bake, 60.0, 160.0, 0.0, 5.0, scale);
+                        double row = MinWindowFrames(r, rate), lagFrames = r.MaxLagS / (rate * r.MeanDt);
+                        Console.WriteLine("x" + rate + " bake " + bake + (hitches ? " hitches" : "") + ": swaps " + r.Swaps + ", jumps " + r.Jumps
+                            + ", min_window_frames " + row.ToString("0.0") + ", max_step_w " + r.MaxStepW.ToString("0.0000") + ", max lag "
+                            + r.MaxLagS.ToString("0") + " s (" + lagFrames.ToString("0.0") + " frames)");
+                        string q = "x" + rate + " bake " + bake + (hitches ? " hitches" : "") + ": ";
+                        Assert.AreEqual(0, r.Jumps, q + "no jump");
+                        Assert.IsTrue(r.Swaps > 0, q + "the fronts move on");
+                        Assert.IsTrue(row >= 24.0, q + "min_window_frames " + row);
+                        Assert.IsTrue(r.MaxStepW <= 0.05 + 1e-9, q + "max_step_w " + r.MaxStepW);
+                        Assert.IsTrue(lagFrames <= FieldChainClock.MinWindowFrames + bake * FieldChainClock.Margin + 3.0, q + "lag " + lagFrames + " frames");
+                    }
+        }
+
+        // a source behind the UT (the warp tier at 1000x, a state every 0.1 s real = 100 s game, shorter than the pace span 250 s at 160 fps)
+        // is taken only every few states: the windows keep the pace, the lag stays within the pace span and two states
+        [TestMethod]
+        public void ASourceInShortStepsIsTakenAtThePace()
+        {
+            const double rate = 1000.0;
+            Run r = Simulate(rate, 13, 60.0, 160.0, 100.0);
+            double row = MinWindowFrames(r, rate);
+            Console.WriteLine("swaps " + r.Swaps + ", jumps " + r.Jumps + ", min_window_frames " + row.ToString("0.0") + ", max_step_w "
+                + r.MaxStepW.ToString("0.0000") + ", max lag " + r.MaxLagS.ToString("0") + " s");
+            Assert.AreEqual(0, r.Jumps, "no jump");
+            Assert.IsTrue(r.Swaps > 0, "the fronts move on");
+            Assert.IsTrue(row >= 24.0, "min_window_frames " + row);
+            Assert.IsTrue(r.MaxStepW <= 0.05 + 1e-9, "max_step_w " + r.MaxStepW);
+            Assert.IsTrue(r.MaxLagS <= FieldChainClock.MinWindowFrames * rate / 160.0 * FieldChainClock.CatchUp + 2.0 * 100.0, "lag " + r.MaxLagS);
         }
 
         [TestMethod]
@@ -127,7 +184,7 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                 ut += rate * dt;
                 c.Frame(ut, d);
                 double target;
-                if (left < 0 && sourceAt(real) && c.WantsBake(ut, d, out target) && (!c.HasFront || c.ForceNext || target > c.NewerUt))
+                if (left < 0 && sourceAt(real) && c.WantsBake(ut, d, out target) && c.CanStart(target))
                 {
                     bakeUt = target;
                     left = 30;
