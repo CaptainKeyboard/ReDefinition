@@ -1,9 +1,10 @@
-# 2026-12-21 renewed on gen1-fronts (GEN-1 item 1, GENERATOR-DESIGN 5.1 REV 5, owner D-GF-64, plus the masks' guard D-GF-70): every line
-# moves on purpose - warm-conveyor masks with the per-cell guard 0.6, subtropical / migratory-high renormalisation (R_j, R_h), masked balance
-# weight, WBandE 0.050 on the band, line trough; the pack's header grew to 11 float4 (R_j, guard; count 15556 -> 15572). Previous (atmo/s0):
-# skeleton 2A778F825B5A06A9, pack 12B7B105A0BE27D2, float_skeleton BAAC7A1264242B73, rdf_double 14CAC20D4231E3B9, regime 02CB8B72EB9EF760.
-skeleton 164F870EC6241289 52589
-pack 53078E44CD43155D 15572
-float_skeleton C89D42A73776C70D 14676
-rdf_double E7E90715A432FFE4 288
-regime 3A1EA6F48E1CAF2A 8160
+# 2026-12-21 renewed on gen1-fronts (GEN-1 item 1, GENERATOR-DESIGN 5.1 REV 5, owner D-GF-64, masks' guard D-GF-70, orographic wind
+# without the line trough D-GF-76): every line moves on purpose - warm-conveyor masks with the per-cell guard 0.6, subtropical /
+# migratory-high renormalisation (R_j, R_h), masked balance weight, WBandE 0.050 on the band, line trough, orographic lift on the level-1
+# wind without the trough's balanced part; the pack's header grew to 11 float4 (count 15556 -> 15572). Previous (atmo/s0): skeleton
+# 2A778F825B5A06A9, pack 12B7B105A0BE27D2, float_skeleton BAAC7A1264242B73, rdf_double 14CAC20D4231E3B9, regime 02CB8B72EB9EF760.
+skeleton 9C7896F0C0854B07 52589
+pack D7437E3B153BA335 15572
+float_skeleton E7EB557BEC3A8E06 14676
+rdf_double 6566980394969605 288
+regime CC8344D9BC483777 8160

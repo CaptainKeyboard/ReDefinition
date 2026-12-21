@@ -206,6 +206,8 @@ namespace ReDefinition.Atmospheres.Moisture
             // own slab and the warm-conveyor masks (GEN-1 item 1, Skeleton.Sample)
             float asc = 0f, desc = 0f, envSum = 0f, bandA = 0f, ms = 0f, mb = 0f;
             float ge1 = 0f, gn1 = 0f, ge2 = 0f, gn2 = 0f, ge3 = 0f, gn3 = 0f, lap1 = 0f;
+            // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
+            float trE1 = 0f, trN1 = 0f;
             for (int i = 0; i < nT; i++)
             {
                 int p = o + (RdfPackLayout.TemplateBase + i * RdfPackLayout.TemplateStride) * 4;
@@ -351,28 +353,38 @@ namespace ReDefinition.Atmospheres.Moisture
                 for (int k = 1; k < 4; k++)
                 {
                     float xs = x + (float)S.CycloneLevelTilt(k) * L;
-                    float gx = 0f, gy = 0f, lap = 0f;
+                    float gx = 0f, gy = 0f, lap = 0f, tgx = 0f, tgy = 0f, tl = 0f;
                     Bump(xs, y, cx, cy, 0.6f * L, -pAmp, ref gx, ref gy, ref lap);
                     if (!headOnly)
                     {
                         Bump(xs, y, 1.6f * L, 0f, 0.8f * L, 0.6f * pAmp, ref gx, ref gy, ref lap);
                         float bx = 0.5f * lc * -sTc - 0.8f * L * cTc, by = 0.5f * lc * -cTc - 0.8f * L * -sTc;
                         Bump(xs, y, bx, by, 0.6f * L, 0.4f * pAmp, ref gx, ref gy, ref lap);
-                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref gx, ref gy, ref lap);
+                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref tgx, ref tgy, ref tl);
+                        gx += tgx;
+                        gy += tgy;
+                        lap += tl;
                     }
-                    float dpdE = 0f, dpdN = 0f;
+                    float dpdE = 0f, dpdN = 0f, tE = 0f, tN = 0f;
                     if (rho > 1f)
                     {
-                        float dRho = gx * sbf + gy * cbf;
-                        float dBeta = hs * rho * (gx * cbf - gy * sbf);
                         float c = rho / R;
-                        float tang = dBeta / (R * Fm.Max(Fm.Sin(c), 1e-9f));
+                        float sc = R * Fm.Max(Fm.Sin(c), 1e-9f);
                         float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
+                        float dRho = gx * sbf + gy * cbf;
+                        float tang = hs * rho * (gx * cbf - gy * sbf) / sc;
                         dpdE = dRho * sg + tang * cg;
                         dpdN = dRho * cg - tang * sg;
+                        if (k == 1)
+                        {
+                            float tRho = tgx * sbf + tgy * cbf;
+                            float tTang = hs * rho * (tgx * cbf - tgy * sbf) / sc;
+                            tE = tRho * sg + tTang * cg;
+                            tN = tRho * cg - tTang * sg;
+                        }
                     }
                     float f = (float)S.CycloneLevelAmp(k);
-                    if (k == 1) { ge1 += f * dpdE; gn1 += f * dpdN; lap1 += lap; }
+                    if (k == 1) { ge1 += f * dpdE; gn1 += f * dpdN; lap1 += lap; trE1 += f * tE; trN1 += f * tN; }
                     else if (k == 2) { ge2 += f * dpdE; gn2 += f * dpdN; }
                     else { ge3 += f * dpdE; gn3 += f * dpdN; }
                 }
@@ -585,10 +597,15 @@ namespace ReDefinition.Atmospheres.Moisture
                     float dLon = texelM / (R * Fm.Max(cosLat, 1e-6f)), dLat = texelM / R;
                     float dhdx = (heff(lat, lon + dLon) - heff(lat, lon - dLon)) / (2f * texelM);
                     float dhdy = (heff(lat + dLat, lon) - heff(lat - dLat, lon)) / (2f * texelM);
-                    float uE = Fm.Sqrt(w1e * w1e + w1n * w1n) * Sh / St;
+                    // the level-1 wind without the line trough's balanced part (Skeleton.Sample, D-GF-76)
+                    float o1e, o1n;
+                    Balanced(ge1 - trE1, gn1 - trN1, Sh, rhoA, fe, vsat, out o1e, out o1n);
+                    o1e = SF * ((float)S.LevelSurfaceFactor(1) * u0 + (float)S.LevelJetFactor(1) * jet) + SF * o1e + te1;
+                    o1n = SF * ((float)S.LevelSurfaceFactor(1) * v0c) + SF * o1n + tn1;
+                    float uE = Fm.Sqrt(o1e * o1e + o1n * o1n) * Sh / St;
                     float fr = uE / ((float)S.BruntE * h0 * Sv);
                     float ramp = Fm.Min(1f, h0 / (Fm.Sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));
-                    wOro = ramp * Fm.Min(1f, fr) * (w1e * dhdx + w1n * dhdy);
+                    wOro = ramp * Fm.Min(1f, fr) * (o1e * dhdx + o1n * dhdy);
                 }
             }
 

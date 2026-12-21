@@ -204,6 +204,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     // the warm-conveyor masks (GEN-1 item 1, CycloneTemplates.WcbMasks; max over templates)
     float ms = 0.0, mb = 0.0;
     float2 g1 = 0, g2 = 0, g3 = 0;
+    // the line trough's part of the level-1 gradient (D-GF-76: kept out of the orographic lift's wind)
+    float2 gTr1 = 0;
     float lap1 = 0.0;
     [loop] for (int i = 0; i < nT; i++)
     {
@@ -391,26 +393,35 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         {
             float tilt = k == 1 ? SR_CycloneLevelTilt1 : (k == 2 ? SR_CycloneLevelTilt2 : SR_CycloneLevelTilt3);
             float xs = x + tilt * L;
-            float gx = 0.0, gy = 0.0, lap = 0.0;
+            float gx = 0.0, gy = 0.0, lap = 0.0, tgx = 0.0, tgy = 0.0, tl = 0.0;
             RdfBump(xs, y, cx, cy, 0.6 * L, -pAmp, gx, gy, lap);
             if (!headOnly)
             {
                 RdfBump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * pAmp, gx, gy, lap);
                 float bx = 0.5 * lc * -sTc - 0.8 * L * cTc, by = 0.5 * lc * -cTc - 0.8 * L * -sTc;
                 RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp, gx, gy, lap);
-                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, gx, gy, lap);
+                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, tgx, tgy, tl);
+                gx += tgx;
+                gy += tgy;
+                lap += tl;
             }
-            float2 dp = 0;
+            float2 dp = 0, tdp = 0;
             if (rho > 1.0)
             {
-                float dRho = gx * sbf + gy * cbf;
-                float dBeta = hs * rho * (gx * cbf - gy * sbf);
                 float c = rho / R;
-                float tang = dBeta / (R * max(sin(c), 1e-9));
+                float scc = R * max(sin(c), 1e-9);
                 float sg = sin(gamma), cg = cos(gamma);
+                float dRho = gx * sbf + gy * cbf;
+                float tang = hs * rho * (gx * cbf - gy * sbf) / scc;
                 dp = float2(dRho * sg + tang * cg, dRho * cg - tang * sg);
+                if (k == 1)
+                {
+                    float tRho = tgx * sbf + tgy * cbf;
+                    float tTang = hs * rho * (tgx * cbf - tgy * sbf) / scc;
+                    tdp = float2(tRho * sg + tTang * cg, tRho * cg - tTang * sg);
+                }
             }
-            if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; }
+            if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; gTr1 += SR_CycloneLevelAmp1 * tdp; }
             else if (k == 2) g2 += SR_CycloneLevelAmp2 * dp;
             else g3 += SR_CycloneLevelAmp3 * dp;
         }
@@ -576,7 +587,9 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             float dLon = texelM / (R * max(cosLat, 1e-6)), dLat = texelM / R;
             float dhdx = (RdfHEffAt(lat, lon + dLon) - RdfHEffAt(lat, lon - dLon)) / (2.0 * texelM);
             float dhdy = (RdfHEffAt(lat + dLat, lon) - RdfHEffAt(lat - dLat, lon)) / (2.0 * texelM);
-            float2 w1 = so.wind[1];
+            // the level-1 wind without the line trough's balanced part (Skeleton.Sample, D-GF-76)
+            float2 bo = RdfBalanced(g1.x - gTr1.x, g1.y - gTr1.y, Sh, SR_AirDensityE, fe, vsat);
+            float2 w1 = float2(SF * (SR_LevelSurfaceFactor1 * u0 + SR_LevelJetFactor1 * jet) + SF * bo.x + t1.x, SF * (SR_LevelSurfaceFactor1 * v0c) + SF * bo.y + t1.y);
             float uE = sqrt(w1.x * w1.x + w1.y * w1.y) * Sh / St;
             float frn = uE / (SR_BruntE * hh * Sv);
             float ramp = min(1.0, hh / (sqrt(dhdx * dhdx + dhdy * dhdy) * texelM));

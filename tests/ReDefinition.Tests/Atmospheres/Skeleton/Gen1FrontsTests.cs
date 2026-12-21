@@ -148,7 +148,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     }
                 }
                 // level 0 term split per cell (D-GF-70 (2)): M_j of each w part, and the line trough's own Ekman share
-                var tm = new double[8, nc];
+                var tm = new double[9, nc];
                 DynamicsReferenceTable T = s.Body.Ref;
                 for (int i = 0; i < n; i++)
                 {
@@ -170,14 +170,27 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                     double ek = Math.Sqrt(T.EkmanViscosityE / (2.0 * af));
                     double dfdy = Math.Abs(fE) > fCap ? 2.0 * T.OmegaE * cosLat * (lat < 0.0 ? -1.0 : 1.0) / (s.Body.RadiusM * s.Body.Sh) : 0.0;
                     double wEkT = ek * ((lapT / (s.Body.Sh * s.Body.Sh) - 1.5 / af * dfdy * gnT / s.Body.Sh) / (T.AirDensityE * af));
-                    double[] parts = { o.WFrontal[0] / wf, o.WBelts[0] / wf, o.WHighs[0] / wf, o.WTc[0] / wf, o.WMcs[0] / wf, o.WEkman / wf, wEkT, o.WOrographic / wf };
+                    // the orographic term with the level-1 wind WITHOUT the line trough's balanced part (Sample's formulas)
+                    double geT = 0.0, gnT2 = 0.0;
+                    foreach (CycloneTemplate t in snap.Templates)
+                    {
+                        double p, de, dn, lp;
+                        if (!CycloneTemplates.Pressure(t, sinLat, cosLat, lon, 0.0, out p, out de, out dn, out lp, true)) continue;
+                        geT += de;
+                        gnT2 += dn;
+                    }
+                    double ue0, vn0, ue1, vn1;
+                    Bal(s, lat, o.ScratchE[1], o.ScratchN[1], out ue0, out vn0);
+                    Bal(s, lat, o.ScratchE[1] - T.CycloneLevelAmp(1) * geT, o.ScratchN[1] - T.CycloneLevelAmp(1) * gnT2, out ue1, out vn1);
+                    double oroNoT = Oro(s, lat, lon, o.WindE[1] - ue0 + ue1, o.WindN[1] - vn0 + vn1);
+                    double[] parts = { o.WFrontal[0] / wf, o.WBelts[0] / wf, o.WHighs[0] / wf, o.WTc[0] / wf, o.WMcs[0] / wf, o.WEkman / wf, wEkT, o.WOrographic / wf, oroNoT / wf };
                     for (int j = 0; j < nc; j++)
-                        for (int q = 0; q < 8; q++) tm[q, j] += phi[j] * parts[q];
+                        for (int q = 0; q < 9; q++) tm[q, j] += phi[j] * parts[q];
                 }
                 snap.WComp = c;
                 var line = new System.Text.StringBuilder("ut " + ut + ":");
-                line.Append(" level-0 M_j per cell (front / belts / highs / tc / mcs / ekman (of it trough) / oro): "
-                            + string.Join(" | ", Enumerable.Range(0, nc).Select(j => string.Join(" ", Enumerable.Range(0, 8).Select(q => tm[q, j].ToString("0.000"))))));
+                line.Append(" level-0 M_j per cell (front / belts / highs / tc / mcs / ekman (of it trough) / oro / oro without the trough's wind): "
+                            + string.Join(" | ", Enumerable.Range(0, nc).Select(j => string.Join(" ", Enumerable.Range(0, 9).Select(q => tm[q, j].ToString("0.000"))))));
                 line.Append(" MaskK " + (snap.MaskK == null ? "none" : string.Join(" ", snap.MaskK.Select(v => v.ToString("0.000")))) + ";");
                 for (int k = 0; k < 3; k++)
                     for (int j = 0; j < nc; j++)
@@ -186,6 +199,41 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                                         + ", D_jj " + d[k, j].ToString("0.0") + ", mean M_b " + (mbm[j] / ps[j]).ToString("0.000") + "]");
                 Console.WriteLine(line);
             }
+        }
+
+        // the balanced wind (body m/s) of a level-1 body pressure gradient (Skeleton.Sample, k = 1)
+        private static void Bal(Skeleton s, double lat, double ge, double gn, out double east, out double north)
+        {
+            DynamicsReferenceTable T = s.Body.Ref;
+            double fCap = 2.0 * T.OmegaE * Math.Sin(T.CoriolisCapDeg * Math.PI / 180.0), f0 = 2.0 * T.OmegaE * Math.Sin(lat);
+            double fe = f0 / (f0 * f0 + fCap * fCap), vsat = T.SaturationJetFactor * T.JetSpeedE;
+            double gE = ge / s.Body.Sh, gN = gn / s.Body.Sh;
+            double ug = -gN / T.AirDensityE * fe, vg = gE / T.AirDensityE * fe, vgm = Math.Sqrt(ug * ug + vg * vg);
+            if (vgm > 1e-9)
+            {
+                double sc = vsat * Math.Tanh(vgm / vsat) / vgm;
+                ug *= sc;
+                vg *= sc;
+            }
+            east = s.Body.BodySpeed(ug);
+            north = s.Body.BodySpeed(vg);
+        }
+
+        // the orographic lift (body m/s) at the BL top for a level-1 wind (Skeleton.Sample)
+        private static double Oro(Skeleton s, double lat, double lon, double u, double v)
+        {
+            SkeletonBody b = s.Body;
+            if (b.HEff == null) return 0.0;
+            double h0 = b.HEffAt(lat, lon);
+            if (!(h0 > 0.0)) return 0.0;
+            double dM = b.SkeletonTexelM, a = b.RadiusM;
+            double dLon = dM / (a * Math.Max(Math.Cos(lat), 1e-6)), dLat = dM / a;
+            double dhdx = (b.HEffAt(lat, lon + dLon) - b.HEffAt(lat, lon - dLon)) / (2.0 * dM);
+            double dhdy = (b.HEffAt(lat + dLat, lon) - b.HEffAt(lat - dLat, lon)) / (2.0 * dM);
+            double uE = Math.Sqrt(u * u + v * v) * b.Sh / b.St;
+            double fr = uE / (b.Ref.BruntE * h0 * b.Sv);
+            double ramp = Math.Min(1.0, h0 / (Math.Sqrt(dhdx * dhdx + dhdy * dhdy) * dM));
+            return ramp * Math.Min(1.0, fr) * (u * dhdx + v * dhdy);
         }
 
         // the line trough's gradient and Laplacian equal central differences of its pressure (frame, metres)

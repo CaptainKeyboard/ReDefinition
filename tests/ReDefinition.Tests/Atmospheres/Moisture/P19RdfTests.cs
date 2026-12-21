@@ -220,6 +220,9 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsTrue(code.Contains("RDF_SubRFloat"), "R_j read");
                 Assert.IsTrue(Regex.IsMatch(code, @"_RdfSlots\[o \+ RDF_MaskKFloat / 4\]"), "the masks' guard read (D-GF-70)");
                 Assert.IsTrue(Regex.IsMatch(code, @"ms \*= mk;\s*mb \*= mk;"), "both masks scaled by the guard");
+                // D-GF-76: the orographic lift's wind is the level-1 wind without the line trough's balanced part
+                Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\([^;]*tgx, tgy, tl\);"), "the trough's gradient kept apart");
+                Assert.IsTrue(Regex.IsMatch(code, @"RdfBalanced\(g1\.x - gTr1\.x, g1\.y - gTr1\.y,"), "the orographic wind without the trough");
                 // no copy keeps the old unmasked mid / high subsidence line
                 Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? 0\.5 : 1\.0\) \* SR_WSubE"), "unmasked subtropical line left");
                 Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? 0\.5 : 1\.0\) \* SR_WHighE"), "unmasked high line left");
