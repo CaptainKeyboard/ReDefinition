@@ -41,6 +41,7 @@ exists. The test project is relative to this script's worktree.
 """
 import argparse
 import concurrent.futures
+import math
 import os
 import re
 import subprocess
@@ -383,6 +384,8 @@ def main(argv):
     p.add_argument("--include", action="append", default=[], choices=EXCLUDED, metavar="CATEGORY",
                    help="take a category the default filter leaves out (%s) back in; repeatable" % ", ".join(EXCLUDED))
     p.add_argument("--with-known-red", action="store_true", help="also run the tests of KNOWN-RED.txt (left out by default)")
+    p.add_argument("--hang-minutes", type=float, default=None,
+                   help="per-test hang limit for this run (default %d min); for a known-long test, <= --max-minutes" % HANG_MINUTES)
     p.add_argument("--max-minutes", type=float, default=MAX_MINUTES, help="wall cap of the run (each shard); the tree is killed past it")
     p.add_argument("--dotnet", default=DEFAULT_DOTNET if os.path.exists(DEFAULT_DOTNET) else "dotnet")
     p.add_argument("--poll", type=float, default=5.0)
@@ -398,6 +401,13 @@ def main(argv):
     if any(a == "--filter" or a.startswith("--filter") for a in extra):
         sys.exit("dotnet_test: give the filter as --filter before '--' (it is guarded there: categories, KNOWN-RED)")
     own_filter = args.filter is not None
+    # owner 12-22: a known-long single test (e.g. a calibration) must not die at the 10-min default and be redone; its own hang limit
+    # is set per run, bounded by the run's wall cap (still a hard limit)
+    if args.hang_minutes is not None:
+        if args.hang_minutes <= 0 or args.hang_minutes > args.max_minutes:
+            sys.stderr.write("--hang-minutes must be > 0 and <= --max-minutes\n")
+            return 2
+        globals()["HANG_MINUTES"] = int(math.ceil(args.hang_minutes))
     extra = guard_extra(extra)
     globals()["MAX_MINUTES"] = args.max_minutes
     # the full (default) run is the merge gate: it keeps the KNOWN-RED tests (a known red turning green is reported), their failures
