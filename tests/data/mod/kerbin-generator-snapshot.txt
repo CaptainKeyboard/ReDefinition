@@ -1,11 +1,12 @@
-# 2026-12-21 renewed on bugs-a4 (generator audit 2026-12-21 G3, items #9 / #10 / #12), written by MOD_SNAPSHOT_WRITE=1. Kerbin has
-# obliquity 0, so the winter weight (body obliquity, #9) and the TC fade over [phi_H, phi_H + 10 deg] (#10, phi_H = 30 deg exactly) are
-# bit-identical here. The lines move only through #12: the subtropical width is now the table's SubWidth2 (1 + 0.357142857 sin) instead
-# of the literal 0.0256 (1.4 + 0.5 sin) - the same value up to rounding (~2e-10 relative), but other bits in every skeleton sample and
-# what follows from it. The pack is unchanged (it carries table values only). Previous (joint1-fix, GEN-1 item 1 rev 7 / 7b): skeleton
-# 316BDD9A32E2A0D8, pack 09963DDF9D479A5A, float_skeleton C364A4410DB78D51, rdf_double BFF9BC94A2458EC8, regime C06D77977838DD35.
-skeleton 910AAEF50BE0AE6F 51600
-pack 09963DDF9D479A5A 16324
-float_skeleton 43474DE8C7D1293F 14400
-rdf_double 8B4D792F01DB9C04 288
-regime C0B2BF42F26E57B4 8160
+# 2026-12-21 renewed once on joint1 after merging gen1-levers (d371ff1e) onto bugs-a4 (bc75b943), written by MOD_SNAPSHOT_WRITE=1.
+# Both intents together: gen1-levers (GEN-1 item 1 rev 7c: (E') the storm-track pattern speed from the level-2 westerly, (F) the band's
+# high-level slab top floored at 0.85; the pack gains slot 28, the post-frontal ridge share) and bugs-a4 (generator audit G3 #12: the
+# subtropical width from the table's SubWidth2, a rounding-level change in every skeleton sample). The pack equals gen1-levers' pack
+# (bugs-a4 left the pack unchanged). Previous: bugs-a4 skeleton 910AAEF50BE0AE6F, pack 09963DDF9D479A5A, float_skeleton 43474DE8C7D1293F,
+# rdf_double 8B4D792F01DB9C04, regime C0B2BF42F26E57B4; gen1-levers skeleton 31ABBEDF3FA76B1B, pack BE3FE6CBD1B75A24, float_skeleton
+# 56F46D525051C980, rdf_double 5972FA7B67D05A82, regime E7C3875B174FB458.
+skeleton 2CD8666FC7F97D0F 51600
+pack BE3FE6CBD1B75A24 16324
+float_skeleton E5988FFC3F1C1157 14400
+rdf_double E01370792BC8C655 288
+regime BF2C07CB7AE58F8E 8160

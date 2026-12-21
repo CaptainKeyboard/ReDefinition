@@ -257,8 +257,10 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
                 float tBand = 1.0 - 0.6 * saturate(along / lc);
                 [unroll] for (int m = 0; m < 3; m++)
                 {
-                    RdfSlab(asc[m], amp * band, 0.05, tBand, zl3[m]);
-                    RdfSlab(bandA[m], amp * band, 0.05, tBand, zl3[m]);
+                    // the high level's top floored (GENERATOR-DESIGN 5.1 (F), CycloneTemplates.HighBandTop)
+                    float tTop = m == 2 ? max(tBand, SK_HighBandTopFloor) : tBand;
+                    RdfSlab(asc[m], amp * band, 0.05, tTop, zl3[m]);
+                    RdfSlab(bandA[m], amp * band, 0.05, tTop, zl3[m]);
                 }
             }
         }
@@ -414,7 +416,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
             {
                 RdfBump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * pAmp, gx, gy, lap);
                 float bx = 0.5 * lc * -sTc - 0.8 * L * cTc, by = 0.5 * lc * -cTc - 0.8 * L * -sTc;
-                RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp, gx, gy, lap);
+                // the post-frontal ridge; RDF_B(28) = CycloneTemplates.PostFrontalRidgeShare (0 only in the test-only ridge fallback, 5.1 (D))
+                if (RDF_B(28) > 0.0) RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp * RDF_B(28), gx, gy, lap);
                 RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, gx, gy, lap);
             }
             float2 dp = 0;

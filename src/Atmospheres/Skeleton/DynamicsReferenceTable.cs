@@ -48,9 +48,15 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly double BeltWaveSpeedMinE, BeltWaveSpeedSpanE;
 
         // ---- climatological steering wind (P2 104: a TRACK is the integral of the climatological steering field)
-        // trades 7 m/s [P2 83]; storm-track steering 12 m/s at the jet latitude [CLAUDE]; poleward drift of mid-latitude systems 2 m/s and of
-        // tropical systems 1.5 m/s [CLAUDE]; the rigid storm-track band from 32 deg poleward, its edge 18-32 deg, the polar fade 70-85 deg [CLAUDE]
-        internal readonly double TradeSteerE, StormSteerE, PoleDriftE, TropicDriftE;
+        // trades 7 m/s [P2 83]; poleward drift of mid-latitude systems 2 m/s and of tropical systems 1.5 m/s [CLAUDE]; the rigid storm-track band
+        // from 32 deg poleward, its edge 18-32 deg, the polar fade 70-85 deg [CLAUDE].
+        // The storm-track pattern speed (GENERATOR-DESIGN 5.1 medium (E'), section 8 item 1 "the steering pattern speed from the table's
+        // level-2 westerly"): the table's own climatological east wind at the steering level StormSteerLevel (wind level 2, 3 km reference,
+        // ~700 hPa [R: the usual steering level]) at JetLatDeg (ClimateEastE; Earth 7 x 1.0 + 30 x 0.4 = 19 m/s), no separate constant.
+        // Before (E') it was a separate 12 m/s [CLAUDE].
+        internal readonly double TradeSteerE, PoleDriftE, TropicDriftE;
+        internal const int StormSteerLevel = 2;
+        internal double StormSteerE { get { return ClimateEastE(StormSteerLevel, JetLatDeg, JetLatDeg); } }
         internal readonly double RigidBandLoDeg, RigidBandHiDeg, PolarFadeLoDeg, PolarFadeHiDeg;
 
         // ---- climatological wind at the four I1 heights (I1Layout.WindHeightsRefM 10 / 1 000 / 3 000 / 9 000 m reference)
@@ -169,6 +175,20 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double CycloneLevelTilt(int k) { return cycloneTilt[k]; }
         internal double HighLevelAmp(int k) { return highAmp[k]; }
 
+        // THE CLIMATOLOGICAL EAST WIND (reference m/s) at wind level k, |latitude| absLatDeg (deg) and jet latitude jetDeg (deg): the trades,
+        // the surface westerly and the polar easterly times the level's surface factor, plus the jet times the level's jet factor. The one
+        // definition behind Skeleton.ClimateWind (season-shifted jet) and StormSteerE (the steering level at JetLatDeg).
+        internal double ClimateEastE(int k, double absLatDeg, double jetDeg)
+        {
+            double t = (absLatDeg - TradeLatDeg) / TradeWidthDeg, w = (absLatDeg - jetDeg) / WesterlyWidthDeg;
+            double p = (absLatDeg - PolarEasterlyLatDeg) / PolarEasterlyWidthDeg;
+            double u0 = -TradeSteerE * AtmoSim.Core.DMath.Exp(-t * t) + WesterlySurfaceE * AtmoSim.Core.DMath.Exp(-w * w)
+                        - PolarEasterlyE * AtmoSim.Core.DMath.Exp(-p * p);
+            double jw = (absLatDeg - jetDeg) / JetWidthDeg;
+            double jet = JetSpeedE * AtmoSim.Core.DMath.Exp(-jw * jw);
+            return LevelSurfaceFactor(k) * u0 + LevelJetFactor(k) * jet;
+        }
+
         // The table of a dynamics reference. Earth only; Mars and Jupiter are refused by name (P2 WP13 brings their rows; R33).
         internal static DynamicsReferenceTable For(DynamicsReference reference)
         {
@@ -197,7 +217,6 @@ namespace ReDefinition.Atmospheres.Skeleton
             BeltWaveSpeedMinE = 3.0;
             BeltWaveSpeedSpanE = 6.0;
             TradeSteerE = 7.0;
-            StormSteerE = 12.0;
             PoleDriftE = 2.0;
             TropicDriftE = 1.5;
             RigidBandLoDeg = 18.0;

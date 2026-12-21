@@ -95,16 +95,15 @@ namespace ReDefinition.Atmospheres.Skeleton
             double d = (lat < 0.0 ? -lat : lat) / SkeletonUnits.Deg;
             int hs = lat < 0.0 ? -1 : 1;
             double jetDeg = T.JetLatDeg + T.BeltSeasonFactor * hs * snap.DeclinationLag / SkeletonUnits.Deg;
-            double t = (d - T.TradeLatDeg) / T.TradeWidthDeg, w = (d - jetDeg) / T.WesterlyWidthDeg;
-            double p = (d - T.PolarEasterlyLatDeg) / T.PolarEasterlyWidthDeg;
-            double et = DMath.Exp(-t * t);
-            double u0 = -T.TradeSteerE * et + T.WesterlySurfaceE * DMath.Exp(-w * w) - T.PolarEasterlyE * DMath.Exp(-p * p);
-            double v0 = -SmoothSign(lat) * T.TradeEquatorwardE * et;
-            double jw = (d - jetDeg) / T.JetWidthDeg;
-            double jet = T.JetSpeedE * DMath.Exp(-jw * jw);
-            double sf = T.LevelSurfaceFactor(k);
-            east = Body.BodySpeed(sf * u0 + T.LevelJetFactor(k) * jet);
-            north = k <= 1 ? Body.BodySpeed(sf * v0) : 0.0;
+            east = Body.BodySpeed(T.ClimateEastE(k, d, jetDeg));
+            if (k > 1)
+            {
+                north = 0.0;
+                return;
+            }
+            double t = (d - T.TradeLatDeg) / T.TradeWidthDeg;
+            double v0 = -SmoothSign(lat) * T.TradeEquatorwardE * DMath.Exp(-t * t);
+            north = Body.BodySpeed(T.LevelSurfaceFactor(k) * v0);
         }
 
         private double CycloneLevelAmp(int k) { return T.CycloneLevelAmp(k); }

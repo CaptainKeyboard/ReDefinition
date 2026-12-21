@@ -268,6 +268,8 @@ namespace ReDefinition.Atmospheres.Moisture
                     if (band > 0f)
                     {
                         float tBand = 1f - 0.6f * Fm.Clamp(along / lc, 0f, 1f);
+                        // the high level's top floored (GENERATOR-DESIGN 5.1 (F), CycloneTemplates.HighBandTop)
+                        if (m == 2) tBand = Fm.Max(tBand, (float)CycloneTemplates.HighBandTopFloor);
                         Slab(ref asc, amp * band, 0.05f, tBand, zm);
                         Slab(ref bandA, amp * band, 0.05f, tBand, zm);
                     }
@@ -382,7 +384,7 @@ namespace ReDefinition.Atmospheres.Moisture
                     {
                         Bump(xs, y, 1.6f * L, 0f, 0.8f * L, 0.6f * pAmp, ref gx, ref gy, ref lap);
                         float bx = 0.5f * lc * -sTc - 0.8f * L * cTc, by = 0.5f * lc * -cTc - 0.8f * L * -sTc;
-                        Bump(xs, y, bx, by, 0.6f * L, 0.4f * pAmp, ref gx, ref gy, ref lap);
+                        if (B[28] > 0f) Bump(xs, y, bx, by, 0.6f * L, 0.4f * pAmp * B[28], ref gx, ref gy, ref lap);
                         LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref gx, ref gy, ref lap);
                     }
                     float dpdE = 0f, dpdN = 0f;

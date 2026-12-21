@@ -203,6 +203,12 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.AreEqual(CycloneTemplates.WcbPlateauOutL, def("SK_WcbPlateauOutL"), 0.0, "plateau end");
             Assert.AreEqual(CycloneTemplates.WcbCullTaper, def("SK_WcbCullTaper"), 0.0, "cull taper");
             Assert.AreEqual(CycloneTemplates.LineTroughPAmp, def("SK_LineTroughPAmp"), 0.0, "line trough amplitude");
+            // GENERATOR-DESIGN 5.1 (F): the band's high-level top floor; > z_H, so the high level's window is 1 along the whole band
+            Assert.AreEqual(CycloneTemplates.HighBandTopFloor, def("SK_HighBandTopFloor"), 0.0, "high-level band top floor");
+            Assert.IsTrue(CycloneTemplates.HighBandTopFloor > DynamicsReferenceTable.Earth.WHeightRefM(2) / DynamicsReferenceTable.Earth.TroposphereE,
+                "the floor lies above z_H");
+            Assert.AreEqual(1.0, CycloneTemplates.PostFrontalRidgeShare, 0.0, "the product keeps the post-frontal ridge (fallback only by REDEF_GEN1_RIDGE_FALLBACK)");
+            Assert.AreEqual((float)CycloneTemplates.PostFrontalRidgeShare, RdfPack.Body(Kerbin().Body)[28], 0f, "ridge share in the body constants");
             Assert.AreEqual(RdfPackLayout.SubRFloat, def("RDF_SubRFloat"), 0.0, "R_j header float");
             // GENERATOR-DESIGN 5.1 (C), rev 7: the template's own compensation in its floats 40-41 (the 0.6 mask guard is gone)
             Assert.AreEqual(RdfPackLayout.CompFloat, def("RDF_CompFloat"), 0.0, "compensation template float");
@@ -218,6 +224,10 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.IsFalse(Regex.IsMatch(code, @"\bmb\b"), "no balance mask M_b left (rev 7)");
                 Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\(xs,\s*y,.*SK_LineTroughPAmp \* pAmp \* fade"), "line trough call");
                 Assert.IsTrue(code.Contains("SR_WBandE"), "band constant");
+                Assert.IsTrue(Regex.IsMatch(code, @"m == 2 \? max\(tBand, SK_HighBandTopFloor\) : tBand;")
+                              || Regex.IsMatch(code, @"if \(m == 2\) tBand = max\(tBand, SK_HighBandTopFloor\);"), "the band's high-level top floor (5.1 (F))");
+                Assert.IsTrue(code.Contains("if (RDF_B(28) > 0.0) RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp * RDF_B(28), gx, gy, lap);"),
+                    "the post-frontal ridge reads its share from the body constants (test-only ridge fallback, 5.1 (D))");
                 Assert.IsTrue(code.Contains("RDF_SubRFloat"), "R_j read");
                 Assert.IsFalse(code.Contains("RDF_MaskKFloat") || Regex.IsMatch(code, @"ms \*= mk;"), "no mask guard (rev 7)");
                 Assert.IsTrue(code.Contains("_RdfSlots[p + RDF_CompFloat / 4]") && !Regex.IsMatch(code, @"_RdfSlots\[p \+ 10\]")
