@@ -30,8 +30,13 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
     public partial class GenLookExplore
     {
         // band constants: 0 = masks only (the slab stays at WFrontE), then the rev-5 sweep
-        private static readonly double[] P0Band = { 0.0, 0.045, 0.050, 0.055, 0.060 };
-        private const int P0NB = 5, P0NC = 10; // config = band index x 2 + (0 dry slot removed, 1 dry slot kept)
+        // REV 6 (GENLOOK_P0=6; 5.1 REV 6 M6 1-3): masks x X(lat) = c0 + c3 (the extratropical cells' weights), the guard 0.6 per extratropical
+        // cell on the balance weight, WBandE 0.050 with 0.055 as the sensitivity row; outputs to p0-rev6/
+        private static int p0Rev = 5;
+        private static double[] P0Band = { 0.0, 0.045, 0.050, 0.055, 0.060 };
+        private const double P0Guard = 0.6;
+        private static int P0NB { get { return P0Band.Length; } }
+        private static int P0NC { get { return 2 * P0Band.Length; } } // config = band index x 2 + (0 dry slot removed, 1 dry slot kept)
         private const int P0Terms = 6; // per level: total, d ascent, d subtrop, d highs, d dry slot, d compensation
 
         private static string P0CfgName(int c) { return (c / 2 == 0 ? "masks only" : "WBandE " + F(P0Band[c / 2], "0.000")) + (c % 2 == 0 ? "" : " (dry slot kept)"); }
@@ -51,11 +56,23 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             internal readonly double[] Rj = new double[4], RjRatio = new double[4];
             internal readonly Dictionary<int, double> Rh = new Dictionary<int, double>();
             internal readonly double[][] C = new double[P0NC][];
+            // REV 6 guard per config: k_j [level, cell] and the descent-weight sums unmasked / masked / guarded
+            internal readonly double[][,] K = new double[P0NC][,];
+            internal readonly double[][,] SumU = Enumerable.Range(0, P0NC).Select(i => new double[3, 4]).ToArray();
+            internal readonly double[][,] SumM = Enumerable.Range(0, P0NC).Select(i => new double[3, 4]).ToArray();
+            internal readonly double[][,] SumG = Enumerable.Range(0, P0NC).Select(i => new double[3, 4]).ToArray();
             internal readonly int[] Clamped = new int[P0NC];
             internal double[] COld;
             internal double CheckErr, HighErr, BandErr, SubResid;
             // level m1 per cell: diagonal descent-weight sum D_jj and M_j today and with the masks only; phi-weighted mean M_s / M_b and phi sum
             internal readonly double[] DOld = new double[4], DMask = new double[4], MOld = new double[4], MMask = new double[4], MsMean = new double[4], MbMean = new double[4], PhiSum = new double[4];
+        }
+
+        private static double P0KAt(double[,] kg, int k, double[] phi)
+        {
+            double v = 0;
+            for (int j = 0; j < 4; j++) v += phi[j] * kg[k, j];
+            return v;
         }
 
         private static double P0Wrap(double x) { return x - 2.0 * Math.PI * Math.Floor((x + Math.PI) / (2.0 * Math.PI)); }
@@ -146,6 +163,12 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             var z = new[] { T.WHeightRefM(0) / T.TroposphereE, T.WHeightRefM(1) / T.TroposphereE, T.WHeightRefM(2) / T.TroposphereE };
             P0BandSlab(snap, lat, lon, z, r.Band);
             s.CellWeights(lat, snap.DeclinationLag, out r.Phi[0], out r.Phi[1], out r.Phi[2], out r.Phi[3]);
+            if (p0Rev >= 6)
+            {
+                double xe = r.Phi[0] + r.Phi[3];
+                r.Ms *= xe;
+                r.Mb *= xe;
+            }
             var hi = new List<int>();
             var hv = new List<double>();
             for (int i = 0; i < snap.Systems.Count; i++)
@@ -206,7 +229,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 {
                     double cl = 0;
                     for (int j = 0; j < 4; j++) cl += cc[k * 4 + j] * r.Phi[j];
-                    double fac = c >= 0 && k > 0 ? 1.0 - r.Mb : 1.0;
+                    double fac = c >= 0 && k > 0 ? 1.0 - r.Mb * (x.K[c] != null ? P0KAt(x.K[c], k, r.Phi) : 1.0) : 1.0;
                     comp = -cl * s.BalanceWeight(raw * wf) * fac / wf;
                 }
                 o[k][0] = raw + comp;
@@ -314,6 +337,12 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                         double g = P0HighWgt(s, y, lat, lon) * rr;
                         double ms, mb;
                         P0Mask(snap, lat, lon, out ms, out mb);
+                        if (p0Rev >= 6)
+                        {
+                            double e0, e1, e2, e3;
+                            s.CellWeights(lat, snap.DeclinationLag, out e0, out e1, out e2, out e3);
+                            ms *= e0 + e3;
+                        }
                         rem += g * ms;
                         keep += g * (1.0 - ms);
                     }
@@ -345,11 +374,43 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             {
                 var m = new double[3, nc];
                 var dd = new double[3, nc, nc];
+                // REV 6 guard (M6 2): per level and extratropical cell, the masked descent-weight sum sum(phi_j d (1 - M_b')) is kept >= 0.6 of
+                // the unmasked sum(phi_j d) by scaling M_b' with k_j = 0.4 U / (U - masked); a point's factor is sum_j phi_j k_j (Hadley k = 1)
+                var kg = new double[3, nc];
+                for (int k = 0; k < 3; k++)
+                    for (int j = 0; j < nc; j++) kg[k, j] = 1.0;
+                if (c >= 0)
+                {
+                    var su = new double[3, nc];
+                    var sm = new double[3, nc];
+                    foreach (P0Parts p in pts)
+                        for (int k = 1; k < 3; k++)
+                        {
+                            double bw0 = s.BalanceWeight(P0Raw(s, p, x, c, k, null) * wf);
+                            for (int j = 0; j < nc; j++)
+                            {
+                                su[k, j] += p.Phi[j] * bw0;
+                                sm[k, j] += p.Phi[j] * bw0 * (1.0 - p.Mb);
+                            }
+                        }
+                    for (int k = 1; k < 3; k++)
+                        for (int j = 0; j < nc; j++)
+                        {
+                            if (p0Rev >= 6 && (j == 0 || j == nc - 1) && sm[k, j] < P0Guard * su[k, j] && su[k, j] - sm[k, j] > 0.0)
+                                kg[k, j] = (1.0 - P0Guard) * su[k, j] / (su[k, j] - sm[k, j]);
+                            x.SumU[c][k, j] = su[k, j];
+                            x.SumM[c][k, j] = sm[k, j];
+                        }
+                    x.K[c] = kg;
+                }
                 foreach (P0Parts p in pts)
                     for (int k = 0; k < 3; k++)
                     {
                         double raw = P0Raw(s, p, x, c, k, null) * wf;
-                        double bw = s.BalanceWeight(raw) * (c >= 0 && k > 0 ? 1.0 - p.Mb : 1.0);
+                        double bw0 = s.BalanceWeight(raw);
+                        double bw = bw0 * (c >= 0 && k > 0 ? 1.0 - p.Mb * P0KAt(kg, k, p.Phi) : 1.0);
+                        if (c >= 0 && k > 0)
+                            for (int j = 0; j < nc; j++) x.SumG[c][k, j] += p.Phi[j] * bw;
                         for (int j = 0; j < nc; j++)
                         {
                             if (p.Phi[j] == 0.0) continue;
@@ -415,6 +476,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             // [config][segment 0 window, 1 footprint, 2 last 24 h][term]
             internal readonly double[,,] D = new double[P0NC, 3, P0Terms];
             internal readonly double[] SkOld = new double[3];
+            // today's step-0b terms per segment (reference m)
+            internal readonly double[,] TOld = new double[3, NT];
             internal double MsFp, MsFpH; // the mean M_s over the footprint segment (time-weighted)
             internal float LatA, LonA;
         }
@@ -426,9 +489,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             return o;
         }
 
-        private void RunP0(string outDir, double[] days)
+        private void RunP0(string outDir, double[] days, int rev)
         {
-            string dir = Path.Combine(outDir, "p0");
+            p0Rev = rev;
+            P0Band = rev >= 6 ? new[] { 0.0, 0.050, 0.055 } : new[] { 0.0, 0.045, 0.050, 0.055, 0.060 };
+            string dir = Path.Combine(outDir, rev >= 6 ? "p0-rev6" : "p0");
             Directory.CreateDirectory(dir);
             Skel s = P19RdfTests.Kerbin();
             SkeletonBody body = s.Body;
@@ -516,6 +581,17 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
             o.AppendLine("(cells) per cell S-extra / S-Hadley / N-Hadley / N-extra (Fibonacci points, phi-weighted): mean M_s " + string.Join(" ", x.MsMean.Select(v => F(v, "0.000")))
                          + "; mean M_b " + string.Join(" ", x.MbMean.Select(v => F(v, "0.000"))) + "; level m1 D_jj today -> masks only " + string.Join(" ", Enumerable.Range(0, 4).Select(j => F(x.DOld[j], "0.0") + "->" + F(x.DMask[j], "0.0")))
                          + "; level m1 M_j (mm/s ref x points) today -> masks only " + string.Join(" ", Enumerable.Range(0, 4).Select(j => F(1000.0 * x.MOld[j] / wf, "0.0") + "->" + F(1000.0 * x.MMask[j] / wf, "0.0"))));
+            for (int c = 0; c < P0NC; c += 2)
+            {
+                if (c == 0 && p0Rev < 6) continue;
+                var sbg = new StringBuilder("(guard) " + P0CfgName(c) + ", per level m1 / m2 and cell S-extra S-Hadley N-Hadley N-extra: descent-weight sum unmasked / masked / guarded (k_j): ");
+                for (int k = 1; k < 3; k++)
+                    sbg.Append("m" + k + " " + string.Join(" ", Enumerable.Range(0, 4).Select(j => F(x.SumU[c][k, j], "0.0") + "/" + F(x.SumM[c][k, j], "0.0") + "/" + F(x.SumG[c][k, j], "0.0")
+                                                                                                   + " (k " + F(x.K[c] != null ? x.K[c][k, j] : 1.0, "0.000") + ")")) + (k == 1 ? "; " : ""));
+                o.AppendLine(sbg.ToString());
+                o.AppendLine("   compensation c_j before -> after (mm/s ref), m0 | m1 | m2: " + string.Join(" | ", Enumerable.Range(0, 3).Select(k => string.Join(" ", Enumerable.Range(0, 4)
+                    .Select(j => F(1000.0 * x.COld[k * 4 + j] / wf, "0.000") + "->" + F(1000.0 * x.C[c][k * 4 + j] / wf, "0.000"))))));
+            }
             o.AppendLine("(Galerkin) today's c_j and the delta per config, mm/s ref, per level m0/m1/m2 x cell S-extra S-Hadley N-Hadley N-extra:");
             o.AppendLine("   today: " + string.Join(" | ", Enumerable.Range(0, 3).Select(k => string.Join(" ", Enumerable.Range(0, 4).Select(j => F(1000.0 * x.COld[k * 4 + j] / wf, "0.000"))))));
             for (int c = 0; c < P0NC; c++)
@@ -628,6 +704,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 var inFp = new bool[nP];
                 var ms = new double[nP];
                 var dOld = new double[nP][];
+                var tOld = new double[nP][];
                 var dNew = new double[nP, P0NC][];
                 var parts = new P0Parts();
                 double[][] lv = P0Lv();
@@ -641,6 +718,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     P0Predict(s, parts, x, -1, lv);
                     dOld[k] = new double[P0Terms];
                     P0AtHeight(T, lv, p[k].Z, dOld[k]);
+                    tOld[k] = new double[NT];
+                    AtHeight(T, parts.T, p[k].Z, tOld[k]);
                     for (int c = 0; c < P0NC; c++)
                     {
                         P0Predict(s, parts, x, c, lv);
@@ -675,6 +754,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                     {
                         if ((g == 1 && !fp) || (g == 2 && !l24)) continue;
                         r.SkOld[g] += dOld[k][0] * dt;
+                        for (int j = 0; j < NT; j++) r.TOld[g, j] += tOld[k][j] * dt;
                         for (int c = 0; c < P0NC; c++)
                         {
                             r.D[c, g, 0] += (dNew[k, c][0] - dOld[k][0]) * dt;
@@ -712,6 +792,22 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                              + F(l.Average(q => q.D[c, 1, 3]), "0") + ", dry slot " + F(l.Average(q => q.D[c, 1, 4]), "0") + ", compensation " + F(l.Average(q => q.D[c, 1, 5]), "0")
                              + "; last 24 h: ascent " + F(l.Average(q => q.D[c, 2, 1]), "0") + ", subtrop " + F(l.Average(q => q.D[c, 2, 2]), "0") + ", highs " + F(l.Average(q => q.D[c, 2, 3]), "0")
                              + ", dry slot " + F(l.Average(q => q.D[c, 2, 4]), "0") + ", compensation " + F(l.Average(q => q.D[c, 2, 5]), "0"));
+            }
+            // the term split as in step 0b (mean m per term), today and predicted for the main config (band index 1, dry slot removed)
+            {
+                int cm = 2;
+                // term index -> changed part of D: 0 ascent (1), 3 dry slot (4), 5 subtrop (2), 6 highs (3), 12 compensation (5)
+                var map = new Dictionary<int, int> { { 0, 1 }, { 3, 4 }, { 5, 2 }, { 6, 3 }, { TD1, 5 } };
+                for (int g = 1; g < 3; g++)
+                {
+                    int gg = g;
+                    o.AppendLine("   term split " + segN[g] + " (mean m), today -> " + P0CfgName(cm) + ": " + string.Join(", ", Enumerable.Range(0, NT).Select(j =>
+                    {
+                        double t0 = l.Average(q => q.TOld[gg, j]);
+                        double t1 = t0 + (map.ContainsKey(j) ? l.Average(q => q.D[cm, gg, map[j]]) : 0.0);
+                        return TermNames[j] + " " + F(t0, "0") + "->" + F(t1, "0");
+                    })));
+                }
             }
             File.WriteAllText(Path.Combine(dir, tag + "-p0-n3c.csv"), "tag,day,cfg,name,segment,today_median,pred_median,pred_share_ge_m200,d_ascent,d_subtrop,d_highs,d_dry,d_comp\n" + n3);
             var pc = new StringBuilder("lat_a,lon_a,dz_all,dz_fp,dz_24,fp_h,ms_fp," + string.Join(",", Enumerable.Range(0, P0NC).SelectMany(c => segN.Select(g => "c" + c + ":" + g))) + "\n");
