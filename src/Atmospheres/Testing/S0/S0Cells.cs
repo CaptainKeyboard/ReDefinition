@@ -86,6 +86,14 @@ namespace ReDefinition.Atmospheres
         // (FlightDriver.RevertToLaunch on a post-init snapshot the probe takes) at a heavy view: the game-state reset seen by the host, the
         // cold catch-up at the initial build's B_init, its seconds, frames and guard frames (S0Probe.GameResetCell)
         GameReset,
+        // LOAD PATH (D-GF-105, S0Probe.LoadPath.cs): the host switched on in the main menu (pre-warm; LoadMenu), the main menu's own load into
+        // the Space Center and the pre-warm there (LoadKsc), the first flight frames against the first cloud frame (LoadFlight), the coarse
+        // stand-in and the fades after a cold restart (LoadStandIn), KSP's quicksave / quickload path with the cross-fade (LoadQuickload)
+        LoadMenu,
+        LoadKsc,
+        LoadFlight,
+        LoadStandIn,
+        LoadQuickload,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -313,8 +321,43 @@ namespace ReDefinition.Atmospheres
             if (start == "k20m") return K20m();
             if (start == "sav0") return Sav0();
             if (start == "k20r") return K20r();
+            if (start == "k20l") return K20l();
             return start == "k5" ? K5() : K1();
         }
+
+        // LOAD PATH THE LOAD START (D-GF-105; LOAD-PATH-DESIGN 6): no scene.spacecenter cell - lp.ksc loads the probe save the way the main
+        // menu does (onGameStatePostLoad: a GameLoaded cut, as a player's load) after lp.menu switched the host on in the main menu; then the
+        // flight entry against the pre-warmed field, the stand-in and fades after a cold restart, and KSP's quicksave / quickload path.
+        // host.build stays (it returns at once when the host already draws) so the later cells have their hostDrawing
+        internal static List<S0Cell> K20l()
+        {
+            return new List<S0Cell>
+            {
+                Cell("lp.menu", S0CellKind.LoadMenu, null, "load-path", LoadMenuSeconds + 2.0,
+                    "the host on in the main menu, the rasters released, " + LoadMenuSeconds + " s of menu (a player's typical stay; the CPU field takes 40-46 s)"),
+                Cell("lp.ksc", S0CellKind.LoadKsc, null, "load-path", 11.0 + 10.0 + LoadKscWaitSeconds,
+                    "the main menu's load into the Space Center (K-G0 ~11 s) + the noon search + the pre-warm until the first chain front (<= "
+                    + LoadKscWaitSeconds + " s: the rest of the CPU field 40-46 s, bind, generator ~10 s at the KSC's B)"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("lp.flight", S0CellKind.LoadFlight, null, "load-path", 2.0, "the flight entry's rows (no wait)"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + (the host draws already: returns at once; else as k20)"),
+                Cell("lp.standin", S0CellKind.LoadStandIn, "flight_3km", "load-path", LoadStandInSeconds,
+                    "place + settle + the cold restart + the stand-in front and the generator front (<= " + LoadEventWaitSeconds + " s each) + 2 pictures"),
+                Cell("lp.quickload", S0CellKind.LoadQuickload, "flight_3km", "load-path", LoadQuickloadSeconds,
+                    "place + settle + quicksave + " + LoadQuickRunSeconds + " s + KSP's quickload path (flight load ~11 s, bound 60 s) + the reset (<= "
+                    + ResetSeenWaitSeconds + " s) + place + the cross-fade (<= " + LoadEventWaitSeconds + " s) + a picture"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
+        }
+
+        // [CLAUDE] the load start's waits: the menu stay (s), the KSC pre-warm's bound (s; CPU field 46 s + generator at a light view ~10 s, x2),
+        // each event's bound for a front (s; rev 4 C.3 E1 cold at a heavy B ~13 s, game x4.5 measured in LOAD-SCENARIOS), the 1x run between
+        // the quicksave and the quickload (s; the UT goes back by it: the same keyframe bracket, the warm F9)
+        internal const double LoadMenuSeconds = 20.0, LoadKscWaitSeconds = 120.0, LoadEventWaitSeconds = 75.0, LoadQuickRunSeconds = 10.0;
+        internal static readonly double LoadStandInSeconds = PlaceSeconds + ViewSettleSeconds + 2.0 * LoadEventWaitSeconds + 2.0 * PictureSeconds;
+        internal static readonly double LoadQuickloadSeconds = PlaceSeconds + ViewSettleSeconds + LoadQuickRunSeconds + 60.0 + ResetSeenWaitSeconds + PlaceSeconds
+                                                               + LoadEventWaitSeconds + PictureSeconds;
 
         // THE FILL START (GPF-1 item 1, D-GF-33): a build at another grid-L0 size has no terrain rasters and no field tables of its
         // definition hash yet; one short start builds the rasters in the menu (the runner keeps them in the store terrain-<N>), calibrates

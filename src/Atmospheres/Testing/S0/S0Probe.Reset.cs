@@ -87,7 +87,8 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in scenes.OnlyOurPod()) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             // the cold catch-up on screen: the first chain bake after the reset (its bracket needs the generator's keyframes at the new UT)
-            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChainBakes > bakes0 && S0FieldHost.WeatherSource == WeatherStateSource.Generator,
+            // LOAD PATH: the generator's own front (not the warp tier's stand-in), its fade ended
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChainBakes > bakes0 && GeneratorWeatherShown(),
                          S0Cells.ResetCatchUpWaitSeconds)) yield return w;
             double tCaught = S0FieldHost.PotClockS();
             Emit(p + "revert.caught_up", scenes.Waited);

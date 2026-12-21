@@ -1,0 +1,333 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Atmospheres.TimeBase;
+using UnityEngine;
+
+namespace ReDefinition.Atmospheres
+{
+    // LOAD PATH IN GAME (D-GF-105 "Vorab rechnen + einblenden"; .local/work/s0/global-feed/LOAD-PATH-DESIGN.md; start k20l, S0Cells.K20l):
+    //   lp.menu       the host switched on in the main menu (the rasters released): after LoadMenuSeconds the phase it reached, the scene its
+    //                 field build started in, the menu's fps and the pot's rows (producers are held on the menu clock);
+    //   lp.ksc        the probe save loaded THE MAIN MENU'S WAY (LoadSFSFile, LoadGameCfg, UpdateScenarioModules, onGameStatePostLoad, the
+    //                 Space Center: KSP MainMenu.OnLoadDialogPipelineFinished / Game.Start, decompiled 1.12), so the load is a GameLoaded
+    //                 cut as a player's; the noon search; then the pre-warm until the chain's first front is shown and its fade ended
+    //                 (<= LoadKscWaitSeconds): the seconds from the Space Center's arrival to the field built, bound, the generator started,
+    //                 its first keyframe, the first front; the Space Center's fps, frame p95 / p99 / max (real frames) and the pot's rows;
+    //   lp.flight     after scene.flight: the first flight tick against the first frame that drew clouds from a chain front (seconds and
+    //                 frames; target 0), whether the front and the generator's bracket were there at the entry, the generator's cuts kept;
+    //   lp.standin    at the cell's view the test switch ColdRestart (the generator's keyframes and the tier's states dropped, the chain's
+    //                 next front forced): seconds to the tier's stand-in front and to the generator's front, the fades, their real seconds and
+    //                 largest weight step, fps and frame p95 over the event, the pot's rows, a picture of the stand-in and of the detail;
+    //   lp.quickload  KSP's quicksave (startScene FLIGHT) and, LoadQuickRunSeconds later, KSP's quickload path (LoadSFSFile, LoadGameCfg,
+    //                 UpdateScenarioModules, onGameStatePostLoad, StartAndFocusVessel: QuickSaveLoad.onQuickloadPipelineFinished): the reset
+    //                 seen, the keyframes kept or dropped, the cross-fade's start and end after the flight is ready, its real seconds, fps,
+    //                 a picture. The quicksave file is deleted at the end.
+    internal sealed partial class S0Probe
+    {
+        private const string QuickName = "s0-loadpath-quick";
+
+        private IEnumerable<ProbeWait> LoadMenuCell(string p)
+        {
+            Row(p + "scene", HighLogic.LoadedScene.ToString());
+            TerrainRasterModule.Hold = false;
+            S0HostSwitch.Set(true);
+            double t0 = S0FieldHost.PotClockS();
+            var frames = new List<double>();
+            double end = Time.realtimeSinceStartup + S0Cells.LoadMenuSeconds;
+            while (Time.realtimeSinceStartup < end)
+            {
+                frames.Add(Time.unscaledDeltaTime * 1000.0);
+                yield return ProbeWait.Frames(1);
+            }
+            Row(p + "host_status", S0FieldHost.Status ?? "");
+            Row(p + "build_scene", S0FieldHost.BuildScene ?? "");
+            Row(p + "bind_scene", S0FieldHost.BindScene ?? "");
+            Emit(p + "field_built", S0FieldHost.Built != null);
+            Emit(p + "bound", S0FieldHost.Running);
+            FrameRows(p, frames);
+            BackgroundGpuPot pot = S0FieldHost.Pot;
+            if (pot != null) PotRows(p, pot.WindowOf(t0, S0FieldHost.PotClockS()));
+        }
+
+        private IEnumerable<ProbeWait> LoadKscCell(string p)
+        {
+            LoadingRows();
+            TerrainRasterModule.Hold = false;
+            string folder = G0Scenes.SaveFolderName;
+            string name = File.Exists(Path.Combine(Path.Combine(Path.Combine(KSPUtil.ApplicationRootPath, "saves"), folder), "probe.sfs")) ? "probe" : "persistent";
+            ConfigNode node = GamePersistence.LoadSFSFile(name, folder);
+            Game game = node != null ? GamePersistence.LoadGameCfg(node, name, true, false) : null;
+            if (game == null)
+            {
+                Row(p + "error", "no save " + folder + "/" + name);
+                yield break;
+            }
+            long resets0 = TimeService.Running ? TimeService.Current.GameResetCounter : 0;
+            double tLoad = Time.realtimeSinceStartup;
+            GamePersistence.UpdateScenarioModules(game);
+            HighLogic.SaveFolder = folder;
+            HighLogic.CurrentGame = game;
+            GameEvents.onGameStatePostLoad.Fire(node);
+            HighLogic.LoadScene(GameScenes.SPACECENTER);
+            foreach (ProbeWait w in scenes.WaitFor(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 240.0)) yield return w;
+            Emit(p + "arrived", scenes.Waited);
+            Emit(p + "load_s", Time.realtimeSinceStartup - tLoad);
+            if (!scenes.Waited) yield break;
+            double arrival = S0FieldHost.PotClockS();
+            Row(p + "host_status_at_arrival", S0FieldHost.Status ?? "");
+            Emit(p + "field_built_at_arrival", S0FieldHost.Built != null);
+            Emit(p + "bound_at_arrival", S0FieldHost.Running);
+            foreach (ProbeWait w in scenes.NoonSearch(StubPlace.LatitudeDeg, StubPlace.LongitudeDeg, NoonElevationDeg)) yield return w;
+            Preconditions("spacecenter");
+            // the pre-warm: each step's first time after the arrival (s; 0 when it stood already)
+            double built = double.NaN, bound = double.NaN, genStarted = double.NaN, keyframe = double.NaN, front = double.NaN;
+            var frames = new List<double>();
+            double end = Time.realtimeSinceStartup + S0Cells.LoadKscWaitSeconds;
+            bool done = false;
+            while (Time.realtimeSinceStartup < end)
+            {
+                double now = S0FieldHost.PotClockS() - arrival;
+                if (double.IsNaN(built) && S0FieldHost.Built != null) built = now;
+                if (double.IsNaN(bound) && S0FieldHost.Running) bound = now;
+                if (double.IsNaN(genStarted) && (S0FieldHost.GeneratorStatus ?? "").StartsWith("started", StringComparison.Ordinal)) genStarted = now;
+                if (double.IsNaN(keyframe) && S0FieldHost.GeneratorKeyframesReady > 0) keyframe = now;
+                if (double.IsNaN(front) && S0FieldHost.ChainBound) front = now;
+                if (S0FieldHost.ChainBound && !S0FieldHost.ChainFading && !S0FieldHost.StandInWanted)
+                {
+                    done = true;
+                    break;
+                }
+                frames.Add(Time.unscaledDeltaTime * 1000.0);
+                yield return ProbeWait.Frames(1);
+            }
+            double tEnd = S0FieldHost.PotClockS();
+            Emit(p + "prewarm_done", done);
+            Emit(p + "prewarm_s", tEnd - arrival);
+            Emit(p + "field_built_s", built);
+            Emit(p + "bound_s", bound);
+            Emit(p + "generator_started_s", genStarted);
+            Emit(p + "first_keyframe_s", keyframe);
+            Emit(p + "first_front_s", front);
+            Emit(p + "game_resets", TimeService.Running ? TimeService.Current.GameResetCounter - resets0 : -1);
+            Row(p + "build_scene", S0FieldHost.BuildScene ?? "");
+            Row(p + "bind_scene", S0FieldHost.BindScene ?? "");
+            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
+            Emit(p + "field_build_s", S0FieldHost.BuildSeconds);
+            Row(p + "tables", S0FieldHost.TablesNote ?? "none");
+            Emit(p + "initial_builds", S0FieldHost.InitialBuilds);
+            Emit(p + "fades", S0FieldHost.ChainFades);
+            Emit(p + "standin_fronts", S0FieldHost.StandInFronts);
+            Emit(p + "vram.weather_total_mb", S0FieldHost.GeneratorVramMb + S0FieldHost.WarpTierVramMb + S0FieldHost.ChainVramMb + S0FieldHost.TerrainChainVramMb
+                                              + S0FieldHost.FieldGpuBytes / 1048576.0);
+            // the Space Center's own frames while it pre-warmed (50 fps rule, D-FPS-8): the real frame times and the pot's B / guard
+            FrameRows(p, frames);
+            BackgroundGpuPot pot = S0FieldHost.Pot;
+            if (pot != null)
+            {
+                PotRows(p, pot.WindowOf(arrival, tEnd));
+                Emit(p + "pot.guard_triggers", pot.GuardTriggers);
+            }
+        }
+
+        private IEnumerable<ProbeWait> LoadFlightCell(string p)
+        {
+            foreach (ProbeWait w in scenes.WaitFor(() => !double.IsNaN(S0FieldHost.FlightCloudS), 30.0)) yield return w;
+            Emit(p + "entries", S0FieldHost.FlightEntries);
+            Emit(p + "front_at_entry", S0FieldHost.FlightEntryHadFront);
+            Emit(p + "generator_warm_at_entry", S0FieldHost.FlightEntryWarm);
+            Emit(p + "clouds_drawn", !double.IsNaN(S0FieldHost.FlightCloudS));
+            // the first flight frame to the first cloud frame (target 0: the pre-warmed shown pair on the first drawn flight frame)
+            Emit(p + "to_clouds_s", S0FieldHost.FlightCloudS - S0FieldHost.FlightEntryS);
+            Emit(p + "to_clouds_frames", double.IsNaN(S0FieldHost.FlightCloudS) ? double.NaN : S0FieldHost.FlightCloudFrame - S0FieldHost.FlightEntryFrame);
+            Emit(p + "generator_cuts_kept", S0FieldHost.GeneratorCutsKept);
+            Emit(p + "generator_cuts_dropped", S0FieldHost.GeneratorCutsDropped);
+            Emit(p + "initial_builds", S0FieldHost.InitialBuilds);
+            Emit(p + "reset_initial_builds", S0FieldHost.ResetInitialBuilds);
+            Emit(p + "fades", S0FieldHost.ChainFades);
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+        }
+
+        private IEnumerable<ProbeWait> LoadStandInCell(S0View view, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            int fades0 = S0FieldHost.ChainFades, fronts0 = S0FieldHost.StandInFronts;
+            long standIn0 = S0FieldHost.StandInFrames;
+            double t0 = S0FieldHost.PotClockS();
+            S0FieldHost.ColdRestartWanted = true;
+            var frames = new List<double>();
+            double tier = double.NaN, firstFade = double.NaN;
+            double end = Time.realtimeSinceStartup + S0Cells.LoadEventWaitSeconds;
+            while (Time.realtimeSinceStartup < end)
+            {
+                double now = S0FieldHost.PotClockS() - t0;
+                if (double.IsNaN(firstFade) && S0FieldHost.ChainFades > fades0) firstFade = now;
+                if (S0FieldHost.StandInFronts > fronts0 && !S0FieldHost.ChainFading)
+                {
+                    tier = now;
+                    break;
+                }
+                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !S0FieldHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier) break;
+                frames.Add(Time.unscaledDeltaTime * 1000.0);
+                yield return ProbeWait.Frames(1);
+            }
+            Emit(p + "first_fade_s", firstFade);
+            Emit(p + "standin_shown_s", tier);
+            double standinFadeS = S0FieldHost.ChainLastFadeS;
+            if (!double.IsNaN(tier))
+            {
+                foreach (ProbeWait w in Picture(p, "standin")) yield return w;
+            }
+            double detail = double.NaN;
+            end = Time.realtimeSinceStartup + S0Cells.LoadEventWaitSeconds;
+            while (Time.realtimeSinceStartup < end)
+            {
+                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !S0FieldHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier)
+                {
+                    detail = S0FieldHost.PotClockS() - t0;
+                    break;
+                }
+                frames.Add(Time.unscaledDeltaTime * 1000.0);
+                yield return ProbeWait.Frames(1);
+            }
+            double tEnd = S0FieldHost.PotClockS();
+            Emit(p + "detail_shown_s", detail);
+            Emit(p + "cold_restarts", S0FieldHost.ColdRestarts);
+            Emit(p + "fades", S0FieldHost.ChainFades - fades0);
+            Emit(p + "standin_fronts", S0FieldHost.StandInFronts - fronts0);
+            Emit(p + "standin_frames", S0FieldHost.StandInFrames - standIn0);
+            Emit(p + "standin_fade_real_s", standinFadeS);
+            Emit(p + "detail_fade_real_s", S0FieldHost.ChainLastFadeS);
+            Emit(p + "fade_max_step_w", S0FieldHost.ChainFadeMaxStepW);
+            Emit(p + "fade_s_design", DensityField.Chain.FieldChainClock.FieldFadeS);
+            Row(p + "warp_tier_status", S0FieldHost.WarpTierStatus ?? "");
+            FrameRows(p, frames);
+            BackgroundGpuPot pot = S0FieldHost.Pot;
+            if (pot != null) PotRows(p, pot.WindowOf(t0, tEnd));
+            foreach (ProbeWait w in Picture(p, "detail")) yield return w;
+        }
+
+        private IEnumerable<ProbeWait> LoadQuickloadCell(S0View view, string p)
+        {
+            if (!hostDrawing)
+            {
+                Row(p + "state", "skipped: the host never drew (host.build)");
+                yield break;
+            }
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+            string folder = HighLogic.SaveFolder;
+            // KSP's quicksave (QuickSaveLoad.quickSave: the game updated, startScene FLIGHT)
+            Game save = HighLogic.CurrentGame.Updated();
+            save.startScene = GameScenes.FLIGHT;
+            GamePersistence.SaveGame(save, QuickName, folder, SaveMode.OVERWRITE);
+            yield return ProbeWait.Seconds(S0Cells.LoadQuickRunSeconds);
+            int fades0 = S0FieldHost.ChainFades, kept0 = S0FieldHost.GeneratorCutsKept, dropped0 = S0FieldHost.GeneratorCutsDropped;
+            int fronts0 = S0FieldHost.StandInFronts;
+            double seen0 = S0FieldHost.ResetSeenAtS;
+            world.StopHold();
+            double tLoad = Time.realtimeSinceStartup;
+            try
+            {
+                foreach (ProbeWait w in BeginProbeWork()) yield return w;
+                // KSP's quickload path (QuickSaveLoad.onQuickloadPipelineFinished; this game's version needs no upgrade pipeline)
+                ConfigNode node = GamePersistence.LoadSFSFile(QuickName, folder);
+                Game game = node != null ? GamePersistence.LoadGameCfg(node, QuickName, true, false) : null;
+                if (game == null || game.flightState == null)
+                {
+                    Row(p + "error", "the quicksave could not be read");
+                    yield break;
+                }
+                GamePersistence.UpdateScenarioModules(game);
+                GameEvents.onGameStatePostLoad.Fire(node);
+                FlightDriver.StartAndFocusVessel(game, game.flightState.activeVesselIdx);
+                foreach (ProbeWait w in scenes.WaitFor(scenes.FlightReady, 60.0)) yield return w;
+            }
+            finally
+            {
+                MarkProbeWork(false);
+                DeleteQuicksave(folder);
+            }
+            Emit(p + "flight_ready", scenes.Waited);
+            Emit(p + "load_s", Time.realtimeSinceStartup - tLoad);
+            if (!scenes.Waited) yield break;
+            foreach (ProbeWait w in scenes.WaitFor(() => !(S0FieldHost.ResetSeenAtS == seen0) && !double.IsNaN(S0FieldHost.ResetSeenAtS),
+                         S0Cells.ResetSeenWaitSeconds)) yield return w;
+            Emit(p + "reset_seen", scenes.Waited);
+            double tReset = S0FieldHost.ResetSeenAtS;
+            foreach (ProbeWait w in scenes.OnlyOurPod()) yield return w;
+            foreach (ProbeWait w in PlaceView(view)) yield return w;
+            // the cross-fade: its start and the end of the last fade (old -> new; old -> stand-in -> detail when the bracket was dropped)
+            var frames = new List<double>();
+            double firstFade = double.NaN, caught = double.NaN;
+            double end = Time.realtimeSinceStartup + S0Cells.LoadEventWaitSeconds;
+            while (Time.realtimeSinceStartup < end)
+            {
+                double now = S0FieldHost.PotClockS() - tReset;
+                if (double.IsNaN(firstFade) && S0FieldHost.ChainFades > fades0) firstFade = now;
+                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !S0FieldHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier)
+                {
+                    caught = now;
+                    break;
+                }
+                frames.Add(Time.unscaledDeltaTime * 1000.0);
+                yield return ProbeWait.Frames(1);
+            }
+            double tEnd = S0FieldHost.PotClockS();
+            Emit(p + "first_fade_s", firstFade);
+            Emit(p + "caught_up_s", caught);
+            Emit(p + "fades", S0FieldHost.ChainFades - fades0);
+            Emit(p + "standin_fronts", S0FieldHost.StandInFronts - fronts0);
+            Emit(p + "generator_cuts_kept", S0FieldHost.GeneratorCutsKept - kept0);
+            Emit(p + "generator_cuts_dropped", S0FieldHost.GeneratorCutsDropped - dropped0);
+            Emit(p + "last_fade_real_s", S0FieldHost.ChainLastFadeS);
+            Emit(p + "fade_max_step_w", S0FieldHost.ChainFadeMaxStepW);
+            Emit(p + "reset_initial_builds", S0FieldHost.ResetInitialBuilds);
+            FrameRows(p, frames);
+            BackgroundGpuPot pot = S0FieldHost.Pot;
+            if (pot != null && !double.IsNaN(tReset)) PotRows(p, pot.WindowOf(tReset, tEnd));
+            Row(p + "field_input", S0FieldHost.FieldInput ?? "");
+            foreach (ProbeWait w in Picture(p, double.IsNaN(caught) ? "catching_up" : "caught_up")) yield return w;
+        }
+
+        private static void DeleteQuicksave(string folder)
+        {
+            string dir = Path.Combine(Path.Combine(KSPUtil.ApplicationRootPath, "saves"), folder);
+            foreach (string ext in new[] { ".sfs", ".loadmeta" })
+            {
+                try
+                {
+                    string f = Path.Combine(dir, QuickName + ext);
+                    if (File.Exists(f)) File.Delete(f);
+                }
+                catch (Exception)
+                {
+                    // a file left behind is the runner's to restore; the rows do not depend on it
+                }
+            }
+        }
+
+        // the real frames of a wait (ms): count, fps from their sum, p95 / p99 / max
+        private void FrameRows(string p, List<double> frames)
+        {
+            Emit(p + "frames.count", frames.Count);
+            if (frames.Count == 0) return;
+            double sum = 0.0;
+            foreach (double f in frames) sum += f;
+            var s = new List<double>(frames);
+            s.Sort();
+            Emit(p + "frames.fps", sum > 0.0 ? 1000.0 * frames.Count / sum : double.NaN);
+            Emit(p + "frames.p95_ms", s[Math.Min(s.Count - 1, (int)Math.Ceiling(0.95 * s.Count) - 1)]);
+            Emit(p + "frames.p99_ms", s[Math.Min(s.Count - 1, (int)Math.Ceiling(0.99 * s.Count) - 1)]);
+            Emit(p + "frames.max_ms", s[s.Count - 1]);
+        }
+    }
+}

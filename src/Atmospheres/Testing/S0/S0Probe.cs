@@ -246,6 +246,11 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.TrackingStation: return TrackingStationCell(p);
                 case S0CellKind.BodyRebind: return BodyRebindCell(p);
                 case S0CellKind.GameReset: return GameResetCell(view, p);
+                case S0CellKind.LoadMenu: return LoadMenuCell(p);
+                case S0CellKind.LoadKsc: return LoadKscCell(p);
+                case S0CellKind.LoadFlight: return LoadFlightCell(p);
+                case S0CellKind.LoadStandIn: return LoadStandInCell(view, p);
+                case S0CellKind.LoadQuickload: return LoadQuickloadCell(view, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -743,7 +748,7 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             double t0 = Elapsed;
             // GF2: its own bound (S0Cells.FieldI1FirstWaitSeconds; field.overcast keeps FieldI1WaitSeconds)
-            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.WeatherSource == WeatherStateSource.Generator, S0Cells.FieldI1FirstWaitSeconds - 15.0)) yield return w;
+            foreach (ProbeWait w in scenes.WaitFor(GeneratorWeatherShown, S0Cells.FieldI1FirstWaitSeconds - 15.0)) yield return w;
             Emit(p + "reached", scenes.Waited);
             Emit(p + "wait_s", Elapsed - t0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
@@ -763,6 +768,12 @@ namespace ReDefinition.Atmospheres
             bool reached = scenes.Waited;
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in Picture(p, reached ? "generator" : "no_weather")) yield return w;
+        }
+
+        // LOAD PATH: the field shows the generator's own weather - not the warp tier's coarse stand-in, no fade running
+        private static bool GeneratorWeatherShown()
+        {
+            return S0FieldHost.WeatherSource == WeatherStateSource.Generator && !S0FieldHost.ChainShowsWarpTier && !S0FieldHost.ChainFading;
         }
 
         internal void VramRows(string p)
@@ -811,7 +822,7 @@ namespace ReDefinition.Atmospheres
             S0FieldHost.OvercastPlaces = S0Follow.ForcePlaces();
             S0FieldHost.ForceOvercast = true;
             // GPF-1: the forced weather is drawn once the chain baked a bracket after the force (ChainBakesAtForce)
-            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && S0FieldHost.WeatherSource == WeatherStateSource.Generator
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && GeneratorWeatherShown()
                                                          && S0FieldHost.ChainBakes > S0FieldHost.ChainBakesAtForce,
                          S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
             bool reached = scenes.Waited;
