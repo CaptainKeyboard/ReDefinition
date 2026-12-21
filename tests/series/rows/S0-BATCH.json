@@ -225,6 +225,18 @@
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.body_rebinds_in_cell", "equals": 2, "note": "home -> other -> home"},
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.leak.gpu_objects_diff", "equals": 0, "note": "GF5 Done (no leak): the renderer's GPU objects home again = home before"},
     {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.leak.gpu_bytes_diff", "equals": 0, "note": "GF5 Done (no leak): the renderer's GPU bytes home again = home before (same sizes, same formats)"},
-    {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.leak.texture_memory_mb_diff", "note": "record: Unity's whole texture memory (every texture of the game; context of the leak rows)"}
+    {"series": "K-S0", "section": "P20", "start": "k20c", "metric": "S0.cell.gf5.rebind.leak.texture_memory_mb_diff", "note": "record: Unity's whole texture memory (every texture of the game; context of the leak rows)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.kill.march_saving_ms", "note": "record (SAV-1 item 0, D-GF-66 (b)): cell 3 - cell 4 march ms, both with the pot idle"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.kill.bar_ms", "note": "record: the kill bar 2.67 + 0.2 - h3 (2.77 ms at h3 0.10)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.kill.march_pass", "note": "record: 1 = P40-A can fund the budget at this pose; 0 = budget cut in the D-entry or owner question Q1 with the numbers (a decision, not a run failure)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n70_overcast.kill.march_pass", "note": "record: the kill rule at n70 (bar 2.87 - h3)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.flight_20km_overcast.kill.march_pass", "note": "record: the kill rule at flight_20km (bar 2.87 - h3)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.low_above_overcast.kill.march_pass", "note": "record: the kill rule at low_above (re-check R1: the same bar)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.coarse_idle.pot.idle_frames", "min": 1, "note": "the pot-idle probe switch acted in the window (BackgroundGpuPot.Idle)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.coarse.pot.idle_frames", "equals": 0, "note": "the product state runs with the pot live"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.coarse_idle.unassigned_ms", "note": "record (SAVINGS-DESIGN 2.2 UNASSIGNED ~0.8-1.0 ms): frame - non-field - the field's segment span"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.coarse_idle.work.band.measured", "equals": 1, "note": "the d_c band split read back (MarchWork writes d_c into stats.w)"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.n89_5_overcast.coarse_idle.band.far_ms_est", "note": "record (D-GF-66 (d)): the march ms beyond 100 km by iteration share; P41-B is built only on >= 0.5 ms SAVED in a heavy pose"},
+    {"series": "K-S0", "section": "P20", "start": "sav0", "metric": "S0.cell.sav.nonfield.n89_5.host_off.nonfield_frame_ms", "note": "record: the frame without our clouds at the pose (the non-field part of the split)"}
   ]
 }

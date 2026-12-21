@@ -214,6 +214,107 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(FieldHostFrame.Cell, FieldHostFrame.ActiveCell, "default: today's cell");
         }
 
+        // SAV-1 item 0 (a) / (b): the sav0 start: the non-field cells (host off) before the weather, then field.i1_wait and the overcast
+        // force, then per kill-rule pose (re-check R1: low_above joins) the product, cell 3 and cell 4 with the pot idle, with the product's
+        // lane setting, its own window and the work rows; inside the hard end with >= 30 s margin
+        [TestMethod]
+        public void Sav0MeasuresTheCellPairAtEveryKillRulePoseAndFitsItsHardEnd()
+        {
+            List<S0Cell> cells = S0Cells.ForStart("sav0");
+            int force = cells.FindIndex(x => x.Kind == S0CellKind.OvercastForce), i1 = cells.FindIndex(x => x.Kind == S0CellKind.FieldI1Wait);
+            Assert.IsTrue(i1 > cells.FindIndex(x => x.Kind == S0CellKind.HostBuild) && force > i1);
+            foreach (string key in new[] { "n89_5", "n70", "flight_20km", "low_above" })
+            {
+                S0Cell off = cells.Find(x => x.Id == "sav.nonfield." + key);
+                S0Cell pair = cells.Find(x => x.Id == "sav." + key + S0Cells.OvercastSuffix);
+                Assert.IsNotNull(off, key);
+                Assert.IsNotNull(pair, key);
+                Assert.IsTrue(cells.IndexOf(off) < i1, key + ": the non-field frame before the weather");
+                Assert.IsTrue(cells.IndexOf(pair) > force, key + ": under the overcast force");
+                CollectionAssert.AreEqual(new[] { S0Cells.HostOffState }, off.States);
+                CollectionAssert.AreEqual(new[] { "coarse", "coarse_idle", "coarse_sparse_idle" }, pair.States);
+                Assert.AreEqual(key, off.PoseKey);
+                Assert.AreEqual(key, pair.PoseKey);
+                Assert.IsTrue(pair.KeepLanes && pair.WorkRows && !off.WorkRows);
+                Assert.AreEqual(S0Cells.SavWindowFrames, pair.WindowFrames);
+                bool place = key.StartsWith("n", StringComparison.Ordinal);
+                Assert.AreEqual(place ? key : null, pair.FollowPlaceId);
+                Assert.AreEqual(place ? null : key, pair.ViewId);
+                if (place) S0Follow.ById(pair.FollowPlaceId);
+                else Assert.IsTrue(Array.IndexOf(S0Views.PoseIds, pair.ViewId) >= 0);
+            }
+            Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind);
+            double planned = S0Cells.PlannedTotal(cells), hard = S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds;
+            Console.WriteLine("sav0 planned " + planned.ToString("0.0") + " s of " + hard + " s");
+            Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
+        }
+
+        // SAV-1 THE KILL RULE's arithmetic (D-GF-66 (b) / (f), SAVINGS-DESIGN-CHECK REV 2 F4): budget 0.47 + 0.7 + 1.5 = 2.67 ms, bar
+        // 2.67 + 0.2 - h3 = 2.77 ms at n89_5's h 0.10, 2.59 at n70's 0.28, 2.46 at flight_20km's 0.41; h = 20 - frame - 0.05; the state's
+        // pot-idle suffix
+        [TestMethod]
+        public void TheKillBarFundsTheBudget()
+        {
+            Assert.AreEqual(2.67, S0Cells.KillBudgetMs, 1e-12);
+            Assert.AreEqual(2.77, S0Cells.KillBarMs(0.10), 1e-12);
+            Assert.AreEqual(2.59, S0Cells.KillBarMs(0.28), 1e-12);
+            Assert.AreEqual(2.46, S0Cells.KillBarMs(0.41), 1e-12);
+            Assert.AreEqual(0.10, S0Cells.HeadroomMs(19.85), 1e-12);
+            // a saving at the bar leaves exactly the budget after the fix
+            double h3 = 0.10;
+            Assert.AreEqual(S0Cells.KillBudgetMs, h3 + S0Cells.KillBarMs(h3) - S0Cells.FixMs, 1e-12);
+            bool idle;
+            Assert.AreEqual("coarse_sparse", S0Cells.BaseState("coarse_sparse_idle", out idle));
+            Assert.IsTrue(idle);
+            Assert.AreEqual("coarse", S0Cells.BaseState("coarse", out idle));
+            Assert.IsFalse(idle);
+        }
+
+        // SAV-1 item 0 (d): the motion tool's reference cell 1 marches every pixel every frame (slot 0), over the sparse switch; off by default
+        [TestMethod]
+        public void TheReferenceCellMarchesEveryPixel()
+        {
+            for (int i = 0; i < 20; i++) Assert.AreEqual(0, FieldHostFrame.SlotOf(i, FieldHostFrame.FullCell));
+            Assert.AreEqual(1920, FieldHostRenderer.LatticeSize(1920, FieldHostFrame.FullCell));
+            Assert.IsFalse(FieldHostFrame.FullRays, "off by default");
+            try
+            {
+                FieldHostFrame.SparseRays = true;
+                FieldHostFrame.FullRays = true;
+                Assert.AreEqual(FieldHostFrame.FullCell, FieldHostFrame.ActiveCell);
+            }
+            finally
+            {
+                FieldHostFrame.FullRays = false;
+                FieldHostFrame.SparseRays = false;
+            }
+            Assert.AreEqual(FieldHostFrame.Cell, FieldHostFrame.ActiveCell);
+            // the cause split's switches: off = the product's _FsTemporalMotion
+            UnityEngine.Vector4 m = FieldHostRenderer.TemporalMotion(false, false);
+            Assert.AreEqual(FieldHostFrame.MotionWeight, m.y);
+            Assert.AreEqual(FieldHostFrame.MotionPx, m.z);
+            Assert.AreEqual(0f, m.w);
+            Assert.AreEqual(0f, FieldHostRenderer.TemporalMotion(true, false).y, "motion weight off: wNew = NewWeight");
+            Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, true).w, "clamp off");
+        }
+
+        // SAV-1 item 0 (a): the sidecar's numeric rows (object "numbers"): every metric once with its last value, NaN as null
+        [TestMethod]
+        public void TheSidecarCarriesTheNumericRows()
+        {
+            var rows = new List<KeyValuePair<string, double>>
+            {
+                new KeyValuePair<string, double>("S0.cell.x.seg.march_ms", 10.5),
+                new KeyValuePair<string, double>("S0.cell.x.fps", 50.25),
+                new KeyValuePair<string, double>("S0.cell.x.seg.march_ms", 9.75),
+                new KeyValuePair<string, double>("S0.cell.x.work.cloudy_per_px", double.NaN),
+            };
+            var json = new ReDefinition.Atmospheres.ReconJson().BeginObject();
+            ReDefinition.Atmospheres.S0Probe.NumberRows(json, rows);
+            string s = json.EndObject().ToString();
+            Assert.AreEqual("{\"numbers\":{\"S0.cell.x.fps\":50.25,\"S0.cell.x.seg.march_ms\":9.75,\"S0.cell.x.work.cloudy_per_px\":null}}", s);
+        }
+
         // gf-pkg-5 item 3: the GPU byte count of the leak row (FieldHostRenderer.LevelBytes): a 2D texture with its mips, an array keeps its
         // slices per level, a 3D volume halves its depth
         [TestMethod]

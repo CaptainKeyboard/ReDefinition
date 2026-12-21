@@ -200,10 +200,18 @@ namespace ReDefinition.Atmospheres.TimeBase
             return Math.Min(cap, Math.Max(need, Math.Max(0.0, spentLastMs)));
         }
 
+        // SAV-1 item 0 (a) THE POT-IDLE PROBE SWITCH (SAVINGS-DESIGN rev 2 5 item 0 (a), re-check R3; test DLL only, off by default): while
+        // on, no producer but the reserve's owner gets any of B (Left / ShareMs / StepCapMs 0 for the others) and the owner only its reserve
+        // (not what the others leave), so a view's headroom row is taken without the background work a catch-up would put into it; priority 1
+        // (rev 4 B5: the shown weather chain's reserve and its named exceptions, Charge) runs as always. The frames are flagged in the record
+        // (PotWindow.IdleFrames)
+        internal bool Idle { get; set; }
+
         // what a step may still take this frame. Others: the available rest less the reserve (or what the owner already took beyond it).
         // The owner: its reserve, or what the others left if more. Both never beyond what a staged start left of the frame's headroom
         internal double Left(bool owner = false)
         {
+            if (Idle) return owner ? Math.Max(0.0, Math.Min(Reserve - ownerSpent, Room())) : 0.0;
             double left = owner
                 ? Math.Max(Reserve, Available - othersSpent) - ownerSpent
                 : Available - Math.Max(Reserve, ownerSpent) - othersSpent;
@@ -211,7 +219,7 @@ namespace ReDefinition.Atmospheres.TimeBase
         }
 
         // a spender's whole share of a frame free of debt (others: B less the reserve; the owner: B): the trace floor never exceeds it (F5)
-        internal double ShareMs(bool owner = false) { return Math.Max(0.0, owner ? B : B - Reserve); }
+        internal double ShareMs(bool owner = false) { return Idle ? (owner ? Reserve : 0.0) : Math.Max(0.0, owner ? B : B - Reserve); }
 
         // the size a producer cuts its next step to (<= B / 4: >= 4 steps fill a frame, rev 4 B4), never above what is left
         internal double StepCapMs(bool owner = false) { return Math.Min(Left(owner), StepShare * B); }
@@ -249,6 +257,7 @@ namespace ReDefinition.Atmospheres.TimeBase
             if (Spent > Available + 1e-9) f |= 1;
             if (Initial) f |= 2;
             if (Guard) f |= 4;
+            if (Idle) f |= 8;
             recFlags[k] = f;
             recorded++;
         }
@@ -275,6 +284,7 @@ namespace ReDefinition.Atmospheres.TimeBase
                 if ((recFlags[k] & 1) != 0) w.BorrowFrames++;
                 if ((recFlags[k] & 2) != 0) w.InitialFrames++;
                 if ((recFlags[k] & 4) != 0) w.GuardFrames++;
+                if ((recFlags[k] & 8) != 0) w.IdleFrames++;
                 j++;
             }
             w.Frames = n;
@@ -299,7 +309,7 @@ namespace ReDefinition.Atmospheres.TimeBase
 
     internal struct PotWindow
     {
-        internal int Frames, BorrowFrames, InitialFrames, GuardFrames;
+        internal int Frames, BorrowFrames, InitialFrames, GuardFrames, IdleFrames;
         internal double BMean, BMin, BP95, SpentMean, SpentP95, SpentMax;
     }
 }

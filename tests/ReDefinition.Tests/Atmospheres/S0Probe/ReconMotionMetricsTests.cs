@@ -1,0 +1,135 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ReDefinition.Atmospheres.DensityField.Host;
+using M = ReDefinition.Atmospheres.DensityField.Host.ReconMotionMetrics;
+
+namespace ReDefinition.Tests.Atmospheres.S0Series
+{
+    // SAV-1 item 0 (d) the motion tool's metrics (ReconMotionMetrics; SAVINGS-DESIGN rev 2 section 6) on synthetic pictures with known
+    // answers: ghost energy, edge width, warped residual, the D-GF-8 sharpness / error, the occluder ghost.
+    [TestClass]
+    public class ReconMotionMetricsTests
+    {
+        // a W x H picture of premultiplied white (rgb = a) from an opacity function
+        private static float[] Picture(int w, int h, Func<int, int, float> alpha)
+        {
+            var p = new float[4 * w * h];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    float a = alpha(x, y);
+                    int k = 4 * (y * w + x);
+                    p[k] = p[k + 1] = p[k + 2] = p[k + 3] = a;
+                }
+            return p;
+        }
+
+        private static bool Right(int x, int y, out double vx, out double vy)
+        {
+            vx = 1.0;
+            vy = 0.0;
+            return true;
+        }
+
+        // a step edge at x 32 moving right: the trailing band lies left of it; A = R gives 0; a trail of opacity .25 over x 28..31 gives
+        // (3 + 4) x .25 / (2 edges x 16 x contrast 1) per row
+        [TestMethod]
+        public void GhostEnergyCountsTheTrailBehindAMovingEdge()
+        {
+            int w = 64, h = 8;
+            float[] r = Picture(w, h, (x, y) => x >= 32 ? 1f : 0f);
+            List<M.Edge> edges = M.Edges(r, w, h);
+            Assert.AreEqual(2 * (h - 2), edges.Count, "columns 31 and 32 of the inner rows");
+            foreach (M.Edge e in edges) Assert.AreEqual(1f, e.Nx, 1e-6f, "the normal points to rising opacity");
+            Assert.AreEqual(0.0, M.Ghost(r, r, w, h, edges, Right), 1e-12);
+            float[] a = Picture(w, h, (x, y) => x >= 32 ? 1f : x >= 28 ? 0.25f : 0f);
+            Assert.AreEqual(1.75 / 32.0, M.Ghost(a, r, w, h, edges, Right), 1e-12);
+            // the same trail AHEAD of the edge (motion to the left) is no ghost of this edge's band
+            M.PixelVector left = (int x, int y, out double vx, out double vy) =>
+            {
+                vx = -1.0;
+                vy = 0.0;
+                return true;
+            };
+            float[] ahead = Picture(w, h, (x, y) => x >= 32 ? 1f : 0f);
+            Assert.AreEqual(0.0, M.Ghost(ahead, r, w, h, edges, left), 1e-12);
+        }
+
+        // a linear ramp over 10 px: the 10-90 % rise is 8 px at the edges whose +-8 px profile spans the whole ramp (the median)
+        [TestMethod]
+        public void EdgeWidthIsTheTenToNinetyPercentRise()
+        {
+            int w = 64, h = 8;
+            float[] r = Picture(w, h, (x, y) => Math.Max(0f, Math.Min(1f, (x - 27) / 10f)));
+            List<M.Edge> edges = M.Edges(r, w, h);
+            Assert.AreEqual(8.0, M.EdgeWidthMedian(r, w, h, edges), 1e-5);
+            float[] step = Picture(w, h, (x, y) => x >= 32 ? 1f : 0f);
+            double ws = M.EdgeWidthMedian(step, w, h, M.Edges(step, w, h));
+            Assert.IsTrue(ws < 1.0, "a step's bilinear rise is below 1 px: " + ws);
+        }
+
+        // the previous frame shifted by 3 px: read at the true previous position the residual is 0; read in place it is not
+        [TestMethod]
+        public void TheWarpedResidualVanishesForTheTrueReprojection()
+        {
+            int w = 64, h = 16;
+            Func<int, int, float> blob = (x, y) => (float)Math.Max(0.0, 1.0 - Math.Sqrt((x - 30.0) * (x - 30.0) + (y - 8.0) * (y - 8.0)) / 6.0);
+            float[] prev = Picture(w, h, blob);
+            float[] cur = Picture(w, h, (x, y) => blob(x - 3, y));
+            double med, p95;
+            int n;
+            M.WarpedResidual(cur, prev, w, h, (int x, int y, out double sx, out double sy) =>
+            {
+                sx = x - 3;
+                sy = y;
+                return true;
+            }, out med, out p95, out n);
+            Assert.IsTrue(n > 0);
+            Assert.AreEqual(0.0, med, 1e-9);
+            Assert.AreEqual(0.0, p95, 1e-9);
+            M.WarpedResidual(cur, prev, w, h, (int x, int y, out double sx, out double sy) =>
+            {
+                sx = x;
+                sy = y;
+                return true;
+            }, out med, out p95, out n);
+            Assert.IsTrue(p95 > 0.1, "in place: " + p95);
+        }
+
+        // the D-GF-8 metric: equal pictures err 0, sharp 1; a blurred moving picture is less sharp
+        [TestMethod]
+        public void SharpnessFallsWithBlur()
+        {
+            int w = 32, h = 8;
+            // a thin cloud (.1) beside a thick one (1): every pixel inside the mask (the metric reads right neighbours on it)
+            float[] still = Picture(w, h, (x, y) => x >= 16 ? 1f : 0.1f);
+            double err, sharp, mask;
+            M.SharpnessError(still, still, w, h, out err, out sharp, out mask);
+            Assert.AreEqual(0.0, err, 1e-12);
+            Assert.AreEqual(1.0, sharp, 1e-12);
+            float[] blur = Picture(w, h, (x, y) => 0.1f + 0.9f * Math.Max(0f, Math.Min(1f, (x - 12) / 8f)));
+            M.SharpnessError(blur, still, w, h, out err, out sharp, out mask);
+            Assert.IsTrue(err > 0.0);
+            Assert.AreEqual(1.0, sharp, 1e-6, "a monotone ramp has the step's total variation on a row");
+            float[] soft = Picture(w, h, (x, y) => x >= 16 ? 0.55f : 0.1f);
+            M.SharpnessError(soft, still, w, h, out err, out sharp, out mask);
+            Assert.AreEqual(0.5, sharp, 1e-6, "half the step");
+        }
+
+        // a near box (no cloud inside in R, cloud around it): A = R gives 0; cloud leaking 2 px into the box gives a positive ghost
+        [TestMethod]
+        public void TheOccluderGhostSeesCloudOverTheNearerObject()
+        {
+            int w = 64, h = 64;
+            var mask = new bool[w * h];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++) mask[y * w + x] = x >= 20 && x < 44 && y >= 20 && y < 44;
+            float[] r = Picture(w, h, (x, y) => mask[y * w + x] ? 0f : 1f);
+            Assert.AreEqual(0.0, M.OccluderGhost(r, r, w, h, mask), 1e-12);
+            float[] a = Picture(w, h, (x, y) => !mask[y * w + x] ? 1f : (x < 22 ? 0.5f : 0f));
+            double g = M.OccluderGhost(a, r, w, h, mask);
+            Assert.IsTrue(g > 0.0 && g < 1.0, "ghost " + g);
+        }
+    }
+}

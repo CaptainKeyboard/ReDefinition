@@ -265,7 +265,9 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
             // band's wind), not of a point at a fixed distance; a clear pixel uses its direction (rotation only).
             float motion = length(uv * size - (float2(px) + 0.5));
             float ramp = _FsTemporalMotion.z > 0.0 ? saturate((motion - _FsTemporalMotion.z) / max(_FsTemporalMotion.z, 1e-3)) : 0.0;
-            float4 h = clamp(FsHistory(uv, size), lo, hi);
+            // SAV-1 item 0 (d) THE CLAMP-OFF DIAGNOSTIC (_FsTemporalMotion.w 1, the player's cause split only): the history unclamped
+            float4 h = FsHistory(uv, size);
+            if (_FsTemporalMotion.w < 0.5) h = clamp(h, lo, hi);
             float dHist = _FsHistDist.Load(int3(clamp((int2)floor(uv * size), 0, size - 1), 0));
             bool cloudHist = dHist < 0.5 * MARCH_FAR;
             // GF-BUGS-1 item 3 (k20b 20261219-005257 V8 at 5 000 km: cloud edges in 3 px lattice steps): a cloud appearing / vanishing is a

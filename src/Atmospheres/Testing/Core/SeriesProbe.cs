@@ -436,11 +436,18 @@ namespace ReDefinition.Atmospheres
         {
             if (state == State.Finished) return;
             AtmoResult.Emit(SeriesName, metric, value, variant);
+            Noted(metric, value);
         }
 
         protected void Emit(string metric, bool value)
         {
             AtmoResult.Emit(SeriesName, metric, value, variant);
+            Noted(metric, value ? 1.0 : 0.0);
+        }
+
+        // SAV-1 item 0 (a) (D-GF-66 (g)): every numeric result line also reaches the probe (S0Probe keeps a cell's lines for its sidecar)
+        protected virtual void Noted(string metric, double value)
+        {
         }
 
         protected void EmitText(string metric, string value)

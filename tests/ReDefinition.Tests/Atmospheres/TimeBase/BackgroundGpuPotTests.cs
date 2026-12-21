@@ -480,5 +480,46 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             pot.BeginFrame(19.82, t);
             Assert.AreEqual(BackgroundGpuPot.InitialCapMs, pot.B, 1e-9, "B_init at once");
         }
+
+        // SAV-1 item 0 (a) THE POT-IDLE PROBE SWITCH: while Idle no producer but the reserve's owner gets any of B (priority 1, rev 4 B5,
+        // runs as always); B itself, the guard and the headroom rows are unchanged; the window rows count the idle frames; off again, the
+        // others spend as before
+        [TestMethod]
+        public void AnIdlePotLeavesOnlyTheChainsReserve()
+        {
+            var pot = new BackgroundGpuPot();
+            double t = Feed(pot, 19.0, 60);
+            Assert.AreEqual(0.5, pot.B, 1e-9);
+            pot.Idle = true;
+            t += Dt;
+            pot.BeginFrame(19.0, t);
+            pot.SetReserve(0.2);
+            Assert.AreEqual(0.5, pot.B, 1e-9, "B unchanged");
+            Assert.AreEqual(0.0, pot.Left(), 1e-12, "the generator / tier get nothing");
+            Assert.AreEqual(0.0, pot.ShareMs(), 1e-12);
+            Assert.AreEqual(0.0, pot.StepCapMs(), 1e-12);
+            Assert.IsFalse(pot.TrySpend(0.01), "no step of another producer");
+            Assert.AreEqual(0.2, pot.Left(true), 1e-12, "the chain keeps its reserve");
+            Assert.IsTrue(pot.TrySpend(0.2, true));
+            pot.Charge(0.05);
+            Assert.AreEqual(0.25, pot.Spent, 1e-12, "the named exceptions are booked as always");
+            double idleStart = t;
+            for (int i = 0; i < 9; i++)
+            {
+                t += Dt;
+                pot.BeginFrame(19.0, t);
+            }
+            PotWindow w = pot.WindowOf(idleStart + 0.5 * Dt, t);
+            Assert.AreEqual(9, w.Frames);
+            Assert.AreEqual(9, w.IdleFrames, "every frame closed while idle is flagged");
+            pot.Idle = false;
+            t += Dt;
+            pot.BeginFrame(19.0, t);
+            Assert.IsTrue(pot.Left() > 0.0, "off again: the others spend");
+            double offStart = t;
+            t += Dt;
+            pot.BeginFrame(19.0, t);
+            Assert.AreEqual(0, pot.WindowOf(offStart + 0.5 * Dt, t).IdleFrames);
+        }
     }
 }

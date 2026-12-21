@@ -218,6 +218,13 @@ namespace ReDefinition.Atmospheres
         // MapView after a warp pass (k20m): the longest wait for the field to read the generator again (the catch-up after the weather jump)
         internal double CatchUpWaitS;
         internal double PlaceLat = double.NaN, PlaceLon, PlaceAltM, PlacePitchDeg, PlaceHeadingDeg;
+        // SAV-1 item 0 (S0Cells.Sav0): a compare cell at a GF1 test place (S0Follow.Places id: the place cells' 20 km view, waited for its
+        // anchor as S0Probe.FollowPlace); its window's frames (0: CompareFrames); the product's lane setting kept (else the plain March
+        // kernel); the march's work rows with the band split per state; the key its non-field ms are kept under (S0Cells.HostOffState)
+        internal string FollowPlaceId;
+        internal int WindowFrames;
+        internal bool KeepLanes, WorkRows;
+        internal string PoseKey;
 
         internal bool Built
         {
@@ -296,6 +303,7 @@ namespace ReDefinition.Atmospheres
             if (start == "k20c") return K20c();
             if (start == "k20t") return K20t();
             if (start == "k20m") return K20m();
+            if (start == "sav0") return Sav0();
             return start == "k5" ? K5() : K1();
         }
 
@@ -492,11 +500,95 @@ namespace ReDefinition.Atmospheres
         // GF-PKG-3 item 1: the diagnosis state that draws the product's pixels (coarse_diag: only extra writes) takes no picture
         internal const string NoPictureState = "coarse_diag";
 
-        internal static double CompareSeconds(string[] states)
+        internal static double CompareSeconds(string[] states, int frames = CompareFrames, double perStateExtra = 0.0)
         {
-            double s = PlaceSeconds + ViewSettleSeconds + states.Length * (SwitchSettleSeconds + CompareFrames / 48.0 + PictureSeconds);
+            double s = PlaceSeconds + ViewSettleSeconds + states.Length * (SwitchSettleSeconds + frames / 48.0 + PictureSeconds + perStateExtra);
             if (Array.IndexOf(states, NoPictureState) >= 0) s -= PictureSeconds;
             return Array.Exists(states, x => x.StartsWith("coarse", StringComparison.Ordinal)) ? s + CoarsePlanSeconds : s;
+        }
+
+        // ---------------------------------------------------------------------------------------------------------------------------------
+        // SAV-1 ITEM 0 THE MEASURING START "sav0" (SAVINGS-DESIGN rev 2 5 item 0 (a) / (b), SAVINGS-DESIGN-CHECK REV 2 R1 / R3, DECISIONS
+        // D-GF-66 (b) / (d) / (f) / (g)): the scenes, the host and, before the weather, the NON-FIELD frame at each kill-rule pose (our clouds
+        // off: state HostOffState), then the generator's I1, the overcast force and per heavy pose one compare cell with the product's lane
+        // setting and SavWindowFrames frames per state:
+        //   coarse              the product (cell 3, the background pot live; its spend is the pot.* rows)
+        //   coarse_idle         cell 3 with the pot idle (BackgroundGpuPot.Idle: only the chain's reserve, priority 1)
+        //   coarse_sparse_idle  cell 4 (SparseRays) with the pot idle
+        // per state the segment split (seg.*), the unassigned ms (frame - non-field - the field's segments), h = 20 - frame - 0.05, the work
+        // rows with the d_c band split and the band's march ms; per cell the kill rule (KillBarMs). Poses: SavPoses (R1: low_above_overcast
+        // joins n89_5 / n70 / flight_20km).
+        internal const string IdleSuffix = "_idle", HostOffState = "host_off";
+        internal const int SavWindowFrames = 600;
+        // [CLAUDE] the work readback and its rows after each state's window (WorkRows waits <= 10 s; measured ~2-4 frames)
+        internal const double WorkRowsPlanSeconds = 1.0;
+        // a GF1 place cell's anchor wait in the plan (S0Follow.AnchorWaitSeconds is its bound; measured 0-9 s in the k20 place cells)
+        internal const double AnchorPlanSeconds = 10.0;
+        internal static readonly string[] SavStates = { "coarse", "coarse" + IdleSuffix, "coarse_sparse" + IdleSuffix };
+
+        // the kill-rule poses: key, the GF1 place (null: an S0 view of that id)
+        internal static readonly string[][] SavPoses =
+        {
+            new[] { "n89_5", "n89_5" }, new[] { "n70", "n70" }, new[] { "flight_20km", null }, new[] { "low_above", null },
+        };
+
+        // D-GF-66 (b) / (f), SAVINGS-DESIGN rev 2 5 "BUDGET": after SAV-1 every heavy pose keeps h >= reserve 0.47 + orbit A/B 0.7 + free
+        // 1.5 ms with the pot idle; the motion fix may cost up to FixMs. The kill rule before V1: cell 4's march saving must reach
+        // KillBudgetMs + FixMs - h (h of cell 3, pot idle: 2.77 ms at n89_5's h 0.10, 2.87 - h at any pose; R1 low_above the same bar)
+        internal const double ReserveMs = 0.47, OrbitAbMs = 0.7, FreeMs = 1.5, KillBudgetMs = ReserveMs + OrbitAbMs + FreeMs, FixMs = 0.2;
+        internal const double FrameTargetMs = 20.0, MarginMs = 0.05;
+
+        internal static double HeadroomMs(double frameMs)
+        {
+            return FrameTargetMs - frameMs - MarginMs;
+        }
+
+        internal static double KillBarMs(double h3Ms)
+        {
+            return KillBudgetMs + FixMs - h3Ms;
+        }
+
+        // a state's batch part and whether it runs with the pot idle ("coarse_sparse_idle" -> "coarse_sparse", true)
+        internal static string BaseState(string state, out bool idle)
+        {
+            idle = state.EndsWith(IdleSuffix, StringComparison.Ordinal);
+            return idle ? state.Substring(0, state.Length - IdleSuffix.Length) : state;
+        }
+
+        internal static List<S0Cell> Sav0()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+            };
+            // the non-field frame first (the host off: no generator, no force needed; the weather cells below switch it on again)
+            foreach (string[] pose in SavPoses) list.Add(SavCell("sav.nonfield." + pose[0], pose, new[] { HostOffState }, false));
+            list.Add(Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
+                "the generator's cold bracket after the host was off (as k20)"));
+            list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
+                "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"));
+            foreach (string[] pose in SavPoses) list.Add(SavCell("sav." + pose[0] + OvercastSuffix, pose, SavStates, true));
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
+            return list;
+        }
+
+        private static S0Cell SavCell(string id, string[] pose, string[] states, bool work)
+        {
+            bool place = pose[1] != null;
+            double seconds = CompareSeconds(states, SavWindowFrames, work ? WorkRowsPlanSeconds : 0.0) + (place ? AnchorPlanSeconds : 0.0);
+            S0Cell c = Cell(id, S0CellKind.SwitchCompare, place ? null : pose[0], "SAV-1", seconds,
+                "place" + (place ? " + the anchor wait" : "") + " + settle + per state (" + string.Join(", ", states) + ") a switch settle, " + SavWindowFrames
+                + " frames at >= 48 fps" + (work ? ", the work rows" : "") + " and a picture");
+            c.States = states;
+            c.FollowPlaceId = pose[1];
+            c.WindowFrames = SavWindowFrames;
+            c.KeepLanes = true;
+            c.WorkRows = work;
+            c.PoseKey = pose[0];
+            return c;
         }
 
         // R3: the far views whose rays the region's sphere cuts today (DESIGN 5 R3: limb, orbit_slant, V5)

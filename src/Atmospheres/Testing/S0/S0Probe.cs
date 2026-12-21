@@ -66,6 +66,15 @@ namespace ReDefinition.Atmospheres
         // the rows and pictures of the cell that runs (its sidecar)
         private readonly List<KeyValuePair<string, string>> cellRows = new List<KeyValuePair<string, string>>();
         private readonly List<string> cellPictures = new List<string>();
+        // SAV-1 item 0 (a) (D-GF-66 (g), SAVINGS-DESIGN 2.2: the k20 sidecars carried text rows only): the cell's numeric rows (seg.*, fps,
+        // frame, work.*, pot.* = the producer ms charged in the window), kept while a cell runs (cellOpen) and written into its sidecar
+        private readonly List<KeyValuePair<string, double>> cellNumbers = new List<KeyValuePair<string, double>>();
+        private bool cellOpen;
+
+        protected override void Noted(string metric, double value)
+        {
+            if (cellOpen) cellNumbers.Add(new KeyValuePair<string, double>(metric, value));
+        }
 
         protected override string SeriesName
         {
@@ -159,6 +168,8 @@ namespace ReDefinition.Atmospheres
                 ? WeatherStateSource.PaintedStub : S0FieldHost.WeatherSource);
             cellRows.Clear();
             cellPictures.Clear();
+            cellNumbers.Clear();
+            cellOpen = true;
             // S0 P20: a view over StubPlace whose field reads the generator's I1 carries the generator's label, not the stub line
             bool stubWeather = view != null && view.OverStub && S0FieldHost.WeatherSource != WeatherStateSource.Generator;
             string label = view != null ? (stubWeather ? StubPlace.ViewDataLine : admit.Label) : "no field (" + cell.Kind + ")";
@@ -706,7 +717,11 @@ namespace ReDefinition.Atmospheres
             }
             Row(p + "work.state", "measured");
             rows.Each(p, (k, v) => Emit(k, v));
+            lastWork = rows;
         }
+
+        // SAV-1 item 0 (b): the rows WorkRows read last (null when not measured)
+        private FieldWorkRows lastWork;
 
         private const double WorkTimeoutS = 10.0;
 
@@ -827,7 +842,8 @@ namespace ReDefinition.Atmospheres
         // (build_frames_over_bar), and the host's apply records inside the windows get this pose and its bar (S0ApplyLog.Attribute).
         // GPF-1: no swap path since GPF-1 (no applies, no staging frames): the tail is computed with empty apply and stage lists, so the
         // build_* / stage_frames / applies_attributed rows are structurally 0 (NaN for the build ms rows) and the ordinary tail is the tail.
-        private void FrameTail(string p, List<G0Window> windows)
+        // SAV-1: returns the pot's estimated spend per frame over the windows (pot.spent_ms_mean; NaN without pot frames)
+        private double FrameTail(string p, List<G0Window> windows)
         {
             var starts = new List<double[]>();
             var ms = new List<double[]>();
@@ -861,16 +877,16 @@ namespace ReDefinition.Atmospheres
             Emit(p + "build_frame_ms_mean", t.BuildFrameMsMean);
             Emit(p + "build_after_frame_ms_max", t.AfterBuildFrameMsMax);
             Emit(p + "build_frames_over_48", t.BuildFramesOver48);
-            PotRows(p, windows);
+            return PotRows(p, windows);
         }
 
         // D-GF-49 THE POT ROWS of a window (the host's BackgroundGpuPot record over the windows' clock): B this view got (mean, min, p95), the
         // realised background GPU ms per frame by the steps' estimates (mean, p95, max), frames that borrowed ahead (urgent), initial-build
         // frames. Draft B8: pot.spent_ms_p95 <= pot.b_ms_p95 + 0.025 outside borrow / initial frames
-        private void PotRows(string p, List<G0Window> windows)
+        private double PotRows(string p, List<G0Window> windows)
         {
             BackgroundGpuPot pot = S0FieldHost.Pot;
-            int frames = 0, borrow = 0, initial = 0, guard = 0;
+            int frames = 0, borrow = 0, initial = 0, guard = 0, idle = 0;
             double bMin = double.NaN, bP95 = double.NaN, sP95 = double.NaN, sMax = double.NaN, bSum = 0.0, sSum = 0.0;
             if (pot != null)
                 foreach (G0Window w in windows)
@@ -881,6 +897,7 @@ namespace ReDefinition.Atmospheres
                     borrow += x.BorrowFrames;
                     initial += x.InitialFrames;
                     guard += x.GuardFrames;
+                    idle += x.IdleFrames;
                     bSum += x.BMean * x.Frames;
                     sSum += x.SpentMean * x.Frames;
                     bMin = double.IsNaN(bMin) ? x.BMin : Math.Min(bMin, x.BMin);
@@ -900,6 +917,9 @@ namespace ReDefinition.Atmospheres
             Emit(p + "pot.initial_frames", initial);
             // GF-BUGS-4 check F3: frames under the rev 4 B1 guard (real p95 above 20 ms: B = 0)
             Emit(p + "pot.guard_frames", guard);
+            // SAV-1 item 0 (a): frames with the pot-idle probe switch on (BackgroundGpuPot.Idle)
+            Emit(p + "pot.idle_frames", idle);
+            return frames > 0 ? sSum / frames : double.NaN;
         }
 
         // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
@@ -1187,13 +1207,31 @@ namespace ReDefinition.Atmospheres
                 foreach (string pic in cellPictures) json.Text(null, pic);
                 json.EndArray().BeginObject("rows");
                 foreach (KeyValuePair<string, string> kv in cellRows) json.Text(kv.Key, kv.Value);
-                json.EndObject().EndObject();
+                json.EndObject();
+                NumberRows(json, cellNumbers);
+                json.EndObject();
                 json.Save(Path.Combine(Folder(), start + "-" + cell.Id + ".json"));
             }
             catch (Exception e)
             {
                 Say("the sidecar of " + cell.Id + " could not be written (" + e.GetType().Name + " " + e.Message + ")");
             }
+            finally
+            {
+                cellOpen = false;
+            }
+        }
+
+        // SAV-1 item 0 (a): the cell's numeric rows as the sidecar's object "numbers" (metric -> value; NaN / infinity as null; a metric
+        // emitted twice keeps its last value, as the series' row reader does)
+        internal static ReconJson NumberRows(ReconJson json, IList<KeyValuePair<string, double>> numbers)
+        {
+            var last = new Dictionary<string, int>();
+            for (int i = 0; i < numbers.Count; i++) last[numbers[i].Key] = i;
+            json.BeginObject("numbers");
+            for (int i = 0; i < numbers.Count; i++)
+                if (last[numbers[i].Key] == i) json.Number(numbers[i].Key, numbers[i].Value);
+            return json.EndObject();
         }
 
         private bool ended;

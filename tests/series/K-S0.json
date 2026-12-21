@@ -79,6 +79,14 @@
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
     },
     {
+      "id": "sav0",
+      "description": "SAV-1 ITEM 0 THE MEASURING START (SAVINGS-DESIGN rev 2 5 item 0 (a) / (b); re-check R1 / R3; DECISIONS D-GF-66 (b) / (d) / (f) / (g)): the scenes, the S0 field host, then at each kill-rule pose (n89_5, n70 at 20 km pitch -28 heading 90 as the GF1 place cells; flight_20km; low_above) the NON-FIELD frame with our clouds off (sav.nonfield.<pose>, state host_off, 600 frames), then field.i1_wait and field.overcast, then per pose sav.<pose>_overcast with the product's lane setting and 600 frames per state: coarse (the product, background pot live), coarse_idle (cell 3, pot idle: BackgroundGpuPot.Idle, only the chain's reserve runs) and coarse_sparse_idle (cell 4, pot idle). Rows per state: seg.* (light_fill, distance, march, accumulate, composite, total), seg.sum_ms, seg.gaps_ms, frame / fps, h_ms (20 - frame - 0.05), h_without_pot_ms, unassigned_ms (frame - non-field - seg.total), pot.* (the producer ms in the window, idle_frames), the march's work rows with the d_c band split (work.band.<0_30km|30_100km|100_300km|over_300km|clear>.{px,iter,sample}_share) and band.*.march_ms_est / band.far_ms_est / band.far_with_clear_ms_est; per pose kill.* (march saving cell 3 - cell 4 with the pot idle against the bar 2.67 + 0.2 - h3, the frame-based h4 - 0.2 >= 2.67). Every cell's sidecar carries its numeric rows (object numbers). Built in RELEASE. About 10 min of scenario.",
+      "configuration": "Release",
+      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
+                     "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=None,ownClouds=0" ]
+    },
+    {
       "id": "k5",
       "description": "K5 WARP (S0-PLAN 5), P15's PART so far: the Space Center and the flight with the held pod, then I12's line fit (RenderUt on a least-squares line in Time.time, largest residual <= 2 % of the mean per-frame increment in every 1 s real-time window) at physics 1x and 4x in the flight and at rails 1x, 1 000x and 100 000x in the tracking station (last), the classes per rate (R0, R0, R0, R2, W), zero cuts over each ramp, the W -> R0 prefetch lead on the way down and exactly one TimeJump cut when the UT is put back. P16 and P21 add their K5 cells (A6/A9 subsets, warp levers) and the start's dummy spread before the tracking-station cell; the k1 rows without a start key are then to be tagged k1 by whoever bundles K5. About 1.8 min of scenario for P15's cells",
       "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],

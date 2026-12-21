@@ -630,7 +630,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetVector("_FsCloudShiftSc", Vector4.zero);
                 cs.SetVector("_FsProbeDir", Vector4.zero);
                 cs.SetVector("_MarchStep2", Vector4.zero);
-                cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
+                cs.SetVector("_FsTemporalMotion", TemporalMotion(false, false));
                 cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
             });
             BindLightSteps(s, f);
@@ -1212,7 +1212,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
             }
             LastFadeWeight = fade;
-            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, fade));
+            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, ReconPointHistory ? 1f : 0f, fade));
+            // SAV-1 item 0 (d) the cause split's switches (player only; all off = the product's values set at the bind)
+            cs.SetVector("_FsTemporalMotion", TemporalMotion(ReconMotionWeightOff, ReconClampOff));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
             RenderTexture hist = pingPong ? accumA : accumB, histDist = pingPong ? distA : distB;
             pingPong = !pingPong;
@@ -1300,6 +1302,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static volatile int WorkRequests;
         internal static volatile int WorkResults;
         internal static FieldWorkRows LastWork;
+
+        // SAV-1 item 0 (d) THE RECONSTRUCTION'S CAUSE SPLIT (SAVINGS-DESIGN rev 2 5 item 0 (d); weather player gf-motion only, off in the
+        // game): the history read at a point (_FsTemporal.z, the ghost test's control), the new-sample weight under motion off
+        // (_FsTemporalMotion.y 0: wNew = NewWeight always), the history's box clamp off (_FsTemporalMotion.w 1; new diagnostic)
+        internal static volatile bool ReconPointHistory, ReconMotionWeightOff, ReconClampOff;
+
+        internal static Vector4 TemporalMotion(bool motionWeightOff, bool clampOff)
+        {
+            return new Vector4(0f, motionWeightOff ? 0f : FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, clampOff ? 1f : 0f);
+        }
         private int workServed;
         private int workCell = 1, workSlot;
         private float[] workStepsData, workStatsData;

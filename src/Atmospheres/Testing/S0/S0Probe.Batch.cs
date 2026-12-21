@@ -46,6 +46,7 @@ namespace ReDefinition.Atmospheres
             FieldHostRenderer.DiagnosticOutputs = false;
             FieldHostFrame.FineSteps = false;
             FieldHostFrame.SparseRays = false;
+            SetPotIdle(false);
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
@@ -703,6 +704,16 @@ namespace ReDefinition.Atmospheres
             return Mathf.Min(a, 1f);
         }
 
+        // SAV-1 item 0 (a): the non-field frame ms per pose key (state host_off: our clouds off at the pose), for the unassigned rows
+        private readonly Dictionary<string, double> nonFieldMs = new Dictionary<string, double>();
+
+        // SAV-1 item 0 (a): the pot-idle probe switch on the host's pot (BackgroundGpuPot.Idle)
+        private static void SetPotIdle(bool on)
+        {
+            ReDefinition.Atmospheres.TimeBase.BackgroundGpuPot pot = S0FieldHost.Pot;
+            if (pot != null) pot.Idle = on;
+        }
+
         private IEnumerable<ProbeWait> SwitchCompare(S0Cell cell, S0View view, string p)
         {
             if (!hostDrawing)
@@ -710,16 +721,43 @@ namespace ReDefinition.Atmospheres
                 Row(p + "state", "skipped: the host never drew (host.build)");
                 yield break;
             }
-            // every state of a compare cell on the plain March kernel (the stubs' MarchStub is a plain march; no lane-compacted frames mix in)
+            string[] states = cell.States ?? new[] { "off" };
+            // SAV-1 item 0 (a): a cell of the non-field state alone keeps our clouds off from its start (no draw to wait for)
+            bool hostOff = states.Length == 1 && states[0] == S0Cells.HostOffState;
+            int frames = cell.WindowFrames > 0 ? cell.WindowFrames : S0Cells.CompareFrames;
+            // SAV-1: per state (frame ms, march ms) for the kill rule
+            var kill = new Dictionary<string, double[]>();
+            // every state of a compare cell on the plain March kernel (the stubs' MarchStub is a plain march; no lane-compacted frames mix in);
+            // SAV-1's cells keep the product's lane setting (KeepLanes: the k20 poses' kernel choice)
             int lanes = FieldHostRenderer.LaneSetting;
             try
             {
-                FieldHostRenderer.LaneSetting = (int)FieldHostRenderer.LaneMode.Off;
+                if (!cell.KeepLanes) FieldHostRenderer.LaneSetting = (int)FieldHostRenderer.LaneMode.Off;
                 ApplyState("off");
-                foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+                foreach (ProbeWait w in SwitchClouds(!hostOff)) yield return w;
                 if (view != null)
                 {
                     foreach (ProbeWait w in PlaceView(view)) yield return w;
+                }
+                else if (cell.FollowPlaceId != null)
+                {
+                    // SAV-1: a GF1 test place with the place cells' view (S0Probe.FollowPlace), waited for its anchor while the field draws
+                    S0Follow.Place place = S0Follow.ById(cell.FollowPlaceId);
+                    Row(p + "place", place.Id + ": lat " + place.LatitudeDeg.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + " lon "
+                                     + place.LongitudeDeg.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + ", pod "
+                                     + S0Follow.ViewAltitudeM.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m, look heading "
+                                     + S0Follow.ViewHeadingDeg.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " pitch "
+                                     + S0Follow.ViewPitchDeg.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " deg");
+                    foreach (ProbeWait w in scenes.Place("sav_" + place.Id, place.LatitudeDeg, place.LongitudeDeg, S0Follow.ViewAltitudeM, false,
+                                 S0Views.CameraDistanceM, -S0Follow.ViewPitchDeg, S0Follow.ViewHeadingDeg)) yield return w;
+                    if (!hostOff)
+                    {
+                        double t0 = Elapsed;
+                        double radius = GameGlobals.HomeBody != null ? GameGlobals.HomeBody.Radius : Sites.StubPlace.HomeRadiusM;
+                        foreach (ProbeWait w in scenes.WaitFor(() => Anchored(place, radius), S0Follow.AnchorWaitSeconds)) yield return w;
+                        Emit(p + "anchored", scenes.Waited);
+                        Emit(p + "anchor_wait_s", Elapsed - t0);
+                    }
                 }
                 else
                 {
@@ -731,21 +769,31 @@ namespace ReDefinition.Atmospheres
                     foreach (ProbeWait w in scenes.Place(cell.Id.Replace('.', '_'), cell.PlaceLat, cell.PlaceLon, cell.PlaceAltM, false, S0Views.CameraDistanceM,
                                  cell.PlacePitchDeg, cell.PlaceHeadingDeg)) yield return w;
                 }
-                MarkDraws();
-                yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
-                foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
-                Emit(p + "host_draws", scenes.Waited);
-                foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
-                Emit(p + "chart_settled", scenes.Waited);
+                if (hostOff)
+                {
+                    yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+                }
+                else
+                {
+                    MarkDraws();
+                    yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+                    foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+                    Emit(p + "host_draws", scenes.Waited);
+                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
+                    Emit(p + "chart_settled", scenes.Waited);
+                }
                 Row(p + "overcast_force", S0FieldHost.OvercastStatus ?? "");
-                string[] states = cell.States ?? new[] { "off" };
                 foreach (string s in states)
                 {
                     string q = p + s + ".";
-                    ApplyState(s);
+                    bool idle;
+                    string batch = S0Cells.BaseState(s, out idle);
+                    if (!hostOff) ApplyState(batch);
+                    // SAV-1 item 0 (a): the pot idle for this state's window (only the chain's reserve runs)
+                    SetPotIdle(idle);
                     S0FieldHost.ResetNanWanted = true;
                     yield return ProbeWait.Seconds(S0Cells.SwitchSettleSeconds);
-                    if (s.StartsWith("coarse", System.StringComparison.Ordinal))
+                    if (batch.StartsWith("coarse", System.StringComparison.Ordinal))
                     {
                         // GPF-1: the far level is the weather chain (a baked front); the cube's rows (coarse_ready, rim_diff_mean,
                         // coarse_build_s, coarse_lift_m, build_s) are gone with the cube and the feed; the lift max chain's largest lift instead
@@ -754,12 +802,24 @@ namespace ReDefinition.Atmospheres
                         Emit(q + "lift_max_m", S0FieldHost.LiftMaxM);
                     }
                     var list = new List<G0Window>();
-                    foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;
+                    foreach (ProbeWait w in SegmentWindow(list, frames)) yield return w;
                     Segments(q, list);
                     BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
                     Summary(q + "frame", frame);
                     Emit(q + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
-                    FrameTail(q, list);
+                    double potSpent = FrameTail(q, list);
+                    Emit(q + "pot_idle", idle ? 1 : 0);
+                    if (cell.PoseKey != null)
+                    {
+                        double march = SavSplitRows(q, cell.PoseKey, s, list, frame.Mean, potSpent);
+                        kill[s] = new[] { frame.Mean, march };
+                        if (cell.WorkRows)
+                        {
+                            lastWork = null;
+                            foreach (ProbeWait w in WorkRows(q)) yield return w;
+                            BandRows(q, lastWork, march);
+                        }
+                    }
                     // GF-BUGS-1 item 3: the whole planet's realised cover against the generator's at V8
                     if (cell.Id.StartsWith("gf3.v8", System.StringComparison.Ordinal))
                     {
@@ -774,12 +834,75 @@ namespace ReDefinition.Atmospheres
                         foreach (ProbeWait w in Picture(p, s)) yield return w;
                     }
                 }
+                if (cell.PoseKey != null && !hostOff) KillRows(p, kill);
             }
             finally
             {
                 RestoreDefaults();
                 FieldHostRenderer.LaneSetting = lanes;
             }
+        }
+
+        // SAV-1 item 0 (a) THE SEGMENT SPLIT of a state's window: the field's segments' sum, the gaps inside the span from the first marker to
+        // the last (seg.total - sum), h = 20 - frame - 0.05 (and with the pot's estimated spend taken off: rev 4 p95_base's way), and with the
+        // pose's non-field frame (state host_off, earlier in the start) the UNASSIGNED ms = frame - non-field - seg.total (outside the field's
+        // span) and frame - non-field - sum. A host_off state records the non-field frame. Returns the march's mean ms (NaN when host off).
+        private double SavSplitRows(string q, string key, string state, List<G0Window> list, double frameMs, double potSpentMs)
+        {
+            if (state == S0Cells.HostOffState)
+            {
+                nonFieldMs[key] = frameMs;
+                Emit(q + "nonfield_frame_ms", frameMs);
+                return double.NaN;
+            }
+            double sum = 0.0, march = double.NaN;
+            for (int k = 1; k < FieldHostRenderer.SegmentNames.Length; k++)
+            {
+                int kk = k;
+                double m = Pool(list, w => w.SegmentBatches(kk)).Mean;
+                if (!double.IsNaN(m)) sum += m;
+                if (k == FieldHostRenderer.SegMarch) march = m;
+            }
+            double span = Pool(list, w => w.SegmentSpanBatches()).Mean;
+            Emit(q + "seg.sum_ms", sum);
+            Emit(q + "seg.gaps_ms", span - sum);
+            Emit(q + "h_ms", S0Cells.HeadroomMs(frameMs));
+            Emit(q + "h_without_pot_ms", S0Cells.HeadroomMs(frameMs - (double.IsNaN(potSpentMs) ? 0.0 : potSpentMs)));
+            double nonField;
+            bool known = nonFieldMs.TryGetValue(key, out nonField);
+            Emit(q + "nonfield_frame_ms", known ? nonField : double.NaN);
+            Emit(q + "unassigned_ms", known ? frameMs - nonField - span : double.NaN);
+            Emit(q + "unassigned_vs_sum_ms", known ? frameMs - nonField - sum : double.NaN);
+            return march;
+        }
+
+        // SAV-1 item 0 (b) THE BAND SHARE's ms: per d_c band the march ms by its loop-iteration share (FieldWorkRows.BandMarchMs), and the
+        // far bound beyond D = 100 km without and with the clear rays (P41-B / P40-D's upper bound; D-GF-66 (d) builds P41-B only on >= 0.5 ms
+        // SAVED, a share of this bound)
+        private void BandRows(string q, FieldWorkRows rows, double marchMs)
+        {
+            for (int b = 0; b < FieldWorkRows.BandNames.Length; b++)
+                Emit(q + "band." + FieldWorkRows.BandNames[b] + ".march_ms_est", rows != null ? rows.BandMarchMs(b, marchMs) : double.NaN);
+            Emit(q + "band.far_ms_est", rows != null ? rows.FarMarchMs(marchMs, false) : double.NaN);
+            Emit(q + "band.far_with_clear_ms_est", rows != null ? rows.FarMarchMs(marchMs, true) : double.NaN);
+        }
+
+        // SAV-1 item 0 (a) THE KILL RULE (D-GF-66 (b), SAVINGS-DESIGN rev 2 5 item 0 (a), re-check R1): cell 4's march saving against cell 3,
+        // both with the pot idle, against the bar KillBudgetMs + FixMs - h3 (2.77 ms at h 0.10); the frame-based check h4 - FixMs >= 2.67 beside it
+        private void KillRows(string p, Dictionary<string, double[]> kill)
+        {
+            double[] c3, c4;
+            if (!kill.TryGetValue("coarse" + S0Cells.IdleSuffix, out c3) || !kill.TryGetValue("coarse_sparse" + S0Cells.IdleSuffix, out c4)) return;
+            double h3 = S0Cells.HeadroomMs(c3[0]), h4 = S0Cells.HeadroomMs(c4[0]), saving = c3[1] - c4[1], bar = S0Cells.KillBarMs(h3);
+            Emit(p + "kill.march_saving_ms", saving);
+            Emit(p + "kill.frame_saving_ms", c3[0] - c4[0]);
+            Emit(p + "kill.h3_ms", h3);
+            Emit(p + "kill.h4_ms", h4);
+            Emit(p + "kill.bar_ms", bar);
+            Emit(p + "kill.march_pass", saving >= bar ? 1 : 0);
+            Emit(p + "kill.h_after_est_ms", h3 + saving - S0Cells.FixMs);
+            Emit(p + "kill.h4_after_fix_ms", h4 - S0Cells.FixMs);
+            Emit(p + "kill.frame_pass", h4 - S0Cells.FixMs >= S0Cells.KillBudgetMs ? 1 : 0);
         }
     }
 }

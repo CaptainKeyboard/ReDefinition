@@ -121,12 +121,18 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static readonly int[] SlotOrder4 = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
         internal static volatile bool SparseRays;
 
-        // the cell of the next frame (the switch read once per frame)
-        internal static int ActiveCell { get { return SparseRays ? SparseCell : Cell; } }
+        // SAV-1 item 0 (d) THE MOTION TOOL'S REFERENCE (SAVINGS-DESIGN rev 2 6: R = the pose rendered still with cell 1, every pixel marched
+        // every frame, >= 64 accumulated jittered frames): a player-only switch, over SparseRays; never set in the game
+        internal const int FullCell = 1;
+        internal static volatile bool FullRays;
 
-        // the slot of frame index i in a cell n (3: SlotOrder, 4: SlotOrder4)
+        // the cell of the next frame (the switch read once per frame)
+        internal static int ActiveCell { get { return FullRays ? FullCell : SparseRays ? SparseCell : Cell; } }
+
+        // the slot of frame index i in a cell n (1: 0, 3: SlotOrder, 4: SlotOrder4)
         internal static int SlotOf(long i, int n)
         {
+            if (n == FullCell) return 0;
             return n == SparseCell ? SlotOrder4[(int)(i % 16)] : SlotOrder[(int)(i % 9)];
         }
         // FieldScene's temporal weight under motion (_FsTemporalMotion): 0.5 over 0.5 .. 1 px / frame.
