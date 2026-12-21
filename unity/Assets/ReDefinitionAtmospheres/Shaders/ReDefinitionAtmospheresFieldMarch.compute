@@ -46,7 +46,9 @@
 #pragma kernel LightProbe
 #pragma kernel MarchLightCount FS_LIGHT_COUNT
 #pragma kernel MarchWork FS_LIGHT_COUNT MARCH_WORK_COUNT
-#pragma kernel MarchQueue MARCH_LANE_ITERS
+#pragma kernel MarchQueue MARCH_LANE_ITERS FS_MIX_SELECT
+#pragma kernel MixClassify
+#pragma kernel MixDilate
 #pragma kernel LaneClear
 #pragma kernel LaneCount
 #pragma kernel MarchStub MARCH_BUDGET_STUB
@@ -99,6 +101,55 @@ void LaneClear(uint3 id : SV_DispatchThreadID)
 void LaneCount(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
     FsLaneCountBody(id, gi);
+}
+
+// D-GF-77 THE TILE CLASSES of the far-only lattice (FS_MIX_TILE px tiles, before the march): bit 1 = a pixel of the tile needs cell 3
+// (previous accumulated d_c < _FsMix.z), bit 2 = a pixel needs cell 4 (d_c > _FsMix.y); no history: both. MixDilate ORs the 3 x 3
+// neighbours (the boxes' reach). Cost: one thread per tile, FS_MIX_TILE^2 R32F loads (~2 M loads at 1080p) + a 3 x 3 pass on ~8 000 tiles.
+RWTexture2D<float> _FsMixTilesOut;
+Texture2D<float> _FsMixTiles;
+RWTexture2D<float> _FsMixTilesDOut;
+
+[numthreads(8, 8, 1)]
+void MixClassify(uint3 id : SV_DispatchThreadID)
+{
+    int2 size = int2(_MarchTarget.xy);
+    int2 t0 = (int2)id.xy * FS_MIX_TILE;
+    if (any(t0 >= size)) return;
+    uint c = 0u;
+    if (_FsTemporal.y < 0.5) c = 3u;
+    else
+    {
+        float lo = MARCH_FAR, hi = -MARCH_FAR;
+        for (int j = 0; j < FS_MIX_TILE; j++)
+            for (int i = 0; i < FS_MIX_TILE; i++)
+            {
+                int2 q = min(t0 + int2(i, j), size - 1);
+                float d = _FsHistDist.Load(int3(q, 0));
+                lo = min(lo, d);
+                hi = max(hi, d);
+            }
+        if (lo < _FsMix.z) c |= 1u;
+        if (hi > _FsMix.y) c |= 2u;
+    }
+    _FsMixTilesOut[id.xy] = (float)c;
+}
+
+[numthreads(8, 8, 1)]
+void MixDilate(uint3 id : SV_DispatchThreadID)
+{
+    int2 n = (int2(_MarchTarget.xy) + FS_MIX_TILE - 1) / FS_MIX_TILE;
+    if (any((int2)id.xy >= n)) return;
+    uint c = 0u;
+    [unroll]
+    for (int j = -1; j <= 1; j++)
+    [unroll]
+    for (int i = -1; i <= 1; i++)
+    {
+        int2 q = clamp((int2)id.xy + int2(i, j), 0, n - 1);
+        c |= (uint)(_FsMixTiles.Load(int3(q, 0)) + 0.5);
+    }
+    _FsMixTilesDOut[id.xy] = (float)c;
 }
 
 [numthreads(8, 8, 1)]
@@ -169,7 +220,6 @@ float4 FsVarianceClip(float4 h, int2 px, int2 r, int n, int2 size, float sceneD,
         if (any(q < 0) || any(q >= size)) continue;
         float qd = _MarchDistance.Load(int3(q, 0));
         if (abs(qd - sceneD) > FS_DEPTH_TOLERANCE * max(sceneD, 1e-3)) continue;
-        if (!FsLatValid(q)) continue;
         float4 v = FsLatColour(q);
         s1 += v;
         s2 += v * v;
@@ -195,7 +245,8 @@ void FsRecon(int2 px, int2 size, out float4 outv, out float dcOut, out float rej
 {
     int n = FsCell();
     int2 slot = FsSlot();
-    bool marched = FsMarchedThisFrame(px) && FsLatValid(px);
+    // D-GF-77: every lattice sample within reach exists (the dilated tile classes), no validity reads
+    bool marched = FsMarchedThisFrame(px);
     // the march targets are read at this frame's lattice pixels only (FsStore: the lattice layout or full size); cur and the d_c below
     // count only where px was marched (an unmarched pixel's are set from its lattice neighbours further down)
     float4 cur = marched ? FsLatColour(px) : 0.0;
@@ -216,7 +267,6 @@ void FsRecon(int2 px, int2 size, out float4 outv, out float dcOut, out float rej
         if (any(q < 0) || any(q >= size)) continue;
         float qd = _MarchDistance.Load(int3(q, 0));
         if (abs(qd - sceneD) > FS_DEPTH_TOLERANCE * max(sceneD, 1e-3)) continue;
-        if (!FsLatValid(q)) continue;
         float4 v = FsLatColour(q);
         lo = min(lo, v);
         hi = max(hi, v);
@@ -240,7 +290,6 @@ void FsRecon(int2 px, int2 size, out float4 outv, out float dcOut, out float rej
             if (any(q < 0) || any(q >= size)) continue;
             float qd = _MarchDistance.Load(int3(q, 0));
             if (abs(qd - sceneD) > FS_DEPTH_TOLERANCE * max(sceneD, 1e-3)) continue;
-            if (!FsLatValid(q)) continue;
             float wb = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
             float wq = wb + 1e-4;
             acc += wq * FsLatColour(q);
@@ -256,10 +305,9 @@ void FsRecon(int2 px, int2 size, out float4 outv, out float dcOut, out float rej
         // the nearest lattice sample clamped into the screen (at the left / top / right / bottom border it can leave this frame's lattice: the
         // full-size layout then reads the texel an earlier slot left there, the lattice layout this frame's lattice texel at or below it)
         int2 mc = clamp(m0, 0, size - 1);
-        bool mcValid = FsLatValid(mc);
-        fresh = wsum > 0.0 ? acc / wsum : (mcValid ? FsLatColour(mc) : 0.0);
+        fresh = wsum > 0.0 ? acc / wsum : FsLatColour(mc);
         if (wsum > 0.0) dcNow = (wcl > 0.0 && wcl >= 0.5 * wall) ? dsum / wcl : MARCH_FAR;
-        else dcNow = mcValid ? FsLatDc(mc) : MARCH_FAR;
+        else dcNow = FsLatDc(mc);
     }
     outv = fresh;
     rejected = 0.0;

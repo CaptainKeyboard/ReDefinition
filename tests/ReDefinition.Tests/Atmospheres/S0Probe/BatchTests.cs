@@ -308,6 +308,10 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
         {
             Assert.IsFalse(FieldHostFrame.SparseFar, "off until the runs pass");
             Assert.IsTrue(FieldHostFrame.SparseFarNearM < 30000f && FieldHostFrame.SparseFarFarM > 30000f);
+            // D-GF-77: one dilated tile (MixTilePx, = the shader's FS_MIX_TILE 16) covers the boxes' reach: V1b's 4 x 4 cell 4 lattice reaches
+            // 2 n = 8 px, the cell 3 box m0 +- n with m0 up to n away: 6 px
+            Assert.AreEqual(16, FieldHostRenderer.MixTilePx);
+            Assert.IsTrue(FieldHostRenderer.MixTilePx >= 2 * FieldHostFrame.SparseCell && FieldHostRenderer.MixTilePx >= 2 * FieldHostFrame.Cell);
             var place = new PlaceFrame(0.0, 0.0, Kerbin);
             var region = new OccupiedRegion(500.0, 3000.0, place.Up * (Kerbin + 1750.0), 100000.0, 0.0);
             var core = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.TierMedium), 100f);

@@ -46,8 +46,8 @@ uint _FsProbeCount;
 // D-GF-74 THE FAR-ONLY SPARSE LATTICE (owner 12-21: cell 4 + V1b only where the cloud lies beyond 30 km; FieldHostFrame.SparseFar):
 // two lattices in one frame, cell 3 (the _MarchColour / _MarchStats targets) and cell 4 (_MarchColour4 / _MarchStats4, _FsInterleave4); per
 // pixel the weight of the cell 4 reconstruction w = saturate((d - near) / (far - near)) from the PREVIOUS frame's accumulated d_c at the pixel
-// (_FsHistDist; clear sky counts as far; no history: w .5, both). The cell 3 march skips its lattice pixels with w >= 1, the cell 4 march
-// those with w <= 0 (a skipped texel gets d_c -1: FsLatValid); Accumulate runs the reconstruction of each lattice the pixel needs (g_lat4
+// (_FsHistDist; clear sky counts as far; no history: w .5, both). Each march runs only in the tiles whose dilated class needs its lattice
+// (D-GF-77, FsMixSkip); Accumulate runs the reconstruction of each lattice the pixel needs (g_lat4
 // selects the lattice for FsCell / FsSlot / FsStore / FsLatColour / FsLatDc) and blends them by w over the band (no hard switch: no
 // flicker between the lattices). _FsMix: x 1 = on, y near (m), z far (m), w 1 = this march dispatch is the cell 4 one.
 Texture2D<float4> _MarchColour4;
@@ -108,9 +108,20 @@ float FsLatDc(int2 q)
     return g_lat4 ? _MarchStats4.Load(int3(FsStore(q), 0)).x : _MarchStats[FsStore(q)].x;
 }
 
-bool FsLatValid(int2 q)
+// D-GF-77 THE TILE CLASSES (sav0 093023: the per-pixel skip cost the lane compaction and ~29 validity loads per pixel): MixClassify gives
+// each FS_MIX_TILE x FS_MIX_TILE pixel tile bit 1 = some pixel needs cell 3 (previous d_c < far), bit 2 = some pixel needs cell 4 (d_c >
+// near; no history: both), MixDilate ORs the 3 x 3 neighbour tiles into _FsMixTilesD. A lattice pixel is marched in a lattice only if its
+// dilated tile has the lattice's bit, so every lattice sample within FS_MIX_TILE px (> the boxes' 8 px reach) of a pixel that needs the
+// lattice exists: Accumulate needs no validity reads, and near-only / far-only tiles run one lattice.
+#define FS_MIX_TILE 16
+Texture2D<float> _FsMixTilesD;
+
+bool FsMixSkip(uint2 px)
 {
-    return _FsMix.x < 0.5 || FsLatDc(q) >= 0.0;
+    if (_FsMix.x < 0.5) return false;
+    uint c = (uint)(_FsMixTilesD.Load(int3(px / FS_MIX_TILE, 0)) + 0.5);
+    uint need = _FsMix.w > 0.5 ? 2u : 1u;
+    return (c & need) == 0u;
 }
 
 float FsFarWeight(int2 px)
@@ -178,18 +189,10 @@ void MarchBody(uint3 id)
 {
     uint2 px = FsLatticePixel(id.xy);
     if (FsOutsideTarget(px)) return;
-    // D-GF-74: the far-only selection (this dispatch's lattice is not needed at this pixel: a marker instead of a march); the product March
-    // kernel only (FS_MIX_SELECT: it alone reads _FsHistDist here)
+    // D-GF-74 / D-GF-77: the far-only selection by tile class (this dispatch's lattice is not needed in the pixel's dilated tile); the
+    // product March / MarchQueue kernels only (FS_MIX_SELECT)
 #if defined(FS_MIX_SELECT)
-    if (_FsMix.x > 0.5)
-    {
-        float w = FsFarWeight((int2)px);
-        if (_FsMix.w > 0.5 ? w <= 0.0 : w >= 1.0)
-        {
-            _MarchStats[FsStore((int2)px)] = float4(-1.0, 0.0, 0.0, 0.0);
-            return;
-        }
-    }
+    if (FsMixSkip(px)) return;
 #endif
     float dist = _MarchDistance.Load(int3(px, 0));
     MarchOut o = MarchPixel(px, dist);
@@ -297,6 +300,10 @@ void MarchQueueBody(uint3 gid, uint gi)
             if (ray >= FS_QUEUE_RAYS) break;
             px = FsLatticePixel(tile0 + FsQueueOffset(ray));
             if (FsOutsideTarget(px)) continue;
+#if defined(FS_MIX_SELECT)
+            // D-GF-77: a ray of a lattice its tile does not need is not pulled into a lane (the compaction keeps the lanes busy)
+            if (FsMixSkip(px)) continue;
+#endif
 #ifdef MARCH_RAY_RESET
             MARCH_RAY_RESET;
 #endif
