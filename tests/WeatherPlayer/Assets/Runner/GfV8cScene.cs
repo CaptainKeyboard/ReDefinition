@@ -9,7 +9,11 @@ using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Regime;
 using ReDefinition.Atmospheres.Sites;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.TimeBase;
 using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -39,8 +43,15 @@ namespace ReDefinition.WeatherPlayer
     // under the lattice / V1b switches as S0Probe's coarse_cell3 and gf-motion set them (c3 = cell 3 with the box clamp, c4 = cell 4
     // without V1b, c4_v1b = the product). With either argument given the rows are v8c.<case>.cu<Cu*1000>_dk<Deck*1000>[.<variant>].*;
     // without them the rows, covers and switches are as before. The product switches are restored at the end of the scene.
-    // -mode scene -scene gf-v8c -atmoBundle <atmospheres.shaders> [-tablesDir <folder>] [-v8cCases a,b] [-v8cTwin n] [-v8cCu a,b]
-    // [-v8cDeck a,b] [-v8cVariants c3,c4,c4_v1b]. KSP is not involved.
+    // D-GF-92 THE MARCH'S CORRECTNESS BAR (the in-game twin is gone): v8c.<tag>.lattice_minus_twin_abs <= LatticeTwinBar per case and
+    // variant (the march's lattice against its CPU twin on the same frozen chain). Two GENERATOR cases beside the analytic ones: the game's
+    // generator (GeneratorI1Host, natural weather, the field-chain-parity scene's body and seed) runs to the bracket of -v8cGenUt
+    // (+ -v8cGenAlpha of a keyframe step); the chain is the bake's CPU twin over its packed keyframes (FieldChainRead.FromBake, the CPU side
+    // of FieldChainGpu's bake, field-chain-parity's fc.bake bars), uploaded bit for bit for the GPU and read by the twin: real Cu / deck
+    // structure and base offsets. gen: no terrain (as flat); gen_terrain: the home raster's terrain chain (FieldTerrainChain.FromRasters, the
+    // host's call) with the lift pass's CPU twin at the scene's H_b. Covers do not apply (one pass per variant, tag gen / gen_terrain).
+    // -mode scene -scene gf-v8c -atmoBundle <atmospheres.shaders> [-tablesDir <folder>] [-terrainDir <folder>] [-v8cCases a,b] [-v8cTwin n]
+    // [-v8cCu a,b] [-v8cDeck a,b] [-v8cVariants c3,c4,c4_v1b] [-v8cGenUt u] [-v8cGenAlpha a]. KSP is not involved.
     [WeatherScene("gf-v8c")]
     public sealed class GfV8cScene : WeatherSceneBase
     {
@@ -48,6 +59,11 @@ namespace ReDefinition.WeatherPlayer
         private const double AltM = 5000000.0, FovDeg = 60.0, DiscShare = 0.98;
         private const int SettleFrames = 96, SampleFrames = 18;
         private const float CuDefault = 0.415f, DeckDefault = 0.014f;
+        // D-GF-92: the march's lattice against its CPU twin per case and variant (gf-v8c da4e9e54: within .0011 on the flat cases)
+        private const double LatticeTwinBar = 0.01;
+        // the generator cases' body (field-chain-parity's)
+        private const double KerbinYear = 9203544.6;
+        private const ulong GenSeed = 0x5EEDUL;
 
         private sealed class Cover
         {
@@ -141,6 +157,8 @@ namespace ReDefinition.WeatherPlayer
         {
             internal string Name;
             internal bool Terrain;
+            // D-GF-92: the generator's chain (and with Terrain the home raster's terrain chain) instead of the analytic covers
+            internal bool Gen;
             internal Func<double, double, double, double> HEff, Relief, CuOffset, DeckOffset;
         }
 
@@ -198,9 +216,58 @@ namespace ReDefinition.WeatherPlayer
                     DeckOffset = (x, y, z) => hEffLand(x, y, z) + deckLand },
                 new Case { Name = "relief", Terrain = true, HEff = hEffLand, Relief = (x, y, z) => 300.0 * Noise(x, y, z, 7.0),
                     CuOffset = (x, y, z) => hEffLand(x, y, z) + cuLand, DeckOffset = (x, y, z) => hEffLand(x, y, z) + deckLand },
+                new Case { Name = "gen", Gen = true, Terrain = false },
+                new Case { Name = "gen_terrain", Gen = true, Terrain = true },
             };
             string casesArg = WeatherPass.Argument("-v8cCases");
             var wanted = new HashSet<string>(string.IsNullOrEmpty(casesArg) ? new[] { "flat", "ocean", "land", "relief" } : casesArg.Split(','));
+            // D-GF-92: the generator's chain once, before the cases (its bracket at -v8cGenUt; the bake's CPU twin over the packed keyframes)
+            FieldChainRead genW = null;
+            TerrainRaster genRaster = null;
+            if (wanted.Contains("gen") || wanted.Contains("gen_terrain"))
+            {
+                ComputeShader rdfCs = Resources.Load<ComputeShader>(RdfGridGpu.ComputeName), regCs = Resources.Load<ComputeShader>(RegimeI1Gpu.ComputeName);
+                Sink.Flag("v8c.gen.compute_loaded", rdfCs != null && regCs != null);
+                genRaster = P20SceneCommon.Raster(sheet);
+                Sink.Info("v8c.gen.raster_loaded", genRaster != null ? 1 : 0);
+                if (rdfCs != null && regCs != null)
+                {
+                    var gbody = new SkeletonBody(sheet, S0FieldQueryCostScene.HomeRadiusM, 0.0, KerbinYear, GenSeed, genRaster, true, P20SceneCommon.HomeWeather(sheet));
+                    WeatherLattice wl = gbody.Lattice;
+                    double u0 = ArgD("-v8cGenUt", 12445200.0), al = Math.Max(0.0, Math.Min(0.999, ArgD("-v8cGenAlpha", 0.37)));
+                    double gut = Math.Floor(u0 / wl.KeyframeSeconds) * wl.KeyframeSeconds + al * wl.KeyframeSeconds;
+                    Sink.Info("v8c.gen.weather_ut", gut);
+                    using (var gen = new GeneratorI1Host(rdfCs, regCs, gbody, lv))
+                    {
+                        var tr = new TimeRecord { WeatherUt = gut, RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        int ka = -1, kb = -1;
+                        double alpha = 0.0;
+                        while (sw.Elapsed.TotalMinutes < 30.0 && !gen.TryBracket(gut, out ka, out kb, out alpha))
+                        {
+                            gen.Frame(tr);
+                            yield return null;
+                        }
+                        bool bracket = gen.TryBracket(gut, out ka, out kb, out alpha);
+                        Sink.Flag("v8c.gen.bracket", bracket);
+                        Sink.Info("v8c.gen.s_to_bracket", sw.Elapsed.TotalSeconds);
+                        if (bracket)
+                        {
+                            var packA = new uint[4 * L0Cube.Count];
+                            var packB = new uint[4 * L0Cube.Count];
+                            gen.Regime.Packed(ka).GetData(packA);
+                            gen.Regime.Packed(kb).GetData(packB);
+                            double dk = gen.KeyUtOf(kb) - gen.KeyUtOf(ka);
+                            var bake = System.Diagnostics.Stopwatch.StartNew();
+                            genW = FieldChainRead.FromBake(new FieldChainBake.Fields(packA, L0Cube.N), new FieldChainBake.Fields(packB, L0Cube.N), alpha,
+                                alpha * dk, (1.0 - alpha) * dk, gbody.RadiusM, L0Cube.N);
+                            genW.SetFrame(place, b0, b1);
+                            Sink.Info("v8c.gen.cpu_bake_s", bake.Elapsed.TotalSeconds);
+                        }
+                    }
+                }
+                Sink.Flag("v8c.gen.chain", genW != null);
+            }
             int twinRays = (int)Math.Max(50, ArgD("-v8cTwin", 1500));
             double r = place.RadiusM;
             double rPx = DiscPx(r, AltM), rInner = FieldHostFrame.DiscInnerShare * rPx;
@@ -210,18 +277,22 @@ namespace ReDefinition.WeatherPlayer
             List<Variant> variants = Variants();
             bool switched = false;
             float liftMax = 0f;
-            foreach (Case cs in all)
-            foreach (Cover cv in covers)
+            for (int ci = 0; ci < all.Length; ci++)
+            for (int cvi = 0; cvi < covers.Count; cvi++)
             for (int vi = 0; vi < variants.Count; vi++)
             {
+                Case cs = all[ci];
+                Cover cv = covers[cvi];
                 if (!wanted.Contains(cs.Name)) continue;
+                // D-GF-92: the generator cases carry their own covers (one pass per variant) and need the generator's chain (and the raster)
+                if (cs.Gen && (cvi > 0 || genW == null || cs.Terrain && genRaster == null)) continue;
                 Case c0 = cs;
                 float cu = cv.Cu, dk = cv.Deck;
                 Variant vr = variants[vi];
                 // the chain (and the terrain chain) once per case and cover; the variants draw the same frozen chain
                 if (vi == 0)
                 {
-                    FieldChainRead w = FieldChainRead.FromFunction(L0Cube.N, (x, y, z, c, h) =>
+                    FieldChainRead w = cs.Gen ? genW : FieldChainRead.FromFunction(L0Cube.N, (x, y, z, c, h) =>
                     {
                         c[0] = cu;
                         c[1] = dk;
@@ -229,6 +300,7 @@ namespace ReDefinition.WeatherPlayer
                         h[1] = c[1] * (b1 + c0.DeckOffset(x, y, z));
                     });
                     w.SetFrame(place, b0, b1);
+                    w.Ground = null;
                     Texture2DArray[] chainTex = FieldChainBinding.Upload(w);
                     owned.AddRange(chainTex);
                     renderer.SetChain(chainTex[0], chainTex[1], w.N);
@@ -236,12 +308,13 @@ namespace ReDefinition.WeatherPlayer
                     if (cs.Terrain)
                     {
                         field.Vertical = VerticalMap.Identity(field.Map, field.GroundM, hb);
-                        FieldTerrainChain g = FieldTerrainChain.FromFunction(w.N, (x, y, z, o) =>
-                        {
-                            o[0] = (float)c0.HEff(x, y, z);
-                            o[1] = (float)c0.Relief(x, y, z);
-                            return true;
-                        }, "gf-v8c " + cs.Name);
+                        FieldTerrainChain g = cs.Gen ? FieldTerrainChain.FromRasters(w.N, genRaster.Heights, genRaster.HEff, genRaster.Ocean)
+                            : FieldTerrainChain.FromFunction(w.N, (x, y, z, o) =>
+                            {
+                                o[0] = (float)c0.HEff(x, y, z);
+                                o[1] = (float)c0.Relief(x, y, z);
+                                return true;
+                            }, "gf-v8c " + cs.Name);
                         g.BakeLift(w, FieldTerrainChain.Params(field.Types, hb, hb));
                         w.Ground = g;
                         liftMax = g.LiftMaxM;
@@ -263,7 +336,7 @@ namespace ReDefinition.WeatherPlayer
                     FieldHostRenderer.ReconVarianceClip = vr.V1b;
                     switched = true;
                 }
-                string tag = cs.Name + (cv.Tag != null ? "." + cv.Tag : "") + (vr.Name != null ? "." + vr.Name : "");
+                string tag = cs.Name + (cv.Tag != null && !cs.Gen ? "." + cv.Tag : "") + (vr.Name != null ? "." + vr.Name : "");
                 core.Reset();
                 core.WideBound = true;
                 core.WideLiftM = liftMax;
@@ -311,8 +384,12 @@ namespace ReDefinition.WeatherPlayer
                     drawable += 1.0 - (1.0 - cu) * (1.0 - dk);
                 }
                 field.ClearFootSlope = 0f;
-                double tw = twin / twinRays, dr = drawable / twinRays, re = nRe > 0 ? gpuRe / nRe : double.NaN, la = nLat > 0 ? gpuLat / nLat : double.NaN;
+                // the generator cases' covers vary per texel: no uniform drawable (NaN)
+                double tw = twin / twinRays, dr = cs.Gen ? double.NaN : drawable / twinRays, re = nRe > 0 ? gpuRe / nRe : double.NaN,
+                    la = nLat > 0 ? gpuLat / nLat : double.NaN;
                 string p = "v8c." + tag + ".";
+                // D-GF-92: the march's correctness bar (the lattice against its CPU twin on the same frozen chain)
+                Sink.AtMost(p + "lattice_minus_twin_abs", Math.Abs(la - tw), LatticeTwinBar);
                 Sink.Info(p + "gpu_realised_inner", re);
                 Sink.Info(p + "gpu_lattice_inner", la);
                 Sink.Info(p + "twin_inner", tw);
@@ -327,7 +404,7 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info(p + "twin_cap_hits", counts.CapHits);
                 Sink.Info(p + "shell_top_m", k.ShellR[0] - k.ShellR[2]);
                 Sink.Info(p + "shell_bottom_m", k.ShellR[1] - k.ShellR[2]);
-                string line = "v8c " + tag + " (Cu " + Fs(cu, "0.000") + ", deck " + Fs(dk, "0.000") + "): GPU realised " + Fs(re) + " lattice " + Fs(la)
+                string line = "v8c " + tag + (cs.Gen ? " (generator chain)" : " (Cu " + Fs(cu, "0.000") + ", deck " + Fs(dk, "0.000") + ")") + ": GPU realised " + Fs(re) + " lattice " + Fs(la)
                               + " (realised - lattice " + Fs(re - la) + ") | twin " + Fs(tw) + " (" + twinRays + " rays, queries/ray "
                               + Fs(counts.Samples / (double)twinRays, "0.0") + ", cap hits " + counts.CapHits + ") | drawable " + Fs(dr) + " | GPU - twin " + Fs(re - tw)
                               + " lattice - twin " + Fs(la - tw) + " | lift max " + Fs(liftMax, "0.0") + " m, shell " + Fs(k.ShellR[1] - k.ShellR[2], "0.0") + " .. "
