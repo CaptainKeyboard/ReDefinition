@@ -398,7 +398,7 @@ float FieldFarWeight(int type, float w)
 // share as the excursion probability over the larger box (cover x mean optical depth); 1 below 64 m (near views, flight_3km)
 #define FS_FAR_SOFT_K 1.125          // twin DensityFieldSlice.FarSoftK
 #define FS_FAR_SOFT_N 4.0            // twin DensityFieldSlice.FarSoftN (FS15 (1a): 4)
-#define FS_FAR_SOFT_DOWN_K 1.0e9 // ISOLATION RUN (B off) - was 5.2734375; twin DensityFieldSlice.FarSoftDownK (D-GF-58 B: w1 300 m)
+#define FS_FAR_SOFT_DOWN_K 5.2734375 // twin DensityFieldSlice.FarSoftDownK (D-GF-58 B: w1 300 m)
 float FieldFarSoftFactor(int type, float w)
 {
     if (g_fsLightQuery) return 1.0;
