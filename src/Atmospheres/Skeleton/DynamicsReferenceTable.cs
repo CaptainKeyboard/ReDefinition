@@ -282,10 +282,11 @@ namespace ReDefinition.Atmospheres.Skeleton
             WDryE = 0.05;
             WSubE = 0.005;
             WHighE = 0.008;
-            // GEN-1 item 4 (5.4 minimal A, FALLBACK pending its D-ID): x 1.75 with the 4-deg belt (half the old w integral); before it 0.004.
-            // The design's x 3.5 (14.0 / 4.0, the full w integral) measured: tropical rain fraction 0.08 -> 0.19, 60S-60N 0.067 -> 0.109 (above
-            // P22 T1-3's 0.099), and the deep-cell share 10-20 deg at 1.304 x WWLLN (bar 1.30) through the mass balance's compensating
-            // descent on the belt's flanks; x 1.75: tropical 0.094, 60S-60N 0.073, 10-20 deg at 1.226 (GENERATOR-DESIGN item 4 report)
+            // GEN-1 item 4 (5.4 minimal A; D-GF-60): x 1.75 against the old 0.004. INTERIM value, chosen from two measured points by the
+            // gates; not derived; the derivation is open. The design's x 3.5 (14.0 / 4.0, the old w integral) missed P22 T1-3 (60S-60N rain
+            // fraction 0.109, bar 0.099) and P21D band share 10-20 deg (1.304 x WWLLN, bar 1.30); x 1.75 gave 0.068 and 1.226 (3-key means:
+            // tropical rain 0.090 against 0.083 before). Why x 3.5 misses is not shown. Evidence: .local/work/s0/global-feed/genlook/item4/
+            // (WBELTE-EVIDENCE.md, wbelt007/, after/, base/).
             WBeltE = 0.007;
             WMcsE = 0.2;
             WTcEyewallE = 1.0;

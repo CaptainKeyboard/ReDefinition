@@ -111,7 +111,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         private static double FrontsOn(in CycloneTemplate t, double latRad)
         {
             if (t.HeadOnly) return 0.0;
-            return (1.0 - t.GD) * Ss(t.ClipLat - 0.2618, t.ClipLat, t.Hs * latRad);
+            return (1.0 - t.GD) * Ss(t.ClipLat - CycloneTemplates.ClipFade, t.ClipLat, t.Hs * latRad);
         }
 
         private static string Cm(double ms) { return double.IsNaN(ms) ? "nan" : (100.0 * ms).ToString("0.00", CultureInfo.InvariantCulture); }

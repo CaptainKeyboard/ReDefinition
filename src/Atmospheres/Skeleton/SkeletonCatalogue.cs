@@ -236,15 +236,19 @@ namespace ReDefinition.Atmospheres.Skeleton
         }
 
         // the clip latitude: fronts fade over CycloneTemplates.ClipFade (10 deg) equatorward of the subtropical-high latitude phi_H (GEN-1
-        // item 4, GENERATOR-DESIGN rev 3 5.4 C: the fade [phi_H - 10, phi_H] removes the 8-15 deg front tails; before it phi_H - 15 with a
-        // 15-deg fade [OLD Generator.cs:378])
-        private double ClipLat { get { return T.SubtropicalLatDeg * SkeletonUnits.Deg; } }
+        // item 4, GENERATOR-DESIGN rev 3 5.4 C: the fade [phi_H - 10, phi_H] removes the 8-15 deg front tails; before it the fixed
+        // SubtropicalLatDeg - 15 with a 15-deg fade [OLD Generator.cs:378]). phi_H is the seasonal one of PhiH (packed per template).
+        private double ClipLat(int hs, double ut) { return PhiH(hs, ut); }
+
+        // phi_H, the one definition the front clip and the secondary-wave gate share: |Belts.HighLatitude| of hemisphere hs at ut (rad,
+        // positive; seasonal on a tilted body, SubtropicalLatDeg at obliquity 0)
+        private double PhiH(int hs, double ut) { return hs * Belts.HighLatitude(Body, hs, Body.DeclinationLag(ut)); }
 
         private CycloneTemplate ParentTemplate(CycloneDraw c, int hs, double lat, double lon, double u, double ut)
         {
             double amp, pAmp, bk;
             ParentAmplitudes(c, hs, ut, out amp, out pAmp, out bk);
-            return CycloneTemplates.Build(hs, lat, lon, c.Scale, u, LifeWindow(u), c.Hg, 21, amp, pAmp, bk, ClipLat, c.HeadOnly, c.ShapiroKeyser, a, Body.MinWidthM, T);
+            return CycloneTemplates.Build(hs, lat, lon, c.Scale, u, LifeWindow(u), c.Hg, 21, amp, pAmp, bk, ClipLat(hs, ut), c.HeadOnly, c.ShapiroKeyser, a, Body.MinWidthM, T);
         }
 
         private void AddCyclones(SkeletonSnapshot snap, List<CycloneTemplate> templates, double ut)
@@ -300,7 +304,10 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         // The child's birth point in the parent's frame at the child's birth UT tb; false = no child (a gate failed). Polar lows: the rule
         // above. Secondary waves: on the cold-front band at (0.3-0.5) Lc from T (before GEN-1 item 4: 0.7-0.9), born only poleward of the
-        // subtropical-high latitude Belts.HighLatitude at tb ([CLAUDE], the body-generic form of 30 deg).
+        // subtropical-high latitude phi_H at tb (PhiH; [CLAUDE], the body-generic form of 30 deg). The wave sits on the band's straight
+        // tangent at T (n_raw = 0), not on the curved band (n = 0 lies Kappa x along^2 toward the warm side, up to ~0.6 Wc at 0.5 Lc).
+        // Both rules use the parent's own template at tb, before ChainFamily bends its band (ChainTo changes Kappa and Lc in the
+        // snapshot), so "n <= -2 Wc" holds in the parent's own frame; kept so for determinism.
         private bool ChildBirthPoint(in CycloneTemplate pt, ulong hg, int hs, double tb, bool polar, out double clat, out double clon)
         {
             if (polar)
@@ -321,7 +328,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             }
             double along = (0.3 + 0.2 * Hash.Draw(hg, 53)) * pt.Lc;
             CycloneTemplates.FrameToLatLon(pt, along * -pt.SinTc, along * -pt.CosTc, out clat, out clon);
-            return hs * clat >= hs * Belts.HighLatitude(Body, hs, Body.DeclinationLag(tb));
+            return hs * clat >= PhiH(hs, tb);
         }
 
         // THE PARENT'S TEMPLATE AT ANY UT from its listed system (tests: the children's birth rules are checked against it). Null-safe:
@@ -384,7 +391,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 uc = DMath.Clamp((u - 0.4) * 1.2, 0.0, 0.5);
             }
             CycloneTemplate ct = CycloneTemplates.Build(hs, lat, lon, scale, uc, wc, c.Hg, polar ? 41 : 54, (polar ? 0.8 : 0.9) * amp,
-                (polar ? 0.3 : 0.5) * pAmp, (polar ? 0.3 : 0.6) * bk, ClipLat, false, false, a, Body.MinWidthM, T);
+                (polar ? 0.3 : 0.5) * pAmp, (polar ? 0.3 : 0.6) * bk, ClipLat(hs, ut), false, false, a, Body.MinWidthM, T);
             snap.Systems.Add(new SkeletonSystem
             {
                 Kind = polar ? SystemKind.PolarLow : SystemKind.SecondaryWave, Id = cid, ParentId = pid, Hs = hs, Entity = ce, Tracked = true,

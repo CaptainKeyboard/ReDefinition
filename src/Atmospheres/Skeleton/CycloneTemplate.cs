@@ -274,8 +274,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         private const double WindowEdge = 0.15;
 
         // the fronts' fade width (rad) below the clip latitude: 10 deg, so with the clip at the subtropical-high latitude phi_H the fade
-        // spans [phi_H - 10, phi_H] (Earth 20-30 deg; before GEN-1 item 4: 15 deg under phi_H - 15). The literal 0.1745 is the same in
-        // PackedSkeleton.cs, RdfSkeleton.cginc and I1Regime.cginc.
+        // spans [phi_H - 10, phi_H] (Earth 20-30 deg; before GEN-1 item 4: 15 deg under phi_H - 15). The literal 0.1745 in
+        // PackedSkeleton.cs, RdfSkeleton.cginc and I1Regime.cginc is pinned to this by P18SkeletonTests.TheTwinCopiesCarryTheBeltAndClipConstants.
         internal const double ClipFade = 0.1745;
 
         private static double Window(double b, double t, double z)
