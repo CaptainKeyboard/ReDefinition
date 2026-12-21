@@ -296,6 +296,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(0f, m.w);
             Assert.AreEqual(0f, FieldHostRenderer.TemporalMotion(true, false).y, "motion weight off: wNew = NewWeight");
             Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, true).w, "clamp off");
+            Assert.AreEqual(0f, m.x, "the product: the 3 x 3 min / max box");
+            Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, false, true).x, "V1b: the variance clip");
+            Assert.IsFalse(FieldHostRenderer.ReconVarianceClip, "V1b off by default");
         }
 
         // SAV-1 item 0 (a): the sidecar's numeric rows (object "numbers"): every metric once with its last value, NaN as null

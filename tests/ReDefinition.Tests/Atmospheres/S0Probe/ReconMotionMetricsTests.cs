@@ -69,6 +69,33 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(ws < 1.0, "a step's bilinear rise is below 1 px: " + ws);
         }
 
+        // D-GF-69 metric check 1: a uniform difference of A from R (the reconstruction's still-state error) is no ghost: trail and lead
+        // carry it alike; the rev 2 formula as written (raw) counted it
+        [TestMethod]
+        public void AUniformDifferenceIsNoGhost()
+        {
+            int w = 64, h = 8;
+            float[] r = Picture(w, h, (x, y) => x >= 32 ? 0.9f : 0.1f);
+            float[] a = Picture(w, h, (x, y) => (x >= 32 ? 0.9f : 0.1f) + 0.02f);
+            List<M.Edge> edges = M.Edges(r, w, h);
+            double raw, lead;
+            double g = M.Ghost(a, r, w, h, edges, Right, out raw, out lead);
+            Assert.AreEqual(0.0, g, 1e-6, "no trail (float pictures)");
+            Assert.AreEqual(0.02 / 0.8, raw, 1e-6, "the uniform error over the contrast");
+            Assert.AreEqual(raw, lead, 1e-6);
+        }
+
+        // D-GF-69 metric check 2: an edge in textured cloud (the profile high again 8 px behind it) has its rise measured on the monotone
+        // segment through the edge, not over the whole +-8 px profile (which gave 0)
+        [TestMethod]
+        public void EdgeWidthInTexturedCloudIsTheLocalRise()
+        {
+            int w = 64, h = 8;
+            float[] r = Picture(w, h, (x, y) => x < 28 ? 1f : x < 32 ? 0f : 1f);
+            double width = M.EdgeWidth(r, w, h, new M.Edge { X = 32, Y = 4, Nx = 1f, Ny = 0f });
+            Assert.AreEqual(0.8, width, 1e-6, "the bilinear step's 10-90 % rise");
+        }
+
         // the previous frame shifted by 3 px: read at the true previous position the residual is 0; read in place it is not
         [TestMethod]
         public void TheWarpedResidualVanishesForTheTrueReprojection()

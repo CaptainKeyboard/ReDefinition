@@ -25,7 +25,7 @@ RWTexture2D<float4> _FsAccum;
 RWTexture2D<float> _FsAccumDist;
 float4 _FsTemporal;     // x weight of a new sample, y 1 = history valid, z 1 = point history read (control), w GF2 the re-anchor
                         // cross-fade's new-sample weight (0 = no fade; FieldHostRenderer.FadeWeight)
-float4 _FsTemporalMotion;   // x 0, y new-sample weight under motion (0 = _FsTemporal.x always), z the motion (px / frame) from which y applies
+float4 _FsTemporalMotion;   // x 1 = SAV-1 V1b variance clip (FsVarianceClip; 0 = the 3 x 3 min / max box), y new-sample weight under motion (0 = _FsTemporal.x always), z the motion (px / frame) from which y applies
                             // (ramp over z .. 2 z), w 1 = no box clamp of the history (SAV-1 item 0 (d) diagnostic; 0 in the product)
 RWTexture2D<float> _FsRejectOut;   // 1 where the distance rejection fired this frame (logged share)
 float4 _FsPrevFwd;      // previous unjittered camera (as the composite's _Prev*)

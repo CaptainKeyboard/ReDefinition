@@ -88,7 +88,7 @@ namespace ReDefinition.WeatherPlayer
         {
             internal string Name;
             internal int Cell;
-            internal bool ClampOff, Point, MotionOff, Own;
+            internal bool ClampOff, Point, MotionOff, Own, VarianceClip;
         }
 
         private sealed class Sample
@@ -165,7 +165,8 @@ namespace ReDefinition.WeatherPlayer
             }
             int splitCell = (int)ArgD("-gmSplitCell", FieldHostFrame.SparseCell);
             foreach (string s in ArgList("-gmSplit", "clamp_off,point,motion_off"))
-                variants.Add(new Variant { Name = "c" + splitCell + "_" + s, Cell = splitCell, ClampOff = s == "clamp_off", Point = s == "point", MotionOff = s == "motion_off" });
+                variants.Add(new Variant { Name = "c" + splitCell + "_" + s, Cell = splitCell, ClampOff = s == "clamp_off", Point = s == "point", MotionOff = s == "motion_off",
+                    VarianceClip = s == "v1b", Own = s == "v1b" });
             string[] poses = ArgList("-gmPoses", "flight_20km,low_above");
             string[] motions = ArgList("-gmMotions", "pan20,pan90,fly300");
             foreach (string id in poses)
@@ -200,6 +201,7 @@ namespace ReDefinition.WeatherPlayer
             FieldHostRenderer.ReconClampOff = false;
             FieldHostRenderer.ReconPointHistory = false;
             FieldHostRenderer.ReconMotionWeightOff = false;
+            FieldHostRenderer.ReconVarianceClip = false;
         }
 
         // the cell switches of a variant (cell 1: the reference)
@@ -249,6 +251,7 @@ namespace ReDefinition.WeatherPlayer
                 FieldHostRenderer.ReconClampOff = v.ClampOff;
                 FieldHostRenderer.ReconPointHistory = v.Point;
                 FieldHostRenderer.ReconMotionWeightOff = v.MotionOff;
+                FieldHostRenderer.ReconVarianceClip = v.VarianceClip;
                 // the motion: the lay and FrameSettle frames at the start pose, then the moving frames (render UT at 60 fps)
                 core.Reset();
                 int settle = FieldHostRenderer.LayFrames + FrameSettle;
@@ -291,7 +294,11 @@ namespace ReDefinition.WeatherPlayer
                     rows["edges"] = edges.Count;
                     Sample sc = s;
                     M.PixelVector motionAt = (int x, int y, out double vx, out double vy) => ScreenMotion(sc, x, y, out vx, out vy);
-                    rows["ghost"] = M.Ghost(a, s.Ref, W, H, edges, motionAt);
+                    // D-GF-69: ghost = trail - lead (the uniform still-state difference left out); raw = the rev 2 formula as written
+                    double ghostRaw, ghostLead;
+                    rows["ghost"] = M.Ghost(a, s.Ref, W, H, edges, motionAt, out ghostRaw, out ghostLead);
+                    rows["ghost_raw"] = ghostRaw;
+                    rows["ghost_lead"] = ghostLead;
                     double wa = M.EdgeWidthMedian(a, W, H, edges, edgeEvery), wr = M.EdgeWidthMedian(s.Ref, W, H, edges, edgeEvery);
                     rows["width_a"] = wa;
                     rows["width_r"] = wr;
@@ -319,6 +326,10 @@ namespace ReDefinition.WeatherPlayer
                         M.SharpnessError(a, still, W, H, out err, out sharp, out share);
                         rows["sharp_own"] = sharp;
                         rows["err_own"] = err;
+                        // D-GF-69: the variant's own still's width on R's edges (motion widening = width_a - width_own)
+                        double wo = M.EdgeWidthMedian(still, W, H, edges, edgeEvery);
+                        rows["width_own"] = wo;
+                        rows["width_motion"] = wa - wo;
                     }
                     if (occluder) rows["occluder_ghost"] = M.OccluderGhost(a, s.Ref, W, H, mask);
                     var line = new System.Text.StringBuilder(p.TrimEnd('.') + ":");

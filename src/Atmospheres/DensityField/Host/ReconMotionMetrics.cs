@@ -83,10 +83,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return DiffAt(r, y1 * w + x1, r, y0 * w + x0);
         }
 
-        // GHOST ENERGY G (fraction; NaN without a measurable edge)
+        // GHOST ENERGY G (fraction; NaN without a measurable edge). D-GF-69 metric check: the rev 2 formula sums |A - R| behind the edge
+        // with no baseline, so the UNIFORM difference of any reconstruction from the cell 1 reference (c3's still: err ~.015 per pixel, at
+        // contrasts ~.1-.2 already G ~.08-.15 with no trail at all) counted as ghost. A ghost is the trail BEHIND a moving edge only, so the
+        // same band AHEAD of the edge (e + k m_hat, the same k, both sides on the picture) is the baseline: G = max(0, trail - lead) / sum 16
+        // C(e). raw = trail / sum 16 C (the rev 2 formula as written), lead = lead / sum 16 C.
         internal static double Ghost(float[] a, float[] r, int w, int h, List<Edge> edges, PixelVector motion)
         {
-            double num = 0.0, den = 0.0;
+            double raw, lead;
+            return Ghost(a, r, w, h, edges, motion, out raw, out lead);
+        }
+
+        internal static double Ghost(float[] a, float[] r, int w, int h, List<Edge> edges, PixelVector motion, out double raw, out double lead)
+        {
+            double trail = 0.0, ahead = 0.0, den = 0.0;
             foreach (Edge e in edges)
             {
                 double mx, my;
@@ -98,18 +108,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 mx /= m;
                 my /= m;
                 int valid = 0;
-                double s = 0.0;
                 for (int k = 1; k <= Band; k++)
                 {
                     int px = (int)Math.Round(e.X - k * mx), py = (int)Math.Round(e.Y - k * my);
-                    if (!Inside(px, py, w, h)) continue;
-                    s += Diff(a, r, py * w + px);
+                    int qx = (int)Math.Round(e.X + k * mx), qy = (int)Math.Round(e.Y + k * my);
+                    if (!Inside(px, py, w, h) || !Inside(qx, qy, w, h)) continue;
+                    trail += Diff(a, r, py * w + px);
+                    ahead += Diff(a, r, qy * w + qx);
                     valid++;
                 }
-                num += s;
                 den += valid * c;
             }
-            return den > 0.0 ? num / den : double.NaN;
+            raw = den > 0.0 ? trail / den : double.NaN;
+            lead = den > 0.0 ? ahead / den : double.NaN;
+            return den > 0.0 ? Math.Max(0.0, trail - ahead) / den : double.NaN;
         }
 
         private static double Bilinear(float[] img, int w, int h, double fx, double fy)
@@ -125,31 +137,36 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return a * (1 - ty) + b * ty;
         }
 
-        // the 10-90 % rise of a along the edge's normal (px); NaN when the profile rises by less than MinRise
+        // the 10-90 % rise of a along the edge's normal (px); NaN when the profile rises by less than MinRise. D-GF-69 metric check: the
+        // first version took lo / hi over the whole +-8 px profile and the first crossing from its start, so in textured cloud (the profile
+        // high again 8 px behind the edge) both crossings fell on t = -8 and the width was 0 (the cell 1 reference: width_r 0.000 median).
+        // Now the rise is the MONOTONE segment through the edge: from t = 0 down the profile while it falls (lo) and up while it rises (hi),
+        // the 10 % and 90 % crossings inside that segment.
         internal static double EdgeWidth(float[] img, int w, int h, Edge e)
         {
             int n = (int)(2 * WidthReach / WidthStep) + 1;
             var prof = new double[n];
-            double lo = double.MaxValue, hi = double.MinValue;
             for (int i = 0; i < n; i++)
             {
                 double t = -WidthReach + i * WidthStep;
                 prof[i] = Bilinear(img, w, h, e.X + t * e.Nx, e.Y + t * e.Ny);
-                lo = Math.Min(lo, prof[i]);
-                hi = Math.Max(hi, prof[i]);
             }
+            int c = n / 2, iLo = c, iHi = c;
+            while (iLo > 0 && prof[iLo - 1] <= prof[iLo]) iLo--;
+            while (iHi < n - 1 && prof[iHi + 1] >= prof[iHi]) iHi++;
+            double lo = prof[iLo], hi = prof[iHi];
             if (!(hi - lo >= MinRise)) return double.NaN;
             double a10 = lo + 0.1 * (hi - lo), a90 = lo + 0.9 * (hi - lo);
-            double t10 = Crossing(prof, a10), t90 = Crossing(prof, a90);
+            double t10 = Crossing(prof, iLo, iHi, a10), t90 = Crossing(prof, iLo, iHi, a90);
             if (double.IsNaN(t10) || double.IsNaN(t90)) return double.NaN;
             return Math.Abs(t90 - t10);
         }
 
-        // the first t (from -WidthReach upward) where the profile reaches level v, interpolated between samples
-        private static double Crossing(double[] prof, double v)
+        // the first t in samples [i0, i1] where the profile reaches level v, interpolated between samples
+        private static double Crossing(double[] prof, int i0, int i1, double v)
         {
-            if (prof[0] >= v) return -WidthReach;
-            for (int i = 1; i < prof.Length; i++)
+            if (prof[i0] >= v) return -WidthReach + i0 * WidthStep;
+            for (int i = i0 + 1; i <= i1; i++)
                 if (prof[i] >= v)
                 {
                     double f = (v - prof[i - 1]) / Math.Max(1e-12, prof[i] - prof[i - 1]);

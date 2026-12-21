@@ -1214,7 +1214,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             LastFadeWeight = fade;
             SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, ReconPointHistory ? 1f : 0f, fade));
             // SAV-1 item 0 (d) the cause split's switches (player only; all off = the product's values set at the bind)
-            cs.SetVector("_FsTemporalMotion", TemporalMotion(ReconMotionWeightOff, ReconClampOff));
+            cs.SetVector("_FsTemporalMotion", TemporalMotion(ReconMotionWeightOff, ReconClampOff, ReconVarianceClip));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
             RenderTexture hist = pingPong ? accumA : accumB, histDist = pingPong ? distA : distB;
             pingPong = !pingPong;
@@ -1307,10 +1307,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // game): the history read at a point (_FsTemporal.z, the ghost test's control), the new-sample weight under motion off
         // (_FsTemporalMotion.y 0: wNew = NewWeight always), the history's box clamp off (_FsTemporalMotion.w 1; new diagnostic)
         internal static volatile bool ReconPointHistory, ReconMotionWeightOff, ReconClampOff;
+        // SAV-1 V1b (D-GF-69, SAVINGS-DESIGN rev 2 item 1 V1b): the history's variance clip over the 4 x 4 sparse lattice neighbourhood,
+        // gamma rising with motion (FieldMarch.compute FsVarianceClip, _FsTemporalMotion.x 1); a switch until measured, off by default
+        internal static volatile bool ReconVarianceClip;
 
-        internal static Vector4 TemporalMotion(bool motionWeightOff, bool clampOff)
+        internal static Vector4 TemporalMotion(bool motionWeightOff, bool clampOff, bool varianceClip = false)
         {
-            return new Vector4(0f, motionWeightOff ? 0f : FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, clampOff ? 1f : 0f);
+            return new Vector4(varianceClip ? 1f : 0f, motionWeightOff ? 0f : FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, clampOff ? 1f : 0f);
         }
         private int workServed;
         private int workCell = 1, workSlot;

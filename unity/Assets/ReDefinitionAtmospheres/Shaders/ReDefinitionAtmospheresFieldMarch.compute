@@ -145,6 +145,49 @@ float4 FsHistory(float2 uv, int2 size)
     return max(sum, 0.0);
 }
 
+// SAV-1 V1b THE VARIANCE CLIP OVER THE WIDER SPARSE NEIGHBOURHOOD (D-GF-69: the cause at distance is the 3 x 3 lattice min / max box;
+// _FsTemporalMotion.x 1, FieldHostRenderer.ReconVarianceClip): the 4 x 4 lattice samples around px (step n, depth-counted as the box's), their
+// mean m and standard deviation s per channel; the history is clipped toward m along the line to it (Salvi 2016's clip, Karis 2014 credited)
+// into m +- gamma s, gamma rising with the reprojection motion from FS_CLIP_GAMMA0 (still) to FS_CLIP_GAMMA1 (>= FS_CLIP_MOTION_PX px per
+// frame): a still view keeps a tight clip against ghosts, a moving one keeps the sub-lattice detail the min / max box cut. Never wider than
+// the 16 samples' min / max. Cost (estimate): 7 colour + 7 distance loads more than the 3 x 3 box per screen pixel, ~0.05-0.1 ms at 1080p.
+#define FS_CLIP_GAMMA0 1.25
+#define FS_CLIP_GAMMA1 2.5
+#define FS_CLIP_MOTION_PX 8.0
+
+float4 FsVarianceClip(float4 h, int2 px, int2 r, int n, int2 size, float sceneD, float motion)
+{
+    int2 base = px - r;
+    float4 s1 = 0.0, s2 = 0.0, mn = 1e30, mx = -1e30;
+    float cnt = 0.0;
+    [unroll]
+    for (int j = -1; j <= 2; j++)
+    [unroll]
+    for (int i = -1; i <= 2; i++)
+    {
+        int2 q = base + int2(i, j) * n;
+        if (any(q < 0) || any(q >= size)) continue;
+        float qd = _MarchDistance.Load(int3(q, 0));
+        if (abs(qd - sceneD) > FS_DEPTH_TOLERANCE * max(sceneD, 1e-3)) continue;
+        float4 v = _MarchColour[FsStore(q)];
+        s1 += v;
+        s2 += v * v;
+        mn = min(mn, v);
+        mx = max(mx, v);
+        cnt += 1.0;
+    }
+    if (cnt < 1.0) return h;
+    float4 m = s1 / cnt;
+    float4 sd = sqrt(max(s2 / cnt - m * m, 0.0));
+    float gamma = lerp(FS_CLIP_GAMMA0, FS_CLIP_GAMMA1, saturate(motion / FS_CLIP_MOTION_PX));
+    float4 lo = max(mn, m - gamma * sd), hi = min(mx, m + gamma * sd);
+    float4 c = 0.5 * (lo + hi), e = max(0.5 * (hi - lo), 1e-4);
+    float4 d = h - c;
+    float4 t = abs(d) / e;
+    float k = max(max(t.x, t.y), max(t.z, t.w));
+    return k > 1.0 ? c + d / k : h;
+}
+
 [numthreads(8, 8, 1)]
 void Accumulate(uint3 id : SV_DispatchThreadID)
 {
@@ -267,7 +310,9 @@ void Accumulate(uint3 id : SV_DispatchThreadID)
             float ramp = _FsTemporalMotion.z > 0.0 ? saturate((motion - _FsTemporalMotion.z) / max(_FsTemporalMotion.z, 1e-3)) : 0.0;
             // SAV-1 item 0 (d) THE CLAMP-OFF DIAGNOSTIC (_FsTemporalMotion.w 1, the player's cause split only): the history unclamped
             float4 h = FsHistory(uv, size);
-            if (_FsTemporalMotion.w < 0.5) h = clamp(h, lo, hi);
+            if (_FsTemporalMotion.w > 0.5) { }
+            else if (_FsTemporalMotion.x > 0.5) h = FsVarianceClip(h, px, r, n, size, sceneD, motion);
+            else h = clamp(h, lo, hi);
             float dHist = _FsHistDist.Load(int3(clamp((int2)floor(uv * size), 0, size - 1), 0));
             bool cloudHist = dHist < 0.5 * MARCH_FAR;
             // GF-BUGS-1 item 3 (k20b 20261219-005257 V8 at 5 000 km: cloud edges in 3 px lattice steps): a cloud appearing / vanishing is a
