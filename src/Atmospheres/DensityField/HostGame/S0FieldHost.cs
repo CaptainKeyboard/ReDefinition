@@ -377,7 +377,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // frame's start budget, called in Tick before the producers like the other starts; the tier is used once its start is done
         // (until then the field reads no tier bracket, as before the tier existed). Rows: WarpTierStartS (from W named to the tier done),
         // ClassWatch (the worst frame of a class change)
-        private System.Threading.Tasks.Task<ReDefinition.Atmospheres.Skeleton.Skeleton> warpTierPrep;
+        private System.Threading.Tasks.Task<WarpTierBuilder> warpTierPrep;
         private WarpTierHost pendingWarpTier;
         private StagedStart warpTierStart;
         private double warpTierStartS0 = double.NaN;
@@ -408,10 +408,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     SkeletonBody body = generatorBody;
                     const int n = WarpTierGrid.DefaultN;
                     warpTierStartS0 = PotClockS();
+                    // LOAD PATH (k20l 215558: warp_tier.worker 20.1 ms on the main thread): the worker's builder (cell list, tracks) here too
                     warpTierPrep = System.Threading.Tasks.Task.Run(() =>
                     {
                         WarpTierGrid.LatLonTable(n);
-                        return new ReDefinition.Atmospheres.Skeleton.Skeleton(body);
+                        return new WarpTierBuilder(new ReDefinition.Atmospheres.Skeleton.Skeleton(body), n);
                     });
                     SayWarpTier("starting (its CPU part on a pool thread)");
                     return;
@@ -419,13 +420,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (!warpTierPrep.IsCompleted) return;
                 // GF-BUGS-4 check F8: the constructor is start work too; not in a tick whose start budget another start already spent
                 if (startRanThisTick && pot.StartBudgetMs(StartFloorMs()) <= 0.0) return;
-                System.Threading.Tasks.Task<ReDefinition.Atmospheres.Skeleton.Skeleton> prep = warpTierPrep;
+                System.Threading.Tasks.Task<WarpTierBuilder> prep = warpTierPrep;
                 warpTierPrep = null;
-                ReDefinition.Atmospheres.Skeleton.Skeleton sk = prep.Result;
+                WarpTierBuilder builder = prep.Result;
                 var start = new StagedStart();
                 long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 pendingWarpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator, false,
-                    sk, (nm, a, mb) => start.Add(nm, a, mb));
+                    builder.Skeleton, (nm, a, mb) => start.Add(nm, a, mb), builder);
                 double constructMs = (System.Diagnostics.Stopwatch.GetTimestamp() - c0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 StartSteps.Record("warp_tier.construct", constructMs);
                 NoteStartMs(constructMs);
@@ -1049,7 +1050,17 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 int n = chain.Gpu.N;
                 float[] h = raster.Heights, he = raster.HEff;
                 bool ocean = raster.Ocean;
-                terrainBuild = System.Threading.Tasks.Task.Run(() => FieldTerrainChain.FromRasters(n, h, he, ocean));
+                // LOAD PATH (k20l 215558: chain.terrain_finish 17.8 ms on the main thread): the lowest h_eff over the raster (1.5 M texels)
+                // on the build's pool thread too
+                terrainBuild = System.Threading.Tasks.Task.Run(() =>
+                {
+                    float lowest = float.MaxValue;
+                    for (int k = 0; k < he.Length; k++)
+                        if (he[k] < lowest) lowest = he[k];
+                    terrainBuildHMin = lowest;
+                    return FieldTerrainChain.FromRasters(n, h, he, ocean);
+                });
+                terrainBuildHEff = he;
                 TerrainChainStatus = "building";
                 return;
             }
@@ -1136,15 +1147,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the uploaded terrain chain bound: the H_b range, the chain's lift pass from the next bake
         // (RunTerrainChain hands it to the renderer with the lifted front; D-GF-30: the light volume keeps the stub's z range - the global
         // spread S widened it by ~2 x 2.2 km and darkened the coarse cascades, k20 K-S0-20261220-020133 flight_20km_overcast; S stays a row)
+        // the raster's h_eff the terrain chain was built from and its lowest value (the build task's; float.MaxValue: none)
+        private float[] terrainBuildHEff;
+        private volatile float terrainBuildHMin = float.MaxValue;
+
         private void BindTerrainChain(FieldTerrainChain g)
         {
-            float hMin = float.MaxValue;
-            TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
-            if (listed != null && listed.Raster != null && listed.Raster.HEff != null)
-            {
-                foreach (float v in listed.Raster.HEff) hMin = Math.Min(hMin, v);
-                terrainHEff = listed.Raster.HEff;
-            }
+            // LOAD PATH: the lowest h_eff came with the build (the pool thread), not a 1.5 M-texel loop here
+            float hMin = terrainBuildHEff != null ? terrainBuildHMin : float.MaxValue;
+            if (terrainBuildHEff != null) terrainHEff = terrainBuildHEff;
             terrainHEffMinM = hMin < float.MaxValue ? hMin : float.NaN;
             hbChart = null;
             float lo, hi;
@@ -1192,6 +1203,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (terrainTex != null) UnityEngine.Object.Destroy(terrainTex);
             terrainTex = null;
             terrainHEff = null;
+            terrainBuildHEff = null;
             terrainHEffMinM = float.NaN;
             hbChart = null;
             BlendDepthNowM = double.NaN;
@@ -1984,6 +1996,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (enabled) TickRebindFloor();
             CloseFirstLoadWithoutInitial();
             StartSteps.EndTick();
+            // LOAD PATH: this tick's main-thread ms (the probe's slow-frame attribution, S0Probe.FrameLog)
+            LastTickMs = tickWatch.Elapsed.TotalMilliseconds;
             BufferAttached = renderer != null && renderer.Attached;
             // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
             // CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
@@ -2001,6 +2015,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static double TickMsTotal { get; private set; }
         internal static long TickFrames { get; private set; }
         internal static double TickMsMax { get; private set; }
+        internal static double LastTickMs { get; private set; }
         // the longest main-thread ms per part of Tick: step (build phases, binds), generator, chart, chain (with the terrain chain)
         internal static readonly double[] TickPartMaxMs = new double[4];
         internal static readonly string[] TickPartNames = { "step", "generator", "chart", "chain" };
@@ -2386,6 +2401,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF1: the bind starts in the stub's chart (P03's place, R9); the chart then follows the camera (RunChart)
                 PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
                 bindPlace = place;
+                // LOAD PATH (k20l 215558: renderer.create 28.3 ms in one Space Center frame, of it the march compute shader's load 13.9 ms
+                // and the composite shader's 8.3 ms): the two bundle loads as steps of their own (AtmosphereShaders caches them, failures
+                // included; renderer.create then finds both cached and reports a failure as before)
+                bindStart.Add("renderer.compute_shader", () =>
+                {
+                    string e;
+                    AtmosphereShaders.GetCompute(FieldHostRenderer.ComputeName, out e);
+                });
+                bindStart.Add("renderer.composite_shader", () =>
+                {
+                    string e;
+                    AtmosphereShaders.Get(FieldHostRenderer.CompositeName, out e);
+                });
                 bindStart.Add("renderer.create", () =>
                 {
                     string error;

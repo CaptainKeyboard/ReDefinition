@@ -38,7 +38,7 @@ namespace ReDefinition.Atmospheres
             TerrainRasterModule.Hold = false;
             S0HostSwitch.Set(true);
             double t0 = S0FieldHost.PotClockS();
-            var frames = new List<double>();
+            var frames = new FrameLog();
             double end = Time.realtimeSinceStartup + S0Cells.LoadMenuSeconds;
             while (Time.realtimeSinceStartup < end)
             {
@@ -88,7 +88,7 @@ namespace ReDefinition.Atmospheres
             Preconditions("spacecenter");
             // the pre-warm: each step's first time after the arrival (s; 0 when it stood already)
             double built = double.NaN, bound = double.NaN, genStarted = double.NaN, keyframe = double.NaN, front = double.NaN;
-            var frames = new List<double>();
+            var frames = new FrameLog();
             double end = Time.realtimeSinceStartup + S0Cells.LoadKscWaitSeconds;
             bool done = false;
             while (Time.realtimeSinceStartup < end)
@@ -168,7 +168,7 @@ namespace ReDefinition.Atmospheres
             int genFronts0 = S0FieldHost.GeneratorFronts;
             double t0 = S0FieldHost.PotClockS();
             S0FieldHost.ColdRestartWanted = true;
-            var frames = new List<double>();
+            var frames = new FrameLog();
             double tier = double.NaN, firstFade = double.NaN;
             double end = Time.realtimeSinceStartup + S0Cells.LoadEventWaitSeconds;
             while (Time.realtimeSinceStartup < end)
@@ -274,7 +274,7 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in scenes.OnlyOurPod()) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             // the cross-fade: its start and the end of the last fade (old -> new; old -> stand-in -> detail when the bracket was dropped)
-            var frames = new List<double>();
+            var frames = new FrameLog();
             double firstFade = double.NaN, caught = double.NaN;
             double end = Time.realtimeSinceStartup + S0Cells.LoadEventWaitSeconds;
             while (Time.realtimeSinceStartup < end)
@@ -333,19 +333,68 @@ namespace ReDefinition.Atmospheres
             }
         }
 
-        // the real frames of a wait (ms): count, fps from their sum, p95 / p99 / max
-        private void FrameRows(string p, List<double> frames)
+        // the real frames of a wait (ms): count, fps from their sum, p95 / p99 / max; LOAD PATH k20l 215558 (KSC p99 66.7, max 808.8 ms
+        // while the host's tick never went above 21.7 ms): per slow frame (> 20 ms) whether a garbage collection ran in it and what the
+        // field host's tick and its staged starts took in it, so the next run names the cause
+        private void FrameRows(string p, FrameLog frames)
         {
-            Emit(p + "frames.count", frames.Count);
-            if (frames.Count == 0) return;
+            List<double> ms = frames.Ms;
+            Emit(p + "frames.count", ms.Count);
+            if (ms.Count == 0) return;
             double sum = 0.0;
-            foreach (double f in frames) sum += f;
-            var s = new List<double>(frames);
+            foreach (double f in ms) sum += f;
+            var s = new List<double>(ms);
             s.Sort();
-            Emit(p + "frames.fps", sum > 0.0 ? 1000.0 * frames.Count / sum : double.NaN);
+            Emit(p + "frames.fps", sum > 0.0 ? 1000.0 * ms.Count / sum : double.NaN);
             Emit(p + "frames.p95_ms", s[Math.Min(s.Count - 1, (int)Math.Ceiling(0.95 * s.Count) - 1)]);
             Emit(p + "frames.p99_ms", s[Math.Min(s.Count - 1, (int)Math.Ceiling(0.99 * s.Count) - 1)]);
             Emit(p + "frames.max_ms", s[s.Count - 1]);
+            int slow = 0, slowGc = 0, slowHost = 0, gcFrames = 0;
+            double gcMax = double.NaN, slowNoGcNoHostMax = double.NaN, hostMax = double.NaN;
+            for (int i = 0; i < ms.Count; i++)
+            {
+                bool gc = frames.Gc[i];
+                if (gc)
+                {
+                    gcFrames++;
+                    gcMax = double.IsNaN(gcMax) ? ms[i] : Math.Max(gcMax, ms[i]);
+                }
+                if (ms[i] <= BackgroundGpuPot.FrameTargetMs) continue;
+                slow++;
+                bool host = frames.HostMs[i] > 0.25 * ms[i];
+                if (gc) slowGc++;
+                if (host) slowHost++;
+                hostMax = double.IsNaN(hostMax) ? frames.HostMs[i] : Math.Max(hostMax, frames.HostMs[i]);
+                if (!gc && !host) slowNoGcNoHostMax = double.IsNaN(slowNoGcNoHostMax) ? ms[i] : Math.Max(slowNoGcNoHostMax, ms[i]);
+            }
+            Emit(p + "frames.gc_frames", gcFrames);
+            Emit(p + "frames.gc_frame_ms_max", gcMax);
+            Emit(p + "frames.over20", slow);
+            Emit(p + "frames.over20_with_gc", slowGc);
+            Emit(p + "frames.over20_host_quarter", slowHost);
+            Emit(p + "frames.over20_host_tick_ms_max", hostMax);
+            Emit(p + "frames.over20_other_ms_max", slowNoGcNoHostMax);
+        }
+
+        // the frames of a wait: each frame's real ms (Time.unscaledDeltaTime read in the frame after), whether a gen-0 garbage collection
+        // ran since the last sample, and the field host's tick ms of the frame measured (S0FieldHost.LastTickMs, read one frame earlier:
+        // the probe's module ticks after the host's in the same Update)
+        private sealed class FrameLog
+        {
+            internal readonly List<double> Ms = new List<double>(), HostMs = new List<double>();
+            internal readonly List<bool> Gc = new List<bool>();
+            private int gcCount = GC.CollectionCount(0);
+            private double hostPrev = double.NaN;
+
+            internal void Add(double ms)
+            {
+                int c = GC.CollectionCount(0);
+                Ms.Add(ms);
+                Gc.Add(c != gcCount);
+                gcCount = c;
+                HostMs.Add(double.IsNaN(hostPrev) ? 0.0 : hostPrev);
+                hostPrev = S0FieldHost.LastTickMs;
+            }
         }
     }
 }

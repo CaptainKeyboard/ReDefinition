@@ -189,6 +189,7 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         internal readonly int GridN;
+        internal Skeleton.Skeleton Skeleton { get { return sk; } }
         // build only the cell list and its pack (the full classes' key cells, GeneratorI1Host): no slot or head-spiral pack
         internal bool CellsOnly;
 
@@ -482,10 +483,13 @@ namespace ReDefinition.Atmospheres.Regime
         private Exception failure;
 
         // gridN: the texel grid of the frames' cell packs (WarpTierBuilder)
-        internal WarpTierWorker(Skeleton.Skeleton sk, int gridN = WarpTierGrid.DefaultN, string name = "ReDefinition warp tier")
+        // prepared: the builder made off the main thread (LOAD PATH k20l: the worker's step took 20 ms on the main thread in the Space
+        // Center); null: made here
+        internal WarpTierWorker(Skeleton.Skeleton sk, int gridN = WarpTierGrid.DefaultN, string name = "ReDefinition warp tier", WarpTierBuilder prepared = null)
         {
             skeleton = sk ?? throw new ArgumentNullException("sk");
-            builder = new WarpTierBuilder(sk, gridN);
+            if (prepared != null && (!ReferenceEquals(prepared.Skeleton, sk) || prepared.GridN != gridN)) throw new ArgumentException("the prepared builder is another skeleton's or grid's");
+            builder = prepared ?? new WarpTierBuilder(sk, gridN);
             thread = new Thread(Run) { IsBackground = true, Name = name };
             sk.ClaimOwner(thread);
             thread.Start();

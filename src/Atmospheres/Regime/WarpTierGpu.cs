@@ -336,16 +336,18 @@ namespace ReDefinition.Atmospheres.Regime
         // Skeleton made on a pool thread (null: made here); stage, the worker's threads and the GPU objects and uploads go through
         // stage(name, step, MB) in order (null: at once, the players); the host uses the tier only after every staged step ran
         internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices,
-            GeneratorI1Host generator = null, bool records = true, Skeleton.Skeleton prepared = null, Action<string, Action, double> stage = null)
+            GeneratorI1Host generator = null, bool records = true, Skeleton.Skeleton prepared = null, Action<string, Action, double> stage = null,
+            WarpTierBuilder preparedBuilder = null)
         {
             if (body == null) throw new ArgumentNullException("body");
             if (stage == null) stage = (n, a, mb) => a();
             Slices = Math.Max(1, slices);
             Plan = new WarpTierPlan(Slices, body.Lattice.KeyframeSeconds);
-            workerSkeleton = prepared ?? new Skeleton.Skeleton(body);
+            workerSkeleton = preparedBuilder != null ? preparedBuilder.Skeleton : prepared ?? new Skeleton.Skeleton(body);
             Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null, records, stage);
             Skeleton.Skeleton sk = workerSkeleton;
-            stage("warp_tier.worker", () => worker = new WarpTierWorker(sk, gridN) { Prefetching = false }, 0.0);
+            // LOAD PATH: the builder (its cell list and tracks) may come made from the pool thread (preparedBuilder)
+            stage("warp_tier.worker", () => worker = new WarpTierWorker(sk, gridN, "ReDefinition warp tier", preparedBuilder) { Prefetching = false }, 0.0);
         }
 
         internal void Reset()
