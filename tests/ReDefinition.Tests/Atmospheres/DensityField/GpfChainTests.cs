@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Text.RegularExpressions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.DensityField.Chain;
@@ -120,6 +122,22 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
                     for (int l = 1; l < FieldChainBake.Levels; l++)
                         Assert.AreEqual((k + 0.5) / (1 << l), uv * (size >> l), 1e-9, "level " + l + ": the box over level 0's texels");
                 }
+            }
+        }
+
+        // 4. the lift's top-level readback names no destination format: Unity 2019.4's format overloads log "'R16G16_SFloat' doesn't support
+        // ReadPixels usage on this platform" on D3D11 for the RG16F lift (k20 / k20b / k20v8 2026-12-21, one line a bake); the overload without
+        // a format reads the same bytes without that check
+        [TestMethod]
+        public void TheLiftReadbackReadsTheTexturesOwnFormat()
+        {
+            string file = Path.Combine(RepoRoot.Root("src", "ReDefinition.csproj"), "src", "Atmospheres", "DensityField", "Chain", "FieldChainGpu.cs");
+            MatchCollection requests = Regex.Matches(File.ReadAllText(file), @"AsyncGPUReadback\.Request\(([^;]*)\);");
+            Assert.IsTrue(requests.Count >= 1, "the lift readback is requested");
+            foreach (Match m in requests)
+            {
+                Assert.IsTrue(m.Groups[1].Value.StartsWith("lift[back]", StringComparison.Ordinal), "only the lift is read back: " + m.Value);
+                Assert.IsFalse(m.Groups[1].Value.Contains("Format"), "no destination format: " + m.Value);
             }
         }
     }
