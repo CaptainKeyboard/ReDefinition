@@ -378,6 +378,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
             p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather);
             p.Skeletons = GeneratorI1Host.PrepareSkeletons(p.Body);
+            // GF-REBIND check F6: the cell steering's static tables here on the pool thread, not in the main thread's regime.cells step
+            CellSteering.WarmUp();
             return p;
         }
 

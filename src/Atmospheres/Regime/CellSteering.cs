@@ -214,6 +214,16 @@ namespace ReDefinition.Atmospheres.Regime
         internal static readonly int[][] Neighbours = new int[CellSteeringPack.Tiles][];
         internal static readonly int[] AllTiles = new int[CellSteeringPack.Tiles];
 
+        // GF-REBIND check F6: the static setup above (1 536^2 tile pairs with Math.Acos, 53.6 ms main thread in k20b 035855 as the step
+        // regime.cells) runs here, on the generator prep's pool thread (S0FieldHost.PrepareGenerator), before the main thread first touches
+        // the type. Thread safety: the runtime runs a class constructor exactly once under the type's init lock; any other thread touching the
+        // type meanwhile blocks until it has completed, and the completed statics are visible to every thread afterwards - no reader sees a
+        // half-built table. The main thread reaches CellSteering only after generatorPrep.IsCompleted, so it never waits on that lock.
+        internal static void WarmUp()
+        {
+            System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(CellSteering).TypeHandle);
+        }
+
         // the tile holding a unit direction of the kernels' frame (the L0 cube's face and equal-angle coordinates, L0CubeSampler.Locate)
         internal static int TileOfDirection(double x, double y, double z)
         {

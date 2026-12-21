@@ -4,6 +4,7 @@ using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.Regime;
 using ReDefinition.Atmospheres.TimeBase;
 
 namespace ReDefinition.Tests.Atmospheres.S0Host
@@ -302,7 +303,59 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.AreEqual(0.0, f.FloorFor(0.0, false), "closed: no floor");
             f.Begin(0.0);
             Assert.AreEqual(0.0, f.FloorFor(0.1, true), "a first load's allowance: no floor");
-            Assert.AreEqual(RebindStartFloor.FloorMs, f.FloorFor(0.1, false));
+            Assert.AreEqual(0.0, f.FloorFor(0.1, false), "check F2: a first load seen in this rebind keeps the floor off");
+            f.Begin(1.0);
+            Assert.AreEqual(RebindStartFloor.FloorMs, f.FloorFor(1.1, false));
+        }
+
+        // GF-REBIND check F2: a rebind to a body having its FIRST load gets no floor at all - not after its 3 s allowance either
+        [TestMethod]
+        public void ARebindThatIsAFirstLoadGetsNoFloorAfterItsAllowance()
+        {
+            var f = new RebindStartFloor();
+            f.Begin(0.0);
+            Assert.AreEqual(0.0, f.FloorFor(0.02, true), "the allowance holds");
+            f.Tick(19.8, 2.3, 0.0, 0.04);
+            Assert.AreEqual(0.0, f.FloorFor(3.03, false), "the allowance ended, the rebind still runs: no floor");
+            Assert.AreEqual(0.0, f.FloorFor(3.5, false));
+            f.End(3.6);
+            Assert.AreEqual(0, f.FloorUsedFrames);
+            // the next rebind (a body loaded before) has its floor again
+            f.Begin(10.0);
+            Assert.AreEqual(RebindStartFloor.FloorMs, f.FloorFor(10.02, false));
+            // the host's model: a first load inside a rebind (Drive opens the allowance and the floor together) takes no floor frame
+            double baseMs = BackgroundGpuPot.FrameTargetMs - BackgroundGpuPot.MarginMs - 0.13;
+            var w = new World();
+            double t = 0.0;
+            BackgroundGpuPot pot = Settled(baseMs, ref t);
+            var floor = new RebindStartFloor();
+            Drive(w, pot, ref t, baseMs, Starts(w, false), floor, true);
+            Assert.AreEqual(0, floor.FloorUsedFrames);
+            Assert.AreEqual(0L, pot.FloorFrames);
+        }
+
+        // GF-REBIND check F6: CellSteering's static tables (53.6 ms in k20b 035855's regime.cells step) are built by WarmUp on a pool thread
+        // (S0FieldHost.PrepareGenerator); a reader on another thread meanwhile never sees a half-built table (the runtime's class-constructor
+        // lock), and a later WarmUp or first use on the main thread costs nothing
+        [TestMethod]
+        public void CellSteeringTablesAreBuiltOffTheMainThreadAndCompleteForEveryReader()
+        {
+            var warm = System.Threading.Tasks.Task.Run(() => CellSteering.WarmUp());
+            // a concurrent reader: blocks until the constructor completed (if it is still running), then sees every list
+            int[][] nb = CellSteering.Neighbours;
+            for (int u = 0; u < nb.Length; u++)
+            {
+                Assert.IsNotNull(nb[u], "tile " + u + ": a neighbourhood missing");
+                Assert.IsTrue(Array.IndexOf(nb[u], u) >= 0, "tile " + u + " is its own neighbour");
+            }
+            Assert.IsTrue(warm.Wait(TimeSpan.FromSeconds(30)));
+            Assert.AreEqual(CellSteering.AllTiles.Length - 1, CellSteering.AllTiles[CellSteering.AllTiles.Length - 1]);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            CellSteering.WarmUp();
+            double r = CellSteering.TexelRadiusM(600000.0, 512);
+            sw.Stop();
+            Assert.IsTrue(r > 0.0);
+            Assert.IsTrue(sw.Elapsed.TotalMilliseconds < 5.0, "after the warm-up the first main-thread use took " + sw.Elapsed.TotalMilliseconds + " ms");
         }
 
         // the floor's own rules: it ends with the start, at most MaxFloorS after its first floored frame, and Abandon leaves no rows

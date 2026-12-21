@@ -287,7 +287,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // model's time. OverToleranceMs: a step's jitter and the upload cost model's learning lag over F
         internal const double FloorMs = 3.0, MaxFloorS = 3.0, OverToleranceMs = 0.5;
 
-        private bool open;
+        private bool open, firstLoadSeen;
         private double openedS, firstStartS = double.NaN, lastTickS;
 
         internal bool Open { get { return open; } }
@@ -309,6 +309,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void Begin(double nowS)
         {
             open = true;
+            firstLoadSeen = false;
             openedS = nowS;
             firstStartS = double.NaN;
             frames = aboveFloor = floorUsed = 0;
@@ -319,9 +320,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal void Abandon() { open = false; }
 
         // this tick's floor for the starts (ms; 0: none): open, not in a first load, within MaxFloorS of the first floored start frame
+        // GF-REBIND check F2: a first load seen in this rebind (a body never loaded this session) keeps the floor off for the rest of it, so
+        // no floored frame follows the end of its 3 s allowance
         internal double FloorFor(double nowS, bool firstLoad)
         {
-            if (!open || firstLoad) return 0.0;
+            if (open && firstLoad) firstLoadSeen = true;
+            if (!open || firstLoadSeen) return 0.0;
             if (!double.IsNaN(firstStartS) && nowS - firstStartS > MaxFloorS) return 0.0;
             return FloorMs;
         }
