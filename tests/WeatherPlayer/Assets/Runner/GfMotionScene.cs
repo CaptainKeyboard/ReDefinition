@@ -58,6 +58,9 @@ namespace ReDefinition.WeatherPlayer
         private PlaceFrame place;
         private int motionFrames, refFrames, edgeEvery;
         private readonly List<string> table = new List<string>();
+        // D-GF-71: the occluder row counts only where the reference shows no cloud over the box (mean opacity below this)
+        private const double OccluderValidAlpha = 0.05;
+        private bool occluderValid;
 
         private static string Fs(double v, string f = "0.0000")
         {
@@ -123,7 +126,9 @@ namespace ReDefinition.WeatherPlayer
             Cam.backgroundColor = new Color(0.2f, 0.3f, 0.45f, 1f);
             Cam.cullingMask = 0;
             Cam.fieldOfView = (float)FovDeg;
-            Cam.farClipPlane = 1e7f;
+            // D-GF-71 (SAV1-METRIC-CHECK F7): a finite far plane (1e7 / 0.5 rounded P22 to -1 in float: far = inf, no depth ended a ray, the
+            // occluder rows void); the march's reach does not depend on Unity's far
+            Cam.farClipPlane = 1e6f;
 
             ScaleSheet sheet = ScaleSheet.ForHomeBody(S0FieldQueryCostScene.HomeRadiusM, S0FieldQueryCostScene.HomeSiderealDayS, true, true,
                 S0FieldQueryCostScene.HomeSurfacePressureKpa, ScaleSheet.ProductVariant);
@@ -275,7 +280,7 @@ namespace ReDefinition.WeatherPlayer
                 }
                 // the own still at each sampled pose (cells 3 / 4: the D-GF-8 definition)
                 var own = new Dictionary<int, float[]>();
-                if (v.Own && !occluder)
+                if (v.Own)
                     foreach (Sample s in samples)
                     {
                         core.Reset();
@@ -294,15 +299,24 @@ namespace ReDefinition.WeatherPlayer
                     rows["edges"] = edges.Count;
                     Sample sc = s;
                     M.PixelVector motionAt = (int x, int y, out double vx, out double vy) => ScreenMotion(sc, x, y, out vx, out vy);
-                    // D-GF-69: ghost = trail - lead (the uniform still-state difference left out); raw = the rev 2 formula as written
-                    double ghostRaw, ghostLead;
-                    rows["ghost"] = M.Ghost(a, s.Ref, W, H, edges, motionAt, out ghostRaw, out ghostLead);
-                    rows["ghost_raw"] = ghostRaw;
+                    float[] still;
+                    own.TryGetValue(s.Frame, out still);
+                    // D-GF-71: ghost_own (the bar row: the own still's pixel-matched difference from R taken out), ghost_raw (rev 2 as
+                    // written), ghost_lead (the band ahead; a record)
+                    double ghostOwn, ghostLead;
+                    rows["ghost_raw"] = M.Ghost(a, s.Ref, still, W, H, edges, motionAt, out ghostOwn, out ghostLead);
+                    rows["ghost_own"] = ghostOwn;
                     rows["ghost_lead"] = ghostLead;
-                    double wa = M.EdgeWidthMedian(a, W, H, edges, edgeEvery), wr = M.EdgeWidthMedian(s.Ref, W, H, edges, edgeEvery);
+                    // D-GF-71: widths over the edges valid in both pictures (paired), with the valid counts
+                    double wa, wr;
+                    int pairs, va, vr;
+                    M.PairedWidthMedians(a, s.Ref, W, H, edges, edgeEvery, out wa, out wr, out pairs, out va, out vr);
                     rows["width_a"] = wa;
                     rows["width_r"] = wr;
                     rows["width_excess"] = wa - wr;
+                    rows["width_pairs"] = pairs;
+                    rows["width_valid_a"] = va;
+                    rows["width_valid_r"] = vr;
                     float[] dist = movingDist[s.Frame];
                     M.PixelVector source = (int x, int y, out double sx, out double sy) => PreviousPixel(sc, dist, x, y, out sx, out sy);
                     double med, p95;
@@ -320,18 +334,25 @@ namespace ReDefinition.WeatherPlayer
                     rows["sharp_ref"] = sharp;
                     rows["err_ref"] = err;
                     rows["mask_share"] = share;
-                    float[] still;
-                    if (own.TryGetValue(s.Frame, out still))
+                    if (still != null)
                     {
                         M.SharpnessError(a, still, W, H, out err, out sharp, out share);
                         rows["sharp_own"] = sharp;
                         rows["err_own"] = err;
-                        // D-GF-69: the variant's own still's width on R's edges (motion widening = width_a - width_own)
-                        double wo = M.EdgeWidthMedian(still, W, H, edges, edgeEvery);
+                        // the variant's own still's width on R's edges, paired with A (motion widening = width_a_own - width_own)
+                        double wao, wo;
+                        int po, vao, vo;
+                        M.PairedWidthMedians(a, still, W, H, edges, edgeEvery, out wao, out wo, out po, out vao, out vo);
                         rows["width_own"] = wo;
-                        rows["width_motion"] = wa - wo;
+                        rows["width_motion"] = wao - wo;
+                        rows["width_own_pairs"] = po;
                     }
-                    if (occluder) rows["occluder_ghost"] = M.OccluderGhost(a, s.Ref, W, H, mask);
+                    // D-GF-71: the occluder ghost only where the box ends the reference's rays (occluder_valid), else NaN
+                    if (occluder)
+                    {
+                        rows["occluder_valid"] = occluderValid ? 1.0 : 0.0;
+                        rows["occluder_ghost"] = occluderValid ? M.OccluderGhost(a, s.Ref, W, H, mask) : double.NaN;
+                    }
                     var line = new System.Text.StringBuilder(p.TrimEnd('.') + ":");
                     foreach (KeyValuePair<string, double> kv in rows)
                     {
@@ -448,6 +469,8 @@ namespace ReDefinition.WeatherPlayer
                     }
                 }
             Sink.Info("gm.occ.ref_alpha_inside", ni > 0 ? inside / ni : double.NaN);
+            occluderValid = ni > 0 && inside / ni < OccluderValidAlpha;
+            Sink.Info("gm.occ.valid", occluderValid ? 1.0 : 0.0);
             Sink.Info("gm.occ.ref_alpha_ring", nr > 0 ? ring / nr : double.NaN);
             table.Add("occluder: reference opacity inside " + Fs(ni > 0 ? inside / ni : double.NaN) + " (expected ~0), in the 16 px ring " + Fs(nr > 0 ? ring / nr : double.NaN));
         }

@@ -83,20 +83,24 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return DiffAt(r, y1 * w + x1, r, y0 * w + x0);
         }
 
-        // GHOST ENERGY G (fraction; NaN without a measurable edge). D-GF-69 metric check: the rev 2 formula sums |A - R| behind the edge
-        // with no baseline, so the UNIFORM difference of any reconstruction from the cell 1 reference (c3's still: err ~.015 per pixel, at
-        // contrasts ~.1-.2 already G ~.08-.15 with no trail at all) counted as ghost. A ghost is the trail BEHIND a moving edge only, so the
-        // same band AHEAD of the edge (e + k m_hat, the same k, both sides on the picture) is the baseline: G = max(0, trail - lead) / sum 16
-        // C(e). raw = trail / sum 16 C (the rev 2 formula as written), lead = lead / sum 16 C.
+        // GHOST ENERGY (fractions; NaN without a measurable edge), D-GF-71 (SAV1-METRIC-CHECK F1-F3):
+        //   raw  = sum over the trailing band of |A - R| / sum 16 C(e): the rev 2 formula as written (a record: it also counts the
+        //          reconstruction's still-state difference from the cell 1 reference, c3 ~.08-.10 with no trail)
+        //   own  = max(0, sum over the trailing band of (|A - R| - |S - R|)) / sum 16 C(e), S the variant's OWN converged still at the same
+        //          pose and UT, pixel-matched: the still-state difference taken out where it is, not by a side baseline; THE BAR ROW (2 %)
+        //   lead = the same band AHEAD of the edge, |A - R| / sum 16 C (a record; D-GF-69's lead baseline is withdrawn: cloud-interior error
+        //          ahead of an isolated trailing edge hid most of a real trail)
+        // own is NaN without a still (s null).
         internal static double Ghost(float[] a, float[] r, int w, int h, List<Edge> edges, PixelVector motion)
         {
-            double raw, lead;
-            return Ghost(a, r, w, h, edges, motion, out raw, out lead);
+            double own, lead;
+            return Ghost(a, r, null, w, h, edges, motion, out own, out lead);
         }
 
-        internal static double Ghost(float[] a, float[] r, int w, int h, List<Edge> edges, PixelVector motion, out double raw, out double lead)
+        // returns raw
+        internal static double Ghost(float[] a, float[] r, float[] s, int w, int h, List<Edge> edges, PixelVector motion, out double own, out double lead)
         {
-            double trail = 0.0, ahead = 0.0, den = 0.0;
+            double trail = 0.0, trailOwn = 0.0, ahead = 0.0, den = 0.0, denLead = 0.0;
             foreach (Edge e in edges)
             {
                 double mx, my;
@@ -107,21 +111,31 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (double.IsNaN(c)) continue;
                 mx /= m;
                 my /= m;
-                int valid = 0;
+                int valid = 0, validLead = 0;
                 for (int k = 1; k <= Band; k++)
                 {
                     int px = (int)Math.Round(e.X - k * mx), py = (int)Math.Round(e.Y - k * my);
+                    if (Inside(px, py, w, h))
+                    {
+                        int i = py * w + px;
+                        double d = Diff(a, r, i);
+                        trail += d;
+                        if (s != null) trailOwn += d - Diff(s, r, i);
+                        valid++;
+                    }
                     int qx = (int)Math.Round(e.X + k * mx), qy = (int)Math.Round(e.Y + k * my);
-                    if (!Inside(px, py, w, h) || !Inside(qx, qy, w, h)) continue;
-                    trail += Diff(a, r, py * w + px);
-                    ahead += Diff(a, r, qy * w + qx);
-                    valid++;
+                    if (Inside(qx, qy, w, h))
+                    {
+                        ahead += Diff(a, r, qy * w + qx);
+                        validLead++;
+                    }
                 }
                 den += valid * c;
+                denLead += validLead * c;
             }
-            raw = den > 0.0 ? trail / den : double.NaN;
-            lead = den > 0.0 ? ahead / den : double.NaN;
-            return den > 0.0 ? Math.Max(0.0, trail - ahead) / den : double.NaN;
+            own = s != null && den > 0.0 ? Math.Max(0.0, trailOwn) / den : double.NaN;
+            lead = denLead > 0.0 ? ahead / denLead : double.NaN;
+            return den > 0.0 ? trail / den : double.NaN;
         }
 
         private static double Bilinear(float[] img, int w, int h, double fx, double fy)
@@ -151,9 +165,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double t = -WidthReach + i * WidthStep;
                 prof[i] = Bilinear(img, w, h, e.X + t * e.Nx, e.Y + t * e.Ny);
             }
+            // D-GF-71 (SAV1-METRIC-CHECK F4): the walk stops only on a reversal larger than WalkTolerance (at least .02, 10 % of the rise so
+            // far), so a noise dip in a shoulder does not end the segment; lo / hi are the extremes reached
             int c = n / 2, iLo = c, iHi = c;
-            while (iLo > 0 && prof[iLo - 1] <= prof[iLo]) iLo--;
-            while (iHi < n - 1 && prof[iHi + 1] >= prof[iHi]) iHi++;
+            for (int i = c - 1; i >= 0; i--)
+            {
+                if (prof[i] > prof[iLo] + WalkTolerance(prof[c] - prof[iLo])) break;
+                if (prof[i] <= prof[iLo]) iLo = i;
+            }
+            for (int i = c + 1; i < n; i++)
+            {
+                if (prof[i] < prof[iHi] - WalkTolerance(prof[iHi] - prof[c])) break;
+                if (prof[i] >= prof[iHi]) iHi = i;
+            }
             double lo = prof[iLo], hi = prof[iHi];
             if (!(hi - lo >= MinRise)) return double.NaN;
             double a10 = lo + 0.1 * (hi - lo), a90 = lo + 0.9 * (hi - lo);
@@ -175,6 +199,13 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return double.NaN;
         }
 
+        internal const double WalkToleranceMin = 0.02, WalkToleranceShare = 0.1;
+
+        private static double WalkTolerance(double riseSoFar)
+        {
+            return Math.Max(WalkToleranceMin, WalkToleranceShare * Math.Max(0.0, riseSoFar));
+        }
+
         // the median edge width over the edges (every `every`-th); NaN without one
         internal static double EdgeWidthMedian(float[] img, int w, int h, List<Edge> edges, int every = 1)
         {
@@ -185,6 +216,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (!double.IsNaN(x)) v.Add(x);
             }
             return Percentile(v, 0.5);
+        }
+
+        // D-GF-71 (SAV1-METRIC-CHECK F5): the medians of two pictures over the SAME edges (valid in both), so an edge that blurs below
+        // MinRise in one picture leaves both populations; pairs = the edges valid in both, validX / validY per picture
+        internal static void PairedWidthMedians(float[] x, float[] y, int w, int h, List<Edge> edges, int every, out double medX, out double medY,
+            out int pairs, out int validX, out int validY)
+        {
+            var vx = new List<double>();
+            var vy = new List<double>();
+            validX = validY = 0;
+            for (int i = 0; i < edges.Count; i += Math.Max(1, every))
+            {
+                double a = EdgeWidth(x, w, h, edges[i]), b = EdgeWidth(y, w, h, edges[i]);
+                if (!double.IsNaN(a)) validX++;
+                if (!double.IsNaN(b)) validY++;
+                if (double.IsNaN(a) || double.IsNaN(b)) continue;
+                vx.Add(a);
+                vy.Add(b);
+            }
+            pairs = vx.Count;
+            medX = Percentile(vx, 0.5);
+            medY = Percentile(vy, 0.5);
         }
 
         internal static double Percentile(List<double> v, double q)

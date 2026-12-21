@@ -630,9 +630,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // GPU's own terms.
     internal static class DepthPlanes
     {
+        // D-GF-71 (SAV1-METRIC-CHECK F7): a far / near ratio beyond float makes P22 exactly -1 (b = 0, far = inf, and the composite's
+        // decode inf / inf = NaN lets no scene depth end a ray); b is held at MinB at least (far <= a / MinB, finite). KSP's flight camera
+        // (b ~ 3e-7) is untouched
+        internal const double MinB = 1e-8;
+
         internal static void FromProjection(float p22, float p23, out float near, out float far)
         {
-            double a = -0.5 * p23, b = 0.5 * (-1.0 - p22);
+            double a = -0.5 * p23, b = Math.Max(MinB, 0.5 * (-1.0 - p22));
             near = (float)(a / (1.0 + b));
             far = (float)(a / b);
         }

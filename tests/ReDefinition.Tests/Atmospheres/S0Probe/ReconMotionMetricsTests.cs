@@ -45,15 +45,48 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual(0.0, M.Ghost(r, r, w, h, edges, Right), 1e-12);
             float[] a = Picture(w, h, (x, y) => x >= 32 ? 1f : x >= 28 ? 0.25f : 0f);
             Assert.AreEqual(1.75 / 32.0, M.Ghost(a, r, w, h, edges, Right), 1e-12);
-            // the same trail AHEAD of the edge (motion to the left) is no ghost of this edge's band
-            M.PixelVector left = (int x, int y, out double vx, out double vy) =>
-            {
-                vx = -1.0;
-                vy = 0.0;
-                return true;
-            };
-            float[] ahead = Picture(w, h, (x, y) => x >= 32 ? 1f : 0f);
-            Assert.AreEqual(0.0, M.Ghost(ahead, r, w, h, edges, left), 1e-12);
+            // D-GF-71 (check F6: the old sub-case used A = R): an error AHEAD of the moving edge (x 32..47 at .75 instead of 1) is no ghost
+            // of the trailing band; it shows in the lead row only
+            float[] ahead = Picture(w, h, (x, y) => x >= 32 && x < 48 ? 0.75f : x >= 32 ? 1f : 0f);
+            double own, lead;
+            Assert.AreEqual(0.0, M.Ghost(ahead, r, null, w, h, edges, Right, out own, out lead), 1e-12, "nothing behind the edge");
+            Assert.IsTrue(lead > 0.1, "the lead row sees it: " + lead);
+            Assert.IsTrue(double.IsNaN(own), "no own still: no own row");
+        }
+
+        // D-GF-71 (SAV1-METRIC-CHECK F2 / F3) the reference case: an edge 0 -> .8 moving right, the own still S carries a cloud-interior error
+        // of .015 (ahead of the edge, x >= 32), A = S plus a trailing copy of .025 over the whole 16 px band (~3 % of the contrast .8):
+        // G_own and G_raw read >= .03 (32 x .025 / (2 x 16 x .8) = .03125); the withdrawn trail - lead form would read ~.012 (hidden)
+        [TestMethod]
+        public void ATrailingGhostReadsFullyWithLeadSideErrorPresent()
+        {
+            int w = 64, h = 8;
+            float[] r = Picture(w, h, (x, y) => x >= 32 ? 0.8f : 0f);
+            float[] s = Picture(w, h, (x, y) => x >= 32 ? 0.815f : 0f);
+            float[] a = Picture(w, h, (x, y) => x >= 32 ? 0.815f : x >= 15 ? 0.025f : 0f);
+            List<M.Edge> edges = M.Edges(r, w, h);
+            double own, lead;
+            double raw = M.Ghost(a, r, s, w, h, edges, Right, out own, out lead);
+            Assert.IsTrue(own >= 0.03, "G_own " + own);
+            Assert.AreEqual(0.03125, own, 1e-6);
+            Assert.IsTrue(raw >= 0.03, "G_raw " + raw);
+            Assert.AreEqual(0.015 / 0.8, lead, 1e-6, "the lead band carries the interior error only");
+            Assert.IsTrue(raw - lead < 0.02, "trail - lead would hide two thirds of it: " + (raw - lead));
+        }
+
+        // D-GF-71: the own still's pixel-matched difference from R is no ghost: A = S (no motion error) gives G_own 0 while G_raw counts the
+        // still-state difference (here .02 everywhere, both sides)
+        [TestMethod]
+        public void TheOwnStillsDifferenceIsNoGhost()
+        {
+            int w = 64, h = 8;
+            float[] r = Picture(w, h, (x, y) => x >= 32 ? 0.9f : 0.1f);
+            float[] s = Picture(w, h, (x, y) => (x >= 32 ? 0.9f : 0.1f) + 0.02f);
+            List<M.Edge> edges = M.Edges(r, w, h);
+            double own, lead;
+            double raw = M.Ghost(s, r, s, w, h, edges, Right, out own, out lead);
+            Assert.AreEqual(0.0, own, 1e-9);
+            Assert.AreEqual(0.02 / 0.8, raw, 1e-6, "the still-state difference over the contrast");
         }
 
         // a linear ramp over 10 px: the 10-90 % rise is 8 px at the edges whose +-8 px profile spans the whole ramp (the median)
@@ -69,20 +102,33 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(ws < 1.0, "a step's bilinear rise is below 1 px: " + ws);
         }
 
-        // D-GF-69 metric check 1: a uniform difference of A from R (the reconstruction's still-state error) is no ghost: trail and lead
-        // carry it alike; the rev 2 formula as written (raw) counted it
+        // D-GF-71 (check F4): a .001 noise dip in the shoulder (at ~30 % height) does not end the monotone walk: the 10-90 % rise of
+        // 0 / .24 / .239 / .6 / .8 at x 30..34 is (33.6 - 30.333) px
         [TestMethod]
-        public void AUniformDifferenceIsNoGhost()
+        public void ANoiseDipInTheShoulderKeepsTheWholeRise()
         {
             int w = 64, h = 8;
-            float[] r = Picture(w, h, (x, y) => x >= 32 ? 0.9f : 0.1f);
-            float[] a = Picture(w, h, (x, y) => (x >= 32 ? 0.9f : 0.1f) + 0.02f);
-            List<M.Edge> edges = M.Edges(r, w, h);
-            double raw, lead;
-            double g = M.Ghost(a, r, w, h, edges, Right, out raw, out lead);
-            Assert.AreEqual(0.0, g, 1e-6, "no trail (float pictures)");
-            Assert.AreEqual(0.02 / 0.8, raw, 1e-6, "the uniform error over the contrast");
-            Assert.AreEqual(raw, lead, 1e-6);
+            float[] r = Picture(w, h, (x, y) => x <= 30 ? 0f : x == 31 ? 0.24f : x == 32 ? 0.239f : x == 33 ? 0.6f : 0.8f);
+            double width = M.EdgeWidth(r, w, h, new M.Edge { X = 32, Y = 4, Nx = 1f, Ny = 0f });
+            Assert.AreEqual(33.6 - (30.0 + 0.08 / 0.24), width, 1e-5);
+        }
+
+        // D-GF-71 (check F5): the width medians run over the edges valid in BOTH pictures: an edge flattened below MinRise in A leaves both
+        [TestMethod]
+        public void WidthMediansArePaired()
+        {
+            int w = 64, h = 16;
+            // two edges: row 4 a sharp step at x 32, row 12 a 6 px ramp; A keeps the ramp and loses the step (flat .5)
+            float[] r = Picture(w, h, (x, y) => y < 8 ? (x >= 32 ? 1f : 0f) : Math.Max(0f, Math.Min(1f, (x - 29) / 6f)));
+            float[] a = Picture(w, h, (x, y) => y < 8 ? 0.5f : Math.Max(0f, Math.Min(1f, (x - 29) / 6f)));
+            var edges = new List<M.Edge> { new M.Edge { X = 32, Y = 4, Nx = 1f }, new M.Edge { X = 32, Y = 12, Nx = 1f } };
+            double ma, mr;
+            int pairs, va, vr;
+            M.PairedWidthMedians(a, r, w, h, edges, 1, out ma, out mr, out pairs, out va, out vr);
+            Assert.AreEqual(1, pairs);
+            Assert.AreEqual(1, va);
+            Assert.AreEqual(2, vr);
+            Assert.AreEqual(ma, mr, 1e-9, "the ramp alone in both medians");
         }
 
         // D-GF-69 metric check 2: an edge in textured cloud (the profile high again 8 px behind it) has its rise measured on the monotone

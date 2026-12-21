@@ -301,6 +301,22 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsFalse(FieldHostRenderer.ReconVarianceClip, "V1b off by default");
         }
 
+        // D-GF-71 (SAV1-METRIC-CHECK F7): a projection whose P22 rounded to -1 (far / near beyond float, the player's 1e7 / 0.5) gives a
+        // finite far plane, so the composite's depth decode stays finite; an ordinary projection is unchanged
+        [TestMethod]
+        public void AFarPlaneBeyondFloatStaysFinite()
+        {
+            float near, far;
+            DepthPlanes.FromProjection(-1f, -1f, out near, out far);
+            Assert.IsFalse(float.IsInfinity(far) || float.IsNaN(far), "far " + far);
+            Assert.AreEqual(0.5f, near, 1e-6f);
+            double n = 0.5, f = 1e6;
+            DepthPlanes.FromProjection((float)(-(f + n) / (f - n)), (float)(-2.0 * f * n / (f - n)), out near, out far);
+            Assert.AreEqual(n, near, 1e-3);
+            // the float P22 carries the far plane to ~5 % at f / n 2e6 (the effective plane the GPU decodes with, by design)
+            Assert.AreEqual(f, far, 0.1 * f);
+        }
+
         // SAV-1 item 0 (a): the sidecar's numeric rows (object "numbers"): every metric once with its last value, NaN as null
         [TestMethod]
         public void TheSidecarCarriesTheNumericRows()
