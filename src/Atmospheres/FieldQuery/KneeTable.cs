@@ -141,12 +141,16 @@ namespace ReDefinition.Atmospheres.FieldQuery
         // 0.02425 breakpoint were checked against two independent listings (stackedboxes.org 2017; Debian imms ltqnorm.h, author line
         // P. J. Acklam) and numerically against scipy norm.ppf over [1e-9, 1 - 1e-9]: max relative error 1.13e-9 (P04-CHECK fix round 2).
         // TheGaussianKneeTableMatchesTheClosedForm compares the table built from them with the closed form.
+        // LOAD PATH (k20l 222945: the field build allocated ~3.7 GB, the KSC's collections): the coefficients once, not four arrays per call
+        // (FootprintField.NormalScores calls this 4.2 M times per channel: 1.14 GB each); the same constants in the same order, the same bits
+        private static readonly double[] InvA = { -3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00 };
+        private static readonly double[] InvB = { -5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01 };
+        private static readonly double[] InvC = { -7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00 };
+        private static readonly double[] InvD = { 7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00 };
+
         internal static double InverseNormal(double p)
         {
-            double[] a = { -3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00 };
-            double[] b = { -5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01 };
-            double[] c = { -7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00 };
-            double[] d = { 7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00 };
+            double[] a = InvA, b = InvB, c = InvC, d = InvD;
             const double pl = 0.02425;
             double q, r;
             if (p < pl)

@@ -16,8 +16,26 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
     // frames of the weather's motion (PaceSpanS, from the UT's step per frame), a bake is started only for a front at least that far past
     // the newer one (CanStart: a source behind the UT is not taken in short steps), and the shown UT moves by at most MaxFrameW of the span
     // per frame (a hitch frame becomes lag the catch-up takes back, not a step).
+    // LOAD PATH (D-GF-105 "einblenden"; LOAD-PATH-DESIGN 2): with FadeS > 0 (the feed's FieldFadeS) a swap that would jump - the first
+    // front, a cut, a forced rebake (the tier -> generator upgrade, a force, the terrain bound) - is a FADE: the front is shown as it lands
+    // (ShownUt = OlderUt = NewerUt = its UT, as the jump), but the shown pair's weight W runs from 0 (the front shown before, or clear sky
+    // when there was none: FadeFromClear) to 1 over FadeS of real time (Frame's realS; at most MaxFrameW per frame). No bake starts and no
+    // swap happens while it runs; the feed ends it (EndFade) once the pair was mixed at 1. FadeS 0 keeps the jump (the clock's tests).
     internal sealed class FieldChainClock
     {
+        // [CLAUDE] LOAD PATH: the field's one fade length (the chart re-anchor's cross-fade, FieldHostRenderer.FadeSeconds, D-GF-2 revised)
+        internal const double FieldFadeS = 1.5;
+        // this clock's fade length (s real; 0: jumps)
+        internal readonly double FadeS;
+        // a fade runs; it started from clear sky (no front before); its weight 0..1; fades started; the largest weight step of a fade frame
+        internal bool Fading { get; private set; }
+        internal bool FadeFromClear { get; private set; }
+        internal double FadeW { get; private set; }
+        internal int Fades { get; private set; }
+        internal double FadeMaxStepW { get; private set; }
+        // the real seconds of the last finished fade (NaN before) and of the one running
+        internal double LastFadeRealS { get; private set; } = double.NaN;
+        private double fadeRealS;
         // [CLAUDE] the shortest window in frames of the weather's motion: D-GF-31's row counts the span at the catch-up speed, so it reads
         // >= 40 / CatchUp = 26.7 frames (bar 20)
         internal const double MinWindowFrames = 40.0;
@@ -48,10 +66,12 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal double MaxStepW { get; private set; }
         internal double WindowS { get; private set; } = double.NaN;
 
-        internal FieldChainClock(double minWindowS)
+        internal FieldChainClock(double minWindowS, double fadeS = 0.0)
         {
             if (!(minWindowS > 0.0)) throw new ArgumentOutOfRangeException("minWindowS");
+            if (!(fadeS >= 0.0)) throw new ArgumentOutOfRangeException("fadeS");
             MinWindowS = minWindowS;
+            FadeS = fadeS;
         }
 
         internal double W
@@ -59,6 +79,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             get
             {
                 if (!HasFront) return double.NaN;
+                if (Fading) return FadeW;
                 double span = NewerUt - OlderUt;
                 return span > 0.0 ? Math.Max(0.0, Math.Min(1.0, (ShownUt - OlderUt) / span)) : 1.0;
             }
@@ -94,6 +115,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // whether a bake for UT t may start: the first front and a jump always; else t at least PaceSpanS past the newer front
         internal bool CanStart(double t)
         {
+            if (Fading) return false;
             if (!HasFront || ForceNext) return true;
             return t > NewerUt && t - NewerUt >= 0.999 * PaceSpanS;
         }
@@ -101,8 +123,16 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // One frame at weather UT ut; d the bake's expected time (s game). Moves ShownUt. A CUT - the UT going back (a revert) or forward by
         // more than MaxStepWindows windows in one frame (a time skip) - makes the next swap a jump; true: the bake in progress is for
         // another time and is dropped. A lag is no cut: the shown UT catches up (a source behind the UT, the warp tier's, lags on purpose).
-        internal bool Frame(double ut, double d)
+        // LOAD PATH: realS the frame's real seconds (a running fade moves by realS / FadeS, at most MaxFrameW)
+        internal bool Frame(double ut, double d, double realS = 0.0)
         {
+            if (Fading)
+            {
+                double fs = Math.Min(Math.Max(0.0, realS) / FadeS, MaxFrameW), w0f = FadeW;
+                FadeW = Math.Min(1.0, FadeW + fs);
+                FadeMaxStepW = Math.Max(FadeMaxStepW, FadeW - w0f);
+                fadeRealS += Math.Max(0.0, realS);
+            }
             double step = double.IsNaN(lastUt) ? 0.0 : ut - lastUt;
             lastUt = ut;
             if (step < 0.0 || step > MaxStepWindows * Window(d))
@@ -129,6 +159,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal bool WantsBake(double ut, double d, out double target)
         {
             target = double.NaN;
+            if (Fading) return false;
             if (!HasFront || ForceNext)
             {
                 target = ut + d * Margin;
@@ -143,6 +174,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // Whether a finished bake at UT t may become the newer front now
         internal bool CanSwap(double t)
         {
+            if (Fading) return false;
             if (!HasFront || ForceNext) return true;
             return ShownUt >= NewerUt && t > NewerUt;
         }
@@ -153,6 +185,15 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             if (!HasFront || ForceNext)
             {
                 if (HasFront) Jumps++;
+                // LOAD PATH: a fade from the front shown before (or from clear sky without one) instead of the jump
+                if (FadeS > 0.0)
+                {
+                    Fading = true;
+                    FadeFromClear = !HasFront;
+                    FadeW = 0.0;
+                    fadeRealS = 0.0;
+                    Fades++;
+                }
                 // shown as it lands (a front ahead of the weather UT waits there until the UT reaches it)
                 OlderUt = NewerUt = ShownUt = t;
                 HasFront = true;
@@ -170,6 +211,15 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the keyframes' content changed at the same UTs (a force) or the body was rebound: the next bake is shown as it lands
         internal void Force() { ForceNext = true; }
 
+        // LOAD PATH: the feed ends a fade whose weight reached 1 once the pair was mixed there (the shown pair is the newer front exactly)
+        internal void EndFade()
+        {
+            if (!Fading || FadeW < 1.0) return;
+            Fading = false;
+            FadeFromClear = false;
+            LastFadeRealS = fadeRealS;
+        }
+
         // the shortest span between two fronts mixed (s game) since ResetRows: the cross-fade's length (D-GF-31)
         internal double MinSpanS { get; private set; } = double.PositiveInfinity;
 
@@ -177,6 +227,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         {
             MaxStepW = 0.0;
             MinSpanS = double.PositiveInfinity;
+            FadeMaxStepW = 0.0;
         }
     }
 
@@ -189,7 +240,14 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             return w <= 0f ? older : (w >= 1f ? newer : older + (newer - older) * w);
         }
 
-        internal static FieldChainRead Mix(FieldChainRead older, FieldChainRead newer, float w)
+        // LOAD PATH: the fade from clear sky (kernel ChainMix with _MixW.y 1): the older front read as zero. Cover and the premultiplied
+        // height scale alike, so a texel's height (height / cover) is the newer front's at every w
+        internal static float Texel(float older, float newer, float w, bool fromClear)
+        {
+            return Texel(fromClear ? 0f : older, newer, w);
+        }
+
+        internal static FieldChainRead Mix(FieldChainRead older, FieldChainRead newer, float w, bool fromClear = false)
         {
             if (older == null || newer == null) throw new ArgumentNullException(older == null ? "older" : "newer");
             if (older.N != newer.N) throw new ArgumentException("the fronts have another N");
@@ -197,17 +255,17 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             var height = new ushort[older.Levels][];
             for (int l = 0; l < older.Levels; l++)
             {
-                cover[l] = Level(older.Cover[l], newer.Cover[l], w);
-                height[l] = Level(older.Height[l], newer.Height[l], w);
+                cover[l] = Level(older.Cover[l], newer.Cover[l], w, fromClear);
+                height[l] = Level(older.Height[l], newer.Height[l], w, fromClear);
             }
             return FieldChainRead.FromTexels(older.N, cover, height);
         }
 
-        private static ushort[] Level(ushort[] o, ushort[] n, float w)
+        private static ushort[] Level(ushort[] o, ushort[] n, float w, bool fromClear)
         {
             var r = new ushort[o.Length];
             for (int k = 0; k < r.Length; k++)
-                r[k] = FieldQuery.HalfPrecision.ToBits(Texel(FieldQuery.HalfPrecision.FromBits(o[k]), FieldQuery.HalfPrecision.FromBits(n[k]), w));
+                r[k] = FieldQuery.HalfPrecision.ToBits(Texel(FieldQuery.HalfPrecision.FromBits(o[k]), FieldQuery.HalfPrecision.FromBits(n[k]), w, fromClear));
             return r;
         }
     }

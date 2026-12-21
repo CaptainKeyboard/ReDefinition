@@ -132,7 +132,11 @@ namespace ReDefinition.Atmospheres.Regime
             set { Regime.Forces = value; }
         }
 
-        // a cut (I12 Cut): nothing crosses it
+        // LOAD PATH rows: cuts whose keyframes were kept (RdfKeyframePlan.KeepsAcrossCut) and dropped
+        internal int CutsKept { get; private set; }
+        internal int CutsDropped { get; private set; }
+
+        // a force or a test's cold restart: nothing of the built keyframes stays
         internal void Reset()
         {
             Plan.Reset();
@@ -203,12 +207,21 @@ namespace ReDefinition.Atmospheres.Regime
         {
             LastDispatch = 0;
             StepsLastFrame = 0;
+            // LOAD PATH (RdfKeyframePlan.KeepsAcrossCut): a cut that keeps the content and the bracket keeps every keyframe and the work on
+            // them (the KSC pre-warm's keyframes survive the scene switch into the flight); any other cut drops everything as before
+            bool keep = false;
             if (t.Cut != CutReason.None)
             {
-                Rdf.Reset();
-                Regime.Sequence.Reset();
+                keep = Plan.KeepsAcrossCut(t);
+                if (keep) CutsKept++;
+                else
+                {
+                    CutsDropped++;
+                    Rdf.Reset();
+                    Regime.Sequence.Reset();
+                }
             }
-            w = Plan.Update(t);
+            w = Plan.Update(t, keep);
             if (!w.Any) return false;
             // the keyframe's alive cell list, asked for ahead of the regime pass (built on the cell worker while the RDF runs)
             if (!(cellRequested == w.KeyUt) && !(cellFrame != null && cellFrame.Ut == w.KeyUt))

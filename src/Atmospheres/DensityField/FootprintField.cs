@@ -703,12 +703,27 @@ namespace ReDefinition.Atmospheres.DensityField
 
         // ---------------------------------------------------------------- FFT (own radix-2; inverse, unnormalised: the field is ranked)
 
+        // LOAD PATH (k20l 222945): each pool thread's row buffers kept (2 x n doubles), not two new arrays per row and column (128 MB per
+        // 2048^2 transform); every row is copied in whole before its transform, so the results are the same bits
+        [ThreadStatic] private static double[] fftRe, fftIm;
+
+        private static void Scratch(int n, out double[] r, out double[] i2)
+        {
+            if (fftRe == null || fftRe.Length != n)
+            {
+                fftRe = new double[n];
+                fftIm = new double[n];
+            }
+            r = fftRe;
+            i2 = fftIm;
+        }
+
         private static void Fft2(double[] re, double[] im, int n)
         {
             FieldParallel.For(0, n, row =>
             {
-                var r = new double[n];
-                var i2 = new double[n];
+                double[] r, i2;
+                Scratch(n, out r, out i2);
                 Array.Copy(re, row * n, r, 0, n);
                 Array.Copy(im, row * n, i2, 0, n);
                 Fft(r, i2);
@@ -717,8 +732,8 @@ namespace ReDefinition.Atmospheres.DensityField
             });
             FieldParallel.For(0, n, col =>
             {
-                var r = new double[n];
-                var i2 = new double[n];
+                double[] r, i2;
+                Scratch(n, out r, out i2);
                 for (int row = 0; row < n; row++)
                 {
                     r[row] = re[row * n + col];

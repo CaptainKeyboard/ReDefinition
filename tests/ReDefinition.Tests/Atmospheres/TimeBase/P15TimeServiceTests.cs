@@ -463,6 +463,31 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.AreEqual(1, k.Cuts(from), "a source switch and a jump in the same frame: one cut");
             Assert.AreEqual(CutReason.SourceChanged, k.Records[from].Cut);
             Assert.AreEqual(k.Records[from].CutCounter, k.Records[from - 1].CutCounter + 1, "CutCounter counts cuts");
+            Assert.IsTrue(k.Records[from].ContentChanged, "a source switch changes the content");
+        }
+
+        // LOAD PATH check F3: a load that also changes the seed is ONE GameLoaded cut (the more specific reason wins) that still says its
+        // content changed, so the generator's keep rule (RdfKeyframePlan.KeepsAcrossCut) cannot keep old-content keyframes behind it
+        [TestMethod]
+        public void AContentChangeRaisedWithAGameLoadIsKeptBesideTheWinningReason()
+        {
+            KspClock k = Running();
+            int from = k.Records.Count;
+            k.Core.GameStateLoaded(k.Real);
+            k.Core.RaiseCut(CutReason.SeedChanged);
+            k.Frames(150);
+            Assert.AreEqual(1, k.Cuts(from), "one cut");
+            TimeRecord cut = default(TimeRecord);
+            for (int i = from; i < k.Records.Count; i++)
+                if (k.Records[i].Cut != CutReason.None) cut = k.Records[i];
+            Assert.AreEqual(CutReason.GameLoaded, cut.Cut);
+            Assert.IsTrue(cut.ContentChanged);
+            // a plain load: no content change, and the flag does not stay for the next cut
+            from = k.Records.Count;
+            k.Core.GameStateLoaded(k.Real);
+            k.Frames(150);
+            for (int i = from; i < k.Records.Count; i++)
+                if (k.Records[i].Cut != CutReason.None) Assert.IsFalse(k.Records[i].ContentChanged);
         }
 
         [TestMethod]

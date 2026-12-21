@@ -77,6 +77,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal long MixesSkipped { get; private set; }
         private long mixedSwaps = -1;
         private int mixedOlder = -1, mixedNewer = -1;
+        private bool mixedClear;
         internal bool Ready { get { return newer >= 0; } }
         internal bool Baking { get { return bakeSlice >= 0; } }
         // a finished bake waits for Swap; its weather UT
@@ -439,14 +440,71 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Swaps++;
         }
 
+        // LOAD PATH (check F4): the finished bake becomes the newer front and the OLDER set takes a copy of the shown pair - the mix on
+        // screen - so a fade starts exactly from what is shown (not from the shown newer front, which differs at w < 1). The older set of
+        // the last pair is the one freed by the rotation, so no set is added. When older = newer (after a jump or a fade's end) the shown
+        // pair is the newer front and the plain rotation does it. Returns the copied bytes (the caller books them).
+        // Residual: the newer front's lift covers the bake and the shown newer front; the copied mix may hold the last older front's clouds
+        // above it where they were higher (fading out within the fade)
+        internal long SwapFromShown()
+        {
+            if (!Done) throw new InvalidOperationException("no finished bake");
+            if (newer < 0 || older == newer)
+            {
+                Swap(false);
+                return 0L;
+            }
+            int keep = older;
+            Graphics.CopyTexture(coverShown, cover[keep]);
+            Graphics.CopyTexture(heightShown, height[keep]);
+            double shownUt = OlderUt + (FrontUt - OlderUt) * (double.IsNaN(MixW) ? 1.0 : MixW);
+            older = keep;
+            newer = back;
+            LiftMaxM = doneLiftMax;
+            SpreadMaxM = doneSpreadMax;
+            OlderUt = shownUt;
+            FrontUt = bakeUt;
+            FrontAlpha = bakeBlend.x;
+            NewerBufferA = doneA;
+            NewerBufferB = doneB;
+            NewerKeyA = doneTa;
+            NewerKeyB = doneTb;
+            NewerBlend = bakeBlend;
+            NewerSourceN = bakeN;
+            doneA = doneB = null;
+            Done = false;
+            Swaps++;
+            return ShownBytes;
+        }
+
+        // the shown pair's two RGBAHalf arrays with their mips (the copy of SwapFromShown)
+        internal long ShownBytes { get { return 2L * 6 * Size * Size * 8 * 4 / 3; } }
+
+        // LOAD PATH: a fade's end (FieldChainClock.EndFade): the older front becomes the newer one (the jump's state, older = newer), so the
+        // next bake may take the freed set. When the last mix was the newer front exactly (w 1, not from clear) the shown pair stays as it is
+        internal void Collapse()
+        {
+            if (newer < 0) return;
+            bool exact = MixW >= 1.0 && mixedNewer == newer && mixedSwaps == Swaps;
+            older = newer;
+            OlderUt = FrontUt;
+            if (exact)
+            {
+                mixedOlder = older;
+                mixedClear = false;
+            }
+        }
+
         // D-GF-28: the shown pair at weight w between the fronts (every level; one dispatch per level, the six faces in z). D-GF-33: skipped
         // while the fronts are the last mix's and w moved less than minStepW from the last mixed w (the caller's step: a fixed share of a
         // texel of pattern motion, so at 1x the mix runs every few seconds, under warp every frame); the ends 0 and 1 are always mixed exactly.
-        internal void Mix(double w, double minStepW = 0.0)
+        // LOAD PATH: fromClear reads the older front as zero (the fade from clear sky, FieldChainMix.Texel fromClear)
+        internal void Mix(double w, double minStepW = 0.0, bool fromClear = false)
         {
             if (newer < 0) return;
             bool atEnd = (w <= 0.0 || w >= 1.0) && w != MixW;
-            if (mixedSwaps == Swaps && mixedOlder == older && mixedNewer == newer && !double.IsNaN(MixW) && !atEnd && Math.Abs(w - MixW) < minStepW)
+            if (mixedSwaps == Swaps && mixedOlder == older && mixedNewer == newer && mixedClear == fromClear && !double.IsNaN(MixW) && !atEnd
+                && Math.Abs(w - MixW) < minStepW)
             {
                 MixesSkipped++;
                 return;
@@ -454,12 +512,13 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             mixedSwaps = Swaps;
             mixedOlder = older;
             mixedNewer = newer;
+            mixedClear = fromClear;
             Mixes++;
             MixW = w;
             mixCb.Clear();
             Action<CommandBuffer, bool> mark = MixMark;
             if (mark != null) mark(mixCb, false);
-            mixCb.SetComputeVectorParam(cs, IdMixW, new Vector4((float)w, 0f, 0f, 0f));
+            mixCb.SetComputeVectorParam(cs, IdMixW, new Vector4((float)w, fromClear ? 1f : 0f, 0f, 0f));
             mixCb.SetComputeTextureParam(cs, mixKernel, IdMixCoverO, cover[older]);
             mixCb.SetComputeTextureParam(cs, mixKernel, IdMixHeightO, height[older]);
             mixCb.SetComputeTextureParam(cs, mixKernel, IdMixCoverN, cover[newer]);
