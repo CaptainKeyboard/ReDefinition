@@ -1267,6 +1267,14 @@ namespace ReDefinition.Atmospheres
             {
                 Say("the clean-up at the end failed (" + e.GetType().Name + " " + e.Message + ")");
             }
+            try
+            {
+                ReleasePositionCopies();
+            }
+            catch (Exception e)
+            {
+                Say("the clean-up at the end failed (" + e.GetType().Name + " " + e.Message + ")");
+            }
             Emit("S0.cells.left_out", leftOut.Count);
             EmitText("S0.cells.left_out_list", string.Join(", ", leftOut.ToArray()));
             Emit("S0.cells.errors", cellErrors.Count);
