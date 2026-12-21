@@ -208,7 +208,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             Assert.IsTrue(CycloneTemplates.HighBandTopFloor > DynamicsReferenceTable.Earth.WHeightRefM(2) / DynamicsReferenceTable.Earth.TroposphereE,
                 "the floor lies above z_H");
             Assert.AreEqual(1.0, CycloneTemplates.PostFrontalRidgeShare, 0.0, "the product keeps the post-frontal ridge (fallback only by REDEF_GEN1_RIDGE_FALLBACK)");
-            Assert.AreEqual((float)CycloneTemplates.PostFrontalRidgeShare, SkeletonPack.Body(Kerbin().Body)[28], 0f, "ridge share in the body constants");
+            Assert.AreEqual((float)CycloneTemplates.PostFrontalRidgeShare, RdfPack.Body(Kerbin().Body)[28], 0f, "ridge share in the body constants");
             Assert.AreEqual(RdfPackLayout.SubRFloat, def("RDF_SubRFloat"), 0.0, "R_j header float");
             // GENERATOR-DESIGN 5.1 (C), rev 7: the template's own compensation in its floats 40-41 (the 0.6 mask guard is gone)
             Assert.AreEqual(RdfPackLayout.CompFloat, def("RDF_CompFloat"), 0.0, "compensation template float");

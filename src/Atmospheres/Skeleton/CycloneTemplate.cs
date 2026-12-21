@@ -574,7 +574,7 @@ namespace ReDefinition.Atmospheres.Skeleton
         // TEST-ONLY SWITCH: the raster fallback of GENERATOR-DESIGN 5.1 (D) ("if G-TEST-C finds raster > 1.99 ms with the fourth bump, the line
         // trough REPLACES the post-frontal ridge"). 1 = the product (ridge kept), 0 = the fallback (no ridge bump; same bump count as before
         // item 1). Set only by the environment variable REDEF_GEN1_RIDGE_FALLBACK=1 of a measurement process (GenLookExplore, P18 / P20 tests,
-        // the WeatherPlayer's gen-gpu-parity); never by the game. The GPU twins read it from the body constants (SkeletonPack.Body c[28]).
+        // the WeatherPlayer's gen-gpu-parity); never by the game. The GPU twins read it from the body constants (RdfPack.Body c[28]).
         internal static readonly double PostFrontalRidgeShare =
             Environment.GetEnvironmentVariable("REDEF_GEN1_RIDGE_FALLBACK") == "1" ? 0.0 : 1.0;
 
