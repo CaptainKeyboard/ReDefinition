@@ -354,16 +354,19 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             // the raster: at the lowest pose's B nothing is dispatched (deferred, the frame ends), in the next frame with room the step goes
             var core = new RdfGridHostCore(new RdfGridSequencer(sch), P19RdfTests.Kerbin(), null);
             var w = new RdfSliceWork { Any = true, Buffer = 0, KeyUt = 3e8, Count = 1 };
+            // joint1 (A3 H5): the raster's first step uploads its pack, booked with it (RdfGridHostCore.StepMs)
+            double upload = RdfGridHostCore.UploadMs(new RdfGridStep { Kind = RdfGridStepKind.Raster, Count = 1, UploadPack = true });
+            Console.WriteLine("raster pack upload " + upload.ToString("0.0000") + " ms");
             RdfGridStep held = core.Next(w, 0.13);
-            bool fits = raster <= 0.13;
+            bool fits = raster + upload <= 0.13;
             Assert.AreEqual(!fits, core.Deferred, "a raster step above the frame's room waits, one inside it goes");
             if (!fits) Assert.AreEqual(RdfGridStepKind.None, held.Kind, "nothing dispatched over the cap");
-            else Assert.IsTrue(core.Sequencer.EstimateMs(held) <= 0.13 + 1e-12);
+            else Assert.IsTrue(core.StepMs(held) <= 0.13 + 1e-12);
             if (fits) core.Dispatched(held);
             RdfGridStep next = core.Next(w, 0.5);
             Assert.IsFalse(core.Deferred);
             Assert.AreEqual(RdfGridStepKind.Raster, next.Kind, "the next frame with room takes it");
-            Assert.IsTrue(core.Sequencer.EstimateMs(next) <= 0.5 + 1e-12);
+            Assert.IsTrue(core.StepMs(next) <= 0.5 + 1e-12);
             foreach (double ms in new[] { init, up, regime })
             {
                 Assert.IsTrue(ms <= 0.25 * 0.5 + 1e-12, ms + " ms > B / 4 at B 0.5");
@@ -518,7 +521,8 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
                 if (core.Deferred)
                 {
                     deferred++;
-                    Assert.IsTrue(cap < RdfGridSequencer.RasterStepMs(1));
+                    // joint1 (A3 H5): a step that uploads its pack needs room for the upload too (RdfGridHostCore.StepMs)
+                    Assert.IsTrue(cap < RdfGridSequencer.RasterStepMs(1) + RdfGridHostCore.UploadMs(new RdfGridStep { Kind = RdfGridStepKind.Raster, UploadPack = true }));
                     continue;
                 }
                 Assert.AreEqual(RdfGridStepKind.Raster, s.Kind);
@@ -526,6 +530,7 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
                 if (s.RasterIndex != index) break;
                 Assert.AreEqual(next, s.First, "the cursor: no gap, no double");
                 Assert.IsTrue(core.Sequencer.EstimateMs(s) <= Math.Min(cap, RdfGridSequencer.DispatchBarMs) + 1e-12);
+                Assert.IsTrue(core.StepMs(s) <= cap + 1e-12, "the step with its upload fits the cap");
                 next = s.First + s.Count;
                 steps++;
                 core.Dispatched(s);

@@ -90,6 +90,13 @@ namespace ReDefinition.Atmospheres.Moisture
             Sequencer.RasterStepMaxMs = maxMs;
             if (Sequencer.Complete) return none;
             RdfGridStep s = Sequencer.Next(packReady);
+            // joint1 (D-GF-97 with A3 H5): a step that uploads its pack is cut to what maxMs leaves after the upload, else a step cut to the
+            // full maxMs would be deferred on its upload every time (Next is idempotent until Dispatched: asked again with the smaller cap)
+            if (s.Kind == RdfGridStepKind.Raster && s.UploadPack && StepMs(s) > maxMs)
+            {
+                Sequencer.RasterStepMaxMs = maxMs - UploadMs(s);
+                s = Sequencer.Next(packReady);
+            }
             if (s.Kind != RdfGridStepKind.None && s.Kind != RdfGridStepKind.WaitPack && StepMs(s) > maxMs)
             {
                 Deferred = true;
