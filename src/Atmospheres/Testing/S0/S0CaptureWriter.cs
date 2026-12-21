@@ -40,7 +40,7 @@ namespace ReDefinition.Atmospheres
         private FieldHostRenderer.State state;
         private readonly List<S0CaptureFrame> frames = new List<S0CaptureFrame>();
         private readonly List<RenderTexture> owned = new List<RenderTexture>();
-        private RenderTexture histColour, histDist, vol0, vol1, sceneColour, sceneDepth, firstDepth, outColour, outCloud, outDist, outMerged;
+        private RenderTexture histColour, histDist, vol0, vol1, frame0, frame1, sceneColour, sceneDepth, firstDepth, outColour, outCloud, outDist, outMerged;
         private int width, height;
 
         internal string Failure { get; private set; }
@@ -133,6 +133,11 @@ namespace ReDefinition.Atmospheres
                 cmd.CopyTexture(r.HistoryDistance, histDist);
                 cmd.CopyTexture(r.Volume(0), vol0);
                 cmd.CopyTexture(r.Volume(1), vol1);
+                // GF-BLOCKS (D-GF-51): the volumes' column frames
+                frame0 = Like(r.FrameVolume(0), "S0 capture light frame 0");
+                frame1 = Like(r.FrameVolume(1), "S0 capture light frame 1");
+                cmd.CopyTexture(r.FrameVolume(0), frame0);
+                cmd.CopyTexture(r.FrameVolume(1), frame1);
                 firstDepth = New(RenderTextureFormat.RFloat, "S0 capture first depth");
                 phase = Phase.Recording;
             }
@@ -240,6 +245,8 @@ namespace ReDefinition.Atmospheres
                 c.WriteRaw(folder, S0Capture.HistoryDistance, histDist.graphicsFormat.ToString(), width, height, 1, Raw(histDist));
                 c.WriteRaw(folder, S0Capture.Volume0, vol0.graphicsFormat.ToString(), vol0.width, vol0.height, vol0.volumeDepth, Raw(vol0));
                 c.WriteRaw(folder, S0Capture.Volume1, vol1.graphicsFormat.ToString(), vol1.width, vol1.height, vol1.volumeDepth, Raw(vol1));
+                c.WriteRaw(folder, S0Capture.Frame0, frame0.graphicsFormat.ToString(), frame0.width, frame0.height, frame0.volumeDepth, Raw(frame0));
+                c.WriteRaw(folder, S0Capture.Frame1, frame1.graphicsFormat.ToString(), frame1.width, frame1.height, frame1.volumeDepth, Raw(frame1));
                 c.WriteImage(folder, S0Capture.SceneColour, width, height, 4, Floats(sceneColour, TextureFormat.RGBAFloat));
                 float[] depth = Floats(sceneDepth, TextureFormat.RFloat), first = Floats(firstDepth, TextureFormat.RFloat);
                 c.WriteImage(folder, S0Capture.SceneDepth, width, height, 1, depth);

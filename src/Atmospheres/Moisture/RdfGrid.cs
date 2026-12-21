@@ -260,8 +260,8 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // THE NODE ARRIVAL TABLE: (lat, lon) rad per node, double rounded to float (the GPU's _RdfArrival in the trace; the float twin starts
         // from the same values)
-        // D-GF-41 (the remaining start frame): the nodes' table (532 512 nodes, a gnomonic split and two arcs each) is built once on a pool
-        // thread - PrewarmNodeArrivalTable at the host's worker start - and shared read-only (4.3 MB); before, every generator start built
+        // D-GF-41 (the remaining start frame): the nodes' table (NodeCount 177 504 nodes, a gnomonic split and two arcs each) is built once on a
+        // pool thread - PrewarmNodeArrivalTable at the host's worker start - and shared read-only (1.4 MB); before, every generator start built
         // it on the main thread
         private static readonly object nodeTableGate = new object();
         private static System.Threading.Tasks.Task<float[]> nodeTable;

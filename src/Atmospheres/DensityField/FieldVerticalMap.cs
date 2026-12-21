@@ -395,37 +395,61 @@ namespace ReDefinition.Atmospheres.DensityField.Terrain
         [ThreadStatic] private static float[] frameBuf;
         [ThreadStatic] private static float[] coverBuf;
 
-        internal float FrameZ(float x, float y, float zReal)
+        // GF-BLOCKS (D-GF-51): footM the frame's footprint (m) on the chains (twin CloudDensityField.cginc FieldFrameAtFoot): 0 the level-0
+        // read; the light volume's cascade c lays its columns in the frame at its fill footprint (FieldLightVolume.FillFootM) and stores that
+        // frame per column (FieldLightVolume.ColumnFrame). Without the chain (the map's own frame) footM has no effect.
+        internal float FrameZ(float x, float y, float zReal, float footM = 0f)
+        {
+            float h, d, off;
+            Frame(x, y, footM, out h, out d, out off);
+            return FrameZOf(h, d, off, zReal);
+        }
+
+        // The frame at (x, y) and footprint footM as its three numbers (h_eff, Delta, the frame offset; twin FsFrame of FieldFrameAtFoot).
+        internal void Frame(float x, float y, float footM, out float hEff, out float dReal, out float off)
         {
             float[] s = frameBuf ?? (frameBuf = new float[Channels]);
             float[] c = coverBuf ?? (coverBuf = new float[4]);
-            SampleFrame(x, y, s);
-            return TerrainTransform.Inverse(zReal, s[ChH], s[ChD], BlendDepthM) - FrameOffsetOf(x, y, s, c);
+            SampleFrame(x, y, s, footM);
+            hEff = s[ChH];
+            dReal = s[ChD];
+            off = FrameOffsetOf(x, y, s, c, footM);
         }
 
-        // the frame's terrain: GPF-1 item 4 the terrain chain at level 0 with the chain (twin FieldFrameAt), else this map's
-        private void SampleFrame(float x, float y, float[] s)
+        // z_v of the real height z in the frame (h_eff, Delta, off) (twin FieldFrameZOf), and back (twin FieldRealZOf)
+        internal float FrameZOf(float hEff, float dReal, float off, float zReal)
+        {
+            return TerrainTransform.Inverse(zReal, hEff, dReal, BlendDepthM) - off;
+        }
+
+        internal float RealZOf(float hEff, float dReal, float off, float zFrame)
+        {
+            return TerrainTransform.Forward(zFrame + off, hEff, dReal, BlendDepthM);
+        }
+
+        // the frame's terrain: GPF-1 item 4 the terrain chain at footprint footM with the chain (twin FieldFrameAtFoot), else this map's
+        private void SampleFrame(float x, float y, float[] s, float footM)
         {
             Sample(x, y, s);
-            if (Weather != null && Weather.Ground != null) Weather.Ground.Sample(Weather, x, y, 0f, out s[ChH], out s[ChD]);
+            if (Weather != null && Weather.Ground != null) Weather.Ground.Sample(Weather, x, y, footM, out s[ChH], out s[ChD]);
         }
 
-        internal float RealZ(float x, float y, float zFrame)
+        internal float RealZ(float x, float y, float zFrame, float footM = 0f)
         {
-            float[] s = frameBuf ?? (frameBuf = new float[Channels]);
-            float[] c = coverBuf ?? (coverBuf = new float[4]);
-            SampleFrame(x, y, s);
-            return TerrainTransform.Forward(zFrame + FrameOffsetOf(x, y, s, c), s[ChH], s[ChD], BlendDepthM);
+            float h, d, off;
+            Frame(x, y, footM, out h, out d, out off);
+            return RealZOf(h, d, off, zFrame);
         }
 
         // GPF-1 THE WEATHER SOURCE OF THE FRAME (DensityFieldSlice.SetWeather; twin CloudDensityField.cginc FieldFrameZ / FieldRealZ): with
-        // the chain the covers and deltas are its level-0 read (FieldWeather(xy, 0)); null: this map's deltas and the Covers map.
+        // the chain the covers and deltas are its read at the frame's footprint (FieldWeather(xy, footM)); null: this map's deltas and the
+        // Covers map.
         internal Chain.FieldChainRead Weather;
 
-        private float FrameOffsetOf(float x, float y, float[] s, float[] c)
+        private float FrameOffsetOf(float x, float y, float[] s, float[] c, float footM)
         {
             if (Weather == null) return FrameOffset(x, y, s, c);
-            Weather.Sample(x, y, 0f, c);
+            Weather.Sample(x, y, footM, c);
             float sum = c[0] + c[1];
             return sum > 0f ? (c[0] * c[2] + c[1] * c[3]) / sum : c[2];
         }

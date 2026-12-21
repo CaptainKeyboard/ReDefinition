@@ -296,6 +296,7 @@ void MarchQueueBody(uint3 gid, uint gi)
 }
 
 RWTexture3D<float4> _FsLvOut;   // the cascaded light volume as the fill writes it (the same texture as _FsLv)
+RWTexture3D<float4> _FsLvFrameOut;   // GF-BLOCKS: the columns' frames as the fill writes them (the same texture as _FsLvFrame)
 
 // The cascaded light volume's fill (CloudFieldLight.cginc): thread (i, j, z) with z = c s_f + s fills voxel (i, j) of slice
 // (_FsLvOrigin[c].w + s) mod slices of cascade c (s_f = _FsLvFill.y slices per frame; FS9 (5a): _FsLvOrigin[c].w = this frame's first
@@ -313,13 +314,36 @@ void FieldLightFillBody(uint3 id)
     float vox = o.z;
     float dz = (_FsLvZ.y - _FsLvZ.x) / nz;
     float3 p = float3(o.xy + (float2(id.xy) + 0.5) * vox, 0.0);
-    // S0 P17: the slice's real height above the voxel (the volume's frame, FieldRealZ; twin FieldLightVolume.VoxelCentre)
-    // GPF-1: the column's frame once (one chain read), shared with the fill's paths up and down
-    FsFrame fr = FieldFrameAt(p.xy);
-    p.z = FieldRealZOf(fr, _FsLvZ.x + (k + 0.5) * dz);
     // FS14 phase E (2) THE CASCADE HANDOVER (twin FieldLightVolume.FillFootM): c >= 1 fills with the finer cascade's footprint inside its
     // window and blends to its own over FS_LV_HANDOVER_VOXELS of its voxels outside it (geometric, CascadeRatio 4 = exp2(2 t))
     float foot = FieldLvFillFoot(c, p.xy);
+    // S0 P17: the slice's real height above the voxel (the volume's frame, FieldRealZ; twin FieldLightVolume.VoxelCentre)
+    // GPF-1: the column's frame once (one chain read), shared with the fill's paths up and down; GF-BLOCKS (D-GF-51): at the fill's
+    // footprint (twin FieldLightVolume.ColumnFrame)
+    // c < FS_LV_FRAME_FROM: the level-0 frame as before (twin FieldLightVolume.LayFootM)
+    FsFrame fr = FieldFrameAtFoot(p.xy, c >= FS_LV_FRAME_FROM ? foot : 0.0);
+    p.z = FieldRealZOf(fr, _FsLvZ.x + (k + 0.5) * dz);
+    // the frame for every read of this cascade (FieldLvStoredZ): FS_LV_FRAME_RES^2 samples of the column, each at its own point and fill
+    // footprint (twin FieldLightVolume.FrameSample), written by the thread of slice 0 (once per refresh cycle of the cascade: a lay fills
+    // every slice, slice 0 included, before it is drawn; the chains' frame moves far slower than the 16 - 64 frames of a cycle)
+    if (k == 0 && c >= FS_LV_FRAME_FROM)
+    {
+        float sub = vox / FS_LV_FRAME_RES;
+        // [loop]: unrolled, the nine frame reads made LightFill 1.5 x as long (2985 fxc slots) and the fill +0.010 ms per frame in the
+        // player timing pair (F2), looped 2084 slots and +0.004 ms (F3)
+        [loop]
+        for (int b = 0; b < FS_LV_FRAME_RES; b++)
+        {
+            [loop]
+            for (int a = 0; a < FS_LV_FRAME_RES; a++)
+            {
+                uint2 t = id.xy * FS_LV_FRAME_RES + uint2(a, b);
+                float2 ps = o.xy + (float2(t) + 0.5) * sub;
+                FsFrame fs = FieldFrameAtFoot(ps, FieldLvFillFoot(c, ps));
+                _FsLvFrameOut[uint3(t, (uint)(c - FS_LV_FRAME_FROM))] = float4(fs.hEff, fs.dReal, fs.off, 0.0);
+            }
+        }
+    }
     // (FS14 phase F (1) built and REMOVED: a box mean of the finer cascade's fills did not change the read jump and cost +0.23 ms)
     float3 tau = FieldLvFillTauAt(p, foot, fr);
     // FS13 (b): z the column's union cover, stored linear (twin FieldLightVolume.FillStored)
