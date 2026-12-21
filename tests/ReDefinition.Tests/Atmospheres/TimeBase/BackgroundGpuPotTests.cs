@@ -336,9 +336,9 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.AreEqual(0, s.First);
         }
 
-        // the default slices put every init / upsample / regime step under B / 4 at B 0.5 ms and inside the lowest pose's B 0.13 ms. D-GF-97:
-        // the raster's smallest step is its measured fixed part (0.133 ms), above both: a raster step needs >= 0.133 ms of the generator's
-        // share in one frame (the 24-slice steps never fitted either: measured up to 0.22 ms; the old model said 0.0925)
+        // the default slices put every init / upsample / regime step under B / 4 at B 0.5 ms and inside the lowest pose's B 0.13 ms. A raster
+        // step that does not fit what a frame has left WAITS (D-GF-98 (5)): the host defers it, dispatches nothing over the cap, and takes it
+        // in a frame that has room; its smallest step is the measured fixed part (0.133 ms)
         [TestMethod]
         public void EveryDefaultStepFitsTheLowestPose()
         {
@@ -351,7 +351,19 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
                             / ReDefinition.Atmospheres.Regime.RegimeI1Gpu.DefaultSlices;
             Console.WriteLine("raster " + raster.ToString("0.0000") + " init " + init.ToString("0.0000") + " upsample " + up.ToString("0.0000") + " regime "
                               + regime.ToString("0.0000") + " ms");
-            Assert.AreEqual(RdfGridSequencer.RasterDispatchMaxMs, raster, 1e-4, "the raster's smallest step is its fixed part");
+            // the raster: at the lowest pose's B nothing is dispatched (deferred, the frame ends), in the next frame with room the step goes
+            var core = new RdfGridHostCore(new RdfGridSequencer(sch), P19RdfTests.Kerbin(), null);
+            var w = new RdfSliceWork { Any = true, Buffer = 0, KeyUt = 3e8, Count = 1 };
+            RdfGridStep held = core.Next(w, 0.13);
+            bool fits = raster <= 0.13;
+            Assert.AreEqual(!fits, core.Deferred, "a raster step above the frame's room waits, one inside it goes");
+            if (!fits) Assert.AreEqual(RdfGridStepKind.None, held.Kind, "nothing dispatched over the cap");
+            else Assert.IsTrue(core.Sequencer.EstimateMs(held) <= 0.13 + 1e-12);
+            if (fits) core.Dispatched(held);
+            RdfGridStep next = core.Next(w, 0.5);
+            Assert.IsFalse(core.Deferred);
+            Assert.AreEqual(RdfGridStepKind.Raster, next.Kind, "the next frame with room takes it");
+            Assert.IsTrue(core.Sequencer.EstimateMs(next) <= 0.5 + 1e-12);
             foreach (double ms in new[] { init, up, regime })
             {
                 Assert.IsTrue(ms <= 0.25 * 0.5 + 1e-12, ms + " ms > B / 4 at B 0.5");
@@ -384,19 +396,19 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Console.WriteLine("tail round floor: " + s.Count + " entries, " + est.ToString("0.00000") + " ms (entries floor 4 500 gave "
                               + (4500 * 32 * RdfGridSequencer.TraceMsPerEntryIteration).ToString("0.000") + " ms)");
             Assert.IsTrue(est <= RdfGridSequencer.MinTraceStepMs + 1e-12 && est >= 0.9 * RdfGridSequencer.MinTraceStepMs);
-            Assert.AreEqual(558, s.Count);
+            Assert.AreEqual(548, s.Count);
             // a B below the floor (here 0.01 ms for the generator): the floor follows it, the step fits, the keyframe moves on
             seq.TraceStepFloorMs = 0.005;
             seq.TraceStepMaxMs = 0.001;
             s = seq.Next(i => true);
-            Assert.AreEqual(111, s.Count);
+            Assert.AreEqual(109, s.Count);
             Assert.IsTrue(seq.EstimateMs(s) <= 0.005 + 1e-12);
             seq.TraceStepFloorMs = 0.0;
             seq.TraceStepMaxMs = 0.0;
             s = seq.Next(i => true);
             Assert.AreEqual(1, s.Count, "at least one entry");
-            // budget 4 (a full round): the floor's entries ~4 464, as rev 4 B4's 4 500
-            Assert.AreEqual(4464, new RdfGridSequencer(sch).TraceFloorEntries(4));
+            // budget 4 (a full round): the floor's entries ~4 385 (D-GF-98's measured trace estimate), near rev 4 B4's 4 500
+            Assert.AreEqual(4385, new RdfGridSequencer(sch).TraceFloorEntries(4));
         }
 
         // GF-BUGS-4 check F2: the generator's step limit never caps the spend below B (rev 4 B1 cap 4.0 ms at the smallest steps)
@@ -445,19 +457,32 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             }
         }
 
-        // D-GF-97 THE SLICE COUNT PER PATH FROM THE BUDGET (no fixed count): every step is as large as the caller's ms and the 0.5 ms dispatch
-        // bar allow, the rest of a raster cut into the fewest equal steps. Players and the initial build (B_init up to 2.31 ms): the bar
-        // decides; a steady frame: what the pot has left; nothing fits below the fixed part (the host defers). The cold catch-up E1 at the
-        // chosen count (E1 = 113 x raster + 2 x (trace x 0.05 + regime) + 81 with the trace / regime of raster-slices 0ae21b89) is printed,
-        // with the counts beside it: E1 <= 339.5 ms needs <= 3 dispatches, the 0.5 ms bar >= 6 (the owner's trade-off)
+        // D-GF-97 / D-GF-98 THE SLICE COUNT PER PATH FROM THE BUDGET (no fixed count): every step is as large as the caller's ms and its path's
+        // step bar allow, the rest of a raster cut into the fewest equal steps. IN FLIGHT (steady, warm, rebind; the players' steady phase):
+        // the 0.5 ms bar decides, a steady frame also what the pot has left; nothing fits below the fixed part (the host defers). THE COLD
+        // CATCH-UP of a first load: the most steps whose E1 (113 x raster + 2 x (trace x 0.05 + regime) + 81) stays within 339.5 ms, each step
+        // within one first-load frame (B_init 2.31 ms)
         [TestMethod]
         public void TheRasterStepFollowsTheBudgetAndTheDispatchBar()
         {
+            RdfSchedule sch0 = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
+            int rpk = new RdfGridSequencer(sch0).RastersPerKeyframe;
+            Assert.AreEqual(113, rpk, "Kerbin's window");
+            int coldPath = RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity, true, rpk);
+            Assert.AreEqual(RdfGridSequencer.ColdRasterDispatches(rpk), coldPath);
+            Assert.AreEqual(3, coldPath, "the cold catch-up: 3 steps per raster");
+            Assert.IsTrue(RdfGridSequencer.ColdCatchUpMs(rpk, coldPath) <= RdfGridSequencer.E1BarMs, "E1 within its bar");
+            Assert.IsTrue(RdfGridSequencer.ColdCatchUpMs(rpk, coldPath + 1) > RdfGridSequencer.E1BarMs, "one more step breaks E1");
+            Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + coldPath - 1) / coldPath) <= BackgroundGpuPot.InitialCapMs, "a cold step fits a first-load frame");
+            Assert.AreEqual(coldPath, RdfGridSequencer.RasterDispatchesWithin(BackgroundGpuPot.InitialCapMs, true, rpk), "B_init does not cut the cold step");
             int cold = RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity);
-            Assert.AreEqual(cold, RdfGridSequencer.RasterDispatchesWithin(BackgroundGpuPot.InitialCapMs), "the initial build: the bar decides");
-            Assert.AreEqual(6, cold, "players / initial build: 6 dispatches of <= 0.5 ms by the measured maxima");
+            Assert.AreEqual(cold, RdfGridSequencer.RasterDispatchesWithin(BackgroundGpuPot.InitialCapMs), "in flight: the bar decides");
+            Assert.AreEqual(6, cold, "in flight: 6 dispatches of <= 0.5 ms by the measured maxima");
             Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + cold - 1) / cold) <= RdfGridSequencer.DispatchBarMs);
             Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + cold - 2) / (cold - 1)) > RdfGridSequencer.DispatchBarMs, "one fewer breaks the bar");
+            // the trace slice: its estimate at the full slice's 4 iterations within the bar, from the measured maximum
+            Assert.AreEqual(87706, RdfGridSequencer.DefaultTraceSlice, "89 285 x 0.5 / 0.509");
+            Assert.IsTrue(RdfGridSequencer.DefaultTraceSlice * 4 * RdfGridSequencer.TraceMsPerEntryIteration <= RdfGridSequencer.DispatchBarMs);
             double perRaster = RdfGridSequencer.RasterMs(cold);
             for (int n = 3; n <= 7; n++)
             {

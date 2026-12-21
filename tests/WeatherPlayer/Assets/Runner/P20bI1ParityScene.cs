@@ -21,7 +21,8 @@ namespace ReDefinition.WeatherPlayer
     // Rows "i1.*":
     // 1. COLD START AND TIMING: from an empty host at -i1Ut (default 12445200, the P19 / P20 key) every dispatch timed by the proxy's GPU
     //    timestamps (one per frame, each read before the next): i1.gpu.<rdf|regime>.count / max_ms / median_ms / sum_ms, i1.gpu.dispatch_max_ms
-    //    (<= 0.5 ms any frame, P2-v4 8; gate G2 with the regime pass included), i1.gpu.lost.<rdf|regime>, i1.cold.frames and i1.cold_s (the
+    //    (the STEADY / in-flight phase, <= 0.5 ms any frame, P2-v4 8; gate G2 with the regime pass included; D-GF-98: the cold phase runs as a
+    //    body's first load, host.FirstLoad, and its maximum is the record row i1.gpu.first_load.dispatch_max_ms), i1.gpu.lost.<rdf|regime>, i1.cold.frames and i1.cold_s (the
     //    first bracket ready; P2-v4 cold start row 1.5 s is P21's), i1.worker.built, i1.pack_overflows, i1.keypack_waits; then one STEADY
     //    keyframe (WeatherUt + 600 s): i1.steady.* the same.
     // 2. PARITY in COUNT FORM (D-RDF-3 (b)) of the regime pass against the double twin (RegimeTexel over Skeleton.Sample at the keyframe's
@@ -176,7 +177,7 @@ namespace ReDefinition.WeatherPlayer
                 host.Rdf.AfterDispatch = (cb, s) => WeatherGpuTimer.Mark(cb, endMarker);
                 host.Regime.BeforeDispatch = cb => WeatherGpuTimer.Mark(cb, MarkStart);
                 host.Regime.AfterDispatch = cb => WeatherGpuTimer.Mark(cb, endMarker);
-                double dispatchMax = 0.0;
+                double dispatchMax = 0.0, coldDispatchMax = double.NaN, steadyDispatchMax = double.NaN;
                 bool guard = false;
                 using (var load = new FrameLoad(blits))
                 foreach (string phase in new[] { "cold", "steady" })
@@ -187,6 +188,10 @@ namespace ReDefinition.WeatherPlayer
                     var t = new TimeRecord { WeatherUt = ut0 + (phase == "cold" ? 1.0 : 1.0 + WeatherLattice.Reference.KeyframeSeconds), RateClass = RateClass.R0, PrefetchClass = RateClass.R0 };
                     int readyBefore = host.KeyframesReady;
                     int frames = 0;
+                    // D-GF-98: the cold phase is a body's first-load cold catch-up (the cold raster steps), the steady phase is in flight
+                    host.FirstLoad = phase == "cold";
+                    double phaseMaxBefore = dispatchMax;
+                    dispatchMax = 0.0;
                     var watch = phase == "cold" ? coldWatch : System.Diagnostics.Stopwatch.StartNew();
                     // D-P20-3 saw 20 slow raster dispatches on an idle GPU.
                     // Model an already rendering game with 20 background frames,
@@ -298,6 +303,10 @@ namespace ReDefinition.WeatherPlayer
                         }
                     }
                     Sink.Flag("i1." + phase + ".guard_ok", !guard);
+                    // D-GF-98 (3): the first-load row is a record (judged by the k20 first-load fps rows), the in-flight row carries the bar
+                    if (phase == "cold") coldDispatchMax = dispatchMax;
+                    else steadyDispatchMax = dispatchMax;
+                    dispatchMax = Math.Max(dispatchMax, phaseMaxBefore);
                     if (blits > 0)
                     {
                         Sink.Info("i1." + phase + ".load_median_ms", Median(loadMs));
@@ -320,7 +329,12 @@ namespace ReDefinition.WeatherPlayer
                               + " ms; regime " + ms[1].Count + " dispatches max " + Fs(ms[1].Count > 0 ? ms[1].Max() : double.NaN) + " ms, sum " + Fs(ms[1].Sum(), "0.00") + " ms");
                     if (guard) break;
                 }
-                if (timer) Sink.AtMost("i1.gpu.dispatch_max_ms", dispatchMax, DispatchBarMs);
+                if (timer)
+                {
+                    Sink.Info("i1.gpu.first_load.dispatch_max_ms", coldDispatchMax);
+                    Sink.AtMost("i1.gpu.dispatch_max_ms", steadyDispatchMax, DispatchBarMs);
+                }
+                Sink.Info("i1.first_load.raster_dispatches", RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity, true, host.Rdf.Sequencer.RastersPerKeyframe));
                 Sink.Info("i1.worker.built", host.SnapshotsBuilt);
                 Sink.Info("i1.pack_overflows", host.PackOverflows);
                 Sink.Info("i1.keypack_waits", host.KeyPackWaits);

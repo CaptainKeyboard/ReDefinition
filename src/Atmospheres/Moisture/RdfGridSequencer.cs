@@ -119,15 +119,16 @@ namespace ReDefinition.Atmospheres.Moisture
         // the slice counts the step costs below were measured at
         internal const int MeasuredInitSlices = 1, MeasuredUpsampleSlices = 2;
         internal const int DefaultIterationBudget = 400000, DefaultMaxIterations = 32;
-        // [PLAN P2-v4 8] THE DISPATCH BAR: no generator dispatch above 0.5 ms GPU, cold or steady (the players' i1.gpu.dispatch_max_ms and
-        // rdfgrid.gpu.dispatch_max_ms bars); every step's estimate stays within it, whatever the caller's budget
+        // [PLAN P2-v4 8] THE DISPATCH BAR: no IN-FLIGHT generator dispatch (steady, warm, rebind) above 0.5 ms GPU (the players'
+        // i1.gpu.dispatch_max_ms / rdfgrid.gpu.dispatch_max_ms bars on the in-flight phase); every in-flight step's estimate stays within it.
+        // D-GF-98: the cold catch-up of a body's FIRST LOAD (ColdCatchUp) is judged by the first-load fps rows instead (D-GF-49 Q3)
         internal const double DispatchBarMs = 0.5;
         // GPF-1 item 1 (D-GF-33): a round over the active work list runs in SLICES of at most TraceSlice list entries; the budget per
         // trajectory is IterationBudget / min(active, TraceSlice) (4 at full slices). Measured at 532 512 trajectories (rdf-res-cost,
         // gpf1-512-rdfcost2): one whole-list pass of one iteration per trajectory took up to 1.42 ms (the 192 B state read and written per
         // pass); slices of 100 000 x 4 iterations measured keyframe 160.7 ms (trace 149.8 ms in 576 dispatches, max 0.546 ms;
-        // gpf1-512-rdfcost3). D-GF-97: the slice is the most entries whose estimate at the full slice's 4 iterations stays within the
-        // dispatch bar (89 285; the earlier 90 000 estimated 0.504 ms and measured up to 0.509 ms)
+        // gpf1-512-rdfcost3). D-GF-97 / D-GF-98: the slice is the most entries whose estimate at the full slice's 4 iterations stays within
+        // the dispatch bar, the estimate taken from the measured maximum (TraceMsPerEntryIteration)
         internal const int TraceFullSliceIterations = 4;
         internal const int DefaultTraceSlice = (int)(DispatchBarMs / (TraceFullSliceIterations * TraceMsPerEntryIteration));
         internal int TraceSlice = DefaultTraceSlice;
@@ -140,8 +141,8 @@ namespace ReDefinition.Atmospheres.Moisture
         // size. The cursor walks the list, so a size changed between steps of a round neither skips nor doubles entries (the iteration
         // budget stays latched per round). Infinity: full slices (the players)
         internal double TraceStepMaxMs = double.PositiveInfinity;
-        // [CLAUDE] GF-BUGS-4 check F5: the floor in ESTIMATED MS, not entries (rev 4 B4 "floor 4 500 (~0.025 ms)": 4 464 entries at budget
-        // 4, 558 in a tail round's budget 32), so a floor step costs the same in every round; dispatch overhead unmeasured (check R13 / F12)
+        // [CLAUDE] GF-BUGS-4 check F5: the floor in ESTIMATED MS, not entries (rev 4 B4 "floor 4 500 (~0.025 ms)": 4 385 entries at budget
+        // 4, 548 in a tail round's budget 32, at D-GF-98's trace estimate), so a floor step costs the same in every round; dispatch overhead unmeasured (check R13 / F12)
         internal const double MinTraceStepMs = 0.025;
         // the floor the host allows (<= MinTraceStepMs and <= the spender's whole share of B: a floor step never exceeds B and never stalls
         // a keyframe at a small B); a floor step has at least one entry
@@ -156,9 +157,14 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // GPF-1-ITEM1-CHECK F1: the ESTIMATED GPU ms of a step, so the host can dispatch several steps per frame inside its budget (one step per
         // frame made a 512 keyframe ~650 frames: R0 kept pace only to ~46x at 50 fps). [MEASURED] rdf-res-cost gpf1-512-rdfcost3 (512):
-        // init 0.33, upsample 0.04 ms; trace: a full slice of 100 000 entries x 4 iterations reached 0.546 ms -> 1.4e-6 ms per
-        // entry-iteration (state traffic included); entries past the round's active upper bound cost nothing
-        internal const double InitStepMs = 0.33, UpsampleStepMs = 0.04, TraceMsPerEntryIteration = 1.4e-6;
+        // init 0.33, upsample 0.04 ms. Trace (D-GF-98, the current kernel): a slice of 89 285 entries x 4 iterations reached 0.509 ms
+        // (rdf-grid-gates cold on raster-slices 0ae21b89 / bc21b984, game-like load; the GPF-1 figure was 0.546 ms at 100 000 -> 1.4e-6)
+        // -> 0.509 / (4 x 89 285) = 1.425e-6 ms per entry-iteration (state traffic included); entries past the round's active upper bound
+        // cost nothing
+        internal const double TraceMaxMsMeasured = 0.509;
+        internal const int TraceEntriesMeasured = 89285;
+        internal const double InitStepMs = 0.33, UpsampleStepMs = 0.04;
+        internal const double TraceMsPerEntryIteration = TraceMaxMsMeasured / (TraceFullSliceIterations * (double)TraceEntriesMeasured);
 
         // D-GF-97 THE RASTER COST MODEL: slicing is not free. A raster cut into n dispatches costs n x o + W GPU ms: every dispatch pays a fixed
         // part (its partial last wave on the 46 SMs; the UAV dispatches run one after another) besides its share of the work W. [MEASURED]
@@ -191,26 +197,64 @@ namespace ReDefinition.Atmospheres.Moisture
             return (int)Math.Min(RdfRasterRing.Items, Math.Floor((ms - RasterDispatchMaxMs) / RasterWorkMaxMs * RdfRasterRing.Items + 1e-9));
         }
 
-        // THE SLICE COUNT FROM THE BUDGET: the dispatches a whole raster takes when every step may cost capMs (and at most the dispatch bar):
-        // the fewest that fit, equal in size (0: no step fits)
-        internal static int RasterDispatchesWithin(double capMs)
+        // THE SLICE COUNT FROM THE BUDGET: the dispatches a whole raster takes when every step may cost capMs (and at most the step bar of
+        // its path, RasterStepBarMs): the fewest that fit, equal in size (0: no step fits)
+        internal static int RasterDispatchesWithin(double capMs, bool coldCatchUp = false, int rastersPerKeyframe = 0)
         {
-            int fit = RasterItemsWithin(Math.Min(capMs, DispatchBarMs));
+            int fit = RasterItemsWithin(Math.Min(capMs, RasterStepBarMs(coldCatchUp, rastersPerKeyframe)));
             return fit < 1 ? 0 : (RdfRasterRing.Items + fit - 1) / fit;
         }
 
         // the mean GPU ms of one raster built in n dispatches (n x o + W)
         internal static double RasterMs(int dispatches) { return dispatches * RasterDispatchMs + RasterWorkMs; }
 
+        // D-GF-98 THE COLD CATCH-UP OF A BODY'S FIRST LOAD (E1: every raster of the window, then init, trace, upsample, regime):
+        // E1 = RastersPerKeyframe x RasterMs(n) + E1OtherMs. [MEASURED] the rest, rdf-res-cost on raster-slices 0ae21b89: 2 x (trace 165.226 x
+        // 0.05 + regime 13.308) + 81 = 124.14 ms (the E1 formula of the GEN-1 gate, joint1-player.md); [GATE D-GF-55] E1 <= 339.5 ms.
+        internal const double E1OtherMs = 2 * (165.226 * 0.05 + 13.308) + 81, E1BarMs = 339.5;
+
+        // the cold catch-up's E1 at n steps per raster
+        internal static double ColdCatchUpMs(int rastersPerKeyframe, int dispatches)
+        {
+            return rastersPerKeyframe * RasterMs(dispatches) + E1OtherMs;
+        }
+
+        // THE COLD PATH'S STEPS PER RASTER, from E1 and the first-load allowance (D-GF-49 Q3: ~45 fps for <= 3 s, the pot's InitialCapMs per
+        // frame): the most steps (the smallest dispatches) whose E1 stays within E1BarMs and whose step fits one first-load frame; when no
+        // count meets E1, the fewest steps whose step fits that frame (the smallest E1)
+        internal static int ColdRasterDispatches(int rastersPerKeyframe)
+        {
+            int fewest = 0;
+            for (int n = 1; n <= RdfRasterRing.Items; n++)
+            {
+                if (RasterStepMs((RdfRasterRing.Items + n - 1) / n) > TimeBase.BackgroundGpuPot.InitialCapMs) continue;
+                if (fewest == 0) fewest = n;
+                if (ColdCatchUpMs(rastersPerKeyframe, n) > E1BarMs) return Math.Max(fewest, n - 1);
+            }
+            return fewest;
+        }
+
+        // the most one raster step may cost on its path: in flight the dispatch bar; on a first load's cold catch-up the step of
+        // ColdRasterDispatches at the keyframe's rasters
+        internal static double RasterStepBarMs(bool coldCatchUp, int rastersPerKeyframe)
+        {
+            if (!coldCatchUp) return DispatchBarMs;
+            int n = ColdRasterDispatches(rastersPerKeyframe);
+            return RasterStepMs((RdfRasterRing.Items + n - 1) / n);
+        }
+
+        // D-GF-98: this keyframe is a body's first-load cold catch-up (the host: the pot's initial build; the players: the cold phase)
+        internal bool ColdCatchUp;
+
         // the size of the next raster step: the most the step may cost (the host's pot: what the frame has left; infinity: the players),
-        // always within the dispatch bar. Set before Next (RdfGridHostCore.Next); never changes a result (the raster is pure per item)
+        // always within the path's step bar. Set before Next (RdfGridHostCore.Next); never changes a result (the raster is pure per item)
         internal double RasterStepMaxMs = double.PositiveInfinity;
 
         // the items of the next step of a raster with `left` items to go: the rest cut into the fewest equal steps that fit the cap (one
         // item when none fits: the host then defers it, its estimate is above the cap)
         internal int RasterStepItems(int left)
         {
-            int fit = RasterItemsWithin(Math.Min(RasterStepMaxMs, DispatchBarMs));
+            int fit = RasterItemsWithin(Math.Min(RasterStepMaxMs, RasterStepBarMs(ColdCatchUp, RastersPerKeyframe)));
             if (fit < 1) return Math.Min(1, left);
             int n = (left + fit - 1) / fit;
             return (left + n - 1) / n;

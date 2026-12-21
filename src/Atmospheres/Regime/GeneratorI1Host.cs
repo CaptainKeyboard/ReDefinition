@@ -154,6 +154,13 @@ namespace ReDefinition.Atmospheres.Regime
         // [MEASURED] the regime pass's slice max at RegimeI1Gpu.MeasuredSlices (gpf1-512-rdfcost3: 0.147 ms); per slice scaled by the slices
         internal const double RegimeStepMs = 0.15;
         internal double RegimeSliceMs { get { return RegimeStepMs * RegimeI1Gpu.MeasuredSlices / Math.Max(1, Regime.Sequence.Slices); } }
+        // D-GF-98 THE PATH of the raster steps: true for a body's first-load cold catch-up (RdfGridSequencer.ColdCatchUp; the game sets it from
+        // the pot's initial build, the players for their cold phase), false in flight
+        internal bool FirstLoad
+        {
+            get { return Rdf.Sequencer.ColdCatchUp; }
+            set { Rdf.Sequencer.ColdCatchUp = value; }
+        }
         // the steps dispatched in the last frame (a row)
         internal int StepsLastFrame { get; private set; }
         // D-GF-49: steps held back because their estimate did not fit what the pot had left (a row; the next frame takes them)
@@ -175,6 +182,9 @@ namespace ReDefinition.Atmospheres.Regime
         {
             RdfSliceWork w;
             if (!Prepare(t, out w)) return 0.0;
+            // D-GF-98: the pot's initial build (a body's first load, <= 3 s at ~45 fps, D-GF-49 Q3) is the cold catch-up path (fewer, larger
+            // raster steps from E1 and the allowance); every other frame is in flight (each step within the 0.5 ms bar)
+            FirstLoad = pot.Initial;
             double spent = 0.0;
             Rdf.Sequencer.TraceStepFloorMs = Math.Min(RdfGridSequencer.MinTraceStepMs, pot.ShareMs());
             int maxSteps = MaxStepsFor(pot.B);
