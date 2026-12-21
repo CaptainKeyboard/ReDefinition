@@ -159,7 +159,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             for (int n = 0; n < 4; n++)
             {
                 var plan = new RdfKeyframePlan(WeatherLattice.Reference, 1, 1);
-                var seq = new RdfGridSequencer(sch, 3);
+                var seq = new RdfGridSequencer(sch);
                 double dk = 600.0 * (1 << n);
                 double ut = 1e9 + 0.25 * dk;
                 // cold start: the three held keyframes
@@ -177,7 +177,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             // a class change keeps the rasters a new keyframe shares (R3 -> R0 -> R2), nothing outside the ring's span is needed
             {
                 var plan = new RdfKeyframePlan(WeatherLattice.Reference, 1, 1);
-                var seq = new RdfGridSequencer(sch, 2);
+                var seq = new RdfGridSequencer(sch);
                 double ut = 2e9;
                 Drive(plan, seq, ut, RateClass.R3, 100000);
                 Dictionary<double, int> r0 = Drive(plan, seq, ut, RateClass.R0, 100000);
@@ -192,7 +192,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheTraceSliceIsLatchedPerRoundAndItsEstimateCountsLiveEntries()
         {
             RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
-            var seq = new RdfGridSequencer(sch, 4, 1, 2, 400000, 32);
+            var seq = new RdfGridSequencer(sch, 1, 2, 400000, 32);
             seq.Begin(3e8, 0);
             RdfGridStep s;
             do
@@ -228,7 +228,10 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
         public void TheKeyframeSequenceIsRastersInitTraceUpsample()
         {
             RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
-            var seq = new RdfGridSequencer(sch, 4, 1, 2, 1000000, 15);
+            var seq = new RdfGridSequencer(sch, 1, 2, 1000000, 15);
+            // D-GF-97: the players' path (no pot) cuts a raster into the fewest equal steps within the dispatch bar
+            int per = RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity);
+            Assert.IsTrue(per >= 1);
             double key = 3e8;
             seq.Begin(key, 0);
             // a missing pack: wait, nothing dispatched
@@ -247,7 +250,8 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 if (s.Kind == RdfGridStepKind.Raster)
                 {
                     rasterSteps++;
-                    Assert.AreEqual(rasterSteps % 4 == 1, s.UploadPack, "the pack is uploaded before a raster's first slice only");
+                    Assert.AreEqual(rasterSteps % per == 1 % per, s.UploadPack, "the pack is uploaded before a raster's first slice only");
+                    Assert.IsTrue(seq.EstimateMs(s) <= RdfGridSequencer.DispatchBarMs + 1e-12, "every raster step within the dispatch bar");
                 }
                 seq.Dispatched(s);
                 if (s.Kind == RdfGridStepKind.Trace)
@@ -271,14 +275,14 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
             Assert.IsTrue(seq.Complete);
             CollectionAssert.AreEqual(new[] { RdfGridStepKind.Raster, RdfGridStepKind.Init, RdfGridStepKind.Trace, RdfGridStepKind.Upsample }, kinds.ToArray());
-            Assert.AreEqual(4 * RdfGrid.RastersPerKeyframe(sch), rasterSteps);
+            Assert.AreEqual(per * RdfGrid.RastersPerKeyframe(sch), rasterSteps);
             // the rounds' slices cover the active upper bound: ceil(active / TraceSlice) with a third finished per round
             CollectionAssert.AreEqual(new[] { (t3 + sl - 1) / sl, (t3 - t3 / 3 + sl - 1) / sl, (t3 - 2 * t3 / 3 + sl - 1) / sl }, roundSlices.ToArray());
             Assert.AreEqual(roundSlices.Sum(), traceSteps);
             // budget = clamp(iteration budget / min(active, TraceSlice), 1, 15): 1e6 / 100 000 = 10 in every full round
             foreach (int b in budgets) Assert.AreEqual(Math.Max(1, Math.Min(15, 1000000 / sl)), b, "budget per trajectory and slice");
             // a slice larger than the list: one dispatch per round over the whole list (the pre-GPF-1 pattern), budget 1e6 / active
-            var whole = new RdfGridSequencer(sch, 4, 1, 2, 1000000, 15) { TraceSlice = int.MaxValue / 2 };
+            var whole = new RdfGridSequencer(sch, 1, 2, 1000000, 15) { TraceSlice = int.MaxValue / 2 };
             whole.Begin(key, 0);
             var wholeBudgets = new List<int>();
             for (int f = 0; f < 100000 && !whole.Complete; f++)

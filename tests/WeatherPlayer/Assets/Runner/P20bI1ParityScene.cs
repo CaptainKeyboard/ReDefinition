@@ -21,7 +21,7 @@ namespace ReDefinition.WeatherPlayer
     // Rows "i1.*":
     // 1. COLD START AND TIMING: from an empty host at -i1Ut (default 12445200, the P19 / P20 key) every dispatch timed by the proxy's GPU
     //    timestamps (one per frame, each read before the next): i1.gpu.<rdf|regime>.count / max_ms / median_ms / sum_ms, i1.gpu.dispatch_max_ms
-    //    (<= 0.5 ms any frame, P2-v4 8; gate G2 with the regime pass included), i1.gpu.lost.<rdf|regime>, i1.cold.frames and i1.cold_s (the
+    //    (<= 0.5 ms any frame, cold and steady, P2-v4 8; gate G2 with the regime pass included; one step rule on every path, D-GF-98), i1.gpu.lost.<rdf|regime>, i1.cold.frames and i1.cold_s (the
     //    first bracket ready; P2-v4 cold start row 1.5 s is P21's), i1.worker.built, i1.pack_overflows, i1.keypack_waits; then one STEADY
     //    keyframe (WeatherUt + 600 s): i1.steady.* the same.
     // 2. PARITY in COUNT FORM (D-RDF-3 (b)) of the regime pass against the double twin (RegimeTexel over Skeleton.Sample at the keyframe's

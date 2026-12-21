@@ -162,7 +162,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal bool LastStepDeferred { get; private set; }
 
         internal RdfGridGpu(ComputeShader compute, SkeletonBody b, Skeleton.Skeleton sk, RdfSnapshotWorker snapshotWorker = null,
-            int rasterSlices = RdfGridSequencer.DefaultRasterSlices, int iterationBudget = RdfGridSequencer.DefaultIterationBudget,
+            int iterationBudget = RdfGridSequencer.DefaultIterationBudget,
             int maxIterations = RdfGridSequencer.DefaultMaxIterations, Action<string, Action, double> stage = null)
         {
             if (compute == null) throw new ArgumentNullException("compute");
@@ -190,7 +190,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 listArgs.SetData(new uint[] { 0, 1, 1 });
             }, 0.0);
             Schedule = RdfSchedule.GridL0(b.St);
-            Sequencer = new RdfGridSequencer(Schedule, rasterSlices, RdfGridSequencer.DefaultInitSlices, RdfGridSequencer.DefaultUpsampleSlices,
+            Sequencer = new RdfGridSequencer(Schedule, RdfGridSequencer.DefaultInitSlices, RdfGridSequencer.DefaultUpsampleSlices,
                 iterationBudget, maxIterations);
             stage("rdf.core", () => Core = new RdfGridHostCore(Sequencer, sk, snapshotWorker), 0.0);
             onFinishedRead = OnFinishedRead;
@@ -310,6 +310,8 @@ namespace ReDefinition.Atmospheres.Moisture
         internal ComputeBuffer RasterBuffer { get { return raster; } }
         internal ComputeBuffer NodeBuffer { get { return nodes; } }
         internal ComputeBuffer StateBuffer { get { return state; } }
+        // the TC records per ring slot (the player's purity diagnosis, D-GF-97)
+        internal ComputeBuffer TcBuffer { get { return tc; } }
 
         // a cut: drops the ring, the keyframe in progress, the packs and the worker's queue
         internal void Reset()

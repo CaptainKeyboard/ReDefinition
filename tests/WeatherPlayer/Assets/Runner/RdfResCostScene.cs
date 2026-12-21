@@ -196,7 +196,10 @@ namespace ReDefinition.WeatherPlayer
                 Sink.Info("rc.iteration_budget", host.Rdf.Sequencer.IterationBudget);
                 Sink.Info("rc.ring_rasters", host.Rdf.Sequencer.Ring.Size);
                 Sink.Info("rc.rasters_per_keyframe", host.Rdf.Sequencer.RastersPerKeyframe);
-                Sink.Info("rc.raster_slices", host.Rdf.Sequencer.Ring.Slices);
+                // D-GF-97: the dispatches per raster on the players' path (no pot: each step at the dispatch bar by the cost model) and the
+                // model's mean ms per raster at that count
+                Sink.Info("rc.raster_dispatches", RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity));
+                Sink.Info("rc.raster_model_ms", RdfGridSequencer.RasterMs(RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity)));
                 Sink.Info("rc.regime_slices", host.Regime.Sequence.Slices);
                 Sink.Info("rc.schedule_steps", host.Rdf.Schedule.Steps);
                 Sink.Info("rc.vram.rdf_mb", host.Rdf.VramMb);
@@ -327,6 +330,10 @@ namespace ReDefinition.WeatherPlayer
                         Sink.Info("rc.key." + kinds[i] + "_dispatch_max_ms", kindMax[i]);
                     }
                     Sink.Info("rc.key.lost_timestamps", lost);
+                    // the cold catch-up E1 of the GEN-1 gate (joint1-player.md): rasters per keyframe x per raster + 2 x (trace x 0.05 + regime)
+                    // + 81, from this run's medians (information; the bar 339.5 ms is judged by the caller)
+                    double traceMedian = Median(perKey.Select(s => s[2]).ToList()), regimeMedian = Median(perKey.Select(s => s[4]).ToList());
+                    Sink.Info("rc.e1_ms", host.Rdf.Sequencer.RastersPerKeyframe * rasterMs + 2.0 * (traceMedian * 0.05 + regimeMedian) + 81.0);
                     table.Add("3. steady keyframe GPU median " + Fs(keyGpu, "0.000") + " ms, per raster " + Fs(rasterMs, "0.000") + " ms; dispatch max per kind "
                               + string.Join(", ", kinds.Select((nm, i) => nm + " " + Fs(kindMax[i], "0.000"))) + " ms; lost " + lost);
                     for (int n = 0; n < 4; n++)
