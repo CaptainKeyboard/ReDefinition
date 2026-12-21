@@ -36,54 +36,77 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         }
 
         private static Fixture fixture;
+        private static bool fixtureHalf;
         private static readonly object Gate = new object();
 
-        private static Fixture Build()
+        // The production records (Dbl / RecDbl / RateDbl) are cheap: production schedule, cached snapshots. The halved schedule's EXACT
+        // reference (Half / RecHalf) rebuilds a balanced snapshot at every stage UT and cost ~18-25 min on joint1 (D-GF-85); only the two
+        // step-accuracy information tests read it, so it is built on their demand only (owner 12-21: "Was machen die Tests, was man nicht
+        // aufteilen könnte?").
+        private static Fixture Build(bool withHalf = false)
         {
             lock (Gate)
             {
-                if (fixture != null) return fixture;
                 Skeleton s = P19RdfTests.Kerbin();
                 SkeletonBody b = s.Body;
                 RdfSchedule sch = RdfSchedule.GridL0(b.St), half = sch.Halved();
                 double lv = CoverUnion.DecorrelationLengthM(b.Sheet);
-                var f = new Fixture { KeyUt = P19RdfTests.KeyUts(KeyCount, 2020), Texel = new int[KeyCount * PerKey] };
                 int n = KeyCount * PerKey;
-                f.Dbl = new double[n * 3];
-                f.Half = new double[n * 3];
-                f.RecDbl = new I1Record[n];
-                f.RecHalf = new I1Record[n];
-                f.RateDbl = new RainParts[n];
-                var rng = new Random(2020);
-                for (int i = 0; i < n; i++) f.Texel[i] = rng.Next(L0Cube.Count);
-                for (int k = 0; k < KeyCount; k++)
+                if (fixture == null)
                 {
-                    double keyUt = f.KeyUt[k];
-                    var dbl = new SkeletonRdfField(s, sch, keyUt, false);
-                    var refr = new SkeletonRdfField(s, half, keyUt, true);
-                    dbl.Prepare();
-                    refr.Prepare();
-                    SkeletonSnapshot snap = s.At(keyUt);
-                    int kk = k;
-                    Parallel.For(0, PerKey, j =>
+                    var f = new Fixture { KeyUt = P19RdfTests.KeyUts(KeyCount, 2020), Texel = new int[n] };
+                    f.Dbl = new double[n * 3];
+                    f.RecDbl = new I1Record[n];
+                    f.RateDbl = new RainParts[n];
+                    var rng = new Random(2020);
+                    for (int i = 0; i < n; i++) f.Texel[i] = rng.Next(L0Cube.Count);
+                    for (int k = 0; k < KeyCount; k++)
                     {
-                        int i = kk * PerKey + j;
-                        double lat, lon;
-                        P19RdfTests.Arrival(f.Texel[i], out lat, out lon);
-                        for (int m = 0; m < 3; m++)
+                        double keyUt = f.KeyUt[k];
+                        var dbl = new SkeletonRdfField(s, sch, keyUt, false);
+                        dbl.Prepare();
+                        SkeletonSnapshot snap = s.At(keyUt);
+                        int kk = k;
+                        Parallel.For(0, PerKey, j =>
                         {
-                            f.Dbl[i * 3 + m] = RdfTrace.Trace(dbl, sch, b.Sv, b.St, b.RadiusM, lat, lon, m).Rh;
-                            f.Half[i * 3 + m] = RdfTrace.Trace(refr, half, b.Sv, b.St, b.RadiusM, lat, lon, m).Rh;
-                        }
-                        var scratch = new SkeletonSample();
-                        f.RecDbl[i] = new I1Record();
-                        f.RecHalf[i] = new I1Record();
-                        f.RateDbl[i] = new RainParts();
-                        RegimeTexel.Diagnose(s, snap, lat, lon, f.Dbl[i * 3], f.Dbl[i * 3 + 1], f.Dbl[i * 3 + 2], scratch, f.RecDbl[i], lv, f.RateDbl[i]);
-                        RegimeTexel.Diagnose(s, snap, lat, lon, f.Half[i * 3], f.Half[i * 3 + 1], f.Half[i * 3 + 2], scratch, f.RecHalf[i], lv);
-                    });
+                            int i = kk * PerKey + j;
+                            double lat, lon;
+                            P19RdfTests.Arrival(f.Texel[i], out lat, out lon);
+                            for (int m = 0; m < 3; m++) f.Dbl[i * 3 + m] = RdfTrace.Trace(dbl, sch, b.Sv, b.St, b.RadiusM, lat, lon, m).Rh;
+                            var scratch = new SkeletonSample();
+                            f.RecDbl[i] = new I1Record();
+                            f.RateDbl[i] = new RainParts();
+                            RegimeTexel.Diagnose(s, snap, lat, lon, f.Dbl[i * 3], f.Dbl[i * 3 + 1], f.Dbl[i * 3 + 2], scratch, f.RecDbl[i], lv, f.RateDbl[i]);
+                        });
+                    }
+                    fixture = f;
                 }
-                return fixture = f;
+                if (withHalf && !fixtureHalf)
+                {
+                    Fixture f = fixture;
+                    f.Half = new double[n * 3];
+                    f.RecHalf = new I1Record[n];
+                    for (int k = 0; k < KeyCount; k++)
+                    {
+                        double keyUt = f.KeyUt[k];
+                        var refr = new SkeletonRdfField(s, half, keyUt, true);
+                        refr.Prepare();
+                        SkeletonSnapshot snap = s.At(keyUt);
+                        int kk = k;
+                        Parallel.For(0, PerKey, j =>
+                        {
+                            int i = kk * PerKey + j;
+                            double lat, lon;
+                            P19RdfTests.Arrival(f.Texel[i], out lat, out lon);
+                            for (int m = 0; m < 3; m++) f.Half[i * 3 + m] = RdfTrace.Trace(refr, half, b.Sv, b.St, b.RadiusM, lat, lon, m).Rh;
+                            var scratch = new SkeletonSample();
+                            f.RecHalf[i] = new I1Record();
+                            RegimeTexel.Diagnose(s, snap, lat, lon, f.Half[i * 3], f.Half[i * 3 + 1], f.Half[i * 3 + 2], scratch, f.RecHalf[i], lv);
+                        });
+                    }
+                    fixtureHalf = true;
+                }
+                return fixture;
             }
         }
 
@@ -387,10 +410,12 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         // C4 (P20A-CHECK 4): the texels whose total cover moves by > 0.05 between the production and the halved schedule, classified by the
         // equivalent displacement |d cover| / |grad cover| (texels; the gradient from the production cover one texel east / west / north /
         // south): <= 0.5 texel = a sub-texel shift of a sharp edge (benign, P2 T2's position bar judges it); > 0.5 = a trajectory branch flip.
-        [TestMethod]
+        // Explore: information only (no assert), and the most expensive test of the class (the halved EXACT reference, then both fields
+        // again per key); run on demand when the RDF schedule or the balance changes, not in the class run (owner 12-21, D-GF-87)
+        [TestMethod, TestCategory("Explore")]
         public void TheStepAccuracyOutliersAreClassified()
         {
-            Fixture f = Build();
+            Fixture f = Build(true);
             Skeleton s = P19RdfTests.Kerbin();
             SkeletonBody b = s.Body;
             RdfSchedule sch = RdfSchedule.GridL0(b.St);
@@ -457,10 +482,11 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
 
         // THE STEP ACCURACY JUDGED BY ITS EFFECT ON THE AMOUNTS (D-P19-3; information, no plan bar on amounts): production schedule vs the
         // halved schedule at exact UTs. Asserted only: finite; the numbers go to the report.
-        [TestMethod]
+        // Explore: information only (asserts finiteness only) and needs the halved EXACT reference; on demand like the outlier table (D-GF-87)
+        [TestMethod, TestCategory("Explore")]
         public void TheStepAccuracyEffectOnTheAmountsIsMeasured()
         {
-            Fixture f = Build();
+            Fixture f = Build(true);
             double max;
             string t = Table(Differences(f.RecDbl, f.RecHalf), out max);
             var rh = new double[3];
