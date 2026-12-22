@@ -340,51 +340,145 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             for (int k = 0; k < 4; k++) Assert.AreEqual(0.0, r.PoleRow(0, k), 1e-12);
         }
 
-        // D-GF-127 F1: the bulk surface flux reads the mean SCALAR 10 m speed (NCEP R1 wspd.10m) where no system blows; the systems add their
-        // own wind (U^2 = S^2 + |V|^2 - |Vc|^2). Reported: the mean U^2 / S^2 per band over 24 UTs (the systems' second moment counted on top
-        // of the transient variance S already holds) and the sampled mean U against S
+        // D-GF-134 (SURFACE-WIND-CHECK gate rows): on 80 OTHER UTs (half a spacing after the mean's own) the product wind's zonal-time mean
+        // equals the sourced rows (rms <= 0.2 m/s at 10 m, <= 0.3 at level 2), the flux's <U^2> per 10 deg band equals the sourced mean square
+        // (1.00 +- 0.03, on three disjoint sets of 80 OTHER UTs pooled), R > 0 in every row; recorded: the sd in time of [u] at 10 m at
+        // 17.5 / 30 / 45 / 55 deg
         [TestMethod]
-        public void TheFluxSpeedIsTheMeanScalarSpeedWithoutASystem()
+        public void TheSystemsMeanIsRemovedOnceAndTheFluxMeetsTheSourcedMeanSquare()
         {
             DynamicsReferenceTable T = DynamicsReferenceTable.Earth;
-            Assert.AreEqual(5.51, T.Wind.Speed10m(15.0), 1e-9, "source row 15 deg");
-            Assert.AreEqual(7.02, T.Wind.Speed10m(45.0), 1e-9, "source row 45 deg");
-            // no system: U = S exactly; U^2 >= S^2 - |Vc|^2 >= 0 everywhere
-            Assert.AreEqual(5.51, ClimateWindRows.FluxSpeed(5.51, -3.54, -1.52, -3.54, -1.52), 1e-12);
-            SkeletonBody b = Kerbin();
+            Assert.AreEqual(51.1, T.Wind.MeanSquare10m(15.0), 1e-9, "source mean square 15 deg");
+            Assert.AreEqual(100.0, T.Wind.MeanSquare10m(45.0), 1e-9, "source mean square 45 deg");
+            Skeleton sk = NewSkeleton();
+            SkeletonBody b = sk.Body;
+            ClimateWindRows w = b.Wind;
+            Assert.IsTrue(w.HasSystemMean);
+            string rr = "R per row:";
             for (int i = 0; i < ClimateWindRows.Rows; i++)
             {
-                double e = b.Wind.EastRow(i, 0), p = b.Wind.PoleRow(i, 0), s = b.Wind.Speed10Row(i);
-                Assert.IsTrue(s * s >= e * e + p * p, "row " + i + ": the mean speed is not below the mean vector's");
+                Assert.IsTrue(w.UnresolvedRow(i) > 0.0, "R row " + i);
+                rr += " " + w.UnresolvedRow(i).ToString("0.0");
             }
-            Skeleton sk = NewSkeleton();
-            double[] uts = SpreadUts(24, 0xF1UL);
-            var rng = new Random(127);
-            var u2 = new double[9];
-            var um = new double[9];
-            var s2 = new double[9];
-            var n = new int[9];
+            Console.WriteLine(rr);
+            int rows = ClimateWindRows.Rows, X = SystemMean.Longitudes, nt = SystemMean.Uts;
+            double spacing = SystemMean.Spacing(b), sf = b.SpeedFactor;
+            var mu = new double[rows * 4];
+            var mv = new double[rows * 4];
+            var u2 = new double[rows];
+            var zonal = new double[nt, rows];
             var o = new SkeletonSample();
-            foreach (double ut in uts)
+            for (int t = 0; t < nt; t++)
             {
-                SkeletonSnapshot snap = sk.At(ut);
-                for (int q = 0; q < 400; q++)
+                SkeletonSnapshot snap = sk.At((t + 1.5) * spacing);
+                for (int h = 0; h < 2; h++)
                 {
-                    double lat = Math.Asin(2.0 * rng.NextDouble() - 1.0), lon = rng.NextDouble() * 2.0 * Math.PI - Math.PI;
-                    sk.Sample(snap, lat, lon, o);
-                    double d = Math.Abs(lat) * 180.0 / Math.PI;
-                    int band = Math.Min(8, (int)(d / 10.0));
-                    double s = b.Wind.Speed10(d, T.JetLatDeg, T.JetLatDeg);
-                    Assert.IsTrue(o.FluxSpeedE >= 0.0 && !double.IsNaN(o.FluxSpeedE));
-                    u2[band] += o.FluxSpeedE * o.FluxSpeedE;
-                    um[band] += o.FluxSpeedE;
-                    s2[band] += s * s;
-                    n[band]++;
+                    int hs = h == 0 ? 1 : -1;
+                    for (int i = 0; i < rows; i++)
+                    {
+                        double lat = hs * Math.Min(i * 2.5, 89.999) * Math.PI / 180.0;
+                        for (int x = 0; x < X; x++)
+                        {
+                            sk.Sample(snap, lat, -Math.PI + (x + 0.5) * 2.0 * Math.PI / X, o);
+                            for (int k = 0; k < 4; k++)
+                            {
+                                mu[i * 4 + k] += o.WindE[k] / sf;
+                                mv[i * 4 + k] += hs * o.WindN[k] / sf;
+                            }
+                            u2[i] += o.FluxSpeedE * o.FluxSpeedE;
+                            zonal[t, i] += o.WindE[0] / sf / (2.0 * X);
+                        }
+                    }
                 }
             }
-            for (int band = 0; band < 9; band++)
-                Console.WriteLine("band " + band * 10 + "-" + (band * 10 + 10) + ": mean U " + (um[band] / n[band]).ToString("0.00") + " m/s ref, mean U^2 / S^2 "
-                                  + (u2[band] / s2[band]).ToString("0.000"));
+            double cnt = nt * 2.0 * X, r0 = 0.0, r2 = 0.0;
+            for (int i = 0; i < rows; i++)
+            {
+                double d0 = mu[i * 4] / cnt - w.EastRow(i, 0), p0 = mv[i * 4] / cnt - w.PoleRow(i, 0);
+                double d2 = mu[i * 4 + 2] / cnt - w.EastRow(i, 2), p2 = mv[i * 4 + 2] / cnt - w.PoleRow(i, 2);
+                r0 += d0 * d0 + p0 * p0;
+                r2 += d2 * d2 + p2 * p2;
+            }
+            r0 = Math.Sqrt(r0 / rows);
+            r2 = Math.Sqrt(r2 / rows);
+            Console.WriteLine("closure rms (sampled mean - sourced): 10 m " + r0.ToString("0.000") + ", level 2 " + r2.ToString("0.000") + " m/s ref");
+            string band = "<U^2> / M2 per band:";
+            var ratios = new double[9];
+            for (int bb = 0; bb < 9; bb++)
+            {
+                double su = 0.0, sm = 0.0;
+                for (int i = 0; i < rows; i++)
+                {
+                    if (i * 2.5 < bb * 10.0 || i * 2.5 >= bb * 10.0 + 10.0) continue;
+                    su += u2[i] / cnt;
+                    sm += w.MeanSquareRow(i);
+                }
+                ratios[bb] = su / sm;
+                band += " " + ratios[bb].ToString("0.000");
+            }
+            Console.WriteLine(band);
+            string sd = "sd in time of [u] 10 m:";
+            foreach (int i in new[] { 7, 12, 18, 22 })
+            {
+                double m = 0.0, q = 0.0;
+                for (int t = 0; t < nt; t++) m += zonal[t, i] / nt;
+                for (int t = 0; t < nt; t++) q += (zonal[t, i] - m) * (zonal[t, i] - m) / nt;
+                sd += " " + (i * 2.5).ToString("0.0") + " deg " + Math.Sqrt(q).ToString("0.00");
+            }
+            Console.WriteLine(sd);
+            // THE BAND RATIO'S ESTIMATOR: one set of 80 UTs has a sampling sd of ~0.02 per band (measured: sets at 1.25 / 1.5 / 1.75 spacings
+            // gave 0.996 / 1.037 / 1.005 at 20-30 deg), so the 1.00 +- 0.03 bar is judged on the pool of three DISJOINT sets (240 UTs, none of
+            // the mean's own), sd ~0.012; each set is reported
+            var pooled = (double[])u2.Clone();
+            foreach (double off in new[] { 1.25, 1.75 })
+            {
+                var q2 = new double[rows];
+                for (int t = 0; t < nt; t++)
+                {
+                    SkeletonSnapshot snap = sk.At((t + off) * spacing);
+                    for (int h = 0; h < 2; h++)
+                        for (int i = 0; i < rows; i++)
+                        {
+                            double lat = (h == 0 ? 1 : -1) * Math.Min(i * 2.5, 89.999) * Math.PI / 180.0;
+                            for (int x = 0; x < X; x++)
+                            {
+                                sk.Sample(snap, lat, -Math.PI + (x + 0.5) * 2.0 * Math.PI / X, o);
+                                q2[i] += o.FluxSpeedE * o.FluxSpeedE;
+                            }
+                        }
+                }
+                string line = "spread set " + off.ToString("0.00") + ":";
+                for (int bb = 0; bb < 9; bb++)
+                {
+                    double su = 0.0, sm = 0.0;
+                    for (int i = 0; i < rows; i++)
+                    {
+                        if (i * 2.5 < bb * 10.0 || i * 2.5 >= bb * 10.0 + 10.0) continue;
+                        su += q2[i] / cnt;
+                        sm += w.MeanSquareRow(i);
+                    }
+                    line += " " + (su / sm).ToString("0.000");
+                }
+                Console.WriteLine(line);
+                for (int i = 0; i < rows; i++) pooled[i] += q2[i];
+            }
+            string pl = "<U^2> / M2 per band, pooled 240 UTs:";
+            for (int bb = 0; bb < 9; bb++)
+            {
+                double su = 0.0, sm = 0.0;
+                for (int i = 0; i < rows; i++)
+                {
+                    if (i * 2.5 < bb * 10.0 || i * 2.5 >= bb * 10.0 + 10.0) continue;
+                    su += pooled[i] / (3.0 * cnt);
+                    sm += w.MeanSquareRow(i);
+                }
+                ratios[bb] = su / sm;
+                pl += " " + ratios[bb].ToString("0.000");
+            }
+            Console.WriteLine(pl);
+            Assert.IsTrue(r0 <= 0.2, "closure 10 m " + r0);
+            Assert.IsTrue(r2 <= 0.3, "closure level 2 " + r2);
+            for (int bb = 0; bb < 9; bb++) Assert.AreEqual(1.0, ratios[bb], 0.03, "band " + bb * 10);
         }
 
         [TestMethod]

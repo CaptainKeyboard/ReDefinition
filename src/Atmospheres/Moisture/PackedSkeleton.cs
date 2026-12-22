@@ -394,25 +394,26 @@ namespace ReDefinition.Atmospheres.Moisture
                 for (int k = 1; k < 4; k++)
                 {
                     float xs = x + (float)S.CycloneLevelTilt(k) * L;
-                    float gx = 0f, gy = 0f, lap = 0f;
+                    float gx = 0f, gy = 0f, lap = 0f, pt = 0f, gxt = 0f, gyt = 0f, lapt = 0f;
                     Bump(xs, y, cx, cy, 0.6f * L, -pAmp, ref gx, ref gy, ref lap);
                     if (!headOnly)
                     {
                         Bump(xs, y, 1.6f * L, 0f, 0.8f * L, 0.6f * pAmp, ref gx, ref gy, ref lap);
                         float bx = 0.5f * lc * -sTc - 0.8f * L * cTc, by = 0.5f * lc * -cTc - 0.8f * L * -sTc;
                         if (B[28] > 0f) Bump(xs, y, bx, by, 0.6f * L, 0.4f * pAmp * B[28], ref gx, ref gy, ref lap);
-                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref gx, ref gy, ref lap);
+                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref pt, ref gxt, ref gyt, ref lapt);
                     }
-                    float dpdE = 0f, dpdN = 0f;
-                    if (rho > 1f)
+                    float dpdE, dpdN, dtE, dtN;
+                    FrameToEastNorth(rho, sbf, cbf, hs, R, gamma, gx, gy, out dpdE, out dpdN);
+                    FrameToEastNorth(rho, sbf, cbf, hs, R, gamma, gxt, gyt, out dtE, out dtN);
+                    // the trough under the fronts' clip with the product rule (CycloneTemplates.AddClipped, D-GF-134)
                     {
-                        float dRho = gx * sbf + gy * cbf;
-                        float dBeta = hs * rho * (gx * cbf - gy * sbf);
-                        float c = rho / R;
-                        float tang = dBeta / (R * Fm.Max(Fm.Sin(c), 1e-9f));
-                        float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
-                        dpdE = dRho * sg + tang * cg;
-                        dpdN = dRho * cg - tang * sg;
+                        float c1, c2;
+                        float cl = SmoothD(clipLat - 0.1745f, clipLat, hs * lat, out c1, out c2);
+                        float cyN = hs * c1 / R, clap = (c2 - sinLat / cosLat * hs * c1) / (R * R);
+                        dpdE += cl * dtE;
+                        dpdN += cl * dtN + pt * cyN;
+                        lap += cl * lapt + 2f * cyN * dtN + pt * clap;
                     }
                     float f = (float)S.CycloneLevelAmp(k);
                     if (k == 1) { ge1 += f * dpdE; gn1 += f * dpdN; lap1 += lap; }
@@ -672,8 +673,8 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // the line trough on the cold-front band (CycloneTemplates.LineTrough, GEN-1 item 1): gradient and Laplacian
-        private static void LineTrough(float xs, float y, float sTc, float cTc, float kappa, float lc, float wc, float amp, ref float gx, ref float gy,
-            ref float lap)
+        private static void LineTrough(float xs, float y, float sTc, float cTc, float kappa, float lc, float wc, float amp, ref float p, ref float gx,
+            ref float gy, ref float lap)
         {
             float dcx = -sTc, dcy = -cTc, ecx = cTc, ecy = -sTc;
             float a = xs * dcx + y * dcy;
@@ -693,9 +694,26 @@ namespace ReDefinition.Atmospheres.Moisture
             float gn2 = 1f + 4f * kappa * kappa * a * a;
             float lapE = 2f * (gn2 - 2f * kappa * n) / w2;
             float eDotA = -4f * n * kappa * a / w2;
+            p += amp * g * tau;
             gx += amp * (g1 * tau * ex + g * tau1 * dcx);
             gy += amp * (g1 * tau * ey + g * tau1 * dcy);
             lap += amp * (tau * (g2 * (ex * ex + ey * ey) + g1 * lapE) + 2f * g1 * tau1 * eDotA + g * tau2);
+        }
+
+        // a frame gradient -> east / north (CycloneTemplates.FrameToEastNorth); 0 within 1 m of T
+        private static void FrameToEastNorth(float rho, float sbf, float cbf, float hs, float R, float gamma, float gx, float gy, out float dpdE,
+            out float dpdN)
+        {
+            dpdE = 0f;
+            dpdN = 0f;
+            if (!(rho > 1f)) return;
+            float dRho = gx * sbf + gy * cbf;
+            float dBeta = hs * rho * (gx * cbf - gy * sbf);
+            float c = rho / R;
+            float tang = dBeta / (R * Fm.Max(Fm.Sin(c), 1e-9f));
+            float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
+            dpdE = dRho * sg + tang * cg;
+            dpdN = dRho * cg - tang * sg;
         }
 
         // the geostrophic wind (reference m/s) of a body pressure gradient with the Coriolis cap and the tanh saturation

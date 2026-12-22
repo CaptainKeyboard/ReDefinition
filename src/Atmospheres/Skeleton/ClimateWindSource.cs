@@ -11,20 +11,24 @@ namespace ReDefinition.Atmospheres.Skeleton
     //   https://psl.noaa.gov/thredds/dodsC/Datasets/ncep.reanalysis.derived/surface/pres.mon.ltm.1991-2020.nc.ascii?pres[0:11][0:72][0:143]
     //   https://psl.noaa.gov/thredds/dodsC/Datasets/ncep.reanalysis.derived/surface_gauss/uwnd.10m.mon.ltm.1991-2020.nc.ascii?uwnd[0:11][0:93][0:191]
     //   https://psl.noaa.gov/thredds/dodsC/Datasets/ncep.reanalysis.derived/surface_gauss/vwnd.10m.mon.ltm.1991-2020.nc.ascii?vwnd[0:11][0:93][0:191]
-    //   https://psl.noaa.gov/thredds/dodsC/Datasets/ncep.reanalysis.derived/surface_gauss/wspd.10m.mon.ltm.1991-2020.nc.ascii?wspd[0:11][0:93][0:191]
-    //     ("Long Term Mean Monthly Mean of 10m Wind Speed from daily wind speed (from daily vector winds)"; read 2026-12-22, D-GF-127 F1)
+    // THE MEAN SQUARE 10 m SPEED OVER SEA (D-GF-134; the bulk flux's U^2 = |V|^2 + R): the 6-hourly INSTANTANEOUS 10 m winds of the same
+    // reanalysis, 1991-2020, every 73rd 6-hourly step of each year (20-21 per year, the hour of day cycling 0 / 6 / 12 / 18), read 2026-12-22:
+    //   https://psl.noaa.gov/thredds/dodsC/Datasets/ncep.reanalysis/surface_gauss/uwnd.10m.gauss.<year>.nc.ascii?uwnd[0:73:1459][0:93][0:191]
+    //   (vwnd.10m.gauss.<year>.nc likewise; leap years [0:73:1463]); the sea mask land.sfc.gauss.nc (land < 0.5 = sea)
+    // reduced by us: the mean of u^2 + v^2 over the sea points and the samples of a Gaussian row, linear in latitude onto the 2.5 deg rows, both
+    // hemispheres pooled by their sea-point counts (m^2/s^2, rounded to 0.1). Checked against SURFACE-WIND-CHECK (3)'s 2-year values (2000,
+    // 2010): within 5 % at 10-50 deg (e.g. 45 deg 100.0 here, 99.1 there).
     // (pressure levels 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200 hPa on the 2.5 deg grid; 10 m on the T62 Gaussian grid 94 x 192).
     // REDUCTION (ours, 2026-12-22): pressure levels: the POOLED mean over every (month, longitude) point of a latitude where the level lies
     // above the ground (level pressure < the same month's mean surface pressure, pres.mon.ltm), so no extrapolated below-ground value enters;
     // a latitude with no above-ground point in one hemisphere takes the other hemisphere's value alone (at 1000 hPa the southern hemisphere
     // drops out near 60 deg S, where the mean surface pressure is below 1000 hPa; at 925-700 hPa poleward of ~67 deg S over Antarctica; these
-    // polar rows rest on few points; no wind level reaches the 1000 hPa row). 10 m (u, v and the scalar speed s): the mean over months and
-    // longitudes on the Gaussian rows, linear in latitude onto the 2.5 deg rows; u and v 0 at the pole (the zonal mean of a vector there), s
-    // held at the last Gaussian row (88.5 deg). Both hemispheres: u = (u(phi) + u(-phi)) / 2, s likewise; v POLEWARD-positive
-    // = (v(phi) - v(-phi)) / 2 (so v is 0 at the equator by construction). Values in m/s, rounded to 0.01 (the file's stated precision 2).
-    // s >= |(u, v)| holds in every row (a mean speed is never below the speed of the mean vector).
-    // FORMAT: one row per ';': the component (u east, v poleward, s scalar speed), the level ("10m" or hPa; s only at 10m), then 37 values at
-    // 0, 2.5, ..., 90 deg.
+    // polar rows rest on few points; no wind level reaches the 1000 hPa row). 10 m u and v: the mean over months and longitudes on the
+    // Gaussian rows, linear in latitude onto the 2.5 deg rows, 0 at the pole (the zonal mean of a vector there). Both hemispheres:
+    // u = (u(phi) + u(-phi)) / 2; v POLEWARD-positive = (v(phi) - v(-phi)) / 2 (so v is 0 at the equator by construction). Values in m/s,
+    // rounded to 0.01 (the file's stated precision 2).
+    // FORMAT: one row per ';': the component (u east, v poleward, m2 the mean square speed), the level ("10m" or hPa; m2 only at 10m), then
+    // 37 values at 0, 2.5, ..., 90 deg.
     // Check against R18-STEER-WIND-SOURCES.md (1), which reduced the same file without the above-ground mask: 700 hPa 45 / 50 deg 11.3 / 11.3
     // there, 11.22 / 11.34 here.
     internal static class ClimateWindSource
@@ -52,6 +56,6 @@ namespace ReDefinition.Atmospheres.Skeleton
             + "v 300 0.00 0.06 0.10 0.12 0.15 0.20 0.25 0.27 0.26 0.25 0.21 0.16 0.09 0.01 -0.06 -0.12 -0.16 -0.21 -0.25 -0.29 -0.30 -0.27 -0.21 -0.15 -0.06 0.03 0.12 0.19 0.22 0.21 0.18 0.13 0.07 0.01 -0.03 -0.03 0.00;"
             + "v 250 0.00 0.09 0.22 0.37 0.51 0.60 0.62 0.58 0.50 0.39 0.28 0.16 0.04 -0.08 -0.19 -0.25 -0.30 -0.33 -0.37 -0.39 -0.37 -0.32 -0.25 -0.17 -0.09 0.00 0.08 0.14 0.17 0.17 0.15 0.10 0.05 0.00 -0.03 -0.02 0.00;"
             + "v 200 0.00 0.18 0.45 0.80 1.11 1.26 1.24 1.09 0.86 0.60 0.34 0.10 -0.10 -0.26 -0.37 -0.42 -0.43 -0.44 -0.44 -0.43 -0.38 -0.32 -0.26 -0.19 -0.12 -0.05 0.02 0.07 0.10 0.11 0.10 0.07 0.03 -0.01 -0.04 -0.03 0.00;"
-            + "s 10m 3.56 3.66 3.96 4.45 5.01 5.41 5.51 5.47 5.38 5.24 5.12 5.06 5.18 5.43 5.74 6.06 6.41 6.72 7.02 7.27 7.37 7.31 7.28 7.05 6.51 5.73 5.24 5.25 5.54 5.55 5.39 5.23 5.03 5.12 5.66 5.35 4.97;";
+            + "m2 10m 23.9 25.1 28.8 35.7 42.6 48.3 51.1 51.0 49.8 48.9 47.9 48.5 51.4 57.0 63.9 72.8 81.6 89.6 100.0 110.0 115.6 117.9 112.4 103.4 92.4 77.3 64.2 54.5 48.8 44.3 41.4 36.1 32.1 31.8 32.2 30.5 32.0;";
     }
 }

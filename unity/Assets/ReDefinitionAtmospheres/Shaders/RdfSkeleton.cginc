@@ -86,18 +86,18 @@ float4 _RdfDyn[14];
 #define SR_TcLevelFactor2 RDF_D(53)
 #define SR_TcLevelFactor3 RDF_D(54)
 #define SR_WBandE RDF_D(55)
-// ---- the body's climatological wind rows (D-GF-123; ClimateWindRows.GpuPack() in _RdfWind, set beside _RdfDyn): per body latitude row
-// i (0, 2.5, ..., 90 deg at the annual jet) float4 3i = east at wind levels 0-3, 3i + 1 = POLEWARD (reference m/s), 3i + 2 = (the mean
-// scalar 10 m speed, 0, 0, 0) (D-GF-127 F1); RdfClimateWind reads them like ClimateWindRows.At / Speed10. P19's test compares the array
-// size (ClimateWindRows.GpuFloat4).
+// ---- the body's climatological wind rows (D-GF-123 / D-GF-134; ClimateWindRows.GpuPack() in _RdfWind, set beside _RdfDyn): per body
+// latitude row i (0, 2.5, ..., 90 deg at the annual jet) float4 3i = the BASIC east wind at wind levels 0-3 (sourced minus the systems'
+// climatological mean), 3i + 1 = basic POLEWARD (reference m/s), 3i + 2 = (R, 0, 0, 0), the unresolved 10 m mean square (reference
+// m^2/s^2); RdfClimateWind reads them like ClimateWindRows.At / Unresolved. P19's test compares the array size (ClimateWindRows.GpuFloat4).
 float4 _RdfWind[111];
 #define SK_WindRows 37
 #define SK_WindInvStep 0.4
 
-// the climatological wind at |latitude| dd (deg) under the season's jet jetDeg: e = east, p = poleward at wind levels 0-3, s10 the mean
-// scalar 10 m speed (reference m/s). ClimateWindRows.At / Speed10 in float (PackedSkeleton.ClimateWind): dd on the annual jet's axis
-// (0 -> 0, jetDeg -> SR_JetLatDeg, 90 -> 90), the row below it and the weight, linear between the two rows
-void RdfClimateWind(float dd, float jetDeg, out float4 e, out float4 p, out float s10)
+// the climatological (basic) wind at |latitude| dd (deg) under the season's jet jetDeg: e = east, p = poleward at wind levels 0-3 (reference
+// m/s), r0 the unresolved 10 m mean square (reference m^2/s^2). ClimateWindRows.At / Unresolved in float (PackedSkeleton.ClimateWind): dd on
+// the annual jet's axis (0 -> 0, jetDeg -> SR_JetLatDeg, 90 -> 90), the row below it and the weight, linear between the two rows
+void RdfClimateWind(float dd, float jetDeg, out float4 e, out float4 p, out float r0)
 {
     float jetA = SR_JetLatDeg;
     float a = dd <= jetDeg ? dd * (jetA / jetDeg) : jetA + (dd - jetDeg) * ((90.0 - jetA) / (90.0 - jetDeg));
@@ -109,7 +109,7 @@ void RdfClimateWind(float dd, float jetDeg, out float4 e, out float4 p, out floa
     float s0 = _RdfWind[3 * i + 2].x, s1 = _RdfWind[3 * i + 5].x;
     e = e0 + (e1 - e0) * f;
     p = p0 + (p1 - p0) * f;
-    s10 = s0 + (s1 - s0) * f;
+    r0 = s0 + (s1 - s0) * f;
 }
 // the layout's mass-balance cells per level (SkeletonLayout.BalanceCells = RdfPackLayout.BalanceLevelFloats; structural, every body)
 #define SR_BalanceCells 4
@@ -340,8 +340,9 @@ float3 RdfSmoothD(float a, float b, float x)
 }
 
 // THE LINE TROUGH ON THE COLD-FRONT BAND (CycloneTemplates.LineTrough, GEN-1 item 1): a compact Gaussian in the band normal n of width wc,
-// tapered along the band like the slab; gradient and Laplacian in the frame
-void RdfLineTrough(float xs, float y, float sTc, float cTc, float kappa, float lc, float wc, float amp, inout float gx, inout float gy, inout float lap)
+// tapered along the band like the slab; pressure, gradient and Laplacian in the frame
+void RdfLineTrough(float xs, float y, float sTc, float cTc, float kappa, float lc, float wc, float amp, inout float pt, inout float gx, inout float gy,
+    inout float lap)
 {
     float dcx = -sTc, dcy = -cTc, ecx = cTc, ecy = -sTc;
     float a = xs * dcx + y * dcy;
@@ -359,9 +360,33 @@ void RdfLineTrough(float xs, float y, float sTc, float cTc, float kappa, float l
     float gn2 = 1.0 + 4.0 * kappa * kappa * a * a;
     float lapE = 2.0 * (gn2 - 2.0 * kappa * n) / w2;
     float eDotA = -4.0 * n * kappa * a / w2;
+    pt += amp * g.x * tau;
     gx += amp * (g.y * tau * ex + g.x * tau1 * dcx);
     gy += amp * (g.y * tau * ey + g.x * tau1 * dcy);
     lap += amp * (tau * (g.z * (ex * ex + ey * ey) + g.y * lapE) + 2.0 * g.y * tau1 * eDotA + g.x * tau2);
+}
+
+// a frame gradient -> east / north (CycloneTemplates.FrameToEastNorth); 0 within 1 m of T
+float2 RdfFrameToEN(float rho, float sbf, float cbf, float hs, float R, float gamma, float gx, float gy)
+{
+    if (!(rho > 1.0)) return float2(0.0, 0.0);
+    float dRho = gx * sbf + gy * cbf;
+    float dBeta = hs * rho * (gx * cbf - gy * sbf);
+    float c = rho / R;
+    float tang = dBeta / (R * max(sin(c), 1e-9));
+    float sg = sin(gamma), cg = cos(gamma);
+    return float2(dRho * sg + tang * cg, dRho * cg - tang * sg);
+}
+
+// THE LINE TROUGH UNDER THE FRONTS' CLIP (CycloneTemplates.AddClipped, D-GF-134): c = smoothstep(clipLat - ClipFade, clipLat, hs lat) times
+// the trough, with the product rule in the gradient (dp, east / north) and the Laplacian
+void RdfAddClipped(float clipLat, float hs, float lat, float sinLat, float cosLat, float R, float pt, float2 dt, float lapt, inout float2 dp,
+    inout float lap)
+{
+    float3 cl = RdfSmoothD(clipLat - 0.1745, clipLat, hs * lat);
+    float cyN = hs * cl.y / R, clap = (cl.z - sinLat / cosLat * hs * cl.y) / (R * R);
+    dp += cl.x * dt + float2(0.0, pt * cyN);
+    lap += cl.x * lapt + 2.0 * cyN * dt.y + pt * clap;
 }
 
 // THE WARM-CONVEYOR MASK of one template (CycloneTemplates.WcbMask, GEN-1 item 1), max-combined into ms; rho, n, dc in the frame
@@ -651,7 +676,7 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
         {
             float tilt = k == 1 ? SR_CycloneLevelTilt1 : (k == 2 ? SR_CycloneLevelTilt2 : SR_CycloneLevelTilt3);
             float xs = x + tilt * L;
-            float gx = 0.0, gy = 0.0, lap = 0.0;
+            float gx = 0.0, gy = 0.0, lap = 0.0, pt = 0.0, gxt = 0.0, gyt = 0.0, lapt = 0.0;
             RdfBump(xs, y, cx, cy, 0.6 * L, -pAmp, gx, gy, lap);
             if (!headOnly)
             {
@@ -659,18 +684,10 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
                 float bx = 0.5 * lc * -sTc - 0.8 * L * cTc, by = 0.5 * lc * -cTc - 0.8 * L * -sTc;
                 // the post-frontal ridge; RDF_B(28) = CycloneTemplates.PostFrontalRidgeShare (0 only in the test-only ridge fallback, 5.1 (D))
                 if (RDF_B(28) > 0.0) RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp * RDF_B(28), gx, gy, lap);
-                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, gx, gy, lap);
+                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, pt, gxt, gyt, lapt);
             }
-            float2 dp = 0;
-            if (rho > 1.0)
-            {
-                float dRho = gx * sbf + gy * cbf;
-                float dBeta = hs * rho * (gx * cbf - gy * sbf);
-                float c = rho / R;
-                float tang = dBeta / (R * max(sin(c), 1e-9));
-                float sg = sin(gamma), cg = cos(gamma);
-                dp = float2(dRho * sg + tang * cg, dRho * cg - tang * sg);
-            }
+            float2 dp = RdfFrameToEN(rho, sbf, cbf, hs, R, gamma, gx, gy);
+            RdfAddClipped(clipLat, hs, lat, sinLat, cosLat, R, pt, RdfFrameToEN(rho, sbf, cbf, hs, R, gamma, gxt, gyt), lapt, dp, lap);
             if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; }
             else if (k == 2) g2 += SR_CycloneLevelAmp2 * dp;
             else g3 += SR_CycloneLevelAmp3 * dp;
@@ -810,8 +827,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     float jetDeg = SR_JetLatDeg + SR_BeltSeasonFactor * hsP * declLag / RDF_DEG;
     float dd = la / RDF_DEG;
     float4 ce, cp;
-    float cs10;
-    RdfClimateWind(dd, jetDeg, ce, cp, cs10);
+    float cr0;
+    RdfClimateWind(dd, jetDeg, ce, cp, cr0);
     cp *= hsP;
     float2 b1 = RdfBalanced(g1.x, g1.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b2 = RdfBalanced(g2.x, g2.y, Sh, SR_AirDensityE, fe, vsat);

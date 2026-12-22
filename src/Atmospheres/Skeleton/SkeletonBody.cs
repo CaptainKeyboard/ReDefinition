@@ -76,8 +76,11 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly double[] HighLongitudes;
         // the four I1 wind heights and the three w heights (m, body; reference / s_v)
         internal readonly double[] WindHeightsM, WHeightsM;
-        // THE CLIMATOLOGICAL WIND at the four I1 heights (D-GF-123): the reference's sourced zonal mean on the body's column (ClimateWindRows)
+        // THE CLIMATOLOGICAL WIND at the four I1 heights (D-GF-123): the reference's sourced zonal mean on the body's column, minus the systems'
+        // climatological mean (D-GF-134; ClimateWindRows, SystemMean)
         internal readonly ClimateWindRows Wind;
+        // the systems' climatological mean the rows remove (computed at construction unless given: SystemMeanStore)
+        internal readonly SystemMean SystemsMean;
 
         // THE STORM-TRACK PATTERN SPEED (reference m/s; GENERATOR-DESIGN 5.1 (E'), section 8 item 1 "the steering pattern speed from the table's
         // level-2 westerly"): the climatological east wind at the steering level DynamicsReferenceTable.StormSteerLevel (wind level 2, 3 km
@@ -88,13 +91,13 @@ namespace ReDefinition.Atmospheres.Skeleton
             get
             {
                 double e, p;
-                Wind.At(DynamicsReferenceTable.StormSteerLevel, Ref.JetLatDeg, Ref.JetLatDeg, Ref.JetLatDeg, out e, out p);
+                Wind.AtSourced(DynamicsReferenceTable.StormSteerLevel, Ref.JetLatDeg, Ref.JetLatDeg, Ref.JetLatDeg, out e, out p);
                 return e;
             }
         }
 
         internal SkeletonBody(ScaleSheet sheet, double radiusM, double obliquityRad, double yearS, ulong seed, TerrainRaster raster = null,
-            bool oceanWithoutRaster = true, BodyWeather weather = null)
+            bool oceanWithoutRaster = true, BodyWeather weather = null, SystemMean systemMean = null)
         {
             if (sheet == null) throw new ArgumentNullException("sheet");
             if (!(radiusM > 0.0)) throw new ArgumentOutOfRangeException("radiusM");
@@ -135,6 +138,9 @@ namespace ReDefinition.Atmospheres.Skeleton
             HighLongitudes = BuildHighLongitudes();
             Dsst = BuildEastBasinDsst(this);
             DsstPacked = PackHalves(Dsst);
+            // THE SYSTEMS' MEAN (D-GF-134): last, because the catalogue reads the finished body (its steering reads the SOURCED rows only)
+            SystemsMean = systemMean ?? SystemMean.Compute(this, new SkeletonCatalogue(this, SystemMean.CanonicalBodyIndex));
+            Wind = Wind.WithSystemMean(SystemsMean);
         }
 
         // THE EAST-BASIN SEA-SURFACE TEMPERATURE ANOMALY (GEN-1 item 3; GENERATOR-DESIGN rev 3 5.3 medium, checks F12 / R8): per grid-L0

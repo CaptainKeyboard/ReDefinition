@@ -216,7 +216,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     TerrainRaster raster = listed != null ? listed.Raster : null;
                     double year = home.orbit != null ? home.orbit.period : 0.0, radius = home.Radius;
                     GeneratorFacts facts = Facts();
-                    generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius));
+                    string meanDir = CacheDir;
+                    generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius, meanDir));
                     return;
                 }
                 if (!generatorPrep.IsCompleted) return;
@@ -236,6 +237,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         return;
                     }
                     SkeletonBody body = prep.Body;
+                    AtmospheresLog.Say("S0 field host: " + prep.MeanNote);
                     // the game reads only the packed state: no 120 B I1 records (D-GF-33); GF-BIND: its GPU objects and uploads staged
                     // (RunGeneratorStart from the next frame on)
                     var start = new StagedStart();
@@ -484,18 +486,39 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             internal BodyWeather Weather;
             internal SkeletonBody Body;
+            // the systems' mean's store note and the body's construction time (logged on the main thread)
+            internal string MeanNote;
             internal ReDefinition.Atmospheres.Skeleton.Skeleton[] Skeletons;
         }
 
         private System.Threading.Tasks.Task<GeneratorPrep> generatorPrep;
 
-        private static GeneratorPrep PrepareGenerator(GeneratorFacts facts, TerrainRaster raster, double year, double radius)
+        private static GeneratorPrep PrepareGenerator(GeneratorFacts facts, TerrainRaster raster, double year, double radius, string dir)
         {
             // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
             var p = new GeneratorPrep { Weather = BodyWeather.Resolve(facts) };
             if (p.Weather.Refusal != null || p.Weather.GpuRefusal != null) return p;
             // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
-            p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather);
+            // D-GF-134: the systems' mean beside the field tables (SystemMeanStore, dir = CacheDir read on the main thread): a later start of
+            // the same body reads it
+            ulong meanKey = SystemMeanStore.Key(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, facts.Surface);
+            string meanNote;
+            SystemMean stored = SystemMeanStore.TryLoad(dir, meanKey, out meanNote);
+            var meanWatch = System.Diagnostics.Stopwatch.StartNew();
+            p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather, stored);
+            if (stored == null && dir != null)
+            {
+                try
+                {
+                    SystemMeanStore.Save(dir, meanKey, p.Body.SystemsMean);
+                    meanNote += "; computed and written";
+                }
+                catch (Exception e)
+                {
+                    meanNote += "; write failed (" + e.GetType().Name + ")";
+                }
+            }
+            p.MeanNote = "systems' mean " + meanNote + ", body " + meanWatch.Elapsed.TotalMilliseconds.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " ms";
             p.Skeletons = GeneratorI1Host.PrepareSkeletons(p.Body);
             // GF-REBIND check F6: the cell steering's static tables here on the pool thread, not in the main thread's regime.cells step
             CellSteering.WarmUp();
@@ -1182,7 +1205,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 double year = home.orbit != null ? home.orbit.period : 0.0, radius = home.Radius;
                 GeneratorFacts facts = Facts();
-                generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius));
+                string meanDir = CacheDir;
+                generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius, meanDir));
             }
             if (terrainPrebuild == null && raster != null && raster.Heights != null && raster.HEff != null)
             {

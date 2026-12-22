@@ -1,12 +1,13 @@
-# 2026-12-22 renewed on wind-table (D-GF-123, R18-STEER-WIND-SOURCES.md), the digests of the failing ModSnapshotTests run. Every line
-# moves on purpose: the climatological wind at the four I1 heights is the sourced NCEP/NCAR R1 1991-2020 annual zonal mean on the
-# body's column (ClimateWindRows; was the [CLAUDE] trade / westerly / polar-easterly shapes and level factors), so the product wind,
-# the storm-track pattern speed (19 -> 11.4 m/s ref: every OFF track moves; the skeleton and float_skeleton counts follow the
-# occupancy), the RDF trajectories and the regime all change; pack moves with the tracks. Previous (joint1 3c2e2364 / 9f43b7f8):
-# skeleton 2CD8666FC7F97D0F 51600, pack BE3FE6CBD1B75A24, float_skeleton E5988FFC3F1C1157 14400, rdf_double E01370792BC8C655,
-# regime ECDBBA64EA026844.
-skeleton B33FDAB693DD40BC 51643
-pack 710EDF740DC8AEFC 16324
-float_skeleton 84451DAD61D5AF27 14412
-rdf_double A60AAAE96DAF727B 288
-regime 1FB9B7FF0A5E3134 8160
+# 2026-12-22 renewed on wind-table (D-GF-134, SURFACE-WIND-CHECK spec 1-4), the digests of the failing ModSnapshotTests run. Every line
+# moves on purpose: the rows Skeleton.Sample reads are the BASIC flow (the sourced zonal mean minus the systems' climatological mean,
+# SystemMean), so the product wind changes at every level; the line trough takes the fronts' clip with its derivatives (gradient and
+# Laplacian: Ekman, the float twin and the regime; the pack line moves too, read as the snapshot's balance terms, which sum the w terms
+# including Ekman - not traced field by field); the bulk flux reads U^2 = |V|^2 + R
+# (the regime line). The counts are unchanged (the tracks read the sourced rows as before). The D-GF-127 flux formula of 560c2cd7 is replaced and was never renewed here.
+# Previous (wind-table a6066cf2): skeleton B33FDAB693DD40BC, pack 710EDF740DC8AEFC, float_skeleton 84451DAD61D5AF27, rdf_double
+# A60AAAE96DAF727B, regime 1FB9B7FF0A5E3134.
+skeleton 773204A4F8D9C5D0 51643
+pack 2F901C503FA07EB0 16324
+float_skeleton 047ED3B944212094 14412
+rdf_double 1A210E45D48F080E 288
+regime C1492B011863FD83 8160
