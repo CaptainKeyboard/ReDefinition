@@ -307,6 +307,36 @@ void ChainLift(uint3 id : SV_DispatchThreadID)
     _LiftOut[uint3(id.x, (uint)row, (uint)face)] = o;
 }
 
+// D-GF-136 THE LIFT TOP'S MAXIMA (host FieldChainGpu.RecordLiftTop): one group reduces level _LiftFace.w of the lift chain, every face,
+// to its largest lift and spread in _LiftTopOut[0], the buffer the CPU reads back (a structured buffer: no texture format check).
+// The same maxima the CPU took over the level's halves before (from 0).
+#pragma kernel ChainLiftTop
+
+Texture2DArray<float2> _LiftTopSrc;
+RWStructuredBuffer<float2> _LiftTopOut;
+#define LIFT_TOP_THREADS 64
+groupshared float2 liftTopMax[LIFT_TOP_THREADS];
+
+[numthreads(LIFT_TOP_THREADS, 1, 1)]
+void ChainLiftTop(uint3 gt : SV_GroupThreadID)
+{
+    int l = _LiftFace.w, s = _ChainGrid.y >> l, ss = s * s, n = 6 * ss;
+    float2 m = float2(0.0, 0.0);
+    for (int k = (int)gt.x; k < n; k += LIFT_TOP_THREADS)
+    {
+        int f = k / ss, r = k - f * ss;
+        m = max(m, _LiftTopSrc.Load(int4(r % s, r / s, f, l)));
+    }
+    liftTopMax[gt.x] = m;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint w = LIFT_TOP_THREADS / 2; w > 0; w >>= 1)
+    {
+        if (gt.x < w) liftTopMax[gt.x] = max(liftTopMax[gt.x], liftTopMax[gt.x + w]);
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gt.x == 0) _LiftTopOut[0] = liftTopMax[0];
+}
+
 // D-GF-28 THE MIX (DESIGN-GPU-FIELD rev 3 7.2 "no step jumps"; twin FieldChainMix.Texel): item = texel (i, j, face) of level _MixLevel.x of
 // the shown pair: cover and premultiplied height = older + (newer - older) x _MixW.x, the two baked fronts (UTs t_o < t_n) at the
 // shown weather UT's weight w = (t - t_o) / (t_n - t_o). Every level from the fronts' own levels (the mix of box means is the box mean
