@@ -1023,6 +1023,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static float LiftMaxM { get; private set; }
         // D-GF-28: the front's types' offset spread S (m; a row since D-GF-30)
         internal static float ChainSpreadM { get; private set; }
+        // D-GF-136: the chain's failed lift top readbacks (each dropped its bake; a row)
+        internal static int LiftReadbackFailures { get; private set; }
 
         private void RunTerrainChain()
         {
@@ -1105,6 +1107,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             LiftMaxM = chain.Gpu.LiftMaxM;
             ChainSpreadM = chain.Gpu.SpreadMaxM;
+            LiftReadbackFailures = chain.Gpu.LiftReadbackFailures;
             if (renderer != null)
             {
                 // GPF-1-CODE-CHECK F4: the terrain transform only together with a lifted front (before the first lifted bake swaps in, the

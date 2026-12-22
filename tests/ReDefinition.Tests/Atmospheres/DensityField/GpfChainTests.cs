@@ -125,20 +125,21 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             }
         }
 
-        // 4. the lift's top-level readback names no destination format: Unity 2019.4's format overloads log "'R16G16_SFloat' doesn't support
-        // ReadPixels usage on this platform" on D3D11 for the RG16F lift (k20 / k20b / k20v8 2026-12-21, one line a bake); the overload without
-        // a format reads the same bytes without that check
+        // 4. D-GF-136: the lift top is read back from the reduction's structured buffer only (no texture readback: the player's D3D11 refused
+        // the RG16F level, the format overloads log a ReadPixels error in the game), the kernel exists, and a failed read drops the bake
+        // (no path swaps a front in unlifted)
         [TestMethod]
-        public void TheLiftReadbackReadsTheTexturesOwnFormat()
+        public void TheLiftTopIsReadFromItsBufferAndAFailedReadDropsTheBake()
         {
-            string file = Path.Combine(RepoRoot.Root("src", "ReDefinition.csproj"), "src", "Atmospheres", "DensityField", "Chain", "FieldChainGpu.cs");
-            MatchCollection requests = Regex.Matches(File.ReadAllText(file), @"AsyncGPUReadback\.Request\(([^;]*)\);");
-            Assert.IsTrue(requests.Count >= 1, "the lift readback is requested");
-            foreach (Match m in requests)
-            {
-                Assert.IsTrue(m.Groups[1].Value.StartsWith("lift[back]", StringComparison.Ordinal), "only the lift is read back: " + m.Value);
-                Assert.IsFalse(m.Groups[1].Value.Contains("Format"), "no destination format: " + m.Value);
-            }
+            string root = RepoRoot.Root("src", "ReDefinition.csproj");
+            string text = File.ReadAllText(Path.Combine(root, "src", "Atmospheres", "DensityField", "Chain", "FieldChainGpu.cs"));
+            MatchCollection requests = Regex.Matches(text, @"AsyncGPUReadback\.Request\(([^;]*)\);");
+            Assert.AreEqual(1, requests.Count, "one readback request");
+            Assert.AreEqual("liftTopBuf", requests[0].Groups[1].Value, "only the lift top's buffer is read back");
+            Assert.IsTrue(Regex.IsMatch(text, @"if \(r\.hasError\)\s*\{[^}]*LiftReadbackFailures\+\+;\s*Reset\(\);\s*return false;"), "a failed read drops the bake");
+            Assert.IsTrue(text.Contains("lifted[back] = Lifting;"), "a finished bake with a terrain chain is lifted");
+            string kernel = File.ReadAllText(Path.Combine(root, "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "ReDefinitionAtmospheresFieldChain.compute"));
+            Assert.IsTrue(kernel.Contains("#pragma kernel ChainLiftTop"), "the reduction kernel");
         }
     }
 }
