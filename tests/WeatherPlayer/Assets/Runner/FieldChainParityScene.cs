@@ -184,6 +184,8 @@ namespace ReDefinition.WeatherPlayer
                 // D-GF-28: the finished bake waits for its swap (the game's clock); here it is shown at once
                 if (chain.Done) chain.Swap(true);
                 Sink.Flag("fc.bake.ready", chain.Ready);
+                // D-GF-136: a failed lift top read drops the bake (no front): nothing to compare
+                if (!chain.Ready) yield break;
                 faceMs.Sort();
                 Sink.Info("fc.bake.face_ms_median", faceMs.Count > 0 ? faceMs[faceMs.Count / 2] : double.NaN);
                 Sink.Info("fc.bake.face_ms_max", faceMs.Count > 0 ? faceMs[faceMs.Count - 1] : double.NaN);
@@ -304,25 +306,30 @@ namespace ReDefinition.WeatherPlayer
                         while (r1.MoveNext()) yield return r1.Current;
                         IEnumerator r2 = ReadBits(chain.NewerHeight, l, size >> l, 4, TextureFormat.RGBAHalf, x => hBits[l2] = x);
                         while (r2.MoveNext()) yield return r2.Current;
-                        // D-GF-28: the lift chain is RG (the lift, the types' offset spread)
-                        IEnumerator r3 = ReadBits(chain.Lift, l, size >> l, 2, TextureFormat.RGHalf, x => lBits[l2] = x);
+                        // D-GF-28: the lift chain is RG (the lift, the types' offset spread). D-GF-136: the texture through NewerLift (the
+                        // product reads only the top's maxima from a buffer; fc.lift.front_lifted says whether it counts as lifted)
+                        IEnumerator r3 = ReadBits(chain.NewerLift, l, size >> l, 2, TextureFormat.RGHalf, x => lBits[l2] = x);
                         while (r3.MoveNext()) yield return r3.Current;
                     }
                     bool got = true;
                     for (int l = 0; l < FieldChainBake.Levels; l++) got &= cBits[l] != null && hBits[l] != null && lBits[l] != null;
                     Sink.Flag("fc.lift.readback", got);
+                    Sink.Flag("fc.lift.front_lifted", chain.Lift != null);
+                    Sink.Info("fc.lift.readback_failures", chain.LiftReadbackFailures);
                     if (got)
                     {
                         FieldChainRead twin = FieldChainRead.FromTexels(L0Cube.N, cBits, hBits);
                         ground.BakeLift(twin, LiftP);
                         long over = 0, lifted = 0, total = 0, overS = 0;
                         double maxD = 0.0, maxDS = 0.0;
+                        var diffs = new List<float>();
                         for (int l = 0; l < FieldChainBake.Levels; l++)
                             for (int k = 0; k < ground.Lift[l].Length; k++)
                             {
                                 float gv = Mathf.HalfToFloat(lBits[l][2 * k]), cv = ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(ground.Lift[l][k]);
                                 double d = Math.Abs(gv - cv);
                                 maxD = Math.Max(maxD, d);
+                                diffs.Add((float)d);
                                 if (d > LiftBarM + LiftBarRel * Math.Abs(cv)) over++;
                                 if (cv > 0f) lifted++;
                                 total++;
@@ -339,6 +346,8 @@ namespace ReDefinition.WeatherPlayer
                         Sink.Info("fc.spread.max_m_cpu", ground.SpreadMaxM);
                         Sink.AtMost("fc.spread.max_m_diff", Math.Abs(chain.SpreadMaxM - ground.SpreadMaxM), LiftBarM + LiftBarRel * ground.SpreadMaxM);
                         Sink.Info("fc.lift.max_diff_m", maxD);
+                        diffs.Sort();
+                        Sink.Info("fc.lift.p99_diff_m", diffs.Count > 0 ? diffs[(int)(0.99 * (diffs.Count - 1))] : double.NaN);
                         Sink.Info("fc.lift.lifted_share", lifted / (double)total);
                         Sink.Info("fc.lift.max_m_gpu", chain.LiftMaxM);
                         Sink.Info("fc.lift.max_m_cpu", ground.LiftMaxM);
@@ -358,6 +367,7 @@ namespace ReDefinition.WeatherPlayer
                             yield return null;
                         }
                         Sink.Flag("fc.union.done", chain.Done);
+                        if (!chain.Done) yield break;
                         chain.Swap(false);
                         var c2 = new ushort[FieldChainBake.Levels][];
                         var h2 = new ushort[FieldChainBake.Levels][];
@@ -373,7 +383,7 @@ namespace ReDefinition.WeatherPlayer
                             while (q1.MoveNext()) yield return q1.Current;
                             IEnumerator q2 = ReadBits(chain.NewerHeight, l, size >> l, 4, TextureFormat.RGBAHalf, x => h2[l3] = x);
                             while (q2.MoveNext()) yield return q2.Current;
-                            IEnumerator q3 = ReadBits(chain.Lift, l, size >> l, 2, TextureFormat.RGHalf, x => l2Bits[l3] = x);
+                            IEnumerator q3 = ReadBits(chain.NewerLift, l, size >> l, 2, TextureFormat.RGHalf, x => l2Bits[l3] = x);
                             while (q3.MoveNext()) yield return q3.Current;
                             IEnumerator q4 = ReadBits(chain.Cover, l, size >> l, 4, TextureFormat.RGBAHalf, x => sc[l3] = x);
                             while (q4.MoveNext()) yield return q4.Current;
