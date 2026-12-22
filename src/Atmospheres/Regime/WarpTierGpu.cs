@@ -32,7 +32,7 @@ namespace ReDefinition.Atmospheres.Regime
             IdColumnTop = Shader.PropertyToID("_RdfColumnTop"), IdColumnAxes = Shader.PropertyToID("_RdfColumnAxes"),
             IdColumnLat = Shader.PropertyToID("_RdfColumnLat"), IdColumnCells = Shader.PropertyToID("_RdfColumnCells"),
             IdColumnGrid = Shader.PropertyToID("_RdfColumnGrid"), IdColumnEnds = Shader.PropertyToID("_RdfColumnEnds");
-        private readonly Vector4[] dynVec, compVec;
+        private readonly Vector4[] dynVec, windVec, compVec;
         private readonly System.Threading.Tasks.Task<DeepClimate> preparation;
         private readonly Vector4[] deepClimate = new Vector4[ClimateTable.Bands];
         private bool climatePacked;
@@ -94,6 +94,7 @@ namespace ReDefinition.Atmospheres.Regime
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
+            windVec = RdfGridGpu.WindVectors(b);
             compVec = RdfGridGpu.CompVectors(b);
             columnLat = b.Column.LatRows;
             columnZ = b.Column.ZRows;
@@ -246,6 +247,7 @@ namespace ReDefinition.Atmospheres.Regime
             if (BeforeDispatch != null) BeforeDispatch(cb);
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
             cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
+            cb.SetComputeVectorArrayParam(cs, RdfGridGpu.IdWind, windVec);
             cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
             cb.SetComputeBufferParam(cs, kernel, IdColumn, column);
             cb.SetComputeBufferParam(cs, kernel, IdColumnAxes, columnAxes);

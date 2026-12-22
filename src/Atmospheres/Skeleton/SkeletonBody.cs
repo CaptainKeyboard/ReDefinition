@@ -76,6 +76,22 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly double[] HighLongitudes;
         // the four I1 wind heights and the three w heights (m, body; reference / s_v)
         internal readonly double[] WindHeightsM, WHeightsM;
+        // THE CLIMATOLOGICAL WIND at the four I1 heights (D-GF-123): the reference's sourced zonal mean on the body's column (ClimateWindRows)
+        internal readonly ClimateWindRows Wind;
+
+        // THE STORM-TRACK PATTERN SPEED (reference m/s; GENERATOR-DESIGN 5.1 (E'), section 8 item 1 "the steering pattern speed from the table's
+        // level-2 westerly"): the climatological east wind at the steering level DynamicsReferenceTable.StormSteerLevel (wind level 2, 3 km
+        // reference, ~700 hPa) at the annual jet latitude. Kerbin: the NCEP 700 hPa zonal mean near its maximum, ~11.4 m/s (was 19 from the
+        // [CLAUDE] level factors before D-GF-123).
+        internal double StormSteerE
+        {
+            get
+            {
+                double e, p;
+                Wind.At(DynamicsReferenceTable.StormSteerLevel, Ref.JetLatDeg, Ref.JetLatDeg, Ref.JetLatDeg, out e, out p);
+                return e;
+            }
+        }
 
         internal SkeletonBody(ScaleSheet sheet, double radiusM, double obliquityRad, double yearS, ulong seed, TerrainRaster raster = null,
             bool oceanWithoutRaster = true, BodyWeather weather = null)
@@ -115,6 +131,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             for (int k = 0; k < 4; k++) WindHeightsM[k] = WeatherState.I1Layout.WindHeightsRefM[k] / Sv;
             WHeightsM = new double[3];
             for (int k = 0; k < 3; k++) WHeightsM[k] = Ref.WHeightRefM(k) / Sv;
+            Wind = new ClimateWindRows(Ref, weather == null ? null : weather.Column);
             HighLongitudes = BuildHighLongitudes();
             Dsst = BuildEastBasinDsst(this);
             DsstPacked = PackHalves(Dsst);

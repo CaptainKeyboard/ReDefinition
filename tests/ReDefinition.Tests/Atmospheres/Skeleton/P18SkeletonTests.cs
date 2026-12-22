@@ -249,19 +249,95 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                               " m/s at 48 deg); poleward drift " + st.PoleDriftMs.ToString("0.000") + " m/s; |grad u| bound " + st.GradientBound.ToString("E3") + " 1/s");
             foreach (double r in rates) Assert.AreEqual(st.PatternOmega, r, 1e-15 + 1e-9 * st.PatternOmega, "one angular rate over the band");
             foreach (double v in drifts) Assert.AreEqual(st.PoleDriftMs, v, 1e-12, "one poleward drift over the band");
-            // the storm-track steering = the table's level-2 climatological westerly at the jet latitude (GENERATOR-DESIGN 5.1 (E')):
-            // 7 x LevelSurfaceFactor(2) 1.0 + 30 x LevelJetFactor(2) 0.4 = 19 m/s reference (trade and polar terms < 2e-4) -> x s_t / s_h;
-            // trades 7 m/s (P2 83: "trade 7 -> 2.6 m/s")
-            DynamicsReferenceTable T = b.Ref;
-            double steer = T.ClimateEastE(DynamicsReferenceTable.StormSteerLevel, T.JetLatDeg, T.JetLatDeg);
+            // the storm-track steering = the body's level-2 climatological westerly at the jet latitude (GENERATOR-DESIGN 5.1 (E')) -> x s_t / s_h.
+            // PIN RENEWED (D-GF-123, wind-table): the level-2 row is the sourced NCEP R1 1991-2020 annual zonal mean (ClimateWindSource) at the
+            // column's 3 km pressure (this skeleton-only body: the standard column, ~701 hPa) near its 700 hPa maximum (11.45 at 47.5 deg,
+            // 11.34 at 50), no longer 7 x 1.0 + 30 x 0.4 = 19 from the [CLAUDE] level factors. Trades 7 m/s (P2 83: "trade 7 -> 2.6 m/s").
+            double steer = b.StormSteerE;
             Assert.AreEqual(2, DynamicsReferenceTable.StormSteerLevel, "the steering level is wind level 2 (3 km reference, ~700 hPa)");
-            Assert.AreEqual(19.0, steer, 1e-3, "level-2 westerly at the jet latitude");
+            Console.WriteLine("level-2 westerly at the jet latitude " + steer.ToString("0.0000") + " m/s ref; 3 km column pressure "
+                              + b.Wind.PressureRow(19, 2).ToString("0.0") + " hPa");
+            Assert.AreEqual(11.396, steer, 0.005, "level-2 westerly at the jet latitude");
             Assert.AreEqual(steer * b.SpeedFactor, st.PatternOmega * KerbinRadius * Math.Cos(48 * Math.PI / 180), 1e-9);
             st.AtLatitude(0.1, out e, out n);
             Assert.AreEqual(-7.0 * b.SpeedFactor, e, 1e-9);
             Assert.AreEqual(2.64, -e, 0.02);
             // the substep rule gives one RK2 substep per 300 s (h <= 0.1 / bound)
             Assert.IsTrue(0.1 / st.GradientBound > 300.0, "0.1 / bound " + (0.1 / st.GradientBound));
+        }
+
+        // D-GF-123: the climatological wind rows are the sourced NCEP R1 1991-2020 annual zonal mean (ClimateWindSource), read at the 10 m
+        // row (level 0) and at the column's pressure of the 1 / 3 / 9 km reference heights (levels 1-3), the latitude axis tied to the jet;
+        // the float twin reads the same rows by the same rule
+        [TestMethod]
+        public void TheClimateWindIsTheSourcedZonalMeanAtTheColumnsPressures()
+        {
+            DynamicsReferenceTable T = DynamicsReferenceTable.Earth;
+            WindClimatology w = T.Wind;
+            // the source's own rows (two-hemisphere annual means, m/s) at 45 deg: 10 m, 850, 700, 300 hPa
+            double e, p;
+            w.At10m(45.0, out e, out p);
+            Assert.AreEqual(3.65, e, 1e-9);
+            w.AtPressure(45.0, 850.0, out e, out p);
+            Assert.AreEqual(8.04, e, 1e-9);
+            w.AtPressure(45.0, 700.0, out e, out p);
+            Assert.AreEqual(11.22, e, 1e-9);
+            w.AtPressure(45.0, 300.0, out e, out p);
+            Assert.AreEqual(22.88, e, 1e-9);
+            // ln p between the levels: 775 hPa between 850 and 700
+            w.AtPressure(45.0, 775.0, out e, out p);
+            double g = Math.Log(775.0 / 850.0) / Math.Log(700.0 / 850.0);
+            Assert.AreEqual(8.04 + (11.22 - 8.04) * g, e, 1e-9);
+            // the source jet: the 700 hPa maximum's parabola vertex (11.22 / 11.45 / 11.34 at 45 / 47.5 / 50)
+            Assert.AreEqual(47.5 + 2.5 * 0.5 * (11.22 - 11.34) / (11.22 - 2.0 * 11.45 + 11.34), w.JetLatDeg, 1e-9);
+            Assert.AreEqual(47.94, w.JetLatDeg, 0.01);
+            // no extrapolation outside the rows
+            Assert.ThrowsException<ArgumentOutOfRangeException>(() => w.AtPressure(45.0, 150.0, out e, out p));
+
+            SkeletonBody b = Kerbin();
+            ClimateWindRows r = b.Wind;
+            var lines = new List<string>();
+            foreach (int k in new[] { 0, 1, 2, 3 })
+            {
+                string line = "level " + k + ":";
+                foreach (double d in new[] { 15.0, 30.0, 45.0, 60.0 })
+                {
+                    r.At(k, d, T.JetLatDeg, T.JetLatDeg, out e, out p);
+                    line += " " + d.ToString("0") + " deg " + e.ToString("0.00") + " / " + p.ToString("0.00");
+                }
+                lines.Add(line + " (column " + r.PressureRow(18, k).ToString("0") + " hPa at 45 deg)");
+            }
+            foreach (string l in lines) Console.WriteLine(l);
+            // level 0 is the 10 m row on the jet-tied axis (45 deg body -> 44.94 deg source)
+            double s45 = ClimateWindRows.JetAxis(45.0, T.JetLatDeg, w.JetLatDeg);
+            w.At10m(s45, out e, out p);
+            Assert.AreEqual(e, r.EastRow(18, 0), 1e-12);
+            Assert.AreEqual(p, r.PoleRow(18, 0), 1e-12);
+            // levels 1-3: the standard column's (no body column) pressure at 1 / 3 / 9 km reference
+            var std = ReDefinition.Atmospheres.BodyParameters.ReferenceColumn.ForSurfaceTemperature(ClimateWindRows.StandardSeaLevelK);
+            for (int k = 1; k < 4; k++)
+            {
+                double pk = std.PressureHpa(ReDefinition.Atmospheres.WeatherState.I1Layout.WindHeightsRefM[k]);
+                Assert.AreEqual(pk, r.PressureRow(18, k), 1e-9);
+                w.AtPressure(s45, pk, out e, out p);
+                Assert.AreEqual(e, r.EastRow(18, k), 1e-12, "level " + k);
+            }
+            Assert.IsTrue(r.PressureRow(18, 1) > 850.0 && r.PressureRow(18, 1) < 925.0, "1 km ~ 900 hPa");
+            Assert.IsTrue(r.PressureRow(18, 2) > 600.0 && r.PressureRow(18, 2) < 850.0, "3 km ~ 700 hPa");
+            Assert.IsTrue(r.PressureRow(18, 3) > 250.0 && r.PressureRow(18, 3) < 400.0, "9 km ~ 300 hPa");
+            // the float twin reads the same rows by the same rule (between rows, both hemispheres' sign applied by the caller)
+            float[] pack = r.GpuPack();
+            foreach (double d in new[] { 0.0, 7.3, 33.3, 48.0, 61.1, 89.9, 90.0 })
+                for (int k = 0; k < 4; k++)
+                {
+                    float fe, fp;
+                    ReDefinition.Atmospheres.Moisture.PackedSkeleton.ClimateWind(pack, (float)T.JetLatDeg, (float)d, (float)T.JetLatDeg, k, out fe, out fp);
+                    r.At(k, d, T.JetLatDeg, T.JetLatDeg, out e, out p);
+                    Assert.AreEqual(e, fe, 1e-4, "east at " + d + " level " + k);
+                    Assert.AreEqual(p, fp, 1e-4, "pole at " + d + " level " + k);
+                }
+            // poleward wind is 0 at the equator at every level (the two-hemisphere mean), so the hemisphere sign makes no step there
+            for (int k = 0; k < 4; k++) Assert.AreEqual(0.0, r.PoleRow(0, k), 1e-12);
         }
 
         [TestMethod]

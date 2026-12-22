@@ -553,23 +553,19 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     float hsP = lat < 0.0 ? -1.0 : 1.0;
     float jetDeg = SR_JetLatDeg + SR_BeltSeasonFactor * hsP * declLag / RDF_DEG;
     float dd = la / RDF_DEG;
-    float tt = (dd - SR_TradeLatDeg) / SR_TradeWidthDeg, wwv = (dd - jetDeg) / SR_WesterlyWidthDeg;
-    float pp = (dd - SR_PolarEasterlyLatDeg) / SR_PolarEasterlyWidthDeg;
-    float et = exp(-tt * tt);
-    float u0 = -SR_TradeSteerE * et + SR_WesterlySurfaceE * exp(-wwv * wwv) - SR_PolarEasterlyE * exp(-pp * pp);
-    float v0c = -(2.0 * RdfSmooth(-2.0 * RDF_DEG, 2.0 * RDF_DEG, lat) - 1.0) * SR_TradeEquatorwardE * et;
-    float jw = (dd - jetDeg) / SR_JetWidthDeg;
-    float jet = SR_JetSpeedE * exp(-jw * jw);
+    float4 ce, cp;
+    RdfClimateWind(dd, jetDeg, ce, cp);
+    cp *= hsP;
     float2 b1 = RdfBalanced(g1.x, g1.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b2 = RdfBalanced(g2.x, g2.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b3 = RdfBalanced(g3.x, g3.y, Sh, SR_AirDensityE, fe, vsat);
     // level 0: levels 0 and 1 share the untilted pattern (cyclone amp 1, highs HighLevelAmp(0) = HighLevelAmp(1)); surface friction turn
     float trn = SR_FrictionTurnDeg * RDF_DEG, cr = cos(trn), sr = sin(trn);
     float2 b0 = float2(SR_FrictionSpeed * (cr * b1.x - hsP * sr * b1.y), SR_FrictionSpeed * (hsP * sr * b1.x + cr * b1.y));
-    so.wind[0] = float2(SF * (SR_LevelSurfaceFactor0 * u0 + SR_LevelJetFactor0 * jet) + SF * b0.x + t0.x, SF * (SR_LevelSurfaceFactor0 * v0c) + SF * b0.y + t0.y);
-    so.wind[1] = float2(SF * (SR_LevelSurfaceFactor1 * u0 + SR_LevelJetFactor1 * jet) + SF * b1.x + t1.x, SF * (SR_LevelSurfaceFactor1 * v0c) + SF * b1.y + t1.y);
-    so.wind[2] = float2(SF * (SR_LevelSurfaceFactor2 * u0 + SR_LevelJetFactor2 * jet) + SF * b2.x + t2.x, SF * b2.y + t2.y);
-    so.wind[3] = float2(SF * (SR_LevelSurfaceFactor3 * u0 + SR_LevelJetFactor3 * jet) + SF * b3.x + t3.x, SF * b3.y + t3.y);
+    so.wind[0] = float2(SF * ce.x + SF * b0.x + t0.x, SF * cp.x + SF * b0.y + t0.y);
+    so.wind[1] = float2(SF * ce.y + SF * b1.x + t1.x, SF * cp.y + SF * b1.y + t1.y);
+    so.wind[2] = float2(SF * ce.z + SF * b2.x + t2.x, SF * cp.z + SF * b2.y + t2.y);
+    so.wind[3] = float2(SF * ce.w + SF * b3.x + t3.x, SF * cp.w + SF * b3.y + t3.y);
 
     // ---- Ekman pumping
     float fE = 2.0 * omegaE * sinLat;

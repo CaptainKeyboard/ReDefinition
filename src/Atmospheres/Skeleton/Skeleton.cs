@@ -89,21 +89,17 @@ namespace ReDefinition.Atmospheres.Skeleton
         }
 
 
-        // the climatological wind (body m/s) at level k and latitude lat (rad) at the snapshot's season
+        // the climatological wind (body m/s) at level k and latitude lat (rad) at the snapshot's season: the body's sourced zonal-mean rows
+        // (ClimateWindRows, D-GF-123), the poleward row turned north / south by the hemisphere
         internal void ClimateWind(SkeletonSnapshot snap, int k, double lat, out double east, out double north)
         {
             double d = (lat < 0.0 ? -lat : lat) / SkeletonUnits.Deg;
             int hs = lat < 0.0 ? -1 : 1;
             double jetDeg = T.JetLatDeg + T.BeltSeasonFactor * hs * snap.DeclinationLag / SkeletonUnits.Deg;
-            east = Body.BodySpeed(T.ClimateEastE(k, d, jetDeg));
-            if (k > 1)
-            {
-                north = 0.0;
-                return;
-            }
-            double t = (d - T.TradeLatDeg) / T.TradeWidthDeg;
-            double v0 = -SmoothSign(lat) * T.TradeEquatorwardE * DMath.Exp(-t * t);
-            north = Body.BodySpeed(T.LevelSurfaceFactor(k) * v0);
+            double e, p;
+            Body.Wind.At(k, d, jetDeg, T.JetLatDeg, out e, out p);
+            east = Body.BodySpeed(e);
+            north = Body.BodySpeed(hs * p);
         }
 
         private double CycloneLevelAmp(int k) { return T.CycloneLevelAmp(k); }
@@ -132,12 +128,6 @@ namespace ReDefinition.Atmospheres.Skeleton
         }
 
         internal const double HighCut = 16.0;
-
-        // a smooth hemisphere sign (-1 .. 1 over +-2 deg about the equator): the trades' equatorward wind changes sign without a step
-        internal static double SmoothSign(double latRad)
-        {
-            return 2.0 * DMath.SmoothStep(-2.0 * SkeletonUnits.Deg, 2.0 * SkeletonUnits.Deg, latRad) - 1.0;
-        }
 
         // THE SKELETON'S FIELDS at (lat, lon) (rad) at the snapshot's UT. warpTier: the stamped head spiral of the warp tier (P21) instead
         // of the full classes' broad head.

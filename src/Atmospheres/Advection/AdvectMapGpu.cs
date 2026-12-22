@@ -19,7 +19,7 @@ namespace ReDefinition.Atmospheres.Advection
         private static readonly int IdBody = Shader.PropertyToID("_RdfBody"), IdNodes = Shader.PropertyToID("_MapNodes");
         // the body's dynamics reference table (D-MOD-1 G1): RdfSteering's band edges read it
         private static readonly int IdDyn = Shader.PropertyToID("_RdfDyn");
-        private readonly Vector4[] dynVec;
+        private readonly Vector4[] dynVec, windVec;
         private static readonly int IdDispatch = Shader.PropertyToID("_MapDispatch"), IdParams = Shader.PropertyToID("_MapParams");
 
         private readonly ComputeShader cs;
@@ -46,6 +46,7 @@ namespace ReDefinition.Atmospheres.Advection
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
+            windVec = RdfGridGpu.WindVectors(b);
             stepLimit = Trajectory.StepLimit(new ClimatologicalSteering(b));
             nodes = new ComputeBuffer(Nodes * AdvectMap.Snapshots, 16);
         }
@@ -73,6 +74,7 @@ namespace ReDefinition.Atmospheres.Advection
             if (BeforeDispatch != null) BeforeDispatch(cb);
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
             cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
+            cb.SetComputeVectorArrayParam(cs, RdfGridGpu.IdWind, windVec);
             dispatchParams[0] = Cells;
             dispatchParams[1] = SegmentSteps;
             dispatchParams[2] = AdvectMap.Snapshots;

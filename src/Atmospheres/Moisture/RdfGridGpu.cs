@@ -55,7 +55,7 @@ namespace ReDefinition.Atmospheres.Moisture
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
         // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
         private static readonly int IdDyn = Shader.PropertyToID("_RdfDyn");
-        private readonly Vector4[] dynVec;
+        private readonly Vector4[] dynVec, windVec;
         // the body's generator column (D-MOD-1 G2, _RdfColumn float2 T / ln p, _RdfColumnZ, _RdfColumnTop)
         private static readonly int IdColumn = Shader.PropertyToID("_RdfColumn"), IdColumnZ = Shader.PropertyToID("_RdfColumnZ"),
             IdColumnTop = Shader.PropertyToID("_RdfColumnTop"), IdColumnAxes = Shader.PropertyToID("_RdfColumnAxes"),
@@ -138,6 +138,17 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             float[] d = b.Ref.GpuPack();
             var v = new Vector4[DynamicsReferenceTable.GpuFloat4];
+            for (int k = 0; k < v.Length; k++) v[k] = new Vector4(d[4 * k], d[4 * k + 1], d[4 * k + 2], d[4 * k + 3]);
+            return v;
+        }
+
+        // _RdfWind of a body: its climatological wind rows (ClimateWindRows.GpuPack, D-GF-123) as float4s; set wherever _RdfDyn is set
+        internal static readonly int IdWind = Shader.PropertyToID("_RdfWind");
+
+        internal static Vector4[] WindVectors(SkeletonBody b)
+        {
+            float[] d = b.Wind.GpuPack();
+            var v = new Vector4[ClimateWindRows.GpuFloat4];
             for (int k = 0; k < v.Length; k++) v[k] = new Vector4(d[4 * k], d[4 * k + 1], d[4 * k + 2], d[4 * k + 3]);
             return v;
         }
@@ -239,6 +250,7 @@ namespace ReDefinition.Atmospheres.Moisture
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = DynVectors(b);
+            windVec = WindVectors(b);
             stage("rdf.column", () =>
             {
                 column = ColumnBuffer(b);
@@ -337,6 +349,7 @@ namespace ReDefinition.Atmospheres.Moisture
         {
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
             cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
+            cb.SetComputeVectorArrayParam(cs, IdWind, windVec);
             cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
             cb.SetComputeIntParam(cs, IdRing, Sequencer.Ring.Size);
             // G6: the body's raster lattice and its reciprocal as the float twin reads them (RdfGridLayout)

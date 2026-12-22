@@ -27,9 +27,8 @@
 
 // ---- the body's dynamics reference table (D-MOD-1 G1): DynamicsReferenceTable.GpuPack() in _RdfDyn, set per host from the body's
 // table (no compile-time reference value). SR_<name> = RDF_D(index of <name> in DynamicsReferenceTable.GpuNames); P19's test compares
-// every index and the array size (GpuFloat4). A trailing digit is a level function's level (SR_LevelSurfaceFactor1 =
-// LevelSurfaceFactor(1)).
-float4 _RdfDyn[19];
+// every index and the array size (GpuFloat4). A trailing digit is a level function's level (SR_CycloneLevelAmp1 = CycloneLevelAmp(1)).
+float4 _RdfDyn[14];
 #define RDF_D(i) (_RdfDyn[(i) >> 2][(i) & 3])
 #define SR_ItczSeasonFactor RDF_D(0)
 #define SR_SubtropicalLatDeg RDF_D(1)
@@ -41,70 +40,74 @@ float4 _RdfDyn[19];
 #define SR_RigidBandHiDeg RDF_D(7)
 #define SR_PolarFadeLoDeg RDF_D(8)
 #define SR_PolarFadeHiDeg RDF_D(9)
-#define SR_TradeSteerE RDF_D(10)
-#define SR_JetSpeedE RDF_D(11)
-#define SR_JetWidthDeg RDF_D(12)
-#define SR_AirDensityE RDF_D(13)
-#define SR_TcEyewallWidth RDF_D(14)
-#define SR_TcEyeIn RDF_D(15)
-#define SR_TcEyeOut RDF_D(16)
-#define SR_TcBandStartLo RDF_D(17)
-#define SR_TcBandStartHi RDF_D(18)
-#define SR_TcSecondaryBandAmp RDF_D(19)
-#define SR_TcBandTurns RDF_D(20)
-#define SR_TcBandJetShare RDF_D(21)
-#define SR_TcInflowDeg RDF_D(22)
-#define SR_TcPressureTaper RDF_D(23)
-#define SR_EnvelopeCoreL RDF_D(24)
-#define SR_EnvelopeRingL RDF_D(25)
-#define SR_BalanceAscentE RDF_D(26)
-#define SR_BalanceCellBlendDeg RDF_D(27)
-#define SR_McsReach RDF_D(28)
-#define SR_SquallLeadShare RDF_D(29)
-#define SR_WFrontE RDF_D(30)
-#define SR_WDryE RDF_D(31)
-#define SR_WSubE RDF_D(32)
-#define SR_WHighE RDF_D(33)
-#define SR_WBeltE RDF_D(34)
-#define SR_WTcEyewallE RDF_D(35)
-#define SR_WTcBandE RDF_D(36)
-#define SR_WTcEyeE RDF_D(37)
-#define SR_EkmanViscosityE RDF_D(38)
-#define SR_BruntE RDF_D(39)
-#define SR_CoriolisCapDeg RDF_D(40)
-#define SR_SaturationJetFactor RDF_D(41)
-#define SR_TradeLatDeg RDF_D(42)
-#define SR_TradeWidthDeg RDF_D(43)
-#define SR_WesterlySurfaceE RDF_D(44)
-#define SR_WesterlyWidthDeg RDF_D(45)
-#define SR_PolarEasterlyE RDF_D(46)
-#define SR_PolarEasterlyLatDeg RDF_D(47)
-#define SR_PolarEasterlyWidthDeg RDF_D(48)
-#define SR_TradeEquatorwardE RDF_D(49)
-#define SR_FrictionTurnDeg RDF_D(50)
-#define SR_FrictionSpeed RDF_D(51)
-#define SR_LevelSurfaceFactor0 RDF_D(52)
-#define SR_LevelSurfaceFactor1 RDF_D(53)
-#define SR_LevelSurfaceFactor2 RDF_D(54)
-#define SR_LevelSurfaceFactor3 RDF_D(55)
-#define SR_LevelJetFactor0 RDF_D(56)
-#define SR_LevelJetFactor1 RDF_D(57)
-#define SR_LevelJetFactor2 RDF_D(58)
-#define SR_LevelJetFactor3 RDF_D(59)
-#define SR_CycloneLevelAmp1 RDF_D(60)
-#define SR_CycloneLevelAmp2 RDF_D(61)
-#define SR_CycloneLevelAmp3 RDF_D(62)
-#define SR_CycloneLevelTilt1 RDF_D(63)
-#define SR_CycloneLevelTilt2 RDF_D(64)
-#define SR_CycloneLevelTilt3 RDF_D(65)
-#define SR_HighLevelAmp1 RDF_D(66)
-#define SR_HighLevelAmp2 RDF_D(67)
-#define SR_HighLevelAmp3 RDF_D(68)
-#define SR_TcLevelFactor0 RDF_D(69)
-#define SR_TcLevelFactor1 RDF_D(70)
-#define SR_TcLevelFactor2 RDF_D(71)
-#define SR_TcLevelFactor3 RDF_D(72)
-#define SR_WBandE RDF_D(73)
+#define SR_JetSpeedE RDF_D(10)
+#define SR_AirDensityE RDF_D(11)
+#define SR_TcEyewallWidth RDF_D(12)
+#define SR_TcEyeIn RDF_D(13)
+#define SR_TcEyeOut RDF_D(14)
+#define SR_TcBandStartLo RDF_D(15)
+#define SR_TcBandStartHi RDF_D(16)
+#define SR_TcSecondaryBandAmp RDF_D(17)
+#define SR_TcBandTurns RDF_D(18)
+#define SR_TcBandJetShare RDF_D(19)
+#define SR_TcInflowDeg RDF_D(20)
+#define SR_TcPressureTaper RDF_D(21)
+#define SR_EnvelopeCoreL RDF_D(22)
+#define SR_EnvelopeRingL RDF_D(23)
+#define SR_BalanceAscentE RDF_D(24)
+#define SR_BalanceCellBlendDeg RDF_D(25)
+#define SR_McsReach RDF_D(26)
+#define SR_SquallLeadShare RDF_D(27)
+#define SR_WFrontE RDF_D(28)
+#define SR_WDryE RDF_D(29)
+#define SR_WSubE RDF_D(30)
+#define SR_WHighE RDF_D(31)
+#define SR_WBeltE RDF_D(32)
+#define SR_WTcEyewallE RDF_D(33)
+#define SR_WTcBandE RDF_D(34)
+#define SR_WTcEyeE RDF_D(35)
+#define SR_EkmanViscosityE RDF_D(36)
+#define SR_BruntE RDF_D(37)
+#define SR_CoriolisCapDeg RDF_D(38)
+#define SR_SaturationJetFactor RDF_D(39)
+#define SR_FrictionTurnDeg RDF_D(40)
+#define SR_FrictionSpeed RDF_D(41)
+#define SR_CycloneLevelAmp1 RDF_D(42)
+#define SR_CycloneLevelAmp2 RDF_D(43)
+#define SR_CycloneLevelAmp3 RDF_D(44)
+#define SR_CycloneLevelTilt1 RDF_D(45)
+#define SR_CycloneLevelTilt2 RDF_D(46)
+#define SR_CycloneLevelTilt3 RDF_D(47)
+#define SR_HighLevelAmp1 RDF_D(48)
+#define SR_HighLevelAmp2 RDF_D(49)
+#define SR_HighLevelAmp3 RDF_D(50)
+#define SR_TcLevelFactor0 RDF_D(51)
+#define SR_TcLevelFactor1 RDF_D(52)
+#define SR_TcLevelFactor2 RDF_D(53)
+#define SR_TcLevelFactor3 RDF_D(54)
+#define SR_WBandE RDF_D(55)
+// ---- the body's climatological wind rows (D-GF-123; ClimateWindRows.GpuPack() in _RdfWind, set beside _RdfDyn): per body latitude row
+// i (0, 2.5, ..., 90 deg at the annual jet) float4 2i = east at wind levels 0-3, 2i + 1 = POLEWARD (reference m/s); RdfClimateWind reads
+// them like ClimateWindRows.At. P19's test compares the array size (ClimateWindRows.GpuFloat4).
+float4 _RdfWind[74];
+#define SK_WindRows 37
+#define SK_WindInvStep 0.4
+
+// the climatological wind at |latitude| dd (deg) under the season's jet jetDeg: e = east, p = poleward at wind levels 0-3 (reference m/s).
+// ClimateWindRows.At in float (PackedSkeleton.ClimateWind): dd on the annual jet's axis (0 -> 0, jetDeg -> SR_JetLatDeg, 90 -> 90), the
+// row below it and the weight, linear between the two rows
+void RdfClimateWind(float dd, float jetDeg, out float4 e, out float4 p)
+{
+    float jetA = SR_JetLatDeg;
+    float a = dd <= jetDeg ? dd * (jetA / jetDeg) : jetA + (dd - jetDeg) * ((90.0 - jetA) / (90.0 - jetDeg));
+    float x = a * SK_WindInvStep;
+    int i = min((int)x, SK_WindRows - 2);
+    float f = x - (float)i;
+    float4 e0 = _RdfWind[2 * i], e1 = _RdfWind[2 * i + 2];
+    float4 p0 = _RdfWind[2 * i + 1], p1 = _RdfWind[2 * i + 3];
+    e = e0 + (e1 - e0) * f;
+    p = p0 + (p1 - p0) * f;
+}
 // the layout's mass-balance cells per level (SkeletonLayout.BalanceCells = RdfPackLayout.BalanceLevelFloats; structural, every body)
 #define SR_BalanceCells 4
 // CycloneTemplates.BumpCut and Skeleton.HighCut (compact C1 Gaussians, P19 round 2)
@@ -803,19 +806,15 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     float hsP = lat < 0.0 ? -1.0 : 1.0;
     float jetDeg = SR_JetLatDeg + SR_BeltSeasonFactor * hsP * declLag / RDF_DEG;
     float dd = la / RDF_DEG;
-    float tt = (dd - SR_TradeLatDeg) / SR_TradeWidthDeg, wwv = (dd - jetDeg) / SR_WesterlyWidthDeg;
-    float pp = (dd - SR_PolarEasterlyLatDeg) / SR_PolarEasterlyWidthDeg;
-    float et = exp(-tt * tt);
-    float u0 = -SR_TradeSteerE * et + SR_WesterlySurfaceE * exp(-wwv * wwv) - SR_PolarEasterlyE * exp(-pp * pp);
-    float v0c = -(2.0 * RdfSmooth(-2.0 * RDF_DEG, 2.0 * RDF_DEG, lat) - 1.0) * SR_TradeEquatorwardE * et;
-    float jw = (dd - jetDeg) / SR_JetWidthDeg;
-    float jet = SR_JetSpeedE * exp(-jw * jw);
+    float4 ce, cp;
+    RdfClimateWind(dd, jetDeg, ce, cp);
+    cp *= hsP;
     float2 b1 = RdfBalanced(g1.x, g1.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b2 = RdfBalanced(g2.x, g2.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b3 = RdfBalanced(g3.x, g3.y, Sh, SR_AirDensityE, fe, vsat);
-    float2 w1 = float2(SF * (SR_LevelSurfaceFactor1 * u0 + SR_LevelJetFactor1 * jet) + SF * b1.x + t1.x, SF * (SR_LevelSurfaceFactor1 * v0c) + SF * b1.y + t1.y);
-    float2 w2 = float2(SF * (SR_LevelSurfaceFactor2 * u0 + SR_LevelJetFactor2 * jet) + SF * b2.x + t2.x, SF * b2.y + t2.y);
-    float2 w3 = float2(SF * (SR_LevelSurfaceFactor3 * u0 + SR_LevelJetFactor3 * jet) + SF * b3.x + t3.x, SF * b3.y + t3.y);
+    float2 w1 = float2(SF * ce.y + SF * b1.x + t1.x, SF * cp.y + SF * b1.y + t1.y);
+    float2 w2 = float2(SF * ce.z + SF * b2.x + t2.x, SF * cp.z + SF * b2.y + t2.y);
+    float2 w3 = float2(SF * ce.w + SF * b3.x + t3.x, SF * cp.w + SF * b3.y + t3.y);
     if (m == 0) wind = w1;
     else if (m == 1) wind = w2 + (w3 - w2) * RDF_B(26);
     else wind = w3;
