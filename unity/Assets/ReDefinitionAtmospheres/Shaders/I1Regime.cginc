@@ -134,6 +134,8 @@ struct SkelRegimeOut
     float w[3];
     float wMcsMid, wTcMid, tAnom, warmFront;
     float2 wind[4];
+    // the bulk surface-flux wind speed (reference m/s; ClimateWindRows.FluxSpeed, D-GF-127 F1)
+    float fluxSpeed;
     float dryMid, dryHigh;
     // the mid level's w terms (body m/s; read only by the probe kernel RegimeSkelProbe): front (asc + env - dry), belts, highs, TC, MCS,
     // Ekman, orographic, w before the mass balance, the balance's compensation, asc, env, desc
@@ -554,7 +556,8 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     float jetDeg = SR_JetLatDeg + SR_BeltSeasonFactor * hsP * declLag / RDF_DEG;
     float dd = la / RDF_DEG;
     float4 ce, cp;
-    RdfClimateWind(dd, jetDeg, ce, cp);
+    float cs10;
+    RdfClimateWind(dd, jetDeg, ce, cp, cs10);
     cp *= hsP;
     float2 b1 = RdfBalanced(g1.x, g1.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b2 = RdfBalanced(g2.x, g2.y, Sh, SR_AirDensityE, fe, vsat);
@@ -566,6 +569,9 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     so.wind[1] = float2(SF * ce.y + SF * b1.x + t1.x, SF * cp.y + SF * b1.y + t1.y);
     so.wind[2] = float2(SF * ce.z + SF * b2.x + t2.x, SF * cp.z + SF * b2.y + t2.y);
     so.wind[3] = float2(SF * ce.w + SF * b3.x + t3.x, SF * cp.w + SF * b3.y + t3.y);
+    // the bulk flux speed: U^2 = S^2 + |V|^2 - |Vc|^2 in reference m/s (ClimateWindRows.FluxSpeed; Skeleton.Sample FluxSpeedE)
+    float2 v0r = so.wind[0] / SF;
+    so.fluxSpeed = sqrt(cs10 * cs10 + v0r.x * v0r.x + v0r.y * v0r.y - ce.x * ce.x - cp.x * cp.x);
 
     // ---- Ekman pumping
     float fE = 2.0 * omegaE * sinLat;
@@ -1232,8 +1238,8 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
 
     // ---- 1. the column
     float t0 = RegColumnT(lat, hE, tAnom, warmFront);
-    float sf = speedFactor > 0.0 ? speedFactor : 1.0;
-    float wind0E = sqrt(s.wind[0].x * s.wind[0].x + s.wind[0].y * s.wind[0].y) / sf;
+    // the bulk surface flux's wind speed (D-GF-127 F1): the mean scalar 10 m speed plus the systems' own wind (SkelRegime fluxSpeed)
+    float wind0E = s.fluxSpeed;
     RegBlColumn bl = RegBl(lat, hE, water, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce.xy);
     float decoupled = bl.decoupled;
     float rhSfc = RegBlSurfaceRh(bl);

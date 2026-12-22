@@ -29,6 +29,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         // relative vorticity (reference 1/s) of the balanced flow at the BL top (Laplacian(p) / (rho |f|_capped), hemisphere-signed) and of
         // the TCs (Holland, hemisphere-signed); P19's vortex substep rule reads |ZetaGeoE| + |ZetaTcE|
         internal double ZetaGeoE, ZetaTcE;
+        // the bulk surface-flux wind speed at 10 m (reference m/s; ClimateWindRows.FluxSpeed, D-GF-127 F1): the regime's latent-heat flux
+        internal double FluxSpeedE;
         // the warm-conveyor mask at the place (GEN-1 item 1; CycloneTemplates.WcbMask, max over templates, x X(lat) = c0 + c3): M_s on the
         // subsidence terms at the mid and high levels only
         internal double Ms;
@@ -52,6 +54,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             WEkman = WOrographic = 0.0;
             Belt = Sub = PressurePa = TAnomK = ColdFront = WarmFront = DryMid = DryHigh = Froude = 0.0;
             ZetaGeoE = ZetaTcE = 0.0;
+            FluxSpeedE = 0.0;
             Ms = 0.0;
             SystemsInReach = 0;
         }
@@ -311,6 +314,15 @@ namespace ReDefinition.Atmospheres.Skeleton
                 ClimateWind(snap, k, latRad, out ce, out cn);
                 o.WindE[k] += ce + Body.BodySpeed(ug);
                 o.WindN[k] += cn + Body.BodySpeed(vg);
+                if (k == 0)
+                {
+                    // THE BULK SURFACE-FLUX WIND SPEED (D-GF-127 F1; ClimateWindRows.FluxSpeed), reference m/s: the mean scalar 10 m speed
+                    // where no system blows, plus the systems' own level-0 wind (TC added above, balanced flow here)
+                    double sf = Body.SpeedFactor, dDeg = DMath.Abs(latRad) / SkeletonUnits.Deg;
+                    double jetDeg = T.JetLatDeg + T.BeltSeasonFactor * hs * snap.DeclinationLag / SkeletonUnits.Deg;
+                    o.FluxSpeedE = ClimateWindRows.FluxSpeed(Body.Wind.Speed10(dDeg, jetDeg, T.JetLatDeg), ce / sf, cn / sf, o.WindE[0] / sf,
+                        o.WindN[0] / sf);
+                }
             }
 
             // ---- Ekman pumping at the BL top (NEW): zeta_g = Laplacian(p) / (rho f); w = sqrt(K / 2|f|) zeta_g sign(f). D-P18-2: in the

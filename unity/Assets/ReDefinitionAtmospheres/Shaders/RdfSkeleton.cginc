@@ -87,26 +87,29 @@ float4 _RdfDyn[14];
 #define SR_TcLevelFactor3 RDF_D(54)
 #define SR_WBandE RDF_D(55)
 // ---- the body's climatological wind rows (D-GF-123; ClimateWindRows.GpuPack() in _RdfWind, set beside _RdfDyn): per body latitude row
-// i (0, 2.5, ..., 90 deg at the annual jet) float4 2i = east at wind levels 0-3, 2i + 1 = POLEWARD (reference m/s); RdfClimateWind reads
-// them like ClimateWindRows.At. P19's test compares the array size (ClimateWindRows.GpuFloat4).
-float4 _RdfWind[74];
+// i (0, 2.5, ..., 90 deg at the annual jet) float4 3i = east at wind levels 0-3, 3i + 1 = POLEWARD (reference m/s), 3i + 2 = (the mean
+// scalar 10 m speed, 0, 0, 0) (D-GF-127 F1); RdfClimateWind reads them like ClimateWindRows.At / Speed10. P19's test compares the array
+// size (ClimateWindRows.GpuFloat4).
+float4 _RdfWind[111];
 #define SK_WindRows 37
 #define SK_WindInvStep 0.4
 
-// the climatological wind at |latitude| dd (deg) under the season's jet jetDeg: e = east, p = poleward at wind levels 0-3 (reference m/s).
-// ClimateWindRows.At in float (PackedSkeleton.ClimateWind): dd on the annual jet's axis (0 -> 0, jetDeg -> SR_JetLatDeg, 90 -> 90), the
-// row below it and the weight, linear between the two rows
-void RdfClimateWind(float dd, float jetDeg, out float4 e, out float4 p)
+// the climatological wind at |latitude| dd (deg) under the season's jet jetDeg: e = east, p = poleward at wind levels 0-3, s10 the mean
+// scalar 10 m speed (reference m/s). ClimateWindRows.At / Speed10 in float (PackedSkeleton.ClimateWind): dd on the annual jet's axis
+// (0 -> 0, jetDeg -> SR_JetLatDeg, 90 -> 90), the row below it and the weight, linear between the two rows
+void RdfClimateWind(float dd, float jetDeg, out float4 e, out float4 p, out float s10)
 {
     float jetA = SR_JetLatDeg;
     float a = dd <= jetDeg ? dd * (jetA / jetDeg) : jetA + (dd - jetDeg) * ((90.0 - jetA) / (90.0 - jetDeg));
     float x = a * SK_WindInvStep;
     int i = min((int)x, SK_WindRows - 2);
     float f = x - (float)i;
-    float4 e0 = _RdfWind[2 * i], e1 = _RdfWind[2 * i + 2];
-    float4 p0 = _RdfWind[2 * i + 1], p1 = _RdfWind[2 * i + 3];
+    float4 e0 = _RdfWind[3 * i], e1 = _RdfWind[3 * i + 3];
+    float4 p0 = _RdfWind[3 * i + 1], p1 = _RdfWind[3 * i + 4];
+    float s0 = _RdfWind[3 * i + 2].x, s1 = _RdfWind[3 * i + 5].x;
     e = e0 + (e1 - e0) * f;
     p = p0 + (p1 - p0) * f;
+    s10 = s0 + (s1 - s0) * f;
 }
 // the layout's mass-balance cells per level (SkeletonLayout.BalanceCells = RdfPackLayout.BalanceLevelFloats; structural, every body)
 #define SR_BalanceCells 4
@@ -807,7 +810,8 @@ void SkelEval(int slot, float3 pv, float lat, float lon, int m, float shift, out
     float jetDeg = SR_JetLatDeg + SR_BeltSeasonFactor * hsP * declLag / RDF_DEG;
     float dd = la / RDF_DEG;
     float4 ce, cp;
-    RdfClimateWind(dd, jetDeg, ce, cp);
+    float cs10;
+    RdfClimateWind(dd, jetDeg, ce, cp, cs10);
     cp *= hsP;
     float2 b1 = RdfBalanced(g1.x, g1.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b2 = RdfBalanced(g2.x, g2.y, Sh, SR_AirDensityE, fe, vsat);

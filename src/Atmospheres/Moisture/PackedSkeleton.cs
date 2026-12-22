@@ -167,7 +167,7 @@ namespace ReDefinition.Atmospheres.Moisture
             int i = (int)x;
             if (i > ClimateWindRows.Rows - 2) i = ClimateWindRows.Rows - 2;
             float f = x - i;
-            float e0 = Wr[8 * i + k], e1 = Wr[8 * i + 8 + k], p0 = Wr[8 * i + 4 + k], p1 = Wr[8 * i + 12 + k];
+            float e0 = Wr[12 * i + k], e1 = Wr[12 * i + 12 + k], p0 = Wr[12 * i + 4 + k], p1 = Wr[12 * i + 16 + k];
             east = e0 + (e1 - e0) * f;
             pole = p0 + (p1 - p0) * f;
         }

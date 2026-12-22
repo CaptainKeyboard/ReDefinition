@@ -257,7 +257,7 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             Assert.AreEqual(2, DynamicsReferenceTable.StormSteerLevel, "the steering level is wind level 2 (3 km reference, ~700 hPa)");
             Console.WriteLine("level-2 westerly at the jet latitude " + steer.ToString("0.0000") + " m/s ref; 3 km column pressure "
                               + b.Wind.PressureRow(19, 2).ToString("0.0") + " hPa");
-            Assert.AreEqual(11.396, steer, 0.005, "level-2 westerly at the jet latitude");
+            Assert.AreEqual(11.3957, steer, 1e-3, "level-2 westerly at the jet latitude");
             Assert.AreEqual(steer * b.SpeedFactor, st.PatternOmega * KerbinRadius * Math.Cos(48 * Math.PI / 180), 1e-9);
             st.AtLatitude(0.1, out e, out n);
             Assert.AreEqual(-7.0 * b.SpeedFactor, e, 1e-9);
@@ -338,6 +338,53 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                 }
             // poleward wind is 0 at the equator at every level (the two-hemisphere mean), so the hemisphere sign makes no step there
             for (int k = 0; k < 4; k++) Assert.AreEqual(0.0, r.PoleRow(0, k), 1e-12);
+        }
+
+        // D-GF-127 F1: the bulk surface flux reads the mean SCALAR 10 m speed (NCEP R1 wspd.10m) where no system blows; the systems add their
+        // own wind (U^2 = S^2 + |V|^2 - |Vc|^2). Reported: the mean U^2 / S^2 per band over 24 UTs (the systems' second moment counted on top
+        // of the transient variance S already holds) and the sampled mean U against S
+        [TestMethod]
+        public void TheFluxSpeedIsTheMeanScalarSpeedWithoutASystem()
+        {
+            DynamicsReferenceTable T = DynamicsReferenceTable.Earth;
+            Assert.AreEqual(5.51, T.Wind.Speed10m(15.0), 1e-9, "source row 15 deg");
+            Assert.AreEqual(7.02, T.Wind.Speed10m(45.0), 1e-9, "source row 45 deg");
+            // no system: U = S exactly; U^2 >= S^2 - |Vc|^2 >= 0 everywhere
+            Assert.AreEqual(5.51, ClimateWindRows.FluxSpeed(5.51, -3.54, -1.52, -3.54, -1.52), 1e-12);
+            SkeletonBody b = Kerbin();
+            for (int i = 0; i < ClimateWindRows.Rows; i++)
+            {
+                double e = b.Wind.EastRow(i, 0), p = b.Wind.PoleRow(i, 0), s = b.Wind.Speed10Row(i);
+                Assert.IsTrue(s * s >= e * e + p * p, "row " + i + ": the mean speed is not below the mean vector's");
+            }
+            Skeleton sk = NewSkeleton();
+            double[] uts = SpreadUts(24, 0xF1UL);
+            var rng = new Random(127);
+            var u2 = new double[9];
+            var um = new double[9];
+            var s2 = new double[9];
+            var n = new int[9];
+            var o = new SkeletonSample();
+            foreach (double ut in uts)
+            {
+                SkeletonSnapshot snap = sk.At(ut);
+                for (int q = 0; q < 400; q++)
+                {
+                    double lat = Math.Asin(2.0 * rng.NextDouble() - 1.0), lon = rng.NextDouble() * 2.0 * Math.PI - Math.PI;
+                    sk.Sample(snap, lat, lon, o);
+                    double d = Math.Abs(lat) * 180.0 / Math.PI;
+                    int band = Math.Min(8, (int)(d / 10.0));
+                    double s = b.Wind.Speed10(d, T.JetLatDeg, T.JetLatDeg);
+                    Assert.IsTrue(o.FluxSpeedE >= 0.0 && !double.IsNaN(o.FluxSpeedE));
+                    u2[band] += o.FluxSpeedE * o.FluxSpeedE;
+                    um[band] += o.FluxSpeedE;
+                    s2[band] += s * s;
+                    n[band]++;
+                }
+            }
+            for (int band = 0; band < 9; band++)
+                Console.WriteLine("band " + band * 10 + "-" + (band * 10 + 10) + ": mean U " + (um[band] / n[band]).ToString("0.00") + " m/s ref, mean U^2 / S^2 "
+                                  + (u2[band] / s2[band]).ToString("0.000"));
         }
 
         [TestMethod]

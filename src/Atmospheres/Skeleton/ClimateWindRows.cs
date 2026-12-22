@@ -13,8 +13,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         // the level whose maximum defines the source's jet latitude: 700 hPa, the steering level the table names (StormSteerLevel)
         internal const double JetLevelHpa = 700.0;
 
-        // pressure levels (hPa, descending) and their rows [level * LatRows + row]; the 10 m rows
-        private readonly double[] levels, u, v, u10, v10;
+        // pressure levels (hPa, descending) and their rows [level * LatRows + row]; the 10 m rows (u, v and the scalar speed s)
+        private readonly double[] levels, u, v, u10, v10, s10;
         // THE SOURCE'S JET LATITUDE (deg): the vertex of the parabola through the 700 hPa row's largest value and its two neighbours
         // (47.94 deg for the NCEP rows)
         internal readonly double JetLatDeg;
@@ -28,13 +28,19 @@ namespace ReDefinition.Atmospheres.Skeleton
             var lv = new System.Collections.Generic.List<double>();
             var uRows = new System.Collections.Generic.List<double[]>();
             var vRows = new System.Collections.Generic.List<double[]>();
-            double[] su = null, sv = null;
+            double[] su = null, sv = null, ss = null;
             foreach (string line in lines)
             {
                 string[] t = line.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
                 if (t.Length != LatRows + 2) throw new FormatException("wind row '" + t[0] + " " + t[1] + "': " + (t.Length - 2) + " values");
                 var r = new double[LatRows];
                 for (int i = 0; i < LatRows; i++) r[i] = double.Parse(t[i + 2], CultureInfo.InvariantCulture);
+                if (t[0] == "s")
+                {
+                    if (t[1] != "10m") throw new FormatException("a speed row only at 10 m");
+                    ss = r;
+                    continue;
+                }
                 bool isU = t[0] == "u";
                 if (!isU && t[0] != "v") throw new FormatException("wind row component " + t[0]);
                 if (t[1] == "10m")
@@ -55,7 +61,10 @@ namespace ReDefinition.Atmospheres.Skeleton
                     vRows.Add(r);
                 }
             }
-            if (su == null || sv == null || vRows.Count != lv.Count || lv.Count < 2) throw new FormatException("incomplete wind rows");
+            if (su == null || sv == null || ss == null || vRows.Count != lv.Count || lv.Count < 2) throw new FormatException("incomplete wind rows");
+            for (int i = 0; i < LatRows; i++)
+                if (ss[i] * ss[i] < su[i] * su[i] + sv[i] * sv[i]) throw new FormatException("10 m speed below the mean vector's at row " + i);
+            s10 = ss;
             for (int j = 1; j < lv.Count; j++)
                 if (!(lv[j] < lv[j - 1])) throw new FormatException("pressure levels must descend");
             levels = lv.ToArray();
@@ -99,6 +108,15 @@ namespace ReDefinition.Atmospheres.Skeleton
             pole = Lerp(v10, 0, i, f);
         }
 
+        // the mean scalar 10 m wind speed (m/s) at source latitude sDeg
+        internal double Speed10m(double sDeg)
+        {
+            int i;
+            double f;
+            Cell(sDeg, out i, out f);
+            return Lerp(s10, 0, i, f);
+        }
+
         // the wind (m/s, east and poleward) at source latitude sDeg and pressure pHpa: linear in latitude, then linear in ln p between the two
         // levels that bracket p. A pressure outside the rows' range is refused (no extrapolation).
         internal void AtPressure(double sDeg, double pHpa, out double east, out double pole)
@@ -137,12 +155,13 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal const double StepDeg = WindClimatology.LatStepDeg;
         // the body latitude rows' inverse step (the GPU and the float twin multiply by the same float)
         internal const float InvStepF = 0.4f;
-        // _RdfWind: per row one float4 east (levels 0-3) and one float4 poleward
-        internal const int GpuFloat4 = 2 * Rows;
+        // _RdfWind: per row one float4 east (levels 0-3), one float4 poleward and one float4 (the mean scalar 10 m speed, 0, 0, 0)
+        internal const int RowFloat4 = 3, GpuFloat4 = RowFloat4 * Rows;
         internal const double StandardSeaLevelK = 288.15;
 
-        // [row * Levels + k], reference m/s; the column's pressure per row and level (hPa; level 0: the column's 10 m pressure, not used)
-        private readonly double[] east, pole, pressure;
+        // [row * Levels + k], reference m/s; the column's pressure per row and level (hPa; level 0: the column's 10 m pressure, not used);
+        // speed10 [row]: the mean SCALAR 10 m wind speed (reference m/s; D-GF-127 F1, the bulk surface flux's climatological speed)
+        private readonly double[] east, pole, pressure, speed10;
         private readonly float[] gpu;
 
         internal ClimateWindRows(DynamicsReferenceTable t, GeneratorColumn column)
@@ -153,9 +172,11 @@ namespace ReDefinition.Atmospheres.Skeleton
             east = new double[Rows * Levels];
             pole = new double[Rows * Levels];
             pressure = new double[Rows * Levels];
+            speed10 = new double[Rows];
             for (int i = 0; i < Rows; i++)
             {
                 double d = i * StepDeg, s = JetAxis(d, t.JetLatDeg, w.JetLatDeg);
+                speed10[i] = w.Speed10m(s);
                 for (int k = 0; k < Levels; k++)
                 {
                     double z = WeatherState.I1Layout.WindHeightsRefM[k];
@@ -170,11 +191,14 @@ namespace ReDefinition.Atmospheres.Skeleton
             }
             gpu = new float[GpuFloat4 * 4];
             for (int i = 0; i < Rows; i++)
+            {
                 for (int k = 0; k < Levels; k++)
                 {
-                    gpu[8 * i + k] = (float)east[i * Levels + k];
-                    gpu[8 * i + 4 + k] = (float)pole[i * Levels + k];
+                    gpu[12 * i + k] = (float)east[i * Levels + k];
+                    gpu[12 * i + 4 + k] = (float)pole[i * Levels + k];
                 }
+                gpu[12 * i + 8] = (float)speed10[i];
+            }
         }
 
         // latitude d (deg, 0..90) on the axis whose jet sits at jetFrom -> the axis whose jet sits at jetTo: 0 -> 0, jetFrom -> jetTo, 90 -> 90
@@ -210,12 +234,34 @@ namespace ReDefinition.Atmospheres.Skeleton
             poleE = p0 + (p1 - p0) * f;
         }
 
+        // the mean scalar 10 m wind speed (reference m/s) at |latitude| absLatDeg under the season's jet jetDeg (the rows' rule of At)
+        internal double Speed10(double absLatDeg, double jetDeg, double annualJetDeg)
+        {
+            int i;
+            double f;
+            Cell(JetAxis(absLatDeg, jetDeg, annualJetDeg), out i, out f);
+            return speed10[i] + (speed10[i + 1] - speed10[i]) * f;
+        }
+
+        // THE BULK SURFACE-FLUX WIND SPEED (reference m/s; D-GF-127 F1): U^2 = S^2 + |V|^2 - |Vc|^2 with S the mean scalar 10 m speed, Vc the
+        // climatological 10 m vector (both at the place, Speed10 / At level 0) and V the sampled level-0 wind (Vc + the systems' own wind).
+        // Without a system (V = Vc) U is the sourced mean speed S: the flux's table part is the mean SPEED, not the speed of the mean vector.
+        // A system adds 2 Vc . v + |v|^2 on top: the cross term averages out over systems, |v|^2 is the system's own wind. The scalar mean S
+        // already contains the transient (daily) variance of the real atmosphere, so in the long-term mean the systems' variance E|v|^2 is
+        // counted a second time to that extent: the residual double count is the systems' second moment, not the table part (the test
+        // TheFluxSpeedIsTheMeanScalarSpeedWithoutASystem reports its size against S^2). U^2 >= S^2 - |Vc|^2 >= 0 by the data (s >= |(u, v)|).
+        internal static double FluxSpeed(double s10, double vcE, double vcN, double vE, double vN)
+        {
+            return Math.Sqrt(s10 * s10 + vE * vE + vN * vN - vcE * vcE - vcN * vcN);
+        }
+
         // the row values (tests, reports)
+        internal double Speed10Row(int i) { return speed10[i]; }
         internal double EastRow(int i, int k) { return east[i * Levels + k]; }
         internal double PoleRow(int i, int k) { return pole[i * Levels + k]; }
         internal double PressureRow(int i, int k) { return pressure[i * Levels + k]; }
 
-        // the GPU copy (_RdfWind): GpuFloat4 x 4 floats; float4 2i = east at levels 0-3 of row i, 2i + 1 = poleward
+        // the GPU copy (_RdfWind): GpuFloat4 x 4 floats; float4 3i = east at levels 0-3 of row i, 3i + 1 = poleward, 3i + 2 = (speed, 0, 0, 0)
         internal float[] GpuPack() { return (float[])gpu.Clone(); }
     }
 }
