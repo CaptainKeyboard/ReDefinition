@@ -82,6 +82,18 @@ namespace ReDefinition.Atmospheres
         // opacity and a picture; the pod set back over the home body and the wait for the rebind home; bound_body, body_rebinds and the
         // field's GPU resources at home, there and home again (S0Probe.BodyRebindCell)
         BodyRebind,
+        // AUDIT 2026-12-21 H2 / H4 (bugs-a2): the pot's rows of the body's first load (no guard frame inside it), then KSP's own revert
+        // (FlightDriver.RevertToLaunch on a post-init snapshot the probe takes) at a heavy view: the game-state reset seen by the host, the
+        // cold catch-up at the initial build's B_init, its seconds, frames and guard frames (S0Probe.GameResetCell)
+        GameReset,
+        // LOAD PATH (D-GF-105, S0Probe.LoadPath.cs): the host switched on in the main menu (pre-warm; LoadMenu), the main menu's own load into
+        // the Space Center and the pre-warm there (LoadKsc), the first flight frames against the first cloud frame (LoadFlight), the coarse
+        // stand-in and the fades after a cold restart (LoadStandIn), KSP's quicksave / quickload path with the cross-fade (LoadQuickload)
+        LoadMenu,
+        LoadKsc,
+        LoadFlight,
+        LoadStandIn,
+        LoadQuickload,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -218,6 +230,13 @@ namespace ReDefinition.Atmospheres
         // MapView after a warp pass (k20m): the longest wait for the field to read the generator again (the catch-up after the weather jump)
         internal double CatchUpWaitS;
         internal double PlaceLat = double.NaN, PlaceLon, PlaceAltM, PlacePitchDeg, PlaceHeadingDeg;
+        // SAV-1 item 0 (S0Cells.Sav0): a compare cell at a GF1 test place (S0Follow.Places id: the place cells' 20 km view, waited for its
+        // anchor as S0Probe.FollowPlace); its window's frames (0: CompareFrames); the product's lane setting kept (else the plain March
+        // kernel); the march's work rows with the band split per state; the key its non-field ms are kept under (S0Cells.HostOffState)
+        internal string FollowPlaceId;
+        internal int WindowFrames;
+        internal bool KeepLanes, WorkRows;
+        internal string PoseKey;
 
         internal bool Built
         {
@@ -292,12 +311,78 @@ namespace ReDefinition.Atmospheres
         {
             if (start == "k17") return K17();
             if (start == "k20") return K20();
-            if (start == "k20b") return K20b();
+            // D-GF-88: k20v8 = k20b's list; its start passes -s0Cells gf3.v8_5000km (the V8 cells, natural and overcast, with the scene,
+            // host and weather cells Filter always keeps): the one-cell start of the V8 rows (D-GF-92)
+            // A3: k20w = k20b's list; its start passes -s0Cells warp.pass (the warp pass with the scene, host and weather cells): the
+            // one-cell start of the warp tier's staged start, the class-change frame rows and the chain mix's GPU time (H1 / H5)
+            if (start == "k20b" || start == "k20v8" || start == "k20w") return K20b();
             if (start == "k20c") return K20c();
             if (start == "k20t") return K20t();
             if (start == "k20m") return K20m();
+            if (start == "sav0") return Sav0();
+            if (start == "k20r") return K20r();
+            if (start == "k20l") return K20l();
+            if (start == "k20lb") return K20lb();
             return start == "k5" ? K5() : K1();
         }
+
+        // LOAD PATH THE LOAD START (D-GF-105; LOAD-PATH-DESIGN 6): no scene.spacecenter cell - lp.ksc loads the probe save the way the main
+        // menu does (onGameStatePostLoad: a GameLoaded cut, as a player's load) after lp.menu switched the host on in the main menu; then the
+        // flight entry against the pre-warmed field, the stand-in and fades after a cold restart, and KSP's quicksave / quickload path.
+        // host.build stays (it returns at once when the host already draws) so the later cells have their hostDrawing
+        internal static List<S0Cell> K20l()
+        {
+            return new List<S0Cell>
+            {
+                Cell("lp.menu", S0CellKind.LoadMenu, null, "load-path", LoadMenuSeconds + 2.0,
+                    "the host on in the main menu, the rasters released, " + LoadMenuSeconds + " s of menu (a player's typical stay; the CPU field takes 40-46 s)"),
+                Cell("lp.ksc", S0CellKind.LoadKsc, null, "load-path", 11.0 + 10.0 + LoadKscWaitSeconds,
+                    "the main menu's load into the Space Center (K-G0 ~11 s) + the noon search + the pre-warm until the first chain front (<= "
+                    + LoadKscWaitSeconds + " s: the rest of the CPU field 40-46 s, bind, generator ~10 s at the KSC's B)"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("lp.flight", S0CellKind.LoadFlight, null, "load-path", 2.0, "the flight entry's rows (no wait)"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + (the host draws already: returns at once; else as k20)"),
+                // check F1: the clear flight_20km's own frame tail (k20 132021: p50 15.8, p95 20.1-20.6 ms in the proxy's blocks), with the
+                // per-frame segment / main / physics / GPU p50-p99 rows (S0Probe.PerFrameRows) that say which pass carries it
+                Cell("pose.flight_20km", S0CellKind.PoseSegments, "flight_20km", "load-path", PlaceSeconds + ViewSettleSeconds + SegmentSecondsAt(48.0) + PictureSeconds,
+                    "place + settle + 1 000 frames at >= 48 fps + a picture"),
+                Cell("lp.standin", S0CellKind.LoadStandIn, "flight_3km", "load-path", LoadStandInSeconds,
+                    "place + settle + the cold restart + the stand-in front and the generator front (<= " + LoadEventWaitSeconds + " s each) + 2 pictures"),
+                Cell("lp.quickload", S0CellKind.LoadQuickload, "flight_3km", "load-path", LoadQuickloadSeconds,
+                    "place + settle + quicksave + " + LoadQuickRunSeconds + " s + KSP's quickload path (flight load ~11 s, bound 60 s) + the reset (<= "
+                    + ResetSeenWaitSeconds + " s) + place + the cross-fade (<= " + LoadEventWaitSeconds + " s) + a picture"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
+        }
+
+        // LOAD PATH THE KSC BASELINE START (k20l 220647 follow-up): the same main menu stay and the same load into the Space Center as k20l,
+        // the field host OFF (no pre-warm), the Space Center's frames over LoadKscBaselineSeconds with the same slow-frame split (GC, host,
+        // other, cores): only the difference to k20l's lp.ksc is the pre-warm's
+        internal static List<S0Cell> K20lb()
+        {
+            return new List<S0Cell>
+            {
+                Cell("lp.menu", S0CellKind.LoadMenu, null, "load-path", LoadMenuSeconds + 2.0, "the main menu stay, the host off (baseline)"),
+                Cell("lp.ksc", S0CellKind.LoadKsc, null, "load-path", 11.0 + 10.0 + LoadKscBaselineSeconds,
+                    "the main menu's load into the Space Center + the noon search + " + LoadKscBaselineSeconds + " s of frames (k20l 215558 / 220647 pre-warm ~25 s)"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
+        }
+
+        // [CLAUDE] the baseline's Space Center window: the pre-warm's measured length (k20l 215558 prewarm_s 25.2) and a second
+        internal const double LoadKscBaselineSeconds = 26.0;
+
+        // whether a start is the KSC baseline (the host stays off)
+        internal static bool LoadBaseline(string start) { return start == "k20lb"; }
+
+        // [CLAUDE] the load start's waits: the menu stay (s), the KSC pre-warm's bound (s; CPU field 46 s + generator at a light view ~10 s, x2),
+        // each event's bound for a front (s; rev 4 C.3 E1 cold at a heavy B ~13 s, game x4.5 measured in LOAD-SCENARIOS), the 1x run between
+        // the quicksave and the quickload (s; the UT goes back by it: the same keyframe bracket, the warm F9)
+        internal const double LoadMenuSeconds = 20.0, LoadKscWaitSeconds = 120.0, LoadEventWaitSeconds = 75.0, LoadQuickRunSeconds = 10.0;
+        internal static readonly double LoadStandInSeconds = PlaceSeconds + ViewSettleSeconds + 2.0 * LoadEventWaitSeconds + 2.0 * PictureSeconds;
+        internal static readonly double LoadQuickloadSeconds = PlaceSeconds + ViewSettleSeconds + LoadQuickRunSeconds + 60.0 + ResetSeenWaitSeconds + PlaceSeconds
+                                                               + LoadEventWaitSeconds + PictureSeconds;
 
         // THE FILL START (GPF-1 item 1, D-GF-33): a build at another grid-L0 size has no terrain rasters and no field tables of its
         // definition hash yet; one short start builds the rasters in the menu (the runner keeps them in the store terrain-<N>), calibrates
@@ -492,11 +577,96 @@ namespace ReDefinition.Atmospheres
         // GF-PKG-3 item 1: the diagnosis state that draws the product's pixels (coarse_diag: only extra writes) takes no picture
         internal const string NoPictureState = "coarse_diag";
 
-        internal static double CompareSeconds(string[] states)
+        internal static double CompareSeconds(string[] states, int frames = CompareFrames, double perStateExtra = 0.0)
         {
-            double s = PlaceSeconds + ViewSettleSeconds + states.Length * (SwitchSettleSeconds + CompareFrames / 48.0 + PictureSeconds);
+            double s = PlaceSeconds + ViewSettleSeconds + states.Length * (SwitchSettleSeconds + frames / 48.0 + PictureSeconds + perStateExtra);
             if (Array.IndexOf(states, NoPictureState) >= 0) s -= PictureSeconds;
             return Array.Exists(states, x => x.StartsWith("coarse", StringComparison.Ordinal)) ? s + CoarsePlanSeconds : s;
+        }
+
+        // ---------------------------------------------------------------------------------------------------------------------------------
+        // SAV-1 ITEM 0 THE MEASURING START "sav0" (SAVINGS-DESIGN rev 2 5 item 0 (a) / (b), SAVINGS-DESIGN-CHECK REV 2 R1 / R3, DECISIONS
+        // D-GF-66 (b) / (d) / (f) / (g)): the scenes, the host and, before the weather, the NON-FIELD frame at each kill-rule pose (our clouds
+        // off: state HostOffState), then the generator's I1, the overcast force and per heavy pose one compare cell with the product's lane
+        // setting and SavWindowFrames frames per state:
+        //   coarse              the product (D-GF-80: cell 4 + V1b; the background pot live, its spend the pot.* rows)
+        //   coarse_idle         the product with the pot idle (BackgroundGpuPot.Idle: only the chain's reserve, priority 1)
+        //   coarse_cell3_idle   the cell 3 compare switch (box clamp) with the pot idle: the net saving against it (kill.*)
+        // per state the segment split (seg.*), the unassigned ms (frame - non-field - the field's segments), h = 20 - frame - 0.05, the work
+        // rows with the d_c band split and the band's march ms; per cell the kill rule (KillBarMs). Poses: SavPoses (R1: low_above_overcast
+        // joins n89_5 / n70 / flight_20km).
+        internal const string IdleSuffix = "_idle", HostOffState = "host_off";
+        internal const int SavWindowFrames = 600;
+        // [CLAUDE] the work readback and its rows after each state's window (WorkRows waits <= 10 s; measured ~2-4 frames)
+        internal const double WorkRowsPlanSeconds = 1.0;
+        // a GF1 place cell's anchor wait in the plan (S0Follow.AnchorWaitSeconds is its bound; measured 0-9 s in the k20 place cells)
+        internal const double AnchorPlanSeconds = 10.0;
+        internal const string Cell3State = "coarse_cell3";
+        internal static readonly string[] SavStates = { "coarse", "coarse" + IdleSuffix, Cell3State + IdleSuffix };
+
+        // the kill-rule poses: key, the GF1 place (null: an S0 view of that id)
+        internal static readonly string[][] SavPoses =
+        {
+            new[] { "n89_5", "n89_5" }, new[] { "n70", "n70" }, new[] { "flight_20km", null }, new[] { "low_above", null },
+        };
+
+        // D-GF-66 (b) / (f), SAVINGS-DESIGN rev 2 5 "BUDGET": after SAV-1 every heavy pose keeps h >= reserve 0.47 + orbit A/B 0.7 + free
+        // 1.5 ms with the pot idle; the motion fix may cost up to FixMs. The kill rule before V1: cell 4's march saving must reach
+        // KillBudgetMs + FixMs - h (h of cell 3, pot idle: 2.77 ms at n89_5's h 0.10, 2.87 - h at any pose; R1 low_above the same bar)
+        internal const double ReserveMs = 0.47, OrbitAbMs = 0.7, FreeMs = 1.5, KillBudgetMs = ReserveMs + OrbitAbMs + FreeMs, FixMs = 0.2;
+        internal const double FrameTargetMs = 20.0, MarginMs = 0.05;
+
+        internal static double HeadroomMs(double frameMs)
+        {
+            return FrameTargetMs - frameMs - MarginMs;
+        }
+
+        internal static double KillBarMs(double h3Ms)
+        {
+            return KillBudgetMs + FixMs - h3Ms;
+        }
+
+        // a state's batch part and whether it runs with the pot idle ("coarse_cell3_idle" -> "coarse_cell3", true)
+        internal static string BaseState(string state, out bool idle)
+        {
+            idle = state.EndsWith(IdleSuffix, StringComparison.Ordinal);
+            return idle ? state.Substring(0, state.Length - IdleSuffix.Length) : state;
+        }
+
+        internal static List<S0Cell> Sav0()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+            };
+            // the non-field frame first (the host off: no generator, no force needed; the weather cells below switch it on again)
+            foreach (string[] pose in SavPoses) list.Add(SavCell("sav.nonfield." + pose[0], pose, new[] { HostOffState }, false));
+            list.Add(Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
+                "the generator's cold bracket after the host was off (as k20)"));
+            list.Add(Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
+                "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"));
+            foreach (string[] pose in SavPoses) list.Add(SavCell("sav." + pose[0] + OvercastSuffix, pose, SavStates, true));
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"));
+            return list;
+        }
+
+        private static S0Cell SavCell(string id, string[] pose, string[] states, bool work)
+        {
+            bool place = pose[1] != null;
+            double seconds = CompareSeconds(states, SavWindowFrames, work ? WorkRowsPlanSeconds : 0.0) + (place ? AnchorPlanSeconds : 0.0);
+            S0Cell c = Cell(id, S0CellKind.SwitchCompare, place ? null : pose[0], "SAV-1", seconds,
+                "place" + (place ? " + the anchor wait" : "") + " + settle + per state (" + string.Join(", ", states) + ") a switch settle, " + SavWindowFrames
+                + " frames at >= 48 fps" + (work ? ", the work rows" : "") + " and a picture");
+            c.States = states;
+            c.FollowPlaceId = pose[1];
+            c.WindowFrames = SavWindowFrames;
+            c.KeepLanes = true;
+            c.WorkRows = work;
+            c.PoseKey = pose[0];
+            return c;
         }
 
         // R3: the far views whose rays the region's sphere cuts today (DESIGN 5 R3: limb, orbit_slant, V5)
@@ -554,17 +724,47 @@ namespace ReDefinition.Atmospheres
                 v8,
                 // gf-pkg-5 item 4 THE LEVER "FEWER RAYS PER FRAME" in the two heaviest views (k20b 20261219-083238: bg.flight_20km_overcast march
                 // 10.79 ms, 52.2 fps; bg.low_above_overcast 10.18 ms, 54.1 fps): under the overcast force, the product (coarse) against the
-                // product with cell 4 (coarse_sparse), segments, fps and a picture each
+                // product with cell 4 (D-GF-80: since then the product is cell 4 + V1b, the pair runs coarse_cell3 / coarse), segments, fps
+                // and a picture each
                 Cell("field.overcast", S0CellKind.OvercastForce, S0Views.V5StubNadir, "P20", FieldI1WaitSeconds,
                     "the force's solve + the generator's cold bracket again + readbacks + one build (as k20)"),
-                Compare("sparse.flight_20km" + OvercastSuffix, "flight_20km", "GF-PKG-5", new[] { "coarse", "coarse_sparse" }),
-                Compare("sparse.low_above" + OvercastSuffix, "low_above", "GF-PKG-5", new[] { "coarse", "coarse_sparse" }),
+                // D-GF-80: the product is cell 4 + V1b; the pair is the cell 3 compare switch (coarse_cell3) against it
+                Compare("sparse.flight_20km" + OvercastSuffix, "flight_20km", "GF-PKG-5", new[] { "coarse_cell3", "coarse" }),
+                Compare("sparse.low_above" + OvercastSuffix, "low_above", "GF-PKG-5", new[] { "coarse_cell3", "coarse" }),
                 Cell("gf5.rebind", S0CellKind.BodyRebind, null, "GF5", RebindSeconds,
                     "home rows + orbit set + the rebind's wait (<= " + RebindWaitSeconds + " s: first-visit tables about 255 s, the build, the generator's I1) + "
                     + "a settle, " + CompareFrames + " frames, the screen opacity and a picture + the orbit set home and its wait (<= " + ReturnWaitSeconds + " s)"),
                 Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
             };
         }
+
+        // AUDIT 2026-12-21 H2 / H4 THE RESET START (bugs-a2): the scenes, the host (its first load: the guard must stay off in it), the
+        // generator's I1, then a2.reset at low_above (a heavy view, B well below B_init, so the initial build's budget shows in the rows):
+        // the first load's pot rows, a post-init snapshot, ResetRunSeconds of ordinary B, KSP's revert, the wait for the host's reset and
+        // for the first chain bake after it (the cold catch-up, bound ResetCatchUpWaitSeconds), the pot's rows over the initial window and
+        // the catch-up, a picture; the host off at the end
+        internal static List<S0Cell> K20r()
+        {
+            return new List<S0Cell>
+            {
+                Cell("scene.spacecenter", S0CellKind.Scene, null, "P08", 11.0, "K-G0 full 12-04: G0.steps.scene.spacecenter.s 10.9"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0,
+                    "place + thermal table + field from the warm tables cache (player p07host4 12-09: 22.9 s) + bind + first lay"),
+                Cell("field.i1_wait", S0CellKind.FieldI1Wait, S0Views.V5StubNadir, "P20", FieldI1FirstWaitSeconds,
+                    "the generator's cold bracket + readbacks + one build (as k20)"),
+                Cell("a2.reset", S0CellKind.GameReset, "low_above", "bugs-a2", ResetSeconds,
+                    "place + settle + " + ResetRunSeconds + " s of ordinary B + the revert's flight load (K-G0: ~11 s, bound 60 s) + the reset (<= "
+                    + ResetSeenWaitSeconds + " s) + place + the catch-up (<= " + ResetCatchUpWaitSeconds + " s) + settle + a picture"),
+                Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
+            };
+        }
+
+        // [CLAUDE] the reset cell: ordinary B before the revert (s), the waits for the host's reset and for the first bake after it (rev 4
+        // C.3: E1 cold at B_init ~3.1 s in the lowest pose; at ordinary B up to 50.7 s - the bound shows the ordinary case too)
+        internal const double ResetRunSeconds = 10.0, ResetSeenWaitSeconds = 30.0, ResetCatchUpWaitSeconds = 75.0;
+        internal static readonly double ResetSeconds = PlaceSeconds + ViewSettleSeconds + ResetRunSeconds + 60.0 + ResetSeenWaitSeconds + PlaceSeconds
+                                                        + ResetCatchUpWaitSeconds + ViewSettleSeconds + PictureSeconds;
 
         // [CLAUDE] GF5's cell: the waits for the other body's first draw (the first visit calibrates its field tables, about 255 s; then the
         // terrain, the build and the generator's cold bracket) and for the home body's again (tables warm), the orbit's altitude over the other

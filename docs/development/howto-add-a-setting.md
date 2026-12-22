@@ -65,7 +65,7 @@ steps around it.
 4. If no member path reaches the value, the node needs a behaviour, which is code in
    `src/Settings/Behaviours`.
 5. Add the setting to the inventory in `docs/reference/mod-defaults.md`, with its source.
-6. Run `dotnet test`. `ShippedRegistrationTests.EveryShippedRegistrationReadsWithoutAProblem`
+6. Run `python tools/dotnet_test.py --filter "FullyQualifiedName~.ShippedRegistrationTests."`. `ShippedRegistrationTests.EveryShippedRegistrationReadsWithoutAProblem`
    reads every file in `GameData/ReDefinition/Main/Mods` and fails on the first problem.
 7. With the mod installed, run `tools/checks/check_bundled_mods.ps1` with
    `powershell -NoProfile -File`. It builds each registration against the installed DLL

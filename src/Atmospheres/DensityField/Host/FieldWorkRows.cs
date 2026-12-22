@@ -14,11 +14,39 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     //   ran; and THE ACTIVE-LANE SHARE of the march loop: per warp of 32 threads (8 x 4, the A4500's warp over a group's rows 0-3 / 4-7) the
     //   sum of the lanes' iterations over 32 x the warp's largest, pooled as sum / sum over the warps (threads outside the target count as idle
     //   lanes); lanes64 the same over the 8 x 8 group (a 64-wide wave). L4-2 (lane compaction) is allowed only below 0.60 (P4-v4).
+    // SAV-1 item 0 (b) THE BAND SHARE (SAVINGS-DESIGN rev 2 5 item 0 (b), D-GF-66 (d)): MarchWork writes the ray's cloud distance d_c (m;
+    // MARCH_FAR where the ray met no cloud) into stats.w, and the rows split the lattice pixels, their loop iterations and their samples by
+    // d_c into the bands of BandEdgesKm (0-30, 30-100, 100-300, > 300 km) and "clear": the upper bound a far-band lever (P40-D, P41-B) can
+    // touch is the iteration share of the far bands times the march's ms. A bundle older than this writes w 0 everywhere: BandsMeasured false.
     internal sealed class FieldWorkRows
     {
         internal int Threads, Marched;
         internal double Samples, Cloudy, Taps, JComputed, JRequested, Iterations;
         internal double Lanes32, Lanes64;
+
+        internal static readonly double[] BandEdgesKm = { 30.0, 100.0, 300.0 };
+        internal static readonly string[] BandNames = { "0_30km", "30_100km", "100_300km", "over_300km", "clear" };
+        internal const int ClearBand = 4;
+        // a d_c at or above this (m) is the clear sentinel (the shader's MARCH_FAR 1e30)
+        internal const double ClearDcM = 1e29;
+        internal readonly int[] BandPixels = new int[5];
+        internal readonly double[] BandIterations = new double[5], BandSamples = new double[5];
+        internal bool BandsMeasured;
+
+        // the band of a cloud distance (m)
+        internal static int BandOf(double dcM)
+        {
+            if (!(dcM < ClearDcM)) return ClearBand;
+            double km = dcM / 1000.0;
+            for (int b = 0; b < BandEdgesKm.Length; b++)
+                if (km < BandEdgesKm[b]) return b;
+            return BandEdgesKm.Length;
+        }
+
+        // the share of the lattice pixels / loop iterations / samples in band b (NaN without a measured band split)
+        internal double BandPixelShare(int b) { return BandsMeasured && Threads > 0 ? BandPixels[b] / (double)Threads : double.NaN; }
+        internal double BandIterationShare(int b) { return BandsMeasured && Iterations > 0.0 ? BandIterations[b] / Iterations : double.NaN; }
+        internal double BandSampleShare(int b) { return BandsMeasured && Samples > 0.0 ? BandSamples[b] / Samples : double.NaN; }
 
         internal double Per(double v)
         {
@@ -66,6 +94,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         r.JComputed += stats[k];
                         r.JRequested += stats[k + 1];
                         if (stats[k + 2] > 0.5f) r.Marched++;
+                        double dc = stats[k + 3];
+                        if (dc != 0.0) r.BandsMeasured = true;
+                        int band = BandOf(dc);
+                        r.BandPixels[band]++;
+                        r.BandIterations[band] += it;
+                        r.BandSamples[band] += steps[k];
                         wSum += it;
                         wMax = Math.Max(wMax, it);
                     }
@@ -96,6 +130,29 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             emit(prefix + "work.marched_share", MarchedShare);
             emit(prefix + "work.active_lanes", Lanes32);
             emit(prefix + "work.active_lanes64", Lanes64);
+            // SAV-1 item 0 (b): the band split by d_c
+            emit(prefix + "work.band.measured", BandsMeasured ? 1.0 : 0.0);
+            for (int b = 0; b < BandNames.Length; b++)
+            {
+                string q = prefix + "work.band." + BandNames[b] + ".";
+                emit(q + "px_share", BandPixelShare(b));
+                emit(q + "iter_share", BandIterationShare(b));
+                emit(q + "sample_share", BandSampleShare(b));
+            }
+        }
+
+        // SAV-1 item 0 (b): the march ms a band holds by its loop-iteration share (the lanes' work; an estimate: a far ray's iteration costs
+        // about what a near one's does on the same kernel), and the far bound of P41-B / P40-D (D 100 km: the 100-300 and > 300 km bands;
+        // withClear adds the clear rays, whose grazing share past the deck horizon lies beyond D too - the upper bound of the bound)
+        internal double BandMarchMs(int b, double marchMs)
+        {
+            return BandIterationShare(b) * marchMs;
+        }
+
+        internal double FarMarchMs(double marchMs, bool withClear)
+        {
+            double s = BandIterationShare(2) + BandIterationShare(3) + (withClear ? BandIterationShare(ClearBand) : 0.0);
+            return s * marchMs;
         }
 
         internal string Line()

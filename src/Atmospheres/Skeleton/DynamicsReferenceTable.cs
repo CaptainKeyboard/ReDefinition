@@ -48,9 +48,15 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly double BeltWaveSpeedMinE, BeltWaveSpeedSpanE;
 
         // ---- climatological steering wind (P2 104: a TRACK is the integral of the climatological steering field)
-        // trades 7 m/s [P2 83]; storm-track steering 12 m/s at the jet latitude [CLAUDE]; poleward drift of mid-latitude systems 2 m/s and of
-        // tropical systems 1.5 m/s [CLAUDE]; the rigid storm-track band from 32 deg poleward, its edge 18-32 deg, the polar fade 70-85 deg [CLAUDE]
-        internal readonly double TradeSteerE, StormSteerE, PoleDriftE, TropicDriftE;
+        // trades 7 m/s [P2 83]; poleward drift of mid-latitude systems 2 m/s and of tropical systems 1.5 m/s [CLAUDE]; the rigid storm-track band
+        // from 32 deg poleward, its edge 18-32 deg, the polar fade 70-85 deg [CLAUDE].
+        // The storm-track pattern speed (GENERATOR-DESIGN 5.1 medium (E'), section 8 item 1 "the steering pattern speed from the table's
+        // level-2 westerly"): the table's own climatological east wind at the steering level StormSteerLevel (wind level 2, 3 km reference,
+        // ~700 hPa [R: the usual steering level]) at JetLatDeg (ClimateEastE; Earth 7 x 1.0 + 30 x 0.4 = 19 m/s), no separate constant.
+        // Before (E') it was a separate 12 m/s [CLAUDE].
+        internal readonly double TradeSteerE, PoleDriftE, TropicDriftE;
+        internal const int StormSteerLevel = 2;
+        internal double StormSteerE { get { return ClimateEastE(StormSteerLevel, JetLatDeg, JetLatDeg); } }
         internal readonly double RigidBandLoDeg, RigidBandHiDeg, PolarFadeLoDeg, PolarFadeHiDeg;
 
         // ---- climatological wind at the four I1 heights (I1Layout.WindHeightsRefM 10 / 1 000 / 3 000 / 9 000 m reference)
@@ -134,6 +140,10 @@ namespace ReDefinition.Atmospheres.Skeleton
         // [OLD Generator.cs:191]
         internal readonly double WFrontE, WDryE, WSubE, WHighE, WBeltE, WMcsE;
         internal readonly double WTcEyewallE, WTcBandE, WTcEyeE;
+        // the cold-front band's ascent at the mid and high levels (GEN-1 item 1, GENERATOR-DESIGN 5.1 (G), D-GF-64): 0.050 m/s ref, the smallest
+        // of {0.045 .. 0.060} for which the P0 prediction gives >= 70 % of the mature templates a core median >= 4 cm/s (76.6 %, median 4.61 cm/s)
+        // [ADAPT: Madonna et al. 2014, 600 hPa in 48 h as the minimum Lagrangian mean, ~4-5 cm/s]; level 0 keeps WFrontE
+        internal readonly double WBandE;
         internal readonly double EkmanViscosityE, BruntE, CoriolisCapDeg;
         // the three w heights 1 000, 5 000, 9 000 m reference [CLAUDE: BL top and jet = I1 wind levels 1 and 3] (WHeightRefM) as shares of an
         // 11 km troposphere [CLAUDE]; geostrophic saturation 2 x jet [OLD Generator.cs:1350]; 25 deg friction turning and 0.65 speed at the
@@ -165,6 +175,20 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double CycloneLevelTilt(int k) { return cycloneTilt[k]; }
         internal double HighLevelAmp(int k) { return highAmp[k]; }
 
+        // THE CLIMATOLOGICAL EAST WIND (reference m/s) at wind level k, |latitude| absLatDeg (deg) and jet latitude jetDeg (deg): the trades,
+        // the surface westerly and the polar easterly times the level's surface factor, plus the jet times the level's jet factor. The one
+        // definition behind Skeleton.ClimateWind (season-shifted jet) and StormSteerE (the steering level at JetLatDeg).
+        internal double ClimateEastE(int k, double absLatDeg, double jetDeg)
+        {
+            double t = (absLatDeg - TradeLatDeg) / TradeWidthDeg, w = (absLatDeg - jetDeg) / WesterlyWidthDeg;
+            double p = (absLatDeg - PolarEasterlyLatDeg) / PolarEasterlyWidthDeg;
+            double u0 = -TradeSteerE * AtmoSim.Core.DMath.Exp(-t * t) + WesterlySurfaceE * AtmoSim.Core.DMath.Exp(-w * w)
+                        - PolarEasterlyE * AtmoSim.Core.DMath.Exp(-p * p);
+            double jw = (absLatDeg - jetDeg) / JetWidthDeg;
+            double jet = JetSpeedE * AtmoSim.Core.DMath.Exp(-jw * jw);
+            return LevelSurfaceFactor(k) * u0 + LevelJetFactor(k) * jet;
+        }
+
         // The table of a dynamics reference. Earth only; Mars and Jupiter are refused by name (P2 WP13 brings their rows; R33).
         internal static DynamicsReferenceTable For(DynamicsReference reference)
         {
@@ -186,12 +210,13 @@ namespace ReDefinition.Atmospheres.Skeleton
             JetLatDeg = 48.0;
             BeltSeasonFactor = 0.22;
             CirculationLagYearFraction = 0.05;
-            BeltWidth2 = 0.06;
+            // GEN-1 item 4 (GENERATOR-DESIGN rev 3, 5.4 minimal A): the ITCZ's e-folding half-width 4.0 deg [CLAUDE] = (4 deg in rad)^2;
+            // before it 0.06 (14.0 deg, FWHM 23.4 deg) [OLD Generator.cs:1651]
+            BeltWidth2 = 0.0049;
             SubWidth2 = 0.0256 * 1.4;
             BeltWaveSpeedMinE = 3.0;
             BeltWaveSpeedSpanE = 6.0;
             TradeSteerE = 7.0;
-            StormSteerE = 12.0;
             PoleDriftE = 2.0;
             TropicDriftE = 1.5;
             RigidBandLoDeg = 18.0;
@@ -269,16 +294,24 @@ namespace ReDefinition.Atmospheres.Skeleton
             McsLifeMaxE = 18.0 * 3600.0;
             McsRadiusMin = 0.18;
             McsRadiusMax = 0.42;
-            McsShare = 0.03;
+            // GEN-1 item 4 (5.4 minimal B): the acceptance share x belt0 normalised by the belt's area, 0.03 x (14.0 / 4.0) = 0.105, so the
+            // narrower ITCZ keeps the alive-cell count (D-P21-4 band 840-1 800)
+            McsShare = 0.105;
             McsLatMaxDeg = 35.0;
             SquallShare = 0.3;
             SquallAspectMin = 3.0;
             SquallAspectSpan = 2.0;
             WFrontE = 0.03;
+            WBandE = 0.050;
             WDryE = 0.05;
             WSubE = 0.005;
             WHighE = 0.008;
-            WBeltE = 0.004;
+            // GEN-1 item 4 (5.4 minimal A; D-GF-60): x 1.75 against the old 0.004. INTERIM value, chosen from two measured points by the
+            // gates; not derived; the derivation is open. The design's x 3.5 (14.0 / 4.0, the old w integral) missed P22 T1-3 (60S-60N rain
+            // fraction 0.109, bar 0.099) and P21D band share 10-20 deg (1.304 x WWLLN, bar 1.30); x 1.75 gave 0.068 and 1.226 (3-key means:
+            // tropical rain 0.090 against 0.083 before). Why x 3.5 misses is not shown. Evidence: .local/work/s0/global-feed/genlook/item4/
+            // (WBELTE-EVIDENCE.md, wbelt007/, after/, base/).
+            WBeltE = 0.007;
             WMcsE = 0.2;
             WTcEyewallE = 1.0;
             WTcBandE = 0.3;
@@ -322,7 +355,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             + "PolarEasterlyWidthDeg,TradeEquatorwardE,FrictionTurnDeg,FrictionSpeed,LevelSurfaceFactor0,LevelSurfaceFactor1,LevelSurfaceFactor2,LevelSurfaceFactor3,"
             + "LevelJetFactor0,LevelJetFactor1,LevelJetFactor2,LevelJetFactor3,CycloneLevelAmp1,CycloneLevelAmp2,CycloneLevelAmp3,CycloneLevelTilt1,"
             + "CycloneLevelTilt2,CycloneLevelTilt3,HighLevelAmp1,HighLevelAmp2,HighLevelAmp3,TcLevelFactor0,TcLevelFactor1,TcLevelFactor2,"
-            + "TcLevelFactor3";
+            + "TcLevelFactor3,WBandE";
 
         internal static string[] GpuNames { get { return GpuNameList.Split(','); } }
 

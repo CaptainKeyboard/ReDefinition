@@ -10,7 +10,8 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
 {
     // D-GF-49 THE ONE BACKGROUND GPU POT (BackgroundGpuPot; draft rev 4 B1-B4, check R1/R13): B from the view's own frame time (the pot's
     // spend taken off), the cap 0.5 .. 1.0 ms by the headroom, the initial build's B_init for <= 3 s, normal steps only inside the pot,
-    // urgent steps borrowing at most one frame's B ahead, the window rows; and the sequencer's trace steps cut to the pot's step cap.
+    // urgent steps borrowing at most one frame's B ahead, the window rows; and the sequencer's trace steps cut to the pot's step cap;
+    // D-GF-97 the raster cost model (per-dispatch part plus work) and the raster step sized per path from the budget and the dispatch bar.
     [TestClass]
     public class BackgroundGpuPotTests
     {
@@ -300,7 +301,7 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
         public void TraceStepsAreCutToTheCapAndTheRoundCoversEveryEntryOnce()
         {
             RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
-            var seq = new RdfGridSequencer(sch, 4, 1, 2, 400000, 32);
+            var seq = new RdfGridSequencer(sch, 1, 2, 400000, 32);
             seq.Begin(3e8, 0);
             RdfGridStep s;
             do
@@ -335,20 +336,38 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.AreEqual(0, s.First);
         }
 
-        // the default slices put every non-trace generator step under B / 4 at B 0.5 ms and inside the lowest pose's B 0.13 ms
+        // the default slices put every init / upsample / regime step under B / 4 at B 0.5 ms and inside the lowest pose's B 0.13 ms. A raster
+        // step that does not fit what a frame has left WAITS (D-GF-98 (5)): the host defers it, dispatches nothing over the cap, and takes it
+        // in a frame that has room; its smallest step is the measured fixed part (0.133 ms)
         [TestMethod]
         public void EveryDefaultStepFitsTheLowestPose()
         {
             RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
             var seq = new RdfGridSequencer(sch);
-            double raster = seq.EstimateMs(new RdfGridStep { Kind = RdfGridStepKind.Raster });
+            double raster = seq.EstimateMs(new RdfGridStep { Kind = RdfGridStepKind.Raster, Count = 1 });
             double init = seq.EstimateMs(new RdfGridStep { Kind = RdfGridStepKind.Init });
             double up = seq.EstimateMs(new RdfGridStep { Kind = RdfGridStepKind.Upsample });
             double regime = ReDefinition.Atmospheres.Regime.GeneratorI1Host.RegimeStepMs * ReDefinition.Atmospheres.Regime.RegimeI1Gpu.MeasuredSlices
                             / ReDefinition.Atmospheres.Regime.RegimeI1Gpu.DefaultSlices;
             Console.WriteLine("raster " + raster.ToString("0.0000") + " init " + init.ToString("0.0000") + " upsample " + up.ToString("0.0000") + " regime "
                               + regime.ToString("0.0000") + " ms");
-            foreach (double ms in new[] { raster, init, up, regime })
+            // the raster: at the lowest pose's B nothing is dispatched (deferred, the frame ends), in the next frame with room the step goes
+            var core = new RdfGridHostCore(new RdfGridSequencer(sch), P19RdfTests.Kerbin(), null);
+            var w = new RdfSliceWork { Any = true, Buffer = 0, KeyUt = 3e8, Count = 1 };
+            // joint1 (A3 H5): the raster's first step uploads its pack, booked with it (RdfGridHostCore.StepMs)
+            double upload = RdfGridHostCore.UploadMs(new RdfGridStep { Kind = RdfGridStepKind.Raster, Count = 1, UploadPack = true });
+            Console.WriteLine("raster pack upload " + upload.ToString("0.0000") + " ms");
+            RdfGridStep held = core.Next(w, 0.13);
+            bool fits = raster + upload <= 0.13;
+            Assert.AreEqual(!fits, core.Deferred, "a raster step above the frame's room waits, one inside it goes");
+            if (!fits) Assert.AreEqual(RdfGridStepKind.None, held.Kind, "nothing dispatched over the cap");
+            else Assert.IsTrue(core.StepMs(held) <= 0.13 + 1e-12);
+            if (fits) core.Dispatched(held);
+            RdfGridStep next = core.Next(w, 0.5);
+            Assert.IsFalse(core.Deferred);
+            Assert.AreEqual(RdfGridStepKind.Raster, next.Kind, "the next frame with room takes it");
+            Assert.IsTrue(core.StepMs(next) <= 0.5 + 1e-12);
+            foreach (double ms in new[] { init, up, regime })
             {
                 Assert.IsTrue(ms <= 0.25 * 0.5 + 1e-12, ms + " ms > B / 4 at B 0.5");
                 Assert.IsTrue(ms <= 0.13, ms + " ms > the lowest pose's B 0.13");
@@ -380,19 +399,19 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Console.WriteLine("tail round floor: " + s.Count + " entries, " + est.ToString("0.00000") + " ms (entries floor 4 500 gave "
                               + (4500 * 32 * RdfGridSequencer.TraceMsPerEntryIteration).ToString("0.000") + " ms)");
             Assert.IsTrue(est <= RdfGridSequencer.MinTraceStepMs + 1e-12 && est >= 0.9 * RdfGridSequencer.MinTraceStepMs);
-            Assert.AreEqual(558, s.Count);
+            Assert.AreEqual(523, s.Count);
             // a B below the floor (here 0.01 ms for the generator): the floor follows it, the step fits, the keyframe moves on
             seq.TraceStepFloorMs = 0.005;
             seq.TraceStepMaxMs = 0.001;
             s = seq.Next(i => true);
-            Assert.AreEqual(111, s.Count);
+            Assert.AreEqual(104, s.Count);
             Assert.IsTrue(seq.EstimateMs(s) <= 0.005 + 1e-12);
             seq.TraceStepFloorMs = 0.0;
             seq.TraceStepMaxMs = 0.0;
             s = seq.Next(i => true);
             Assert.AreEqual(1, s.Count, "at least one entry");
-            // budget 4 (a full round): the floor's entries ~4 464, as rev 4 B4's 4 500
-            Assert.AreEqual(4464, new RdfGridSequencer(sch).TraceFloorEntries(4));
+            // budget 4 (a full round): the floor's entries ~4 185 (D-GF-98's highest measured trace rate), near rev 4 B4's 4 500
+            Assert.AreEqual(4185, new RdfGridSequencer(sch).TraceFloorEntries(4));
         }
 
         // GF-BUGS-4 check F2: the generator's step limit never caps the spend below B (rev 4 B1 cap 4.0 ms at the smallest steps)
@@ -406,10 +425,119 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
                 Assert.IsTrue(n >= ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsPerFrame);
             }
             Assert.AreEqual(ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsPerFrame, ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsFor(0.0));
-            // raster steps (~0.09 ms) at B 4.0: 43 of them fit the limit
+            // the smallest raster steps (one item, ~0.13 ms) at B 4.0: enough of them fit the limit
             RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
-            double raster = new RdfGridSequencer(sch).EstimateMs(new RdfGridStep { Kind = RdfGridStepKind.Raster });
+            double raster = new RdfGridSequencer(sch).EstimateMs(new RdfGridStep { Kind = RdfGridStepKind.Raster, Count = 1 });
             Assert.IsTrue(ReDefinition.Atmospheres.Regime.GeneratorI1Host.MaxStepsFor(4.0) * raster >= 4.0);
+        }
+
+        // D-GF-97 / D-GF-98 THE RASTER COST MODEL against every measured point: per raster max(W, n x d) (work-bound 3-6 steps, one partial
+        // wave per dispatch at 24) and per step the least-squares maximum oMax + WMax x share; the old model (0.37 x 6 / slices) took slicing
+        // as free and put 24 slices at 0.0925 ms per step and 2.22 ms per raster against the measured 3.78
+        [TestMethod]
+        public void TheRasterCostModelMeetsEveryMeasuredPoint()
+        {
+            // every measured mean within its own spread: the 3-6 step points within 4.5 % of W, the 24-step point exactly
+            for (int i = 0; i < RdfGridSequencer.RasterMeanSteps.Length; i++)
+            {
+                double model = RdfGridSequencer.RasterMs(RdfGridSequencer.RasterMeanSteps[i]), measured = RdfGridSequencer.RasterMeanMs[i];
+                Console.WriteLine(RdfGridSequencer.RasterMeanSteps[i] + " steps: measured " + measured + " model " + model.ToString("0.000"));
+                Assert.IsTrue(Math.Abs(model - measured) <= 0.045 * measured, RdfGridSequencer.RasterMeanSteps[i] + " steps");
+            }
+            Assert.AreEqual(1.994, RdfGridSequencer.RasterWorkMs, 1e-3);
+            Assert.AreEqual(3.782 / 24, RdfGridSequencer.RasterDispatchMs, 1e-12);
+            // NO GAIN CLAIMED where none was measured: 3, 4 and 6 steps cost the same raster (W); only past ~12.7 steps the waves add up
+            Assert.AreEqual(RdfGridSequencer.RasterMs(3), RdfGridSequencer.RasterMs(6), 1e-12);
+            Assert.AreEqual(RdfGridSequencer.RasterWorkMs, RdfGridSequencer.RasterMs(12), 1e-12);
+            Assert.IsTrue(RdfGridSequencer.RasterMs(13) > RdfGridSequencer.RasterWorkMs);
+            for (int n = 1; n < 96; n++) Assert.IsTrue(RdfGridSequencer.RasterMs(n) <= RdfGridSequencer.RasterMs(n + 1));
+            // the step maximum: the least-squares line through the four measured raster maxima (0.127 + 2.137 x share), each within 0.02 ms
+            Assert.AreEqual(0.127, RdfGridSequencer.RasterDispatchMaxMs, 1e-3);
+            Assert.AreEqual(2.137, RdfGridSequencer.RasterWorkMaxMs, 1e-3);
+            int items = RdfRasterRing.Items;
+            for (int i = 0; i < RdfGridSequencer.RasterMaxShare.Length; i++)
+                Assert.AreEqual(RdfGridSequencer.RasterMaxMs[i], RdfGridSequencer.RasterDispatchMaxMs + RdfGridSequencer.RasterWorkMaxMs * RdfGridSequencer.RasterMaxShare[i], 0.02);
+            // the per-dispatch maximum is above the per-dispatch mean (the estimate is a maximum) over the measured range 3-24 steps
+            foreach (int n in new[] { 3, 4, 6, 24 })
+                Assert.IsTrue(RdfGridSequencer.RasterStepMs(items / n) >= RdfGridSequencer.RasterMs(n) / n, n + " dispatches");
+            Assert.AreEqual(0, RdfGridSequencer.RasterItemsWithin(RdfGridSequencer.RasterDispatchMaxMs), "the fixed part alone fits no item");
+            Assert.AreEqual(items, RdfGridSequencer.RasterItemsWithin(double.PositiveInfinity));
+            foreach (double ms in new[] { 0.14, 0.2, 0.375, 0.5, 1.0 })
+            {
+                int fit = RdfGridSequencer.RasterItemsWithin(ms);
+                Assert.IsTrue(RdfGridSequencer.RasterStepMs(fit) <= ms + 1e-12 && (fit == items || RdfGridSequencer.RasterStepMs(fit + 1) > ms), ms + " ms");
+            }
+        }
+
+        // D-GF-97 / D-GF-98 ONE STEP RULE ON EVERY PATH (no fixed count): every step is as large as the caller's ms and the SIZING TARGET
+        // (the 0.5 ms bar / the measured spread of the repeated maxima, per kind) allow, the rest of a raster cut into the fewest equal steps.
+        // Players and the initial build (B_init 2.31 ms): the target decides (8 steps; the cost is flat to ~12.7); a steady frame: what the
+        // pot has left; nothing fits below the fixed part (the host defers). The trace slice: its mean measured rate within bar / spread.
+        [TestMethod]
+        public void TheRasterStepFollowsTheBudgetAndTheDispatchBar()
+        {
+            Console.WriteLine("raster spread " + RdfGridSequencer.RasterSpread.ToString("0.0000") + ", target " + RdfGridSequencer.RasterStepTargetMs.ToString("0.0000")
+                              + " ms; trace spread " + RdfGridSequencer.TraceSpread.ToString("0.0000") + ", mean rate " + RdfGridSequencer.TraceRateMeanMs.ToString("0.0000e0")
+                              + ", highest " + RdfGridSequencer.TraceMsPerEntryIteration.ToString("0.0000e0"));
+            Assert.AreEqual(0.4803 / 0.3932, RdfGridSequencer.RasterSpread, 1e-9);
+            Assert.AreEqual(0.5 / RdfGridSequencer.RasterSpread, RdfGridSequencer.RasterStepTargetMs, 1e-12);
+            int cold = RdfGridSequencer.RasterDispatchesWithin(double.PositiveInfinity);
+            Assert.AreEqual(cold, RdfGridSequencer.RasterDispatchesWithin(BackgroundGpuPot.InitialCapMs), "the initial build: the target decides");
+            Assert.AreEqual(8, cold, "8 steps within bar / spread by the measured maxima");
+            Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + cold - 1) / cold) <= RdfGridSequencer.RasterStepTargetMs);
+            Assert.IsTrue(RdfGridSequencer.RasterStepMs((RdfRasterRing.Items + cold - 2) / (cold - 1)) > RdfGridSequencer.RasterStepTargetMs, "one fewer breaks the target");
+            Assert.AreEqual(RdfGridSequencer.RasterMs(6), RdfGridSequencer.RasterMs(cold), 1e-12, "8 steps cost what 6 cost (work-bound)");
+            // the trace slice: the mean measured rate at 4 iterations within bar / spread, one entry more would not be; at the highest
+            // measured rate the full slice stays under the bar
+            int sl = RdfGridSequencer.DefaultTraceSlice;
+            double target = RdfGridSequencer.DispatchBarMs / RdfGridSequencer.TraceSpread;
+            Assert.IsTrue(sl * 4 * RdfGridSequencer.TraceRateMeanMs <= target);
+            Assert.IsTrue((sl + 1) * 4 * RdfGridSequencer.TraceRateMeanMs > target);
+            double atHighest = sl * 4 * RdfGridSequencer.TraceMsPerEntryIteration;
+            Console.WriteLine("trace slice " + sl + ": " + atHighest.ToString("0.0000") + " ms at the highest measured rate");
+            Assert.IsTrue(atHighest < RdfGridSequencer.DispatchBarMs);
+            double perRaster = RdfGridSequencer.RasterMs(cold);
+            // steady frames: the step shrinks with what is left, the raster takes more dispatches; below the fixed part nothing fits
+            Assert.AreEqual(9, RdfGridSequencer.RasterDispatchesWithin(0.375));
+            Assert.IsTrue(RdfGridSequencer.RasterDispatchesWithin(0.2) > RdfGridSequencer.RasterDispatchesWithin(0.375));
+            Assert.AreEqual(0, RdfGridSequencer.RasterDispatchesWithin(0.12));
+            Console.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "dispatches per raster / mean ms per raster: cold {0} / {1:0.000}; B-left 0.375: {2} / {3:0.000}; 0.2: {4} / {5:0.000}; old 24 slices {6:0.000}",
+                cold, perRaster, RdfGridSequencer.RasterDispatchesWithin(0.375), RdfGridSequencer.RasterMs(RdfGridSequencer.RasterDispatchesWithin(0.375)),
+                RdfGridSequencer.RasterDispatchesWithin(0.2), RdfGridSequencer.RasterMs(RdfGridSequencer.RasterDispatchesWithin(0.2)), RdfGridSequencer.RasterMs(24)));
+
+            // the sequencer: a whole cold raster in `cold` equal steps; a steady frame's cap cuts the step; a cap below the fixed part gives one
+            // item, which the host defers (its estimate is above the cap); the cursor covers every item once whatever the caps
+            RdfSchedule sch = RdfSchedule.GridL0(P19RdfTests.Kerbin().Body.St);
+            var core = new RdfGridHostCore(new RdfGridSequencer(sch), P19RdfTests.Kerbin(), null);
+            var w = new RdfSliceWork { Any = true, Buffer = 0, KeyUt = 3e8, Count = 1 };
+            var caps = new[] { double.PositiveInfinity, 0.375, 0.05, 0.13, 2.31, 0.2 };
+            int next = 0, steps = 0, deferred = 0;
+            long index = long.MinValue;
+            for (int k = 0; k < 10000; k++)
+            {
+                double cap = caps[k % caps.Length];
+                RdfGridStep s = core.Next(w, cap);
+                if (core.Deferred)
+                {
+                    deferred++;
+                    // joint1 (A3 H5): a step that uploads its pack needs room for the upload too (RdfGridHostCore.StepMs)
+                    Assert.IsTrue(cap < RdfGridSequencer.RasterStepMs(1) + RdfGridHostCore.UploadMs(new RdfGridStep { Kind = RdfGridStepKind.Raster, UploadPack = true }));
+                    continue;
+                }
+                Assert.AreEqual(RdfGridStepKind.Raster, s.Kind);
+                if (index == long.MinValue) index = s.RasterIndex;
+                if (s.RasterIndex != index) break;
+                Assert.AreEqual(next, s.First, "the cursor: no gap, no double");
+                Assert.IsTrue(core.Sequencer.EstimateMs(s) <= Math.Min(cap, RdfGridSequencer.DispatchBarMs) + 1e-12);
+                Assert.IsTrue(core.StepMs(s) <= cap + 1e-12, "the step with its upload fits the cap");
+                next = s.First + s.Count;
+                steps++;
+                core.Dispatched(s);
+            }
+            Assert.AreEqual(RdfRasterRing.Items, next, "the raster's items once");
+            Assert.IsTrue(core.Sequencer.Ring.Ready(index));
+            Assert.IsTrue(deferred > 0 && steps > cold);
         }
 
         // GF-BUGS-4 check F3 (rev 4 B1 guard): the REAL p95 above 20 ms (producers costing more than their estimates) -> B = 0 for 60 frames,
@@ -459,6 +587,68 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             Assert.IsFalse(init.Initial);
         }
 
+        // AUDIT 2026-12-21 H2: a body's first load is an I3 window from its first start frame (StartFirstLoad at the bind), not only from
+        // the initial build (StartInitial, when the generator's staged start completes seconds later). Its start frames aim at 45 fps and
+        // their GPU share stays in the frame time (NoteStart takes only the main thread's ms off): the guard must not fire in them, nor in
+        // the gap up to StartInitial past the 3 s allowance, nor for Window frames after; a guard running from the scene's load is dropped
+        [TestMethod]
+        public void TheGuardDoesNotFireInsideAFirstLoad()
+        {
+            var pot = new BackgroundGpuPot();
+            double t = Feed(pot, 19.82, 60);
+            // the scene's own load left the guard running
+            t = Feed(pot, 20.5, 4, t);
+            Assert.IsTrue(pot.Guard);
+            long triggers = pot.GuardTriggers;
+            pot.StartFirstLoad(t);
+            Assert.IsFalse(pot.Guard, "a guard from before the first load is dropped");
+            Assert.IsTrue(pot.FirstLoadOpen);
+            double firstLoadStart = t;
+            // 4 s of start frames: up to 2 ms of main-thread start work taken off, 1 ms of upload GPU left in each real frame (raw 20.82 > 20)
+            for (int i = 0; i < 200; i++)
+            {
+                double start = Math.Min(2.0, pot.StartBudgetMs());
+                pot.NoteStart(start);
+                pot.TrySpend(pot.Left());
+                t += Dt;
+                pot.BeginFrame(19.82 + start + 1.0 + pot.Spent, t);
+                Assert.IsFalse(pot.Guard, "frame " + i + " of the first load");
+                Assert.IsTrue(!pot.FirstLoad || pot.FrameHeadroomMs > 0.0, "the starts keep their 45 fps budget, frame " + i);
+            }
+            Assert.IsFalse(pot.FirstLoad, "the 45 fps allowance itself ends after 3 s");
+            Assert.IsTrue(pot.FirstLoadOpen, "the guard stays off until the initial build takes over");
+            // the generator's start completes: the initial build takes over without a gap
+            pot.StartInitial(t);
+            Assert.IsFalse(pot.FirstLoadOpen);
+            // 3 s of initial build (150 frames) and most of the Window frames after it
+            for (int i = 0; i < 150 + BackgroundGpuPot.Window - 10; i++)
+            {
+                pot.TrySpend(pot.Left());
+                t += Dt;
+                pot.BeginFrame(19.82 + 1.0 + pot.Spent, t);
+                Assert.IsFalse(pot.Guard, "initial build and its window, frame " + i);
+            }
+            Assert.AreEqual(triggers, pot.GuardTriggers, "no trigger from the first load to the end of the initial window");
+            PotWindow w = pot.WindowOf(firstLoadStart + 0.5 * Dt, firstLoadStart + 200.5 * Dt);
+            Assert.AreEqual(200, w.FirstLoadFrames);
+            Assert.AreEqual(0, w.FirstLoadGuardFrames);
+            // past the window a real overload (no I3 event) still triggers the guard
+            Feed(pot, 21.0, 20, t);
+            Assert.IsTrue(pot.Guard);
+            Assert.AreEqual(triggers + 1, pot.GuardTriggers);
+            // a first load that leads to no initial build (the generator refused) ends by EndFirstLoad: the guard is back after Window frames
+            var refused = new BackgroundGpuPot();
+            double tr = Feed(refused, 19.82, 60);
+            refused.StartFirstLoad(tr);
+            tr = Feed(refused, 21.0, 20, tr);
+            Assert.IsFalse(refused.Guard);
+            refused.EndFirstLoad();
+            tr = Feed(refused, 21.0, BackgroundGpuPot.Window - 1, tr);
+            Assert.IsFalse(refused.Guard, "Window frames after the first load");
+            Feed(refused, 21.0, 1, tr);
+            Assert.IsTrue(refused.Guard);
+        }
+
         // GF-BUGS-4 check F7: the staged starts' ms are taken off the frame time the pot reads, so start frames do not poison the p95 (and so
         // B_init) right when the initial build begins
         [TestMethod]
@@ -479,6 +669,47 @@ namespace ReDefinition.Tests.Atmospheres.TimeBaseTests
             t += Dt;
             pot.BeginFrame(19.82, t);
             Assert.AreEqual(BackgroundGpuPot.InitialCapMs, pot.B, 1e-9, "B_init at once");
+        }
+
+        // SAV-1 item 0 (a) THE POT-IDLE PROBE SWITCH: while Idle no producer but the reserve's owner gets any of B (priority 1, rev 4 B5,
+        // runs as always); B itself, the guard and the headroom rows are unchanged; the window rows count the idle frames; off again, the
+        // others spend as before
+        [TestMethod]
+        public void AnIdlePotLeavesOnlyTheChainsReserve()
+        {
+            var pot = new BackgroundGpuPot();
+            double t = Feed(pot, 19.0, 60);
+            Assert.AreEqual(0.5, pot.B, 1e-9);
+            pot.Idle = true;
+            t += Dt;
+            pot.BeginFrame(19.0, t);
+            pot.SetReserve(0.2);
+            Assert.AreEqual(0.5, pot.B, 1e-9, "B unchanged");
+            Assert.AreEqual(0.0, pot.Left(), 1e-12, "the generator / tier get nothing");
+            Assert.AreEqual(0.0, pot.ShareMs(), 1e-12);
+            Assert.AreEqual(0.0, pot.StepCapMs(), 1e-12);
+            Assert.IsFalse(pot.TrySpend(0.01), "no step of another producer");
+            Assert.AreEqual(0.2, pot.Left(true), 1e-12, "the chain keeps its reserve");
+            Assert.IsTrue(pot.TrySpend(0.2, true));
+            pot.Charge(0.05);
+            Assert.AreEqual(0.25, pot.Spent, 1e-12, "the named exceptions are booked as always");
+            double idleStart = t;
+            for (int i = 0; i < 9; i++)
+            {
+                t += Dt;
+                pot.BeginFrame(19.0, t);
+            }
+            PotWindow w = pot.WindowOf(idleStart + 0.5 * Dt, t);
+            Assert.AreEqual(9, w.Frames);
+            Assert.AreEqual(9, w.IdleFrames, "every frame closed while idle is flagged");
+            pot.Idle = false;
+            t += Dt;
+            pot.BeginFrame(19.0, t);
+            Assert.IsTrue(pot.Left() > 0.0, "off again: the others spend");
+            double offStart = t;
+            t += Dt;
+            pot.BeginFrame(19.0, t);
+            Assert.AreEqual(0, pot.WindowOf(offStart + 0.5 * Dt, t).IdleFrames);
         }
     }
 }

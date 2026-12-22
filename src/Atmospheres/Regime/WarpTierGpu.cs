@@ -51,7 +51,7 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly int[] dispatchParams = new int[4];
         private readonly Vector4 parameters;
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition warp tier" };
-        private ComputeBuffer slot, heads, latLon, water, heff;
+        private ComputeBuffer slot, heads, latLon, water, heff, dsst;
         // the tier's I1 states (the W-state ring of WarpTierPlan: Held buffers; 1 for a single-state measurement) and the one dispatches write
         private readonly ComputeBuffer[] i1;
         internal int Target;
@@ -70,13 +70,17 @@ namespace ReDefinition.Atmospheres.Regime
 
         // tables: the RDF host of the same body (GeneratorI1Host.Rdf), whose read-only tables the tier reads; null uploads its own
         // records: the 120 B I1 records besides the packed state (the player's scenes; false in the game, D-GF-33)
+        // stage (A3 H1, the field host's staged start as GF-BIND: D-GF-54, rev 4 B8): the GPU objects and uploads go through stage(name,
+        // step, MB) in order instead of running here (null: at once, the players); the tier is used only after every staged step ran, and
+        // Dispose releases what the steps made so far
         internal WarpTierGpu(ComputeShader compute, SkeletonBody b, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int buffers = 1,
-            RdfGridGpu tables = null, bool records = true)
+            RdfGridGpu tables = null, bool records = true, Action<string, Action, double> stage = null)
         {
             if (buffers < 1) throw new ArgumentOutOfRangeException("buffers");
             i1 = new ComputeBuffer[buffers];
             if (compute == null) throw new ArgumentNullException("compute");
             if (gridN < 1) throw new ArgumentOutOfRangeException("gridN");
+            if (stage == null) stage = (n, a, mb) => a();
             cs = compute;
             kernel = cs.FindKernel(KernelName);
             GridN = gridN;
@@ -84,29 +88,9 @@ namespace ReDefinition.Atmospheres.Regime
             Records = records;
             parameters = new Vector4(lvBodyM, records ? 1f : 0f, 0f, 0f);
             preparation = b.Climate.PrepareConvection();
-            slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
-            heads = new ComputeBuffer(RdfPackLayout.TemplateCap, 16);
-            latLon = new ComputeBuffer(Texels, 8);
-            latLon.SetData(WarpTierGrid.LatLonTable(gridN));
             ownsTables = tables == null;
-            if (ownsTables)
-            {
-                water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
-                water.SetData(b.Water ?? new float[1]);
-                heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
-                heff.SetData(b.HEff ?? new float[1]);
-                column = RdfGridGpu.ColumnBuffer(b);
-                columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
-                columnCells = RdfGridGpu.ColumnCellsBuffer(b);
-            }
-            else
-            {
-                water = tables.WaterBuffer;
-                heff = tables.HEffBuffer;
-                column = tables.ColumnNodes;
-                columnAxes = tables.ColumnAxes;
-                columnCells = tables.ColumnCells;
-            }
+            packed = new ComputeBuffer[buffers];
+            StageSteps(stage, this, b, tables, gridN, buffers, records);
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
@@ -116,13 +100,73 @@ namespace ReDefinition.Atmospheres.Regime
             columnTop = (float)b.Column.TopE;
             columnGrid = RdfGridGpu.ColumnGrid(b);
             columnEnds = RdfGridGpu.ColumnEnds(b);
-            packed = new ComputeBuffer[buffers];
-            for (int k = 0; k < buffers; k++)
+        }
+
+        // A3 H1 THE TIER'S START STEPS (engine-free list: g null records them without running; the tests read names and MB): the frame's slot
+        // and heads, the lat/lon table in StagedUpload.UnitBytes pieces (3 MB at 256: one SetData was a whole frame's upload), the body's
+        // tables (the tier's own, or taken from the RDF host), per held state its I1 records and packed state, the cell buffers
+        internal static void StageSteps(Action<string, Action, double> stage, WarpTierGpu g, SkeletonBody b, RdfGridGpu tables, int gridN, int buffers,
+            bool records)
+        {
+            const double mib = 1048576.0;
+            int texels = WarpTierGrid.Count(gridN);
+            stage("warp_tier.slot", () =>
             {
-                i1[k] = new ComputeBuffer(records ? (int)((long)Texels * I1Layout.StrideBytes / 4) : 1, 4, ComputeBufferType.Raw);
-                packed[k] = new ComputeBuffer(Texels, DensityField.Chain.FieldChainState.Bytes);
+                g.slot = new ComputeBuffer(RdfPackLayout.SlotFloat4, 16);
+                g.heads = new ComputeBuffer(RdfPackLayout.TemplateCap, 16);
+            }, (RdfPackLayout.SlotFloat4 + RdfPackLayout.TemplateCap) * 16 / mib);
+            stage("warp_tier.latlon_create", () => g.latLon = new ComputeBuffer(texels, 8), texels * 8 / mib);
+            // whole texels per piece (a Vector2 per texel: the managed element is the buffer's stride), as RegimeI1Gpu's table
+            const int texelsPerChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 8);
+            Vector2[] chunk = null;
+            for (int s0 = 0; s0 < texels; s0 += texelsPerChunk)
+            {
+                int start = s0, count = Math.Min(texelsPerChunk, texels - s0);
+                stage("warp_tier.latlon#" + start / texelsPerChunk, () =>
+                {
+                    float[] t = WarpTierGrid.LatLonTable(gridN);
+                    if (chunk == null) chunk = new Vector2[texelsPerChunk];
+                    for (int i = 0; i < count; i++) chunk[i] = new Vector2(t[2 * (start + i)], t[2 * (start + i) + 1]);
+                    g.latLon.SetData(chunk, 0, start, count);
+                }, count * 8 / mib);
             }
-            Cells = new CellSteeringGpu(b.RadiusM, gridN);
+            if (tables == null)
+            {
+                stage("warp_tier.tables", () =>
+                {
+                    g.water = new ComputeBuffer(b.Water != null ? b.Water.Length : 1, 4);
+                    g.water.SetData(b.Water ?? new float[1]);
+                    g.heff = new ComputeBuffer(b.HEff != null ? b.HEff.Length : 1, 4);
+                    g.heff.SetData(b.HEff ?? new float[1]);
+                    g.dsst = new ComputeBuffer(b.DsstPacked != null ? b.DsstPacked.Length : 1, 4);
+                    g.dsst.SetData(b.DsstPacked ?? new uint[1]);
+                    g.column = RdfGridGpu.ColumnBuffer(b);
+                    g.columnAxes = RdfGridGpu.ColumnAxesBuffer(b);
+                    g.columnCells = RdfGridGpu.ColumnCellsBuffer(b);
+                }, b == null ? 0.0 : 4.0 * ((b.Water != null ? b.Water.Length : 1) + (b.HEff != null ? b.HEff.Length : 1) + (b.DsstPacked != null ? b.DsstPacked.Length : 1)) / mib);
+            }
+            else
+            {
+                stage("warp_tier.tables", () =>
+                {
+                    g.water = tables.WaterBuffer;
+                    g.heff = tables.HEffBuffer;
+                    g.dsst = tables.DsstBuffer;
+                    g.column = tables.ColumnNodes;
+                    g.columnAxes = tables.ColumnAxes;
+                    g.columnCells = tables.ColumnCells;
+                }, 0.0);
+            }
+            for (int n = 0; n < buffers; n++)
+            {
+                int k = n;
+                stage("warp_tier.state#" + k, () =>
+                {
+                    g.i1[k] = new ComputeBuffer(records ? (int)((long)texels * I1Layout.StrideBytes / 4) : 1, 4, ComputeBufferType.Raw);
+                    g.packed[k] = new ComputeBuffer(texels, DensityField.Chain.FieldChainState.Bytes);
+                }, ((double)texels * DensityField.Chain.FieldChainState.Bytes + (records ? (double)texels * I1Layout.StrideBytes : 4.0)) / mib);
+            }
+            stage("warp_tier.cells", () => g.Cells = new CellSteeringGpu(b.RadiusM, gridN), CellSteeringPack.MaxUploadBytes / mib);
         }
 
         // GPF-1 item 2: the tier state's packed weather state (FieldChainState) on its grid, per buffer
@@ -130,8 +174,8 @@ namespace ReDefinition.Atmospheres.Regime
         private static readonly int IdPacked = Shader.PropertyToID("_WarpPacked");
         internal ComputeBuffer PackedOf(int buffer) { return packed[buffer]; }
 
-        // the uploaded state's steered deep cells (P22 round 2; WarpTierFrame.CellPack at the tier grid)
-        internal readonly CellSteeringGpu Cells;
+        // the uploaded state's steered deep cells (P22 round 2; WarpTierFrame.CellPack at the tier grid; null until the start's last step)
+        internal CellSteeringGpu Cells { get; private set; }
 
         internal ComputeBuffer I1 { get { return I1Of(Target); } }
 
@@ -151,7 +195,7 @@ namespace ReDefinition.Atmospheres.Regime
                 long n = (long)slot.count * 16 + (long)heads.count * 16 + (long)latLon.count * 8 + (long)i1[0].count * 4 * i1.Length + Cells.Bytes
                          + (long)packed[0].count * packed[0].stride * packed.Length;
                 if (ownsTables)
-                    n += (long)water.count * 4 + (long)heff.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
+                    n += (long)water.count * 4 + (long)heff.count * 4 + (long)dsst.count * 4 + (long)column.count * column.stride + (long)columnAxes.count * columnAxes.stride
                          + (long)columnCells.count * columnCells.stride;
                 return n / 1048576.0;
             }
@@ -222,6 +266,7 @@ namespace ReDefinition.Atmospheres.Regime
             cb.SetComputeBufferParam(cs, kernel, IdHeads, heads);
             cb.SetComputeBufferParam(cs, kernel, IdWater, water);
             cb.SetComputeBufferParam(cs, kernel, IdHEff, heff);
+            cb.SetComputeBufferParam(cs, kernel, RegimeI1Gpu.IdDsst, dsst);
             cb.SetComputeBufferParam(cs, kernel, IdLatLon, latLon);
             cb.SetComputeBufferParam(cs, kernel, IdI1, i1[Target]);
             cb.SetComputeBufferParam(cs, kernel, IdPacked, packed[Target]);
@@ -235,15 +280,17 @@ namespace ReDefinition.Atmospheres.Regime
 
         public void Dispose()
         {
-            foreach (ComputeBuffer x in ownsTables ? new[] { slot, heads, latLon, water, heff, column, columnAxes, columnCells } : new[] { slot, heads, latLon })
+            foreach (ComputeBuffer x in ownsTables ? new[] { slot, heads, latLon, water, heff, dsst, column, columnAxes, columnCells } : new[] { slot, heads, latLon })
                 if (x != null) x.Release();
             for (int k = 0; k < i1.Length; k++)
             {
                 if (i1[k] != null) i1[k].Release();
                 if (packed[k] != null) packed[k].Release();
             }
-            slot = heads = latLon = water = heff = column = columnAxes = columnCells = null;
-            Cells.Dispose();
+            slot = heads = latLon = water = heff = dsst = column = columnAxes = columnCells = null;
+            // A3 H1: a half-made staged start has no cell buffers yet
+            if (Cells != null) Cells.Dispose();
+            Cells = null;
             cb.Release();
         }
     }
@@ -262,7 +309,7 @@ namespace ReDefinition.Atmospheres.Regime
         internal const int DefaultSlices = 7;
 
         private readonly Skeleton.Skeleton workerSkeleton;
-        private readonly WarpTierWorker worker;
+        private WarpTierWorker worker;
         internal readonly WarpTierGpu Gpu;
         internal readonly WarpTierPlan Plan;
         internal readonly int Slices;
@@ -285,27 +332,28 @@ namespace ReDefinition.Atmospheres.Regime
         internal double MinStateRealS;
 
         // generator: the same body's GeneratorI1Host, whose RDF host's tables the tier reads (D-P21-6 (2)); null: the tier uploads its own
+        // A3 H1 (D-GF-54, rev 4 B8: the first frame at class W built the whole tier in one main-thread frame): prepared, the worker's
+        // Skeleton made on a pool thread (null: made here); stage, the worker's threads and the GPU objects and uploads go through
+        // stage(name, step, MB) in order (null: at once, the players); the host uses the tier only after every staged step ran
         internal WarpTierHost(ComputeShader regimeCompute, SkeletonBody body, float lvBodyM, int gridN = WarpTierGrid.DefaultN, int slices = DefaultSlices,
-            GeneratorI1Host generator = null, bool records = true)
+            GeneratorI1Host generator = null, bool records = true, Skeleton.Skeleton prepared = null, Action<string, Action, double> stage = null,
+            WarpTierBuilder preparedBuilder = null)
         {
             if (body == null) throw new ArgumentNullException("body");
+            if (stage == null) stage = (n, a, mb) => a();
             Slices = Math.Max(1, slices);
             Plan = new WarpTierPlan(Slices, body.Lattice.KeyframeSeconds);
-            workerSkeleton = new Skeleton.Skeleton(body);
-            worker = new WarpTierWorker(workerSkeleton, gridN) { Prefetching = false };
-            try
-            {
-                Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null, records);
-            }
-            catch
-            {
-                worker.Dispose();
-                throw;
-            }
+            workerSkeleton = preparedBuilder != null ? preparedBuilder.Skeleton : prepared ?? new Skeleton.Skeleton(body);
+            Gpu = new WarpTierGpu(regimeCompute, body, lvBodyM, gridN, WarpTierPlan.Held, generator != null ? generator.Rdf : null, records, stage);
+            Skeleton.Skeleton sk = workerSkeleton;
+            // LOAD PATH: the builder (its cell list and tracks) may come made from the pool thread (preparedBuilder)
+            stage("warp_tier.worker", () => worker = new WarpTierWorker(sk, gridN, "ReDefinition warp tier", preparedBuilder) { Prefetching = false }, 0.0);
         }
 
         internal void Reset()
         {
+            if (held != null) worker.Recycle(held);
+            held = null;
             worker.Clear();
             Plan.Reset();
             uploaded = false;
@@ -324,13 +372,32 @@ namespace ReDefinition.Atmospheres.Regime
         internal bool DispatchedSlice { get; private set; }
         internal bool HeldSlice { get; private set; }
 
-        // gpuAllowed false: a GPU slice due now waits (the host's pot has no room); the worker hand-over and requests go on
-        internal void Frame(TimeRecord t, bool gpuAllowed = true)
+        // A3 H5 (rev 4 B2): a state's upload (WarpTierGpu.Upload: the slot, the head spirals and the cell list or its empty index,
+        // main-thread SetData) is booked like a slice, by its bytes at the measured upload rate
+        internal static long StateUploadBytes(CellSteeringPack cells, bool cellsFit)
+        {
+            return ((long)RdfPackLayout.SlotFloat4 + RdfPackLayout.TemplateCap) * 16 + (cellsFit ? cells.UploadBytes : (CellSteeringPack.Tiles + 1L) * 4);
+        }
+
+        // the last Frame uploaded a state (the host books UploadMsLast) / held one back (it did not fit the room: kept for the next frame)
+        internal bool UploadedState { get; private set; }
+        internal bool HeldUpload { get; private set; }
+        internal double UploadMsLast { get; private set; }
+        private WarpTierFrame held;
+
+        // gpuAllowed false: a GPU slice due now waits (the host's pot has no room); uploadRoomMs: the most a state's upload may cost this
+        // frame (A3 H5; a larger one waits, its state kept); the worker's requests go on. LOAD PATH (D-GF-105, LOAD-PATH-DESIGN 2, deviation
+        // V4): standIn - the host's coarse stand-in while the full classes have no bracket - builds the bracket at the current UT in any
+        // class (the stride from the rate as under W: 600 s at 1x)
+        internal void Frame(TimeRecord t, bool gpuAllowed = true, double uploadRoomMs = double.PositiveInfinity, bool standIn = false)
         {
             DispatchedSlice = false;
             HeldSlice = false;
+            UploadedState = false;
+            HeldUpload = false;
+            UploadMsLast = 0.0;
             if (t.Cut != CutReason.None) Reset();
-            if (t.RateClass != RateClass.W) return;
+            if (t.RateClass != RateClass.W && !standIn) return;
             int b = Plan.Building;
             if (b >= 0 && uploaded)
             {
@@ -356,15 +423,25 @@ namespace ReDefinition.Atmospheres.Regime
             }
             if (b >= 0)
             {
-                // (2) the state's CPU part from the worker
-                WarpTierFrame f;
-                if (!worker.TryTake(out f)) return;
+                // (2) the state's CPU part from the worker (or the one held back last frame)
+                WarpTierFrame f = held;
+                held = null;
+                if (f == null && !worker.TryTake(out f)) return;
                 if (f.Ut != Plan.StateUt(b))
                 {
                     worker.Recycle(f);
                     return;
                 }
+                double ms = DensityField.Host.StagedStart.UploadMs(StateUploadBytes(f.CellPack, f.CellPack.Fits && f.CellPack.GridN == Gpu.GridN));
+                if (ms > uploadRoomMs)
+                {
+                    held = f;
+                    HeldUpload = true;
+                    return;
+                }
                 Gpu.Upload(f);
+                UploadedState = true;
+                UploadMsLast = ms;
                 uploaded = true;
                 sliceDone = 0;
                 LastCpuMs = f.TotalMs;
@@ -412,7 +489,8 @@ namespace ReDefinition.Atmospheres.Regime
         public void Dispose()
         {
             Gpu.Dispose();
-            worker.Dispose();
+            // A3 H1: a half-made staged start has no worker yet
+            if (worker != null) worker.Dispose();
         }
     }
 }

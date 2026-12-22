@@ -21,7 +21,7 @@ namespace ReDefinition.WeatherPlayer
     // Rows "i1.*":
     // 1. COLD START AND TIMING: from an empty host at -i1Ut (default 12445200, the P19 / P20 key) every dispatch timed by the proxy's GPU
     //    timestamps (one per frame, each read before the next): i1.gpu.<rdf|regime>.count / max_ms / median_ms / sum_ms, i1.gpu.dispatch_max_ms
-    //    (<= 0.5 ms any frame, P2-v4 8; gate G2 with the regime pass included), i1.gpu.lost.<rdf|regime>, i1.cold.frames and i1.cold_s (the
+    //    (<= 0.5 ms any frame, cold and steady, P2-v4 8; gate G2 with the regime pass included; one step rule on every path, D-GF-98), i1.gpu.lost.<rdf|regime>, i1.cold.frames and i1.cold_s (the
     //    first bracket ready; P2-v4 cold start row 1.5 s is P21's), i1.worker.built, i1.pack_overflows, i1.keypack_waits; then one STEADY
     //    keyframe (WeatherUt + 600 s): i1.steady.* the same.
     // 2. PARITY in COUNT FORM (D-RDF-3 (b)) of the regime pass against the double twin (RegimeTexel over Skeleton.Sample at the keyframe's
@@ -223,9 +223,12 @@ namespace ReDefinition.WeatherPlayer
                             continue;
                         }
                         bool got = false;
-                        // Never accept a delayed result for the preceding dispatch.
+                        // Never accept a delayed result for the preceding dispatch. The end markers wrap within [121, MarkSplit): the cold start
+                        // of 2026-12-21 (gen1-tropics on atmo/s0 5732ca13) took more than the 3 879 timed dispatches the range holds; Read clears every slot per
+                        // frame and each result is awaited (<= 12 frames), so a marker reused 3 879 dispatches later cannot meet a stale value.
+                        // (wrapped after the increment: this frame's dispatches already marked endMarker, the next frame's take the new value)
                         int slotEnd = endMarker++ - WeatherGpuTimer.SlabStart;
-                        if (slotEnd >= MarkSplit - WeatherGpuTimer.SlabStart) throw new InvalidOperationException("I1 marker capacity exceeded");
+                        if (endMarker >= MarkSplit) endMarker = 121;
                         int reads = 0;
                         int frameNumber = -1;
                         float before = -1, after = -1, elapsed = -1;
@@ -556,6 +559,9 @@ namespace ReDefinition.WeatherPlayer
                         using (var warp = new WarpTierGpu(regCs, body, lv, tables: host.Rdf))
                         {
                             warp.Upload(frame);
+                            var warpWords = new uint[(int)((long)warp.Texels * I1Layout.StrideBytes / 4)];
+                            var warpBytes = new byte[warpWords.Length * 4];
+                            float[] warpLl = WarpTierGrid.LatLonTable(warp.GridN);
                             foreach (var pair in new[] { new[] { force, cu }, new[] { cu, force } })
                             {
                                 string order = pair[0] == force ? "ns_cu" : "cu_ns";
@@ -574,9 +580,11 @@ namespace ReDefinition.WeatherPlayer
                                 Sink.Flag("i1.force.w." + order + ".complete", sent);
                                 if (!sent) continue;
                                 yield return null;
-                                warp.I1.GetData(words);
-                                Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
-                                ForceParity("i1.force.w." + order, sk, warpSnap, pair, lv, ll, null, bytes, table, frame.CellPack);
+                                // the W tier runs at its own grid (WarpTierGrid.DefaultN 256), the RDF keyframe at L0Cube.N (512): the scene's
+                                // L0-sized read failed on 2026-12-21 (188 743 680 bytes asked of a 47 185 920-byte W buffer)
+                                warp.I1.GetData(warpWords);
+                                Buffer.BlockCopy(warpWords, 0, warpBytes, 0, warpBytes.Length);
+                                ForceParity("i1.force.w." + order, sk, warpSnap, pair, lv, warpLl, null, warpBytes, table, frame.CellPack);
                             }
                         }
                     }
@@ -629,7 +637,8 @@ namespace ReDefinition.WeatherPlayer
                 for (int k = 0; k < 11; k++) errors[j, k] = new List<double>();
             var scratch = new SkeletonSample();
             var packed = new byte[I1Layout.StrideBytes];
-            for (int tx = 0; tx < L0Cube.Count; tx++)
+            // the texels of the grid `ll` belongs to (L0Cube for the RDF pass, the W tier's own grid for W)
+            for (int tx = 0; tx < ll.Length / 2; tx++)
             {
                 double lat = ll[2 * tx], lon = ll[2 * tx + 1];
                 double a = pair[0].Weight(lat, lon, KerbinRadius), b = pair[1].Weight(lat, lon, KerbinRadius);

@@ -7,7 +7,8 @@ using ReDefinition.Atmospheres;
 namespace ReDefinition.Tests.Atmospheres.Units
 {
     // BUILD B1.3 (AKTUELLER-PLAN H): the placement's own rules, fast (a made-up volume table).
-    [TestClass]
+    // Study: src/Atmospheres/Units is not used by product code; D-GF-89.
+    [TestClass, TestCategory("Explore")]
     public class UnitPlacementTests
     {
         private static UnitVolume Table() =>

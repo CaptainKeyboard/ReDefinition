@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T05
 {
     // The cloud motion of the layer pass (E40 MVCLOUD): the place of a pixel's cloud in the previous frame, which is the history's lookup and the motion vector the upscalers and frame
     // generation read. The CPU twin (LayerMotionModel) against answers that do not use its code: the cloud point found by bisection along the ray, seen by a pinhole camera.

@@ -55,7 +55,9 @@ namespace ReDefinition.Atmospheres.Moisture
             for (int i = 0; i < sks.Length; i++)
             {
                 int k = i;
-                threads[i] = new Thread(() => Run(k)) { IsBackground = true, Name = "ReDefinition RDF snapshots " + i };
+                // LOAD PATH (k20l 220647: 50 KSC frames > 20 ms neither GC nor the host's tick while these ran): below the game's threads,
+                // as the field build's loops (N5) and the generator maps' worker; the packs are prefetched ahead, so a later pack only waits
+                threads[i] = new Thread(() => Run(k)) { IsBackground = true, Name = "ReDefinition RDF snapshots " + i, Priority = ThreadPriority.BelowNormal };
                 // the worker is the skeleton's only user, enforced: Skeleton.At from any other thread throws until Dispose (P20A-CHECK C5a)
                 try
                 {
@@ -178,7 +180,8 @@ namespace ReDefinition.Atmospheres.Moisture
                 RdfPackedSnapshot pack;
                 lock (gate)
                 {
-                    if (requests.Count == 0)
+                    // LOAD PATH: threads past the shared worker cap wait (WorkerCap.Threads: the Space Center keeps its cores)
+                    if (requests.Count == 0 || k >= Math.Max(1, WorkerCap.Threads))
                     {
                         Monitor.Wait(gate, 50);
                         continue;

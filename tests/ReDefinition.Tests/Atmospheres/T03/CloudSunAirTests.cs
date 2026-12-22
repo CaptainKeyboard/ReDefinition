@@ -3,7 +3,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using UnityEngine;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T03
 {
     // E40 sun colour: the clouds are lit by the sun through the air above the CLOUD, not above the camera. Scatterer filters Unity's sun light by the air above the active
     // vessel; the pass divides that air out (CloudSunAir) and the shader's SunAir puts the air above each sample back (CloudLightMath.SunAir is its CPU twin).

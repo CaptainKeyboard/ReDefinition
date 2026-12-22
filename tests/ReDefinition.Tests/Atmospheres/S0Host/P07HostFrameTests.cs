@@ -384,7 +384,10 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             OccupiedRegion region = Region(place);
             var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
             MarchCamera cam = HarnessCamera("orbit_nadir", region.TopM);
-            int[] slotOrder = { 0, 4, 8, 1, 5, 6, 2, 3, 7 };
+            // D-GF-80 (OWNER: cell 4 + V1b the product default everywhere): the product's frames run FieldScene's cell 4 with its 4 x 4 Bayer
+            // slot order (FieldScene.SlotOrder4); FieldScene's cell 3 order stays the compare switch's (TheCellThreeCompareSwitchKeepsFieldScenesOrder)
+            int[] slotOrder = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
+            Assert.IsTrue(FieldHostFrame.SparseRays, "the product default");
             MarchCamera previous = null;
             for (int i = 0; i < 40; i++)
             {
@@ -392,8 +395,8 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
                 HostFrame f = host.Step(WorldPose(ci, place.RadiusM, place.Up * 1.5e11, 100.0 + i / 60.0));
                 Assert.AreEqual(i % SpatioTemporalBlueNoise.DefaultSlices, f.Slice, "slice " + i);
                 Assert.AreEqual(f.Slice, (int)f.Constants.Limits[3], "the STBN slice in _MarchLimits.w");
-                Assert.AreEqual(slotOrder[i % 9], f.Slot, "slot " + i);
-                Assert.AreEqual(3, f.Cell);
+                Assert.AreEqual(slotOrder[i % 16], f.Slot, "slot " + i);
+                Assert.AreEqual(4, f.Cell);
                 Assert.AreEqual(FieldHostFrame.Halton(f.Slice + 1, 2) - 0.5f, f.JitterX);
                 Assert.AreEqual(FieldHostFrame.Halton(f.Slice + 1, 3) - 0.5f, f.JitterY);
                 Assert.AreEqual(i > 0, f.HistoryValid, "history from the second frame on");
@@ -409,6 +412,136 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Assert.AreEqual(1f / 3f, FieldHostFrame.Halton(1, 3), 1e-7f);
             host.Reset();
             Assert.IsFalse(host.Step(WorldPose(cam, place.RadiusM, place.Up, 0.0)).HistoryValid, "a reset starts a fresh history");
+        }
+
+        // A1 R2 (audit 2026-12-21 renderer #2): a camera cut (the shared frame's reset reason) and a flight <-> map camera switch reset the
+        // cloud history before the frame's Step: that frame has no history (the renderer's _FsTemporal.y 0), the next one has it again;
+        // without a cut nothing resets
+        [TestMethod]
+        public void ACameraCutOrAMapViewSwitchStartsAFreshCloudHistory()
+        {
+            PlaceFrame place = S0MarchPoses.Place;
+            OccupiedRegion region = Region(place);
+            var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
+            MarchCamera cam = HarnessCamera("orbit_nadir", region.TopM);
+            Func<int, HostPose> pose = i => WorldPose(cam.At(cam.Position + place.East * (10.0 * i)), place.RadiusM, place.Up * 1.5e11, 100.0 + i / 60.0);
+            Assert.IsFalse(host.CutReset(null, false), "the first frame: no cut");
+            Assert.IsFalse(host.Step(pose(0)).HistoryValid);
+            for (int i = 1; i < 4; i++)
+            {
+                Assert.IsFalse(host.CutReset(null, false), "no reason, same camera: no reset " + i);
+                Assert.IsTrue(host.Step(pose(i)).HistoryValid, "history kept " + i);
+            }
+            Assert.IsTrue(host.CutReset("camera target now 'Kerbal X'", false), "a reason resets");
+            HostFrame cut = host.Step(pose(4));
+            Assert.IsFalse(cut.HistoryValid, "the cut frame has no history");
+            Assert.AreEqual(0.0, cut.Delta.Length, "no reprojection offset from the old view");
+            Assert.AreEqual(0.0, cut.DtUt, "no wind shift from the old view");
+            Assert.IsFalse(host.CutReset(null, false));
+            Assert.IsTrue(host.Step(pose(5)).HistoryValid, "the frame after the cut has history again");
+            Assert.IsTrue(host.CutReset(null, true), "the map view on: another camera");
+            Assert.IsFalse(host.Step(pose(6)).HistoryValid);
+            Assert.IsFalse(host.CutReset(null, true), "the map view stays on");
+            Assert.IsTrue(host.Step(pose(7)).HistoryValid);
+            Assert.IsTrue(host.CutReset(null, false), "the map view off: the flight camera again");
+            Assert.IsFalse(host.Step(pose(8)).HistoryValid);
+        }
+
+        private static string Source(params string[] parts)
+        {
+            string[] all = new string[parts.Length + 1];
+            all[0] = RepoRoot.Root("src", "ReDefinition.csproj");
+            Array.Copy(parts, 0, all, 1, parts.Length);
+            string text = System.IO.File.ReadAllText(System.IO.Path.Combine(all));
+            text = System.Text.RegularExpressions.Regex.Replace(text, @"/\*.*?\*/", " ", System.Text.RegularExpressions.RegexOptions.Singleline);
+            return System.Text.RegularExpressions.Regex.Replace(text, @"//[^\n]*", " ");
+        }
+
+        // A1 R2: the game host feeds the shared frame's reset into the frame core before Step (PreCull; the game is not run by the tests)
+        [TestMethod]
+        public void TheGameHostResetsTheHistoryAtTheSharedFramesCut()
+        {
+            string host = Source("src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs");
+            int read = host.IndexOf("cutBridge.HistoryResetReason", StringComparison.Ordinal);
+            int reset = host.IndexOf("frameCore.CutReset(cutReason, mapMode)", StringComparison.Ordinal);
+            int step = host.IndexOf("frameCore.Step(pose)", StringComparison.Ordinal);
+            Assert.IsTrue(read > 0, "the host reads Frame.HistoryResetReason through the bridge");
+            Assert.IsTrue(reset > read && step > reset, "CutReset runs before Step in PreCull");
+        }
+
+        // A1 R1 (audit 2026-12-21 renderer #1, TEST-GAP #20): the product Accumulate's fallback for an unmarched pixel with no lattice sample
+        // at its depth never reads a sample at another depth (the composite is ZTest Always: far cloud over thin foreground). Text pins on the
+        // kernel (comments stripped): the old depth-blind read is gone; the fallback is the counted 3 x 3 sample nearest to px, else
+        // transparent; with no counted sample at all (cnt 0) the pixel's own history texel unless its cloud lies behind the scene.
+        [TestMethod]
+        public void TheAccumulateFallbackNeverTakesASampleAtAnotherDepth()
+        {
+            string cs = Source("unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "ReDefinitionAtmospheresFieldMarch.compute");
+            int k = cs.IndexOf("void Accumulate(", StringComparison.Ordinal);
+            Assert.IsTrue(k > 0);
+            string acc = cs.Substring(k, cs.IndexOf("void LightFill(", k, StringComparison.Ordinal) - k);
+            string flat = System.Text.RegularExpressions.Regex.Replace(acc, @"\s+", " ");
+            StringAssert.DoesNotMatch(flat, new System.Text.RegularExpressions.Regex(@"FsStore\(mc\)"), "no read of the nearest lattice texel without a depth test");
+            // the nearest counted sample is taken inside the depth-tested box loop, after its depth test
+            int test = flat.IndexOf("if (abs(qd - sceneD) > FS_DEPTH_TOLERANCE * max(sceneD, 1e-3)) continue; float4 v = _MarchColour[FsStore(q)]; lo = min(lo, v);", StringComparison.Ordinal);
+            int nearest = flat.IndexOf("if (e2 < qnD2) { qnD2 = e2; qn = q; }", StringComparison.Ordinal);
+            Assert.IsTrue(test > 0 && nearest > test, "qn is a counted (depth-matched) sample");
+            StringAssert.Contains(flat, "else fresh = cnt > 0.0 ? _MarchColour[FsStore(qn)] : 0.0;");
+            StringAssert.Contains(flat, "else dcNow = cnt > 0.0 ? _MarchStats[FsStore(qn)].x : MARCH_FAR;");
+            // cnt 0: the own history texel, point read, refused where its cloud lies behind this frame's scene
+            int none = flat.IndexOf("else if (_FsTemporal.y > 0.5) {", StringComparison.Ordinal);
+            Assert.IsTrue(none > 0, "the cnt 0 branch");
+            string branch = flat.Substring(none);
+            StringAssert.Contains(branch, "bool behind = dH < 0.5 * MARCH_FAR && sceneD < dH;");
+            StringAssert.Contains(branch, "if (!behind) { outv = _FsHistory.Load(int3(t, 0)); dcOut = dH; }");
+            Assert.AreEqual(-1, branch.IndexOf("FsHistory(", StringComparison.Ordinal), "no filtered history read in the fallback");
+        }
+
+        // gf-pkg-5 item 4: the lever's 4 x 4 slot order visits every slot once per 16 frames and each 2 x 2 quarter once per 4.
+        // D-GF-80 (OWNER): cell 4 is the product default (was cell 3 until the SAV-1 measurements); cell 3 is the compare switch, whose
+        // 9-slot order TheCellThreeCompareSwitchKeepsFieldScenesOrder pins. (Moved here from S0Series.BatchTests, TEST-AUDIT R6.)
+        [TestMethod]
+        public void TheSparseCellVisitsEverySlot()
+        {
+            var seen = new System.Collections.Generic.HashSet<int>();
+            for (int i = 0; i < 16; i++) Assert.IsTrue(seen.Add(FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell)), "slot repeated at " + i);
+            for (int g = 0; g < 4; g++)
+            {
+                var quarters = new System.Collections.Generic.HashSet<int>();
+                for (int i = 4 * g; i < 4 * g + 4; i++)
+                {
+                    int s = FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell);
+                    quarters.Add((s % 4) / 2 + 2 * ((s / 4) / 2));
+                }
+                Assert.AreEqual(4, quarters.Count, "frames " + 4 * g + ".." + (4 * g + 3));
+            }
+            Assert.IsTrue(FieldHostFrame.SparseRaysDefault);
+            Assert.AreEqual(FieldHostFrame.SparseCell, FieldHostFrame.ActiveCell, "default: the product's cell 4");
+        }
+
+        // D-GF-80: cell 3 (the pre-D-GF-80 product) stays a compare switch (SparseRays off) with FieldScene's 3 x 3 slot order
+        [TestMethod]
+        public void TheCellThreeCompareSwitchKeepsFieldScenesOrder()
+        {
+            PlaceFrame place = S0MarchPoses.Place;
+            OccupiedRegion region = Region(place);
+            var host = new FieldHostFrame(place, region, FieldHostFrame.ProductSettings(FieldHostFrame.ReferenceTier), Lv);
+            MarchCamera cam = HarnessCamera("orbit_nadir", region.TopM);
+            int[] slotOrder = { 0, 4, 8, 1, 5, 6, 2, 3, 7 };
+            try
+            {
+                FieldHostFrame.SparseRays = false;
+                for (int i = 0; i < 20; i++)
+                {
+                    HostFrame f = host.Step(WorldPose(cam, place.RadiusM, place.Up * 1.5e11, 100.0 + i / 60.0));
+                    Assert.AreEqual(slotOrder[i % 9], f.Slot, "slot " + i);
+                    Assert.AreEqual(3, f.Cell);
+                }
+            }
+            finally
+            {
+                FieldHostFrame.SparseRays = FieldHostFrame.SparseRaysDefault;
+            }
         }
 
         [TestMethod]

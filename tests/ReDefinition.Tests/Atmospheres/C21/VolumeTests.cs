@@ -3,7 +3,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using ReDefinition.Core;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.C21
 {
     // The pure parts of the volume pass (package C21): the step functions, the tier table, the ray interval, the sub-grid rule and the
     // window resampler. The shader mirrors ClipRay and the step growth; the weather player measures the picture.

@@ -11,6 +11,15 @@ namespace ReDefinition.Atmospheres.Skeleton
     // place, UT); the wave phases come from counter-based hashes of the seed.
     internal static class Belts
     {
+        // the belt's meander amplitudes (rad; sum 3 deg) and width modulation (GEN-1 item 4). The literals in PackedSkeleton.cs,
+        // RdfSkeleton.cginc and I1Regime.cginc are pinned to these by P18SkeletonTests.TheTwinCopiesCarryTheBeltAndClipConstants.
+        internal const double Meander0 = 0.0198, Meander1 = 0.0148, Meander2 = 0.0105, Meander3 = 0.0073;
+        internal const double WidthWave0 = 0.154, WidthWave1 = 0.096, WidthMin = 0.8, WidthMax = 1.25;
+        // the subtropical descent's width modulation about the table's SubWidth2 (generator audit 2026-12-21 #12): the old literal
+        // 0.0256 (1.4 + 0.5 sin) [OLD Generator.cs:1664] is SubWidth2 (1 + 0.5 / 1.4 sin) with SubWidth2 = 0.0256 x 1.4. Pinned in the
+        // twins (PackedSkeleton.cs, RdfSkeleton.cginc, I1Regime.cginc) by P18SkeletonTests.TheTwinCopiesCarryTheBeltAndClipConstants.
+        internal const double SubWidthWave = 0.357142857;
+
         // The belt terms at a place and time: belt = the ITCZ's presence 0..1; sub = the subtropical descent 0..1 (zonal belt and highs).
         internal static void At(SkeletonBody b, double latRad, double lonRad, double ut, out double belt, out double sub)
         {
@@ -20,22 +29,25 @@ namespace ReDefinition.Atmospheres.Skeleton
             double moist = b.WaterAt(latRad, lonRad);
             double beltLat = latRad - itczLat;
             double beltW2 = b.Ref.BeltWidth2, subOff = 0.0, subW2 = b.Ref.SubWidth2;
-            // the belt meanders (four travelling waves, up to 9 degrees) and shifts toward the summer hemisphere over land (monsoon); the
-            // dry zone meanders too [OLD Generator.cs:1656-1672]
+            // the belt meanders (four travelling waves, up to 3 degrees in sum) and shifts toward the summer hemisphere over land (monsoon);
+            // the dry zone meanders too [OLD Generator.cs:1656-1672]. GEN-1 item 4 (GENERATOR-DESIGN rev 3, 5.4 minimal A): the old 9.1-degree
+            // meander sum (0.060 + 0.045 + 0.032 + 0.022 rad) scaled by 0.3293 to 3 degrees, the width modulation 0.55-1.6 narrowed to
+            // 0.8-1.25 (amplitudes x 0.25 / 0.65) [CLAUDE]. The literals are the same in PackedSkeleton.cs, RdfSkeleton.cginc and I1Regime.cginc.
             double dl = beltLat < 0.0 ? -beltLat : beltLat;
             if (dl < 0.9)
             {
-                double mer = 0.060 * DMath.Sin(lonRad + Phase(b, 0, ut)) + 0.045 * DMath.Sin(2.0 * lonRad + Phase(b, 1, ut))
-                             + 0.032 * DMath.Sin(3.0 * lonRad + Phase(b, 2, ut)) + 0.022 * DMath.Sin(4.0 * lonRad + Phase(b, 3, ut));
+                double mer = Meander0 * DMath.Sin(lonRad + Phase(b, 0, ut)) + Meander1 * DMath.Sin(2.0 * lonRad + Phase(b, 1, ut))
+                             + Meander2 * DMath.Sin(3.0 * lonRad + Phase(b, 2, ut)) + Meander3 * DMath.Sin(4.0 * lonRad + Phase(b, 3, ut));
                 beltLat -= mer + 0.9 * itczLat * (1.0 - moist);
-                double wm = DMath.Clamp(1.0 + 0.40 * DMath.Sin(3.0 * lonRad + Phase(b, 11, ut)) + 0.25 * DMath.Sin(5.0 * lonRad + Phase(b, 4, ut)), 0.55, 1.6);
+                double wm = DMath.Clamp(1.0 + WidthWave0 * DMath.Sin(3.0 * lonRad + Phase(b, 11, ut)) + WidthWave1 * DMath.Sin(5.0 * lonRad + Phase(b, 4, ut)),
+                    WidthMin, WidthMax);
                 beltW2 = b.Ref.BeltWidth2 * wm * wm;
             }
             else beltLat = 9.0;
             if (la < 1.3)
             {
                 subOff = 0.08 * DMath.Sin(2.0 * lonRad + Phase(b, 8, ut)) + 0.06 * DMath.Sin(3.0 * lonRad + Phase(b, 9, ut)) + 0.04 * DMath.Sin(5.0 * lonRad + Phase(b, 10, ut));
-                subW2 = 0.0256 * (1.4 + 0.5 * DMath.Sin(4.0 * lonRad + Phase(b, 12, ut)));
+                subW2 = b.Ref.SubWidth2 * (1.0 + SubWidthWave * DMath.Sin(4.0 * lonRad + Phase(b, 12, ut)));
             }
             belt = DMath.Exp(-(beltLat * beltLat) / beltW2);
             double e1 = b.Ref.SubtropicalLatDeg * SkeletonUnits.Deg + subOff;
@@ -115,11 +127,12 @@ namespace ReDefinition.Atmospheres.Skeleton
             return b.Ref.JetLatDeg * SkeletonUnits.Deg + b.Ref.BeltSeasonFactor * hs * b.DeclinationLag(ut);
         }
 
-        // The hemisphere's winter weight 0..1 at ut [OLD Generator.cs:375]
+        // The hemisphere's winter weight 0..1 at ut [OLD Generator.cs:375]: the lagged declination over the BODY's obliquity, 1 at the
+        // hemisphere's solstice on any tilt (audit 2026-12-21 G3 #9: the old divisor 0.4084 was Earth's 23.4 deg)
         internal static double Winter(SkeletonBody b, int hs, double ut)
         {
             if (b.ObliquityRad == 0.0) return 0.0;
-            return DMath.Clamp(-hs * b.DeclinationLag(ut) / 0.4084, 0.0, 1.0);
+            return DMath.Clamp(-hs * b.DeclinationLag(ut) / b.ObliquityRad, 0.0, 1.0);
         }
     }
 }

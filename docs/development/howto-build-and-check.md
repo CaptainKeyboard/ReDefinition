@@ -40,11 +40,11 @@ run while you build the proxy, because the game holds `dxgi.dll`.
    ([Run the unit tests](building-and-testing.md#run-the-unit-tests)).
 
    ```
-   dotnet test tests/ReDefinition.Tests
+   python tools/dotnet_test.py --filter "FullyQualifiedName~.<TestClass>."
    ```
 
-   The tests run the DocLock check from step 7 as well
-   ([the test that does it](building-and-testing.md#run-the-unit-tests)).
+   Without `--filter` it runs the whole suite. With `--include Docs` the tests run the DocLock
+   check from step 7 as well ([the test that does it](building-and-testing.md#run-the-unit-tests)).
 
 5. Run the proxy harness. It prints a `PASS` line for each part that ran, or a `FAIL` line.
    Its variables are in [Run the proxy harness](building-and-testing.md#run-the-proxy-harness).
@@ -109,7 +109,7 @@ run while you build the proxy, because the game holds `dxgi.dll`.
   `KspRoot` in `Directory.Build.props` sets.
 * The proxy build says `dxc not found: dxgi.dll is built without raytracing`. Install the
   Windows SDK, or `RaytracingHarness.exe` has nothing to test.
-* `dotnet test` fails in `DeveloperDocumentationTests`. The output is DocLock's list of the
+* The unit tests fail in `DeveloperDocumentationTests`. The output is DocLock's list of the
   elements to fix.
 * A check script finds no mod. `check_foreign_code.ps1` passes where its mod is not installed,
   and a bare KSP leaves `check_bundled_mods.ps1` almost nothing to check.

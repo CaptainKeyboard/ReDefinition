@@ -66,6 +66,15 @@ namespace ReDefinition.Atmospheres
         // the rows and pictures of the cell that runs (its sidecar)
         private readonly List<KeyValuePair<string, string>> cellRows = new List<KeyValuePair<string, string>>();
         private readonly List<string> cellPictures = new List<string>();
+        // SAV-1 item 0 (a) (D-GF-66 (g), SAVINGS-DESIGN 2.2: the k20 sidecars carried text rows only): the cell's numeric rows (seg.*, fps,
+        // frame, work.*, pot.* = the producer ms charged in the window), kept while a cell runs (cellOpen) and written into its sidecar
+        private readonly List<KeyValuePair<string, double>> cellNumbers = new List<KeyValuePair<string, double>>();
+        private bool cellOpen;
+
+        protected override void Noted(string metric, double value)
+        {
+            if (cellOpen) cellNumbers.Add(new KeyValuePair<string, double>(metric, value));
+        }
 
         protected override string SeriesName
         {
@@ -113,6 +122,8 @@ namespace ReDefinition.Atmospheres
             S0HostSwitch.Set(false);
             sampler = G0Sampler.Get();
             FieldHostRenderer.SegmentMark = (cb, k) => sampler.MarkSegment(cb, k);
+            // A3 H5: the weather chain mix's GPU time (rev 4 D.3 / H: its 0.26 ms estimate sizes the chain's reserve and the warp limits)
+            DensityField.Chain.FieldChainGpu.MixMark = (cb, end) => sampler.MarkChainMix(cb, end);
             yield return ProbeWait.Seconds(3);
 
             // the clean-up in a finally (P08-CHECK N8): SeriesProbe disposes the scenario on its backstop and at shutdown
@@ -159,6 +170,8 @@ namespace ReDefinition.Atmospheres
                 ? WeatherStateSource.PaintedStub : S0FieldHost.WeatherSource);
             cellRows.Clear();
             cellPictures.Clear();
+            cellNumbers.Clear();
+            cellOpen = true;
             // S0 P20: a view over StubPlace whose field reads the generator's I1 carries the generator's label, not the stub line
             bool stubWeather = view != null && view.OverStub && S0FieldHost.WeatherSource != WeatherStateSource.Generator;
             string label = view != null ? (stubWeather ? StubPlace.ViewDataLine : admit.Label) : "no field (" + cell.Kind + ")";
@@ -232,6 +245,12 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.MapView: return MapViewCell(cell, p);
                 case S0CellKind.TrackingStation: return TrackingStationCell(p);
                 case S0CellKind.BodyRebind: return BodyRebindCell(p);
+                case S0CellKind.GameReset: return GameResetCell(view, p);
+                case S0CellKind.LoadMenu: return LoadMenuCell(p);
+                case S0CellKind.LoadKsc: return LoadKscCell(p);
+                case S0CellKind.LoadFlight: return LoadFlightCell(p);
+                case S0CellKind.LoadStandIn: return LoadStandInCell(view, p);
+                case S0CellKind.LoadQuickload: return LoadQuickloadCell(view, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -706,7 +725,11 @@ namespace ReDefinition.Atmospheres
             }
             Row(p + "work.state", "measured");
             rows.Each(p, (k, v) => Emit(k, v));
+            lastWork = rows;
         }
+
+        // SAV-1 item 0 (b): the rows WorkRows read last (null when not measured)
+        private FieldWorkRows lastWork;
 
         private const double WorkTimeoutS = 10.0;
 
@@ -723,11 +746,13 @@ namespace ReDefinition.Atmospheres
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
-            double t0 = Elapsed;
+            double t0 = Elapsed, pot0 = S0FieldHost.PotClockS();
+            int fronts0 = S0FieldHost.GeneratorFronts;
             // GF2: its own bound (S0Cells.FieldI1FirstWaitSeconds; field.overcast keeps FieldI1WaitSeconds)
-            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.WeatherSource == WeatherStateSource.Generator, S0Cells.FieldI1FirstWaitSeconds - 15.0)) yield return w;
+            foreach (ProbeWait w in scenes.WaitFor(GeneratorWeatherShown, S0Cells.FieldI1FirstWaitSeconds - 15.0)) yield return w;
             Emit(p + "reached", scenes.Waited);
             Emit(p + "wait_s", Elapsed - t0);
+            GeneratorFrontRows(p, pot0, fronts0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
@@ -745,6 +770,24 @@ namespace ReDefinition.Atmospheres
             bool reached = scenes.Waited;
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             foreach (ProbeWait w in Picture(p, reached ? "generator" : "no_weather")) yield return w;
+        }
+
+        // LOAD PATH: the field shows the generator's own weather - not the warp tier's coarse stand-in, no fade running
+        private static bool GeneratorWeatherShown()
+        {
+            return S0FieldHost.WeatherSource == WeatherStateSource.Generator && !S0FieldHost.ChainShowsWarpTier && !S0FieldHost.ChainFading;
+        }
+
+        // LOAD PATH check F6: the waits that end on GeneratorWeatherShown include the stand-in's pot share and the fade, so they are not
+        // like-for-like with the series before (k20 132021, k20b 123105); generator_front_s is the catch-up itself: from the wait's start to
+        // the generator's first own front swapped in after it (NaN: it landed before the wait or not at all)
+        private void GeneratorFrontRows(string p, double pot0, int fronts0)
+        {
+            bool landed = S0FieldHost.GeneratorFronts > fronts0;
+            Emit(p + "generator_front_s", landed ? S0FieldHost.GeneratorFrontS - pot0 : double.NaN);
+            Emit(p + "generator_fronts", S0FieldHost.GeneratorFronts - fronts0);
+            Emit(p + "wait_includes_standin_and_fade", true);
+            Emit(p + "standin_fronts", S0FieldHost.StandInFronts);
         }
 
         internal void VramRows(string p)
@@ -788,17 +831,19 @@ namespace ReDefinition.Atmospheres
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
-            double t0 = Elapsed;
+            double t0 = Elapsed, pot0 = S0FieldHost.PotClockS();
+            int fronts0 = S0FieldHost.GeneratorFronts;
             // GF1 (D-GF-1 F6): one force over every test place, solved once, never re-centred (StubPlace its centre)
             S0FieldHost.OvercastPlaces = S0Follow.ForcePlaces();
             S0FieldHost.ForceOvercast = true;
             // GPF-1: the forced weather is drawn once the chain baked a bracket after the force (ChainBakesAtForce)
-            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && S0FieldHost.WeatherSource == WeatherStateSource.Generator
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && GeneratorWeatherShown()
                                                          && S0FieldHost.ChainBakes > S0FieldHost.ChainBakesAtForce,
                          S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
             bool reached = scenes.Waited;
             Emit(p + "reached", reached);
             Emit(p + "wait_s", Elapsed - t0);
+            GeneratorFrontRows(p, pot0, fronts0);
             Row(p + "force_status", S0FieldHost.OvercastStatus ?? "");
             Emit(p + "force_applied", S0FieldHost.OvercastApplied);
             Emit(p + "force_reachable", S0FieldHost.OvercastReachable);
@@ -827,7 +872,8 @@ namespace ReDefinition.Atmospheres
         // (build_frames_over_bar), and the host's apply records inside the windows get this pose and its bar (S0ApplyLog.Attribute).
         // GPF-1: no swap path since GPF-1 (no applies, no staging frames): the tail is computed with empty apply and stage lists, so the
         // build_* / stage_frames / applies_attributed rows are structurally 0 (NaN for the build ms rows) and the ordinary tail is the tail.
-        private void FrameTail(string p, List<G0Window> windows)
+        // SAV-1: returns the pot's estimated spend per frame over the windows (pot.spent_ms_mean; NaN without pot frames)
+        private double FrameTail(string p, List<G0Window> windows)
         {
             var starts = new List<double[]>();
             var ms = new List<double[]>();
@@ -861,16 +907,16 @@ namespace ReDefinition.Atmospheres
             Emit(p + "build_frame_ms_mean", t.BuildFrameMsMean);
             Emit(p + "build_after_frame_ms_max", t.AfterBuildFrameMsMax);
             Emit(p + "build_frames_over_48", t.BuildFramesOver48);
-            PotRows(p, windows);
+            return PotRows(p, windows);
         }
 
         // D-GF-49 THE POT ROWS of a window (the host's BackgroundGpuPot record over the windows' clock): B this view got (mean, min, p95), the
         // realised background GPU ms per frame by the steps' estimates (mean, p95, max), frames that borrowed ahead (urgent), initial-build
         // frames. Draft B8: pot.spent_ms_p95 <= pot.b_ms_p95 + 0.025 outside borrow / initial frames
-        private void PotRows(string p, List<G0Window> windows)
+        private double PotRows(string p, List<G0Window> windows)
         {
             BackgroundGpuPot pot = S0FieldHost.Pot;
-            int frames = 0, borrow = 0, initial = 0, guard = 0;
+            int frames = 0, borrow = 0, initial = 0, guard = 0, idle = 0;
             double bMin = double.NaN, bP95 = double.NaN, sP95 = double.NaN, sMax = double.NaN, bSum = 0.0, sSum = 0.0;
             if (pot != null)
                 foreach (G0Window w in windows)
@@ -881,6 +927,7 @@ namespace ReDefinition.Atmospheres
                     borrow += x.BorrowFrames;
                     initial += x.InitialFrames;
                     guard += x.GuardFrames;
+                    idle += x.IdleFrames;
                     bSum += x.BMean * x.Frames;
                     sSum += x.SpentMean * x.Frames;
                     bMin = double.IsNaN(bMin) ? x.BMin : Math.Min(bMin, x.BMin);
@@ -900,6 +947,9 @@ namespace ReDefinition.Atmospheres
             Emit(p + "pot.initial_frames", initial);
             // GF-BUGS-4 check F3: frames under the rev 4 B1 guard (real p95 above 20 ms: B = 0)
             Emit(p + "pot.guard_frames", guard);
+            // SAV-1 item 0 (a): frames with the pot-idle probe switch on (BackgroundGpuPot.Idle)
+            Emit(p + "pot.idle_frames", idle);
+            return frames > 0 ? sSum / frames : double.NaN;
         }
 
         // One window of at least S0Cells.SegmentFrames GPU frames (at most SegmentWindowMaxS seconds).
@@ -935,6 +985,14 @@ namespace ReDefinition.Atmospheres
             Emit(p + "generator_steps_deferred", S0FieldHost.GeneratorStepsDeferred);
             Emit(p + "warp_tier_slices_held", S0FieldHost.WarpTierSlicesHeld);
             Emit(p + "chain_mixes_held", S0FieldHost.ChainMixesHeld);
+            // A3 H5: the tier's state uploads held for room, the chain's copies booked (estimated GPU ms); A3 H3: chains and terrain chains
+            // started again after a render texture loss; A3 H1: the worst frame after any class change over the host time, the tier's start
+            Emit(p + "warp_tier_uploads_held", S0FieldHost.WarpTierUploadsHeld);
+            Emit(p + "chain_copy_ms_total", S0FieldHost.ChainCopyMsTotal);
+            Emit(p + "chain_target_losses", S0FieldHost.ChainTargetLosses);
+            Emit(p + "terrain_target_losses", S0FieldHost.TerrainTargetLosses);
+            Emit(p + "class_change_frame_ms_max", S0FieldHost.ClassWatch.FrameMaxMsAll);
+            Emit(p + "warp_tier_start_s", S0FieldHost.WarpTierStartS);
             Emit(p + "pot_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.Frames : 0);
             Emit(p + "pot_borrow_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.BorrowFrames : 0);
             Emit(p + "pot_over_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.OverFrames : 0);
@@ -961,6 +1019,19 @@ namespace ReDefinition.Atmospheres
                 Emit(p + "host_tick_start_step_ms_sum." + g, r.SumMs);
                 Emit(p + "host_tick_start_steps." + g, r.Steps);
             }
+            // D-GF-64 (4): the last completed rebind's start under the floor (RebindStartFloor; NaN / 0 without a rebind): its start seconds
+            // (first to last start frame), seconds from the rebind, start frames, the longest start frame (ms, all starts of a tick), the
+            // frames above FloorMs + tolerance (indivisible steps only), the frames that used the floor; the floor frames the pot kept out
+            RebindStartFloor rf = S0FieldHost.RebindFloor;
+            Emit(p + "host_rebind_floor_ms", RebindStartFloor.FloorMs);
+            Emit(p + "host_rebind_completed", rf.Completed);
+            Emit(p + "host_rebind_start_s", rf.StartS);
+            Emit(p + "host_rebind_total_s", rf.TotalS);
+            Emit(p + "host_rebind_start_frames", rf.StartFrames);
+            Emit(p + "host_rebind_start_frame_ms_max", rf.StartFrameMaxMs);
+            Emit(p + "host_rebind_frames_above_floor", rf.FramesAboveFloor);
+            Emit(p + "host_rebind_floor_used_frames", rf.FloorUsedFrames);
+            Emit(p + "pot_floor_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.FloorFrames : 0);
             Emit(p + "host_tick_frames", S0FieldHost.TickFrames);
             // S0 P20: the field's input over the probe's host time
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
@@ -1187,13 +1258,31 @@ namespace ReDefinition.Atmospheres
                 foreach (string pic in cellPictures) json.Text(null, pic);
                 json.EndArray().BeginObject("rows");
                 foreach (KeyValuePair<string, string> kv in cellRows) json.Text(kv.Key, kv.Value);
-                json.EndObject().EndObject();
+                json.EndObject();
+                NumberRows(json, cellNumbers);
+                json.EndObject();
                 json.Save(Path.Combine(Folder(), start + "-" + cell.Id + ".json"));
             }
             catch (Exception e)
             {
                 Say("the sidecar of " + cell.Id + " could not be written (" + e.GetType().Name + " " + e.Message + ")");
             }
+            finally
+            {
+                cellOpen = false;
+            }
+        }
+
+        // SAV-1 item 0 (a): the cell's numeric rows as the sidecar's object "numbers" (metric -> value; NaN / infinity as null; a metric
+        // emitted twice keeps its last value, as the series' row reader does)
+        internal static ReconJson NumberRows(ReconJson json, IList<KeyValuePair<string, double>> numbers)
+        {
+            var last = new Dictionary<string, int>();
+            for (int i = 0; i < numbers.Count; i++) last[numbers[i].Key] = i;
+            json.BeginObject("numbers");
+            for (int i = 0; i < numbers.Count; i++)
+                if (last[numbers[i].Key] == i) json.Number(numbers[i].Key, numbers[i].Value);
+            return json.EndObject();
         }
 
         private bool ended;
@@ -1209,8 +1298,17 @@ namespace ReDefinition.Atmospheres
                 S0FieldHost.ForceOvercast = false;
                 S0HostSwitch.Set(false);
                 FieldHostRenderer.SegmentMark = null;
+                DensityField.Chain.FieldChainGpu.MixMark = null;
                 if (TimeWarp.fetch != null && TimeWarp.CurrentRateIndex != 0) TimeWarp.SetRate(0, true, false);
                 world.StopHold();
+            }
+            catch (Exception e)
+            {
+                Say("the clean-up at the end failed (" + e.GetType().Name + " " + e.Message + ")");
+            }
+            try
+            {
+                ReleasePositionCopies();
             }
             catch (Exception e)
             {
@@ -1258,8 +1356,44 @@ namespace ReDefinition.Atmospheres
                 int frames = 0;
                 foreach (G0Window w in windows) frames += w.SegmentFrames(kk);
                 Emit(prefix + "seg." + name + ".frames", frames);
+                // LOAD PATH (flight_20km tail; check F1): the per-frame spread of each segment (the _hw rows are batch-mean half-widths: a
+                // drift over the window, not a frame's spike)
+                PerFrameRows(prefix + "seg." + name, windows, g => g.Segments != null && kk < g.Segments.Length ? g.Segments[kk] : double.NaN);
             }
             Summary(prefix + "seg.total", Pool(windows, w => w.SegmentSpanBatches()));
+            PerFrameRows(prefix + "seg.total", windows, g => g.SegmentSpanMs);
+            // the frame's own per-frame spread: real frame, main thread, physics, and the GPU's present to present
+            PerFrameRows(prefix + "frame", windows, null, f => f.FrameMs);
+            PerFrameRows(prefix + "main", windows, null, f => f.MainMs);
+            PerFrameRows(prefix + "physics", windows, null, f => f.PhysicsMs);
+            PerFrameRows(prefix + "gpu_present", windows, g => g.PresentToPresentMs);
+        }
+
+        // p50 / p95 / p99 / max over every frame of the windows (GPU samples by gpu, else frame samples by frame; NaN values left out)
+        private void PerFrameRows(string q, List<G0Window> windows, Func<G0GpuSample, double> gpu, Func<G0FrameSample, double> frame = null)
+        {
+            var v = new List<double>();
+            foreach (G0Window w in windows)
+            {
+                if (gpu != null && w.Gpu != null)
+                    foreach (G0GpuSample g in w.Gpu)
+                    {
+                        double x = gpu(g);
+                        if (!double.IsNaN(x)) v.Add(x);
+                    }
+                if (frame != null && w.Frames != null)
+                    foreach (G0FrameSample f in w.Frames)
+                    {
+                        double x = frame(f);
+                        if (!double.IsNaN(x)) v.Add(x);
+                    }
+            }
+            if (v.Count == 0) return;
+            v.Sort();
+            Emit(q + ".p50_ms", v[Math.Min(v.Count - 1, (int)Math.Ceiling(0.50 * v.Count) - 1)]);
+            Emit(q + ".p95_ms", v[Math.Min(v.Count - 1, (int)Math.Ceiling(0.95 * v.Count) - 1)]);
+            Emit(q + ".p99_ms", v[Math.Min(v.Count - 1, (int)Math.Ceiling(0.99 * v.Count) - 1)]);
+            Emit(q + ".max_ms", v[v.Count - 1]);
         }
 
         private static double DrawnShare(List<G0Window> windows)

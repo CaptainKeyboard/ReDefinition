@@ -19,12 +19,14 @@ namespace ReDefinition.Atmospheres.DensityField
 
         internal static void For(int from, int to, Action<int> body)
         {
-            if (!background)
+            // LOAD PATH: the pre-warm's cap in a scene the player sees (WorkerCap; the terrain chain's loops run after the build too)
+            int cap = WorkerCap.Threads;
+            if (!background && cap == WorkerCap.Unlimited)
             {
                 Parallel.For(from, to, body);
                 return;
             }
-            var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
+            var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(cap, Environment.ProcessorCount - 1)) };
             Parallel.For(from, to, options,
                 () =>
                 {

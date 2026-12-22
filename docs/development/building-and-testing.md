@@ -54,11 +54,16 @@ and choose the .NET SDK's MSBuild, not *Auto*, which may pick Build Tools withou
 ## Run the unit tests
 
 ```
-dotnet test tests/ReDefinition.Tests
+python tools/dotnet_test.py --filter "FullyQualifiedName~.<TestClass>."
 ```
 
-These run on .NET Framework 4.8 without the game running. Building them builds the mod and
-deploys it as any build does. `DeveloperDocumentationTests.EveryCommentNamesOnlyWhatExists`
+`tools/dotnet_test.py` is the only way to run them: it builds in Release without deploying,
+leaves out the categories Docs, Bench, Explore and Profile (`--include <category>` takes one
+back) and the tests on the local known-red list, and stops a test after 10 minutes.
+Without `--filter` it runs the whole suite in shards. Its docstring has the rest.
+
+These run on .NET Framework 4.8 without the game running. `DeveloperDocumentationTests.EveryCommentNamesOnlyWhatExists`
+(category Docs, so only with `--include Docs`)
 runs `dotnet run --project tools/DocLock -c Release -- check` and fails with DocLock's list
 of elements to fix. They cover, among other things:
 

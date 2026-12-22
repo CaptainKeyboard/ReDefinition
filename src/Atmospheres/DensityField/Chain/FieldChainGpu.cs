@@ -77,6 +77,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal long MixesSkipped { get; private set; }
         private long mixedSwaps = -1;
         private int mixedOlder = -1, mixedNewer = -1;
+        private bool mixedClear;
         internal bool Ready { get { return newer >= 0; } }
         internal bool Baking { get { return bakeSlice >= 0; } }
         // a finished bake waits for Swap; its weather UT
@@ -150,6 +151,20 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the newer front's own textures (the bake's parity reads)
         internal RenderTexture NewerCover { get { return newer >= 0 ? cover[newer] : null; } }
         internal RenderTexture NewerHeight { get { return newer >= 0 ? height[newer] : null; } }
+
+        // A3 H3 (rev 4 C.1 "RenderTexture loss", a non-initial event): whether a made target lost its GPU side (a device reset or a mode
+        // change releases render textures; their contents are gone even where Unity creates them again on the next use). The host checks
+        // it every frame and starts the chain anew through its staged start
+        internal bool TargetsLost()
+        {
+            for (int k = 0; k < 3; k++)
+                if (Lost(cover[k]) || Lost(height[k]) || Lost(lift[k]))
+                    return true;
+            return Lost(coverShown) || Lost(heightShown) || Lost(liftPrev);
+        }
+
+        // a made target that is gone (destroyed: Unity's null) or released
+        internal static bool Lost(RenderTexture t) { return !ReferenceEquals(t, null) && (t == null || !t.IsCreated()); }
 
         // 8 RGBAHalf (three sets' cover / height, the shown pair) + 4 RGHalf (three lifts, the level copy), with their mips
         internal long Bytes { get { return 8L * 6 * Size * Size * 8 * 4 / 3 + 4L * 6 * Size * Size * 4 * 4 / 3; } }
@@ -228,6 +243,54 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             return steps + 1;
         }
 
+        // A3 H5 (rev 4 B2: every producer in the pot) THE COPIES A BAKE STEP RECORDS BESIDES ITS DISPATCH (GPU bytes; the feed books them):
+        // the back set's GenerateMips of cover and height after the last bake band (per array and level l >= 1 the parent's four texels
+        // read and one written: 6 x (Size >> l)^2 x 8 B x 5) and, per lift level, the CopyTexture into the level copy (6 x (Size >> l)^2 x
+        // 4 B read and written)
+        internal static long MipBytes(int size)
+        {
+            long b = 0;
+            for (int l = 1; l < FieldChainBake.Levels; l++)
+            {
+                long s = Math.Max(1, size >> l);
+                b += Slices * s * s * 8L * 5L;
+            }
+            return 2L * b;
+        }
+
+        internal static long LiftCopyBytes(int size, int level)
+        {
+            long s = Math.Max(1, size >> level);
+            return 2L * Slices * s * s * 4L;
+        }
+
+        // the copy bytes the next Step(maxRows) records (0: its band ends neither the bake's faces nor a lift level, or no dispatch)
+        internal long NextStepCopyBytes(int maxRows = int.MaxValue)
+        {
+            return StepCopyBytes(Size, maxRows, bakeSlice, bakeRow, liftLevel, liftSlice, liftRow);
+        }
+
+        // engine-free: Step's band rule (the same rows) at a position of the bake
+        internal static long StepCopyBytes(int size, int maxRows, int bakeSlice, int bakeRow, int liftLevel, int liftSlice, int liftRow)
+        {
+            if (bakeSlice < 0 || (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels)) return 0L;
+            long want = Math.Max(Group, ((long)Math.Max(maxRows, 1) + Group - 1) / Group * Group);
+            if (bakeSlice < Slices)
+            {
+                long rows = Math.Min(want, size - bakeRow);
+                return bakeSlice == Slices - 1 && bakeRow + rows >= size ? MipBytes(size) : 0L;
+            }
+            int s = size >> liftLevel;
+            long wantL = Math.Max(Group, (long)(want / LiftCostRatio) / Group * Group);
+            long rowsL = Math.Min(wantL, s - liftRow);
+            return liftSlice == Slices - 1 && liftRow + rowsL >= s ? LiftCopyBytes(size, liftLevel) : 0L;
+        }
+
+        // A3 H5 THE MIX'S GPU TIMESTAMPS (rev 4 D.3 / H: the 0.26 ms mix estimate sizes the chain's reserve and the warp limits, never measured
+        // in the game): the test DLL's probe sets MixMark (G0Sampler's proxy markers; false before the mix's dispatches, true after); null (the
+        // default) records nothing
+        internal static Action<CommandBuffer, bool> MixMark;
+
         // ONE dispatch of the bake: at most maxRows rows (rounded up to the group height) of the current face (int.MaxValue: the rest of the
         // face); the last bake band generates the back set's mips; then the lift pass's bands (with a terrain chain), the readback; then
         // Done. False: nothing to do (or the readback still in flight).
@@ -247,8 +310,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                     // the readback again, and after ReadbackTries failures the front counts as unlifted (the field draws it flat)
                     if (++readbackFails < ReadbackTries)
                     {
-                        int top = FieldChainBake.Levels - 1, s = Size >> top;
-                        readback = AsyncGPUReadback.Request(lift[back], top, 0, s, 0, s, 0, Slices, TextureFormat.RGHalf);
+                        RequestLiftTop();
                         return false;
                     }
                     return Finish(0f, 0f, false);
@@ -308,12 +370,19 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             }
             if (AfterDispatch != null) AfterDispatch(cb);
             Graphics.ExecuteCommandBuffer(cb);
-            if (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels && Lifting && readback == null)
-            {
-                int top = FieldChainBake.Levels - 1, s = Size >> top;
-                readback = AsyncGPUReadback.Request(lift[back], top, 0, s, 0, s, 0, Slices, TextureFormat.RGHalf);
-            }
+            if (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels && Lifting && readback == null) RequestLiftTop();
             return true;
+        }
+
+        // The lift's top level, every face, in the texture's own format (R16G16_SFloat: two halves a texel, as Step parses them). No
+        // destination format is passed: Unity 2019.4's format overloads run a managed check (AsyncGPUReadback.ValidateFormat) that logs
+        // "'R16G16_SFloat' doesn't support ReadPixels usage on this platform. Async GPU readback failed." on D3D11 for every request, although
+        // the native readback goes on and the data arrive (k20 / k20b / k20v8 2026-12-21: one such line per bake, lift_max_m 6924 / 6800 m
+        // read). The overload without a format skips that check; the bytes are the same.
+        private void RequestLiftTop()
+        {
+            int top = FieldChainBake.Levels - 1, s = Size >> top;
+            readback = AsyncGPUReadback.Request(lift[back], top, 0, s, 0, s, 0, Slices);
         }
 
         // [CLAUDE] lift readbacks tried before a front counts as unlifted
@@ -371,14 +440,71 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Swaps++;
         }
 
+        // LOAD PATH (check F4): the finished bake becomes the newer front and the OLDER set takes a copy of the shown pair - the mix on
+        // screen - so a fade starts exactly from what is shown (not from the shown newer front, which differs at w < 1). The older set of
+        // the last pair is the one freed by the rotation, so no set is added. When older = newer (after a jump or a fade's end) the shown
+        // pair is the newer front and the plain rotation does it. Returns the copied bytes (the caller books them).
+        // Residual: the newer front's lift covers the bake and the shown newer front; the copied mix may hold the last older front's clouds
+        // above it where they were higher (fading out within the fade)
+        internal long SwapFromShown()
+        {
+            if (!Done) throw new InvalidOperationException("no finished bake");
+            if (newer < 0 || older == newer)
+            {
+                Swap(false);
+                return 0L;
+            }
+            int keep = older;
+            Graphics.CopyTexture(coverShown, cover[keep]);
+            Graphics.CopyTexture(heightShown, height[keep]);
+            double shownUt = OlderUt + (FrontUt - OlderUt) * (double.IsNaN(MixW) ? 1.0 : MixW);
+            older = keep;
+            newer = back;
+            LiftMaxM = doneLiftMax;
+            SpreadMaxM = doneSpreadMax;
+            OlderUt = shownUt;
+            FrontUt = bakeUt;
+            FrontAlpha = bakeBlend.x;
+            NewerBufferA = doneA;
+            NewerBufferB = doneB;
+            NewerKeyA = doneTa;
+            NewerKeyB = doneTb;
+            NewerBlend = bakeBlend;
+            NewerSourceN = bakeN;
+            doneA = doneB = null;
+            Done = false;
+            Swaps++;
+            return ShownBytes;
+        }
+
+        // the shown pair's two RGBAHalf arrays with their mips (the copy of SwapFromShown)
+        internal long ShownBytes { get { return 2L * 6 * Size * Size * 8 * 4 / 3; } }
+
+        // LOAD PATH: a fade's end (FieldChainClock.EndFade): the older front becomes the newer one (the jump's state, older = newer), so the
+        // next bake may take the freed set. When the last mix was the newer front exactly (w 1, not from clear) the shown pair stays as it is
+        internal void Collapse()
+        {
+            if (newer < 0) return;
+            bool exact = MixW >= 1.0 && mixedNewer == newer && mixedSwaps == Swaps;
+            older = newer;
+            OlderUt = FrontUt;
+            if (exact)
+            {
+                mixedOlder = older;
+                mixedClear = false;
+            }
+        }
+
         // D-GF-28: the shown pair at weight w between the fronts (every level; one dispatch per level, the six faces in z). D-GF-33: skipped
         // while the fronts are the last mix's and w moved less than minStepW from the last mixed w (the caller's step: a fixed share of a
         // texel of pattern motion, so at 1x the mix runs every few seconds, under warp every frame); the ends 0 and 1 are always mixed exactly.
-        internal void Mix(double w, double minStepW = 0.0)
+        // LOAD PATH: fromClear reads the older front as zero (the fade from clear sky, FieldChainMix.Texel fromClear)
+        internal void Mix(double w, double minStepW = 0.0, bool fromClear = false)
         {
             if (newer < 0) return;
             bool atEnd = (w <= 0.0 || w >= 1.0) && w != MixW;
-            if (mixedSwaps == Swaps && mixedOlder == older && mixedNewer == newer && !double.IsNaN(MixW) && !atEnd && Math.Abs(w - MixW) < minStepW)
+            if (mixedSwaps == Swaps && mixedOlder == older && mixedNewer == newer && mixedClear == fromClear && !double.IsNaN(MixW) && !atEnd
+                && Math.Abs(w - MixW) < minStepW)
             {
                 MixesSkipped++;
                 return;
@@ -386,10 +512,13 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             mixedSwaps = Swaps;
             mixedOlder = older;
             mixedNewer = newer;
+            mixedClear = fromClear;
             Mixes++;
             MixW = w;
             mixCb.Clear();
-            mixCb.SetComputeVectorParam(cs, IdMixW, new Vector4((float)w, 0f, 0f, 0f));
+            Action<CommandBuffer, bool> mark = MixMark;
+            if (mark != null) mark(mixCb, false);
+            mixCb.SetComputeVectorParam(cs, IdMixW, new Vector4((float)w, fromClear ? 1f : 0f, 0f, 0f));
             mixCb.SetComputeTextureParam(cs, mixKernel, IdMixCoverO, cover[older]);
             mixCb.SetComputeTextureParam(cs, mixKernel, IdMixHeightO, height[older]);
             mixCb.SetComputeTextureParam(cs, mixKernel, IdMixCoverN, cover[newer]);
@@ -404,6 +533,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 mixCb.SetComputeTextureParam(cs, mixKernel, IdMixHeight, heightShown, l);
                 mixCb.DispatchCompute(cs, mixKernel, (s + Group - 1) / Group, (s + Group - 1) / Group, Slices);
             }
+            if (mark != null) mark(mixCb, true);
             Graphics.ExecuteCommandBuffer(mixCb);
         }
 
@@ -498,21 +628,31 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Done = false;
         }
 
+        // AUDIT 2026-12-21 H6 (b): the 12 targets are released AND destroyed (Release alone frees the GPU memory but keeps the native
+        // RenderTexture objects until UnloadUnusedAssets: 12 per rebind / off / chain failure), as FieldHostRenderer does
         public void Dispose()
         {
             for (int k = 0; k < 3; k++)
             {
-                if (cover[k] != null) cover[k].Release();
-                if (height[k] != null) height[k].Release();
-                if (lift[k] != null) lift[k].Release();
+                Free(cover[k]);
+                Free(height[k]);
+                Free(lift[k]);
                 cover[k] = height[k] = lift[k] = null;
             }
-            foreach (RenderTexture t in new[] { coverShown, heightShown, liftPrev })
-                if (t != null) t.Release();
+            Free(coverShown);
+            Free(heightShown);
+            Free(liftPrev);
             coverShown = heightShown = liftPrev = null;
             older = newer = -1;
             cb.Release();
             mixCb.Release();
+        }
+
+        private static void Free(RenderTexture t)
+        {
+            if (t == null) return;
+            t.Release();
+            UnityEngine.Object.Destroy(t);
         }
     }
 }

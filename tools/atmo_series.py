@@ -5,6 +5,7 @@ Stdlib only.
   python tools/atmo_series.py run <series> [--start <id>] [--who <id>] [--ksp <KSP folder>]
   python tools/atmo_series.py run <series> --dry --log <recorded KSP.log> [--start <id>]
   python tools/atmo_series.py preflight <series> [--start <id>] [--ksp <KSP folder>]
+  python tools/atmo_series.py prebuild <series> [--start <id>] [--who <id>]   (the shader bundle ahead of a run; no GPU lock)
   python tools/atmo_series.py validate [<series>]
   python tools/atmo_series.py modset-restore [--ksp <KSP folder>]
   python tools/atmo_series.py selftest
@@ -13,15 +14,20 @@ This is the only place that builds with deploy, deploys and starts the game; eve
 -p:DeployToGameData=false (tools/dotnet_test.py). Before anything is touched, `run` calls the offline preflight
 (tools/atmo_preflight.py, also `preflight <series>`): runner = worktree version, series valid, the planned KSP command line, the pins, the
 snapshot round trip, KSP/orphans/VMs/RAM/locks, deploy and mod-set plans, KSPCF's PNG texture cache, the probe's save, craft and scene
-guard; any FAIL refuses the run. A run, inside the GPU lock (tools/gpu_lock.py, exclusive for a timing series):
+guard; any FAIL refuses the run. BEFORE the GPU lock (GATE-DATA-REUSE (g)), a series with "bundle": true gets its shader bundle: reused
+when build/atmospheres.shaders.inputs.json matches the digest of unity/Assets, ProjectSettings, Packages and the build script, else built
+under the unity lock once no KSP_x64 / WeatherPlayer runs (GATE-HOLD); a failed build refuses the run without taking the GPU lock. Then,
+inside the GPU lock (tools/gpu_lock.py, exclusive for a timing series):
 
+  (between 1 and 2) a series with "fieldTablesWarm": true warms the field-tables store, skipped when warm-up.stamp.json in the store matches the code and
+     inputs of the last successful warm-up and its tables file stands there (GATE-DATA-REUSE (f); a start with "fieldTablesWarmAlways"
+     always warms);
   1. refuses while KSP_x64 runs (every start is written to MAINREPO/.local/work/atmo-series-starts.jsonl);
   2. builds src/ReDefinition.csproj of THIS worktree in the configuration of the definition ("configuration": "Debug" by default,
      "Release" for a series whose rows are Release limits, such as K-W3a with the audio CPU budget; a start may carry its own
      "configuration" over the series', e.g. K-S0's k20 with its fps rows; the selected starts must agree; the report names the
-     configuration that ran) with the default deploy into the KSP folder (and, for a series with
-     "bundle": true, the shader bundle through tools/build_atmospheres_bundle.ps1 inside the unity lock; a missing bundle refuses
-     the run), then compares the deployed DLLs
+     configuration that ran) with the default deploy into the KSP folder (a series with "bundle": true and no bundle after the
+     step before the lock is refused), then compares the deployed DLLs
      (Main, Common, Planner, Dashboard, Atmospheres) and the shader bundle (build/atmospheres.shaders, installed into the game by this
      tool) with the worktree's by SHA-256, and refuses on any difference;
   3. snapshots the side files (every PluginData folder of ReDefinition, KSP's own PluginData and settings.cfg, the probe save, the files
@@ -905,6 +911,79 @@ def build_bundle_with_lock(repo, ksp, who):
         gpu_lock.release(path, who, os.getpid(), info["since"])
 
 
+# GATE-DATA-REUSE (g): what the shader bundle is built from. The bundle is reused when these files and the bundle are unchanged since the
+# last successful build; Unity's own incremental build took 12 s on a no-op, a shader change 769 s (k20b, 2026-12-21).
+BUNDLE_INPUT_DIRS = (("unity", "Assets"), ("unity", "ProjectSettings"), ("unity", "Packages"))
+BUNDLE_INPUT_FILES = (("tools", "build_atmospheres_bundle.ps1"),)
+BUNDLE_STAMP = BUNDLE[0] + ".inputs.json"
+
+
+def files_digest(root, dirs, files=(), suffixes=None, skip_dirs=("bin", "obj", "Library", "Temp")):
+    """SHA-256 over the relative path and the content of every file below root/<dir> (optionally only the given suffixes) and of the named
+    files; None when none of the folders exists."""
+    h = hashlib.sha256()
+    found = False
+    for d in dirs:
+        base = os.path.join(root, *d)
+        if not os.path.isdir(base):
+            continue
+        found = True
+        for here, sub, names in os.walk(base):
+            sub[:] = sorted(s for s in sub if s not in skip_dirs)
+            for n in sorted(names):
+                if suffixes and not n.endswith(suffixes):
+                    continue
+                p = os.path.join(here, n)
+                h.update(os.path.relpath(p, root).replace("\\", "/").encode("utf-8") + b"\0" + sha256(p).encode("ascii"))
+    for f in files:
+        p = os.path.join(root, *f)
+        if os.path.isfile(p):
+            h.update("/".join(f).encode("utf-8") + b"\0" + sha256(p).encode("ascii"))
+    return h.hexdigest() if found else None
+
+
+def bundle_inputs_digest(repo):
+    """The digest of the bundle's inputs (unity/Assets, ProjectSettings, Packages, the build script); None without unity/Assets."""
+    if not os.path.isdir(os.path.join(repo, "unity", "Assets")):
+        return None
+    return files_digest(repo, BUNDLE_INPUT_DIRS, BUNDLE_INPUT_FILES)
+
+
+def bundle_current(repo, digest):
+    """Whether build/atmospheres.shaders was built from the inputs with this digest and is unchanged since (its stamp)."""
+    bundle, stamp = os.path.join(repo, *BUNDLE[0].split("/")), os.path.join(repo, *BUNDLE_STAMP.split("/"))
+    if not digest or not os.path.isfile(bundle) or not os.path.isfile(stamp):
+        return False
+    try:
+        s = read_json(stamp)
+    except (OSError, ValueError):
+        return False
+    return s.get("inputs") == digest and s.get("bundle") == sha256(bundle)
+
+
+def write_bundle_stamp(repo, digest):
+    with open(os.path.join(repo, *BUNDLE_STAMP.split("/")), "w", encoding="utf-8") as f:
+        json.dump({"inputs": digest, "bundle": sha256(os.path.join(repo, *BUNDLE[0].split("/"))), "time": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
+
+
+GPU_PROCESSES = ("KSP_x64.exe", "WeatherPlayer.exe")
+
+
+def gpu_process_running():
+    """The name of a running game or weather player (a GPU measurement), or None; None where tasklist cannot be run."""
+    for name in GPU_PROCESSES:
+        try:
+            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq " + name], capture_output=True, text=True).stdout
+        except OSError:
+            return None
+        if name in out:
+            return name
+    return None
+
+
+BUNDLE_WAIT_LIMIT_S = 180 * 60  # as gpu_lock.wait_acquire's default wait
+
+
 def launch_game(ksp, args, timeout, log_path, exe_prefix=None, grace=PROBE_GRACE_SECONDS, poll=2.0):
     """Starts the game from its folder and waits: until it quits, until the probe's verdict line has been in the log for the grace
     time, or until the timeout. Returns (how it ended, exit code or None)."""
@@ -1064,6 +1143,62 @@ def tables_back_to_store(ksp, store):
     return copied
 
 
+# GATE-DATA-REUSE (f): the warm-up is skipped when the store holds the tables file of a successful warm-up on the same code and the same
+# inputs. Its result (the key, hence the file the game's host reads as a hit) is a function of exactly these: the source the key is
+# computed by (src/**/*.cs and *.csproj, the warm-up's own folder), the game's build inputs record (field-inputs.txt, replaced after a
+# start that wrote a new one) and the terrain store's rasters (the home raster's hash). Any change runs the warm-up again. A start with
+# "fieldTablesWarmAlways" (k20t: the cold fill on purpose) always runs it.
+WARM_STAMP = "warm-up.stamp.json"
+WARM_TEST_DIR = ("tests", "ReDefinition.Tests", "Atmospheres", "S0Probe")
+
+
+def warm_inputs_digest(repo, store, terrain_store):
+    """The digest of everything the warm-up's key depends on (see WARM_STAMP); None without the worktree's src folder."""
+    code = files_digest(repo, [("src",), WARM_TEST_DIR], suffixes=(".cs", ".csproj"))
+    if code is None:
+        return None
+    h = hashlib.sha256(code.encode("ascii"))
+    inputs = os.path.join(store, FIELD_INPUTS_FILE)
+    h.update(b"inputs\0" + (sha256(inputs).encode("ascii") if os.path.isfile(inputs) else b"none"))
+    if terrain_store and os.path.isdir(terrain_store):
+        for n in sorted(os.listdir(terrain_store)):
+            if n.startswith("terrain-") and n.endswith(".bin"):
+                h.update(b"terrain\0" + n.encode("utf-8") + b"\0" + sha256(os.path.join(terrain_store, n)).encode("ascii"))
+    return h.hexdigest()
+
+
+def warm_skip_file(store, digest):
+    """The tables file a matching earlier warm-up left in the store (the skip), or None (the warm-up runs)."""
+    stamp = os.path.join(store, WARM_STAMP)
+    if not digest or not os.path.isfile(stamp):
+        return None
+    try:
+        s = read_json(stamp)
+    except (OSError, ValueError):
+        return None
+    name = s.get("file")
+    if s.get("inputs") != digest or not name or not os.path.isfile(os.path.join(store, name)):
+        return None
+    return name
+
+
+def write_warm_stamp(store, digest):
+    """After a successful warm-up: the stamp of its inputs and the tables file its note names (none without a note)."""
+    note = os.path.join(store, "warm-up.txt")
+    if not os.path.isfile(note):
+        return
+    with open(note, "r", encoding="utf-8") as f:
+        m = re.search(r"file (field-tables-[0-9a-f]{16}\.bin)", f.read())
+    if digest and m:
+        with open(os.path.join(store, WARM_STAMP), "w", encoding="utf-8") as f:
+            json.dump({"inputs": digest, "file": m.group(1), "time": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
+
+
+def warm_always(starts):
+    """Whether a selected start asks for the warm-up in any case (fieldTablesWarmAlways)."""
+    return any(st.get("fieldTablesWarmAlways") for st in starts)
+
+
 def terrain_into_game(store, ksp):
     """S0 P11: copies the store's terrain raster files into the game's cache folder (after the side files were cleaned), so that a start
     after the one that built them loads them (fingerprint and key checked by the game). Returns the names copied."""
@@ -1151,8 +1286,61 @@ class Runner:
         self.terrain_store = h.get("terrain_store", os.path.join(mainrepo, *terrain_store_rel(repo)))
         self.warm_tables = h.get("warm_tables", lambda store: warm_tables(repo, dotnet, store, terrain_store=self.terrain_store))
         self.free_disk = h.get("free_disk", lambda: free_disk_gb(ksp))
-        # The phases before the runner (lock wait, preflight), set by cmd_run: seconds each.
+        # GATE-DATA-REUSE (f): the digest of the warm-up's inputs (None: no skip).
+        self.warm_digest = h.get("warm_digest", lambda: warm_inputs_digest(repo, self.tables_store, self.terrain_store))
+        # GATE-DATA-REUSE (g): the bundle's inputs (None: no reuse), and a running GPU measurement the bundle build waits for (GATE-HOLD: no
+        # build beside a game or player run).
+        self.bundle_digest = h.get("bundle_digest", lambda: bundle_inputs_digest(repo))
+        self.gpu_busy = h.get("gpu_busy", gpu_process_running)
+        self.sleep = h.get("sleep", time.sleep)
+        self.bundle_ready = False
+        self.bundle_phases = []
+        self.bundle_warnings = []
+        # The phases before the runner (preflight, bundle build, lock wait), set by cmd_run: seconds each.
         self.lead_phases = []
+
+    def prepare_bundle(self):
+        """GATE-DATA-REUSE (g): the shader bundle, BEFORE the GPU lock (cmd_run, prebuild): reused when its stamp matches the inputs, else
+        built under the unity lock once no game or player runs. Records its phase and idle warning; raises Refusal when the build fails."""
+        t = self.clock()
+        digest = self.bundle_digest()
+        if bundle_current(self.repo, digest):
+            self.log("bundle: %s is current (inputs %s); no Unity build" % (BUNDLE[0], digest[:12]))
+            self.bundle_phases.append(("bundle reused", self.clock() - t))
+            self.bundle_ready = True
+            return
+        waited, busy = 0.0, self.gpu_busy()
+        if busy:
+            self.log("bundle: %s runs; the bundle build waits for its end (GATE-HOLD)" % busy)
+        while busy:
+            if waited >= BUNDLE_WAIT_LIMIT_S:
+                raise Refusal("the bundle build waited %d min for %s to end" % (waited // 60, busy))
+            self.sleep(10.0)
+            waited += 10.0
+            busy = self.gpu_busy()
+        if waited:
+            self.bundle_phases.append(("bundle wait (GPU run)", self.clock() - t))
+        t, wall0 = self.clock(), time.time()
+        code = self.build_bundle()
+        wall = self.clock() - t
+        self.bundle_phases.append(("bundle build", wall))
+        try:
+            unity = os.path.getmtime(self.bundle_log) - wall0
+        except OSError:
+            unity = None
+        if unity is not None and unity < 0:
+            unity = None  # the log is older than this build: Unity wrote nothing
+        warn = idle_warning(wall, unity)
+        if warn:
+            self.log(warn)
+            self.bundle_warnings.append(warn)
+        if code != 0:
+            raise Refusal("the shader bundle build failed (exit %s); see build/atmospheres-bundle.log" % code)
+        # The digest AFTER the build: Unity writes .meta files and Packages/packages-lock.json into the inputs on its first build of a worktree.
+        digest = self.bundle_digest()
+        if digest and os.path.isfile(os.path.join(self.repo, *BUNDLE[0].split("/"))):
+            write_bundle_stamp(self.repo, digest)
+        self.bundle_ready = True
 
     # -- the log of the starts
     def record_start(self, series, start, how):
@@ -1234,7 +1422,11 @@ class Runner:
         self.log("build: configuration %s" % self.configuration)
         # The run's phases before the first game start; the first start's record carries them, so that its table is the whole story.
         run_phases = list(self.lead_phases)
-        idle_warnings = []
+        if defn.get("bundle") and not self.bundle_ready:
+            # cmd_run builds the bundle before it takes the GPU lock; a caller without cmd_run (the selftest) builds it here, first.
+            self.prepare_bundle()
+            run_phases += self.bundle_phases
+        idle_warnings = list(self.bundle_warnings)
         need_disk = defn.get("minFreeDiskGb")
         if need_disk is not None:
             disk = self.free_disk()
@@ -1242,34 +1434,25 @@ class Runner:
                 raise Refusal("only %.1f GB are free on the game's drive (%g needed, S0-PLAN 3)" % (disk, need_disk))
         if defn.get("fieldTablesWarm"):
             # BEFORE the deploying build: the warm-up's Release build writes the same build/ folder, which the Debug build then overwrites and
-            # deploys, so that the hash check compares the deployed build (D-TABLES-1: the runner warms the cache before K1).
+            # deploys, so that the hash check compares the deployed build (D-TABLES-1: the runner warms the cache before K1). Inside the GPU
+            # lock: the store is shared by every worktree's run (tables_into_game / tables_back_to_store read and write it in the lock).
             t = self.clock()
-            code = self.warm_tables(self.tables_store)
-            run_phases.append(("tables warm-up", self.clock() - t))
-            if code != 0:
-                raise Refusal("the field-tables warm-up failed (exit %s): %s" % (code, " ".join(warm_tables_command(self.repo, self.dotnet))))
+            digest = self.warm_digest()
+            skip = None if warm_always(starts) else warm_skip_file(self.tables_store, digest)
+            if skip:
+                self.log("tables warm-up: skipped; the store holds %s from a warm-up on the same code and inputs (%s)" % (skip, WARM_STAMP))
+                run_phases.append(("tables warm-up skipped", self.clock() - t))
+            else:
+                code = self.warm_tables(self.tables_store)
+                run_phases.append(("tables warm-up", self.clock() - t))
+                if code != 0:
+                    raise Refusal("the field-tables warm-up failed (exit %s): %s" % (code, " ".join(warm_tables_command(self.repo, self.dotnet))))
+                write_warm_stamp(self.tables_store, digest)
         t = self.clock()
         code = self.build()
         run_phases.append(("build", self.clock() - t))
         if code != 0:
             raise Refusal("the %s build with deploy failed (exit %s)" % (self.configuration, code))
-        if defn.get("bundle"):
-            t, wall0 = self.clock(), time.time()
-            code = self.build_bundle()
-            wall = self.clock() - t
-            run_phases.append(("bundle build", wall))
-            try:
-                unity = os.path.getmtime(self.bundle_log) - wall0
-            except OSError:
-                unity = None
-            if unity is not None and unity < 0:
-                unity = None  # the log is older than this build: Unity wrote nothing
-            warn = idle_warning(wall, unity)
-            if warn:
-                self.log(warn)
-                idle_warnings.append(warn)
-            if code != 0:
-                raise Refusal("the shader bundle build failed (exit %s); see build/atmospheres-bundle.log" % code)
         store = tempfile.mkdtemp(prefix="atmo-snap-")
         snap = self.snapshot_plan(store)
         snap.take()
@@ -1535,12 +1718,15 @@ def cmd_run(args):
     print(atmo_preflight.format_preflight(defn["name"], results))
     minutes = min(defn.get("maxMinutes", MAX_MINUTES), MAX_MINUTES) * len([s for s in defn["starts"] if start_selected(args.start, s["id"])]) + 15
     path = gpu_lock.lock_path("gpu")
-    t = time.time()
-    info = gpu_lock.wait_acquire(path, who, minutes, defn.get("exclusive", False), "gpu", os.getpid(), "atmo_series run " + defn["name"])
-    lock_seconds = time.time() - t
+    runner = Runner(repo, ksp, mainrepo, who, _dotnet())
     try:
-        runner = Runner(repo, ksp, mainrepo, who, DEFAULT_DOTNET if os.path.exists(DEFAULT_DOTNET) else "dotnet")
-        runner.lead_phases = [("lock wait", lock_seconds), ("preflight", preflight_seconds)]
+        info, lock_seconds = prepare_then_lock(runner, defn, lambda: gpu_lock.wait_acquire(
+            path, who, minutes, defn.get("exclusive", False), "gpu", os.getpid(), "atmo_series run " + defn["name"]))
+    except Refusal as e:
+        print("REFUSED (before the GPU lock): %s" % e)
+        return 2
+    try:
+        runner.lead_phases = [("preflight", preflight_seconds)] + runner.bundle_phases + [("lock wait", lock_seconds)]
         report = runner.execute(defn, args.start)
     except Refusal as e:
         print("REFUSED: %s" % e)
@@ -1549,6 +1735,45 @@ def cmd_run(args):
         gpu_lock.release(path, who, os.getpid(), info["since"])
     print_report(report, defn)
     return 0 if report["ok"] else 1
+
+
+def prepare_then_lock(runner, defn, take_lock, clock=time.time):
+    """GATE-DATA-REUSE (g): the steps that need no GPU run BEFORE the GPU lock: the shader bundle (a Unity shader recompile took 769 s
+    inside the lock in k20b, 2026-12-21, with the GPU idle and every other GPU run waiting). A failed build raises Refusal and the lock is
+    never taken. Inside the lock stay what touches the game or the shared stores: the tables warm-up (the store), the build with deploy,
+    the hash check and install, the game. Returns (the lock's info, the lock wait in seconds)."""
+    if defn.get("bundle"):
+        runner.prepare_bundle()
+    t = clock()
+    info = take_lock()
+    return info, clock() - t
+
+
+def cmd_prebuild(args):
+    """Builds the series' shader bundle ahead of a run, without the GPU lock (unity lock only); reused when the inputs are unchanged."""
+    repo = os.path.abspath(args.worktree)
+    defn, errors = load_series(repo, args.series)
+    if errors:
+        print("The series definition is not valid:")
+        for e in errors:
+            print("   " + e)
+        return 2
+    if args.start and not [s for s in defn["starts"] if start_selected(args.start, s["id"])]:
+        print("the series has no start %s" % args.start)
+        return 2
+    if not defn.get("bundle"):
+        print("%s needs no shader bundle (no \"bundle\": true): nothing to build" % defn["name"])
+        return 0
+    ksp = args.ksp or os.environ.get("KspRoot") or DEFAULT_KSP
+    runner = Runner(repo, ksp, gpu_lock.main_repo(), args.who or "prebuild-" + defn["name"], _dotnet())
+    try:
+        runner.prepare_bundle()
+    except Refusal as e:
+        print("REFUSED: %s" % e)
+        return 2
+    print(format_phases(runner.bundle_phases, "prebuild %s phases" % defn["name"]))
+    print("prebuild: %s ready; the run reuses it while the inputs are unchanged (%s)" % (BUNDLE[0], BUNDLE_STAMP))
+    return 0
 
 
 def _dotnet():
@@ -1681,7 +1906,7 @@ def _selftest():
             vmc = VmControl("gameserver", vm or FakeVm(), log=lambda s: None)
             hooks = {
                 "ksp_running": running, "build": build or fake_build(), "launch": launch or launcher("pass"), "vm": vmc, "free_gb": free,
-                "starts_log": os.path.join(main, "starts.jsonl"), "profile_cache": cache}
+                "starts_log": os.path.join(main, "starts.jsonl"), "profile_cache": cache, "gpu_busy": lambda: None}
             if build_bundle:
                 hooks["build_bundle"] = build_bundle
             return Runner(repo, ksp, main, "selftest", hooks=hooks, log=lambda s: None)
@@ -1847,8 +2072,9 @@ def _selftest():
         d5 = json.loads(json.dumps(defn))
         d5["bundle"] = True
         built = []
-        rep = runner(build_bundle=lambda: built.append(1) or 0).execute(d5)
-        check("a bundle series calls the bundle build once after the build", len(built) == 1 and rep["ok"])
+        b5 = fake_build()
+        rep = runner(build=lambda: built.append("build") or b5(), build_bundle=lambda: built.append("bundle") or 0).execute(d5)
+        check("a bundle series calls the bundle build once, before the build", built == ["bundle", "build"] and rep["ok"], str(built))
 
         # 5c. Phase timing: the marks of a log, the phases of a start, the idle warning of the bundle build.
         ticks = [0.0]
@@ -1857,17 +2083,21 @@ def _selftest():
             return ticks[0]
         fresh_ksp()
         def quick_bundle():
-            with open(os.path.join(repo, "build", "atmospheres-bundle.log"), "w") as f:
+            qlog = os.path.join(repo, "build", "atmospheres-bundle.log")
+            with open(qlog, "w") as f:
                 f.write("Unity says it was quick\n")
+            # the file system's mtime may lie a few ms before time.time() (read as "Unity wrote nothing"): 1 s after now, as Unity's own log
+            os.utime(qlog, (time.time() + 1.0, time.time() + 1.0))
             return 0
         logged = []
         timed = Runner(repo, ksp, main, "selftest", log=logged.append, hooks={
             "ksp_running": lambda: False, "build": fake_build(), "launch": launcher("pass"), "vm": VmControl("gameserver", FakeVm(), log=lambda s: None),
-            "free_gb": lambda: 40.0, "starts_log": os.path.join(main, "starts.jsonl"), "profile_cache": cache, "build_bundle": quick_bundle, "clock": tick})
+            "free_gb": lambda: 40.0, "starts_log": os.path.join(main, "starts.jsonl"), "profile_cache": cache, "build_bundle": quick_bundle, "clock": tick,
+            "gpu_busy": lambda: None})
         timed.lead_phases = [("lock wait", 1.0), ("preflight", 2.0)]
         rep = timed.execute(d5)
         names = [p["phase"] for p in rep["starts"][0]["phases"]]
-        check("the first start's phases carry the run's phases in order", names[:5] == ["lock wait", "preflight", "build", "bundle build", "hash verify / install"]
+        check("the first start's phases carry the run's phases in order", names[:5] == ["lock wait", "preflight", "bundle build", "build", "hash verify / install"]
               and names[-1] == "collect / report" and "game launch to first log line" in names, str(names))
         check("the phases are written into the run's JSON record", any(
             f.startswith("K-test-") and f.endswith(".json") and "phases" in read_json(os.path.join(repo, "build", "atmo-series", f))["starts"][0]
@@ -2147,6 +2377,115 @@ def _selftest():
         except Refusal as e:
             ok15, errs15 = False, [str(e)]
         check("K-S0 is valid: warm-up, 40 GB, cloud config out, native 1920x1080 without upscaler (D-S0-BASE)", ok15, "; ".join(errs15))
+        check("K-S0: only k20t warms in any case (fieldTablesWarmAlways)", ok15 and [s["id"] for s in d15["starts"] if warm_always([s])] == ["k20t"])
+
+        # 16. GATE-DATA-REUSE (g): the bundle before the GPU lock, its reuse, its wait for a running GPU measurement; (f) the warm-up's skip.
+        order = []
+
+        class _Prep:
+            bundle_phases = []
+
+            def __init__(self, fail=False):
+                self.fail = fail
+
+            def prepare_bundle(self):
+                order.append("bundle")
+                if self.fail:
+                    raise Refusal("the shader bundle build failed (exit 1)")
+        info16, _w = prepare_then_lock(_Prep(), {"bundle": True}, lambda: order.append("lock") or {"since": 1})
+        check("(g) the bundle is built before the GPU lock is taken", order == ["bundle", "lock"] and info16 == {"since": 1}, str(order))
+        order[:] = []
+        try:
+            prepare_then_lock(_Prep(fail=True), {"bundle": True}, lambda: order.append("lock"))
+        except Refusal:
+            pass
+        check("(g) a failed bundle build never takes the GPU lock", order == ["bundle"], str(order))
+        order[:] = []
+        prepare_then_lock(_Prep(), {}, lambda: order.append("lock"))
+        check("(g) a series without a bundle only takes the lock", order == ["lock"], str(order))
+
+        repo16 = os.path.join(root, "repo16")
+        write(os.path.join(repo16, "unity", "Assets", "S", "a.shader"), "Shader \"A\" {}")
+        write(os.path.join(repo16, "tools", "build_atmospheres_bundle.ps1"), "# script")
+        builds16, busy16, slept16 = [], [], []
+
+        def build16():
+            builds16.append(1)
+            write(os.path.join(repo16, *BUNDLE[0].split("/")), b"bundle %d" % len(builds16), True)
+            return 0
+
+        def r16():
+            return Runner(repo16, ksp, main, "selftest", log=lambda s: None, hooks={
+                "vm": object(), "build_bundle": build16, "gpu_busy": lambda: busy16.pop(0) if busy16 else None, "sleep": slept16.append,
+                "bundle_log": os.path.join(repo16, "build", "none.log")})
+        r16().prepare_bundle()
+        ra = r16()
+        ra.prepare_bundle()
+        check("(g) an unchanged bundle is reused (no second Unity build)", len(builds16) == 1 and [n for n, _s in ra.bundle_phases] == ["bundle reused"]
+              and ra.bundle_ready, str(ra.bundle_phases))
+        write(os.path.join(repo16, "unity", "Assets", "S", "a.shader"), "Shader \"A\" { changed }")
+        r16().prepare_bundle()
+        check("(g) a changed shader builds the bundle again", len(builds16) == 2)
+        write(os.path.join(repo16, *BUNDLE[0].split("/")), b"replaced by hand", True)
+        r16().prepare_bundle()
+        check("(g) a bundle changed since its stamp is built again", len(builds16) == 3)
+        write(os.path.join(repo16, "unity", "Assets", "S", "a.shader"), "Shader \"A\" { changed twice }")
+        busy16[:] = ["KSP_x64.exe", "WeatherPlayer.exe"]
+        rb = r16()
+        rb.prepare_bundle()
+        check("(g) the bundle build waits while a game or player runs (GATE-HOLD)", len(builds16) == 4 and slept16 == [10.0, 10.0]
+              and [n for n, _s in rb.bundle_phases] == ["bundle wait (GPU run)", "bundle build"], str(rb.bundle_phases))
+        check("(g) without unity/Assets there is no reuse", bundle_inputs_digest(os.path.join(root, "nothing")) is None
+              and not bundle_current(os.path.join(root, "nothing"), None))
+
+        store16 = os.path.join(root, "store16")
+        terr16 = os.path.join(root, "terrain16")
+        write(os.path.join(repo16, "src", "A.cs"), "class A {}")
+        write(os.path.join(store16, FIELD_INPUTS_FILE), "inputs 1\n")
+        write(os.path.join(terr16, "terrain-Kerbin.bin"), b"raster", True)
+        dg = warm_inputs_digest(repo16, store16, terr16)
+        check("(f) no stamp: the warm-up runs", dg is not None and warm_skip_file(store16, dg) is None)
+        write(os.path.join(store16, "field-tables-00000000000000dd.bin"), b"t", True)
+        write(os.path.join(store16, "warm-up.txt"), "S0 tables warm-up: hit; file field-tables-00000000000000dd.bin; 1.0 s\n")
+        write_warm_stamp(store16, dg)
+        check("(f) same code and inputs with the tables file in the store: skipped", warm_skip_file(store16, warm_inputs_digest(repo16, store16, terr16))
+              == "field-tables-00000000000000dd.bin")
+        for label, change, undo in (
+                ("a source change", lambda: write(os.path.join(repo16, "src", "A.cs"), "class A { int x; }"), lambda: write(os.path.join(repo16, "src", "A.cs"), "class A {}")),
+                ("a new field-inputs.txt", lambda: write(os.path.join(store16, FIELD_INPUTS_FILE), "inputs 2\n"), lambda: write(os.path.join(store16, FIELD_INPUTS_FILE), "inputs 1\n")),
+                ("a new terrain raster", lambda: write(os.path.join(terr16, "terrain-Kerbin.bin"), b"raster 2", True), lambda: write(os.path.join(terr16, "terrain-Kerbin.bin"), b"raster", True)),
+                ("a missing tables file", lambda: os.remove(os.path.join(store16, "field-tables-00000000000000dd.bin")),
+                 lambda: write(os.path.join(store16, "field-tables-00000000000000dd.bin"), b"t", True))):
+            change()
+            check("(f) %s runs the warm-up again" % label, warm_skip_file(store16, warm_inputs_digest(repo16, store16, terr16)) is None)
+            undo()
+        warmed16 = []
+
+        def warm16(store):
+            warmed16.append(1)
+            write(os.path.join(store, "field-tables-00000000000000ee.bin"), b"t", True)
+            write(os.path.join(store, "warm-up.txt"), "S0 tables warm-up: hit; file field-tables-00000000000000ee.bin; 1.0 s\n")
+            return 0
+        d16 = json.loads(json.dumps(defn))
+        d16["fieldTablesWarm"] = True
+        store16b = os.path.join(root, "store16b")
+
+        def run16(d):
+            fresh_ksp()
+            rr = Runner(repo, ksp, main, "selftest", log=lambda s: None, hooks={
+                "ksp_running": lambda: False, "build": fake_build(), "launch": launcher("pass"), "vm": VmControl("gameserver", FakeVm(), log=lambda s: None),
+                "free_gb": lambda: 40.0, "starts_log": os.path.join(main, "starts.jsonl"), "profile_cache": cache, "gpu_busy": lambda: None,
+                "warm_tables": warm16, "warm_digest": lambda: "digest16", "tables_store": store16b})
+            return rr.execute(d, "run1")
+        p1 = [p["phase"] for p in run16(d16)["starts"][0]["phases"]]
+        rep16 = run16(d16)
+        p2 = [p["phase"] for p in rep16["starts"][0]["phases"]]
+        check("(f) the run warms once, then skips on the same inputs and still copies the tables into the game",
+              len(warmed16) == 1 and "tables warm-up" in p1 and "tables warm-up skipped" in p2
+              and rep16["starts"][0].get("tables_in") == ["field-tables-00000000000000ee.bin"], "%s / %s" % (p1, p2))
+        d16["starts"][0]["fieldTablesWarmAlways"] = True
+        run16(d16)
+        check("(f) a start with fieldTablesWarmAlways warms in any case (k20t)", len(warmed16) == 2)
     finally:
         shutil.rmtree(root, ignore_errors=True)
     print("selftest: %s" % ("PASSED" if not failures else "FAILED (%s)" % ", ".join(failures)))
@@ -2170,6 +2509,11 @@ def main(argv):
     s.add_argument("--start")
     s.add_argument("--who")
     s.add_argument("--ksp")
+    s = sub.add_parser("prebuild", help="build the series' shader bundle ahead of a run (unity lock, no GPU lock)")
+    s.add_argument("series")
+    s.add_argument("--start")
+    s.add_argument("--who")
+    s.add_argument("--ksp")
     s = sub.add_parser("validate")
     s.add_argument("series", nargs="?")
     s = sub.add_parser("modset-restore")
@@ -2184,6 +2528,8 @@ def main(argv):
         return cmd_preflight(args)
     if args.cmd == "modset-restore":
         return cmd_modset_restore(args)
+    if args.cmd == "prebuild":
+        return cmd_prebuild(args)
     return cmd_run(args)
 
 

@@ -249,8 +249,14 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                               " m/s at 48 deg); poleward drift " + st.PoleDriftMs.ToString("0.000") + " m/s; |grad u| bound " + st.GradientBound.ToString("E3") + " 1/s");
             foreach (double r in rates) Assert.AreEqual(st.PatternOmega, r, 1e-15 + 1e-9 * st.PatternOmega, "one angular rate over the band");
             foreach (double v in drifts) Assert.AreEqual(st.PoleDriftMs, v, 1e-12, "one poleward drift over the band");
-            // the storm-track steering 12 m/s reference -> x s_t / s_h; trades 7 m/s (P2 83: "trade 7 -> 2.6 m/s")
-            Assert.AreEqual(12.0 * b.SpeedFactor, st.PatternOmega * KerbinRadius * Math.Cos(48 * Math.PI / 180), 1e-9);
+            // the storm-track steering = the table's level-2 climatological westerly at the jet latitude (GENERATOR-DESIGN 5.1 (E')):
+            // 7 x LevelSurfaceFactor(2) 1.0 + 30 x LevelJetFactor(2) 0.4 = 19 m/s reference (trade and polar terms < 2e-4) -> x s_t / s_h;
+            // trades 7 m/s (P2 83: "trade 7 -> 2.6 m/s")
+            DynamicsReferenceTable T = b.Ref;
+            double steer = T.ClimateEastE(DynamicsReferenceTable.StormSteerLevel, T.JetLatDeg, T.JetLatDeg);
+            Assert.AreEqual(2, DynamicsReferenceTable.StormSteerLevel, "the steering level is wind level 2 (3 km reference, ~700 hPa)");
+            Assert.AreEqual(19.0, steer, 1e-3, "level-2 westerly at the jet latitude");
+            Assert.AreEqual(steer * b.SpeedFactor, st.PatternOmega * KerbinRadius * Math.Cos(48 * Math.PI / 180), 1e-9);
             st.AtLatitude(0.1, out e, out n);
             Assert.AreEqual(-7.0 * b.SpeedFactor, e, 1e-9);
             Assert.AreEqual(2.64, -e, 0.02);
@@ -336,6 +342,248 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
             }
             Console.WriteLine("tracked systems checked " + tracked + ", children " + children);
             Assert.IsTrue(children > 0);
+        }
+
+        // GEN-1 item 4 (GENERATOR-DESIGN rev 3, N14 / N15, 5.7 with check R5): every child is born by its relative rule, checked on the
+        // parent's template at the child's birth UT (SkeletonCatalogue.ParentTemplateAt) by independent geometry. Polar low: the birth point
+        // B lies on the line from P0 along -e_c, where P0 is on T's meridian 500-1 000 km reference-equivalent poleward of T (the frame is
+        // azimuthal-equidistant about T, so T's meridian is the straight line along (sin Rot, cos Rot) in both hemispheres and frame length is
+        // arc length); n(B) <= -2 Wc; water >= 0.9 at B. Secondary wave: B on the band axis at (0.3-0.5) Lc and poleward of
+        // Belts.HighLatitude at its birth UT. Polar-low scale >= 200 km reference-equivalent. Three bodies: Kerbin, Laythe (another radius,
+        // raster and water) and Kerbin tilted 23.4 deg (a seasonal phi_H). The gates must also REJECT: parents whose draw and age make
+        // them a candidate but that got no child are counted (> 0 for both kinds over the bodies). The 60-key record is GenLookExplore's N14b.
+        [TestMethod]
+        public void ChildrenAreBornByTheirRelativeRules()
+        {
+            var bodies = new[]
+            {
+                Tuple.Create("Kerbin", NewSkeleton()),
+                Tuple.Create("Laythe", new Skeleton(ReDefinition.Tests.Atmospheres.Modularity.ModBodyTests.BodyOf("Laythe"))),
+                Tuple.Create("Kerbin tilted 23.4 deg", new Skeleton(new SkeletonBody(Sheet(), KerbinRadius, 0.4084, KerbinYear, Seed, Raster()))),
+            };
+            int polarAll = 0, secondaryAll = 0, rejPolar = 0, rejSecondary = 0;
+            foreach (var bd in bodies)
+            {
+                int p, s, rp, rs;
+                CheckChildren(bd.Item1, bd.Item2, out p, out s, out rp, out rs);
+                polarAll += p;
+                secondaryAll += s;
+                rejPolar += rp;
+                rejSecondary += rs;
+            }
+            Assert.IsTrue(polarAll > 0 && secondaryAll > 0, "both child classes occur");
+            Assert.IsTrue(rejPolar > 0 && rejSecondary > 0, "the gates reject candidates: polar " + rejPolar + ", secondary " + rejSecondary);
+        }
+
+        private static void CheckChildren(string name, Skeleton sk, out int polar, out int secondary, out int rejPolar, out int rejSecondary)
+        {
+            SkeletonBody b = sk.Body;
+            DynamicsReferenceTable T = b.Ref;
+            double dMin = b.BodyLength(SkeletonCatalogue.PolarLowOffsetMinE), dMax = b.BodyLength(SkeletonCatalogue.PolarLowOffsetMinE + SkeletonCatalogue.PolarLowOffsetSpanE);
+            double scaleMin = b.BodyLength(SkeletonCatalogue.PolarLowMinScaleE);
+            var seen = new HashSet<long>();
+            var seenParent = new HashSet<long>();
+            polar = secondary = rejPolar = rejSecondary = 0;
+            int candPolar = 0, candSecondary = 0, parentN = 0;
+            double parentLat = 0.0, declMax = 0.0;
+            double tMin = double.MaxValue, tMax = 0.0;
+            foreach (double ut in SpreadUts(60, 0xB1A7UL))
+            {
+                SkeletonSnapshot s = sk.At(ut);
+                // candidates by draw and age (SkeletonCatalogue.AddCyclones / AddChild), counted once per parent
+                foreach (SkeletonSystem p in s.Systems)
+                {
+                    if ((p.Kind != SystemKind.CycloneNorwegian && p.Kind != SystemKind.CycloneShapiroKeyser) || p.HeadOnly) continue;
+                    double u = p.Age;
+                    parentLat += Math.Abs(p.LatRad);
+                    parentN++;
+                    declMax = Math.Max(declMax, Math.Abs(s.DeclinationLag));
+                    if (AtmoSim.Core.Hash.Draw(p.DrawHash, 37) < T.PolarLowShare && u >= T.PolarLowBirthAge && u <= T.PolarLowEndAge && seenParent.Add(p.Id))
+                    {
+                        candPolar++;
+                        if (!s.Systems.Any(q => q.ParentId == p.Id && q.Kind == SystemKind.PolarLow)) rejPolar++;
+                    }
+                    if (AtmoSim.Core.Hash.Draw(p.DrawHash, 40) < T.SecondaryShare && u >= T.SecondaryBirthAge && seenParent.Add(-1 - p.Id))
+                    {
+                        candSecondary++;
+                        if (!s.Systems.Any(q => q.ParentId == p.Id && q.Kind == SystemKind.SecondaryWave)) rejSecondary++;
+                    }
+                }
+                foreach (SkeletonSystem y in s.Systems)
+                {
+                    if (y.Kind != SystemKind.PolarLow && y.Kind != SystemKind.SecondaryWave) continue;
+                    if (!seen.Add(y.Id)) continue;
+                    SkeletonSystem p = s.Systems.First(q => q.Id == y.ParentId);
+                    double tb = y.Entity.BirthUt;
+                    CycloneTemplate pt;
+                    Assert.IsTrue(sk.Catalogue.ParentTemplateAt(p, tb, out pt), "the parent's template at the child's birth");
+                    Vec3d a = y.Entity.BirthAnchor;
+                    double latB = Math.Atan2(a.Z, Math.Sqrt(a.X * a.X + a.Y * a.Y)), lonB = Math.Atan2(a.Y, a.X);
+                    double bx, by;
+                    CycloneTemplates.LatLonToFrame(pt, latB, lonB, out bx, out by);
+                    double along = bx * -pt.SinTc + by * -pt.CosTc;
+                    double nRaw = bx * pt.CosTc + by * -pt.SinTc;
+                    if (y.Kind == SystemKind.PolarLow)
+                    {
+                        polar++;
+                        double n = nRaw - pt.Kappa * along * along;
+                        Assert.IsTrue(n <= -2.0 * pt.Wc + 1e-6 * pt.Wc, "polar low on the cold side: n / Wc " + n / pt.Wc);
+                        Assert.IsTrue(b.WaterAt(latB, lonB) >= 0.9, "polar low over water: " + b.WaterAt(latB, lonB));
+                        // B = t (sin Rot, cos Rot) - s e_c, e_c = (cos Tc, -sin Tc)
+                        double sr = Math.Sin(pt.Rot), cr = Math.Cos(pt.Rot);
+                        double det = sr * pt.SinTc + cr * pt.CosTc;
+                        double t = (bx * pt.SinTc + by * pt.CosTc) / det, sc = (sr * by - cr * bx) / det;
+                        tMin = Math.Min(tMin, t);
+                        tMax = Math.Max(tMax, t);
+                        Assert.IsTrue(t >= dMin * (1.0 - 1e-6) && t <= dMax * (1.0 + 1e-6), "poleward offset of P0 " + t / 1000.0 + " km, band " + dMin / 1000.0 + "-" + dMax / 1000.0);
+                        Assert.IsTrue(sc >= -1e-6 * pt.Wc, "the step from P0 goes along -e_c: " + sc);
+                        Assert.IsTrue(y.RadiusM >= scaleMin * (1.0 - 1e-12), name + ": polar-low scale " + y.RadiusM + " m below 200 km reference-equivalent " + scaleMin);
+                    }
+                    else
+                    {
+                        secondary++;
+                        Assert.AreEqual(0.0, nRaw, 1e-6 * pt.Lc, "secondary wave on the band axis");
+                        Assert.IsTrue(along >= 0.3 * pt.Lc * (1.0 - 1e-6) && along <= 0.5 * pt.Lc * (1.0 + 1e-6), "secondary wave at (0.3-0.5) Lc: " + along / pt.Lc);
+                        double hl = y.Hs * Belts.HighLatitude(b, y.Hs, b.DeclinationLag(tb));
+                        Assert.IsTrue(y.Hs * latB >= hl - 1e-12, "secondary wave poleward of the subtropical highs: " + (latB * 180.0 / Math.PI) + " vs " + (hl * 180.0 / Math.PI));
+                    }
+                }
+            }
+            Console.WriteLine(name + ", children over 60 UTs: polar lows " + polar + " (P0 offset " + (tMin / 1000.0).ToString("0.0") + "-" + (tMax / 1000.0).ToString("0.0")
+                              + " km body; candidate parents " + candPolar + ", rejected " + rejPolar + "), secondary waves " + secondary + " (candidates " + candSecondary
+                              + ", rejected " + rejSecondary + "); parents' mean |lat| " + (parentLat / Math.Max(1, parentN) * 180.0 / Math.PI).ToString("0.000")
+                              + " deg, largest |declination lag| " + (declMax * 180.0 / Math.PI).ToString("0.00") + " deg");
+        }
+
+        // GEN-1 item 4 check F5: the twin copies' literals equal the C# constants (Belts' meander and width waves, CycloneTemplates.ClipFade)
+        // in PackedSkeleton.cs, RdfSkeleton.cginc and I1Regime.cginc. The shaders are otherwise pinned only by the GPU parity scene.
+        [TestMethod]
+        public void TheTwinCopiesCarryTheBeltAndClipConstants()
+        {
+            string root = ReDefinition.Tests.Atmospheres.WeatherState.P17I1LayoutTests.RepoRoot();
+            string shaders = System.IO.Path.Combine(root, "unity", "Assets", "ReDefinitionAtmospheres", "Shaders");
+            var files = new[]
+            {
+                System.IO.Path.Combine(root, "src", "Atmospheres", "Moisture", "PackedSkeleton.cs"),
+                System.IO.Path.Combine(shaders, "RdfSkeleton.cginc"),
+                System.IO.Path.Combine(shaders, "I1Regime.cginc"),
+            };
+            double[] meander = { Belts.Meander0, Belts.Meander1, Belts.Meander2, Belts.Meander3 };
+            double[] width = { Belts.WidthWave0, Belts.WidthWave1, Belts.WidthMin, Belts.WidthMax };
+            const string num = @"([0-9]+\.[0-9]+)f?";
+            foreach (string path in files)
+            {
+                string text = System.IO.File.ReadAllText(path);
+                string file = System.IO.Path.GetFileName(path);
+                // the meander statement up to its ';' (PackedSkeleton spans two lines)
+                int m0 = text.IndexOf("float mer =", StringComparison.Ordinal);
+                Assert.IsTrue(m0 >= 0, file + ": no meander statement");
+                string mer = text.Substring(m0, text.IndexOf(';', m0) - m0);
+                double[] got = System.Text.RegularExpressions.Regex.Matches(mer, num + @"\s*\*\s*(?:Fm\.Sin|sin)\(").Cast<System.Text.RegularExpressions.Match>()
+                    .Select(x => double.Parse(x.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                CollectionAssert.AreEqual(meander, got, file + ": meander amplitudes " + string.Join(", ", got));
+                int w0 = text.IndexOf("float wmv =", StringComparison.Ordinal);
+                Assert.IsTrue(w0 >= 0, file + ": no width statement");
+                string wmv = text.Substring(w0, text.IndexOf(';', w0) - w0);
+                var amps = System.Text.RegularExpressions.Regex.Matches(wmv, num + @"\s*\*\s*(?:Fm\.Sin|sin)\(").Cast<System.Text.RegularExpressions.Match>()
+                    .Select(x => double.Parse(x.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+                System.Text.RegularExpressions.Match cl = System.Text.RegularExpressions.Regex.Match(wmv, @",\s*" + num + @",\s*" + num + @"\)\s*$");
+                Assert.IsTrue(cl.Success, file + ": no clamp bounds in " + wmv);
+                amps.Add(double.Parse(cl.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+                amps.Add(double.Parse(cl.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture));
+                CollectionAssert.AreEqual(width, amps, file + ": width modulation " + string.Join(", ", amps));
+                var fades = System.Text.RegularExpressions.Regex.Matches(text, @"clipLat\s*-\s*" + num).Cast<System.Text.RegularExpressions.Match>()
+                    .Select(x => double.Parse(x.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                Assert.IsTrue(fades.Length > 0, file + ": no clip fade");
+                foreach (double f in fades) Assert.AreEqual(CycloneTemplates.ClipFade, f, 0.0, file + ": clip fade");
+                // the subtropical width: the table's SubWidth2 times (1 + SubWidthWave sin), no literal base width (generator audit #12)
+                System.Text.RegularExpressions.Match sw = System.Text.RegularExpressions.Regex.Match(text, @"subW2 = ([^;]*)" + @"\(4");
+                Assert.IsTrue(sw.Success, file + ": no subtropical width statement");
+                string swText = sw.Groups[1].Value;
+                StringAssert.Contains(swText, "SubWidth2", file + ": the base width is the table's SubWidth2: " + swText);
+                Assert.IsFalse(swText.Contains("0.0256"), file + ": literal base width " + swText);
+                System.Text.RegularExpressions.Match sa = System.Text.RegularExpressions.Regex.Match(swText, num + @"\s*\*\s*(?:Fm\.Sin|sin)$");
+                Assert.IsTrue(sa.Success, file + ": no width wave in " + swText);
+                Assert.AreEqual(Belts.SubWidthWave, double.Parse(sa.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 0.0, file + ": width wave");
+            }
+            Assert.AreEqual(0.5 / 1.4, Belts.SubWidthWave, 1e-9, "the old 0.0256 (1.4 + 0.5 sin) about the table's 0.0256 x 1.4");
+            Assert.AreEqual(0.0256 * 1.4, DynamicsReferenceTable.Earth.SubWidth2, 0.0, "the table's mean subtropical width");
+        }
+
+        // generator audit 2026-12-21 #9 (G3): the hemisphere's winter weight is the lagged declination over the BODY's obliquity, so it
+        // reaches 1 at the hemisphere's solstice on any tilt. Independent form: -hs dLag / obliquity = hs cos(2 pi (ut / year - lag)). On a
+        // 10 deg body the old divisor 0.4084 (Earth's 23.4 deg) gave at most 0.43; on a 40 deg body it saturated over 59 % of the half
+        // year. Obliquity 0 keeps 0.
+        [TestMethod]
+        public void TheWinterWeightFollowsTheBodysObliquity()
+        {
+            foreach (double tiltDeg in new[] { 10.0, 23.4, 40.0 })
+            {
+                var b = new SkeletonBody(Sheet(), KerbinRadius, tiltDeg * Math.PI / 180.0, KerbinYear, Seed, Raster());
+                double lag = b.Ref.CirculationLagYearFraction, worst = 0.0, peakN = 0.0;
+                for (int i = 0; i < 400; i++)
+                {
+                    double ut = 1e7 + KerbinYear * i / 400.0;
+                    double x = 2.0 * Math.PI * (ut / KerbinYear - Math.Floor(ut / KerbinYear)) - 2.0 * Math.PI * lag;
+                    for (int hs = -1; hs <= 1; hs += 2)
+                    {
+                        double want = Math.Max(0.0, Math.Min(1.0, hs * Math.Cos(x)));
+                        double got = Belts.Winter(b, hs, ut);
+                        worst = Math.Max(worst, Math.Abs(got - want));
+                        if (hs == 1) peakN = Math.Max(peakN, got);
+                    }
+                }
+                Console.WriteLine("obliquity " + tiltDeg + " deg: northern winter weight peak " + peakN.ToString("0.0000") + ", worst error " + worst.ToString("0.0e+0"));
+                Assert.IsTrue(worst < 1e-9, tiltDeg + " deg: the winter weight is hs cos(phase), worst error " + worst);
+                Assert.IsTrue(peakN > 0.999, tiltDeg + " deg: the winter weight reaches 1 at the solstice");
+            }
+            Assert.AreEqual(0.0, Belts.Winter(Kerbin(), 1, 1e7 + 0.3 * KerbinYear), "obliquity 0: no winter");
+        }
+
+        // generator audit 2026-12-21 #10: a tropical cyclone's extratropical fade runs over [phi_H, phi_H + 10 deg] of the body's seasonal
+        // subtropical-high latitude (phi_H = SubtropicalLatDeg + BeltSeasonFactor hs dLag), not over a fixed 30-40 deg. Every TC's window is
+        // recomputed from its age, place and the snapshot's declination on a 40 deg body (phi_H 21-39 deg) and on Kerbin (phi_H 30 deg, the
+        // old fade bit for bit). The 40 deg body must hold TCs whose fixed-fade window differs, or the check would not see the rule.
+        [TestMethod]
+        public void TheTropicalCycloneFadeFollowsTheBodysSubtropicalHighs()
+        {
+            var bodies = new[]
+            {
+                Tuple.Create("Kerbin", Kerbin()),
+                Tuple.Create("Kerbin tilted 40 deg", new SkeletonBody(Sheet(), KerbinRadius, 40.0 * Math.PI / 180.0, KerbinYear, Seed, Raster())),
+            };
+            const double deg = Math.PI / 180.0;
+            foreach (var bd in bodies)
+            {
+                SkeletonBody b = bd.Item2;
+                var sk = new Skeleton(b);
+                int tcs = 0, differ = 0;
+                double worst = 0.0;
+                for (int i = 0; i < 96; i++)
+                {
+                    double ut = 1e7 + Math.Floor(KerbinYear * i / 96.0 / 600.0) * 600.0;
+                    SkeletonSnapshot s = sk.At(ut);
+                    foreach (SkeletonSystem y in s.Systems)
+                    {
+                        if (y.Kind != SystemKind.TropicalCyclone) continue;
+                        tcs++;
+                        double la = Math.Abs(y.LatRad), v = y.Age;
+                        double phiH = y.Hs * Belts.HighLatitude(b, y.Hs, b.DeclinationLag(ut));
+                        double life = AtmoSim.Core.DMath.SmoothStep(0.0, 0.3, v) * (1.0 - AtmoSim.Core.DMath.SmoothStep(0.7, 1.0, v))
+                                      * (0.3 + 0.7 * b.WaterAt(y.LatRad, y.LonRad));
+                        double want = life * (1.0 - AtmoSim.Core.DMath.SmoothStep(phiH, phiH + 10.0 * deg, la));
+                        double fixedFade = life * (1.0 - AtmoSim.Core.DMath.SmoothStep(30.0 * deg, 40.0 * deg, la));
+                        worst = Math.Max(worst, Math.Abs(y.Window - want));
+                        if (Math.Abs(fixedFade - want) > 0.01) differ++;
+                    }
+                }
+                Console.WriteLine(bd.Item1 + ": " + tcs + " TC states over one year, window worst error " + worst.ToString("0.0e+0") + ", " + differ
+                                  + " differ from the fixed 30-40 deg fade by > 0.01");
+                Assert.IsTrue(tcs > 0, bd.Item1 + ": TCs occur");
+                Assert.IsTrue(worst < 1e-12, bd.Item1 + ": the window follows phi_H");
+                if (b.ObliquityRad == 0.0) Assert.AreEqual(0, differ, "obliquity 0: the old fade unchanged");
+                else Assert.IsTrue(differ > 0, bd.Item1 + ": the seasonal phi_H moves some windows");
+            }
         }
 
         [TestMethod]

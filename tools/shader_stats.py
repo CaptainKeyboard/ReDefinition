@@ -68,7 +68,9 @@ def stats(fxc, name, rel, kernel):
     }
 
 
-KERNEL_PRAGMA = re.compile(r'^\s*#pragma\s+kernel\s+(\w+)((?:\s+\w+)*)', re.M)
+# keywords on the pragma's own line only ([ \t], not \s: a blank line and "Texture2DArray<...>" after "#pragma kernel ChainLift" were read as
+# its keyword and defined to 1)
+KERNEL_PRAGMA = re.compile(r'^[ \t]*#pragma[ \t]+kernel[ \t]+(\w+)((?:[ \t]+\w+)*)', re.M)
 
 
 def check_kernels(fxc, pairs):

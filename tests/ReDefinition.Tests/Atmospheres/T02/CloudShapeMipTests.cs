@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T02
 {
     // E40 L6 shape: the mip chain of the shape volume and the shape smoothing that reads it (cfg key shapeSmoothing).
     [TestClass]

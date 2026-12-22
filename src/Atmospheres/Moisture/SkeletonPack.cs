@@ -11,14 +11,19 @@ namespace ReDefinition.Atmospheres.Moisture
     //   header 10 float4: (declLag, nTemplates, nHighs, nTcs) (nMcs, -, -, -) then the 13 belt-wave phases (rad, reduced in double) in floats
     //   8-20; the mass balance per level m and meridional cell j (Skeleton.Balance, D-P18-2) in floats 24 + 4 m + j (float4 6 + m);
     //   template and TC centres are unit vectors (P16 frame) in their first three floats
-    //   templates  TemplateCap x 10 float4 (CycloneTemplate fields of Evaluate / Pressure, full classes; the warp-tier spiral is not packed)
+    //   templates  TemplateCap x 11 float4 (CycloneTemplate fields of Evaluate / Pressure, full classes; the warp-tier spiral is not packed)
     //   highs      HighCap x 2 float4
     //   TCs        TcCap x 4 float4
     //   MCS        McsCap x 3 float4
     // A snapshot with more systems than a cap is an error (Overflow), never silently truncated in a verdict run.
     internal static class RdfPackLayout
     {
-        internal const int Header = 10, BalanceFloat = 24, BalanceLevelFloats = 4, TemplateStride = 10, HighStride = 2, TcStride = 4, McsStride = 3;
+        // SubRFloat: the subtropical renormalisation R_j per cell (GEN-1 item 1) in header floats 36-39; a high's R_h in its float 7
+        internal const int SubRFloat = 36;
+        // a template's own compensation (GENERATOR-DESIGN 5.1 (C), CycloneTemplates.SetCompensation): CompMid / CompHigh in its floats 40-41
+        // (float4 10; the template stride grew from 10 to 11, the 0.6 mask guard's header float4 10 is gone, rev 7)
+        internal const int CompFloat = 40;
+        internal const int Header = 10, BalanceFloat = 24, BalanceLevelFloats = 4, TemplateStride = 11, HighStride = 2, TcStride = 4, McsStride = 3;
         internal const int TemplateCap = 48, HighCap = 32, TcCap = 8, McsCap = 128;
         internal const int TemplateBase = Header;
         internal const int HighBase = TemplateBase + TemplateCap * TemplateStride;
@@ -71,6 +76,8 @@ namespace ReDefinition.Atmospheres.Moisture
                         dst[p + 4] = (float)(y.PressurePa * y.Window);
                         dst[p + 5] = y.Kind == SystemKind.MigratoryHigh ? 1f : 0f;
                         dst[p + 6] = (float)y.Window;
+                        // R_h: the migratory high's own renormalisation (Skeleton.Renormalise, GEN-1 item 1)
+                        dst[p + 7] = (float)y.RenormR;
                         nH++;
                         break;
                     }
@@ -128,6 +135,9 @@ namespace ReDefinition.Atmospheres.Moisture
                 for (int k = 0; k < 3; k++)
                     for (int j = 0; j < SkeletonLayout.BalanceCells; j++)
                         dst[o + RdfPackLayout.BalanceFloat + RdfPackLayout.BalanceLevelFloats * k + j] = (float)s.WComp[k * SkeletonLayout.BalanceCells + j];
+            // the subtropical renormalisation per meridional cell (R_j, Skeleton.Renormalise, GEN-1 item 1), floats 36-39 (float4 9)
+            if (s.SubR != null)
+                for (int j = 0; j < SkeletonLayout.BalanceCells; j++) dst[o + RdfPackLayout.SubRFloat + j] = (float)s.SubR[j];
             for (int k = 0; k < RdfPackLayout.Phases; k++) dst[o + 8 + k] = (float)Belts.Phase(b, k, s.Ut);
             return ok;
         }
@@ -196,6 +206,9 @@ namespace ReDefinition.Atmospheres.Moisture
             // the envelope pair's per-template constants (CycloneTemplates.SetEnvelope, D-P18-2)
             d[p + 38] = (float)t.EnvAmp;
             d[p + 39] = (float)t.EnvRing;
+            // the template's own compensation (GENERATOR-DESIGN 5.1 (C)), m/s ref per unit CompShape
+            d[p + RdfPackLayout.CompFloat] = (float)t.CompMid;
+            d[p + RdfPackLayout.CompFloat + 1] = (float)t.CompHigh;
         }
 
         // The body constants (BodyFloat4 float4 = 32 floats); the HLSL reads them as _RdfBody[8].
@@ -215,7 +228,8 @@ namespace ReDefinition.Atmospheres.Moisture
             c[8] = (float)b.SkeletonTexelM;
             c[9] = (float)Belts.HighSemiAxisM(b);
             c[10] = (float)b.Ref.OmegaE;
-            c[11] = (b.Water != null ? 1f : 0f) + (b.HEff != null ? 2f : 0f) + (b.OceanWithoutRaster ? 4f : 0f);
+            // flags: 1 water, 2 h_eff, 4 ocean without raster, 8 the east-basin dSST raster (GEN-1 item 3; only the regime passes read it)
+            c[11] = (b.Water != null ? 1f : 0f) + (b.HEff != null ? 2f : 0f) + (b.OceanWithoutRaster ? 4f : 0f) + (b.Dsst != null ? 8f : 0f);
             for (int k = 0; k < 6; k++) c[12 + k] = (float)b.HighLongitudes[k];
             // the steering's parts (the trade speed recovered from ClimatologicalSteering's own function at the equator, where it is -trade)
             steer.AtLatitude(0.0, out e0, out n0);
@@ -229,6 +243,8 @@ namespace ReDefinition.Atmospheres.Moisture
             c[25] = (float)b.Lattice.PackSeconds;
             c[26] = (float)RdfReference.MidWindShare;
             c[27] = (float)(RdfReference.EvapTauE / b.St);
+            // the post-frontal ridge's share (CycloneTemplates.PostFrontalRidgeShare: 1 product, 0 the test-only ridge fallback of 5.1 (D))
+            c[28] = (float)CycloneTemplates.PostFrontalRidgeShare;
             return c;
         }
     }

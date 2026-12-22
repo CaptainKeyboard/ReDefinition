@@ -12,8 +12,8 @@ namespace ReDefinition.Atmospheres.TimeBase
     //   cap = clamp(h / 2, 0.5, 4.0) (rev 4 B1: half of a large headroom stays free for scene changes inside the window; check F2);
     //   B rises by at most RiseMsPerFrame per frame and falls at once (builder's addition, fps-safe: D-GF-53);
     //   GUARD (rev 4 B1, check F3): the REAL p95 (producers included) above 20.0 ms -> B = 0 for the next Window frames; only the chain's
-    //           named exceptions (MinRows band, the first mix after a swap: Charge) run. Not evaluated while an initial-build frame is in
-    //           the window (those frames aim at 45 fps by the owner's allowance);
+    //           named exceptions (MinRows band, the first mix after a swap: Charge) run. Not evaluated while an initial-build or open
+    //           first-load frame is in the window (those frames aim at 45 fps by the owner's allowance; first load: AUDIT 2026-12-21 H2);
     //   INITIAL BUILD (I3 events only, StartInitial): for at most InitialRealS real seconds B = max(B, min(InitialCapMs, 1000 / 45 - m -
     //           p95 base)) (owner D-GF-49 Q3 "only the first load of a body may dip to ~45 fps for <= 3 s"; rev 4 B3).
     // Spending (rev 4 B4 / B7, check F4): NO step goes beyond B - there is no borrowing ahead. Urgency is priority, not extra time. The
@@ -22,7 +22,9 @@ namespace ReDefinition.Atmospheres.TimeBase
     // owner's work done anyway (the MinRows band, the first mix after a swap); work beyond what the frame had becomes a debt paid from the
     // next frames' B first (OverFrames counts frames whose booked spend went beyond B: a row, never silent).
     // STAGED STARTS (check F6): the host's starts take the frame's headroom first (NoteStart, StartBudgetMs) and the producers get what is
-    // left, so start + producers stay within h (the 45 fps frame only in a body's first load, StartFirstLoad, <= 3 s).
+    // left, so start + producers stay within h (the 45 fps frame only in a body's first load, StartFirstLoad, <= 3 s). A REBIND's starts
+    // may take a floor of F ms per frame regardless of h (D-GF-64 (4) "Kurzer Einbruch ok", StartBudgetMs(floorMs), RebindStartFloor):
+    // the producers get nothing in such a frame and its sample stays out of the p95 rings.
     internal sealed class BackgroundGpuPot
     {
         // [OWNER D-FPS-8] 50 fps; [CLAUDE] the margin (rev 4 B1), the caps (rev 4 B1), the window (frames), the step share (rev 4 B4)
@@ -71,18 +73,44 @@ namespace ReDefinition.Atmospheres.TimeBase
         internal long Frames { get; private set; }
         internal long GuardTriggers { get; private set; }
 
-        // I3: an initial build starts now (nowS real seconds); EndInitial ends it early
-        internal void StartInitial(double nowS) { initialUntil = nowS + InitialRealS; }
+        // I3: an initial build starts now (nowS real seconds); EndInitial ends it early. It takes over from an open first load (the guard
+        // stays off without a gap, AUDIT 2026-12-21 H2) and drops a guard left running from before the event
+        internal void StartInitial(double nowS)
+        {
+            initialUntil = nowS + InitialRealS;
+            FirstLoadOpen = false;
+            ClearGuard();
+        }
         internal void EndInitial() { initialUntil = double.NegativeInfinity; }
 
-        // the first load of a body starts its staged starts now (check F6: only then may a start frame use the 45 fps frame, <= 3 s)
+        // the first load of a body starts its staged starts now (check F6: only then may a start frame use the 45 fps frame, <= 3 s).
+        // AUDIT 2026-12-21 H2: the first load is an I3 event from its first start frame on, not only from the generator's initial build: its
+        // start frames aim at the 45 fps frame and their render-thread / GPU share stays in the frame time (NoteStart takes only the main
+        // thread's ms off), so the guard is not evaluated from here until the initial build it leads to (StartInitial) or EndFirstLoad,
+        // and not for Window frames after (the same rule as an initial build). A guard left running from before (the scene's own load)
+        // is dropped: it would zero the first load's budgets for up to Window frames
         internal void StartFirstLoad(double nowS)
         {
             firstLoadUntil = nowS + InitialRealS;
             FirstLoad = true;
+            FirstLoadOpen = true;
+            ClearGuard();
             SetFrameHeadroom();
         }
+        // the start's 45 fps allowance (<= InitialRealS real seconds from StartFirstLoad)
         internal bool FirstLoad { get; private set; }
+        // the first load runs and no initial build has taken over yet: the guard stays off (H2)
+        internal bool FirstLoadOpen { get; private set; }
+
+        // the host: this first load leads to no initial build (the generator refused or failed, the host off, failed or rebinding)
+        internal void EndFirstLoad() { FirstLoadOpen = false; }
+
+        private void ClearGuard()
+        {
+            guardLeft = 0;
+            Guard = false;
+            lastInitialFrame = Frames;
+        }
 
         // A NEW FRAME: lastFrameMs the frame that just ended (real ms), nowS the real clock (s). Closes the last frame's books (its spend is
         // the base's correction of the frame just measured and the debt's growth; its staged-start ms, NoteStart, come off the base AND the
@@ -90,6 +118,9 @@ namespace ReDefinition.Atmospheres.TimeBase
         internal void BeginFrame(double lastFrameMs, double nowS)
         {
             double lastSpent = 0.0, lastStart = startSpent;
+            // D-GF-64 (4): the last frame's starts went beyond its headroom on the rebind's floor (StartBudgetMs(floorMs))
+            bool lastFloor = frameOpen && floorFrame && lastStart > FrameHeadroomMs + 1e-9;
+            floorFrame = false;
             if (frameOpen)
             {
                 lastSpent = Spent;
@@ -105,20 +136,30 @@ namespace ReDefinition.Atmospheres.TimeBase
             frameOpen = true;
             Frames++;
             if (!(lastFrameMs >= 0.0) || double.IsInfinity(lastFrameMs)) lastFrameMs = 0.0;
-            frameMs[at] = Math.Max(0.0, lastFrameMs - lastStart);
-            baseMs[at] = Math.Max(0.0, lastFrameMs - lastStart - lastSpent);
-            at = (at + 1) % Window;
-            if (count < Window) count++;
+            if (lastFloor)
+            {
+                // a floor frame's sample stays out of the rings (the uploads' render-thread and GPU share is not in lastStart)
+                FloorFrames++;
+            }
+            else
+            {
+                frameMs[at] = Math.Max(0.0, lastFrameMs - lastStart);
+                baseMs[at] = Math.Max(0.0, lastFrameMs - lastStart - lastSpent);
+                at = (at + 1) % Window;
+                if (count < Window) count++;
+            }
             double pBase = P95(baseMs), pRaw = P95(frameMs);
             HeadroomBase = FrameTargetMs - MarginMs - pBase;
             HeadroomRaw = FrameTargetMs - MarginMs - pRaw;
             Cap = Math.Max(BaseCapMs, Math.Min(HighCapMs, 0.5 * HeadroomBase));
             Initial = nowS < initialUntil;
             FirstLoad = nowS < firstLoadUntil;
-            if (Initial) lastInitialFrame = Frames;
+            // an initial build or an open first load (H2) is an I3 window: no guard in it nor for Window frames after it
+            bool i3 = Initial || FirstLoadOpen;
+            if (i3) lastInitialFrame = Frames;
             // the guard (rev 4 B1): the real p95 over 20 ms outside initial windows -> B = 0 for Window frames
             Guard = false;
-            if (!Initial)
+            if (!i3)
             {
                 if (guardLeft > 0)
                 {
@@ -200,10 +241,18 @@ namespace ReDefinition.Atmospheres.TimeBase
             return Math.Min(cap, Math.Max(need, Math.Max(0.0, spentLastMs)));
         }
 
+        // SAV-1 item 0 (a) THE POT-IDLE PROBE SWITCH (SAVINGS-DESIGN rev 2 5 item 0 (a), re-check R3; test DLL only, off by default): while
+        // on, no producer but the reserve's owner gets any of B (Left / ShareMs / StepCapMs 0 for the others) and the owner only its reserve
+        // (not what the others leave), so a view's headroom row is taken without the background work a catch-up would put into it; priority 1
+        // (rev 4 B5: the shown weather chain's reserve and its named exceptions, Charge) runs as always. The frames are flagged in the record
+        // (PotWindow.IdleFrames)
+        internal bool Idle { get; set; }
+
         // what a step may still take this frame. Others: the available rest less the reserve (or what the owner already took beyond it).
         // The owner: its reserve, or what the others left if more. Both never beyond what a staged start left of the frame's headroom
         internal double Left(bool owner = false)
         {
+            if (Idle) return owner ? Math.Max(0.0, Math.Min(Reserve - ownerSpent, Room())) : 0.0;
             double left = owner
                 ? Math.Max(Reserve, Available - othersSpent) - ownerSpent
                 : Available - Math.Max(Reserve, ownerSpent) - othersSpent;
@@ -211,7 +260,7 @@ namespace ReDefinition.Atmospheres.TimeBase
         }
 
         // a spender's whole share of a frame free of debt (others: B less the reserve; the owner: B): the trace floor never exceeds it (F5)
-        internal double ShareMs(bool owner = false) { return Math.Max(0.0, owner ? B : B - Reserve); }
+        internal double ShareMs(bool owner = false) { return Idle ? (owner ? Reserve : 0.0) : Math.Max(0.0, owner ? B : B - Reserve); }
 
         // the size a producer cuts its next step to (<= B / 4: >= 4 steps fill a frame, rev 4 B4), never above what is left
         internal double StepCapMs(bool owner = false) { return Math.Min(Left(owner), StepShare * B); }
@@ -239,6 +288,28 @@ namespace ReDefinition.Atmospheres.TimeBase
         // firstAlways), so 0 means one step.
         internal double StartBudgetMs() { return Math.Max(0.0, Room()); }
 
+        // D-GF-64 (4) THE REBIND'S START FLOOR: the starts of a rebind (RebindStartFloor) may take at least floorMs this frame, whatever
+        // the headroom or the guard says. A frame whose starts went beyond its headroom on the floor is a FLOOR FRAME: the producers get
+        // nothing in it (Room is then below 0, Left 0), and at the next BeginFrame its sample stays out of the p95 rings and the guard
+        // (check F7 extended: the start's dip is the owner's allowance, not the view's frame time). floorMs 0: StartBudgetMs()
+        internal double StartBudgetMs(double floorMs)
+        {
+            double room = Math.Max(0.0, Room());
+            if (!(floorMs > 0.0)) return room;
+            double floor = floorMs - startSpent;
+            if (floor > room)
+            {
+                floorFrame = true;
+                return floor;
+            }
+            return room;
+        }
+
+        // this frame took the rebind's floor (StartBudgetMs(floorMs) gave more than the headroom); the floor frames so far
+        private bool floorFrame;
+        internal bool FloorFrame { get { return floorFrame; } }
+        internal long FloorFrames { get; private set; }
+
         private void Record(double nowS)
         {
             int k = (int)(recorded % RecordFrames);
@@ -249,6 +320,8 @@ namespace ReDefinition.Atmospheres.TimeBase
             if (Spent > Available + 1e-9) f |= 1;
             if (Initial) f |= 2;
             if (Guard) f |= 4;
+            if (Idle) f |= 8;
+            if (FirstLoadOpen) f |= 16;
             recFlags[k] = f;
             recorded++;
         }
@@ -275,6 +348,9 @@ namespace ReDefinition.Atmospheres.TimeBase
                 if ((recFlags[k] & 1) != 0) w.BorrowFrames++;
                 if ((recFlags[k] & 2) != 0) w.InitialFrames++;
                 if ((recFlags[k] & 4) != 0) w.GuardFrames++;
+                if ((recFlags[k] & 8) != 0) w.IdleFrames++;
+                if ((recFlags[k] & 16) != 0) w.FirstLoadFrames++;
+                if ((recFlags[k] & 20) == 20) w.FirstLoadGuardFrames++;
                 j++;
             }
             w.Frames = n;
@@ -297,9 +373,72 @@ namespace ReDefinition.Atmospheres.TimeBase
         }
     }
 
+    // A3 H1 THE WORST FRAME OF A WARP-CLASS CHANGE (engine-free; rev 4 B8 rows "fps p99 and min in every window after ... class change";
+    // field-host audit 2026-12-21 #1: the warp tier's start at the first class W had no row). Per running host frame: the I12 class, the
+    // real ms of the frame that just ended and the host tick's ms. A class change opens a window: the change's tick and the Window - 1
+    // ticks after it (tick ms), and the Window frames that end after the change (frame ms; the change tick's own frame is read one tick
+    // later). Rows since ResetRows (the probe's warp pass, per rate): changes, changes into W, the worst frame / tick ms in any window, the
+    // worst frame of windows into W; FrameMaxMsAll over the host's life; Last the last change ("R0 -> W").
+    internal sealed class ClassChangeWatch
+    {
+        internal const int Window = BackgroundGpuPot.Window;
+
+        private bool have, toW;
+        private RateClass last;
+        private int frameLeft, tickLeft;
+
+        internal int Changes { get; private set; }
+        internal int ChangesToW { get; private set; }
+        internal double FrameMaxMs { get; private set; } = double.NaN;
+        internal double TickMaxMs { get; private set; } = double.NaN;
+        internal double ToWFrameMaxMs { get; private set; } = double.NaN;
+        internal double FrameMaxMsAll { get; private set; } = double.NaN;
+        internal string Last { get; private set; } = "";
+
+        internal void ResetRows()
+        {
+            Changes = ChangesToW = 0;
+            FrameMaxMs = TickMaxMs = ToWFrameMaxMs = double.NaN;
+        }
+
+        private static double Max(double a, double b) { return double.IsNaN(a) ? b : Math.Max(a, b); }
+
+        internal void Frame(RateClass cls, double lastFrameMs, double tickMs)
+        {
+            // the frame that just ended (it ran the tick before this one)
+            if (frameLeft > 0)
+            {
+                frameLeft--;
+                if (lastFrameMs >= 0.0 && !double.IsInfinity(lastFrameMs))
+                {
+                    FrameMaxMs = Max(FrameMaxMs, lastFrameMs);
+                    FrameMaxMsAll = Max(FrameMaxMsAll, lastFrameMs);
+                    if (toW) ToWFrameMaxMs = Max(ToWFrameMaxMs, lastFrameMs);
+                }
+            }
+            if (have && cls != last)
+            {
+                Changes++;
+                toW = cls == RateClass.W;
+                if (toW) ChangesToW++;
+                Last = last + " -> " + cls;
+                frameLeft = Window;
+                tickLeft = Window;
+            }
+            have = true;
+            last = cls;
+            if (tickLeft > 0)
+            {
+                tickLeft--;
+                if (tickMs >= 0.0) TickMaxMs = Max(TickMaxMs, tickMs);
+            }
+        }
+    }
+
     internal struct PotWindow
     {
-        internal int Frames, BorrowFrames, InitialFrames, GuardFrames;
+        // FirstLoadFrames: frames of an open first load (H2); FirstLoadGuardFrames: of them under the guard (0 by construction)
+        internal int Frames, BorrowFrames, InitialFrames, GuardFrames, IdleFrames, FirstLoadFrames, FirstLoadGuardFrames;
         internal double BMean, BMin, BP95, SpentMean, SpentP95, SpentMax;
     }
 }

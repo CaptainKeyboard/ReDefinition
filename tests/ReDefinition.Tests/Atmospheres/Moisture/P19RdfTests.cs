@@ -184,6 +184,73 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
             }
         }
 
+        // GEN-1 item 1 (GENERATOR-DESIGN 5.1 REV 5, D-GF-64): the warm-conveyor masks' and the line trough's shader literals equal the C#
+        // constants, the band constant travels in _RdfDyn, R_j sits in the header's free float4, and both GPU copies (RdfSkeleton.cginc SkelEval,
+        // I1Regime.cginc SkelRegime) call the shared mask and trough functions
+        [TestMethod]
+        public void TheWarmConveyorShaderLiteralsEqualTheCpuConstants()
+        {
+            string dir = Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders");
+            string sk = File.ReadAllText(Path.Combine(dir, "RdfSkeleton.cginc"));
+            string reg = File.ReadAllText(Path.Combine(dir, "I1Regime.cginc"));
+            Func<string, double> def = name =>
+            {
+                Match m = Regex.Match(sk, @"#define\s+" + name + @"\s+(-?[0-9.]+)\s*$", RegexOptions.Multiline);
+                Assert.IsTrue(m.Success, name + " missing");
+                return double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+            };
+            Assert.AreEqual(CycloneTemplates.WcbPlateauInL, def("SK_WcbPlateauInL"), 0.0, "plateau start");
+            Assert.AreEqual(CycloneTemplates.WcbPlateauOutL, def("SK_WcbPlateauOutL"), 0.0, "plateau end");
+            Assert.AreEqual(CycloneTemplates.WcbCullTaper, def("SK_WcbCullTaper"), 0.0, "cull taper");
+            Assert.AreEqual(CycloneTemplates.LineTroughPAmp, def("SK_LineTroughPAmp"), 0.0, "line trough amplitude");
+            // GENERATOR-DESIGN 5.1 (F): the band's high-level top floor; > z_H, so the high level's window is 1 along the whole band
+            Assert.AreEqual(CycloneTemplates.HighBandTopFloor, def("SK_HighBandTopFloor"), 0.0, "high-level band top floor");
+            Assert.IsTrue(CycloneTemplates.HighBandTopFloor > DynamicsReferenceTable.Earth.WHeightRefM(2) / DynamicsReferenceTable.Earth.TroposphereE,
+                "the floor lies above z_H");
+            Assert.AreEqual(1.0, CycloneTemplates.PostFrontalRidgeShare, 0.0, "the product keeps the post-frontal ridge (fallback only by REDEF_GEN1_RIDGE_FALLBACK)");
+            Assert.AreEqual((float)CycloneTemplates.PostFrontalRidgeShare, RdfPack.Body(Kerbin().Body)[28], 0f, "ridge share in the body constants");
+            Assert.AreEqual(RdfPackLayout.SubRFloat, def("RDF_SubRFloat"), 0.0, "R_j header float");
+            // GENERATOR-DESIGN 5.1 (C), rev 7: the template's own compensation in its floats 40-41 (the 0.6 mask guard is gone)
+            Assert.AreEqual(RdfPackLayout.CompFloat, def("RDF_CompFloat"), 0.0, "compensation template float");
+            Assert.IsTrue(RdfPackLayout.CompFloat >= 40 && RdfPackLayout.CompFloat + 2 <= RdfPackLayout.TemplateStride * 4, "the compensation inside the template");
+            Assert.IsTrue(RdfPackLayout.SubRFloat >= RdfPackLayout.BalanceFloat + 3 * RdfPackLayout.BalanceLevelFloats
+                          && RdfPackLayout.SubRFloat + SkeletonLayout.BalanceCells <= RdfPackLayout.Header * 4, "R_j inside the free header floats");
+            Assert.AreEqual(0.050, DynamicsReferenceTable.Earth.WBandE, 0.0, "WBandE (D-GF-64)");
+            Assert.IsTrue(Array.IndexOf(DynamicsReferenceTable.GpuNames, "WBandE") >= 0, "WBandE travels in _RdfDyn");
+            foreach (string text in new[] { sk, reg })
+            {
+                string code = Regex.Replace(Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", " ");
+                Assert.IsTrue(Regex.IsMatch(code, @"RdfWcbMask\(rho, n, dc, L, Cq\.x, fade, wc, ds, minW, ms\);"), "mask call (M_s only, rev 7)");
+                Assert.IsFalse(Regex.IsMatch(code, @"\bmb\b"), "no balance mask M_b left (rev 7)");
+                Assert.IsTrue(Regex.IsMatch(code, @"RdfLineTrough\(xs,\s*y,.*SK_LineTroughPAmp \* pAmp \* fade"), "line trough call");
+                Assert.IsTrue(code.Contains("SR_WBandE"), "band constant");
+                Assert.IsTrue(Regex.IsMatch(code, @"m == 2 \? max\(tBand, SK_HighBandTopFloor\) : tBand;")
+                              || Regex.IsMatch(code, @"if \(m == 2\) tBand = max\(tBand, SK_HighBandTopFloor\);"), "the band's high-level top floor (5.1 (F))");
+                Assert.IsTrue(code.Contains("if (RDF_B(28) > 0.0) RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp * RDF_B(28), gx, gy, lap);"),
+                    "the post-frontal ridge reads its share from the body constants (test-only ridge fallback, 5.1 (D))");
+                Assert.IsTrue(code.Contains("RDF_SubRFloat"), "R_j read");
+                Assert.IsFalse(code.Contains("RDF_MaskKFloat") || Regex.IsMatch(code, @"ms \*= mk;"), "no mask guard (rev 7)");
+                Assert.IsTrue(code.Contains("_RdfSlots[p + RDF_CompFloat / 4]") && !Regex.IsMatch(code, @"_RdfSlots\[p \+ 10\]")
+                              && code.Contains("RdfCompShape(x, y, rho, n, L, wc, dsAx, dsAy, hs, minW)"),
+                    "the template's own compensation read through RDF_CompFloat and shaped (5.1 (C))");
+                // rev 7b: the orographic lift uses the one level-1 wind (the D-GF-76 wind without the line trough is gone)
+                Assert.IsFalse(code.Contains("gTr1") || code.Contains("tgx"), "no second level-1 wind for the orographic lift");
+                // the envelope ring's exp runs only at level 0 (it is dropped at the mid / high levels, 5.1 (C))
+                Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? envRing : 0\.0\) \* exp"), "no ring exp multiplied by 0 at the mid / high levels");
+                // GEN1-ITEM1-CHECK F2: the masked shader formulas themselves (no GPU parity runs in the suite)
+                // rev 7: the cell-wide remainder by the raw w's descent weight alone (no mask factor)
+                Assert.IsTrue(Regex.IsMatch(code, @"comp \* \(1\.0 - RdfSmooth\(0\.0, SR_BalanceAscentE \* WF, w\)\);"), "the comp factor without a mask (rev 7)");
+                Assert.IsTrue(Regex.IsMatch(code, @"ms \*= cw\.x \+ cw\.w;"), "the mask x X(lat) = c0 + c3 (rev 7b)");
+                Assert.IsTrue(Regex.IsMatch(code, @"\(SR_WDryE \* desc \+ [A-Za-z0-9 ?:=()]+\) \* \(1\.0 - ms\)"), "the dry slot and the templates' own compensation x (1 - ms)");
+                Assert.IsTrue(Regex.IsMatch(code, @"SR_WSubE \* sub \* \(1\.0 - ms\) \* \(1\.0 \+ subR\)"), "the subtropical line (1 - ms)(1 + subR)");
+                Assert.IsTrue(Regex.IsMatch(code, @"SR_WHighE \* Bq\.z \* wgt \* \(1\.0 - ms\) \* \(1\.0 \+ Bq\.w\)"), "the high line (1 + R_h)");
+                Assert.IsTrue(Regex.IsMatch(code, @"max\(SR_WFrontE \* asc(\[m\])?, SR_WBandE \* bandA(\[m\])?\)"), "the band line max(front, band)");
+                // no copy keeps the old unmasked mid / high subsidence line
+                Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? 0\.5 : 1\.0\) \* SR_WSubE"), "unmasked subtropical line left");
+                Assert.IsFalse(Regex.IsMatch(code, @"\(m == 0 \? 0\.5 : 1\.0\) \* SR_WHighE"), "unmasked high line left");
+            }
+        }
+
         // ================================================================ the arcs (RDF-COST-PARITY-ANALYSIS C.3 / C.6, RDF-ANALYSIS-CHECK C4)
 
         // THE SHADER LINT: fxc lowers asin / acos / atan / atan2 inline into low-order polynomials (A&S 4.4.45 / 4.4.47; 41 m / 7 m on Kerbin),

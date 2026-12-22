@@ -25,7 +25,8 @@ namespace ReDefinition.Atmospheres.Skeleton
             T = b.Ref;
             radius = b.RadiusM;
             double jet = T.JetLatDeg * SkeletonUnits.Deg;
-            // the pattern angular speed: StormSteerE (reference) at the jet latitude
+            // the pattern angular speed: StormSteerE (reference) at the jet latitude = the table's level-2 climatological westerly there
+            // (GENERATOR-DESIGN 5.1 (E'), DynamicsReferenceTable.ClimateEastE)
             omegaP = b.BodySpeed(T.StormSteerE) / (radius * Math.Cos(jet));
             trade = b.BodySpeed(T.TradeSteerE);
             poleDrift = b.BodySpeed(T.PoleDriftE);

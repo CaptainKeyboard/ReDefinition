@@ -77,7 +77,8 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // The step to dispatch for w (Kind None or WaitPack: nothing). A raster step with UploadPack has TcFloats / StagingFloats filled.
         // D-GF-49: maxMs the most the step may cost by its estimate (the host's pot); a larger step is not handed out (Deferred, before its
-        // pack is filled: the sequencer's Next is idempotent until Dispatched, so the same step comes again)
+        // pack is filled: the sequencer's Next is idempotent until Dispatched, so the same step comes again). D-GF-97: a raster step is cut to
+        // what maxMs allows (RdfGridSequencer.RasterStepMaxMs, within the dispatch bar), so it is held back only when not one item fits
         internal RdfGridStep Next(RdfSliceWork w, double maxMs = double.PositiveInfinity)
         {
             var none = new RdfGridStep();
@@ -86,9 +87,17 @@ namespace ReDefinition.Atmospheres.Moisture
             long keyLattice = PackOf(w.KeyUt);
             if (KeyPackLattice != keyLattice) wantKey = keyLattice;
             Sequencer.Begin(w.KeyUt, w.Buffer);
+            Sequencer.RasterStepMaxMs = maxMs;
             if (Sequencer.Complete) return none;
             RdfGridStep s = Sequencer.Next(packReady);
-            if (s.Kind != RdfGridStepKind.None && s.Kind != RdfGridStepKind.WaitPack && Sequencer.EstimateMs(s) > maxMs)
+            // joint1 (D-GF-97 with A3 H5): a step that uploads its pack is cut to what maxMs leaves after the upload, else a step cut to the
+            // full maxMs would be deferred on its upload every time (Next is idempotent until Dispatched: asked again with the smaller cap)
+            if (s.Kind == RdfGridStepKind.Raster && s.UploadPack && StepMs(s) > maxMs)
+            {
+                Sequencer.RasterStepMaxMs = maxMs - UploadMs(s);
+                s = Sequencer.Next(packReady);
+            }
+            if (s.Kind != RdfGridStepKind.None && s.Kind != RdfGridStepKind.WaitPack && StepMs(s) > maxMs)
             {
                 Deferred = true;
                 return none;
@@ -99,6 +108,18 @@ namespace ReDefinition.Atmospheres.Moisture
 
         // the last Next held its step back: it did not fit maxMs
         internal bool Deferred { get; private set; }
+
+        // A3 H5 (rev 4 B2): the raster pack's upload (RdfGridGpu.Upload: the TC records and the stripped slot, SetData on the main thread)
+        // is part of its raster step's cost; booked with the step at the measured upload rate (StagedStart.UploadMs)
+        internal const long PackUploadBytes = ((long)RdfGridRaster.TcFloat4 + RdfPackLayout.SlotFloat4) * 16;
+
+        internal static double UploadMs(RdfGridStep s)
+        {
+            return s.Kind == RdfGridStepKind.Raster && s.UploadPack ? DensityField.Host.StagedStart.UploadMs(PackUploadBytes) : 0.0;
+        }
+
+        // a step's estimate with its upload (the host books this, RdfGridHostCore.Next defers on it)
+        internal double StepMs(RdfGridStep s) { return Sequencer.EstimateMs(s) + UploadMs(s); }
 
         private bool PackReady(long index) { return HavePack(LatticeOfRaster(index)); }
 

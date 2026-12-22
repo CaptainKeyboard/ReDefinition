@@ -83,6 +83,66 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(Array.IndexOf(v8.States, "coarse_diag") >= 0 && Array.IndexOf(v8.States, "coarse_fine") >= 0);
         }
 
+        // D-GF-88: the V8 one-cell start k20v8 is k20b's list under the series' -s0Cells gf3.v8_5000km: the two V8 cells (natural, overcast)
+        // with the scene, host and weather cells, nothing else
+        [TestMethod]
+        public void TheV8OneCellStartRunsOnlyTheV8Cells()
+        {
+            List<S0Cell> cells = S0Follow.Filter(S0Cells.ForStart("k20v8"), "gf3.v8_5000km");
+            var ids = cells.ConvertAll(x => x.Id);
+            CollectionAssert.Contains(ids, "gf3.v8_5000km");
+            CollectionAssert.Contains(ids, "gf3.v8_5000km" + S0Cells.OvercastSuffix);
+            foreach (S0Cell c in cells)
+            {
+                bool kept = c.Kind == S0CellKind.Scene || c.Kind == S0CellKind.HostBuild || c.Kind == S0CellKind.HostOffCheck
+                            || c.Kind == S0CellKind.FieldI1Wait || c.Kind == S0CellKind.OvercastForce || c.Kind == S0CellKind.DummyCalibrate;
+                Assert.IsTrue(kept || c.Id.StartsWith("gf3.v8_5000km", StringComparison.Ordinal), c.Id);
+            }
+            Assert.AreEqual(S0Cells.ForStart("k20b").Count, S0Cells.ForStart("k20v8").Count, "k20v8 is k20b's list");
+        }
+
+        // A3: the warp one-cell start k20w is k20b's list under -s0Cells warp.pass: the warp pass (k20b's two W rates) with the scene, host
+        // and weather cells, nothing else
+        [TestMethod]
+        public void TheWarpOneCellStartRunsOnlyTheWarpPass()
+        {
+            List<S0Cell> cells = S0Follow.Filter(S0Cells.ForStart("k20w"), "warp.pass");
+            S0Cell pass = cells.Find(x => x.Id == "warp.pass");
+            Assert.IsNotNull(pass);
+            CollectionAssert.AreEqual(S0Cells.GateWarpRates, pass.Rates);
+            foreach (S0Cell c in cells)
+            {
+                bool kept = c.Kind == S0CellKind.Scene || c.Kind == S0CellKind.HostBuild || c.Kind == S0CellKind.HostOffCheck
+                            || c.Kind == S0CellKind.FieldI1Wait || c.Kind == S0CellKind.OvercastForce || c.Kind == S0CellKind.DummyCalibrate;
+                Assert.IsTrue(kept || c.Id == "warp.pass", c.Id);
+            }
+            Assert.AreEqual(S0Cells.ForStart("k20b").Count, S0Cells.ForStart("k20w").Count, "k20w is k20b's list");
+        }
+
+        // D-GF-92: the inner ring's lattice mean (S0Probe.InnerLatticeMean): a lattice texel stands for the middle pixel of its n x n block;
+        // a uniform lattice gives its own value, a lattice opaque only inside half the ring's radius a quarter of it, and the texel count
+        // is the ring's area over n^2 (product cell 4 at 1920 x 1080, the accumulation at the screen's size)
+        [TestMethod]
+        public void TheInnerLatticeMeanReadsTheRingsTexels()
+        {
+            const int w = 1920, h = 1080, n = 4;
+            int lw = FieldHostRenderer.LatticeSize(w, n), lh = FieldHostRenderer.LatticeSize(h, n);
+            double cx = 960.0, cy = 540.0, r = 160.0;
+            int texels;
+            double uniform = ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, cx, cy, r, (i, j) => 0.4f, out texels);
+            Assert.AreEqual(0.4, uniform, 1e-6);
+            Assert.AreEqual(Math.PI * r * r / (n * n), texels, 0.02 * Math.PI * r * r / (n * n), "texels " + texels);
+            double half = ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, cx, cy, r, (i, j) =>
+            {
+                double dx = n * i + n / 2 + 0.5 - cx, dy = n * j + n / 2 + 0.5 - cy;
+                return dx * dx + dy * dy <= 0.25 * r * r ? 1f : 0f;
+            }, out texels);
+            Assert.AreEqual(0.25, half, 0.02);
+            int none;
+            Assert.IsTrue(double.IsNaN(ReDefinition.Atmospheres.S0Probe.InnerLatticeMean(lw, lh, n, 1.0, 1.0, -5000.0, -5000.0, r, (i, j) => 1f, out none)));
+            Assert.AreEqual(0, none);
+        }
+
         // GF-PKG-3 item 4: the tracking station cell runs last before the off check (the start does not go back to the flight), and the
         // overcast pass's R3 cells run without the "wide" state (the start's plan)
         [TestMethod]
@@ -192,26 +252,127 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
         }
 
-        // gf-pkg-5 item 4: the lever's 4 x 4 slot order visits every slot once per 16 frames and each 2 x 2 quarter once per 4; the default
-        // cell keeps its 9-slot order
+        // SAV-1 item 0 (a) / (b): the sav0 start: the non-field cells (host off) before the weather, then field.i1_wait and the overcast
+        // force, then per kill-rule pose (re-check R1: low_above joins) the product, cell 3 and cell 4 with the pot idle, with the product's
+        // lane setting, its own window and the work rows; inside the hard end with >= 30 s margin
         [TestMethod]
-        public void TheSparseCellVisitsEverySlot()
+        public void Sav0MeasuresTheCellPairAtEveryKillRulePoseAndFitsItsHardEnd()
         {
-            var seen = new HashSet<int>();
-            for (int i = 0; i < 16; i++) Assert.IsTrue(seen.Add(FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell)), "slot repeated at " + i);
-            for (int g = 0; g < 4; g++)
+            List<S0Cell> cells = S0Cells.ForStart("sav0");
+            int force = cells.FindIndex(x => x.Kind == S0CellKind.OvercastForce), i1 = cells.FindIndex(x => x.Kind == S0CellKind.FieldI1Wait);
+            Assert.IsTrue(i1 > cells.FindIndex(x => x.Kind == S0CellKind.HostBuild) && force > i1);
+            foreach (string key in new[] { "n89_5", "n70", "flight_20km", "low_above" })
             {
-                var quarters = new HashSet<int>();
-                for (int i = 4 * g; i < 4 * g + 4; i++)
-                {
-                    int s = FieldHostFrame.SlotOf(i, FieldHostFrame.SparseCell);
-                    quarters.Add((s % 4) / 2 + 2 * ((s / 4) / 2));
-                }
-                Assert.AreEqual(4, quarters.Count, "frames " + 4 * g + ".." + (4 * g + 3));
+                S0Cell off = cells.Find(x => x.Id == "sav.nonfield." + key);
+                S0Cell pair = cells.Find(x => x.Id == "sav." + key + S0Cells.OvercastSuffix);
+                Assert.IsNotNull(off, key);
+                Assert.IsNotNull(pair, key);
+                Assert.IsTrue(cells.IndexOf(off) < i1, key + ": the non-field frame before the weather");
+                Assert.IsTrue(cells.IndexOf(pair) > force, key + ": under the overcast force");
+                CollectionAssert.AreEqual(new[] { S0Cells.HostOffState }, off.States);
+                // D-GF-80: the product (cell 4 + V1b) live and idle, the cell 3 compare switch idle
+                CollectionAssert.AreEqual(new[] { "coarse", "coarse_idle", "coarse_cell3_idle" }, pair.States);
+                Assert.AreEqual(key, off.PoseKey);
+                Assert.AreEqual(key, pair.PoseKey);
+                Assert.IsTrue(pair.KeepLanes && pair.WorkRows && !off.WorkRows);
+                Assert.AreEqual(S0Cells.SavWindowFrames, pair.WindowFrames);
+                bool place = key.StartsWith("n", StringComparison.Ordinal);
+                Assert.AreEqual(place ? key : null, pair.FollowPlaceId);
+                Assert.AreEqual(place ? null : key, pair.ViewId);
+                if (place) S0Follow.ById(pair.FollowPlaceId);
+                else Assert.IsTrue(Array.IndexOf(S0Views.PoseIds, pair.ViewId) >= 0);
             }
-            for (int i = 0; i < 9; i++) Assert.AreEqual(FieldHostFrame.SlotOrder[i], FieldHostFrame.SlotOf(i, FieldHostFrame.Cell));
-            FieldHostFrame.SparseRays = false;
-            Assert.AreEqual(FieldHostFrame.Cell, FieldHostFrame.ActiveCell, "default: today's cell");
+            Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind);
+            double planned = S0Cells.PlannedTotal(cells), hard = S0Clock.ScenarioHardEndSeconds - S0Clock.TailReserveSeconds;
+            Console.WriteLine("sav0 planned " + planned.ToString("0.0") + " s of " + hard + " s");
+            Assert.IsTrue(planned <= hard - 30.0, "planned " + planned + " s: >= 30 s before the hard end");
+        }
+
+        // SAV-1 THE KILL RULE's arithmetic (D-GF-66 (b) / (f), SAVINGS-DESIGN-CHECK REV 2 F4): budget 0.47 + 0.7 + 1.5 = 2.67 ms, bar
+        // 2.67 + 0.2 - h3 = 2.77 ms at n89_5's h 0.10, 2.59 at n70's 0.28, 2.46 at flight_20km's 0.41; h = 20 - frame - 0.05; the state's
+        // pot-idle suffix
+        [TestMethod]
+        public void TheKillBarFundsTheBudget()
+        {
+            Assert.AreEqual(2.67, S0Cells.KillBudgetMs, 1e-12);
+            Assert.AreEqual(2.77, S0Cells.KillBarMs(0.10), 1e-12);
+            Assert.AreEqual(2.59, S0Cells.KillBarMs(0.28), 1e-12);
+            Assert.AreEqual(2.46, S0Cells.KillBarMs(0.41), 1e-12);
+            Assert.AreEqual(0.10, S0Cells.HeadroomMs(19.85), 1e-12);
+            // a saving at the bar leaves exactly the budget after the fix
+            double h3 = 0.10;
+            Assert.AreEqual(S0Cells.KillBudgetMs, h3 + S0Cells.KillBarMs(h3) - S0Cells.FixMs, 1e-12);
+            bool idle;
+            Assert.AreEqual(S0Cells.Cell3State, S0Cells.BaseState(S0Cells.Cell3State + S0Cells.IdleSuffix, out idle));
+            Assert.IsTrue(idle);
+            Assert.AreEqual("coarse", S0Cells.BaseState("coarse", out idle));
+            Assert.IsFalse(idle);
+        }
+
+        // SAV-1 item 0 (d): the motion tool's reference cell 1 marches every pixel every frame (slot 0), over the sparse switch; off by default
+        [TestMethod]
+        public void TheReferenceCellMarchesEveryPixel()
+        {
+            for (int i = 0; i < 20; i++) Assert.AreEqual(0, FieldHostFrame.SlotOf(i, FieldHostFrame.FullCell));
+            Assert.AreEqual(1920, FieldHostRenderer.LatticeSize(1920, FieldHostFrame.FullCell));
+            Assert.IsFalse(FieldHostFrame.FullRays, "off by default");
+            try
+            {
+                FieldHostFrame.SparseRays = true;
+                FieldHostFrame.FullRays = true;
+                Assert.AreEqual(FieldHostFrame.FullCell, FieldHostFrame.ActiveCell);
+            }
+            finally
+            {
+                FieldHostFrame.FullRays = false;
+                FieldHostFrame.SparseRays = FieldHostFrame.SparseRaysDefault;
+            }
+            Assert.AreEqual(FieldHostFrame.SparseCell, FieldHostFrame.ActiveCell, "D-GF-80: the product's cell 4");
+            // the cause split's switches: off = the product's _FsTemporalMotion
+            UnityEngine.Vector4 m = FieldHostRenderer.TemporalMotion(false, false);
+            Assert.AreEqual(FieldHostFrame.MotionWeight, m.y);
+            Assert.AreEqual(FieldHostFrame.MotionPx, m.z);
+            Assert.AreEqual(0f, m.w);
+            Assert.AreEqual(0f, FieldHostRenderer.TemporalMotion(true, false).y, "motion weight off: wNew = NewWeight");
+            Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, true).w, "clamp off");
+            Assert.AreEqual(0f, m.x, "the cell 3 compare switch: the 3 x 3 min / max box");
+            Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, false, true).x, "V1b: the variance clip");
+            // D-GF-80 (OWNER): V1b is the product's clip with cell 4
+            Assert.IsTrue(FieldHostRenderer.ReconVarianceClip, "V1b on by default");
+            Assert.AreEqual(1f, FieldHostRenderer.TemporalMotion(false, false, FieldHostRenderer.ReconVarianceClipDefault).x);
+        }
+
+        // D-GF-71 (SAV1-METRIC-CHECK F7): a projection whose P22 rounded to -1 (far / near beyond float, the player's 1e7 / 0.5) gives a
+        // finite far plane, so the composite's depth decode stays finite; an ordinary projection is unchanged
+        [TestMethod]
+        public void AFarPlaneBeyondFloatStaysFinite()
+        {
+            float near, far;
+            DepthPlanes.FromProjection(-1f, -1f, out near, out far);
+            Assert.IsFalse(float.IsInfinity(far) || float.IsNaN(far), "far " + far);
+            Assert.AreEqual(0.5f, near, 1e-6f);
+            double n = 0.5, f = 1e6;
+            DepthPlanes.FromProjection((float)(-(f + n) / (f - n)), (float)(-2.0 * f * n / (f - n)), out near, out far);
+            Assert.AreEqual(n, near, 1e-3);
+            // the float P22 carries the far plane to ~5 % at f / n 2e6 (the effective plane the GPU decodes with, by design)
+            Assert.AreEqual(f, far, 0.1 * f);
+        }
+
+        // SAV-1 item 0 (a): the sidecar's numeric rows (object "numbers"): every metric once with its last value, NaN as null
+        [TestMethod]
+        public void TheSidecarCarriesTheNumericRows()
+        {
+            var rows = new List<KeyValuePair<string, double>>
+            {
+                new KeyValuePair<string, double>("S0.cell.x.seg.march_ms", 10.5),
+                new KeyValuePair<string, double>("S0.cell.x.fps", 50.25),
+                new KeyValuePair<string, double>("S0.cell.x.seg.march_ms", 9.75),
+                new KeyValuePair<string, double>("S0.cell.x.work.cloudy_per_px", double.NaN),
+            };
+            var json = new ReDefinition.Atmospheres.ReconJson().BeginObject();
+            ReDefinition.Atmospheres.S0Probe.NumberRows(json, rows);
+            string s = json.EndObject().ToString();
+            Assert.AreEqual("{\"numbers\":{\"S0.cell.x.fps\":50.25,\"S0.cell.x.seg.march_ms\":9.75,\"S0.cell.x.work.cloudy_per_px\":null}}", s);
         }
 
         // gf-pkg-5 item 3: the GPU byte count of the leak row (FieldHostRenderer.LevelBytes): a 2D texture with its mips, an array keeps its

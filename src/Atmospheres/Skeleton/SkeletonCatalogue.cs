@@ -24,11 +24,17 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double RadiusM;
         // cyclones: index into SkeletonSnapshot.Templates
         internal int Template = -1;
+        // frontal parents: the generation's draw hash and the cut-off flag (SkeletonCatalogue.ParentTemplateAt rebuilds the template at any UT)
+        internal ulong DrawHash;
+        internal bool HeadOnly;
         internal TropicalCycloneState Tc;
         // MCS / squall line: ellipse axis (rad from east), aspect, strength, radius (m), the steering's east sign (motion)
         internal double AxisRad, Aspect, Strength, McsRadiusM, MotionEast;
         // anticyclones: pressure (Pa, reference), semi-axes (body m)
         internal double PressurePa, AxisEastM, AxisNorthM;
+        // migratory highs: the share of the high's own subsidence the warm-conveyor mask removed, returned inside its ellipse (R_h,
+        // Skeleton.Renormalise, GEN-1 item 1); 0 for every other system
+        internal double RenormR;
     }
 
     // THE CATALOGUE AT ONE UT (immutable once built).
@@ -42,6 +48,9 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal double[] WComp;
         // the cell coefficients the fold guard raised to its bound in this snapshot (Skeleton.Balance; 0 in every measured snapshot, P20)
         internal int WCompClamped;
+        // the subtropical subsidence's renormalisation per meridional cell (R_j, Skeleton.Renormalise, GEN-1 item 1): the mid / high levels'
+        // sub x (1 - M_s) x (1 + sum_j phi_j R_j) keeps each cell's sub integral; null = no renormalisation
+        internal double[] SubR;
 
         // cyclones (LC1/LC2 parents, secondary waves, polar lows) of a hemisphere whose window exceeds minWindow (P2 T6 count)
         internal int Cyclones(int hs, double minWindow)
@@ -232,14 +241,23 @@ namespace ReDefinition.Atmospheres.Skeleton
             bk = T.FrontContrastK * (0.8 + 0.5 * Hash.Draw(hg, 5));
         }
 
-        // the clip latitude: fronts fade equatorward of the subtropical edge minus 15 deg [OLD Generator.cs:378]
-        private double ClipLat { get { return T.SubtropicalLatDeg * SkeletonUnits.Deg - 0.2618; } }
+        // the clip latitude: fronts fade over CycloneTemplates.ClipFade (10 deg) equatorward of the subtropical-high latitude phi_H (GEN-1
+        // item 4, GENERATOR-DESIGN rev 3 5.4 C: the fade [phi_H - 10, phi_H] removes the 8-15 deg front tails; before it the fixed
+        // SubtropicalLatDeg - 15 with a 15-deg fade [OLD Generator.cs:378]). phi_H is the seasonal one of PhiH (packed per template).
+        private double ClipLat(int hs, double ut) { return PhiH(hs, ut); }
+
+        // phi_H, the one definition the front clip and the secondary-wave gate share: |Belts.HighLatitude| of hemisphere hs at ut (rad,
+        // positive; seasonal on a tilted body, SubtropicalLatDeg at obliquity 0)
+        private double PhiH(int hs, double ut) { return hs * Belts.HighLatitude(Body, hs, Body.DeclinationLag(ut)); }
+
+        // the tropical cyclone's extratropical fade width poleward of phi_H (deg) [CLAUDE: the old fixed 30-40 deg fade's width]
+        internal const double TcFadeDeg = 10.0;
 
         private CycloneTemplate ParentTemplate(CycloneDraw c, int hs, double lat, double lon, double u, double ut)
         {
             double amp, pAmp, bk;
             ParentAmplitudes(c, hs, ut, out amp, out pAmp, out bk);
-            return CycloneTemplates.Build(hs, lat, lon, c.Scale, u, LifeWindow(u), c.Hg, 21, amp, pAmp, bk, ClipLat, c.HeadOnly, c.ShapiroKeyser, a, Body.MinWidthM, T);
+            return CycloneTemplates.Build(hs, lat, lon, c.Scale, u, LifeWindow(u), c.Hg, 21, amp, pAmp, bk, ClipLat(hs, ut), c.HeadOnly, c.ShapiroKeyser, a, Body.MinWidthM, T);
         }
 
         private void AddCyclones(SkeletonSnapshot snap, List<CycloneTemplate> templates, double ut)
@@ -268,7 +286,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                     {
                         Kind = c.ShapiroKeyser ? SystemKind.CycloneShapiroKeyser : SystemKind.CycloneNorwegian, Id = pid, ParentId = 0, Hs = hs, Entity = pe, Tracked = true,
                         Position = pp, LatRad = plat, LonRad = plon, Age = u, Window = LifeWindow(u), Stage = pt.StageName, RadiusM = c.Scale,
-                        Template = templates.Count,
+                        Template = templates.Count, DrawHash = c.Hg, HeadOnly = c.HeadOnly,
                     };
                     templates.Add(pt);
                     snap.Systems.Add(ps);
@@ -283,6 +301,64 @@ namespace ReDefinition.Atmospheres.Skeleton
             }
         }
 
+        // GEN-1 item 4 (GENERATOR-DESIGN rev 3, 5.7 with check R5; D-P21D-6 / D-BODY-1: body-generic, from the parent's own triple point
+        // and the body's own subtropical-high latitude). Polar lows (Ninomiya 1989 [S], Yanase et al. 2016 [V abstract]): 500-1 000 km
+        // reference-equivalent poleward of T (4.5-9 deg on every body by the angle rule), then along -e_c onto the cold side of the cold
+        // front's extension (n <= -2 Wc, the ColdSector onset); water >= 0.9 at the birth point, otherwise none. Scale >= 200 km
+        // reference-equivalent (Rasmussen and Turner 2003 [S]).
+        internal const double PolarLowOffsetMinE = 500000.0, PolarLowOffsetSpanE = 500000.0;
+        internal const double PolarLowSideWc = 2.0, PolarLowWater = 0.9, PolarLowMinScaleE = 200000.0;
+        // the step onto the cold side lands 0.02 Wc beyond the gate, so the frame round trip cannot put it back on the gate
+        private const double PolarLowSideMarginWc = 0.02;
+
+        // The child's birth point in the parent's frame at the child's birth UT tb; false = no child (a gate failed). Polar lows: the rule
+        // above. Secondary waves: on the cold-front band at (0.3-0.5) Lc from T (before GEN-1 item 4: 0.7-0.9), born only poleward of the
+        // subtropical-high latitude phi_H at tb (PhiH; [CLAUDE], the body-generic form of 30 deg). The wave sits on the band's straight
+        // tangent at T (n_raw = 0), not on the curved band (n = 0 lies Kappa x along^2 toward the warm side, up to ~0.6 Wc at 0.5 Lc).
+        // Both rules use the parent's own template at tb, before ChainFamily bends its band (ChainTo changes Kappa and Lc in the
+        // snapshot), so "n <= -2 Wc" holds in the parent's own frame; kept so for determinism.
+        private bool ChildBirthPoint(in CycloneTemplate pt, ulong hg, int hs, double tb, bool polar, out double clat, out double clon)
+        {
+            if (polar)
+            {
+                double d = Body.BodyLength(PolarLowOffsetMinE + PolarLowOffsetSpanE * Hash.Draw(hg, 38)) / a;
+                double lat0 = DMath.Clamp(pt.LatT + hs * d, -88.0 * SkeletonUnits.Deg, 88.0 * SkeletonUnits.Deg);
+                double px, py;
+                CycloneTemplates.LatLonToFrame(pt, lat0, pt.LonT, out px, out py);
+                double n = CycloneTemplates.FrontNormal(pt, px, py);
+                if (n > -PolarLowSideWc * pt.Wc)
+                {
+                    double s = n + (PolarLowSideWc + PolarLowSideMarginWc) * pt.Wc;
+                    px -= s * pt.CosTc;
+                    py += s * pt.SinTc;
+                }
+                CycloneTemplates.FrameToLatLon(pt, px, py, out clat, out clon);
+                return Body.WaterAt(clat, clon) >= PolarLowWater;
+            }
+            double along = (0.3 + 0.2 * Hash.Draw(hg, 53)) * pt.Lc;
+            CycloneTemplates.FrameToLatLon(pt, along * -pt.SinTc, along * -pt.CosTc, out clat, out clon);
+            return hs * clat >= PhiH(hs, tb);
+        }
+
+        // THE PARENT'S TEMPLATE AT ANY UT from its listed system (tests: the children's birth rules are checked against it). Null-safe:
+        // false for a system that is not a frontal parent or has no track at ut.
+        internal bool ParentTemplateAt(SkeletonSystem parent, double ut, out CycloneTemplate t)
+        {
+            t = default(CycloneTemplate);
+            if (parent == null || (parent.Kind != SystemKind.CycloneNorwegian && parent.Kind != SystemKind.CycloneShapiroKeyser)) return false;
+            WeatherEntity pe = parent.Entity;
+            var c = new CycloneDraw
+            {
+                Life = pe.LifeSeconds, Tb = pe.BirthUt, Hg = parent.DrawHash, Scale = pe.RadiusM, HeadOnly = parent.HeadOnly,
+                ShapiroKeyser = parent.Kind == SystemKind.CycloneShapiroKeyser,
+            };
+            Vec3d p;
+            double lat, lon;
+            if (!Place(pe, ut, out p, out lat, out lon)) return false;
+            t = ParentTemplate(c, parent.Hs, lat, lon, (ut - c.Tb) / c.Life, ut);
+            return true;
+        }
+
         private void AddChild(SkeletonSnapshot snap, List<CycloneTemplate> templates, CycloneDraw c, int hs, WeatherEntity pe, long pid, double ut,
             double u, bool polar)
         {
@@ -295,26 +371,14 @@ namespace ReDefinition.Atmospheres.Skeleton
             double blat, blon;
             if (!Place(pe, tb, out bp, out blat, out blon)) return;
             CycloneTemplate parentAtBirth = ParentTemplate(c, hs, blat, blon, birthAge, tb);
-            double fx, fy;
-            if (polar)
-            {
-                double along = 0.3 * parentAtBirth.Lc, nn = -(4.0 + 4.0 * Hash.Draw(c.Hg, 38)) * parentAtBirth.Wc;
-                fx = along * -parentAtBirth.SinTc + nn * parentAtBirth.CosTc;
-                fy = along * -parentAtBirth.CosTc + nn * -parentAtBirth.SinTc;
-            }
-            else
-            {
-                double along = (0.7 + 0.2 * Hash.Draw(c.Hg, 53)) * parentAtBirth.Lc;
-                fx = along * -parentAtBirth.SinTc;
-                fy = along * -parentAtBirth.CosTc;
-            }
             double clat, clon;
-            CycloneTemplates.FrameToLatLon(parentAtBirth, fx, fy, out clat, out clon);
+            if (!ChildBirthPoint(parentAtBirth, c.Hg, hs, tb, polar, out clat, out clon)) return;
             ulong ch = Hash.Of(c.Hg, polar ? 0xC0AA11 : 0x5EC0DD, 0, 16);
             long cid = IdOf(ch);
             double life = (endAge - birthAge) * c.Life;
+            // polar lows: at least 200 km reference-equivalent (Rasmussen and Turner 2003 [S]: 200-1 000 km; GEN-1 item 4, 5.7)
             double scale = polar
-                ? DMath.Max(c.Scale * (0.25 + 0.15 * Hash.Draw(c.Hg, 39)), 4.0 * Body.MinWidthM)
+                ? DMath.Max(DMath.Max(c.Scale * (0.25 + 0.15 * Hash.Draw(c.Hg, 39)), 4.0 * Body.MinWidthM), Body.BodyLength(PolarLowMinScaleE))
                 : 0.6 * c.Scale;
             var ce = EntityOf(cid, tb, life, clat, clon, scale);
             Vec3d cp;
@@ -336,7 +400,7 @@ namespace ReDefinition.Atmospheres.Skeleton
                 uc = DMath.Clamp((u - 0.4) * 1.2, 0.0, 0.5);
             }
             CycloneTemplate ct = CycloneTemplates.Build(hs, lat, lon, scale, uc, wc, c.Hg, polar ? 41 : 54, (polar ? 0.8 : 0.9) * amp,
-                (polar ? 0.3 : 0.5) * pAmp, (polar ? 0.3 : 0.6) * bk, ClipLat, false, false, a, Body.MinWidthM, T);
+                (polar ? 0.3 : 0.5) * pAmp, (polar ? 0.3 : 0.6) * bk, ClipLat(hs, ut), false, false, a, Body.MinWidthM, T);
             snap.Systems.Add(new SkeletonSystem
             {
                 Kind = polar ? SystemKind.PolarLow : SystemKind.SecondaryWave, Id = cid, ParentId = pid, Hs = hs, Entity = ce, Tracked = true,
@@ -474,10 +538,13 @@ namespace ReDefinition.Atmospheres.Skeleton
                         double lat, lon;
                         if (!Place(e, ut, out p, out lat, out lon)) continue;
                         double v = (ut - t0) / life;
-                        // intensity: the life window, weakened over land and in the extratropics [CLAUDE]
+                        // intensity: the life window, weakened over land and in the extratropics [CLAUDE]: the extratropical fade runs over
+                        // [phi_H, phi_H + 10 deg] of the body's seasonal subtropical-high latitude (generator audit 2026-12-21 #10; before
+                        // it the fixed 30-40 deg, the same on an obliquity-0 body)
                         double la = lat < 0.0 ? -lat : lat;
+                        double phiH = PhiH(hs, ut);
                         double w = DMath.SmoothStep(0.0, 0.3, v) * (1.0 - DMath.SmoothStep(0.7, 1.0, v)) * (0.3 + 0.7 * Body.WaterAt(lat, lon))
-                                   * (1.0 - DMath.SmoothStep(30.0 * SkeletonUnits.Deg, 40.0 * SkeletonUnits.Deg, la));
+                                   * (1.0 - DMath.SmoothStep(phiH, phiH + TcFadeDeg * SkeletonUnits.Deg, la));
                         TropicalCycloneState tc = TropicalCyclones.Build(Body, hs, lat, lon, hk, w);
                         e.RadiusM = tc.ReachM;
                         snap.Systems.Add(new SkeletonSystem
@@ -568,12 +635,15 @@ namespace ReDefinition.Atmospheres.Skeleton
             AddCyclones(snap, templates, ut);
             snap.Templates = templates.ToArray();
             ChainFamily(snap, snap.Templates);
-            // the envelope pairs' constants, the subtropical cut taken at the triple point (D-P18-2)
+            // the envelope pairs' constants, the subtropical cut taken at the triple point (D-P18-2); then each template's own compensation
+            // (GENERATOR-DESIGN 5.1 (C)), on the final band (after ChainFamily) and the final envelope amplitude
+            double zM = T.WHeightRefM(1) / T.TroposphereE, zH = T.WHeightRefM(2) / T.TroposphereE;
             for (int i = 0; i < snap.Templates.Length; i++)
             {
                 double belt, sub;
                 Belts.At(Body, snap.Templates[i].LatT, snap.Templates[i].LonT, ut, out belt, out sub);
                 CycloneTemplates.SetEnvelope(ref snap.Templates[i], sub);
+                CycloneTemplates.SetCompensation(ref snap.Templates[i], T, zM, zH);
             }
             AddSubtropicalHighs(snap, ut);
             AddMigratoryHighs(snap, ut);

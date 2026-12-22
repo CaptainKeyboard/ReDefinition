@@ -20,11 +20,13 @@ repository to what they share.
 Run it from the repository, with KSP 1.12.5 and HarmonyKSP installed:
 
 ```
-dotnet test tests/ReDefinition.Tests
+python tools/dotnet_test.py --filter "FullyQualifiedName~.<TestClass>."
 ```
 
+Always through `tools/dotnet_test.py` (no deploy, Release, categories and KNOWN-RED left out, a hang limit per
+test; without `--filter` the whole suite in shards).
 `DeveloperDocumentationTests` builds and runs `tools/DocLock`, which makes it the slowest test. It is in the
-category Docs, so `dotnet test tests/ReDefinition.Tests --filter "TestCategory!=Docs"` leaves it out.
+category Docs, which the runner leaves out; `--include Docs` takes it in.
 
 - The tests run without the game. KSP's `ConfigNode` and Unity's types come from the game's
   assemblies, which the build copies beside the tests. Types of the test assembly take the place

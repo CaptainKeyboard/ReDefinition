@@ -29,12 +29,14 @@ namespace ReDefinition.Atmospheres
         {
             S0FieldHost.WideBound = state == "wide";
             S0FieldHost.FarLevel = state == "coarse" || state == "coarse_stubs" || state == "coarse_diag" || state == "coarse_fine"
-                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal) || state == "coarse_sparse";
+                                      || state.StartsWith("coarse_t", System.StringComparison.Ordinal) || state == S0Cells.Cell3State;
             FieldHostRenderer.BudgetStubs = state == "stubs" || state == "coarse_stubs";
             FieldHostRenderer.DiagnosticOutputs = state == "coarse_diag" || state == "coarse_fine";
             FieldHostFrame.FineSteps = state == "coarse_fine";
-            // gf-pkg-5 item 4: coarse_sparse = the product (coarse level on) with the lever "fewer rays per frame" (cell 4)
-            FieldHostFrame.SparseRays = state == "coarse_sparse";
+            // D-GF-80: every state runs the product's cell 4 + V1b except coarse_cell3 (the compare switch: cell 3, the 3 x 3 box clamp)
+            bool cell3 = state == S0Cells.Cell3State;
+            FieldHostFrame.SparseRays = !cell3 && FieldHostFrame.SparseRaysDefault;
+            FieldHostRenderer.ReconVarianceClip = !cell3 && FieldHostRenderer.ReconVarianceClipDefault;
         }
 
         // the product's switches (GF-BUGS-1 item 4: the coarse level on)
@@ -45,7 +47,28 @@ namespace ReDefinition.Atmospheres
             FieldHostRenderer.BudgetStubs = false;
             FieldHostRenderer.DiagnosticOutputs = false;
             FieldHostFrame.FineSteps = false;
-            FieldHostFrame.SparseRays = false;
+            FieldHostFrame.SparseRays = FieldHostFrame.SparseRaysDefault;
+            FieldHostRenderer.ReconVarianceClip = FieldHostRenderer.ReconVarianceClipDefault;
+            SetPotIdle(false);
+        }
+
+        // A3 H5 THE CHAIN MIX'S GPU ROWS over windows: the frames with a timed mix (G0GpuSample.ChainMixMs between FieldChainGpu.MixMark's
+        // markers), their median, p95 and max (ms), and the estimate the host books (FieldChainFeed.MixMs at the shown chain's N)
+        private void MixRows(string q, List<G0Window> windows)
+        {
+            var ms = new List<double>();
+            foreach (G0Window w in windows)
+                foreach (G0GpuSample g in w.Gpu)
+                    if (!double.IsNaN(g.ChainMixMs) && g.ChainMixMs >= 0.0)
+                        ms.Add(g.ChainMixMs);
+            ms.Sort();
+            int n = ms.Count;
+            Emit(q + "chain.mix_gpu_frames", n);
+            Emit(q + "chain.mix_gpu_ms_p50", n > 0 ? ms[(n - 1) / 2] : double.NaN);
+            Emit(q + "chain.mix_gpu_ms_p95", n > 0 ? ms[System.Math.Min(n - 1, System.Math.Max(0, (int)System.Math.Ceiling(0.95 * n) - 1))] : double.NaN);
+            Emit(q + "chain.mix_gpu_ms_max", n > 0 ? ms[n - 1] : double.NaN);
+            int cn = S0FieldHost.ShownChainN;
+            Emit(q + "chain.mix_ms_est", cn > 0 ? FieldChainFeed.MixMsEstimate * (cn / 256.0) * (cn / 256.0) : double.NaN);
         }
 
         // D-OPT-1 THE TIME-WARP PASS: the pod on a circular orbit just above the body's own altitude limit of the highest rate (KSP's
@@ -107,6 +130,8 @@ namespace ReDefinition.Atmospheres
                     int idx = System.Math.Min(RateIndex(tw.warpRates, (float)rate), v != null ? tw.GetMaxRateForAltitude(v.altitude, body) : 0);
                     // GF-PKG-4 code check F5: the rate set is the probe's own work (lead mark, cleared once the rate is reached)
                     foreach (ProbeWait w in BeginProbeWork()) yield return w;
+                    // A3 H1: the class changes of this rate's ramp and window (the warp tier's start at the first W among them)
+                    S0FieldHost.ClassWatch.ResetRows();
                     TimeWarp.SetRate(idx, true, false);
                     foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 6.0)) yield return w;
                     MarkProbeWork(false);
@@ -161,6 +186,21 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "warp_tier.stride_s", S0FieldHost.WarpTierStrideS);
                     Emit(q + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
                     Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
+                    // A3 H1 (rev 4 B8): the worst frame after a class change in this rate's ramp and window (Window frames from each
+                    // change; record rows, no bar here: the 50 fps floor is the gate), the tier's staged start (seconds from W named to
+                    // done; its steps in host_tick_start_*.warp_tier*) and the state uploads held for room (A3 H5)
+                    TimeBase.ClassChangeWatch cw = S0FieldHost.ClassWatch;
+                    Emit(q + "class_change.count", cw.Changes);
+                    Emit(q + "class_change.to_w", cw.ChangesToW);
+                    Emit(q + "class_change.frame_ms_max", cw.FrameMaxMs);
+                    Emit(q + "class_change.tick_ms_max", cw.TickMaxMs);
+                    Emit(q + "class_change.to_w_frame_ms_max", cw.ToWFrameMaxMs);
+                    Row(q + "class_change.last", cw.Last ?? "");
+                    Emit(q + "warp_tier.start_s", S0FieldHost.WarpTierStartS);
+                    Emit(q + "warp_tier.uploads_held", S0FieldHost.WarpTierUploadsHeld);
+                    // A3 H5 (rev 4 D.3 / H): the chain mix's GPU time per mixed frame in this window (proxy timestamps; the estimate
+                    // FieldChainFeed.MixMs sizes the chain's reserve and the warp limits and stays until a decision on these numbers)
+                    MixRows(q, list);
                     // GPF-1 Done VRAM row with the tier bound (from 1 000x, class W)
                     VramRows(q);
                     // GF-PKG-3 item 3 (k20b 20261219-035147: every x<rate> and _midblend picture showed only sky): the pictures from the
@@ -277,6 +317,9 @@ namespace ReDefinition.Atmospheres
             // D-GF-28: the drawable cover on the sampled pixels (all / inner ring) and their realised opacity
             double drSum = 0.0, reSum = 0.0, drN = 0.0, innerDr = 0.0, innerRe2 = 0.0, innerN2 = 0.0;
             double innerCu = 0.0, innerDeck = 0.0, innerSum = 0.0, innerTotal = 0.0;
+            // D-GF-92: the inner ring's march lattice (the same frame's) and its texels
+            double innerLattice = double.NaN;
+            int innerLatticeTexels = 0;
             ushort[] chain0 = null;
             int chainN = S0FieldHost.ShownChainN;
             RenderTexture chainTex = S0FieldHost.ShownChainCover;
@@ -306,8 +349,21 @@ namespace ReDefinition.Atmospheres
                 double rPx = System.Math.Tan(ang) / System.Math.Tan(0.5 * cam.fieldOfView * System.Math.PI / 180.0) * 0.5 * cam.pixelHeight * PlanetDiscShare;
                 double sx = rt.width / (double)System.Math.Max(1, cam.pixelWidth), sy = rt.height / (double)System.Math.Max(1, cam.pixelHeight);
                 UnityEngine.Rendering.AsyncGPUReadbackRequest req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt);
+                // D-GF-92: the march's own lattice (ARGBHalf, a = 1 - T; always made, FieldHostRenderer.EnsureTargets) of the same frame, for
+                // the inner ring's realised - lattice (the reconstruction's loss); its own readback, read on its own
+                RenderTexture lat = S0FieldHost.MarchColourLattice;
+                int latCell = FieldHostFrame.ActiveCell;
+                bool latWanted = lat != null && mapCam == null;
+                UnityEngine.Rendering.AsyncGPUReadbackRequest latReq = latWanted ? UnityEngine.Rendering.AsyncGPUReadback.Request(lat) : default(UnityEngine.Rendering.AsyncGPUReadbackRequest);
                 double until = Time.realtimeSinceStartup + 5.0;
-                while (!req.done && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                while ((!req.done || latWanted && !latReq.done) && Time.realtimeSinceStartup < until) yield return ProbeWait.Frames(1);
+                if (latWanted && latReq.done && !latReq.hasError && c.z > 0f)
+                {
+                    Unity.Collections.NativeArray<ushort> ld = latReq.GetData<ushort>();
+                    int lw = lat.width;
+                    innerLattice = InnerLatticeMean(lat.width, lat.height, latCell, sx, sy, c.x, c.y, FieldHostFrame.DiscInnerShare * rPx,
+                        (i, j) => Alpha(ld, lw, i, j), out innerLatticeTexels);
+                }
                 if (req.done && !req.hasError && c.z > 0f)
                 {
                     Unity.Collections.NativeArray<ushort> data = req.GetData<ushort>();
@@ -407,6 +463,12 @@ namespace ReDefinition.Atmospheres
             Emit(q + "planet.inner.deck", innerN2 > 0 ? innerDeck / innerN2 : double.NaN);
             Emit(q + "planet.inner.disjoint_sum", innerN2 > 0 ? innerSum / innerN2 : double.NaN);
             Emit(q + "planet.inner.total_cover", innerN2 > 0 ? innerTotal / innerN2 : double.NaN);
+            // D-GF-92 (D-GF-88 superseded): the V8 bar's reference is the march's own lattice on the inner ring of the same frame (the
+            // reconstruction's loss; the march's correctness against its CPU twin is the weather player's gf-v8c bar); drawable stays a record
+            double innerRealised = innerN > 0 ? innerRe / innerN : double.NaN;
+            Emit(q + "planet.inner.lattice", innerLattice);
+            Emit(q + "planet.inner.lattice_texels", innerLatticeTexels);
+            Emit(q + "planet.inner.realised_minus_lattice_abs", System.Math.Abs(innerRealised - innerLattice));
             // GF-PKG-3 item 1 (diagnosis; states with the march's diagnostic outputs): the march's own lattice samples over the same disc
             // BEFORE the reconstruction (their mean opacity against realised_mean_opacity splits the loss into march and reconstruction),
             // and the march stats of those rays: the share that hit N_max (the remainder integrated in the cap's samples), the mean field
@@ -415,6 +477,25 @@ namespace ReDefinition.Atmospheres
             {
                 foreach (ProbeWait w in LatticeRows(q, cam, body, rt)) yield return w;
             }
+        }
+
+        // D-GF-92 THE INNER RING'S LATTICE MEAN: the mean of alpha(i, j) over the lattice texels (w x h, cell n) whose pixel - the middle of
+        // the texel's n x n block in the accumulation's pixels, (n i + n / 2 + 0.5, n j + n / 2 + 0.5), over (sx, sy) into the camera's - lies
+        // within rIn of (cx, cy) (LatticeRows' mapping; the slot of the last march is within +-n / 2 px); NaN with no texel
+        internal static double InnerLatticeMean(int w, int h, int n, double sx, double sy, double cx, double cy, double rIn, System.Func<int, int, float> alpha,
+            out int texels)
+        {
+            double s = 0.0;
+            texels = 0;
+            for (int j = 0; j < h; j++)
+                for (int i = 0; i < w; i++)
+                {
+                    double dx = (n * i + n / 2 + 0.5) / sx - cx, dy = (n * j + n / 2 + 0.5) / sy - cy;
+                    if (dx * dx + dy * dy > rIn * rIn) continue;
+                    s += alpha(i, j);
+                    texels++;
+                }
+            return texels > 0 ? s / texels : double.NaN;
         }
 
         private IEnumerable<ProbeWait> LatticeRows(string q, Camera cam, CelestialBody body, RenderTexture acc)
@@ -437,13 +518,15 @@ namespace ReDefinition.Atmospheres
                     double sx = acc.width / (double)System.Math.Max(1, cam.pixelWidth), sy = acc.height / (double)System.Math.Max(1, cam.pixelHeight);
                     Unity.Collections.NativeArray<ushort> colour = rc.GetData<ushort>();
                     Unity.Collections.NativeArray<float> stats = rs.GetData<float>();
-                    int n = FieldHostFrame.Cell;
+                    // D-GF-80: the lattice of the cell the targets were drawn with (the product's cell 4, or a compare state's)
+                    int n = FieldHostFrame.ActiveCell;
                     double sa = 0.0, sc = 0.0, sq = 0.0, se = 0.0;
                     for (int j = 0; j < lat.height; j++)
                         for (int i = 0; i < lat.width; i++)
                         {
-                            // the lattice texel's pixel: the middle of its Cell x Cell block (the slot of the last march is within +-1 px)
-                            double dx = (n * i + 1 + 0.5) / sx - c.x, dy = (n * j + 1 + 0.5) / sy - c.y;
+                            // the lattice texel's pixel: the middle of its n x n block (the slot of the last march is within +-n / 2 px: +-2
+                            // at the product's cell 4)
+                            double dx = (n * i + n / 2 + 0.5) / sx - c.x, dy = (n * j + n / 2 + 0.5) / sy - c.y;
                             if (dx * dx + dy * dy > rPx * rPx) continue;
                             sa += Alpha(colour, lat.width, i, j);
                             int k = (j * st.width + i) * 4;
@@ -703,6 +786,17 @@ namespace ReDefinition.Atmospheres
             return Mathf.Min(a, 1f);
         }
 
+        // SAV-1 item 0 (a): the non-field frame ms per pose key (state host_off: our clouds off at the pose), for the unassigned rows
+        private readonly Dictionary<string, double> nonFieldMs = new Dictionary<string, double>();
+        private readonly Dictionary<string, double> nonFieldGpuMs = new Dictionary<string, double>();
+
+        // SAV-1 item 0 (a): the pot-idle probe switch on the host's pot (BackgroundGpuPot.Idle)
+        private static void SetPotIdle(bool on)
+        {
+            ReDefinition.Atmospheres.TimeBase.BackgroundGpuPot pot = S0FieldHost.Pot;
+            if (pot != null) pot.Idle = on;
+        }
+
         private IEnumerable<ProbeWait> SwitchCompare(S0Cell cell, S0View view, string p)
         {
             if (!hostDrawing)
@@ -710,16 +804,43 @@ namespace ReDefinition.Atmospheres
                 Row(p + "state", "skipped: the host never drew (host.build)");
                 yield break;
             }
-            // every state of a compare cell on the plain March kernel (the stubs' MarchStub is a plain march; no lane-compacted frames mix in)
+            string[] states = cell.States ?? new[] { "off" };
+            // SAV-1 item 0 (a): a cell of the non-field state alone keeps our clouds off from its start (no draw to wait for)
+            bool hostOff = states.Length == 1 && states[0] == S0Cells.HostOffState;
+            int frames = cell.WindowFrames > 0 ? cell.WindowFrames : S0Cells.CompareFrames;
+            // SAV-1: per state (frame ms, march ms) for the kill rule
+            var kill = new Dictionary<string, double[]>();
+            // every state of a compare cell on the plain March kernel (the stubs' MarchStub is a plain march; no lane-compacted frames mix in);
+            // SAV-1's cells keep the product's lane setting (KeepLanes: the k20 poses' kernel choice)
             int lanes = FieldHostRenderer.LaneSetting;
             try
             {
-                FieldHostRenderer.LaneSetting = (int)FieldHostRenderer.LaneMode.Off;
+                if (!cell.KeepLanes) FieldHostRenderer.LaneSetting = (int)FieldHostRenderer.LaneMode.Off;
                 ApplyState("off");
-                foreach (ProbeWait w in SwitchClouds(true)) yield return w;
+                foreach (ProbeWait w in SwitchClouds(!hostOff)) yield return w;
                 if (view != null)
                 {
                     foreach (ProbeWait w in PlaceView(view)) yield return w;
+                }
+                else if (cell.FollowPlaceId != null)
+                {
+                    // SAV-1: a GF1 test place with the place cells' view (S0Probe.FollowPlace), waited for its anchor while the field draws
+                    S0Follow.Place place = S0Follow.ById(cell.FollowPlaceId);
+                    Row(p + "place", place.Id + ": lat " + place.LatitudeDeg.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + " lon "
+                                     + place.LongitudeDeg.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + ", pod "
+                                     + S0Follow.ViewAltitudeM.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m, look heading "
+                                     + S0Follow.ViewHeadingDeg.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " pitch "
+                                     + S0Follow.ViewPitchDeg.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " deg");
+                    foreach (ProbeWait w in scenes.Place("sav_" + place.Id, place.LatitudeDeg, place.LongitudeDeg, S0Follow.ViewAltitudeM, false,
+                                 S0Views.CameraDistanceM, -S0Follow.ViewPitchDeg, S0Follow.ViewHeadingDeg)) yield return w;
+                    if (!hostOff)
+                    {
+                        double t0 = Elapsed;
+                        double radius = GameGlobals.HomeBody != null ? GameGlobals.HomeBody.Radius : Sites.StubPlace.HomeRadiusM;
+                        foreach (ProbeWait w in scenes.WaitFor(() => Anchored(place, radius), S0Follow.AnchorWaitSeconds)) yield return w;
+                        Emit(p + "anchored", scenes.Waited);
+                        Emit(p + "anchor_wait_s", Elapsed - t0);
+                    }
                 }
                 else
                 {
@@ -731,21 +852,31 @@ namespace ReDefinition.Atmospheres
                     foreach (ProbeWait w in scenes.Place(cell.Id.Replace('.', '_'), cell.PlaceLat, cell.PlaceLon, cell.PlaceAltM, false, S0Views.CameraDistanceM,
                                  cell.PlacePitchDeg, cell.PlaceHeadingDeg)) yield return w;
                 }
-                MarkDraws();
-                yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
-                foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
-                Emit(p + "host_draws", scenes.Waited);
-                foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
-                Emit(p + "chart_settled", scenes.Waited);
+                if (hostOff)
+                {
+                    yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+                }
+                else
+                {
+                    MarkDraws();
+                    yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
+                    foreach (ProbeWait w in scenes.WaitFor(HostDraws, DrawTimeoutS)) yield return w;
+                    Emit(p + "host_draws", scenes.Waited);
+                    foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
+                    Emit(p + "chart_settled", scenes.Waited);
+                }
                 Row(p + "overcast_force", S0FieldHost.OvercastStatus ?? "");
-                string[] states = cell.States ?? new[] { "off" };
                 foreach (string s in states)
                 {
                     string q = p + s + ".";
-                    ApplyState(s);
+                    bool idle;
+                    string batch = S0Cells.BaseState(s, out idle);
+                    if (!hostOff) ApplyState(batch);
+                    // SAV-1 item 0 (a): the pot idle for this state's window (only the chain's reserve runs)
+                    SetPotIdle(idle);
                     S0FieldHost.ResetNanWanted = true;
                     yield return ProbeWait.Seconds(S0Cells.SwitchSettleSeconds);
-                    if (s.StartsWith("coarse", System.StringComparison.Ordinal))
+                    if (batch.StartsWith("coarse", System.StringComparison.Ordinal))
                     {
                         // GPF-1: the far level is the weather chain (a baked front); the cube's rows (coarse_ready, rim_diff_mean,
                         // coarse_build_s, coarse_lift_m, build_s) are gone with the cube and the feed; the lift max chain's largest lift instead
@@ -754,12 +885,24 @@ namespace ReDefinition.Atmospheres
                         Emit(q + "lift_max_m", S0FieldHost.LiftMaxM);
                     }
                     var list = new List<G0Window>();
-                    foreach (ProbeWait w in SegmentWindow(list, S0Cells.CompareFrames)) yield return w;
+                    foreach (ProbeWait w in SegmentWindow(list, frames)) yield return w;
                     Segments(q, list);
                     BatchSummary frame = Pool(list, x => x.FrameBatches(f => f.FrameMs));
                     Summary(q + "frame", frame);
                     Emit(q + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
-                    FrameTail(q, list);
+                    double potSpent = FrameTail(q, list);
+                    Emit(q + "pot_idle", idle ? 1 : 0);
+                    if (cell.PoseKey != null)
+                    {
+                        double march = SavSplitRows(q, cell.PoseKey, s, list, frame.Mean, potSpent);
+                        kill[s] = new[] { frame.Mean, march };
+                        if (cell.WorkRows)
+                        {
+                            lastWork = null;
+                            foreach (ProbeWait w in WorkRows(q)) yield return w;
+                            BandRows(q, lastWork, march);
+                        }
+                    }
                     // GF-BUGS-1 item 3: the whole planet's realised cover against the generator's at V8
                     if (cell.Id.StartsWith("gf3.v8", System.StringComparison.Ordinal))
                     {
@@ -774,12 +917,88 @@ namespace ReDefinition.Atmospheres
                         foreach (ProbeWait w in Picture(p, s)) yield return w;
                     }
                 }
+                if (cell.PoseKey != null && !hostOff) KillRows(p, kill);
             }
             finally
             {
                 RestoreDefaults();
                 FieldHostRenderer.LaneSetting = lanes;
             }
+        }
+
+        // SAV-1 item 0 (a) THE SEGMENT SPLIT of a state's window: the field's segments' sum, the gaps inside the span from the first marker to
+        // the last (seg.total - sum), h = 20 - frame - 0.05 (and with the pot's estimated spend taken off: rev 4 p95_base's way), and with the
+        // pose's non-field frame (state host_off, earlier in the start) the UNASSIGNED ms = frame - non-field - seg.total (outside the field's
+        // span) and frame - non-field - sum. A host_off state records the non-field frame. Returns the march's mean ms (NaN when host off).
+        private double SavSplitRows(string q, string key, string state, List<G0Window> list, double frameMs, double potSpentMs)
+        {
+            // D-GF-68 (sav0 20261221-071553: unassigned_ms -0.44 .. -0.59): the host-off frame (7.1-7.8 ms, ~130 fps) is a wall-clock frame
+            // not bound by the GPU, so it overstates the non-field GPU work; the GPU-only split compares the proxy's frame GPU span (on and off)
+            // with the field's segments, beside the main thread's ms of both
+            double gpuSpan = Pool(list, w => w.GpuBatches(g => g.SpanMs)).Mean, mainMs = Pool(list, w => w.FrameBatches(f => f.MainMs)).Mean;
+            Emit(q + "gpu_span_ms", gpuSpan);
+            Emit(q + "main_ms", mainMs);
+            if (state == S0Cells.HostOffState)
+            {
+                nonFieldMs[key] = frameMs;
+                nonFieldGpuMs[key] = gpuSpan;
+                Emit(q + "nonfield_frame_ms", frameMs);
+                Emit(q + "nonfield_gpu_span_ms", gpuSpan);
+                return double.NaN;
+            }
+            double sum = 0.0, march = double.NaN;
+            for (int k = 1; k < FieldHostRenderer.SegmentNames.Length; k++)
+            {
+                int kk = k;
+                double m = Pool(list, w => w.SegmentBatches(kk)).Mean;
+                if (!double.IsNaN(m)) sum += m;
+                if (k == FieldHostRenderer.SegMarch) march = m;
+            }
+            double span = Pool(list, w => w.SegmentSpanBatches()).Mean;
+            Emit(q + "seg.sum_ms", sum);
+            Emit(q + "seg.gaps_ms", span - sum);
+            Emit(q + "h_ms", S0Cells.HeadroomMs(frameMs));
+            Emit(q + "h_without_pot_ms", S0Cells.HeadroomMs(frameMs - (double.IsNaN(potSpentMs) ? 0.0 : potSpentMs)));
+            double nonField;
+            bool known = nonFieldMs.TryGetValue(key, out nonField);
+            Emit(q + "nonfield_frame_ms", known ? nonField : double.NaN);
+            Emit(q + "unassigned_ms", known ? frameMs - nonField - span : double.NaN);
+            Emit(q + "unassigned_vs_sum_ms", known ? frameMs - nonField - sum : double.NaN);
+            // D-GF-68: the GPU-only unassigned ms (frame GPU span on - non-field GPU span - the field's segments)
+            double nonFieldGpu;
+            bool knownGpu = nonFieldGpuMs.TryGetValue(key, out nonFieldGpu);
+            Emit(q + "nonfield_gpu_span_ms", knownGpu ? nonFieldGpu : double.NaN);
+            Emit(q + "unassigned_gpu_ms", knownGpu ? gpuSpan - nonFieldGpu - sum : double.NaN);
+            Emit(q + "gpu_span_minus_frame_ms", gpuSpan - frameMs);
+            return march;
+        }
+
+        // SAV-1 item 0 (b) THE BAND SHARE's ms: per d_c band the march ms by its loop-iteration share (FieldWorkRows.BandMarchMs), and the
+        // far bound beyond D = 100 km without and with the clear rays (P41-B / P40-D's upper bound; D-GF-66 (d) builds P41-B only on >= 0.5 ms
+        // SAVED, a share of this bound)
+        private void BandRows(string q, FieldWorkRows rows, double marchMs)
+        {
+            for (int b = 0; b < FieldWorkRows.BandNames.Length; b++)
+                Emit(q + "band." + FieldWorkRows.BandNames[b] + ".march_ms_est", rows != null ? rows.BandMarchMs(b, marchMs) : double.NaN);
+            Emit(q + "band.far_ms_est", rows != null ? rows.FarMarchMs(marchMs, false) : double.NaN);
+            Emit(q + "band.far_with_clear_ms_est", rows != null ? rows.FarMarchMs(marchMs, true) : double.NaN);
+        }
+
+        // SAV-1 THE NET SAVING (D-GF-66 (b) / (f), D-GF-80): the product (cell 4 + V1b, its motion fix included in the measurement) against
+        // the cell 3 compare switch, both with the pot idle: the march and frame saving, h of both, the kill bar KillBudgetMs + FixMs - h3 on
+        // the march saving (a record now), and the merge bar's headroom h_product >= KillBudgetMs (2.67 ms) with the pot idle
+        private void KillRows(string p, Dictionary<string, double[]> kill)
+        {
+            double[] c3, c4;
+            if (!kill.TryGetValue(S0Cells.Cell3State + S0Cells.IdleSuffix, out c3) || !kill.TryGetValue("coarse" + S0Cells.IdleSuffix, out c4)) return;
+            double h3 = S0Cells.HeadroomMs(c3[0]), h4 = S0Cells.HeadroomMs(c4[0]), saving = c3[1] - c4[1], bar = S0Cells.KillBarMs(h3);
+            Emit(p + "kill.march_saving_ms", saving);
+            Emit(p + "kill.frame_saving_ms", c3[0] - c4[0]);
+            Emit(p + "kill.h3_ms", h3);
+            Emit(p + "kill.h_product_ms", h4);
+            Emit(p + "kill.bar_ms", bar);
+            Emit(p + "kill.march_pass", saving >= bar ? 1 : 0);
+            Emit(p + "kill.budget_pass", h4 >= S0Cells.KillBudgetMs ? 1 : 0);
         }
     }
 }

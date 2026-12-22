@@ -24,6 +24,12 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // reads + 2 writes = 48 B, at ~600 GB/s: 0.065 ms at N 256) until the parity scene measures it; taken off the bake's budget
         internal const double MixMsEstimate = 0.065;
 
+        // [CLAUDE] A3 H5: the GPU bandwidth MixMsEstimate assumes (~600 GB/s), for the bake's copies (mips, lift level copies) booked with
+        // their band (FieldChainGpu.NextStepCopyBytes); like the mix an estimate until a GPU timestamp measures it (S0Probe chain.mix_gpu)
+        internal const double GpuBytesPerMs = 6e8;
+
+        internal static double GpuMs(long bytes) { return bytes / GpuBytesPerMs; }
+
         // GPF-1-ITEM1-CHECK F2: the estimate scales with the texels (N^2): ~0.26 ms at N 512
         internal double MixMs { get { double k = Gpu.N / 256.0; return MixMsEstimate * k * k; } }
         // [CLAUDE] frames between a bake's last band and its swap (the lift readback's latency)
@@ -53,7 +59,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             if (stage == null) stage = (s, a, mb) => a();
             Gpu = new FieldChainGpu(compute, n, stage);
             this.radiusM = radiusM;
-            Clock = new FieldChainClock(RebakeTexelShare * (0.5 * Math.PI * radiusM / n) / PatternSpeedMaxMs);
+            // LOAD PATH (D-GF-105): every swap that used to jump fades over the field's fade length
+            Clock = new FieldChainClock(RebakeTexelShare * (0.5 * Math.PI * radiusM / n) / PatternSpeedMaxMs, FieldChainClock.FieldFadeS);
             stage("chain.warm_up", () => Gpu.WarmUp(), 0.0);
         }
 
@@ -85,7 +92,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             frameRealS = Math.Max(0.0, realS);
             budgetMs = budget;
             BakeGameS = FramesPerBake(budget) * frameRealS * rate;
-            if (Clock.Frame(ut, BakeGameS)) Gpu.Reset();
+            if (Clock.Frame(ut, BakeGameS, frameRealS)) Gpu.Reset();
         }
 
         // whether a bake starts now (none in progress or waiting) and its target UT
@@ -115,7 +122,20 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // GF-BUGS-4 check F1: the last Run held a weight-only mix back (the host sizes the chain's reserve from what it needed, not only from
         // what it got: a starved chain would else shrink its own reserve)
         internal bool MixHeldLastRun { get; private set; }
+        // A3 H5: the estimated GPU ms of the bake's copies in the last Run (part of SpentMsLastRun; the host's row sums them)
+        internal double CopyMsLastRun { get; private set; }
         private int mixedSwaps = -1;
+        // LOAD PATH check F2: the fade mixes that ran as named exceptions (the pot had no room for a mix; a row)
+        internal long FadeStepMixes { get; private set; }
+
+        // LOAD PATH check F2: a fade's mix is due regardless of the pot - at its end (w 1), and whenever its weight moved by MaxFrameW since
+        // the last mix (mixedW: the shown pair's weight)
+        internal static bool FadeMixDue(bool fading, double fadeW, double mixedW)
+        {
+            if (!fading) return false;
+            if (fadeW >= 1.0) return true;
+            return !double.IsNaN(mixedW) && fadeW - mixedW >= FieldChainClock.MaxFrameW - 1e-9;
+        }
 
         // The bake's bands within the budget, the swap when the clock allows it, the shown pair's mix. mixAllowed false (D-GF-49: the pot has
         // no room for MixMs): a mix that only moves the weight waits; the first mix after a swap runs anyway (the shown front moves on,
@@ -123,29 +143,57 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal void Run(bool mixAllowed = true)
         {
             SpentMsLastRun = 0.0;
+            CopyMsLastRun = 0.0;
             MixedLastRun = false;
             MixHeldLastRun = false;
             if (Gpu.Baking)
             {
                 int rows = RowsFor(budgetMs), n = DispatchesFor(budgetMs);
+                double room = Math.Max(0.0, budgetMs - MixMs);
                 for (int k = 0; k < n && Gpu.Baking; k++)
                 {
+                    // A3 H5: a band is booked with the copies it records (the mips after the last bake band, a lift level's copy); a further
+                    // band whose dispatch and copies would go beyond the budget less the mix waits for the next frame (the first band runs as
+                    // before: the MinRows exception)
+                    double dispatchMs = Math.Min(rows, Gpu.Size) * (double)Gpu.Size * NsPerTexel * 1e-6;
+                    double copyMs = GpuMs(Gpu.NextStepCopyBytes(rows));
+                    if (k > 0 && SpentMsLastRun + dispatchMs + copyMs > room + 1e-12) break;
                     if (!Gpu.Step(rows)) break;
                     Dispatches++;
-                    LastDispatchMs = Math.Min(rows, Gpu.Size) * (double)Gpu.Size * NsPerTexel * 1e-6;
-                    SpentMsLastRun += LastDispatchMs;
+                    LastDispatchMs = dispatchMs;
+                    SpentMsLastRun += dispatchMs + copyMs;
+                    CopyMsLastRun += copyMs;
                 }
             }
             if (Gpu.Done && Clock.CanSwap(Gpu.BakeUt))
             {
                 bool jump = !Clock.HasFront || Clock.ForceNext;
-                Gpu.Swap(jump);
+                // LOAD PATH: a fade from a shown front rotates the sets (older = the shown newer front, the mix runs from it to the bake);
+                // from clear sky and a plain jump (FadeS 0) the bake is both fronts
+                bool fadeFromFront = jump && Clock.HasFront && Clock.FadeS > 0.0;
+                // check F4: the fade starts from the mix on screen (its copy is the older set; booked as a copy of the swap)
+                if (fadeFromFront)
+                {
+                    double copyMs = GpuMs(Gpu.SwapFromShown());
+                    SpentMsLastRun += copyMs;
+                    CopyMsLastRun += copyMs;
+                }
+                else Gpu.Swap(jump);
                 Clock.Swapped(Gpu.FrontUt, ut);
                 LastSwapLagS = ut - Gpu.FrontUt;
             }
             if (Gpu.Ready)
             {
-                bool required = mixedSwaps != Gpu.Swaps;
+                // the first mix after a swap and the mix at a fade's end are required (the named exceptions: the shown front moves on).
+                // Check F2: where the pot cannot hold a mix every frame (B < MixMs: the lowest pose, the guard) a fade would otherwise show
+                // nothing between its start and its end - a late pop. Its smallest smooth form: a required mix whenever the weight moved by
+                // the clock's own largest step MaxFrameW since the last mix, i.e. 1 / MaxFrameW = 20 mixes per fade, ~one in 3.75 frames at
+                // 50 fps; 20 x MixMs = 5.2 ms over FadeS at N 512 (0.07 ms per frame on the mean, +0.26 ms in a mix frame: the lowest pose
+                // 19.82 + 0.26 = 20.08 ms, below its ordinary p99 20.6 ms in k20 132021, D-FPS-9). Where the pot holds a mix, every frame mixes
+                bool fadeEnd = Clock.Fading && Clock.FadeW >= 1.0;
+                bool fadeDue = FadeMixDue(Clock.Fading, Clock.FadeW, Gpu.MixW);
+                bool required = mixedSwaps != Gpu.Swaps || fadeDue;
+                if (!mixAllowed && fadeDue && mixedSwaps == Gpu.Swaps) FadeStepMixes++;
                 if (!mixAllowed && !required)
                 {
                     MixesHeld++;
@@ -153,12 +201,18 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                     return;
                 }
                 long m0 = Gpu.Mixes;
-                Gpu.Mix(Clock.W, MixStepW());
+                // a fade mixes at every weight it reached (no skip step); its end mixes the newer front exactly
+                Gpu.Mix(Clock.W, Clock.Fading ? 0.0 : MixStepW(), Clock.Fading && Clock.FadeFromClear);
                 if (Gpu.Mixes != m0)
                 {
                     mixedSwaps = Gpu.Swaps;
                     MixedLastRun = true;
                     SpentMsLastRun += MixMs;
+                }
+                if (fadeEnd)
+                {
+                    Clock.EndFade();
+                    Gpu.Collapse();
                 }
             }
         }

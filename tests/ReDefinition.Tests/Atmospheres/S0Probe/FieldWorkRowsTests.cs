@@ -25,7 +25,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
                 bool warp0 = i < 8 && j < 4;
                 float it = warp0 ? (i == 0 && j == 0 ? 10f : 0f) : 4f;
                 steps[k] = 2f; steps[k + 1] = 1f; steps[k + 2] = 3f; steps[k + 3] = it;
-                // stats: J computed, J requested, 1 = the loop ran, w unused (a value that must not be read)
+                // stats: J computed, J requested, 1 = the loop ran, w the ray's d_c (SAV-1: 7 m, the 0-30 km band)
                 stats[k] = 1f; stats[k + 1] = 2f; stats[k + 2] = it > 0f ? 1f : 0f; stats[k + 3] = 7f;
             }
             FieldWorkRows r = FieldWorkRows.Reduce(steps, stats, w, h, n, slot);
@@ -40,6 +40,55 @@ namespace ReDefinition.Tests.Atmospheres.S0Series
             Assert.AreEqual((10.0 + 384.0) / (320.0 + 384.0), r.Lanes32, 1e-12);
             // groups of 64: group 0 = warp 0 + warp 1 (10 + 128) / (64 x 10), group 1 = 256 / 256
             Assert.AreEqual((138.0 + 256.0) / (640.0 + 256.0), r.Lanes64, 1e-12);
+        }
+
+        // SAV-1 item 0 (b) THE BAND SHARE: stats.w carries the ray's d_c (m, MARCH_FAR clear); pixels, iterations and samples split into
+        // 0-30 / 30-100 / 100-300 / > 300 km and clear; the far bound beyond 100 km by the iteration share; a picture without d_c (an older
+        // bundle: w 0) gives no band rows
+        [TestMethod]
+        public void TheBandSplitSortsTheRaysByTheirCloudDistance()
+        {
+            Assert.AreEqual(0, FieldWorkRows.BandOf(29999.0));
+            Assert.AreEqual(1, FieldWorkRows.BandOf(30000.0));
+            Assert.AreEqual(2, FieldWorkRows.BandOf(150000.0));
+            Assert.AreEqual(3, FieldWorkRows.BandOf(300000.0));
+            Assert.AreEqual(FieldWorkRows.ClearBand, FieldWorkRows.BandOf(1e30));
+            Assert.AreEqual(FieldWorkRows.ClearBand, FieldWorkRows.BandOf(double.NaN));
+            // 8 x 8 target, cell 1 (every pixel): 64 rays, a quarter each at 10 km (2 iterations), 50 km (2), 200 km (4), clear (8)
+            int w = 8, h = 8;
+            var steps = new float[4 * w * h];
+            var stats = new float[4 * w * h];
+            float[] dc = { 10000f, 50000f, 200000f, 1e30f };
+            float[] it = { 2f, 2f, 4f, 8f };
+            for (int i = 0; i < w * h; i++)
+            {
+                int q = i % 4;
+                steps[4 * i] = it[q];
+                steps[4 * i + 3] = it[q];
+                stats[4 * i + 2] = 1f;
+                stats[4 * i + 3] = dc[q];
+            }
+            FieldWorkRows r = FieldWorkRows.Reduce(steps, stats, w, h, 1, 0);
+            Assert.IsTrue(r.BandsMeasured);
+            Assert.AreEqual(0.25, r.BandPixelShare(0), 1e-12);
+            Assert.AreEqual(0.0, r.BandPixelShare(3), 1e-12);
+            Assert.AreEqual(2.0 / 16.0, r.BandIterationShare(0), 1e-12);
+            Assert.AreEqual(4.0 / 16.0, r.BandIterationShare(2), 1e-12);
+            Assert.AreEqual(8.0 / 16.0, r.BandIterationShare(FieldWorkRows.ClearBand), 1e-12);
+            Assert.AreEqual(4.0 / 16.0, r.BandSampleShare(2), 1e-12);
+            Assert.AreEqual(2.5, r.BandMarchMs(2, 10.0), 1e-12);
+            Assert.AreEqual(2.5, r.FarMarchMs(10.0, false), 1e-12, "beyond 100 km: the 200 km quarter");
+            Assert.AreEqual(7.5, r.FarMarchMs(10.0, true), 1e-12, "with the clear rays");
+            var rows = new System.Collections.Generic.Dictionary<string, double>();
+            r.Each("p.", (k, v) => rows[k] = v);
+            Assert.AreEqual(1.0, rows["p.work.band.measured"]);
+            Assert.AreEqual(0.5, rows["p.work.band.clear.iter_share"], 1e-12);
+            // no d_c in the picture: no band rows
+            for (int i = 0; i < w * h; i++) stats[4 * i + 3] = 0f;
+            FieldWorkRows old = FieldWorkRows.Reduce(steps, stats, w, h, 1, 0);
+            Assert.IsFalse(old.BandsMeasured);
+            Assert.IsTrue(double.IsNaN(old.BandIterationShare(0)));
+            Assert.IsTrue(double.IsNaN(old.FarMarchMs(10.0, false)));
         }
 
         // S0 P20 L4-2 THE LANE GATE (FieldHostRenderer): the share from the GPU's 64-bit sums (low word, carry word) and the kernel choice:

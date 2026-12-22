@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T13
 {
     // The height variation of the cloud layers (package T13). The acceptance numbers and their sources (written before the build):
     //   LCL: 125 m per K of dew-point spread (Lawrence 2005); the Magnus dew point against Lawrence's (100 - RH) / 5 K rule within his stated 1 K for RH 0.5 to 0.95;

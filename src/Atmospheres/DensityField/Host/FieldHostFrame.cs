@@ -15,7 +15,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     //
     // NOT here (named so the stand-ins are not mistaken for the plan's parts): I12 (P15: RenderUt / WeatherUt / rate classes; the host
     // passes the game's UT as RenderUt's stand-in, FieldScene.SetTime(double)'s role), the map-view / tracking-station camera (scaled space,
-    // MarchCamera.BodyFrameFromScaled; P07 draws in flight only), the footprint mode's Cut ramp and the history reset at a cut (P16 / P15).
+    // MarchCamera.BodyFrameFromScaled; P07 draws in flight only) and the footprint mode's Cut ramp (P16 / P15). The history reset at a
+    // camera cut is CutReset (A1 R2), fed by the game host from the shared frame.
     // THE BODY FRAME FROM THE GAME'S OWN GEOGRAPHY (P07 review B1). Unity's world is LEFT-handed: numerically transform.right =
     // Cross(up, forward), and with KSP's east-positive longitudes the longitude-90 point lies at -Cross(north, lon0). The body frame's
     // axes are therefore taken from the game's three surface points each (X = longitude 0, Y = longitude 90 E, Z = north, orthonormalised
@@ -116,17 +117,27 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // gf-pkg-6 item 3 (weather player field-i1 -fiMotion, a 20 deg/s pan and a 300 m/s flight at 60 fps against each cell's converged
         // still): cell 4 smears under motion, sharpness (opacity gradients, moving / still) flight_20km .82-.88 vs cell 3's .93-.95,
         // low_above .76-.79 vs .93-.95, error +5-26 %; the bar [CLAUDE] (error <= 1.25 x cell 3's and sharpness >= cell 3's - .05) is
-        // missed, so the default stays off
+        // missed, so the default stayed off.
+        // D-GF-80 (OWNER 12-21 "Überall + V1b"; SAV-1, sav0 071553: cell 4 saves 3.0-3.7 ms march in the heavy poses): cell 4 with the V1b
+        // variance clip (FieldHostRenderer.ReconVarianceClip) is THE PRODUCT DEFAULT everywhere; cell 3 (the box clamp) stays a compare
+        // switch (SparseRays off, ReconVarianceClip off: the S0 state coarse_cell3)
         internal const int SparseCell = 4;
         internal static readonly int[] SlotOrder4 = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
-        internal static volatile bool SparseRays;
+        internal const bool SparseRaysDefault = true;
+        internal static volatile bool SparseRays = SparseRaysDefault;
+
+        // SAV-1 item 0 (d) THE MOTION TOOL'S REFERENCE (SAVINGS-DESIGN rev 2 6: R = the pose rendered still with cell 1, every pixel marched
+        // every frame, >= 64 accumulated jittered frames): a player-only switch, over SparseRays; never set in the game
+        internal const int FullCell = 1;
+        internal static volatile bool FullRays;
 
         // the cell of the next frame (the switch read once per frame)
-        internal static int ActiveCell { get { return SparseRays ? SparseCell : Cell; } }
+        internal static int ActiveCell { get { return FullRays ? FullCell : SparseRays ? SparseCell : Cell; } }
 
-        // the slot of frame index i in a cell n (3: SlotOrder, 4: SlotOrder4)
+        // the slot of frame index i in a cell n (1: 0, 3: SlotOrder, 4: SlotOrder4)
         internal static int SlotOf(long i, int n)
         {
+            if (n == FullCell) return 0;
             return n == SparseCell ? SlotOrder4[(int)(i % 16)] : SlotOrder[(int)(i % 9)];
         }
         // FieldScene's temporal weight under motion (_FsTemporalMotion): 0.5 over 0.5 .. 1 px / frame.
@@ -219,6 +230,22 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             prevK = null;
             prevUt = double.NaN;
         }
+
+        // A1 R2 (audit 2026-12-21 renderer #2) THE HISTORY RESET AT A CUT, called before this frame's Step: resetReason is the shared frame's
+        // (ReDefinition.Api.Frame.HistoryResetReason, SharedFrame.ResetReason: CameraCuts' flight-camera target / parent / IVA change, a
+        // mod's RequestHistoryReset, the weather cut; null = none), mapView whether this frame draws through the map camera. A reason, or a
+        // switch between the flight and the map camera (another camera, no cut the flight camera reports), forgets the previous frame, so
+        // this frame's HistoryValid is false. True where it reset.
+        internal bool CutReset(string resetReason, bool mapView)
+        {
+            bool cut = resetReason != null || (mapViewKnown && mapView != lastMapView);
+            lastMapView = mapView;
+            mapViewKnown = true;
+            if (cut) Reset();
+            return cut;
+        }
+
+        private bool lastMapView, mapViewKnown;
 
         // S0 P09 (I11-S replay): the core as the game's stood before the frame with this index. With the pose of the frame before it, that
         // frame is stepped again (its constants are a pure function of the pose and its index), so the next Step's previous camera,
@@ -318,7 +345,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // The next frame: constants, the previous frame's, the slice / slot / jitter of this frame index (FieldScene TimedCell: slice
-        // = i mod STBN slices, slot = SlotOrder[i mod 9], jitter Halton(slice + 1) - 1/2).
+        // = i mod STBN slices, slot = SlotOf(i, cell): D-GF-80 the product's cell 4 SlotOrder4[i mod 16], the cell 3 compare SlotOrder[i mod 9];
+        // jitter Halton(slice + 1) - 1/2).
         internal HostFrame Step(HostPose p)
         {
             var o = new HostFrame();
@@ -624,9 +652,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // GPU's own terms.
     internal static class DepthPlanes
     {
+        // D-GF-71 (SAV1-METRIC-CHECK F7): a far / near ratio beyond float makes P22 exactly -1 (b = 0, far = inf, and the composite's
+        // decode inf / inf = NaN lets no scene depth end a ray); b is held at MinB at least (far <= a / MinB, finite). KSP's flight camera
+        // (b ~ 3e-7) is untouched
+        internal const double MinB = 1e-8;
+
         internal static void FromProjection(float p22, float p23, out float near, out float far)
         {
-            double a = -0.5 * p23, b = 0.5 * (-1.0 - p22);
+            double a = -0.5 * p23, b = Math.Max(MinB, 0.5 * (-1.0 - p22));
             near = (float)(a / (1.0 + b));
             far = (float)(a / b);
         }

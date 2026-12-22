@@ -254,7 +254,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal RenderTexture AccumulatedColour { get; private set; }
         internal RenderTexture AccumulatedDistance { get; private set; }
         // GF-PKG-3 item 1 (diagnosis): the last march's own lattice samples before the reconstruction (colour, a = 1 - T) and, with the
-        // diagnostic outputs on, its stats (d_c, field queries, cap hit, entries); LatticeSize(W) x LatticeSize(H), texel (px - slot) / Cell
+        // diagnostic outputs on, its stats (d_c, field queries, cap hit, entries); LatticeSize(W, n) x LatticeSize(H, n), texel (px - slot) / n
         internal RenderTexture MarchColourLattice { get { return cloud; } }
         internal RenderTexture MarchStatsLattice { get { return diagnosticTargets ? stats : null; } }
         internal RenderTexture MergedDistance { get { return merged; } }
@@ -630,7 +630,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 cs.SetVector("_FsCloudShiftSc", Vector4.zero);
                 cs.SetVector("_FsProbeDir", Vector4.zero);
                 cs.SetVector("_MarchStep2", Vector4.zero);
-                cs.SetVector("_FsTemporalMotion", new Vector4(0f, FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, 0f));
+                cs.SetVector("_FsTemporalMotion", TemporalMotion(false, false));
                 cs.SetVector("_MarchRequery", new Vector4(1f, FieldColumnUnion.RequeryOvershootKappa, 0f, 0f));
             });
             BindLightSteps(s, f);
@@ -1194,7 +1194,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             // S2: the history counts only if the previous render frame drew it into these targets
             bool history = f.HistoryValid && historyWritten && lastDrawnFrame == Time.frameCount - 1;
             SetCloudShift(history ? f.DtUt : 0.0);
-            // z: the lattice layout of the march targets (CLEAN-1; made for FieldHostFrame.Cell); w: the product's outputs only while the
+            // z: the lattice layout of the march targets (CLEAN-1; made for the frame's cell, D-GF-80 the product's cell 4); w: the product's outputs only while the
             // diagnostic outputs are off (CLEAN-1, R28)
             if (f.Cell != targetCell) throw new InvalidOperationException("the march targets' lattice is made for cell " + targetCell + ", not " + f.Cell);
             SetCs("_FsInterleave", new Vector4(f.Cell, f.Slot, 1f, diagnosticTargets ? 0f : 1f));
@@ -1212,7 +1212,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
             }
             LastFadeWeight = fade;
-            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, 0f, fade));
+            SetCs("_FsTemporal", new Vector4(FieldHostFrame.NewWeight, history ? 1f : 0f, ReconPointHistory ? 1f : 0f, fade));
+            // SAV-1 item 0 (d) the cause split's switches (player only; all off = the product's values set at the bind)
+            cs.SetVector("_FsTemporalMotion", TemporalMotion(ReconMotionWeightOff, ReconClampOff, ReconVarianceClip));
             RenderTexture acc = pingPong ? accumB : accumA, accDist = pingPong ? distB : distA;
             RenderTexture hist = pingPong ? accumA : accumB, histDist = pingPong ? distA : distB;
             pingPong = !pingPong;
@@ -1300,6 +1302,21 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static volatile int WorkRequests;
         internal static volatile int WorkResults;
         internal static FieldWorkRows LastWork;
+
+        // SAV-1 item 0 (d) THE RECONSTRUCTION'S CAUSE SPLIT (SAVINGS-DESIGN rev 2 5 item 0 (d); weather player gf-motion only, off in the
+        // game): the history read at a point (_FsTemporal.z, the ghost test's control), the new-sample weight under motion off
+        // (_FsTemporalMotion.y 0: wNew = NewWeight always), the history's box clamp off (_FsTemporalMotion.w 1; new diagnostic)
+        internal static volatile bool ReconPointHistory, ReconMotionWeightOff, ReconClampOff;
+        // SAV-1 V1b (D-GF-69, SAVINGS-DESIGN rev 2 item 1 V1b): the history's variance clip over the 4 x 4 sparse lattice neighbourhood,
+        // gamma rising with motion (FieldMarch.compute FsVarianceClip, _FsTemporalMotion.x 1). D-GF-80: ON by default with cell 4 (the
+        // product); off only in the cell 3 compare state (the 3 x 3 min / max box)
+        internal const bool ReconVarianceClipDefault = true;
+        internal static volatile bool ReconVarianceClip = ReconVarianceClipDefault;
+
+        internal static Vector4 TemporalMotion(bool motionWeightOff, bool clampOff, bool varianceClip = false)
+        {
+            return new Vector4(varianceClip ? 1f : 0f, motionWeightOff ? 0f : FieldHostFrame.MotionWeight, FieldHostFrame.MotionPx, clampOff ? 1f : 0f);
+        }
         private int workServed;
         private int workCell = 1, workSlot;
         private float[] workStepsData, workStatsData;
@@ -1482,16 +1499,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the switch the current targets were made with
         private bool diagnosticTargets;
 
-        // CLEAN-1 (DUPLICATION-AUDIT 4.7) THE LATTICE LAYOUT: each frame marches one pixel of every FieldHostFrame.Cell x Cell block (its slot),
-        // and Accumulate reads the march's targets only at that frame's lattice pixels, so the march colour, stats, step bounds and iterations
-        // hold the lattice alone: LatticeSize(W) x LatticeSize(H) texels (1/9 of the screen), texel (px - slot) / Cell (_FsInterleave.z 1,
-        // FsStore in the march body). The accumulation, distance and flag targets stay full size.
-        internal static int LatticeSize(int screen)
-        {
-            return LatticeSize(screen, FieldHostFrame.Cell);
-        }
-
-        // gf-pkg-5 item 4: the lattice of cell n (FieldHostFrame.ActiveCell; the targets are made for the frame's cell)
+        // CLEAN-1 (DUPLICATION-AUDIT 4.7) THE LATTICE LAYOUT: each frame marches one pixel of every n x n block (its slot; n the frame's cell,
+        // D-GF-80 the product's cell 4, cell 3 the compare switch), and Accumulate reads the march's targets only at that frame's lattice pixels,
+        // so the march colour, stats, step bounds and iterations hold the lattice alone: LatticeSize(W, n) x LatticeSize(H, n) texels (1/16 of
+        // the screen at cell 4), texel (px - slot) / n (_FsInterleave.z 1, FsStore in the march body). The accumulation, distance and flag
+        // targets stay full size. gf-pkg-5 item 4: the targets are made for the frame's cell (FieldHostFrame.ActiveCell)
         internal static int LatticeSize(int screen, int cell)
         {
             return (screen + cell - 1) / cell;

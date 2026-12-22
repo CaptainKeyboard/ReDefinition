@@ -54,6 +54,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         internal static double EstimateMs(double mb) { return StepBaseMs + Math.Max(0.0, mb) * MsPerMb; }
 
+        // A3 H5 (rev 4 B2: every producer in the pot): the ms of a per-frame upload (SetData of a producer's keyframe / state inputs) inside
+        // a step that is booked anyway, at the same measured upload rate (no StepBaseMs: the step's own estimate carries its fixed part)
+        internal static double UploadMs(long bytes) { return Math.Max(0L, bytes) / 1048576.0 * MsPerMb; }
+
         // a step; mb: the bytes it creates or uploads (MB), its estimate
         internal void Add(string name, Action run, double mb = 0.0)
         {
@@ -97,7 +101,10 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // (may be null). Returns the ms spent (0 when nothing ran). A step that throws stops the start there (the exception reaches the
         // caller; the step stays pending). A divisible step's runs feed Costs (fixed + per unit, split check F5) when observe is set (split
         // check rev 2 R5: RunAll's whole-level runs - the player, the capture replay - are no evidence for the game's frame runs).
-        internal double RunFrame(double budgetMs, StartLog log, bool firstAlways = true, bool observe = true)
+        // D-GF-64 (4) measured: a plain step is estimated at its last framed run by name where there is one (UploadCostModel.StepEstimate
+        // measured), in both directions - only under a rebind's floor (the owner's accepted dip; render targets estimated at their bytes would
+        // otherwise each hold a frame of ~0.1 ms work). The uploads keep their R4 rule (never below the static rate).
+        internal double RunFrame(double budgetMs, StartLog log, bool firstAlways = true, bool observe = true, bool measured = false)
         {
             if (Done) return 0.0;
             double t0 = NowMs(), spent = 0.0;
@@ -124,7 +131,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         count = 1;
                     }
                 }
-                else if (!first && spent + it.EstMs > budgetMs) break;
+                else if (!first && spent + Costs.StepEstimate(it.Name, it.EstMs, measured) > budgetMs) break;
                 double s0 = NowMs();
                 if (it.RunUnits != null)
                 {
@@ -139,6 +146,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 double ms = NowMs() - s0;
                 if (it.RunUnits != null && observe) Costs.Observe(it.Group, it.UnitMs, count, ms);
+                else if (it.RunUnits == null && observe) Costs.ObserveStep(it.Name, ms);
                 Progress++;
                 ran = true;
                 if (log != null) log.Record(it.Name, ms);
@@ -154,11 +162,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // One start's frame inside a host tick shared by several starts (S0FieldHost.RunStart): the tick's first start always moves on, a
         // further one runs only within the budget (GF-BUGS-4 check F8). GF-BUGS-4 split check F1: whether this start ran is judged by
         // Progress, which moves inside a divisible step too (Next did not, so a further start took its first step regardless of the budget).
-        internal static double RunInTick(StagedStart s, double budgetMs, StartLog log, ref bool startRanThisTick)
+        internal static double RunInTick(StagedStart s, double budgetMs, StartLog log, ref bool startRanThisTick, bool measured = false)
         {
             if (startRanThisTick && budgetMs <= 0.0) return 0.0;
             long before = s.Progress;
-            double spent = s.RunFrame(budgetMs, log, !startRanThisTick);
+            double spent = s.RunFrame(budgetMs, log, !startRanThisTick, true, measured);
             if (s.Progress != before) startRanThisTick = true;
             return spent;
         }
@@ -240,6 +248,117 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             Fit q;
             return fits.TryGetValue(group, out q) ? q.Runs : 0;
+        }
+
+        // D-GF-64 (4) A PLAIN STEP'S MEASURED MS by its full name (main thread): its last framed run. A later start's same step (a rebind
+        // after the first load) is estimated at max(static estimate, that run), so a step whose static estimate is far below its cost
+        // (renderer.uniforms 3.7 ms at 0.05, k20b 035855) runs alone instead of on top of other steps. measured (only under a rebind's floor,
+        // StagedStart.RunFrame): the run itself, at least StepBaseMs, also below the static estimate (a render target estimated at its 16 MB
+        // ran in ~0.1 ms). Without a run the static estimate
+        private readonly Dictionary<string, double> stepMs = new Dictionary<string, double>();
+
+        internal double StepEstimate(string name, double est0, bool measured = false)
+        {
+            double m;
+            if (name == null || !stepMs.TryGetValue(name, out m)) return est0;
+            return measured ? Math.Max(StagedStart.StepBaseMs, m) : Math.Max(est0, m);
+        }
+
+        internal void ObserveStep(string name, double ms)
+        {
+            if (name == null || double.IsNaN(ms) || ms < 0.0) return;
+            stepMs[name] = ms;
+        }
+    }
+
+    // D-GF-64 (4) THE REBIND'S START FLOOR (owner "Kurzer Einbruch ok"; engine-free). After a trip away (S0BodyBinding rebind) the staged
+    // starts in a heavy view (h ~0.13 ms) took ~12 s with no clouds. From the rebind (Begin) until its last start ends (End) the host's
+    // starts may take at least FloorMs per frame regardless of the view's headroom (BackgroundGpuPot.StartBudgetMs(floorMs)): a frame is
+    // then at most base + FloorMs by the estimates (the producers get nothing in it), except a frame holding one indivisible step whose own
+    // cost stands above FloorMs (the renderer's creation, the generator's cell tables, the terrain's bind: alone in their frame as before).
+    // Not in a body's first load (its 45 fps / 3 s allowance, StartFirstLoad, stays as it is), and at most MaxFloorS real seconds after the
+    // first floored start frame (a start that stalls does not hold the dip). Rows: the last rebind's start seconds, total seconds, start
+    // frames, the longest start frame, the frames above the floor, the frames that used the floor (S0Probe host_rebind_*).
+    internal sealed class RebindStartFloor
+    {
+        // [CLAUDE] F from the k20b rows (035855, first load at Kerbin; GfRebindStartFloorTests' model of its steps): a rebind to another body
+        // (cache hits billow, STBN, light volumes) is ~75 ms of estimated divisible work (footprint field 715 pieces, modulation, map,
+        // ceiling, terrain chain at the static 0.0625 ms per piece; ~420 generator steps at their measured runs) plus 5 lone steps above F
+        // (the renderer's creation 19.8 ms, the uniforms 3.7, the generator's constructor 7.3, its cell tables 53.6, the terrain bind 17.5).
+        // F 3 ms: 34 frames, 0.79-0.85 s at h 2 / 0.5 / 0.13 ms (today 1.4 / 4.0 / 23.1 s), every other frame <= base + 3 ms (43.8 fps at
+        // the heaviest view, the first load's allowance is 45 fps); F 4 ms: 28 frames, 0.73 s at 42 fps - the smaller dip kept, the margin
+        // to ~1 s covers the game's gaps between the starts (the generator's prep, the terrain build on workers). MaxFloorS: ~3.5 x the
+        // model's time. OverToleranceMs: a step's jitter and the upload cost model's learning lag over F
+        internal const double FloorMs = 3.0, MaxFloorS = 3.0, OverToleranceMs = 0.5;
+
+        private bool open, firstLoadSeen;
+        private double openedS, firstStartS = double.NaN, lastTickS;
+
+        internal bool Open { get { return open; } }
+
+        // the last completed rebind's rows (NaN before one)
+        internal double StartS { get; private set; } = double.NaN;
+        internal double TotalS { get; private set; } = double.NaN;
+        internal int StartFrames { get; private set; }
+        internal double StartFrameMaxMs { get; private set; }
+        internal int FramesAboveFloor { get; private set; }
+        internal int FloorUsedFrames { get; private set; }
+        internal int Completed { get; private set; }
+
+        // the rebind being run (the rows of the one in progress)
+        private int frames, aboveFloor, floorUsed;
+        private double frameMax;
+
+        // a rebind starts now (nowS: real seconds)
+        internal void Begin(double nowS)
+        {
+            open = true;
+            firstLoadSeen = false;
+            openedS = nowS;
+            firstStartS = double.NaN;
+            frames = aboveFloor = floorUsed = 0;
+            frameMax = 0.0;
+        }
+
+        // the host is switched off or failed: the floor ends without rows
+        internal void Abandon() { open = false; }
+
+        // this tick's floor for the starts (ms; 0: none): open, not in a first load, within MaxFloorS of the first floored start frame
+        // GF-REBIND check F2: a first load seen in this rebind (a body never loaded this session) keeps the floor off for the rest of it, so
+        // no floored frame follows the end of its 3 s allowance
+        internal double FloorFor(double nowS, bool firstLoad)
+        {
+            if (open && firstLoad) firstLoadSeen = true;
+            if (!open || firstLoadSeen) return 0.0;
+            if (!double.IsNaN(firstStartS) && nowS - firstStartS > MaxFloorS) return 0.0;
+            return FloorMs;
+        }
+
+        // a host tick's start ms (all starts and their outside work, BackgroundGpuPot.StartSpent) against the frame's headroom before them;
+        // floorMs: the floor the tick's starts had (FloorFor; 0 none)
+        internal void Tick(double startMs, double headroomMs, double floorMs, double nowS)
+        {
+            if (!open || !(startMs > 0.0)) return;
+            if (double.IsNaN(firstStartS)) firstStartS = nowS;
+            lastTickS = nowS;
+            frames++;
+            frameMax = Math.Max(frameMax, startMs);
+            if (floorMs > headroomMs && startMs > headroomMs + 1e-9) floorUsed++;
+            if (startMs > FloorMs + OverToleranceMs) aboveFloor++;
+        }
+
+        // the rebind's last start ended in the tick at nowS (its end): the rows
+        internal void End(double nowS)
+        {
+            if (!open) return;
+            open = false;
+            StartS = double.IsNaN(firstStartS) ? 0.0 : Math.Max(nowS, lastTickS) - firstStartS;
+            TotalS = nowS - openedS;
+            StartFrames = frames;
+            StartFrameMaxMs = frameMax;
+            FramesAboveFloor = aboveFloor;
+            FloorUsedFrames = floorUsed;
+            Completed++;
         }
     }
 

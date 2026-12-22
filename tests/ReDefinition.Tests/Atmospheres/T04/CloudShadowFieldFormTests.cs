@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T04
 {
     // Master plan 47.U stage 1: the CPU twin of the cloud shadow (CloudShadowShapeNoise) places the clouds of a type with a form by the cloud field, as the shaders do
     // (CloudCells.cginc FieldCloud, the cloud shadow shader's LayerExtinction): the field's read, then the body on the bulge noise's rank. The shader side is judged by the weather

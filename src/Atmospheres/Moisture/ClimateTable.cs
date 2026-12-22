@@ -86,11 +86,29 @@ namespace ReDefinition.Atmospheres.Moisture
         // (with HRW01's mean tau on every upper layer the emulated lidar sees no low cloud under any upper cloud; fitting it forced a total of
         // 0.99 at 40-70 deg). Derivation run 2026-12-15 (p21c/cal_derivation_r7.txt, the script at 01d30cbe with B <= 1.30 low and B <= 1.00
         // mid / high): largest residual 0.028 (14 iterations); the mid and high bounds 1.00 are active at 0-10 deg.
+        // RE-DERIVED 2026-12-21 for GEN-1 item 3 (GENERATOR-DESIGN rev 3 5.3 order: the east-basin dSST, the saturating Cu law and ClosureA
+        // 17.16 in place; the same script, sample and bounds; the traced RH cached per key, genlook/gen1-low/cal/cal_derivation_gen1.txt):
+        // total = GOCCP in every band (judged against the D-P21C-4 DONE criterion +-0.1 per band), largest residual 0.049 (the high class
+        // at 0-10 deg, B at its bound 1.00, and at 80-90); the low threshold at 10-20 deg falls to 0.378 (was 0.828): the saturated Cu no
+        // longer fills the trade band, the fit raises the low closure's fraction there.
+        // RE-FITTED 2026-12-21 for D-GF-64 (3) "Kalibrierung glaetten" (amends D-P21C-4): the nodes are read through the MONOTONE latitude
+        // curve (CoverBMonotone) per texel, and fitted as one curve per class with a first-difference smoothness penalty lambda 0.01 on
+        // neighbouring nodes; the LOW class to GOCCP's total within the tolerance 0.05 (half the DONE criterion +-0.1), mid and high exactly
+        // (P21C_CAL_START=derived P21C_CAL_SMOOTH=0.01 P21C_CAL_LOW_TOL=0.05 P21C_CAL_TOL=0; the same sample, cache genlook/gen1-low/cal/rh;
+        // log cal/cal_monotone_lowtol005_l0.01.txt, converged after 25 iterations). Total vs GOCCP per band 0-90: +0.025 -0.051 -0.015
+        // +0.003 +0.024 +0.003 -0.002 +0.013 +0.001 (largest 0.051). The low step 0-10 -> 10-20 deg is gone (0.626 / 0.635, was 0.760 /
+        // 0.378, whose fit without the penalty through this curve went to 0.892 / 0.341); mid keeps 0.946 -> 0.661 (its GOCCP shape).
+        // RE-FITTED 2026-12-21 on joint1 after GEN-1 item 1 levers (E') + (F) (GEN1-ITEM1-KINEMATIC 8 step 1: N1c moved). N1c with the
+        // previous table on the merged tree: total vs GOCCP +0.081 -0.118 +0.003 +0.104 +0.069 -0.037 -0.118 -0.079 -0.031 (three bands
+        // over +-0.1; (F)'s high-level floor lifts the 30-50 deg lidar high to 0.51 / 0.53 against 0.33 / 0.35). The same recipe and sample
+        // (P21C_CAL_START=derived = the previous table, P21C_CAL_SMOOTH=0.01 P21C_CAL_LOW_TOL=0.05 P21C_CAL_TOL=0 P21C_CAL_MAXITER=40; new
+        // cache genlook/joint1-refit/cal/rh; log cal/coverb_refit.txt, converged at a node change 0.0016): total vs GOCCP +0.060 -0.058
+        // -0.014 -0.014 +0.008 -0.012 -0.026 -0.016 -0.025 (largest 0.060); high 0-10 deg at its bound 1.00 (+0.126 lidar high there).
         internal static readonly double[] CoverBDerived =
         {
-            0.9395, 0.8283, 0.8110, 0.7695, 0.8710, 0.7881, 0.7315, 0.7415, 0.6408,
-            1.0000, 0.6432, 0.3000, 0.3122, 0.5430, 0.6094, 0.6774, 0.6251, 0.5088,
-            1.0000, 0.5459, 0.3402, 0.5089, 0.7001, 0.8378, 0.9566, 0.7389, 0.3000,
+            0.8188, 0.6231, 0.6947, 0.8204, 0.8644, 0.7899, 0.7085, 0.7161, 0.6353,
+            0.9638, 0.5951, 0.3256, 0.4154, 0.5950, 0.4015, 0.3719, 0.5487, 0.5290,
+            1.0000, 0.4422, 0.3691, 0.7546, 0.9408, 0.8079, 0.9461, 0.5616, 0.3000,
         };
 
         // THE DEEP TRIGGER'S UNRESOLVED SPREAD (P21D, D-P21D-1..3; RegimeDiagnosis.DeepDrive), rows [row x Bands + band]: 0 Oh (class offset of
@@ -294,12 +312,46 @@ namespace ReDefinition.Atmospheres.Moisture
             return Bands4(ZiOceanM, ZiLandM, 0, BandWeights(latRad), water);
         }
 
-        // the calibrated cover threshold B of height class cls (0 low, 1 mid, 2 high) at a latitude
-        internal double CoverB(double latRad, int cls)
+        // the calibrated cover threshold B of height class cls (0 low, 1 mid, 2 high) at a latitude: MONOTONE in latitude between the band
+        // nodes (D-GF-64 (3), amends D-P21C-4; CoverBMonotone)
+        internal double CoverB(double latRad, int cls) { return CoverBMonotone(coverB, cls * Bands, latRad); }
+
+        // THE COVER THRESHOLD'S LATITUDE CURVE (D-GF-64 (3) "Kalibrierung glätten"): a MONOTONE C1 cubic Hermite through the band nodes at
+        // the band centres (5, 15, ..., 85 deg), the nodes mirrored at the equator and the pole like BandWeights (zero slope there), tangents
+        // the harmonic mean of the neighbouring secants (Fritsch and Butland 1984, SIAM J. Sci. Stat. Comput. 5, 300-304; 0 where the secants
+        // differ in sign or one is 0, which keeps |m| <= 2 min|secant| inside the Fritsch-Carlson monotonicity region). [CLAUDE: the choice]
+        // Why not Catmull-Rom (the other tables' BandWeights): it is linear in the nodes but OVERSHOOTS them between steep neighbours; with the
+        // fitted low nodes 0.760 / 0.378 it put B = 0.808 at the equator, above every node, and a forced 100 km core at the equator saw B
+        // 0.81 .. 0.58. The monotone curve never leaves the range of the two nodes it joins, is flat between mirrored equal nodes (|lat| <
+        // 5 deg, > 85 deg) and is C1. Why not piecewise-linear: slope breaks at every node (the P21C-A2 fix-2 stripes). The nodes are fitted
+        // through this curve, per texel (P21CCalibrateExplore), with a smoothness penalty on neighbouring nodes.
+        internal static double CoverBMonotone(double[] table, int offset, double latRad)
         {
-            BandW b = BandWeights(latRad);
-            int o = cls * Bands;
-            return b.W0 * coverB[o + b.I0] + b.W1 * coverB[o + b.I1] + b.W2 * coverB[o + b.I2] + b.W3 * coverB[o + b.I3];
+            double x = ReferenceLatitudeRad(latRad) * 180.0 / Math.PI / 10.0 - 0.5;
+            double xc = x < -0.5 ? -0.5 : (x > Bands - 0.5 ? Bands - 0.5 : x);
+            int i = (int)Math.Floor(xc);
+            double u = xc - i;
+            double v0 = table[offset + MirrorBand(i - 1)], v1 = table[offset + MirrorBand(i)], v2 = table[offset + MirrorBand(i + 1)],
+                v3 = table[offset + MirrorBand(i + 2)];
+            double dm = v1 - v0, d0 = v2 - v1, dp = v3 - v2;
+            double m1 = dm * d0 > 0.0 ? 2.0 * dm * d0 / (dm + d0) : 0.0, m2 = d0 * dp > 0.0 ? 2.0 * d0 * dp / (d0 + dp) : 0.0;
+            double u2 = u * u, u3 = u2 * u;
+            return v1 * (2.0 * u3 - 3.0 * u2 + 1.0) + m1 * (u3 - 2.0 * u2 + u) + v2 * (-2.0 * u3 + 3.0 * u2) + m2 * (u3 - u2);
+        }
+
+        // the float twin (HLSL RdfCoverB): the same operations in float
+        internal static float CoverBMonotoneF(double[] table, int offset, float latRad)
+        {
+            float x = ReferenceLatitudeRadF(latRad) * (180f / Fm.Pi) / 10f - 0.5f;
+            float xc = Fm.Clamp(x, -0.5f, Bands - 0.5f);
+            int i = (int)Math.Floor(xc);
+            float u = xc - i;
+            float v0 = (float)table[offset + MirrorBand(i - 1)], v1 = (float)table[offset + MirrorBand(i)], v2 = (float)table[offset + MirrorBand(i + 1)],
+                v3 = (float)table[offset + MirrorBand(i + 2)];
+            float dm = v1 - v0, d0 = v2 - v1, dp = v3 - v2;
+            float m1 = dm * d0 > 0f ? 2f * dm * d0 / (dm + d0) : 0f, m2 = d0 * dp > 0f ? 2f * d0 * dp / (d0 + dp) : 0f;
+            float u2 = u * u, u3 = u2 * u;
+            return v1 * (2f * u3 - 3f * u2 + 1f) + m1 * (u3 - 2f * u2 + u) + v2 * (-2f * u3 + 3f * u2) + m2 * (u3 - u2);
         }
 
         // THE WARP TIER'S EMULATOR CALIBRATION (P2-v4 6 "EMULATOR CALIBRATION of the full gridded RDF"; WarpTier.cs SkeletonMoisture OPEN):
@@ -316,24 +368,28 @@ namespace ReDefinition.Atmospheres.Moisture
         // 0.82). Rows [row x Bands + band]: rows 0-2 the gain of level 0 / 1 / 2, rows 3-5 the offset; ocean and land blended by the water
         // share like every table here. Only the tier reads it (the cell list's deep drive keeps the plain template, SkeletonMoisture).
         // HLSL twin: RdfTraceCommon.cginc RDF_TierOcean / RDF_TierLand / RdfTierRh.
+        // RE-FITTED 2026-12-21 on joint1 after GEN-1 item 1 levers (E') + (F) and the CoverB re-fit above (GEN1-ITEM1-KINEMATIC 8, D-GF-115):
+        // the same script, seeds 3131 / 3232 / 3333, samples and MinSurface, new cache genlook/joint1-refit/tier/rh (log tier/tier_refit.txt).
+        // Global cover after: Kerbin fit 0.621 vs 0.644, validation 0.570 vs 0.647, Laythe 0.749 vs 0.757. P21WarpTierTests (seed 3434):
+        // calibrated global gap +0.017, largest band gap 0.128 (was 0.208 with the previous table).
         internal static readonly double[] TierRhOcean =
         {
-            2.0259, 2.1543, 2.9650, 2.5096, 1.6543, 1.5774, 1.8260, 3.3347, 1.6501,
-            5.0725, 3.6788, 2.7879, 2.8447, 2.8098, 2.9194, 3.8373, 3.9832, 4.6819,
-            3.6560, 2.7351, 1.9035, 2.5428, 2.1363, 2.6602, 3.9400, 6.5877, 9.0430,
-            -0.6023, -0.5279, -0.9754, -0.8079, -0.3197, -0.3821, -0.5967, -1.6586, -0.2996,
-            -1.3286, -0.6759, -0.4889, -0.7438, -0.9792, -1.2465, -1.8868, -1.9010, -1.7161,
-            -1.1237, -0.7711, -0.6085, -1.0321, -0.7029, -0.7387, -1.0183, -1.6057, -1.3628,
+            1.7547, 2.6111, 2.4470, 2.5019, 1.9252, 1.6043, 1.8110, 3.6397, 1.6986,
+            4.2750, 2.7541, 2.2790, 3.5381, 3.6141, 3.5957, 3.6887, 4.0083, 4.0575,
+            4.5442, 2.0058, 1.7161, 3.0589, 2.5091, 2.6798, 3.2887, 3.8942, 3.0913,
+            -0.4313, -0.8841, -0.7267, -0.8127, -0.5194, -0.4006, -0.5944, -1.9161, -0.3404,
+            -0.9696, -0.4998, -0.3841, -0.9756, -1.3025, -1.6668, -1.8759, -2.0758, -1.4723,
+            -1.5985, -0.5203, -0.5326, -1.2663, -0.8193, -0.7024, -0.6993, -0.6865, -0.3002,
         };
 
         internal static readonly double[] TierRhLand =
         {
-            1.1790, 1.3315, 1.5098, 1.4525, 1.0876, 1.3131, 1.4096, 1.6569, 1.6501,
-            2.9012, 2.5368, 2.4867, 2.6673, 2.4397, 3.1653, 4.0130, 4.3494, 4.6819,
-            3.0962, 3.1263, 2.4596, 2.6149, 2.3275, 3.0662, 3.8191, 6.3224, 9.0430,
-            0.0992, 0.0261, 0.0286, 0.0210, 0.1419, -0.1283, -0.2387, -0.3183, -0.2996,
-            -0.6457, -0.4478, -0.4047, -0.5335, -0.6609, -1.3228, -1.8169, -1.6948, -1.7161,
-            -0.9011, -0.6898, -0.5374, -0.7404, -0.6291, -0.9383, -0.8670, -1.1900, -1.3628,
+            1.1260, 1.3908, 1.6762, 1.4790, 1.1138, 1.2750, 1.5437, 1.8640, 1.6986,
+            2.4488, 2.2136, 2.5762, 2.9789, 2.6502, 3.4647, 4.5222, 4.6657, 4.0575,
+            2.9514, 1.7723, 2.3587, 2.8740, 2.6407, 2.9231, 3.5559, 4.9920, 3.0913,
+            0.1108, -0.0033, -0.0715, -0.0189, 0.1196, -0.1145, -0.3299, -0.4632, -0.3404,
+            -0.4152, -0.3752, -0.4131, -0.5623, -0.6687, -1.6345, -2.2800, -1.9445, -1.4723,
+            -0.8501, -0.2701, -0.4840, -0.7498, -0.7005, -0.9326, -0.8163, -0.8125, -0.3002,
         };
 
         // the tier's RH of level m (0..1) from the template's: gain x RH + offset at the latitude and water share, clamped to [0, 1]
@@ -347,13 +403,7 @@ namespace ReDefinition.Atmospheres.Moisture
         private const int Levels3 = 3;
 
         // the float twin of the derived table (HLSL RdfCoverB)
-        internal static float CoverBF(float latRad, int cls)
-        {
-            BandWF b = BandWeightsF(latRad);
-            int o = cls * Bands;
-            return b.W0 * (float)CoverBDerived[o + b.I0] + b.W1 * (float)CoverBDerived[o + b.I1] + b.W2 * (float)CoverBDerived[o + b.I2]
-                   + b.W3 * (float)CoverBDerived[o + b.I3];
-        }
+        internal static float CoverBF(float latRad, int cls) { return CoverBMonotoneF(CoverBDerived, cls * Bands, latRad); }
 
         // ---- float twins (the HLSL's operations: float tables, the same weights in float)
 

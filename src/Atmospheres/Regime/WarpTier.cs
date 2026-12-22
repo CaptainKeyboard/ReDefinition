@@ -80,6 +80,7 @@ namespace ReDefinition.Atmospheres.Regime
                 ForcedDecoupled = dValue, ForcedDecoupledWeight = dWeight, ForcedDeep = eValue, ForcedDeepWeight = eWeight, Climate = b.Climate,
                 // the state's alive cell list (the same list as the full classes' at that UT, R38; WarpTierFrame.CellPack)
                 Cells = CellSteering.Gather(cells, latRad, lonRad),
+                Dsst = b.DsstAt(latRad, lonRad),
             };
             RegimeDiagnosis.Diagnose(ref x, o);
         }
@@ -188,6 +189,7 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         internal readonly int GridN;
+        internal Skeleton.Skeleton Skeleton { get { return sk; } }
         // build only the cell list and its pack (the full classes' key cells, GeneratorI1Host): no slot or head-spiral pack
         internal bool CellsOnly;
 
@@ -250,6 +252,9 @@ namespace ReDefinition.Atmospheres.Regime
             for (int i = 0; i < c.Length; i++) c[i] = a > 0.0 ? (1.0 - a) * c0[i] + a * c1[i] : c0[i];
             snap.WComp = c;
             snap.WCompClamped = Math.Max(s0.WCompClamped, s1.WCompClamped);
+            // the warm-conveyor renormalisations (GEN-1 item 1) are a function of this snapshot's own geometry: computed, not interpolated
+            // (the templates' own compensation, GENERATOR-DESIGN 5.1 (C), comes with the catalogue's templates)
+            sk.Renormalise(snap);
             return snap;
         }
 
@@ -478,11 +483,15 @@ namespace ReDefinition.Atmospheres.Regime
         private Exception failure;
 
         // gridN: the texel grid of the frames' cell packs (WarpTierBuilder)
-        internal WarpTierWorker(Skeleton.Skeleton sk, int gridN = WarpTierGrid.DefaultN, string name = "ReDefinition warp tier")
+        // prepared: the builder made off the main thread (LOAD PATH k20l: the worker's step took 20 ms on the main thread in the Space
+        // Center); null: made here
+        internal WarpTierWorker(Skeleton.Skeleton sk, int gridN = WarpTierGrid.DefaultN, string name = "ReDefinition warp tier", WarpTierBuilder prepared = null)
         {
             skeleton = sk ?? throw new ArgumentNullException("sk");
-            builder = new WarpTierBuilder(sk, gridN);
-            thread = new Thread(Run) { IsBackground = true, Name = name };
+            if (prepared != null && (!ReferenceEquals(prepared.Skeleton, sk) || prepared.GridN != gridN)) throw new ArgumentException("the prepared builder is another skeleton's or grid's");
+            builder = prepared ?? new WarpTierBuilder(sk, gridN);
+            // LOAD PATH: below the game's threads (the RDF snapshot workers' rule)
+            thread = new Thread(Run) { IsBackground = true, Name = name, Priority = ThreadPriority.BelowNormal };
             sk.ClaimOwner(thread);
             thread.Start();
         }

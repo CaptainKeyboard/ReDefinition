@@ -71,7 +71,7 @@ namespace ReDefinition.Atmospheres.TimeBase
         private double awaitingSince = double.NaN;
         private bool requestedThisFrame;
         private ScenePhase phase = ScenePhase.Ready;
-        private long cutCounter;
+        private long cutCounter, gameResetCounter;
 
         // the weather time
         private bool speedOn;
@@ -223,7 +223,11 @@ namespace ReDefinition.Atmospheres.TimeBase
         private void Raise(CutReason reason)
         {
             if (Priority(reason) > Priority(pending)) pending = reason;
+            // LOAD PATH (check F3): a content change is kept beside the winning reason
+            if (reason == CutReason.SeedChanged || reason == CutReason.DefinitionChanged || reason == CutReason.SourceChanged) pendingContent = true;
         }
+
+        private bool pendingContent;
 
         internal static int Priority(CutReason reason)
         {
@@ -317,13 +321,17 @@ namespace ReDefinition.Atmospheres.TimeBase
             if (pending != CutReason.None && phase == ScenePhase.Ready && graceOver)
             {
                 r.Cut = pending;
+                r.ContentChanged = pendingContent;
                 pending = CutReason.None;
+                pendingContent = false;
                 awaitingScene = false;
                 cutCounter++;
+                if (r.Cut == CutReason.GameLoaded || r.Cut == CutReason.Revert) gameResetCounter++;
                 classes.Reset();
                 anchorPending = true;
             }
             r.CutCounter = cutCounter;
+            r.GameResetCounter = gameResetCounter;
 
             r.UtPrevStep = prevStepUt;
             r.UtLastStep = lastStepUt;

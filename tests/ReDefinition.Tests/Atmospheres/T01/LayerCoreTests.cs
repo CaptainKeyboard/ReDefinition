@@ -3,7 +3,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 using ReDefinition.Core;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T01
 {
     // The pure parts of the layer core (package T01): the shell geometry (below, inside, above, the gas giant), the type table with its
     // interpolated heights and profiles, the coverage threshold, the stack and the CPU optical depth, and the map layout. The shader

@@ -2,7 +2,7 @@ using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
 
-namespace ReDefinition.Tests
+namespace ReDefinition.Tests.Atmospheres.T02
 {
     // CLOUDR1 P2 and P3: the cumuliform volume (a cascade of mounds on mounds, rank-equalised, with its mips and its cavity channel) and the CPU twin that reads it. The golden numbers are made by
     // tools/weather_metrics/noise_model.py (gen_cumuliform_levels, cumuliform_value; tools/tests/test_cumuliform_model.py checks the same numbers there).
