@@ -770,6 +770,8 @@ namespace ReDefinition.Atmospheres
             // D-GF-28: the front's largest lift and its types' offset spread S (m)
             Emit(p + "lift_max_m", S0FieldHost.LiftMaxM);
             Emit(p + "chain_spread_m", S0FieldHost.ChainSpreadM);
+            // D-GF-136: failed lift top readbacks (a failed read drops its bake; the previous front stays shown)
+            Emit(p + "lift_readback_failures", S0FieldHost.LiftReadbackFailures);
             // GPF-1 Done VRAM row (D-VRAM-1, Medium 1.5 GB for clouds and atmosphere): the weather's GPU memory by owner and the total with
             // the renderer's own (FieldGpuBytes: textures, targets, buffers); the warp tier is counted in the warp pass (it starts at class W)
             VramRows(p);

@@ -216,7 +216,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     TerrainRaster raster = listed != null ? listed.Raster : null;
                     double year = home.orbit != null ? home.orbit.period : 0.0, radius = home.Radius;
                     GeneratorFacts facts = Facts();
-                    generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius));
+                    string meanDir = CacheDir;
+                    generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius, meanDir));
                     return;
                 }
                 if (!generatorPrep.IsCompleted) return;
@@ -236,6 +237,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                         return;
                     }
                     SkeletonBody body = prep.Body;
+                    AtmospheresLog.Say("S0 field host: " + prep.MeanNote);
                     // the game reads only the packed state: no 120 B I1 records (D-GF-33); GF-BIND: its GPU objects and uploads staged
                     // (RunGeneratorStart from the next frame on)
                     var start = new StagedStart();
@@ -484,18 +486,39 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             internal BodyWeather Weather;
             internal SkeletonBody Body;
+            // the systems' mean's store note and the body's construction time (logged on the main thread)
+            internal string MeanNote;
             internal ReDefinition.Atmospheres.Skeleton.Skeleton[] Skeletons;
         }
 
         private System.Threading.Tasks.Task<GeneratorPrep> generatorPrep;
 
-        private static GeneratorPrep PrepareGenerator(GeneratorFacts facts, TerrainRaster raster, double year, double radius)
+        private static GeneratorPrep PrepareGenerator(GeneratorFacts facts, TerrainRaster raster, double year, double radius, string dir)
         {
             // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
             var p = new GeneratorPrep { Weather = BodyWeather.Resolve(facts) };
             if (p.Weather.Refusal != null || p.Weather.GpuRefusal != null) return p;
             // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
-            p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather);
+            // D-GF-134: the systems' mean beside the field tables (SystemMeanStore, dir = CacheDir read on the main thread): a later start of
+            // the same body reads it
+            ulong meanKey = SystemMeanStore.Key(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, facts.Surface);
+            string meanNote;
+            SystemMean stored = SystemMeanStore.TryLoad(dir, meanKey, out meanNote);
+            var meanWatch = System.Diagnostics.Stopwatch.StartNew();
+            p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather, stored);
+            if (stored == null && dir != null)
+            {
+                try
+                {
+                    SystemMeanStore.Save(dir, meanKey, p.Body.SystemsMean);
+                    meanNote += "; computed and written";
+                }
+                catch (Exception e)
+                {
+                    meanNote += "; write failed (" + e.GetType().Name + ")";
+                }
+            }
+            p.MeanNote = "systems' mean " + meanNote + ", body " + meanWatch.Elapsed.TotalMilliseconds.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " ms";
             p.Skeletons = GeneratorI1Host.PrepareSkeletons(p.Body);
             // GF-REBIND check F6: the cell steering's static tables here on the pool thread, not in the main thread's regime.cells step
             CellSteering.WarmUp();
@@ -568,6 +591,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // H6 (a): the chain is a rebuild after a failure (RunChain's catch); its failures so far and the rebuilds they started (rows)
         private bool chainRestartedUnbaked;
         internal static int ChainFailures { get; private set; }
+        // JOINT2-CHECK F2: the current chain's failed lift top readbacks already logged (0 for a new chain)
+        private int liftReadbackFailuresSaid;
         internal static int ChainRestarts { get; private set; }
         // GF-BIND: the chain being started (its targets and warm-up staged)
         private FieldChainFeed pendingChain;
@@ -923,6 +948,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // FieldChainFeed.DispatchesFor; check F4: no borrowing ahead); else a weight-only mix waits
                 bool mixAllowed = budget >= chain.MixMs;
                 chain.Run(mixAllowed);
+                // JOINT2-CHECK F2: each failed lift top readback once in the log and the status (its bake was dropped; the chain gives up
+                // after FieldChainGpu.MaxLiftReadbackRun in a row through the catch below)
+                if (chain.Gpu.LiftReadbackFailures != liftReadbackFailuresSaid)
+                {
+                    liftReadbackFailuresSaid = chain.Gpu.LiftReadbackFailures;
+                    SayChain("bake dropped: " + chain.Gpu.LastLiftReadbackFailure + "; the shown front stays");
+                }
+                else if (chain.Gpu.LiftReadbackRun == 0 && ChainStatus != null && ChainStatus.StartsWith("bake dropped: ", StringComparison.Ordinal)
+                         && chain.Gpu.Swaps != swaps0)
+                    SayChain("running (a lifted bake swapped in after a dropped one)");
                 pot.Charge(chain.SpentMsLastRun);
                 ChainCopyMsTotal += chain.CopyMsLastRun;
                 ChainMixesHeld = chain.MixesHeld;
@@ -1004,6 +1039,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 ChainClock = null;
                 chain.Dispose();
                 chain = null;
+                liftReadbackFailuresSaid = 0;
                 ChainBound = false;
                 ChainFading = false;
                 if (renderer != null) renderer.SetChain(null, null, 0);
@@ -1023,6 +1059,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal static float LiftMaxM { get; private set; }
         // D-GF-28: the front's types' offset spread S (m; a row since D-GF-30)
         internal static float ChainSpreadM { get; private set; }
+        // D-GF-136: the chain's failed lift top readbacks (each dropped its bake; a row)
+        internal static int LiftReadbackFailures { get; private set; }
 
         private void RunTerrainChain()
         {
@@ -1105,6 +1143,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             }
             LiftMaxM = chain.Gpu.LiftMaxM;
             ChainSpreadM = chain.Gpu.SpreadMaxM;
+            LiftReadbackFailures = chain.Gpu.LiftReadbackFailures;
             if (renderer != null)
             {
                 // GPF-1-CODE-CHECK F4: the terrain transform only together with a lifted front (before the first lifted bake swaps in, the
@@ -1182,7 +1221,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             {
                 double year = home.orbit != null ? home.orbit.period : 0.0, radius = home.Radius;
                 GeneratorFacts facts = Facts();
-                generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius));
+                string meanDir = CacheDir;
+                generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius, meanDir));
             }
             if (terrainPrebuild == null && raster != null && raster.Heights != null && raster.HEff != null)
             {
@@ -1301,6 +1341,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 SayChain("off");
             }
             chain = null;
+            liftReadbackFailuresSaid = 0;
             DropPendingChain();
             chainTried = false;
             chainRestartedUnbaked = false;

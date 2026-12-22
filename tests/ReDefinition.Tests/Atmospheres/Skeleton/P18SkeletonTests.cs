@@ -249,19 +249,236 @@ namespace ReDefinition.Tests.Atmospheres.SkeletonTests
                               " m/s at 48 deg); poleward drift " + st.PoleDriftMs.ToString("0.000") + " m/s; |grad u| bound " + st.GradientBound.ToString("E3") + " 1/s");
             foreach (double r in rates) Assert.AreEqual(st.PatternOmega, r, 1e-15 + 1e-9 * st.PatternOmega, "one angular rate over the band");
             foreach (double v in drifts) Assert.AreEqual(st.PoleDriftMs, v, 1e-12, "one poleward drift over the band");
-            // the storm-track steering = the table's level-2 climatological westerly at the jet latitude (GENERATOR-DESIGN 5.1 (E')):
-            // 7 x LevelSurfaceFactor(2) 1.0 + 30 x LevelJetFactor(2) 0.4 = 19 m/s reference (trade and polar terms < 2e-4) -> x s_t / s_h;
-            // trades 7 m/s (P2 83: "trade 7 -> 2.6 m/s")
-            DynamicsReferenceTable T = b.Ref;
-            double steer = T.ClimateEastE(DynamicsReferenceTable.StormSteerLevel, T.JetLatDeg, T.JetLatDeg);
+            // the storm-track steering = the body's level-2 climatological westerly at the jet latitude (GENERATOR-DESIGN 5.1 (E')) -> x s_t / s_h.
+            // PIN RENEWED (D-GF-123, wind-table): the level-2 row is the sourced NCEP R1 1991-2020 annual zonal mean (ClimateWindSource) at the
+            // column's 3 km pressure (this skeleton-only body: the standard column, ~701 hPa) near its 700 hPa maximum (11.45 at 47.5 deg,
+            // 11.34 at 50), no longer 7 x 1.0 + 30 x 0.4 = 19 from the [CLAUDE] level factors. Trades 7 m/s (P2 83: "trade 7 -> 2.6 m/s").
+            double steer = b.StormSteerE;
             Assert.AreEqual(2, DynamicsReferenceTable.StormSteerLevel, "the steering level is wind level 2 (3 km reference, ~700 hPa)");
-            Assert.AreEqual(19.0, steer, 1e-3, "level-2 westerly at the jet latitude");
+            Console.WriteLine("level-2 westerly at the jet latitude " + steer.ToString("0.0000") + " m/s ref; 3 km column pressure "
+                              + b.Wind.PressureRow(19, 2).ToString("0.0") + " hPa");
+            Assert.AreEqual(11.3957, steer, 1e-3, "level-2 westerly at the jet latitude");
             Assert.AreEqual(steer * b.SpeedFactor, st.PatternOmega * KerbinRadius * Math.Cos(48 * Math.PI / 180), 1e-9);
             st.AtLatitude(0.1, out e, out n);
             Assert.AreEqual(-7.0 * b.SpeedFactor, e, 1e-9);
             Assert.AreEqual(2.64, -e, 0.02);
             // the substep rule gives one RK2 substep per 300 s (h <= 0.1 / bound)
             Assert.IsTrue(0.1 / st.GradientBound > 300.0, "0.1 / bound " + (0.1 / st.GradientBound));
+        }
+
+        // D-GF-123: the climatological wind rows are the sourced NCEP R1 1991-2020 annual zonal mean (ClimateWindSource), read at the 10 m
+        // row (level 0) and at the column's pressure of the 1 / 3 / 9 km reference heights (levels 1-3), the latitude axis tied to the jet;
+        // the float twin reads the same rows by the same rule
+        [TestMethod]
+        public void TheClimateWindIsTheSourcedZonalMeanAtTheColumnsPressures()
+        {
+            DynamicsReferenceTable T = DynamicsReferenceTable.Earth;
+            WindClimatology w = T.Wind;
+            // the source's own rows (two-hemisphere annual means, m/s) at 45 deg: 10 m, 850, 700, 300 hPa
+            double e, p;
+            w.At10m(45.0, out e, out p);
+            Assert.AreEqual(3.65, e, 1e-9);
+            w.AtPressure(45.0, 850.0, out e, out p);
+            Assert.AreEqual(8.04, e, 1e-9);
+            w.AtPressure(45.0, 700.0, out e, out p);
+            Assert.AreEqual(11.22, e, 1e-9);
+            w.AtPressure(45.0, 300.0, out e, out p);
+            Assert.AreEqual(22.88, e, 1e-9);
+            // ln p between the levels: 775 hPa between 850 and 700
+            w.AtPressure(45.0, 775.0, out e, out p);
+            double g = Math.Log(775.0 / 850.0) / Math.Log(700.0 / 850.0);
+            Assert.AreEqual(8.04 + (11.22 - 8.04) * g, e, 1e-9);
+            // the source jet: the 700 hPa maximum's parabola vertex (11.22 / 11.45 / 11.34 at 45 / 47.5 / 50)
+            Assert.AreEqual(47.5 + 2.5 * 0.5 * (11.22 - 11.34) / (11.22 - 2.0 * 11.45 + 11.34), w.JetLatDeg, 1e-9);
+            Assert.AreEqual(47.94, w.JetLatDeg, 0.01);
+            // no extrapolation outside the rows
+            Assert.ThrowsException<ArgumentOutOfRangeException>(() => w.AtPressure(45.0, 150.0, out e, out p));
+
+            SkeletonBody b = Kerbin();
+            ClimateWindRows r = b.Wind;
+            var lines = new List<string>();
+            foreach (int k in new[] { 0, 1, 2, 3 })
+            {
+                string line = "level " + k + ":";
+                foreach (double d in new[] { 15.0, 30.0, 45.0, 60.0 })
+                {
+                    r.At(k, d, T.JetLatDeg, T.JetLatDeg, out e, out p);
+                    line += " " + d.ToString("0") + " deg " + e.ToString("0.00") + " / " + p.ToString("0.00");
+                }
+                lines.Add(line + " (column " + r.PressureRow(18, k).ToString("0") + " hPa at 45 deg)");
+            }
+            foreach (string l in lines) Console.WriteLine(l);
+            // level 0 is the 10 m row on the jet-tied axis (45 deg body -> 44.94 deg source)
+            double s45 = ClimateWindRows.JetAxis(45.0, T.JetLatDeg, w.JetLatDeg);
+            w.At10m(s45, out e, out p);
+            Assert.AreEqual(e, r.EastRow(18, 0), 1e-12);
+            Assert.AreEqual(p, r.PoleRow(18, 0), 1e-12);
+            // levels 1-3: the standard column's (no body column) pressure at 1 / 3 / 9 km reference
+            var std = ReDefinition.Atmospheres.BodyParameters.ReferenceColumn.ForSurfaceTemperature(ClimateWindRows.StandardSeaLevelK);
+            for (int k = 1; k < 4; k++)
+            {
+                double pk = std.PressureHpa(ReDefinition.Atmospheres.WeatherState.I1Layout.WindHeightsRefM[k]);
+                Assert.AreEqual(pk, r.PressureRow(18, k), 1e-9);
+                w.AtPressure(s45, pk, out e, out p);
+                Assert.AreEqual(e, r.EastRow(18, k), 1e-12, "level " + k);
+            }
+            Assert.IsTrue(r.PressureRow(18, 1) > 850.0 && r.PressureRow(18, 1) < 925.0, "1 km ~ 900 hPa");
+            Assert.IsTrue(r.PressureRow(18, 2) > 600.0 && r.PressureRow(18, 2) < 850.0, "3 km ~ 700 hPa");
+            Assert.IsTrue(r.PressureRow(18, 3) > 250.0 && r.PressureRow(18, 3) < 400.0, "9 km ~ 300 hPa");
+            // the float twin reads the same rows by the same rule (between rows, both hemispheres' sign applied by the caller)
+            float[] pack = r.GpuPack();
+            foreach (double d in new[] { 0.0, 7.3, 33.3, 48.0, 61.1, 89.9, 90.0 })
+                for (int k = 0; k < 4; k++)
+                {
+                    float fe, fp;
+                    ReDefinition.Atmospheres.Moisture.PackedSkeleton.ClimateWind(pack, (float)T.JetLatDeg, (float)d, (float)T.JetLatDeg, k, out fe, out fp);
+                    r.At(k, d, T.JetLatDeg, T.JetLatDeg, out e, out p);
+                    Assert.AreEqual(e, fe, 1e-4, "east at " + d + " level " + k);
+                    Assert.AreEqual(p, fp, 1e-4, "pole at " + d + " level " + k);
+                }
+            // poleward wind is 0 at the equator at every level (the two-hemisphere mean), so the hemisphere sign makes no step there
+            for (int k = 0; k < 4; k++) Assert.AreEqual(0.0, r.PoleRow(0, k), 1e-12);
+        }
+
+        // D-GF-134 (SURFACE-WIND-CHECK gate rows): on 80 OTHER UTs (half a spacing after the mean's own) the product wind's zonal-time mean
+        // equals the sourced rows (rms <= 0.2 m/s at 10 m, <= 0.3 at level 2), the flux's <U^2> per 10 deg band equals the sourced mean square
+        // (1.00 +- 0.03, on three disjoint sets of 80 OTHER UTs pooled), R > 0 in every row; recorded: the sd in time of [u] at 10 m at
+        // 17.5 / 30 / 45 / 55 deg
+        [TestMethod]
+        public void TheSystemsMeanIsRemovedOnceAndTheFluxMeetsTheSourcedMeanSquare()
+        {
+            DynamicsReferenceTable T = DynamicsReferenceTable.Earth;
+            Assert.AreEqual(51.1, T.Wind.MeanSquare10m(15.0), 1e-9, "source mean square 15 deg");
+            Assert.AreEqual(100.0, T.Wind.MeanSquare10m(45.0), 1e-9, "source mean square 45 deg");
+            Skeleton sk = NewSkeleton();
+            SkeletonBody b = sk.Body;
+            ClimateWindRows w = b.Wind;
+            Assert.IsTrue(w.HasSystemMean);
+            string rr = "R per row:";
+            for (int i = 0; i < ClimateWindRows.Rows; i++)
+            {
+                Assert.IsTrue(w.UnresolvedRow(i) > 0.0, "R row " + i);
+                rr += " " + w.UnresolvedRow(i).ToString("0.0");
+            }
+            Console.WriteLine(rr);
+            int rows = ClimateWindRows.Rows, X = SystemMean.Longitudes, nt = SystemMean.Uts;
+            double spacing = SystemMean.Spacing(b), sf = b.SpeedFactor;
+            var mu = new double[rows * 4];
+            var mv = new double[rows * 4];
+            var u2 = new double[rows];
+            var zonal = new double[nt, rows];
+            var o = new SkeletonSample();
+            for (int t = 0; t < nt; t++)
+            {
+                SkeletonSnapshot snap = sk.At((t + 1.5) * spacing);
+                for (int h = 0; h < 2; h++)
+                {
+                    int hs = h == 0 ? 1 : -1;
+                    for (int i = 0; i < rows; i++)
+                    {
+                        double lat = hs * Math.Min(i * 2.5, 89.999) * Math.PI / 180.0;
+                        for (int x = 0; x < X; x++)
+                        {
+                            sk.Sample(snap, lat, -Math.PI + (x + 0.5) * 2.0 * Math.PI / X, o);
+                            for (int k = 0; k < 4; k++)
+                            {
+                                mu[i * 4 + k] += o.WindE[k] / sf;
+                                mv[i * 4 + k] += hs * o.WindN[k] / sf;
+                            }
+                            u2[i] += o.FluxSpeedE * o.FluxSpeedE;
+                            zonal[t, i] += o.WindE[0] / sf / (2.0 * X);
+                        }
+                    }
+                }
+            }
+            double cnt = nt * 2.0 * X, r0 = 0.0, r2 = 0.0;
+            for (int i = 0; i < rows; i++)
+            {
+                double d0 = mu[i * 4] / cnt - w.EastRow(i, 0), p0 = mv[i * 4] / cnt - w.PoleRow(i, 0);
+                double d2 = mu[i * 4 + 2] / cnt - w.EastRow(i, 2), p2 = mv[i * 4 + 2] / cnt - w.PoleRow(i, 2);
+                r0 += d0 * d0 + p0 * p0;
+                r2 += d2 * d2 + p2 * p2;
+            }
+            r0 = Math.Sqrt(r0 / rows);
+            r2 = Math.Sqrt(r2 / rows);
+            Console.WriteLine("closure rms (sampled mean - sourced): 10 m " + r0.ToString("0.000") + ", level 2 " + r2.ToString("0.000") + " m/s ref");
+            string band = "<U^2> / M2 per band:";
+            var ratios = new double[9];
+            for (int bb = 0; bb < 9; bb++)
+            {
+                double su = 0.0, sm = 0.0;
+                for (int i = 0; i < rows; i++)
+                {
+                    if (i * 2.5 < bb * 10.0 || i * 2.5 >= bb * 10.0 + 10.0) continue;
+                    su += u2[i] / cnt;
+                    sm += w.MeanSquareRow(i);
+                }
+                ratios[bb] = su / sm;
+                band += " " + ratios[bb].ToString("0.000");
+            }
+            Console.WriteLine(band);
+            string sd = "sd in time of [u] 10 m:";
+            foreach (int i in new[] { 7, 12, 18, 22 })
+            {
+                double m = 0.0, q = 0.0;
+                for (int t = 0; t < nt; t++) m += zonal[t, i] / nt;
+                for (int t = 0; t < nt; t++) q += (zonal[t, i] - m) * (zonal[t, i] - m) / nt;
+                sd += " " + (i * 2.5).ToString("0.0") + " deg " + Math.Sqrt(q).ToString("0.00");
+            }
+            Console.WriteLine(sd);
+            // THE BAND RATIO'S ESTIMATOR: one set of 80 UTs has a sampling sd of ~0.02 per band (measured: sets at 1.25 / 1.5 / 1.75 spacings
+            // gave 0.996 / 1.037 / 1.005 at 20-30 deg), so the 1.00 +- 0.03 bar is judged on the pool of three DISJOINT sets (240 UTs, none of
+            // the mean's own), sd ~0.012; each set is reported
+            var pooled = (double[])u2.Clone();
+            foreach (double off in new[] { 1.25, 1.75 })
+            {
+                var q2 = new double[rows];
+                for (int t = 0; t < nt; t++)
+                {
+                    SkeletonSnapshot snap = sk.At((t + off) * spacing);
+                    for (int h = 0; h < 2; h++)
+                        for (int i = 0; i < rows; i++)
+                        {
+                            double lat = (h == 0 ? 1 : -1) * Math.Min(i * 2.5, 89.999) * Math.PI / 180.0;
+                            for (int x = 0; x < X; x++)
+                            {
+                                sk.Sample(snap, lat, -Math.PI + (x + 0.5) * 2.0 * Math.PI / X, o);
+                                q2[i] += o.FluxSpeedE * o.FluxSpeedE;
+                            }
+                        }
+                }
+                string line = "spread set " + off.ToString("0.00") + ":";
+                for (int bb = 0; bb < 9; bb++)
+                {
+                    double su = 0.0, sm = 0.0;
+                    for (int i = 0; i < rows; i++)
+                    {
+                        if (i * 2.5 < bb * 10.0 || i * 2.5 >= bb * 10.0 + 10.0) continue;
+                        su += q2[i] / cnt;
+                        sm += w.MeanSquareRow(i);
+                    }
+                    line += " " + (su / sm).ToString("0.000");
+                }
+                Console.WriteLine(line);
+                for (int i = 0; i < rows; i++) pooled[i] += q2[i];
+            }
+            string pl = "<U^2> / M2 per band, pooled 240 UTs:";
+            for (int bb = 0; bb < 9; bb++)
+            {
+                double su = 0.0, sm = 0.0;
+                for (int i = 0; i < rows; i++)
+                {
+                    if (i * 2.5 < bb * 10.0 || i * 2.5 >= bb * 10.0 + 10.0) continue;
+                    su += pooled[i] / (3.0 * cnt);
+                    sm += w.MeanSquareRow(i);
+                }
+                ratios[bb] = su / sm;
+                pl += " " + ratios[bb].ToString("0.000");
+            }
+            Console.WriteLine(pl);
+            Assert.IsTrue(r0 <= 0.2, "closure 10 m " + r0);
+            Assert.IsTrue(r2 <= 0.3, "closure level 2 " + r2);
+            for (int bb = 0; bb < 9; bb++) Assert.AreEqual(1.0, ratios[bb], 0.03, "band " + bb * 10);
         }
 
         [TestMethod]

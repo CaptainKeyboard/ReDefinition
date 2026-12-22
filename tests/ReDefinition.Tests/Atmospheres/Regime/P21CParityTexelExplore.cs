@@ -44,7 +44,7 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
                 for (int m = 0; m < 3; m++)
                 {
                     float fe, fn, fw, fz;
-                    PackedSkeleton.Eval(slot, 0, bc, b.Ref, (float)la, (float)lo, m, 0f, (a, c) => (float)b.WaterAt(a, c), (a, c) => (float)b.HEffAt(a, c),
+                    PackedSkeleton.Eval(slot, 0, bc, b.Ref, b.Wind.GpuPack(), (float)la, (float)lo, m, 0f, (a, c) => (float)b.WaterAt(a, c), (a, c) => (float)b.HEffAt(a, c),
                         out fe, out fn, out fw, out fz);
                     line += " " + fw.ToString("0.00000", CultureInfo.InvariantCulture);
                 }

@@ -29,6 +29,8 @@ namespace ReDefinition.Atmospheres.Skeleton
         // relative vorticity (reference 1/s) of the balanced flow at the BL top (Laplacian(p) / (rho |f|_capped), hemisphere-signed) and of
         // the TCs (Holland, hemisphere-signed); P19's vortex substep rule reads |ZetaGeoE| + |ZetaTcE|
         internal double ZetaGeoE, ZetaTcE;
+        // the bulk surface-flux wind speed at 10 m (reference m/s; ClimateWindRows.FluxSpeed, D-GF-127 F1): the regime's latent-heat flux
+        internal double FluxSpeedE;
         // the warm-conveyor mask at the place (GEN-1 item 1; CycloneTemplates.WcbMask, max over templates, x X(lat) = c0 + c3): M_s on the
         // subsidence terms at the mid and high levels only
         internal double Ms;
@@ -52,6 +54,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             WEkman = WOrographic = 0.0;
             Belt = Sub = PressurePa = TAnomK = ColdFront = WarmFront = DryMid = DryHigh = Froude = 0.0;
             ZetaGeoE = ZetaTcE = 0.0;
+            FluxSpeedE = 0.0;
             Ms = 0.0;
             SystemsInReach = 0;
         }
@@ -89,55 +92,20 @@ namespace ReDefinition.Atmospheres.Skeleton
         }
 
 
-        // the climatological wind (body m/s) at level k and latitude lat (rad) at the snapshot's season
+        // the climatological wind (body m/s) at level k and latitude lat (rad) at the snapshot's season: the body's sourced zonal-mean rows
+        // (ClimateWindRows, D-GF-123), the poleward row turned north / south by the hemisphere
         internal void ClimateWind(SkeletonSnapshot snap, int k, double lat, out double east, out double north)
         {
             double d = (lat < 0.0 ? -lat : lat) / SkeletonUnits.Deg;
             int hs = lat < 0.0 ? -1 : 1;
             double jetDeg = T.JetLatDeg + T.BeltSeasonFactor * hs * snap.DeclinationLag / SkeletonUnits.Deg;
-            east = Body.BodySpeed(T.ClimateEastE(k, d, jetDeg));
-            if (k > 1)
-            {
-                north = 0.0;
-                return;
-            }
-            double t = (d - T.TradeLatDeg) / T.TradeWidthDeg;
-            double v0 = -SmoothSign(lat) * T.TradeEquatorwardE * DMath.Exp(-t * t);
-            north = Body.BodySpeed(T.LevelSurfaceFactor(k) * v0);
-        }
-
-        private double CycloneLevelAmp(int k) { return T.CycloneLevelAmp(k); }
-        private double CycloneLevelTilt(int k) { return T.CycloneLevelTilt(k); }
-        private double HighLevelAmp(int k) { return T.HighLevelAmp(k); }
-
-        // an elliptical Gaussian high (Pa) in the local east / north plane about the system (equirectangular, as the old highs)
-        private void HighPressure(SkeletonSystem s, double latRad, double lonRad, ref double p, ref double ge, ref double gn, ref double lap,
-            out double weight)
-        {
-            double a = Body.RadiusM;
-            double dx = DMath.WrapPi(lonRad - s.LonRad) * a * DMath.Cos(latRad), dy = (latRad - s.LatRad) * a;
-            double ax2 = s.AxisEastM * s.AxisEastM, ay2 = s.AxisNorthM * s.AxisNorthM;
-            double e = dx * dx / ax2 + dy * dy / ay2;
-            weight = 0.0;
-            if (e >= HighCut) return;
-            // P19 round 2 (smooth wind): the compact C1 Gaussian (CycloneTemplates.CompactGauss) instead of the hard cut at e 16
-            double g, g1, g2;
-            CycloneTemplates.CompactGauss(e, HighCut, out g, out g1, out g2);
-            weight = g;
-            double amp = s.PressurePa * s.Window;
-            p += amp * g;
-            ge += amp * g1 * 2.0 * dx / ax2;
-            gn += amp * g1 * 2.0 * dy / ay2;
-            lap += amp * (g2 * (4.0 * dx * dx / (ax2 * ax2) + 4.0 * dy * dy / (ay2 * ay2)) + g1 * (2.0 / ax2 + 2.0 / ay2));
+            double e, p;
+            Body.Wind.At(k, d, jetDeg, T.JetLatDeg, out e, out p);
+            east = Body.BodySpeed(e);
+            north = Body.BodySpeed(hs * p);
         }
 
         internal const double HighCut = 16.0;
-
-        // a smooth hemisphere sign (-1 .. 1 over +-2 deg about the equator): the trades' equatorward wind changes sign without a step
-        internal static double SmoothSign(double latRad)
-        {
-            return 2.0 * DMath.SmoothStep(-2.0 * SkeletonUnits.Deg, 2.0 * SkeletonUnits.Deg, latRad) - 1.0;
-        }
 
         // THE SKELETON'S FIELDS at (lat, lon) (rad) at the snapshot's UT. warpTier: the stamped head spiral of the warp tier (P21) instead
         // of the full classes' broad head.
@@ -165,23 +133,8 @@ namespace ReDefinition.Atmospheres.Skeleton
                 if (!CycloneTemplates.InReach(t[i], sinLat, cosLat, lonRad)) continue;
                 o.SystemsInReach++;
                 CycloneTemplates.Evaluate(t[i], sinLat, cosLat, latRad, lonRad, zL, zM, zH, warpTier, ref to);
-                for (int k = 1; k < 4; k++)
-                {
-                    double p, de, dn, lap;
-                    double shift = CycloneLevelTilt(k) * t[i].L;
-                    if (!CycloneTemplates.Pressure(t[i], sinLat, cosLat, lonRad, shift, out p, out de, out dn, out lap)) continue;
-                    double f = CycloneLevelAmp(k);
-                    ge[k] += f * de;
-                    gn[k] += f * dn;
-                    if (k == 1)
-                    {
-                        // levels 0 and 1 share the untilted pattern
-                        ge[0] += de;
-                        gn[0] += dn;
-                        lap1 += lap;
-                        o.PressurePa += p;
-                    }
-                }
+                // the template's pressure gradient per wind level (SystemWinds, the one definition the climatological mean also reads)
+                SystemWinds.AddTemplate(T, t[i], sinLat, cosLat, lonRad, ge, gn, ref lap1, ref o.PressurePa);
             }
             o.TAnomK = to.TAnom;
             o.ColdFront = to.ColdFront;
@@ -222,18 +175,9 @@ namespace ReDefinition.Atmospheres.Skeleton
                     case SystemKind.SubtropicalHigh:
                     case SystemKind.MigratoryHigh:
                     {
-                        double p = 0.0, he = 0.0, hn = 0.0, hl = 0.0, wgt;
-                        HighPressure(s, latRad, lonRad, ref p, ref he, ref hn, ref hl, out wgt);
-                        if (!(wgt > 0.0)) break;
+                        double wgt;
+                        if (!SystemWinds.AddHigh(Body, T, s, latRad, lonRad, ge, gn, ref o.PressurePa, ref lap1, out wgt)) break;
                         o.SystemsInReach++;
-                        o.PressurePa += p;
-                        lap1 += hl;
-                        for (int k = 0; k < 4; k++)
-                        {
-                            double f = HighLevelAmp(k);
-                            ge[k] += f * he;
-                            gn[k] += f * hn;
-                        }
                         // the subtropical highs' subsidence is the belts' term; a migratory high adds its own
                         if (s.Kind == SystemKind.MigratoryHigh)
                         {
@@ -290,37 +234,27 @@ namespace ReDefinition.Atmospheres.Skeleton
             o.WMcs[2] = mcs2;
 
             // ---- the PV-blob flow at the four heights: climatological wind + balanced wind of the summed pressure + TC (added above)
+            // the rows are the BASIC flow (the sourced zonal mean minus the systems' climatological mean, D-GF-134), so the systems' own wind is
+            // not counted twice in the mean
             double fE = TropicalCyclones.CoriolisE(T, latRad);
             double fCap = 2.0 * T.OmegaE * DMath.Sin(T.CoriolisCapDeg * SkeletonUnits.Deg);
-            double f0 = 2.0 * T.OmegaE * sinLat;
-            // [OLD Generator.cs:1343] f / (f^2 + f_cap^2): 1/f away from the equator, 0 at it
-            double fe = f0 / (f0 * f0 + fCap * fCap);
             double rho = T.AirDensityE;
-            double vsat = T.SaturationJetFactor * T.JetSpeedE;
             int hs = latRad < 0.0 ? -1 : 1;
             for (int k = 0; k < 4; k++)
             {
-                // reference gradient: Pa per reference metre = body gradient / s_h
-                double gE = ge[k] / Body.Sh, gN = gn[k] / Body.Sh;
-                double ug = -gN / rho * fe, vg = gE / rho * fe;
-                double vgm = DMath.Sqrt(ug * ug + vg * vg);
-                if (vgm > 1e-9)
-                {
-                    double sc = vsat * DMath.Tanh(vgm / vsat) / vgm;
-                    ug *= sc;
-                    vg *= sc;
-                }
-                if (k == 0)
-                {
-                    double tr = T.FrictionTurnDeg * SkeletonUnits.Deg, cr = DMath.Cos(tr), sr = DMath.Sin(tr);
-                    double us = T.FrictionSpeed * (cr * ug - hs * sr * vg), vs = T.FrictionSpeed * (hs * sr * ug + cr * vg);
-                    ug = us;
-                    vg = vs;
-                }
+                double ug, vg;
+                SystemWinds.Balanced(Body, T, k, ge[k], gn[k], sinLat, hs, out ug, out vg);
                 double ce, cn;
                 ClimateWind(snap, k, latRad, out ce, out cn);
                 o.WindE[k] += ce + Body.BodySpeed(ug);
                 o.WindN[k] += cn + Body.BodySpeed(vg);
+            }
+            // THE BULK SURFACE-FLUX WIND SPEED (D-GF-134; ClimateWindRows.FluxSpeed), reference m/s: U^2 = |V|^2 + R, R the row's unresolved
+            // mean square (sourced 6-hourly mean square over sea minus the model's own resolved mean square)
+            {
+                double sf = Body.SpeedFactor, dDeg = DMath.Abs(latRad) / SkeletonUnits.Deg;
+                double jetDeg = T.JetLatDeg + T.BeltSeasonFactor * hs * snap.DeclinationLag / SkeletonUnits.Deg;
+                o.FluxSpeedE = ClimateWindRows.FluxSpeed(Body.Wind.Unresolved(dDeg, jetDeg, T.JetLatDeg), o.WindE[0] / sf, o.WindN[0] / sf);
             }
 
             // ---- Ekman pumping at the BL top (NEW): zeta_g = Laplacian(p) / (rho f); w = sqrt(K / 2|f|) zeta_g sign(f). D-P18-2: in the

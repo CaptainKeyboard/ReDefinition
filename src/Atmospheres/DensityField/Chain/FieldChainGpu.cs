@@ -39,7 +39,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         private static readonly int IdMixLevel = Shader.PropertyToID("_MixLevel"), IdMixW = Shader.PropertyToID("_MixW");
 
         private readonly ComputeShader cs;
-        private readonly int kernel, liftKernel, mixKernel;
+        private readonly int kernel, liftKernel, mixKernel, liftTopKernel;
+        // D-GF-136: the lift's top level reduced on the GPU (kernel ChainLiftTop) to its two maxima (the lift, the spread; float2) in this
+        // buffer, which is what the CPU reads back: a structured buffer has no texture format to be supported or refused
+        private ComputeBuffer liftTopBuf;
+        private static readonly int IdLiftTopSrc = Shader.PropertyToID("_LiftTopSrc"), IdLiftTopOut = Shader.PropertyToID("_LiftTopOut");
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition weather chain bake" };
         private readonly CommandBuffer mixCb = new CommandBuffer { name = "ReDefinition weather chain mix" };
         // the three baked sets and the shown pair
@@ -97,6 +101,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             kernel = cs.FindKernel("ChainBake");
             liftKernel = cs.FindKernel("ChainLift");
             mixKernel = cs.FindKernel("ChainMix");
+            liftTopKernel = cs.FindKernel("ChainLiftTop");
             N = n;
             Size = FieldChainBake.Size(n);
             double half4 = 6.0 * Size * Size * 8 * 4 / 3 / 1048576.0, half2 = half4 / 2;
@@ -109,7 +114,11 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             }
             stage("chain.shown_cover", () => coverShown = NewTexture("shown cover"), half4);
             stage("chain.shown_height", () => heightShown = NewTexture("shown height"), half4);
-            stage("chain.lift_copy", () => liftPrev = NewTexture("lift level copy", RenderTextureFormat.RGHalf), half2);
+            stage("chain.lift_copy", () =>
+            {
+                liftPrev = NewTexture("lift level copy", RenderTextureFormat.RGHalf);
+                liftTopBuf = new ComputeBuffer(1, 8);
+            }, half2);
             back = 0;
         }
 
@@ -151,6 +160,18 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // the newer front's own textures (the bake's parity reads)
         internal RenderTexture NewerCover { get { return newer >= 0 ? cover[newer] : null; } }
         internal RenderTexture NewerHeight { get { return newer >= 0 ? height[newer] : null; } }
+        // the newer front's lift texture whether or not it counts as lifted (the player's parity read only; the field reads Lift)
+        internal RenderTexture NewerLift { get { return newer >= 0 ? lift[newer] : null; } }
+        // D-GF-136: lift top readbacks that failed; each dropped its bake, so the previous front stayed shown (a row)
+        internal int LiftReadbackFailures { get; private set; }
+        // JOINT2-CHECK F2: the failures since the last read that worked, and the last failure's reason (the host's log and status)
+        internal int LiftReadbackRun { get; private set; }
+        internal string LastLiftReadbackFailure { get; private set; } = "";
+        // [CLAUDE] JOINT2-CHECK F2: consecutive failed lift top readbacks before the chain gives up. Since the readback stores its result in
+        // its completion callback (f3da0f57) a working device does not fail it (field-chain-parity, k20: 0); a failure is a device fault
+        // (a removed device, a lost buffer). One or two are absorbed (each costs one bake time, 0.4 s in flight to ~9 s in the KSC); a
+        // third in a row means the fault persists, so the weather would stand still: the chain is rebuilt (RunChain's catch).
+        internal const int MaxLiftReadbackRun = 3;
 
         // A3 H3 (rev 4 C.1 "RenderTexture loss", a non-initial event): whether a made target lost its GPU side (a device reset or a mode
         // change releases render textures; their contents are gone even where Unity creates them again on the next use). The host checks
@@ -191,8 +212,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             bakeSlice = 0;
             bakeRow = 0;
             liftLevel = liftSlice = liftRow = 0;
-            readback = null;
-            readbackFails = 0;
+            liftTopRead.Clear();
         }
 
         // a set that is neither front
@@ -216,7 +236,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // GPF-1 item 4: the lift pass after the bake's mips (level, face, row; bands of rows per dispatch), then the top level's readback
         // (the largest lift for the march's extended sphere) before the bake is done, so a front's lift and its maximum always belong together
         private int liftLevel, liftSlice, liftRow;
-        private AsyncGPUReadbackRequest? readback;
+        // D-GF-136: the lift top readback's result, stored by its completion callback in the frame it completes (LiftTopLatch)
+        private readonly LiftTopLatch liftTopRead = new LiftTopLatch();
 
         private bool Lifting { get { return terrain != null; } }
 
@@ -299,32 +320,28 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             if (bakeSlice < 0) return false;
             if (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels)
             {
-                // the readback of the lift's top level (RG: the lift, the offset spread)
-                if (readback == null) return Finish(0f, 0f);
-                AsyncGPUReadbackRequest r = readback.Value;
-                if (!r.done) return false;
-                float max = 0f, spread = 0f;
-                if (r.hasError)
+                // the readback of the lift top's two maxima (ChainLiftTop's buffer: the lift, the offset spread); no lift pass: nothing read
+                if (!liftTopRead.Requested) return Finish(0f, 0f);
+                // the callback stored the result in the frame the request completed (a later poll of the request would see it disposed)
+                if (!liftTopRead.Arrived) return false;
+                if (liftTopRead.Error)
                 {
-                    // GPF-1-CODE-CHECK F5: the front's largest lift must be its own (an older, smaller one would cut the extended shell):
-                    // the readback again, and after ReadbackTries failures the front counts as unlifted (the field draws it flat)
-                    if (++readbackFails < ReadbackTries)
-                    {
-                        RequestLiftTop();
-                        return false;
-                    }
-                    return Finish(0f, 0f, false);
+                    // D-GF-136 (GPF-1-CODE-CHECK F5's rule: a front's largest lift must be its own): the bake is dropped, never swapped in
+                    // unlifted; the shown fronts stay and the feed starts the next bake (WantsBake: neither Baking nor Done). JOINT2-CHECK
+                    // F2: the host logs each failure (LiftReadbackFailures moved, LastLiftReadbackFailure); MaxLiftReadbackRun failures in a
+                    // row throw, so the host's chain-failure path (RunChain's catch: rebuild once, then off until the next bind) takes over
+                    // instead of dropping and restarting the same bake without end while the weather stands still
+                    LiftReadbackFailures++;
+                    LiftReadbackRun++;
+                    LastLiftReadbackFailure = "the lift top readback reported an error (bake at weather UT " + bakeUt.ToString("0") + ", failure "
+                                              + LiftReadbackRun + " in a row)";
+                    Reset();
+                    if (LiftReadbackRun >= MaxLiftReadbackRun)
+                        throw new InvalidOperationException(LastLiftReadbackFailure + ": " + MaxLiftReadbackRun + " in a row, the chain gives up");
+                    return false;
                 }
-                for (int f = 0; f < Slices; f++)
-                {
-                    Unity.Collections.NativeArray<ushort> d = r.GetData<ushort>(f);
-                    for (int k = 0; k + 1 < d.Length; k += 2)
-                    {
-                        max = Math.Max(max, FieldQuery.HalfPrecision.FromBits(d[k]));
-                        spread = Math.Max(spread, FieldQuery.HalfPrecision.FromBits(d[k + 1]));
-                    }
-                }
-                return Finish(max, spread);
+                LiftReadbackRun = 0;
+                return Finish(liftTopRead.LiftMaxM, liftTopRead.SpreadMaxM);
             }
             long want = Math.Max(Group, ((long)Math.Max(maxRows, 1) + Group - 1) / Group * Group);
             cb.Clear();
@@ -366,36 +383,66 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                     for (int f = 0; f < Slices; f++) cb.CopyTexture(lift[back], f, liftLevel, liftPrev, f, liftLevel);
                     liftSlice = 0;
                     liftLevel++;
+                    // D-GF-136: after the top level the reduction of its maxima into the readback buffer (one group, in this band's step)
+                    if (liftLevel >= FieldChainBake.Levels) RecordLiftTop(cb);
                 }
             }
             if (AfterDispatch != null) AfterDispatch(cb);
             Graphics.ExecuteCommandBuffer(cb);
-            if (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels && Lifting && readback == null) RequestLiftTop();
+            if (bakeSlice >= Slices && liftLevel >= FieldChainBake.Levels && Lifting && !liftTopRead.Requested) RequestLiftTop();
             return true;
         }
 
-        // The lift's top level, every face, in the texture's own format (R16G16_SFloat: two halves a texel, as Step parses them). No
-        // destination format is passed: Unity 2019.4's format overloads run a managed check (AsyncGPUReadback.ValidateFormat) that logs
-        // "'R16G16_SFloat' doesn't support ReadPixels usage on this platform. Async GPU readback failed." on D3D11 for every request, although
-        // the native readback goes on and the data arrive (k20 / k20b / k20v8 2026-12-21: one such line per bake, lift_max_m 6924 / 6800 m
-        // read). The overload without a format skips that check; the bytes are the same.
-        private void RequestLiftTop()
+        // D-GF-136 THE LIFT TOP'S MAXIMA: the kernel ChainLiftTop reduces the top level of the back lift (every face; the CPU used only its
+        // largest lift and spread, the march's extended sphere and the spread row) to one float2 in liftTopBuf, which is read back (8 bytes;
+        // no texture format check). Before: the RG16F texture level was read, and the request was POLLED in Step - a request's data live
+        // only in the frame it completes, so a Step in a later frame saw it disposed as an error (field-chain-parity 2026-12-22, steps every
+        // second frame: three errors and the front swapped in unlifted; later the buffer read the same way failed once). Now the
+        // completion callback stores the result (RequestLiftTop, LiftTopLatch).
+        private void RecordLiftTop(CommandBuffer c)
         {
-            int top = FieldChainBake.Levels - 1, s = Size >> top;
-            readback = AsyncGPUReadback.Request(lift[back], top, 0, s, 0, s, 0, Slices);
+            grid[0] = bakeN;
+            grid[1] = Size;
+            grid[2] = N;
+            grid[3] = FieldChainBake.Gutter;
+            c.SetComputeIntParams(cs, IdGrid, grid);
+            liftFace[0] = 0;
+            liftFace[1] = 0;
+            liftFace[2] = 0;
+            liftFace[3] = FieldChainBake.Levels - 1;
+            c.SetComputeIntParams(cs, IdLiftFace, liftFace);
+            c.SetComputeTextureParam(cs, liftTopKernel, IdLiftTopSrc, lift[back]);
+            c.SetComputeBufferParam(cs, liftTopKernel, IdLiftTopOut, liftTopBuf);
+            c.DispatchCompute(cs, liftTopKernel, 1, 1, 1);
         }
 
-        // [CLAUDE] lift readbacks tried before a front counts as unlifted
-        private const int ReadbackTries = 3;
-        private int readbackFails;
+        // the request with a completion callback (runs in the frame it completes, the only frame its data live); the callback of a bake
+        // reset, replaced or disposed since is ignored by its generation (LiftTopLatch)
+        private void RequestLiftTop()
+        {
+            int gen = liftTopRead.Start();
+            AsyncGPUReadback.Request(liftTopBuf, r => OnLiftTop(r, gen));
+        }
 
-        private bool Finish(float liftMax, float spreadMax, bool liftOk = true)
+        private void OnLiftTop(AsyncGPUReadbackRequest r, int gen)
+        {
+            if (!liftTopRead.IsCurrent(gen)) return;
+            if (r.hasError)
+            {
+                liftTopRead.Arrive(gen, true, 0f, 0f);
+                return;
+            }
+            Unity.Collections.NativeArray<float> d = r.GetData<float>();
+            liftTopRead.Arrive(gen, false, d[0], d[1]);
+        }
+
+        // a finished bake: with a terrain chain only after its lift top was read (a failed read drops the bake: a front is never unlifted)
+        private bool Finish(float liftMax, float spreadMax)
         {
             doneLiftMax = liftMax;
             doneSpreadMax = spreadMax;
-            lifted[back] = Lifting && liftOk;
-            readbackFails = 0;
-            readback = null;
+            lifted[back] = Lifting;
+            liftTopRead.Clear();
             Bakes++;
             bakeSlice = -1;
             doneA = bakeA;
@@ -602,6 +649,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 RecordLift(cb, 0, 0, 0, Group);
                 bakeN = n;
                 terrain = keep;
+                // D-GF-136: the lift top's reduction kernel too (its buffer is rewritten by every lifted bake before it is read)
+                RecordLiftTop(cb);
                 mixLevel[0] = 0;
                 mixLevel[1] = Group;
                 cb.SetComputeIntParams(cs, IdMixLevel, mixLevel);
@@ -624,7 +673,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             bakeRow = 0;
             bakeA = bakeB = null;
             liftLevel = liftSlice = liftRow = 0;
-            readback = null;
+            // a readback in flight belongs to the dropped bake: its callback is ignored (generation)
+            liftTopRead.Clear();
             Done = false;
         }
 
@@ -632,6 +682,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // RenderTexture objects until UnloadUnusedAssets: 12 per rebind / off / chain failure), as FieldHostRenderer does
         public void Dispose()
         {
+            // a readback in flight finds a cleared latch (its callback reads only after the generation matches; nothing is read then)
+            liftTopRead.Clear();
             for (int k = 0; k < 3; k++)
             {
                 Free(cover[k]);
@@ -643,6 +695,8 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             Free(heightShown);
             Free(liftPrev);
             coverShown = heightShown = liftPrev = null;
+            if (liftTopBuf != null) liftTopBuf.Release();
+            liftTopBuf = null;
             older = newer = -1;
             cb.Release();
             mixCb.Release();

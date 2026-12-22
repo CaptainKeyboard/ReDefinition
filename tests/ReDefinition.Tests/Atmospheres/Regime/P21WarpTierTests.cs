@@ -335,8 +335,8 @@ namespace ReDefinition.Tests.Atmospheres.RegimeTests
         // <= 0.07 and every band's <= 0.20 (2 key UTs here: a band mean of 80 texels of two synoptic states). TEST POWER (D-GF-115,
         // 2026-12-22): without the calibration the largest band gap is >= 0.15, so the calibration has something to repair in at least one
         // band. It was a global gap >= 0.15 (measured 0.22, then -0.157 / -0.122 / -0.137 as the templates improved); better templates
-        // shrink the uncalibrated global gap, which is wanted, so the global form is no quality bar. Measured on joint1 after the re-fit:
-        // uncalibrated global -0.137, largest uncalibrated band gap 0.421.
+        // shrink the uncalibrated global gap, which is wanted, so the global form is no quality bar. Measured on wind-table after its re-fit
+        // (D-GF-134): uncalibrated global -0.215, largest uncalibrated band gap 0.468; calibrated global -0.061, largest band gap 0.134.
         [TestMethod]
         public void TheCalibratedTierCoverMatchesTheFullClasses()
         {

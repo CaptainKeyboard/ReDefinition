@@ -618,7 +618,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             lap += amp * (tau * (g2 * (ex * ex + ey * ey) + g1 * lapE) + 2.0 * g1 * tau1 * eDotA + g * tau2);
         }
 
-        // the line trough's part of Pressure alone (diagnostics: its Ekman share, D-GF-70 (2))
+        // the line trough's part of Pressure alone (diagnostics: its Ekman share, D-GF-70 (2)), with the fronts' clip like Pressure
         private static bool TroughPressure(in CycloneTemplate s, double sinLat, double cosLat, double lonRad, double shiftM, out double p,
             out double dpdE, out double dpdN, out double lap)
         {
@@ -626,20 +626,44 @@ namespace ReDefinition.Atmospheres.Skeleton
             double x, y, rho, bf, gamma;
             Frame(s, sinLat, cosLat, lonRad, out x, out y, out rho, out bf, out gamma);
             if (rho > CullRho(s) || s.HeadOnly) return false;
-            double gx = 0.0, gy = 0.0;
-            LineTrough(s, x + shiftM, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref p, ref gx, ref gy, ref lap);
-            if (rho > 1.0)
-            {
-                double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
-                double dRho = gx * sbf + gy * cbf;
-                double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
-                double c = rho / s.RadiusM;
-                double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
-                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
-                dpdE = dRho * sg + tang * cg;
-                dpdN = dRho * cg - tang * sg;
-            }
+            double pt = 0.0, gx = 0.0, gy = 0.0, lapt = 0.0, de, dn;
+            LineTrough(s, x + shiftM, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref pt, ref gx, ref gy, ref lapt);
+            FrameToEastNorth(s, rho, bf, gamma, gx, gy, out de, out dn);
+            AddClipped(s, sinLat, cosLat, pt, de, dn, lapt, ref p, ref dpdE, ref dpdN, ref lap);
             return true;
+        }
+
+        // a frame gradient (Pa per body metre, frame x / y) -> east / north [OLD ST 585-596]; 0 within 1 m of T
+        private static void FrameToEastNorth(in CycloneTemplate s, double rho, double bf, double gamma, double gx, double gy, out double dpdE,
+            out double dpdN)
+        {
+            dpdE = dpdN = 0.0;
+            if (!(rho > 1.0)) return;
+            double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
+            double dRho = gx * sbf + gy * cbf;
+            double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
+            double c = rho / s.RadiusM;
+            double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
+            double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
+            dpdE = dRho * sg + tang * cg;
+            dpdN = dRho * cg - tang * sg;
+        }
+
+        // THE LINE TROUGH UNDER THE FRONTS' CLIP (D-GF-134; SURFACE-WIND-CHECK spec 4): the trough (pt, its east / north gradient and Laplacian)
+        // times c = SmoothStep(ClipLat - ClipFade, ClipLat, Hs lat) at the place, as Evaluate clips the fronts (same latitude, same edges). c
+        // depends on the latitude only: grad c = (0, Hs c' / R) north, Lap c = (c'' - tan(lat) Hs c') / R^2; the product rule gives
+        // grad(c pt) = c grad pt + pt grad c and Lap(c pt) = c Lap pt + 2 grad c . grad pt + pt Lap c (Ekman reads the Laplacian)
+        private static void AddClipped(in CycloneTemplate s, double sinLat, double cosLat, double pt, double de, double dn, double lapt, ref double p,
+            ref double dpdE, ref double dpdN, ref double lap)
+        {
+            double c1, c2;
+            double c = SmoothD(s.ClipLat - ClipFade, s.ClipLat, s.Hs * DMath.Atan2(sinLat, cosLat), out c1, out c2);
+            double R = s.RadiusM;
+            double cy = s.Hs * c1 / R, clap = (c2 - sinLat / cosLat * s.Hs * c1) / (R * R);
+            p += c * pt;
+            dpdE += c * de;
+            dpdN += c * dn + pt * cy;
+            lap += c * lapt + 2.0 * cy * dn + pt * clap;
         }
 
         // THE ENVELOPE PAIR'S SHAPE at the arc distance rho (body m) from T: (core - EnvRing x ring) x the 3-4 L fade
@@ -929,25 +953,21 @@ namespace ReDefinition.Atmospheres.Skeleton
             double xs = x + shiftM;
             double gx = 0.0, gy = 0.0;
             Bump(xs, y, s.Cx, s.Cy, 0.6 * L, -s.PAmp, ref p, ref gx, ref gy, ref lap);
+            double pt = 0.0, gxt = 0.0, gyt = 0.0, lapt = 0.0;
             if (!s.HeadOnly)
             {
                 Bump(xs, y, 1.6 * L, 0.0, 0.8 * L, 0.6 * s.PAmp, ref p, ref gx, ref gy, ref lap);
                 double dcx = -s.SinTc, dcy = -s.CosTc, ecx = s.CosTc, ecy = -s.SinTc;
                 double bx = 0.5 * s.Lc * dcx - 0.8 * L * ecx, by = 0.5 * s.Lc * dcy - 0.8 * L * ecy;
                 if (PostFrontalRidgeShare > 0.0) Bump(xs, y, bx, by, 0.6 * L, 0.4 * s.PAmp * PostFrontalRidgeShare, ref p, ref gx, ref gy, ref lap);
-                LineTrough(s, xs, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref p, ref gx, ref gy, ref lap);
+                LineTrough(s, xs, y, LineTroughPAmp * s.PAmp * (1.0 - s.GD), ref pt, ref gxt, ref gyt, ref lapt);
             }
-            if (rho > 1.0)
+            FrameToEastNorth(s, rho, bf, gamma, gx, gy, out dpdE, out dpdN);
+            if (!s.HeadOnly)
             {
-                // frame -> east / north [OLD ST 585-596]
-                double sbf = DMath.Sin(bf), cbf = DMath.Cos(bf);
-                double dRho = gx * sbf + gy * cbf;
-                double dBeta = s.Hs * rho * (gx * cbf - gy * sbf);
-                double c = rho / s.RadiusM;
-                double tang = dBeta / (s.RadiusM * DMath.Max(DMath.Sin(c), 1e-9));
-                double sg = DMath.Sin(gamma), cg = DMath.Cos(gamma);
-                dpdE = dRho * sg + tang * cg;
-                dpdN = dRho * cg - tang * sg;
+                double de, dn;
+                FrameToEastNorth(s, rho, bf, gamma, gxt, gyt, out de, out dn);
+                AddClipped(s, sinLat, cosLat, pt, de, dn, lapt, ref p, ref dpdE, ref dpdN, ref lap);
             }
             return true;
         }

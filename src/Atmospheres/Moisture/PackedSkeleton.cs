@@ -157,18 +157,34 @@ namespace ReDefinition.Atmospheres.Moisture
             return v > 0f ? v : 0f;
         }
 
+        // THE CLIMATOLOGICAL WIND ROWS in float (ClimateWindRows.At; RdfSkeleton.cginc RdfClimateWind, same operations): Wr = the body's
+        // ClimateWindRows.GpuPack(), dd |latitude| (deg), jetDeg the season's jet, jetA the annual jet (the rows' axis); east and POLEWARD
+        // (reference m/s) at level k
+        internal static void ClimateWind(float[] Wr, float jetA, float dd, float jetDeg, int k, out float east, out float pole)
+        {
+            float a = dd <= jetDeg ? dd * (jetA / jetDeg) : jetA + (dd - jetDeg) * ((90f - jetA) / (90f - jetDeg));
+            float x = a * ClimateWindRows.InvStepF;
+            int i = (int)x;
+            if (i > ClimateWindRows.Rows - 2) i = ClimateWindRows.Rows - 2;
+            float f = x - i;
+            float e0 = Wr[12 * i + k], e1 = Wr[12 * i + 12 + k], p0 = Wr[12 * i + 4 + k], p1 = Wr[12 * i + 16 + k];
+            east = e0 + (e1 - e0) * f;
+            pole = p0 + (p1 - p0) * f;
+        }
+
         // One level's wind (body m/s), w (body m/s) and |zeta| (body 1/s) at (lat, lon) from slot o (float offset) of S; shift: the stage's UT
         // minus the slot's UT (s): every tracked system (templates, migratory highs, TCs, MCS) moves by the steering over it (P19 choice C2).
-        internal static void Eval(float[] Sl, int o, float[] B, DynamicsReferenceTable S, float lat, float lon, int m, float shift, SurfaceFn water,
-            SurfaceFn heff, out float east, out float north, out float w, out float zetaAbs)
+        // Wr: the body's climatological wind rows (ClimateWindRows.GpuPack, the GPU's _RdfWind).
+        internal static void Eval(float[] Sl, int o, float[] B, DynamicsReferenceTable S, float[] Wr, float lat, float lon, int m, float shift,
+            SurfaceFn water, SurfaceFn heff, out float east, out float north, out float w, out float zetaAbs)
         {
-            Eval(Sl, o, B, S, Fm.Cos(lat) * Fm.Cos(lon), Fm.Cos(lat) * Fm.Sin(lon), Fm.Sin(lat), lat, lon, m, shift, water, heff, out east, out north, out w,
-                out zetaAbs);
+            Eval(Sl, o, B, S, Wr, Fm.Cos(lat) * Fm.Cos(lon), Fm.Cos(lat) * Fm.Sin(lon), Fm.Sin(lat), lat, lon, m, shift, water, heff, out east, out north,
+                out w, out zetaAbs);
         }
 
         // px, py, pz: the place as a unit vector (P16 frame; the GPU passes the trajectory's own vector), lat / lon the same place
-        internal static void Eval(float[] Sl, int o, float[] B, DynamicsReferenceTable S, float px, float py, float pz, float lat, float lon, int m,
-            float shift, SurfaceFn water, SurfaceFn heff, out float east, out float north, out float w, out float zetaAbs)
+        internal static void Eval(float[] Sl, int o, float[] B, DynamicsReferenceTable S, float[] Wr, float px, float py, float pz, float lat, float lon,
+            int m, float shift, SurfaceFn water, SurfaceFn heff, out float east, out float north, out float w, out float zetaAbs)
         {
             float R = B[0], Sh = B[1], Sv = B[2], St = B[3], SF = B[4], WF = B[5], minW = B[6], minWL2 = B[7], texelM = B[8], highAx = B[9];
             float omegaE = B[10];
@@ -378,25 +394,26 @@ namespace ReDefinition.Atmospheres.Moisture
                 for (int k = 1; k < 4; k++)
                 {
                     float xs = x + (float)S.CycloneLevelTilt(k) * L;
-                    float gx = 0f, gy = 0f, lap = 0f;
+                    float gx = 0f, gy = 0f, lap = 0f, pt = 0f, gxt = 0f, gyt = 0f, lapt = 0f;
                     Bump(xs, y, cx, cy, 0.6f * L, -pAmp, ref gx, ref gy, ref lap);
                     if (!headOnly)
                     {
                         Bump(xs, y, 1.6f * L, 0f, 0.8f * L, 0.6f * pAmp, ref gx, ref gy, ref lap);
                         float bx = 0.5f * lc * -sTc - 0.8f * L * cTc, by = 0.5f * lc * -cTc - 0.8f * L * -sTc;
                         if (B[28] > 0f) Bump(xs, y, bx, by, 0.6f * L, 0.4f * pAmp * B[28], ref gx, ref gy, ref lap);
-                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref gx, ref gy, ref lap);
+                        LineTrough(xs, y, sTc, cTc, kappa, lc, wc, (float)CycloneTemplates.LineTroughPAmp * pAmp * fade, ref pt, ref gxt, ref gyt, ref lapt);
                     }
-                    float dpdE = 0f, dpdN = 0f;
-                    if (rho > 1f)
+                    float dpdE, dpdN, dtE, dtN;
+                    FrameToEastNorth(rho, sbf, cbf, hs, R, gamma, gx, gy, out dpdE, out dpdN);
+                    FrameToEastNorth(rho, sbf, cbf, hs, R, gamma, gxt, gyt, out dtE, out dtN);
+                    // the trough under the fronts' clip with the product rule (CycloneTemplates.AddClipped, D-GF-134)
                     {
-                        float dRho = gx * sbf + gy * cbf;
-                        float dBeta = hs * rho * (gx * cbf - gy * sbf);
-                        float c = rho / R;
-                        float tang = dBeta / (R * Fm.Max(Fm.Sin(c), 1e-9f));
-                        float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
-                        dpdE = dRho * sg + tang * cg;
-                        dpdN = dRho * cg - tang * sg;
+                        float c1, c2;
+                        float cl = SmoothD(clipLat - 0.1745f, clipLat, hs * lat, out c1, out c2);
+                        float cyN = hs * c1 / R, clap = (c2 - sinLat / cosLat * hs * c1) / (R * R);
+                        dpdE += cl * dtE;
+                        dpdN += cl * dtN + pt * cyN;
+                        lap += cl * lapt + 2f * cyN * dtN + pt * clap;
                     }
                     float f = (float)S.CycloneLevelAmp(k);
                     if (k == 1) { ge1 += f * dpdE; gn1 += f * dpdN; lap1 += lap; }
@@ -559,23 +576,23 @@ namespace ReDefinition.Atmospheres.Moisture
             float hsP = lat < 0f ? -1f : 1f;
             float jetDeg = (float)S.JetLatDeg + (float)S.BeltSeasonFactor * hsP * declLag / Fm.Deg;
             float dd = la / Fm.Deg;
-            float tt = (dd - (float)S.TradeLatDeg) / (float)S.TradeWidthDeg, wwv = (dd - jetDeg) / (float)S.WesterlyWidthDeg;
-            float pp = (dd - (float)S.PolarEasterlyLatDeg) / (float)S.PolarEasterlyWidthDeg;
-            float et = Fm.Exp(-tt * tt);
-            float u0 = -(float)S.TradeSteerE * et + (float)S.WesterlySurfaceE * Fm.Exp(-wwv * wwv) - (float)S.PolarEasterlyE * Fm.Exp(-pp * pp);
-            float v0c = -(2f * Fm.SmoothStep(-2f * Fm.Deg, 2f * Fm.Deg, lat) - 1f) * (float)S.TradeEquatorwardE * et;
-            float jw = (dd - jetDeg) / (float)S.JetWidthDeg;
-            float jet = (float)S.JetSpeedE * Fm.Exp(-jw * jw);
+            float ce1, ce2, ce3, cp1, cp2, cp3;
+            ClimateWind(Wr, (float)S.JetLatDeg, dd, jetDeg, 1, out ce1, out cp1);
+            ClimateWind(Wr, (float)S.JetLatDeg, dd, jetDeg, 2, out ce2, out cp2);
+            ClimateWind(Wr, (float)S.JetLatDeg, dd, jetDeg, 3, out ce3, out cp3);
+            cp1 *= hsP;
+            cp2 *= hsP;
+            cp3 *= hsP;
             float w1e, w1n, w2e, w2n, w3e, w3n;
             Balanced(ge1, gn1, Sh, rhoA, fe, vsat, out w1e, out w1n);
             Balanced(ge2, gn2, Sh, rhoA, fe, vsat, out w2e, out w2n);
             Balanced(ge3, gn3, Sh, rhoA, fe, vsat, out w3e, out w3n);
-            w1e = SF * ((float)S.LevelSurfaceFactor(1) * u0 + (float)S.LevelJetFactor(1) * jet) + SF * w1e + te1;
-            w1n = SF * ((float)S.LevelSurfaceFactor(1) * v0c) + SF * w1n + tn1;
-            w2e = SF * ((float)S.LevelSurfaceFactor(2) * u0 + (float)S.LevelJetFactor(2) * jet) + SF * w2e + te2;
-            w2n = SF * w2n + tn2;
-            w3e = SF * ((float)S.LevelSurfaceFactor(3) * u0 + (float)S.LevelJetFactor(3) * jet) + SF * w3e + te3;
-            w3n = SF * w3n + tn3;
+            w1e = SF * ce1 + SF * w1e + te1;
+            w1n = SF * cp1 + SF * w1n + tn1;
+            w2e = SF * ce2 + SF * w2e + te2;
+            w2n = SF * cp2 + SF * w2n + tn2;
+            w3e = SF * ce3 + SF * w3e + te3;
+            w3n = SF * cp3 + SF * w3n + tn3;
             if (m == 0) { east = w1e; north = w1n; }
             else if (m == 1)
             {
@@ -656,8 +673,8 @@ namespace ReDefinition.Atmospheres.Moisture
         }
 
         // the line trough on the cold-front band (CycloneTemplates.LineTrough, GEN-1 item 1): gradient and Laplacian
-        private static void LineTrough(float xs, float y, float sTc, float cTc, float kappa, float lc, float wc, float amp, ref float gx, ref float gy,
-            ref float lap)
+        private static void LineTrough(float xs, float y, float sTc, float cTc, float kappa, float lc, float wc, float amp, ref float p, ref float gx,
+            ref float gy, ref float lap)
         {
             float dcx = -sTc, dcy = -cTc, ecx = cTc, ecy = -sTc;
             float a = xs * dcx + y * dcy;
@@ -677,9 +694,26 @@ namespace ReDefinition.Atmospheres.Moisture
             float gn2 = 1f + 4f * kappa * kappa * a * a;
             float lapE = 2f * (gn2 - 2f * kappa * n) / w2;
             float eDotA = -4f * n * kappa * a / w2;
+            p += amp * g * tau;
             gx += amp * (g1 * tau * ex + g * tau1 * dcx);
             gy += amp * (g1 * tau * ey + g * tau1 * dcy);
             lap += amp * (tau * (g2 * (ex * ex + ey * ey) + g1 * lapE) + 2f * g1 * tau1 * eDotA + g * tau2);
+        }
+
+        // a frame gradient -> east / north (CycloneTemplates.FrameToEastNorth); 0 within 1 m of T
+        private static void FrameToEastNorth(float rho, float sbf, float cbf, float hs, float R, float gamma, float gx, float gy, out float dpdE,
+            out float dpdN)
+        {
+            dpdE = 0f;
+            dpdN = 0f;
+            if (!(rho > 1f)) return;
+            float dRho = gx * sbf + gy * cbf;
+            float dBeta = hs * rho * (gx * cbf - gy * sbf);
+            float c = rho / R;
+            float tang = dBeta / (R * Fm.Max(Fm.Sin(c), 1e-9f));
+            float sg = Fm.Sin(gamma), cg = Fm.Cos(gamma);
+            dpdE = dRho * sg + tang * cg;
+            dpdN = dRho * cg - tang * sg;
         }
 
         // the geostrophic wind (reference m/s) of a body pressure gradient with the Coriolis cap and the tanh saturation
@@ -702,7 +736,7 @@ namespace ReDefinition.Atmospheres.Moisture
     // floats (lattice index mod SlotCount); keyLattice: the keyframe's lattice index (UT / LatticeSeconds).
     internal sealed class PackedRdfField : IRdfField
     {
-        private readonly float[] slots, body;
+        private readonly float[] slots, body, wind;
         private readonly RdfSchedule sch;
         private readonly long keyLattice;
         private readonly SkeletonBody b;
@@ -710,6 +744,7 @@ namespace ReDefinition.Atmospheres.Moisture
         internal PackedRdfField(SkeletonBody body, float[] packedSlots, float[] bodyConstants, RdfSchedule schedule, long keyframeLatticeIndex)
         {
             b = body;
+            wind = body.Wind.GpuPack();
             slots = packedSlots;
             this.body = bodyConstants;
             sch = schedule;
@@ -746,7 +781,7 @@ namespace ReDefinition.Atmospheres.Moisture
             int off = s == 0 ? sch.StartOffset[step] : (s == 1 ? sch.MidOffset[step] : sch.EndOffset[step]);
             int slot = RdfPackLayout.SlotOf(keyLattice - off);
             double slotAge = SkeletonRdfField.SlotAge(sch, step, s);
-            PackedSkeleton.Eval(slots, slot * RdfPackLayout.SlotFloats, body, b.Ref, (float)latRad, (float)lonRad, level, (float)(slotAge - age),
+            PackedSkeleton.Eval(slots, slot * RdfPackLayout.SlotFloats, body, b.Ref, wind, (float)latRad, (float)lonRad, level, (float)(slotAge - age),
                 (la, lo) => (float)b.WaterAt(la, lo), (la, lo) => (float)b.HEffAt(la, lo), out e, out n, out w, out z);
         }
 

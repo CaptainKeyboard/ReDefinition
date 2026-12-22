@@ -1383,6 +1383,9 @@ class Runner:
                     snap.add_dir("GameData/ReDefinition/%s/PluginData" % name)
         snap.add_dir(ATMO_PLUGINDATA)
         snap.add_dir("PluginData")
+        # PersistentRotation writes per save name into its own folder: a start with the owner's save "default" rewrote and removed files there
+        if os.path.isdir(os.path.join(self.ksp, "GameData", "PersistentRotation", "PluginData")):
+            snap.add_dir("GameData/PersistentRotation/PluginData")
         # The shader bundle is not protected: it stays deployed together with the DLLs the build deployed.
         for f in ("settings.cfg", "saves/ReDefinitionProbe/persistent.sfs"):
             snap.add_file(f)

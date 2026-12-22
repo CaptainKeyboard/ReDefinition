@@ -605,8 +605,9 @@ namespace ReDefinition.Atmospheres.Regime
             // ---- 1. the column; the boundary layer (P21C-A2 F1); the surface air's RH from it feeds EIS, the convective index, the drizzle
             // wetness, the freezing level's low part and fog (the level-0 RDF value is the BL air mass' q, not an RH of a height)
             double t0 = ColumnT(c, lat, hE, tAnom, warmFront);
-            double sf = x.SpeedFactor > 0.0 ? x.SpeedFactor : 1.0;
-            double wind0E = Math.Sqrt(s.WindE[0] * s.WindE[0] + s.WindN[0] * s.WindN[0]) / sf;
+            // the bulk surface flux's wind speed (D-GF-127 F1, D-GF-134): sqrt(|V|^2 + R), V the resolved 10 m wind (basic flow plus the systems'
+            // own), R the sourced 10 m mean square the model does not resolve (Skeleton.Sample, ClimateWindRows.FluxSpeed)
+            double wind0E = s.FluxSpeedE;
             BlColumn bl = Bl(c, x.Climate ?? ClimateTable.Reference, lat, hE, water, t0, tAnom, warmFront, x.RhLow, x.RhMid, wind0E, x.ForcedDecoupled,
                 x.ForcedDecoupledWeight);
             double decoupled = bl.Decoupled;

@@ -370,26 +370,29 @@ namespace ReDefinition.Atmospheres.Moisture
         // HLSL twin: RdfTraceCommon.cginc RDF_TierOcean / RDF_TierLand / RdfTierRh.
         // RE-FITTED 2026-12-21 on joint1 after GEN-1 item 1 levers (E') + (F) and the CoverB re-fit above (GEN1-ITEM1-KINEMATIC 8, D-GF-115):
         // the same script, seeds 3131 / 3232 / 3333, samples and MinSurface, new cache genlook/joint1-refit/tier/rh (log tier/tier_refit.txt).
-        // Global cover after: Kerbin fit 0.621 vs 0.644, validation 0.570 vs 0.647, Laythe 0.749 vs 0.757. P21WarpTierTests (seed 3434):
-        // calibrated global gap +0.017, largest band gap 0.128 (was 0.208 with the previous table).
+        // RE-FITTED 2026-12-22 on wind-table (D-GF-123 / D-GF-127 / D-GF-134: the sourced wind rows, the systems' mean removed, the clipped
+        // line trough, the flux's sourced mean square): the same script, seeds 3131 / 3232 / 3333, samples and MinSurface, fresh cache
+        // genlook/wind-table-split/tier/rh (log tier/tier_refit.txt). Global cover after: Kerbin fit 0.633 vs 0.671, validation 0.569 vs
+        // 0.667, Laythe 0.752 vs 0.775. P21WarpTierTests (seed 3434): calibrated global gap -0.061, largest band gap 0.134 (before this
+        // table on the same tree's first commit: -0.065 / 0.139).
         internal static readonly double[] TierRhOcean =
         {
-            1.7547, 2.6111, 2.4470, 2.5019, 1.9252, 1.6043, 1.8110, 3.6397, 1.6986,
-            4.2750, 2.7541, 2.2790, 3.5381, 3.6141, 3.5957, 3.6887, 4.0083, 4.0575,
-            4.5442, 2.0058, 1.7161, 3.0589, 2.5091, 2.6798, 3.2887, 3.8942, 3.0913,
-            -0.4313, -0.8841, -0.7267, -0.8127, -0.5194, -0.4006, -0.5944, -1.9161, -0.3404,
-            -0.9696, -0.4998, -0.3841, -0.9756, -1.3025, -1.6668, -1.8759, -2.0758, -1.4723,
-            -1.5985, -0.5203, -0.5326, -1.2663, -0.8193, -0.7024, -0.6993, -0.6865, -0.3002,
+            2.4623, 2.8020, 2.4358, 2.4154, 1.9311, 1.7049, 2.1682, 4.1727, 2.3082,
+            5.0116, 3.4596, 2.6356, 3.3162, 3.8999, 3.7943, 4.1696, 4.3782, 4.5406,
+            4.7425, 2.3254, 1.9364, 2.7452, 2.7849, 2.5800, 3.3273, 4.0199, 3.8022,
+            -0.9903, -1.0525, -0.7276, -0.7781, -0.5392, -0.4809, -0.8732, -2.3648, -0.7283,
+            -1.2923, -0.7065, -0.4641, -0.8812, -1.4869, -1.8135, -2.1684, -2.2424, -1.6844,
+            -1.7139, -0.6723, -0.6677, -1.0684, -1.0203, -0.6507, -0.7029, -0.6932, -0.4112,
         };
 
         internal static readonly double[] TierRhLand =
         {
-            1.1260, 1.3908, 1.6762, 1.4790, 1.1138, 1.2750, 1.5437, 1.8640, 1.6986,
-            2.4488, 2.2136, 2.5762, 2.9789, 2.6502, 3.4647, 4.5222, 4.6657, 4.0575,
-            2.9514, 1.7723, 2.3587, 2.8740, 2.6407, 2.9231, 3.5559, 4.9920, 3.0913,
-            0.1108, -0.0033, -0.0715, -0.0189, 0.1196, -0.1145, -0.3299, -0.4632, -0.3404,
-            -0.4152, -0.3752, -0.4131, -0.5623, -0.6687, -1.6345, -2.2800, -1.9445, -1.4723,
-            -0.8501, -0.2701, -0.4840, -0.7498, -0.7005, -0.9326, -0.8163, -0.8125, -0.3002,
+            0.9361, 1.3492, 1.6448, 1.5880, 1.1842, 1.3951, 1.5001, 2.0415, 2.3082,
+            2.9944, 3.9857, 3.3964, 3.5729, 3.8179, 3.4857, 4.4148, 5.2067, 4.5406,
+            3.0380, 2.2420, 2.4503, 3.2697, 3.3956, 2.7634, 3.2521, 4.2265, 3.8022,
+            0.2649, 0.0692, -0.0438, -0.0478, 0.0861, -0.1810, -0.3040, -0.6234, -0.7283,
+            -0.6737, -0.9277, -0.6073, -0.7748, -1.3271, -1.5748, -2.2609, -2.2743, -1.6844,
+            -0.8898, -0.4159, -0.5048, -0.9165, -1.2888, -0.8438, -0.7369, -0.6718, -0.4112,
         };
 
         // the tier's RH of level m (0..1) from the template's: gain x RH + offset at the latitude and water share, clamped to [0, 1]

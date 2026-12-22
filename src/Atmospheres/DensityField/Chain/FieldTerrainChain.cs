@@ -257,12 +257,58 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
             }
         }
 
-        private static float TypeLift(float top, float hi, float dMax, float dMin, float heMax, float dlMax, float hbLo, float hbHi)
+        // THE INPUTS AND SHIFTS OF ONE TEXEL'S OWN LIFT (the player's parity diagnosis; the same operations as LiftTexel / TypeLift): per
+        // type t whether it holds cloud (Has), its deltas' max / min, the largest |height / cover| among its texels (Q), its shift
+        // dMax + max(0, Delta max) bTop and its unpadded lift; the texels' h_eff max and Delta max; the divisor H_b of bTop.
+        internal struct LiftTrace
+        {
+            internal bool Has0, Has1;
+            internal float DMax0, DMin0, DMax1, DMin1, Q0, Q1, HeMax, DlMax, Shift0, Shift1, Raw0, Raw1, Hb0, Hb1;
+        }
+
+        internal static LiftTrace Trace(ushort[] cover, ushort[] height, ushort[] cover2, ushort[] height2, ushort[] terrain, int s, int f, int i,
+            int j, LiftParams p)
+        {
+            var t = new LiftTrace { HeMax = -1e30f, DlMax = -1e30f, DMax0 = -1e30f, DMin0 = 1e30f, DMax1 = -1e30f, DMin1 = 1e30f };
+            for (int dj = -1; dj <= 1; dj++)
+            for (int di = -1; di <= 1; di++)
+            {
+                int ii = Math.Max(0, Math.Min(s - 1, i + di)), jj = Math.Max(0, Math.Min(s - 1, j + dj));
+                int k = (f * s + jj) * s + ii;
+                t.HeMax = Math.Max(t.HeMax, HalfPrecision.FromBits(terrain[2 * k]));
+                t.DlMax = Math.Max(t.DlMax, HalfPrecision.FromBits(terrain[2 * k + 1]));
+                LiftAdd(cover, height, k, p, ref t.DMax0, ref t.DMin0, ref t.DMax1, ref t.DMin1);
+                LiftAdd(cover2, height2, k, p, ref t.DMax0, ref t.DMin0, ref t.DMax1, ref t.DMin1);
+                foreach (ushort[][] st in new[] { new[] { cover, height }, new[] { cover2, height2 } })
+                {
+                    float c0 = HalfPrecision.FromBits(st[0][4 * k]), c1 = HalfPrecision.FromBits(st[0][4 * k + 1]);
+                    if (c0 > 0f) t.Q0 = Math.Max(t.Q0, Math.Abs(HalfPrecision.FromBits(st[1][4 * k]) / c0));
+                    if (c1 > 0f) t.Q1 = Math.Max(t.Q1, Math.Abs(HalfPrecision.FromBits(st[1][4 * k + 1]) / c1));
+                }
+            }
+            t.Has0 = t.DMax0 > -1e29f;
+            t.Has1 = t.DMax1 > -1e29f;
+            if (t.Has0) t.Shift0 = TypeShift(p.Hi0, t.DMax0, t.DMin0, t.HeMax, t.DlMax, p.HbLo, p.HbHi, out t.Hb0);
+            if (t.Has1) t.Shift1 = TypeShift(p.Hi1, t.DMax1, t.DMin1, t.HeMax, t.DlMax, p.HbLo, p.HbHi, out t.Hb1);
+            t.Raw0 = t.Has0 ? TypeLift(p.Top0, p.Hi0, t.DMax0, t.DMin0, t.HeMax, t.DlMax, p.HbLo, p.HbHi) : 0f;
+            t.Raw1 = t.Has1 ? TypeLift(p.Top1, p.Hi1, t.DMax1, t.DMin1, t.HeMax, t.DlMax, p.HbLo, p.HbHi) : 0f;
+            return t;
+        }
+
+        // TypeLift's shift and the divisor it used
+        private static float TypeShift(float hi, float dMax, float dMin, float heMax, float dlMax, float hbLo, float hbHi, out float hb)
         {
             float x = hi + dMin - heMax;
-            // b <= 1 for any cloud material (D-GF-29; twin of the kernel's saturate)
-            float bTop = Math.Min(1f, Math.Max(0f, 1f - x / (x >= 0f ? hbHi : hbLo)));
-            float shift = dMax + Math.Max(0f, dlMax) * bTop;
+            hb = x >= 0f ? hbHi : hbLo;
+            float bTop = Math.Min(1f, Math.Max(0f, 1f - x / hb));
+            return dMax + Math.Max(0f, dlMax) * bTop;
+        }
+
+        private static float TypeLift(float top, float hi, float dMax, float dMin, float heMax, float dlMax, float hbLo, float hbHi)
+        {
+            // b <= 1 for any cloud material (D-GF-29; twin of the kernel's saturate): TypeShift
+            float hb;
+            float shift = TypeShift(hi, dMax, dMin, heMax, dlMax, hbLo, hbHi, out hb);
             return shift > 0f ? (hi - top) + shift : 0f;
         }
 

@@ -106,7 +106,7 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                     for (int m = 0; m < 3; m++)
                     {
                         float fe, fn, fw, fz;
-                        PackedSkeleton.Eval(slot, 0, bc, b.Ref, (float)p[0], (float)p[1], m, 0f, (la, lo) => (float)b.WaterAt(la, lo),
+                        PackedSkeleton.Eval(slot, 0, bc, b.Ref, b.Wind.GpuPack(), (float)p[0], (float)p[1], m, 0f, (la, lo) => (float)b.WaterAt(la, lo),
                             (la, lo) => (float)b.HEffAt(la, lo), out fe, out fn, out fw, out fz);
                         twin.Add(fe);
                         twin.Add(fn);

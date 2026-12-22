@@ -164,7 +164,7 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly Vector4[] bodyVec = new Vector4[RdfPackLayout.BodyFloat4];
         // the body's dynamics reference table (D-MOD-1 G1, _RdfDyn)
         private static readonly int IdDyn = Shader.PropertyToID("_RdfDyn");
-        private readonly Vector4[] dynVec;
+        private readonly Vector4[] dynVec, windVec;
         // the body's generator column (D-MOD-1 G2)
         private static readonly int IdColumn = Shader.PropertyToID("_RdfColumn"), IdColumnZ = Shader.PropertyToID("_RdfColumnZ"),
             IdColumnTop = Shader.PropertyToID("_RdfColumnTop"), IdColumnAxes = Shader.PropertyToID("_RdfColumnAxes"),
@@ -294,6 +294,7 @@ namespace ReDefinition.Atmospheres.Regime
             float[] bc = RdfPack.Body(b);
             for (int k = 0; k < bodyVec.Length; k++) bodyVec[k] = new Vector4(bc[4 * k], bc[4 * k + 1], bc[4 * k + 2], bc[4 * k + 3]);
             dynVec = RdfGridGpu.DynVectors(b);
+            windVec = RdfGridGpu.WindVectors(b);
             columnLat = b.Column.LatRows;
             columnGrid = RdfGridGpu.ColumnGrid(b);
             columnEnds = RdfGridGpu.ColumnEnds(b);
@@ -375,6 +376,7 @@ namespace ReDefinition.Atmospheres.Regime
             if (BeforeDispatch != null) BeforeDispatch(cb);
             cb.SetComputeVectorArrayParam(cs, IdBody, bodyVec);
             cb.SetComputeVectorArrayParam(cs, IdDyn, dynVec);
+            cb.SetComputeVectorArrayParam(cs, RdfGridGpu.IdWind, windVec);
             cb.SetComputeVectorArrayParam(cs, IdComp, compVec);
             cb.SetComputeVectorParam(cs, IdParams, parameters);
             FillForces(Sequence.KeyUt);
@@ -426,6 +428,7 @@ namespace ReDefinition.Atmospheres.Regime
                 pin.SetData(places);
                 cs.SetVectorArray(IdBody, bodyVec);
                 cs.SetVectorArray(IdDyn, dynVec);
+                cs.SetVectorArray(RdfGridGpu.IdWind, windVec);
                 cs.SetVectorArray(IdComp, compVec);
                 cs.SetInts(IdDispatch, 0, places.Length, 0, 0);
                 cs.SetBuffer(k, IdSlots, slot);

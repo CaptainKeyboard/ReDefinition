@@ -134,6 +134,8 @@ struct SkelRegimeOut
     float w[3];
     float wMcsMid, wTcMid, tAnom, warmFront;
     float2 wind[4];
+    // the bulk surface-flux wind speed (reference m/s; ClimateWindRows.FluxSpeed, D-GF-127 F1)
+    float fluxSpeed;
     float dryMid, dryHigh;
     // the mid level's w terms (body m/s; read only by the probe kernel RegimeSkelProbe): front (asc + env - dry), belts, highs, TC, MCS,
     // Ekman, orographic, w before the mass balance, the balance's compensation, asc, env, desc
@@ -410,7 +412,7 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
         {
             float tilt = k == 1 ? SR_CycloneLevelTilt1 : (k == 2 ? SR_CycloneLevelTilt2 : SR_CycloneLevelTilt3);
             float xs = x + tilt * L;
-            float gx = 0.0, gy = 0.0, lap = 0.0;
+            float gx = 0.0, gy = 0.0, lap = 0.0, pt = 0.0, gxt = 0.0, gyt = 0.0, lapt = 0.0;
             RdfBump(xs, y, cx, cy, 0.6 * L, -pAmp, gx, gy, lap);
             if (!headOnly)
             {
@@ -418,18 +420,11 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
                 float bx = 0.5 * lc * -sTc - 0.8 * L * cTc, by = 0.5 * lc * -cTc - 0.8 * L * -sTc;
                 // the post-frontal ridge; RDF_B(28) = CycloneTemplates.PostFrontalRidgeShare (0 only in the test-only ridge fallback, 5.1 (D))
                 if (RDF_B(28) > 0.0) RdfBump(xs, y, bx, by, 0.6 * L, 0.4 * pAmp * RDF_B(28), gx, gy, lap);
-                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, gx, gy, lap);
+                RdfLineTrough(xs, y, sTc, cTc, kappa, lc, wc, SK_LineTroughPAmp * pAmp * fade, pt, gxt, gyt, lapt);
             }
-            float2 dp = 0;
-            if (rho > 1.0)
-            {
-                float dRho = gx * sbf + gy * cbf;
-                float dBeta = hs * rho * (gx * cbf - gy * sbf);
-                float c = rho / R;
-                float tang = dBeta / (R * max(sin(c), 1e-9));
-                float sg = sin(gamma), cg = cos(gamma);
-                dp = float2(dRho * sg + tang * cg, dRho * cg - tang * sg);
-            }
+            float2 dp = RdfFrameToEN(rho, sbf, cbf, hs, R, gamma, gx, gy);
+            // the trough under the fronts' clip (CycloneTemplates.AddClipped, D-GF-134)
+            RdfAddClipped(clipLat, hs, lat, sinLat, cosLat, R, pt, RdfFrameToEN(rho, sbf, cbf, hs, R, gamma, gxt, gyt), lapt, dp, lap);
             if (k == 1) { g1 += SR_CycloneLevelAmp1 * dp; lap1 += lap; }
             else if (k == 2) g2 += SR_CycloneLevelAmp2 * dp;
             else g3 += SR_CycloneLevelAmp3 * dp;
@@ -553,23 +548,23 @@ SkelRegimeOut SkelRegime(int slot, float3 pv, float lat, float lon, bool warpTie
     float hsP = lat < 0.0 ? -1.0 : 1.0;
     float jetDeg = SR_JetLatDeg + SR_BeltSeasonFactor * hsP * declLag / RDF_DEG;
     float dd = la / RDF_DEG;
-    float tt = (dd - SR_TradeLatDeg) / SR_TradeWidthDeg, wwv = (dd - jetDeg) / SR_WesterlyWidthDeg;
-    float pp = (dd - SR_PolarEasterlyLatDeg) / SR_PolarEasterlyWidthDeg;
-    float et = exp(-tt * tt);
-    float u0 = -SR_TradeSteerE * et + SR_WesterlySurfaceE * exp(-wwv * wwv) - SR_PolarEasterlyE * exp(-pp * pp);
-    float v0c = -(2.0 * RdfSmooth(-2.0 * RDF_DEG, 2.0 * RDF_DEG, lat) - 1.0) * SR_TradeEquatorwardE * et;
-    float jw = (dd - jetDeg) / SR_JetWidthDeg;
-    float jet = SR_JetSpeedE * exp(-jw * jw);
+    float4 ce, cp;
+    float cr0;
+    RdfClimateWind(dd, jetDeg, ce, cp, cr0);
+    cp *= hsP;
     float2 b1 = RdfBalanced(g1.x, g1.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b2 = RdfBalanced(g2.x, g2.y, Sh, SR_AirDensityE, fe, vsat);
     float2 b3 = RdfBalanced(g3.x, g3.y, Sh, SR_AirDensityE, fe, vsat);
     // level 0: levels 0 and 1 share the untilted pattern (cyclone amp 1, highs HighLevelAmp(0) = HighLevelAmp(1)); surface friction turn
     float trn = SR_FrictionTurnDeg * RDF_DEG, cr = cos(trn), sr = sin(trn);
     float2 b0 = float2(SR_FrictionSpeed * (cr * b1.x - hsP * sr * b1.y), SR_FrictionSpeed * (hsP * sr * b1.x + cr * b1.y));
-    so.wind[0] = float2(SF * (SR_LevelSurfaceFactor0 * u0 + SR_LevelJetFactor0 * jet) + SF * b0.x + t0.x, SF * (SR_LevelSurfaceFactor0 * v0c) + SF * b0.y + t0.y);
-    so.wind[1] = float2(SF * (SR_LevelSurfaceFactor1 * u0 + SR_LevelJetFactor1 * jet) + SF * b1.x + t1.x, SF * (SR_LevelSurfaceFactor1 * v0c) + SF * b1.y + t1.y);
-    so.wind[2] = float2(SF * (SR_LevelSurfaceFactor2 * u0 + SR_LevelJetFactor2 * jet) + SF * b2.x + t2.x, SF * b2.y + t2.y);
-    so.wind[3] = float2(SF * (SR_LevelSurfaceFactor3 * u0 + SR_LevelJetFactor3 * jet) + SF * b3.x + t3.x, SF * b3.y + t3.y);
+    so.wind[0] = float2(SF * ce.x + SF * b0.x + t0.x, SF * cp.x + SF * b0.y + t0.y);
+    so.wind[1] = float2(SF * ce.y + SF * b1.x + t1.x, SF * cp.y + SF * b1.y + t1.y);
+    so.wind[2] = float2(SF * ce.z + SF * b2.x + t2.x, SF * cp.z + SF * b2.y + t2.y);
+    so.wind[3] = float2(SF * ce.w + SF * b3.x + t3.x, SF * cp.w + SF * b3.y + t3.y);
+    // the bulk flux speed: U^2 = |V|^2 + R in reference m/s (ClimateWindRows.FluxSpeed; Skeleton.Sample FluxSpeedE)
+    float2 v0r = so.wind[0] / SF;
+    so.fluxSpeed = sqrt(v0r.x * v0r.x + v0r.y * v0r.y + cr0);
 
     // ---- Ekman pumping
     float fE = 2.0 * omegaE * sinLat;
@@ -1236,8 +1231,8 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
 
     // ---- 1. the column
     float t0 = RegColumnT(lat, hE, tAnom, warmFront);
-    float sf = speedFactor > 0.0 ? speedFactor : 1.0;
-    float wind0E = sqrt(s.wind[0].x * s.wind[0].x + s.wind[0].y * s.wind[0].y) / sf;
+    // the bulk surface flux's wind speed (D-GF-127 F1, D-GF-134): sqrt(|V|^2 + R), V the resolved 10 m wind, R the sourced unresolved mean square (SkelRegime fluxSpeed)
+    float wind0E = s.fluxSpeed;
     RegBlColumn bl = RegBl(lat, hE, water, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce.xy);
     float decoupled = bl.decoupled;
     float rhSfc = RegBlSurfaceRh(bl);

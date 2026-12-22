@@ -1,11 +1,13 @@
-# 2026-12-22 renewed on joint1 for the CoverB re-fit after gen1-levers (GEN1-ITEM1-KINEMATIC 8 step 1, D-GF-115), written by
-# MOD_SNAPSHOT_WRITE=1. Only the regime line moves: the diagnosis reads the re-derived ClimateTable.CoverBDerived (the TierRh re-fit is
-# read by the warp tier only, not by this chain). Previous (joint1 f10e4092, merge of gen1-levers onto bugs-a4): regime BF2C07CB7AE58F8E;
-# skeleton, pack, float_skeleton and rdf_double unchanged. Before that: bugs-a4 skeleton 910AAEF50BE0AE6F, float_skeleton
-# 43474DE8C7D1293F, rdf_double 8B4D792F01DB9C04, regime C0B2BF42F26E57B4, pack 09963DDF9D479A5A; gen1-levers skeleton 31ABBEDF3FA76B1B,
-# float_skeleton 56F46D525051C980, rdf_double 5972FA7B67D05A82, regime E7C3875B174FB458, pack BE3FE6CBD1B75A24.
-skeleton 2CD8666FC7F97D0F 51600
-pack BE3FE6CBD1B75A24 16324
-float_skeleton E5988FFC3F1C1157 14400
-rdf_double E01370792BC8C655 288
-regime ECDBBA64EA026844 8160
+# 2026-12-22 renewed on wind-table (D-GF-134, SURFACE-WIND-CHECK spec 1-4), the digests of the failing ModSnapshotTests run. Every line
+# moves on purpose: the rows Skeleton.Sample reads are the BASIC flow (the sourced zonal mean minus the systems' climatological mean,
+# SystemMean), so the product wind changes at every level; the line trough takes the fronts' clip with its derivatives (gradient and
+# Laplacian: Ekman, the float twin and the regime; the pack line moves too, read as the snapshot's balance terms, which sum the w terms
+# including Ekman - not traced field by field); the bulk flux reads U^2 = |V|^2 + R
+# (the regime line). The counts are unchanged (the tracks read the sourced rows as before). The D-GF-127 flux formula of 560c2cd7 is replaced and was never renewed here.
+# Previous (wind-table a6066cf2): skeleton B33FDAB693DD40BC, pack 710EDF740DC8AEFC, float_skeleton 84451DAD61D5AF27, rdf_double
+# A60AAAE96DAF727B, regime 1FB9B7FF0A5E3134.
+skeleton 773204A4F8D9C5D0 51643
+pack 2F901C503FA07EB0 16324
+float_skeleton 047ED3B944212094 14412
+rdf_double 1A210E45D48F080E 288
+regime C1492B011863FD83 8160

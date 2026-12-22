@@ -184,6 +184,8 @@ namespace ReDefinition.WeatherPlayer
                 // D-GF-28: the finished bake waits for its swap (the game's clock); here it is shown at once
                 if (chain.Done) chain.Swap(true);
                 Sink.Flag("fc.bake.ready", chain.Ready);
+                // D-GF-136: a failed lift top read drops the bake (no front): nothing to compare
+                if (!chain.Ready) yield break;
                 faceMs.Sort();
                 Sink.Info("fc.bake.face_ms_median", faceMs.Count > 0 ? faceMs[faceMs.Count / 2] : double.NaN);
                 Sink.Info("fc.bake.face_ms_max", faceMs.Count > 0 ? faceMs[faceMs.Count - 1] : double.NaN);
@@ -304,26 +306,35 @@ namespace ReDefinition.WeatherPlayer
                         while (r1.MoveNext()) yield return r1.Current;
                         IEnumerator r2 = ReadBits(chain.NewerHeight, l, size >> l, 4, TextureFormat.RGBAHalf, x => hBits[l2] = x);
                         while (r2.MoveNext()) yield return r2.Current;
-                        // D-GF-28: the lift chain is RG (the lift, the types' offset spread)
-                        IEnumerator r3 = ReadBits(chain.Lift, l, size >> l, 2, TextureFormat.RGHalf, x => lBits[l2] = x);
+                        // D-GF-28: the lift chain is RG (the lift, the types' offset spread). D-GF-136: the texture through NewerLift (the
+                        // product reads only the top's maxima from a buffer; fc.lift.front_lifted says whether it counts as lifted)
+                        IEnumerator r3 = ReadBits(chain.NewerLift, l, size >> l, 2, TextureFormat.RGHalf, x => lBits[l2] = x);
                         while (r3.MoveNext()) yield return r3.Current;
                     }
                     bool got = true;
                     for (int l = 0; l < FieldChainBake.Levels; l++) got &= cBits[l] != null && hBits[l] != null && lBits[l] != null;
                     Sink.Flag("fc.lift.readback", got);
+                    Sink.Flag("fc.lift.front_lifted", chain.Lift != null);
+                    Sink.Info("fc.lift.readback_failures", chain.LiftReadbackFailures);
                     if (got)
                     {
                         FieldChainRead twin = FieldChainRead.FromTexels(L0Cube.N, cBits, hBits);
                         ground.BakeLift(twin, LiftP);
-                        long over = 0, lifted = 0, total = 0, overS = 0;
+                        long over = 0, lifted = 0, total = 0, overS = 0, atStep = 0;
                         double maxD = 0.0, maxDS = 0.0;
+                        var diffs = new List<float>();
                         for (int l = 0; l < FieldChainBake.Levels; l++)
                             for (int k = 0; k < ground.Lift[l].Length; k++)
                             {
                                 float gv = Mathf.HalfToFloat(lBits[l][2 * k]), cv = ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(ground.Lift[l][k]);
                                 double d = Math.Abs(gv - cv);
                                 maxD = Math.Max(maxD, d);
-                                if (d > LiftBarM + LiftBarRel * Math.Abs(cv)) over++;
+                                diffs.Add((float)d);
+                                if (d > LiftBarM + LiftBarRel * Math.Abs(cv))
+                                {
+                                    if (AtLiftStep(l, k, size >> l, gv, cBits[l], hBits[l], ground)) atStep++;
+                                    else over++;
+                                }
                                 if (cv > 0f) lifted++;
                                 total++;
                                 float gs = Mathf.HalfToFloat(lBits[l][2 * k + 1]), cs = ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(ground.Spread[l][k]);
@@ -332,6 +343,8 @@ namespace ReDefinition.WeatherPlayer
                                 if (ds > LiftBarM + LiftBarRel * Math.Abs(cs)) overS++;
                             }
                         Sink.AtMost("fc.lift.texels_above_bar", over, 0);
+                        // texels above the bar that are proven to sit at LiftType's step at shift = 0 (AtLiftStep; logged one by one)
+                        Sink.Info("fc.lift.texels_at_step", atStep);
                         // D-GF-28: the types' offset spread against its twin, and the largest from the readback against the twin's
                         Sink.AtMost("fc.spread.texels_above_bar", overS, 0);
                         Sink.Info("fc.spread.max_diff_m", maxDS);
@@ -339,6 +352,8 @@ namespace ReDefinition.WeatherPlayer
                         Sink.Info("fc.spread.max_m_cpu", ground.SpreadMaxM);
                         Sink.AtMost("fc.spread.max_m_diff", Math.Abs(chain.SpreadMaxM - ground.SpreadMaxM), LiftBarM + LiftBarRel * ground.SpreadMaxM);
                         Sink.Info("fc.lift.max_diff_m", maxD);
+                        diffs.Sort();
+                        Sink.Info("fc.lift.p99_diff_m", diffs.Count > 0 ? diffs[(int)(0.99 * (diffs.Count - 1))] : double.NaN);
                         Sink.Info("fc.lift.lifted_share", lifted / (double)total);
                         Sink.Info("fc.lift.max_m_gpu", chain.LiftMaxM);
                         Sink.Info("fc.lift.max_m_cpu", ground.LiftMaxM);
@@ -358,6 +373,7 @@ namespace ReDefinition.WeatherPlayer
                             yield return null;
                         }
                         Sink.Flag("fc.union.done", chain.Done);
+                        if (!chain.Done) yield break;
                         chain.Swap(false);
                         var c2 = new ushort[FieldChainBake.Levels][];
                         var h2 = new ushort[FieldChainBake.Levels][];
@@ -373,7 +389,7 @@ namespace ReDefinition.WeatherPlayer
                             while (q1.MoveNext()) yield return q1.Current;
                             IEnumerator q2 = ReadBits(chain.NewerHeight, l, size >> l, 4, TextureFormat.RGBAHalf, x => h2[l3] = x);
                             while (q2.MoveNext()) yield return q2.Current;
-                            IEnumerator q3 = ReadBits(chain.Lift, l, size >> l, 2, TextureFormat.RGHalf, x => l2Bits[l3] = x);
+                            IEnumerator q3 = ReadBits(chain.NewerLift, l, size >> l, 2, TextureFormat.RGHalf, x => l2Bits[l3] = x);
                             while (q3.MoveNext()) yield return q3.Current;
                             IEnumerator q4 = ReadBits(chain.Cover, l, size >> l, 4, TextureFormat.RGBAHalf, x => sc[l3] = x);
                             while (q4.MoveNext()) yield return q4.Current;
@@ -442,6 +458,72 @@ namespace ReDefinition.WeatherPlayer
         private static readonly FieldTerrainChain.LiftParams LiftP = new FieldTerrainChain.LiftParams
             { Top0 = 2000f, Top1 = 1500f, Hi0 = 2100f, Hi1 = 1600f, Base0 = 600f, Base1 = 800f, HbLo = 1000f, HbHi = 3000f };
         private const double LiftBarM = 1.0, LiftBarRel = 0.002;
+
+        // THE STEP OF LiftType AT shift = 0: a type's unpadded lift is 0 for shift <= 0 and (hi - top) + shift above (hi - top = 100 m here),
+        // so a shift within rounding of 0 may land on opposite sides on the GPU and in the twin and differ by ~(hi - top) x LiftPad + LiftPadM.
+        // A texel above the bar counts as AT THE STEP only if (1) some type's twin |shift| is within the float32 rounding bound below, and (2)
+        // the GPU value equals the twin's value with that type on the other side of the step (its children's max kept) within the same bar.
+        // ROUNDING BOUND (both sides read the same half inputs - the GPU's own cover / height and the uploaded terrain - so only float32
+        // operations differ; u = 2^-24 the unit roundoff, a correctly rounded op errs <= u |result|, the GPU's division <= 2.5 ulp <= 5u |result|
+        // (D3D11 float division tolerance); a max / min of perturbed values errs <= the largest perturbation). One side, per type with Q the
+        // largest |height / cover| and D the largest |delta| of its texels:
+        //   d = h / c - base:           e_d = 5u Q + u D
+        //   x = (hi + dMin) - heMax:    e_x = e_d + u (|hi| + D) + u |x|
+        //   r = x / H_b:                e_r = e_x / H_b + 5u |r|
+        //   b = saturate(1 - r):        e_b = e_r + u
+        //   q = max(0, Delta max) b:    e_q = max(0, Delta max) e_b + u |q|
+        //   shift = dMax + q:           e_s = e_d + e_q + u |shift|
+        // and the GPU-to-twin bound is 2 e_s (each side within e_s of the exact value).
+        private static bool AtLiftStep(int l, int k, int s, float gpu, ushort[] cover, ushort[] height, FieldTerrainChain ground)
+        {
+            int f = k / (s * s), r0 = k - f * s * s, j = r0 / s, i = r0 - j * s;
+            FieldTerrainChain.LiftTrace t = FieldTerrainChain.Trace(cover, height, cover, height, ground.Terrain[l], s, f, i, j, LiftP);
+            float children = 0f;
+            if (l > 0)
+            {
+                ushort[] below = ground.Lift[l - 1];
+                int sb = 2 * s;
+                for (int q = 0; q < 4; q++)
+                    children = Math.Max(children, ReDefinition.Atmospheres.FieldQuery.HalfPrecision.FromBits(below[(f * sb + 2 * j + (q >> 1)) * sb + 2 * i + (q & 1)]));
+            }
+            const double u = 1.0 / 16777216.0;
+            bool at = false;
+            string why = "";
+            for (int ty = 0; ty < 2; ty++)
+            {
+                bool has = ty == 0 ? t.Has0 : t.Has1;
+                if (!has) continue;
+                float hi = ty == 0 ? LiftP.Hi0 : LiftP.Hi1, top = ty == 0 ? LiftP.Top0 : LiftP.Top1;
+                double dMax = ty == 0 ? t.DMax0 : t.DMax1, dMin = ty == 0 ? t.DMin0 : t.DMin1, qMax = ty == 0 ? t.Q0 : t.Q1;
+                double shift = ty == 0 ? t.Shift0 : t.Shift1, hb = ty == 0 ? t.Hb0 : t.Hb1;
+                double dAbs = Math.Max(Math.Abs(dMax), Math.Abs(dMin));
+                double x = hi + dMin - t.HeMax, rr = x / hb, b = Math.Min(1.0, Math.Max(0.0, 1.0 - rr)), dl = Math.Max(0.0, t.DlMax), qq = dl * b;
+                double ed = 5 * u * qMax + u * dAbs;
+                double ex = ed + u * (Math.Abs(hi) + dAbs) + u * Math.Abs(x);
+                double er = ex / hb + 5 * u * Math.Abs(rr);
+                double eb = er + u;
+                double eq = dl * eb + u * Math.Abs(qq);
+                double es = ed + eq + u * Math.Abs(shift);
+                double bound = 2 * es;
+                // the twin's value with this type on the other side of the step
+                float rawOther = ty == 0 ? t.Raw1 : t.Raw0;
+                float flipped = shift > 0.0 ? 0f : (hi - top) + 0f;
+                float own = Math.Max(rawOther, flipped);
+                float other = own > 0f ? own * FieldTerrainChain.LiftPad + FieldTerrainChain.LiftPadM : 0f;
+                other = Math.Max(other, children);
+                bool near = Math.Abs(shift) <= bound;
+                bool matches = Math.Abs(gpu - other) <= LiftBarM + LiftBarRel * Math.Abs(other);
+                why += " type " + ty + ": shift " + shift.ToString("R", CultureInfo.InvariantCulture) + " bound " + bound.ToString("G4", CultureInfo.InvariantCulture)
+                       + " other side " + other.ToString("0.###", CultureInfo.InvariantCulture) + (near && matches ? " AT STEP" : "")
+                       + " (dMax " + dMax.ToString("R", CultureInfo.InvariantCulture) + ", dMin " + dMin.ToString("R", CultureInfo.InvariantCulture) + ", Q " + qMax.ToString("0.###", CultureInfo.InvariantCulture)
+                       + ", heMax " + t.HeMax.ToString("0.###", CultureInfo.InvariantCulture) + ", DlMax " + t.DlMax.ToString("0.###", CultureInfo.InvariantCulture) + ", H_b " + hb + ")";
+                if (near && matches) at = true;
+            }
+            Debug.Log("WEATHERPLAYER fc.lift.texel_above_bar level " + l + " face " + f + " i " + i + " j " + j + ": GPU " + gpu.ToString("0.###", CultureInfo.InvariantCulture)
+                      + ", twin own " + Math.Max(t.Raw0, t.Raw1).ToString("0.###", CultureInfo.InvariantCulture) + ", children " + children.ToString("0.###", CultureInfo.InvariantCulture)
+                      + ";" + why + (at ? " -> at the step" : " -> NOT at the step"));
+            return at;
+        }
         // [CLAUDE] D-GF-28 the mix's check: the weight, and the bar relative to max(1, |value|) on every channel: one half step (2^-10;
         // gpf1-check-parity2: the GPU's float -> half store truncates, precip 8.99992 stored 8.9921875, one step below)
         private const float MixW = 0.37f;

@@ -172,6 +172,12 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                 Assert.AreEqual(i, map[names[i]], "SR_" + names[i] + " index");
             }
             Assert.IsTrue(Regex.IsMatch(sk, @"float4\s+_RdfDyn\[" + DynamicsReferenceTable.GpuFloat4 + @"\]"), "the _RdfDyn array size");
+            // D-GF-123: the body's climatological wind rows travel in _RdfWind (ClimateWindRows.GpuPack); its size, row count and step
+            Assert.IsTrue(Regex.IsMatch(sk, @"float4\s+_RdfWind\[" + ClimateWindRows.GpuFloat4 + @"\]"), "the _RdfWind array size");
+            Assert.AreEqual(ClimateWindRows.Rows, double.Parse(Regex.Match(sk, @"#define\s+SK_WindRows\s+(\S+)").Groups[1].Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual(ClimateWindRows.InvStepF, float.Parse(Regex.Match(sk, @"#define\s+SK_WindInvStep\s+(\S+)").Groups[1].Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual(1.0 / ClimateWindRows.StepDeg, ClimateWindRows.InvStepF, 1e-7);
+            Assert.AreEqual(ClimateWindRows.GpuFloat4 * 4, kb.Wind.GpuPack().Length);
             Assert.IsTrue(names.Length <= 4 * DynamicsReferenceTable.GpuFloat4);
             float[] pack = DynamicsReferenceTable.Earth.GpuPack();
             for (int i = 0; i < names.Length; i++) Assert.AreEqual((float)DynamicsReferenceTable.Earth.GpuValue(names[i]), pack[i], names[i]);
@@ -364,7 +370,7 @@ namespace ReDefinition.Tests.Atmospheres.MoistureTests
                         SkeletonRdfField.LevelValues(sample, m, out e, out nn, out w);
                         double zeta = (Math.Abs(sample.ZetaGeoE) + Math.Abs(sample.ZetaTcE)) * s.Body.St;
                         float fe, fn, fw, fz;
-                        PackedSkeleton.Eval(slot, 0, bc, s.Body.Ref, (float)p[0], (float)p[1], m, 0f, (la, lo) => (float)s.Body.WaterAt(la, lo),
+                        PackedSkeleton.Eval(slot, 0, bc, s.Body.Ref, s.Body.Wind.GpuPack(), (float)p[0], (float)p[1], m, 0f, (la, lo) => (float)s.Body.WaterAt(la, lo),
                             (la, lo) => (float)s.Body.HEffAt(la, lo), out fe, out fn, out fw, out fz);
                         double dw = Math.Sqrt((fe - e) * (fe - e) + (fn - nn) * (fn - nn));
                         maxWind = Math.Max(maxWind, dw);

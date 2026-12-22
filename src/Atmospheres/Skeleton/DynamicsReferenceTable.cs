@@ -51,18 +51,20 @@ namespace ReDefinition.Atmospheres.Skeleton
         // trades 7 m/s [P2 83]; poleward drift of mid-latitude systems 2 m/s and of tropical systems 1.5 m/s [CLAUDE]; the rigid storm-track band
         // from 32 deg poleward, its edge 18-32 deg, the polar fade 70-85 deg [CLAUDE].
         // The storm-track pattern speed (GENERATOR-DESIGN 5.1 medium (E'), section 8 item 1 "the steering pattern speed from the table's
-        // level-2 westerly"): the table's own climatological east wind at the steering level StormSteerLevel (wind level 2, 3 km reference,
-        // ~700 hPa [R: the usual steering level]) at JetLatDeg (ClimateEastE; Earth 7 x 1.0 + 30 x 0.4 = 19 m/s), no separate constant.
-        // Before (E') it was a separate 12 m/s [CLAUDE].
+        // level-2 westerly"): the climatological east wind at the steering level StormSteerLevel (wind level 2, 3 km reference, ~700 hPa
+        // [R: the usual steering level]) at JetLatDeg, read from the body's rows (SkeletonBody.StormSteerE; D-GF-123), no separate constant.
+        // Before (E') it was a separate 12 m/s [CLAUDE]; before D-GF-123 the [CLAUDE] level factors gave 19 m/s.
         internal readonly double TradeSteerE, PoleDriftE, TropicDriftE;
         internal const int StormSteerLevel = 2;
-        internal double StormSteerE { get { return ClimateEastE(StormSteerLevel, JetLatDeg, JetLatDeg); } }
         internal readonly double RigidBandLoDeg, RigidBandHiDeg, PolarFadeLoDeg, PolarFadeHiDeg;
 
-        // ---- climatological wind at the four I1 heights (I1Layout.WindHeightsRefM 10 / 1 000 / 3 000 / 9 000 m reference)
-        // jet 30 m/s at 48 deg [P2 83 "jet 30"], 12 deg wide [CLAUDE]; level factors [CLAUDE] (LevelSurfaceFactor, LevelJetFactor)
-        internal readonly double JetSpeedE, JetWidthDeg;
-        private readonly double[] levelSurface, levelJet;
+        // ---- climatological wind at the four I1 heights (I1Layout.WindHeightsRefM 10 / 1 000 / 3 000 / 9 000 m reference): THE SOURCED
+        // ZONAL MEAN (D-GF-123): NCEP/NCAR R1 1991-2020 annual, both hemispheres (ClimateWindSource, parsed here; a body maps it onto its own
+        // column, ClimateWindRows). It replaces the [CLAUDE] trade / surface-westerly / polar-easterly shapes, the 12 deg jet and the level
+        // factors, which were 1.6x too strong at 700 hPa and too narrow (R18-STEER-WIND-SOURCES.md).
+        internal readonly WindClimatology Wind;
+        // the jet speed 30 m/s [P2 83 "jet 30"]: since D-GF-123 only the balanced wind's saturation (SaturationJetFactor x JetSpeedE)
+        internal readonly double JetSpeedE;
 
         // ---- extratropical cyclones
         // slots per hemisphere: Earth zonal wavenumber 5-8 [P2 80]; 6 slots [OLD BodyParams.cs:181]
@@ -151,11 +153,6 @@ namespace ReDefinition.Atmospheres.Skeleton
         private readonly double[] wHeight;
         internal readonly double TroposphereE, SaturationJetFactor, FrictionTurnDeg, FrictionSpeed;
 
-        // ---- climatological surface wind shape [CLAUDE]: trades at 15 deg (10 deg wide), westerlies +7 m/s at the jet latitude (12 deg wide),
-        // polar easterlies -3 m/s at 78 deg (8 deg wide), equatorward trade component 2 m/s
-        internal readonly double TradeLatDeg, TradeWidthDeg, WesterlySurfaceE, WesterlyWidthDeg;
-        internal readonly double PolarEasterlyE, PolarEasterlyLatDeg, PolarEasterlyWidthDeg, TradeEquatorwardE;
-
         // ---- PV-blob flow per wind level [CLAUDE]: cyclone weights 1 / 1 / 0.9 / 0.7 and westward tilt 0 / 0 / 0.15 L / 0.3 L; highs
         // 1 / 1 / 0.9 / 0.6 (CycloneLevelAmp, CycloneLevelTilt, HighLevelAmp)
         private readonly double[] cycloneAmp, cycloneTilt, highAmp;
@@ -167,27 +164,11 @@ namespace ReDefinition.Atmospheres.Skeleton
         internal readonly double OmegaE;
 
         // the level functions (k = wind level 0..3, or w level 0..2); the arrays are private copies, so no caller can write them
-        internal double LevelSurfaceFactor(int k) { return levelSurface[k]; }
-        internal double LevelJetFactor(int k) { return levelJet[k]; }
         internal double TcLevelFactor(int k) { return tcLevel[k]; }
         internal double WHeightRefM(int k) { return wHeight[k]; }
         internal double CycloneLevelAmp(int k) { return cycloneAmp[k]; }
         internal double CycloneLevelTilt(int k) { return cycloneTilt[k]; }
         internal double HighLevelAmp(int k) { return highAmp[k]; }
-
-        // THE CLIMATOLOGICAL EAST WIND (reference m/s) at wind level k, |latitude| absLatDeg (deg) and jet latitude jetDeg (deg): the trades,
-        // the surface westerly and the polar easterly times the level's surface factor, plus the jet times the level's jet factor. The one
-        // definition behind Skeleton.ClimateWind (season-shifted jet) and StormSteerE (the steering level at JetLatDeg).
-        internal double ClimateEastE(int k, double absLatDeg, double jetDeg)
-        {
-            double t = (absLatDeg - TradeLatDeg) / TradeWidthDeg, w = (absLatDeg - jetDeg) / WesterlyWidthDeg;
-            double p = (absLatDeg - PolarEasterlyLatDeg) / PolarEasterlyWidthDeg;
-            double u0 = -TradeSteerE * AtmoSim.Core.DMath.Exp(-t * t) + WesterlySurfaceE * AtmoSim.Core.DMath.Exp(-w * w)
-                        - PolarEasterlyE * AtmoSim.Core.DMath.Exp(-p * p);
-            double jw = (absLatDeg - jetDeg) / JetWidthDeg;
-            double jet = JetSpeedE * AtmoSim.Core.DMath.Exp(-jw * jw);
-            return LevelSurfaceFactor(k) * u0 + LevelJetFactor(k) * jet;
-        }
 
         // The table of a dynamics reference. Earth only; Mars and Jupiter are refused by name (P2 WP13 brings their rows; R33).
         internal static DynamicsReferenceTable For(DynamicsReference reference)
@@ -224,9 +205,7 @@ namespace ReDefinition.Atmospheres.Skeleton
             PolarFadeLoDeg = 70.0;
             PolarFadeHiDeg = 85.0;
             JetSpeedE = 30.0;
-            JetWidthDeg = 12.0;
-            levelSurface = new[] { 1.0, 1.3, 1.0, 0.3 };
-            levelJet = new[] { 0.0, 0.0, 0.4, 1.0 };
+            Wind = new WindClimatology(ClimateWindSource.Rows);
             CycloneSlots = 6;
             CycloneLifeMinE = 3.0 * 86400.0;
             CycloneLifeMaxE = 7.0 * 86400.0;
@@ -324,14 +303,6 @@ namespace ReDefinition.Atmospheres.Skeleton
             SaturationJetFactor = 2.0;
             FrictionTurnDeg = 25.0;
             FrictionSpeed = 0.65;
-            TradeLatDeg = 15.0;
-            TradeWidthDeg = 10.0;
-            WesterlySurfaceE = 7.0;
-            WesterlyWidthDeg = 12.0;
-            PolarEasterlyE = 3.0;
-            PolarEasterlyLatDeg = 78.0;
-            PolarEasterlyWidthDeg = 8.0;
-            TradeEquatorwardE = 2.0;
             cycloneAmp = new[] { 1.0, 1.0, 0.9, 0.7 };
             cycloneTilt = new[] { 0.0, 0.0, 0.15, 0.3 };
             highAmp = new[] { 1.0, 1.0, 0.9, 0.6 };
@@ -343,24 +314,23 @@ namespace ReDefinition.Atmospheres.Skeleton
         // ---------------------------------------------------------------- the GPU copy (_RdfDyn, RdfSkeleton.cginc)
 
         // The values the HLSL reads, in this order; RdfSkeleton.cginc defines SR_<name> as RDF_D(index) (P19's define test compares the
-        // indices). A trailing digit names a level function's level (LevelSurfaceFactor1 = LevelSurfaceFactor(1)). A const list (the
-        // skeleton holds no static array, P18's purity test): GpuNames returns a fresh copy.
+        // indices). A trailing digit names a level function's level (CycloneLevelAmp1 = CycloneLevelAmp(1)). A const list (the skeleton holds
+        // no static array, P18's purity test): GpuNames returns a fresh copy. The climatological wind travels per body in _RdfWind
+        // (ClimateWindRows.GpuPack, D-GF-123), not here.
         private const string GpuNameList =
             "ItczSeasonFactor,SubtropicalLatDeg,JetLatDeg,BeltSeasonFactor,BeltWidth2,SubWidth2,RigidBandLoDeg,RigidBandHiDeg,"
-            + "PolarFadeLoDeg,PolarFadeHiDeg,TradeSteerE,JetSpeedE,JetWidthDeg,AirDensityE,TcEyewallWidth,TcEyeIn,"
+            + "PolarFadeLoDeg,PolarFadeHiDeg,JetSpeedE,AirDensityE,TcEyewallWidth,TcEyeIn,"
             + "TcEyeOut,TcBandStartLo,TcBandStartHi,TcSecondaryBandAmp,TcBandTurns,TcBandJetShare,TcInflowDeg,TcPressureTaper,"
             + "EnvelopeCoreL,EnvelopeRingL,BalanceAscentE,BalanceCellBlendDeg,McsReach,SquallLeadShare,WFrontE,WDryE,"
             + "WSubE,WHighE,WBeltE,WTcEyewallE,WTcBandE,WTcEyeE,EkmanViscosityE,BruntE,"
-            + "CoriolisCapDeg,SaturationJetFactor,TradeLatDeg,TradeWidthDeg,WesterlySurfaceE,WesterlyWidthDeg,PolarEasterlyE,PolarEasterlyLatDeg,"
-            + "PolarEasterlyWidthDeg,TradeEquatorwardE,FrictionTurnDeg,FrictionSpeed,LevelSurfaceFactor0,LevelSurfaceFactor1,LevelSurfaceFactor2,LevelSurfaceFactor3,"
-            + "LevelJetFactor0,LevelJetFactor1,LevelJetFactor2,LevelJetFactor3,CycloneLevelAmp1,CycloneLevelAmp2,CycloneLevelAmp3,CycloneLevelTilt1,"
+            + "CoriolisCapDeg,SaturationJetFactor,FrictionTurnDeg,FrictionSpeed,CycloneLevelAmp1,CycloneLevelAmp2,CycloneLevelAmp3,CycloneLevelTilt1,"
             + "CycloneLevelTilt2,CycloneLevelTilt3,HighLevelAmp1,HighLevelAmp2,HighLevelAmp3,TcLevelFactor0,TcLevelFactor1,TcLevelFactor2,"
             + "TcLevelFactor3,WBandE";
 
         internal static string[] GpuNames { get { return GpuNameList.Split(','); } }
 
-        // float4 count of _RdfDyn (the HLSL array size; RdfSkeleton.cginc RDF_DYN_FLOAT4)
-        internal const int GpuFloat4 = 19;
+        // float4 count of _RdfDyn (the HLSL array size in RdfSkeleton.cginc)
+        internal const int GpuFloat4 = 14;
 
         // the value of a GpuNames entry (double)
         internal double GpuValue(string name)
@@ -371,8 +341,6 @@ namespace ReDefinition.Atmospheres.Skeleton
                 int k = last - '0';
                 switch (name.Substring(0, name.Length - 1))
                 {
-                    case "LevelSurfaceFactor": return LevelSurfaceFactor(k);
-                    case "LevelJetFactor": return LevelJetFactor(k);
                     case "CycloneLevelAmp": return CycloneLevelAmp(k);
                     case "CycloneLevelTilt": return CycloneLevelTilt(k);
                     case "HighLevelAmp": return HighLevelAmp(k);
