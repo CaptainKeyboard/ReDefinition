@@ -73,4 +73,32 @@ namespace ReDefinition.Atmospheres
                 .Tested("e8681b4d55f7") // EVE 3.2.2: ParticleField.SetRendererEnabled
                 .OnChange(WhenChanged.Fallback, "EVE's rain, snow, droplets, wet surfaces, lightning and sound stay as EVE's own config has them");
     }
+
+    // What EveBodyYield takes for granted (a-items fix F1, R31): CloudsManager keeps one CelestialBodyCloudsHandler per body in the private
+    // list celestialBodyCloudsHandlers and loads / unloads a body only through the handlers in that list (Update, one per frame);
+    // CelestialBodyCloudsHandler.UnloadBody(List<CloudsObject>) removes and destroys every CloudsObject of the body and clears isLoaded;
+    // CloudsManager.PostApplyConfigNodes sets the inter-cloud shadows and fires onApply after a load or unload. Atmosphere.dll 3.2.2.0,
+    // source tree release-5 CloudsManager.cs.
+    [AtmospheresAssumptions]
+    internal static class AssumptionsEveYield
+    {
+        internal const string Id = "atmo-eve-yield";
+
+        private const string Manager = "Atmosphere.CloudsManager";
+        private const string Handler = "Atmosphere.CelestialBodyCloudsHandler";
+
+        public static readonly ForeignAssumption EveYield =
+            new ForeignAssumption(Id, "EVE", "EVE's own clouds of a body are not drawn while the field draws the body (cloudSource ReDefinition)")
+                .Type(Manager).Type(Handler)
+                .Field(Manager, "celestialBodyCloudsHandlers")
+                .Calls(Manager, "PostApplyConfigNodes")
+                .Calls(Handler, "get_CelestialBody")
+                .Field(Handler, "isLoaded", "System.Boolean")
+                // the behaviour the yield rests on (a-items R3): the unload, the manager's loop over its handler list, the handler's
+                // distance load / unload
+                .Method(Handler, "UnloadBody").Method(Manager, "Update").Method(Handler, "Update")
+                .Tested("c40bc49ef37b") // EVE 3.2.2: the three read against source release-5 CloudsManager.cs; k20e 20261222-083553 in game
+                .TestedVersions("3.2.2.0")
+                .OnChange(WhenChanged.Fallback, "EVE's own clouds keep drawing beside the field (R31 broken on that install)");
+    }
 }

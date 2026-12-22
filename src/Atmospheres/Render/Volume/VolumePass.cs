@@ -144,7 +144,9 @@ namespace ReDefinition.Atmospheres
             double ut = Planetarium.GetUniversalTime();
             if (slab)
             {
-                bool draws = OwnCloudPlan.SlabDraws(slab, OwnCloudModule.Drawing);
+                // a-items item 1 (S0-PLAN O8): the storm slab is an old renderer of ReDefinition; it yields to the S0 field host while that
+                // is on (its density stays up to date for the readers of DensityAt, as under the layer pass)
+                bool draws = OwnCloudPlan.SlabDraws(slab, OwnCloudModule.Drawing) && CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled);
                 long cpuPart = ModuleCpuTiming.Begin();
                 Rebuild(cam, planet, ut, look, draws);
                 ModuleCpuTiming.End("volumePass.rebuild", cpuPart);
