@@ -10,7 +10,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
     // opens under the product defaults. Over every combination of the product switches (enabled, cloudSource, the body's cloudSource,
     // ownClouds, weatherEffects, volumePass), EVE's block and the layer pass's runtime state, an open gate never meets a drawn old cloud
     // renderer: the old renderers of ReDefinition (the layer pass, the storm slab, the 2D shell) yield while the host is on
-    // (CloudGates.OldOwnRenderersMayDraw), and EVE's layers stand behind Eve or Both in force, which close the gate.
+    // (CloudGates.OldOwnRenderersMayDraw), EVE's own layers of the body yield while the field draws it (CloudGates.EveOwnLayersYield,
+    // EveBodyYield; a-items fix F1), and EVE's painted layers stand behind Eve or Both in force, which close the gate. The call sites are
+    // pinned by TheCallSitesAskTheHostState.
     [TestClass]
     public class S0RendererGateTests
     {
@@ -55,10 +57,14 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
         [TestMethod]
         public void TheKS0PreconditionsOpenTheGate()
         {
-            // S0Probe.Preconditions: cloudSource ReDefinition, ownClouds 1, weatherEffects 0; EVE moved out by the mod set (blocked)
+            // S0Probe.Preconditions: cloudSource ReDefinition, ownClouds 1, weatherEffects 0; under ReDefinition EVE's state does not matter
+            // (eveBlocked = EveRenderCompat.Blocked: EVE cannot render, NoScatterer or RenderFailing; it changes only Eve and Both)
             Func<string, double> v = Settings(1, CloudSourceKind.ReDefinition, 1, 0, 1);
-            Assert.IsTrue(CloudGates.S0FieldMayDraw(v, null, true, false));
-            Assert.AreEqual("", CloudGates.S0FieldGateWhy(v, null, true, false));
+            foreach (bool eveBlocked in new[] { false, true })
+            {
+                Assert.IsTrue(CloudGates.S0FieldMayDraw(v, null, eveBlocked, false));
+                Assert.AreEqual("", CloudGates.S0FieldGateWhy(v, null, eveBlocked, false));
+            }
             Assert.IsFalse(CloudGates.GeneratorInstalled(v) || CloudGates.EvePainterOn(v), "the old generator or the painter on in K-S0");
         }
 
@@ -76,14 +82,18 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             foreach (double volume in new[] { 0.0, 1.0 })
             foreach (bool eveBlocked in new[] { false, true })
             foreach (bool layerDrawing in new[] { false, true })
+            foreach (bool hostOn in new[] { false, true })
             {
                 Func<string, double> v = Settings(enabled, global, own, effects, volume);
                 bool gate = CloudGates.S0FieldMayDraw(v, body, eveBlocked, layerDrawing);
                 string why = CloudGates.S0FieldGateWhy(v, body, eveBlocked, layerDrawing);
                 string where = "enabled " + enabled + ", cloudSource " + global + ", body " + (body.HasValue ? body.Value.ToString() : "-") + ", ownClouds " + own
-                               + ", weatherEffects " + effects + ", volumePass " + volume + ", eveBlocked " + eveBlocked + ", layer pass drawing " + layerDrawing;
+                               + ", weatherEffects " + effects + ", volumePass " + volume + ", eveBlocked " + eveBlocked + ", layer pass drawing " + layerDrawing
+                               + ", host on " + hostOn;
                 Assert.AreEqual(gate, why.Length == 0, "the gate and its reason disagree: " + where);
-                if (!gate)
+                // the field draws where the host is on (S0FieldHost.Enabled) and its gate is open
+                bool field = hostOn && gate;
+                if (!field)
                 {
                     closed++;
                     continue;
@@ -92,12 +102,18 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
                 // the field draws only for the source ReDefinition in force for the body
                 CloudSourceKind layerSource = CloudModeModel.Effective(body ?? global, eveBlocked);
                 Assert.AreEqual(CloudSourceKind.ReDefinition, layerSource, "the field draws for another source: " + where);
-                // the old renderers of ReDefinition (the layer pass: OwnCloudModule; the slab: VolumePass; the 2D shell: EveCloudModule.ShellWanted)
-                // ask OldOwnRenderersMayDraw with the host on
-                bool oldOwn = enabled != 0.0 && (OwnCloudOptions.Active(v, layerSource) || volume != 0.0) && CloudGates.OldOwnRenderersMayDraw(true);
-                // EVE's layers (Eve or Both in force for the body)
-                bool eve = layerSource == CloudSourceKind.Eve || layerSource == CloudSourceKind.Both;
-                Assert.IsFalse(layerDrawing || oldOwn || eve, "the S0 field and an old cloud renderer both drawn: " + where);
+                // the old renderers of ReDefinition as their call sites gate them (OldRenderersAskTheHostState pins those): the layer pass
+                // (OwnCloudModule: yields && Wanted), the slab (VolumePass: SlabDraws && OldOwnRenderersMayDraw), the 2D shell
+                // (EveCloudModule.ShellWanted under ReDefinition)
+                bool mayOld = CloudGates.OldOwnRenderersMayDraw(hostOn);
+                bool layerPass = mayOld && enabled != 0.0 && OwnCloudOptions.Active(v, layerSource);
+                bool slab = mayOld && volume != 0.0 && enabled != 0.0 && CloudModeModel.Effective(global, eveBlocked) == CloudSourceKind.ReDefinition;
+                bool shell = mayOld && effects != 0.0 && CloudModeModel.ShellWanted(layerSource, false);
+                // EVE's own layers of the body (EveYieldModule: EveOwnLayersYield with the host running, bound, in a draw scene)
+                bool eveOwn = !CloudGates.EveOwnLayersYield(hostOn, true, true, v, body, eveBlocked);
+                // EVE's layers driven by the painter (Eve or Both in force for the body)
+                bool evePainted = layerSource == CloudSourceKind.Eve || layerSource == CloudSourceKind.Both;
+                Assert.IsFalse(layerDrawing || layerPass || slab || shell || eveOwn || evePainted, "the S0 field and another cloud renderer both drawn: " + where);
             }
             Assert.IsTrue(open > 0 && closed > 0, "the enumeration covers both gate states (open " + open + ", closed " + closed + ")");
         }
@@ -110,12 +126,60 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
                 Assert.IsFalse(CloudGates.S0FieldMayDraw(Settings(1, s, 1, 0, 0), null, false, false), "global " + s);
                 Assert.IsFalse(CloudGates.S0FieldMayDraw(Settings(1, CloudSourceKind.ReDefinition, 1, 0, 0), s, false, false), "body " + s);
             }
-            // EVE not installed: Eve and Both fall back to ReDefinition (CloudModeModel.Effective), None stays no clouds
+            // EVE cannot render (EveRenderCompat.Blocked: NoScatterer or RenderFailing): Eve and Both fall back to ReDefinition
+            // (CloudModeModel.Effective), None stays no clouds
             Assert.IsTrue(CloudGates.S0FieldMayDraw(Settings(1, CloudSourceKind.Eve, 1, 0, 0), null, true, false), "Eve with EVE blocked");
             Assert.IsFalse(CloudGates.S0FieldMayDraw(Settings(1, CloudSourceKind.None, 1, 0, 0), null, true, false), "None with EVE blocked");
             Assert.IsFalse(CloudGates.S0FieldMayDraw(Settings(1, CloudSourceKind.ReDefinition, 0, 0, 0), null, false, false), "ownClouds off");
             Assert.IsFalse(CloudGates.S0FieldMayDraw(Settings(0, CloudSourceKind.ReDefinition, 1, 0, 0), null, false, false), "the mod off");
             Assert.IsFalse(CloudGates.S0FieldMayDraw(Settings(1, CloudSourceKind.ReDefinition, 1, 0, 0), null, false, true), "the layer pass drawing");
+        }
+
+        private static string Source(params string[] path)
+        {
+            var parts = new List<string> { RepoRoot.Root("src", "ReDefinition.csproj"), "src", "Atmospheres" };
+            parts.AddRange(path);
+            return System.IO.File.ReadAllText(System.IO.Path.Combine(parts.ToArray()));
+        }
+
+        [TestMethod]
+        public void TheCallSitesAskTheHostState()
+        {
+            // a-items F1 check: the gate helpers are tested above; these pins tie each old renderer and EVE's own layers to them
+            string own = Source("Light", "Cloud", "OwnCloudModule.cs");
+            Assert.IsTrue(own.Contains("bool yields = !CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled);")
+                          && own.Contains("bool want = !yields && OwnCloudPlan.Wanted("), "the layer pass does not yield to the host");
+            string volume = Source("Render", "Volume", "VolumePass.cs");
+            Assert.IsTrue(volume.Contains("bool draws = OwnCloudPlan.SlabDraws(slab, OwnCloudModule.Drawing) && CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled);"),
+                "the slab does not yield to the host");
+            string eve = Source("Eve", "EveCloudModule.cs");
+            Assert.IsTrue(eve.Contains("if (source == CloudSourceKind.ReDefinition && !CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled)) return false;"),
+                "the 2D shell does not yield to the host");
+            string yield = Source("Eve", "EveBodyYield.cs");
+            Assert.IsTrue(yield.Contains("CloudGates.EveOwnLayersYield(S0FieldHost.Running, cb != null, scene == GameScenes.FLIGHT || scene == GameScenes.TRACKSTATION,")
+                          && yield.Contains("EveBodyYield.Step(wanted, body);"), "EVE's own layers are not yielded by the rule");
+            string host = Source("DensityField", "HostGame", "S0FieldHost.cs");
+            Assert.IsTrue(host.Contains("CloudGates.S0FieldMayDraw(AtmospheresSettings.Number, bodySource, eveBlocked, layerPass)"), "the host does not ask its gate");
+        }
+
+        [TestMethod]
+        public void EvesOwnLayersYieldOnlyWhereTheFieldDrawsTheBody()
+        {
+            Func<string, double> d = Default;
+            // EVE installed and able to render (eveBlocked false), the product defaults: EVE's own clouds yield in the field's draw scenes
+            Assert.IsTrue(CloudGates.EveOwnLayersYield(true, true, true, d, null, false));
+            Assert.IsFalse(CloudGates.EveOwnLayersYield(false, true, true, d, null, false), "the host not running");
+            Assert.IsFalse(CloudGates.EveOwnLayersYield(true, false, true, d, null, false), "no bound body");
+            Assert.IsFalse(CloudGates.EveOwnLayersYield(true, true, false, d, null, false), "a scene the field does not draw (main menu, KSC, editors)");
+            // the player's or the body's Eve / Both / None leave EVE's layers alone
+            foreach (CloudSourceKind s in new[] { CloudSourceKind.Eve, CloudSourceKind.Both, CloudSourceKind.None })
+            {
+                Assert.IsFalse(CloudGates.EveOwnLayersYield(true, true, true, Settings(1, s, 1, 0, 0), null, false), "global " + s);
+                Assert.IsFalse(CloudGates.EveOwnLayersYield(true, true, true, d, s, false), "body " + s);
+            }
+            // EVE cannot render: Eve falls back to ReDefinition, so the field draws and EVE's layers yield
+            Assert.IsTrue(CloudGates.EveOwnLayersYield(true, true, true, Settings(1, CloudSourceKind.Eve, 1, 0, 0), null, true));
+            Assert.IsFalse(CloudGates.EveOwnLayersYield(true, true, true, Settings(1, CloudSourceKind.ReDefinition, 0, 0, 0), null, false), "ownClouds off");
         }
 
         [TestMethod]

@@ -683,6 +683,12 @@ namespace ReDefinition.Atmospheres
             Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
             Emit(p + "chain_bakes", S0FieldHost.ChainBakes);
             Row(p + "chain_status", S0FieldHost.ChainStatus ?? "");
+            // a-items fix F1 (R31 with EVE installed): EVE's own cloud layers of the field's body in EVE's live object list (0: yielded or
+            // no EVE), whether EVE is controllable, and the yielded body
+            Emit(p + "eve.body_layers", EveBodyYield.LoadedLayers(S0FieldHost.BoundBody));
+            Emit(p + "eve.yield_available", EveBodyYield.Available ? 1 : 0);
+            Row(p + "eve.yielded_body", EveBodyYield.YieldedBody);
+            Row(p + "eve.yield_summary", EveBodyYield.Summary);
             // S0 P20 R4: the march's work rows at this pose (after the timed window: the work kernel's frame is not in it)
             var timing = new PoseTiming
             {

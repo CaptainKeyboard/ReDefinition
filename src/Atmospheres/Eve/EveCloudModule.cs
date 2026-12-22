@@ -21,7 +21,9 @@ namespace ReDefinition.Atmospheres
 
     // The cloud-map painter of the atmospheres (brief C23): ties the GPU painter, the binding to EVE's layers, the CPU mirror, the ground
     // effects, the 2D picture and the own shell to the weather field. Runs while the mod and weatherEffects are on and the active body
-    // has weather; for cloudSource Eve and Both it drives EVE, for Ours it draws the own shell, for None it does nothing.
+    // has weather; for cloudSource Eve and Both it drives EVE, for None it does nothing. For ReDefinition the S0 field host draws the clouds
+    // (a-items item 1): the own shell yields to it (CloudGates.OldOwnRenderersMayDraw; it draws only with the host off, a test-DLL state),
+    // and EVE's own layers of the field's body are not drawn (EveBodyYield, a separate module that runs whatever weatherEffects is).
     //
     // Per frame: the binding is observed (an event of EVE's, the identity of the materials and of the paint set, the keyword sentinel
     // and the watchdog's re-assertion every second; nothing is read back from a texture property, EVE's shader declares none) and made
@@ -29,8 +31,8 @@ namespace ReDefinition.Atmospheres
     // and painted with the slew limit. The ground effects run in Camera.onPreCull, after EVE's Update.
     //
     // Where EVE cannot render (EveRenderCompat: EVE with volumetric layers and without Scatterer, or the invalid-pass error counted in the
-    // log) cloudSource Eve and Both are treated as Ours: nothing is bound to EVE's layers and the own shell carries the picture. EVE's
-    // own renderer is not stopped by this.
+    // log) cloudSource Eve and Both are treated as ReDefinition: nothing is bound to EVE's layers; the field draws the body and EveBodyYield
+    // holds EVE's own layers of it back (the own shell only with the host off).
     //
     // Layer wind (package E43): after the drift is frozen (FreezeDrift) each bound layer is steered to the wind of its height and its
     // upwardsCloudSpeed follows the updraft (LayerWindSteering, mode LayerWindOptions.Steering). Not done (brief item 6, runtime

@@ -65,6 +65,15 @@ namespace ReDefinition.Atmospheres
             return !fieldHostOn;
         }
 
+        // R31 with EVE installed (a-items fix F1): EVE's OWN clouds of a body (the layers of EVE packs and of our Clouds-*.cfg EVE layers)
+        // are not drawn while the field is that body's renderer: the host runs and is bound to the body (fieldHostRunning, bodyBound), the
+        // scene is one the field draws in (flight or tracking station: drawScene) and the field's settings gate is open for the body
+        // (S0FieldMayDraw without the layer pass's one-frame clause). EveBodyYield acts on it (EveYieldModule).
+        internal static bool EveOwnLayersYield(bool fieldHostRunning, bool bodyBound, bool drawScene, Func<string, double> v, CloudSourceKind? bodySource, bool eveBlocked)
+        {
+            return fieldHostRunning && bodyBound && drawScene && S0FieldMayDraw(v, bodySource, eveBlocked, false);
+        }
+
         // The source in force for the settings.
         internal static CloudSourceKind EffectiveSource(Func<string, double> v, bool eveBlocked)
         {
