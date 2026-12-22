@@ -373,12 +373,14 @@ namespace ReDefinition.Atmospheres
             BodyClimate c = b != null ? Bodies.Get(b) : null;
             CloudSourceKind source = c != null ? EveRenderCompat.EffectiveSource(c.Clouds.Source ?? AtmospheresSettings.CloudSource) : CloudSourceKind.None;
             int specs = c != null ? c.Clouds.Layers.Count : 0;
-            bool want = OwnCloudPlan.Wanted(AtmospheresSettings.Enabled, flight, b != null && b.atmosphere, c != null && c.Status.WeatherRuns,
-                                            OwnCloudOptions.Active(source), specs, MapView.MapIsEnabled);
+            // a-items item 1 (S0-PLAN O8): the old pass is no cloud source of the product; it yields to the S0 field host while that is on
+            bool yields = !CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled);
+            bool want = !yields && OwnCloudPlan.Wanted(AtmospheresSettings.Enabled, flight, b != null && b.atmosphere, c != null && c.Status.WeatherRuns,
+                                                       OwnCloudOptions.Active(source), specs, MapView.MapIsEnabled);
             // (the settings half of this gate is CloudGates.OwnPassSwitches; the audit of K-T2 evaluates it with a start's effective settings)
             if (!want)
             {
-                Stats.Why = !AtmospheresSettings.Enabled ? "mod off" : !flight ? "no flight scene" : c == null ? "no body config" :
+                Stats.Why = yields ? "the S0 field host draws the clouds (S0-PLAN O8)" : !AtmospheresSettings.Enabled ? "mod off" : !flight ? "no flight scene" : c == null ? "no body config" :
                     !OwnCloudOptions.Active(source) ? "ownClouds off or the source is not Ours" : specs == 0 ? "no layers for the body (" + c.Clouds.LayerSet + ")" : "map view or no weather";
                 Hide();
                 return;

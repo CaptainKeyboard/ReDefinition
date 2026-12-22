@@ -546,6 +546,8 @@ namespace ReDefinition.Atmospheres
         {
             if (climate == null || !ReferenceEquals(b, body)) return false;
             CloudSourceKind source = EveRenderCompat.EffectiveSource(climate.Clouds.Source ?? AtmospheresSettings.CloudSource);
+            // a-items item 1 (S0-PLAN O8): under ReDefinition the own 2D shell is an old renderer; it yields to the S0 field host while that is on
+            if (source == CloudSourceKind.ReDefinition && !CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled)) return false;
             // EVE carries the picture where one of its layers has a 2D layer it does not leave alone; the shell stands in where none has.
             bool eveCarries = false;
             foreach (EveLayer h in layers)

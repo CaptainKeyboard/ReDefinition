@@ -3,6 +3,8 @@
   "package": "P20",
   "rows": [
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.host.build.tables_hit", "equals": 1, "note": "FIELD-I1-CHECK B4: tables from the warm cache (a miss eats the scenario)" },
+    { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.pre.flight.field_gate_open", "equals": 1, "note": "a-items item 1 (A1 / P0, S0-PLAN O8): the product's defaults cloudSource ReDefinition + ownClouds 1 open the field's renderer gate" },
+    { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.pre.flight.old_clouds_off", "equals": 1, "note": "a-items item 1 (R31): no old generator in WeatherHub, no painter: the old layer pass, slab and 2D shell draw nothing" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.i1_wait.reached", "equals": 1, "note": "FIELD-I1-CHECK B4: the generator's I1 reached the field" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.i1_wait.chain_bakes", "min": 1, "note": "GPF-1: at least one chain bake from the generator's keyframes (before: builds, the CPU feed's; its fallbacks and base_below_shell_texels rows are retired with the feed, the lift max chain bounds the tops)" },
     { "series": "K-S0", "section": "P20", "start": "k20", "metric": "S0.cell.field.i1_wait.chain_bound", "equals": 1, "note": "GPF-1: the field draws the chain" },

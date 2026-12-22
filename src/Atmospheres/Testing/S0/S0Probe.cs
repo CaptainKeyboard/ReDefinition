@@ -1104,10 +1104,14 @@ namespace ReDefinition.Atmospheres
 
         // The settings of the base in every scene (KSP may set the cap again on a scene load): our old cloud paths, the generator, the painter
         // off in A and B; no vsync, no frame cap; and the rows that say the start's state.
+        // a-items item 1 (S0-PLAN O8): the field is the renderer of the product's cloud source, so the start keeps the product's defaults
+        // cloudSource ReDefinition and ownClouds 1 (they open the field's gate, CloudGates.S0FieldMayDraw); weatherEffects 0 keeps the old
+        // generator out of WeatherHub, without which the old layer pass, the storm slab and the painter / 2D shell draw nothing (and while
+        // the host is on they yield to it, CloudGates.OldOwnRenderersMayDraw).
         private void Preconditions(string scene)
         {
-            SetSetting(AtmospheresSettings.Keys.CloudSource, (double)(int)CloudSourceKind.None);
-            SetSetting(AtmospheresSettings.Keys.OwnClouds, 0.0);
+            SetSetting(AtmospheresSettings.Keys.CloudSource, (double)(int)CloudSourceKind.ReDefinition);
+            SetSetting(AtmospheresSettings.Keys.OwnClouds, 1.0);
             SetSetting(AtmospheresSettings.Keys.WeatherEffects, 0.0);
             QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = -1;
@@ -1115,7 +1119,8 @@ namespace ReDefinition.Atmospheres
             Row(q + "switches", "cloudSource " + AtmospheresSettings.CloudSource + ", ownClouds " + AtmospheresSettings.OwnClouds + ", weatherEffects "
                                  + AtmospheresSettings.Number(AtmospheresSettings.Keys.WeatherEffects) + ", vSyncCount " + QualitySettings.vSyncCount + ", targetFrameRate "
                                  + Application.targetFrameRate);
-            Emit(q + "old_clouds_off", AtmospheresSettings.CloudSource == CloudSourceKind.None && !AtmospheresSettings.OwnClouds);
+            Emit(q + "old_clouds_off", !CloudGates.GeneratorInstalled(AtmospheresSettings.Number) && !CloudGates.EvePainterOn(AtmospheresSettings.Number));
+            Emit(q + "field_gate_open", CloudGates.S0FieldMayDraw(AtmospheresSettings.Number, null, EveRenderCompat.Blocked, false));
             Emit(q + "no_cap", QualitySettings.vSyncCount == 0 && Application.targetFrameRate <= 0);
             if (scene != "mainmenu") return;
             string[] args = Args();
