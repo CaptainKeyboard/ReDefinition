@@ -51,18 +51,9 @@
       "section": "E41",
       "package": "E41",
       "start": "run1",
-      "metric": "E41.own_layer.Kerbin",
-      "equals": 1,
-      "note": "the layer ReDefinition-Atmospheres-Kerbin of Clouds-Kerbin.cfg is among the EVE layers of Kerbin (the TVC layer list of the body holds ours)"
-    },
-    {
-      "series": "K-W4a",
-      "section": "E41",
-      "package": "E41",
-      "start": "run1",
       "metric": "E41.layers_taken.Kerbin",
-      "equals": 3,
-      "note": "the discovery the module ran takes Kerbin-Weather-1 and Kerbin-weather-2 of the installed pack (named by Kerbin.cfg) and ReDefinition-Atmospheres-Kerbin (added to that list by the patch of Clouds-Kerbin.cfg); fewer means the pack is missing or the list is wrong, the cap is 4"
+      "equals": 2,
+      "note": "the discovery the module ran takes Kerbin-Weather-1 and Kerbin-weather-2 of the installed pack (named by Kerbin.cfg); fewer means the pack is missing or the list is wrong, the cap is 4. Was 3 with our own layer ReDefinition-Atmospheres-Kerbin, whose Clouds-Kerbin.cfg is removed with the legacy (a-items R4, D-GF-101 (1)); the rows E41.own_layer.Kerbin and E41.own_layer_bound.Kerbin went with it"
     },
     {
       "series": "K-W4a",
@@ -71,7 +62,7 @@
       "start": "run1",
       "metric": "E41.tvc_layers_total",
       "min": 1,
-      "note": "precondition, not a finding: EVE holds volumetric layers (the pack and ours)"
+      "note": "precondition, not a finding: EVE holds volumetric layers (the pack's)"
     },
     {
       "series": "K-W4a",
@@ -81,15 +72,6 @@
       "metric": "E41.both_bound.Kerbin",
       "equals": 1,
       "note": "cloudSource Both: a layer of Kerbin carries the painted maps"
-    },
-    {
-      "series": "K-W4a",
-      "section": "E41",
-      "package": "E41",
-      "start": "run1",
-      "metric": "E41.own_layer_bound.Kerbin",
-      "equals": 1,
-      "note": "cloudSource Both: the layer ReDefinition-Atmospheres-Kerbin itself is bound (Kerbin's weatherLayers list holds it through the patch at the end of Clouds-Kerbin.cfg)"
     },
     {
       "series": "K-W4a",

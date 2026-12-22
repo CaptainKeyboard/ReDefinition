@@ -8,11 +8,12 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
     // THE RENDERER GATE (R31 "never both drawn"; S0-PLAN O8; REQUIREMENTS-TRACE A1 / B3 / P0, a-items item 1). The S0 field host is the
     // product's renderer of the cloud source ReDefinition and is on by default, so a new install shows the field: CloudGates.S0FieldMayDraw
     // opens under the product defaults. Over every combination of the product switches (enabled, cloudSource, the body's cloudSource,
-    // ownClouds, weatherEffects, volumePass), EVE's block and the layer pass's runtime state, an open gate never meets a drawn old cloud
-    // renderer: the old renderers of ReDefinition (the layer pass, the storm slab, the 2D shell) yield while the host is on
-    // (CloudGates.OldOwnRenderersMayDraw), EVE's own layers of the body yield while the field draws it (CloudGates.EveOwnLayersYield,
-    // EveBodyYield; a-items fix F1), and EVE's painted layers stand behind Eve or Both in force, which close the gate. The call sites are
-    // pinned by TheCallSitesAskTheHostState.
+    // ownClouds, weatherEffects, volumePass), EVE's block, the layer pass's runtime state and the host's state, a drawn field never meets
+    // another drawn cloud renderer: the old renderers of ReDefinition (the layer pass, the storm slab, the 2D shell) yield while the host
+    // is on (CloudGates.OldOwnRenderersMayDraw), EVE's own layers of the home body yield in every frame the field draws it (the host's one
+    // draw result CloudGates.FieldDrawsHome handed to EveBodyYield.HandOver in that frame; a-items F1, R1, R2), and EVE's painted layers
+    // stand behind Eve or Both in force, which close the gate. The call sites and the hand-over order are pinned by
+    // TheCallSitesAskTheHostState.
     [TestClass]
     public class S0RendererGateTests
     {
