@@ -135,11 +135,47 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             string text = File.ReadAllText(Path.Combine(root, "src", "Atmospheres", "DensityField", "Chain", "FieldChainGpu.cs"));
             MatchCollection requests = Regex.Matches(text, @"AsyncGPUReadback\.Request\(([^;]*)\);");
             Assert.AreEqual(1, requests.Count, "one readback request");
-            Assert.AreEqual("liftTopBuf", requests[0].Groups[1].Value, "only the lift top's buffer is read back");
-            Assert.IsTrue(Regex.IsMatch(text, @"if \(r\.hasError\)\s*\{[^}]*LiftReadbackFailures\+\+;\s*Reset\(\);\s*return false;"), "a failed read drops the bake");
+            Assert.AreEqual("liftTopBuf, r => OnLiftTop(r, gen)", requests[0].Groups[1].Value, "only the lift top's buffer, read in its completion callback");
+            Assert.IsFalse(Regex.IsMatch(text, @"\.done\b"), "no polled request (an AsyncGPUReadbackRequest's data live only in the frame it completes)");
+            Assert.IsFalse(text.Contains("AsyncGPUReadbackRequest?"), "no request held for polling");
+            Assert.IsTrue(Regex.IsMatch(text, @"if \(liftTopRead\.Error\)\s*\{[^}]*LiftReadbackFailures\+\+;\s*Reset\(\);\s*return false;"), "a failed read drops the bake");
             Assert.IsTrue(text.Contains("lifted[back] = Lifting;"), "a finished bake with a terrain chain is lifted");
             string kernel = File.ReadAllText(Path.Combine(root, "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "ReDefinitionAtmospheresFieldChain.compute"));
             Assert.IsTrue(kernel.Contains("#pragma kernel ChainLiftTop"), "the reduction kernel");
+        }
+
+        // 5. D-GF-136 THE GENERATION RULE (LiftTopLatch): a callback of the outstanding request is taken; one of a request made before a
+        // Clear (bake reset, chain disposed) or before a newer Start changes nothing; an error is held as an error with no values
+        [TestMethod]
+        public void OnlyTheOutstandingLiftTopRequestsCallbackIsTaken()
+        {
+            var l = new LiftTopLatch();
+            Assert.IsFalse(l.Requested);
+            int g1 = l.Start();
+            Assert.IsTrue(l.IsCurrent(g1));
+            Assert.IsFalse(l.Arrived, "nothing before the callback");
+            Assert.IsTrue(l.Arrive(g1, false, 5996f, 2192f));
+            Assert.IsTrue(l.Arrived && !l.Error);
+            Assert.AreEqual(5996f, l.LiftMaxM);
+            Assert.AreEqual(2192f, l.SpreadMaxM);
+            // the result stays until taken, however many frames later Step looks (the defect: a poll in a later frame saw an error)
+            Assert.IsTrue(l.Arrived);
+
+            // a reset bake: its callback arrives after Clear and is ignored
+            int g2 = l.Start();
+            l.Clear();
+            Assert.IsFalse(l.IsCurrent(g2));
+            Assert.IsFalse(l.Arrive(g2, false, 1f, 1f));
+            Assert.IsFalse(l.Arrived || l.Requested);
+
+            // a newer request: the older one's late callback is ignored, the newer one's taken
+            int g3 = l.Start();
+            int g4 = l.Start();
+            Assert.IsFalse(l.Arrive(g3, false, 7f, 7f));
+            Assert.IsFalse(l.Arrived);
+            Assert.IsTrue(l.Arrive(g4, true, 9f, 9f));
+            Assert.IsTrue(l.Arrived && l.Error);
+            Assert.AreEqual(0f, l.LiftMaxM, "no values with an error");
         }
     }
 }
