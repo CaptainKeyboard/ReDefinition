@@ -138,8 +138,13 @@ namespace ReDefinition.Tests.Atmospheres.DensityField
             Assert.AreEqual("liftTopBuf, r => OnLiftTop(r, gen)", requests[0].Groups[1].Value, "only the lift top's buffer, read in its completion callback");
             Assert.IsFalse(Regex.IsMatch(text, @"\.done\b"), "no polled request (an AsyncGPUReadbackRequest's data live only in the frame it completes)");
             Assert.IsFalse(text.Contains("AsyncGPUReadbackRequest?"), "no request held for polling");
-            Assert.IsTrue(Regex.IsMatch(text, @"if \(liftTopRead\.Error\)\s*\{[^}]*LiftReadbackFailures\+\+;\s*Reset\(\);\s*return false;"), "a failed read drops the bake");
+            Assert.IsTrue(Regex.IsMatch(text, @"if \(liftTopRead\.Error\)\s*\{[^}]*LiftReadbackFailures\+\+;[^}]*Reset\(\);[^}]*return false;"), "a failed read drops the bake");
             Assert.IsTrue(text.Contains("lifted[back] = Lifting;"), "a finished bake with a terrain chain is lifted");
+            // JOINT2-CHECK F2: a failure that persists hands over to the chain-failure path (a throw caught by the host's RunChain), a read
+            // that works resets the run of failures
+            Assert.IsTrue(Regex.IsMatch(text, @"if \(LiftReadbackRun >= MaxLiftReadbackRun\)\s*throw new InvalidOperationException"), "the chain gives up after a run of failures");
+            Assert.IsTrue(Regex.IsMatch(text, @"LiftReadbackRun = 0;\s*return Finish\(liftTopRead\.LiftMaxM"), "a read that works resets the run");
+            Assert.IsTrue(FieldChainGpu.MaxLiftReadbackRun >= 2 && FieldChainGpu.MaxLiftReadbackRun <= 5, "a small number of failures in a row");
             string kernel = File.ReadAllText(Path.Combine(root, "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "ReDefinitionAtmospheresFieldChain.compute"));
             Assert.IsTrue(kernel.Contains("#pragma kernel ChainLiftTop"), "the reduction kernel");
         }

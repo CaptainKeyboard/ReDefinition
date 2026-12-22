@@ -591,6 +591,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // H6 (a): the chain is a rebuild after a failure (RunChain's catch); its failures so far and the rebuilds they started (rows)
         private bool chainRestartedUnbaked;
         internal static int ChainFailures { get; private set; }
+        // JOINT2-CHECK F2: the current chain's failed lift top readbacks already logged (0 for a new chain)
+        private int liftReadbackFailuresSaid;
         internal static int ChainRestarts { get; private set; }
         // GF-BIND: the chain being started (its targets and warm-up staged)
         private FieldChainFeed pendingChain;
@@ -946,6 +948,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // FieldChainFeed.DispatchesFor; check F4: no borrowing ahead); else a weight-only mix waits
                 bool mixAllowed = budget >= chain.MixMs;
                 chain.Run(mixAllowed);
+                // JOINT2-CHECK F2: each failed lift top readback once in the log and the status (its bake was dropped; the chain gives up
+                // after FieldChainGpu.MaxLiftReadbackRun in a row through the catch below)
+                if (chain.Gpu.LiftReadbackFailures != liftReadbackFailuresSaid)
+                {
+                    liftReadbackFailuresSaid = chain.Gpu.LiftReadbackFailures;
+                    SayChain("bake dropped: " + chain.Gpu.LastLiftReadbackFailure + "; the shown front stays");
+                }
+                else if (chain.Gpu.LiftReadbackRun == 0 && ChainStatus != null && ChainStatus.StartsWith("bake dropped: ", StringComparison.Ordinal)
+                         && chain.Gpu.Swaps != swaps0)
+                    SayChain("running (a lifted bake swapped in after a dropped one)");
                 pot.Charge(chain.SpentMsLastRun);
                 ChainCopyMsTotal += chain.CopyMsLastRun;
                 ChainMixesHeld = chain.MixesHeld;
@@ -1027,6 +1039,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 ChainClock = null;
                 chain.Dispose();
                 chain = null;
+                liftReadbackFailuresSaid = 0;
                 ChainBound = false;
                 ChainFading = false;
                 if (renderer != null) renderer.SetChain(null, null, 0);
@@ -1328,6 +1341,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 SayChain("off");
             }
             chain = null;
+            liftReadbackFailuresSaid = 0;
             DropPendingChain();
             chainTried = false;
             chainRestartedUnbaked = false;

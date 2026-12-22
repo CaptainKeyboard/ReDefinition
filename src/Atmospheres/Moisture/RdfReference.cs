@@ -65,9 +65,9 @@ namespace ReDefinition.Atmospheres.Moisture
         // its q is the sub-cloud mixed layer's q_BL; the vertical structure inside the layer (well mixed up to the LCL, the alpha_q drying from
         // the LCL to z_i) is the diagnosis' (RegimeDiagnosis.BlColumn), so the level-0 "RH" in the environment column is no RH of a height and
         // is never judged as one (the moisture gate reads the diagnosis' profile). The fade BlEdgeE above z_i [CLAUDE: a C1 edge]; the
-        // e-folding time EvapTauE [CLAUDE: one Earth-eq day; the bulk estimate z_i / (C_E U) = 1 500 m / (1.1e-3 x 5.5 m/s) ~ 2.9 days (C_E:
-        // Fairall et al. 1996, JGR 101, p. 3747; U: the NCEP R1 mean scalar 10 m speed of the trades, 5.5 m/s at 15 deg, ClimateWindSource) is
-        // of that order].
+        // e-folding time EvapTauE [CLAUDE: one Earth-eq day; the bulk estimate z_i / (C_E U) = 1 500 m / (1.1e-3 x 7.1 m/s) ~ 2.2 days (C_E:
+        // Fairall et al. 1996, JGR 101, p. 3747; U: the trades' 10 m speed, the root of ClimateWindSource's "m2 10m" row at 15 deg, sqrt(51.1
+        // m2/s2) = 7.1 m/s; the scalar-speed row this cited before is gone) is of that order].
         internal const double BlEdgeE = 500.0, EvapTauE = 86400.0;
         // THE BULK MIXED-LAYER MOISTURE BUDGET OVER WATER (P21C-A2 step 2; D-P21C-3 (2); P21C-LOWCLOSURE-CHECK 4 (B)): z_i dq/dt = C_E U
         // (SeaQsFactor q_s(SST) - q) + E (q_FT - q): the surface flux [SRC: Fairall et al. 1996, JGR 101, Eq. 2b and Eq. 3 (q_s = 0.98

@@ -164,6 +164,14 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         internal RenderTexture NewerLift { get { return newer >= 0 ? lift[newer] : null; } }
         // D-GF-136: lift top readbacks that failed; each dropped its bake, so the previous front stayed shown (a row)
         internal int LiftReadbackFailures { get; private set; }
+        // JOINT2-CHECK F2: the failures since the last read that worked, and the last failure's reason (the host's log and status)
+        internal int LiftReadbackRun { get; private set; }
+        internal string LastLiftReadbackFailure { get; private set; } = "";
+        // [CLAUDE] JOINT2-CHECK F2: consecutive failed lift top readbacks before the chain gives up. Since the readback stores its result in
+        // its completion callback (f3da0f57) a working device does not fail it (field-chain-parity, k20: 0); a failure is a device fault
+        // (a removed device, a lost buffer). One or two are absorbed (each costs one bake time, 0.4 s in flight to ~9 s in the KSC); a
+        // third in a row means the fault persists, so the weather would stand still: the chain is rebuilt (RunChain's catch).
+        internal const int MaxLiftReadbackRun = 3;
 
         // A3 H3 (rev 4 C.1 "RenderTexture loss", a non-initial event): whether a made target lost its GPU side (a device reset or a mode
         // change releases render textures; their contents are gone even where Unity creates them again on the next use). The host checks
@@ -319,11 +327,20 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
                 if (liftTopRead.Error)
                 {
                     // D-GF-136 (GPF-1-CODE-CHECK F5's rule: a front's largest lift must be its own): the bake is dropped, never swapped in
-                    // unlifted; the shown fronts stay and the feed starts the next bake (WantsBake: neither Baking nor Done)
+                    // unlifted; the shown fronts stay and the feed starts the next bake (WantsBake: neither Baking nor Done). JOINT2-CHECK
+                    // F2: the host logs each failure (LiftReadbackFailures moved, LastLiftReadbackFailure); MaxLiftReadbackRun failures in a
+                    // row throw, so the host's chain-failure path (RunChain's catch: rebuild once, then off until the next bind) takes over
+                    // instead of dropping and restarting the same bake without end while the weather stands still
                     LiftReadbackFailures++;
+                    LiftReadbackRun++;
+                    LastLiftReadbackFailure = "the lift top readback reported an error (bake at weather UT " + bakeUt.ToString("0") + ", failure "
+                                              + LiftReadbackRun + " in a row)";
                     Reset();
+                    if (LiftReadbackRun >= MaxLiftReadbackRun)
+                        throw new InvalidOperationException(LastLiftReadbackFailure + ": " + MaxLiftReadbackRun + " in a row, the chain gives up");
                     return false;
                 }
+                LiftReadbackRun = 0;
                 return Finish(liftTopRead.LiftMaxM, liftTopRead.SpreadMaxM);
             }
             long want = Math.Max(Group, ((long)Math.Max(maxRows, 1) + Group - 1) / Group * Group);

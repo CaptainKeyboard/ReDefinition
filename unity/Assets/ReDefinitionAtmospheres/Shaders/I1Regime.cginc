@@ -1231,7 +1231,7 @@ RegRecord RegDiagnose(float lat, float water0, float hEffBodyM, float3 rh, float
 
     // ---- 1. the column
     float t0 = RegColumnT(lat, hE, tAnom, warmFront);
-    // the bulk surface flux's wind speed (D-GF-127 F1): the mean scalar 10 m speed plus the systems' own wind (SkelRegime fluxSpeed)
+    // the bulk surface flux's wind speed (D-GF-127 F1, D-GF-134): sqrt(|V|^2 + R), V the resolved 10 m wind, R the sourced unresolved mean square (SkelRegime fluxSpeed)
     float wind0E = s.fluxSpeed;
     RegBlColumn bl = RegBl(lat, hE, water, t0, tAnom, warmFront, rh.x, rh.y, wind0E, dForce.xy);
     float decoupled = bl.decoupled;
