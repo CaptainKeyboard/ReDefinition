@@ -61,7 +61,7 @@ value that is not a number is ignored.
 | `stormEveRainToSnow` | `True` | `True`, `False` | Where the ground is snow or ice, replaces EVE's rain (rain particles, droplets on the glass, wet ground, lightning, rain sound) by its snow. |
 | `stormCellRadiusKm` | `12` | 5 to 25 | The typical radius of a storm cell in kilometres. Each cell is 0.6 to 1.4 times this, always between 5 and 25 km. |
 | `stormVolume` | `True` | `True`, `False` | Draws the praecipitatio (the falling snow) under the cloud of a storm cell that you can see from afar. The cloud is EVE's. |
-| `stormClouds` | `Existing` | `Existing`, `Own` | Where the EVE cloud of a cell lives. `Existing` paints the cell into the coverage and cloud-type maps of the layers EVE already has on Kerbin, so the cell is part of EVE's weather, and into the picture of EVE's 2D layer from orbit. `Own` is a layer of its own that the mod's config adds. Where EVE's layers cannot carry the cell (a different EVE, other layers), the own layer is used and `KSP.log` says so. |
+| `stormClouds` | `Existing` | `Existing`, `Own` | Where the EVE cloud of a cell lives. `Existing` paints the cell into the coverage and cloud-type maps of the layers EVE already has on Kerbin, so the cell is part of EVE's weather, and into the picture of EVE's 2D layer from orbit. `Own` was a layer of its own that the mod's config added; that config was removed on 2026-12-22, so `Own` and the fallback to it have no layer and the cell then has no EVE cloud. |
 | `stormOwnFlakes` | `False` | `True`, `False` | Draws the mod's own falling snow in a storm also where EVE's snow field is falling. By default the own flakes only fill in where EVE has no snow field. |
 | `stormVolumeSteps` | `28` | 16 to 48 | How many steps a ray takes through the snow praecipitatio of a cell. More is smoother and costs more. |
 | `stormMaxCells` | `6` | 1 to 12 | How many cells are drawn at once, the nearest ones. |
@@ -189,7 +189,8 @@ for the two weather layers in turn), and the ground height under a cell; a cell 
 higher than the top of the layer (3450 m) is logged once, as its cloud is under the ground
 there. If the lookup fails, the log says so and the own layer below is used.
 
-The own layer (`stormClouds = Own`, and the fallback): the layers `ReDefinition-Seasons-Storm` (the
+The own layer (`stormClouds = Own`, and the fallback; its config was removed on 2026-12-22, so what follows describes
+a layer that no longer exists in the game): the layers `ReDefinition-Seasons-Storm` (the
 cloud) and `ReDefinition-Seasons-Snow` (the snow) are defined by a config of this mod that
 ModuleManager turns into EVE's config when StockVolumetricClouds is installed. Their coverage map is
 painted by the mod twice a second from the cells within 150 km of the camera, into a map of
@@ -286,7 +287,7 @@ planet's `_MainTex`. `KSP.log` names the shader and the property it found
 | Other mod | What is known |
 |---|---|
 | Parallax | The ground snow is the vertex colour that Parallax's terrain reads; its terrain shader has no snow or season input. Parallax's licence is All Rights Reserved, so the seasons change none of its files; they call it by reflection, to tell it that a terrain mesh changed and to give its grass the new colours. If a Parallax build lacks what is called, `KSP.log` says so once and that part is left out. Without Parallax the stock terrain shaders show the snow. |
-| EVE | Needed for the look of the storms: EVE with its volumetric clouds (the StockVolumetricClouds pack). By default the snow cloud of a cell and its 2D swirl are painted into the layers EVE already has (`stormClouds = Existing`); with `Own` they are layers of this mod's config. The snow field is a layer of the mod's config in both. The installed configuration has polar snow clouds and snow particles scheduled by time and not by season; the seasons do not change those schedules. In a forced storm without a cell the seasons raise the coverage value of EVE's stock snow particle fields (`snow-Kerbin`) to the storm's strength, by reflection; `KSP.log` says what was found. EVE's own files are not changed. |
+| EVE | Needed for the look of the storms: EVE with its volumetric clouds (the StockVolumetricClouds pack). By default the snow cloud of a cell and its 2D swirl are painted into the layers EVE already has (`stormClouds = Existing`); the mod's own config for `Own` and for its snow field layer was removed on 2026-12-22, so neither exists in the game. The installed configuration has polar snow clouds and snow particles scheduled by time and not by season; the seasons do not change those schedules. In a forced storm without a cell the seasons raise the coverage value of EVE's stock snow particle fields (`snow-Kerbin`) to the storm's strength, by reflection; `KSP.log` says what was found. EVE's own files are not changed. |
 | Scatterer | The ocean is Scatterer's. A frozen sea is not planned. Scatterer switches the ambient light off for its own camera while it renders; the storm's lowered ambient light is written before that and is not touched by it. |
 | ReDefinition | The storms add no image effect and no command buffer, so the upscalers, frame generation and raytracing run as before. What the upscalers do with the storm is in the next section. |
 | Kopernicus, ModuleManager | Not required. Kopernicus bodies keep the shader they have; if the scaled planet's material has no colour map the mod can read, the orbit snow stays off and the log says so. |

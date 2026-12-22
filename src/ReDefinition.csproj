@@ -372,6 +372,9 @@
     <RemoveDir Directories="$(_Game)\Plugins;$(_Game)\Profiles;$(_Game)\Mods;$(_Game)\Patches;$(_Game)\Icons;$(_Game)\Main\Dashboard;$(KspGameData)\$(PlannerName);$(_Game)\Seasons" />
     <!-- $(_Game)\Seasons is the folder of the product before it was renamed to Atmospheres: its plugins, the Common copy, the cloud config, the shader bundle and the old PluginData. -->
     <Delete Files="$(_Game)\Main\Plugins\ReDefinition.Seasons.dll" />
+    <!-- Atmospheres\Clouds held our own EVE layer configs (Clouds-<body>.cfg, AtmospheresStormLayer.cfg) and their textures and sound:
+         removed with the legacy (D-GF-101 (1), a-items R4), so a copy left in the game goes too. -->
+    <RemoveDir Directories="$(_Game)\Atmospheres\Clouds" />
     <RemoveDir Condition="Exists('$(_Game)\Main\Shaders')" Directories="$(_Game)\Shaders" />
     <RemoveDir Condition="Exists('$(_Game)\Main\PluginData')" Directories="$(_Game)\PluginData" />
     <MakeDir Directories="$(_Game)\Main\Plugins;$(_Game)\Common\Plugins;$(_Game)\Planner\Plugins;$(_Game)\Dashboard\Plugins;$(_Game)\Atmospheres\Plugins" />

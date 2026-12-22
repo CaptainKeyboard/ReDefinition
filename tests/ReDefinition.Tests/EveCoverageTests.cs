@@ -231,57 +231,15 @@ namespace ReDefinition.Tests
             Assert.IsTrue(value <= 0.9 + 0.01 && value >= 0.9 * 0.72 - 0.01, "the stronger cell's value, within the swell: " + value);
         }
 
+        // D-GF-101 (1) / R31 (a-items R4): the mod ships no EVE layer of its own (the storm layer, the Clouds-<body>.cfg layers and their
+        // textures and sound are removed); EVE draws only its packs' layers, and none of the field's body while the field draws it.
         [TestMethod]
-        public void TheConfigOfTheLayerNamesTheLayerAndTheCoverageFileExists()
+        public void TheModShipsNoEveLayerOfItsOwn()
         {
-            string root = Repo();
-            string folder = Path.Combine(root, "GameData", "ReDefinition", "Atmospheres", "Clouds");
-            string cfg = File.ReadAllText(Path.Combine(folder, "AtmospheresStormLayer.cfg"));
-            StringAssert.Contains(cfg, "name = ReDefinition-Atmospheres-Storm");
-            StringAssert.Contains(cfg, "body = Kerbin");
-            StringAssert.Contains(cfg, "minAltitude = 500");
-            StringAssert.Contains(cfg, "speed = 0,0,0");
-            Assert.IsFalse(cfg.Contains("lightningConfig") || cfg.Contains("dropletsConfig"), "no lightning or droplets");
-            Assert.IsFalse(cfg.ToLowerInvariant().Contains("thunder") || cfg.ToLowerInvariant().Contains("cumulonimbus"), "a snow cloud, not a thunderstorm");
-            Assert.IsTrue(File.Exists(Path.Combine(folder, "StormCoverage.png")), "the placeholder coverage map");
-            StringAssert.Contains(cfg, "ReDefinition/Atmospheres/Clouds/StormCoverage");
-        }
-
-        // The config's two OBJECTs and what each carries: the cloud (volume and 2D layer, no particles) and the snow (particles from the
-        // ground, no cloud). The altitudes are the ones the code and the docs say.
-        [TestMethod]
-        public void TheConfigHasTheCloudWithA2DLayerAndTheSnowFieldOnALayerThatReachesTheGround()
-        {
-            string folder = Path.Combine(Repo(), "GameData", "ReDefinition", "Atmospheres", "Clouds");
-            string cfg = File.ReadAllText(Path.Combine(folder, "AtmospheresStormLayer.cfg"));
-            int snow = cfg.IndexOf("name = ReDefinition-Atmospheres-Snow", StringComparison.Ordinal);
-            int cloud = cfg.IndexOf("name = ReDefinition-Atmospheres-Storm", StringComparison.Ordinal);
-            Assert.IsTrue(cloud >= 0 && snow > cloud, "both layers, the cloud first");
-            string cloudText = cfg.Substring(cloud, snow - cloud);
-            string snowText = cfg.Substring(snow, cfg.IndexOf("EVE_PARTICLE_FIELD_CONFIG", snow, StringComparison.Ordinal) - snow);
-
-            // The 2D layer sits in the volume's OBJECT: a 2D-only OBJECT of the body is dropped once a raymarched layer of it exists.
-            StringAssert.Contains(cloudText, "layer2D");
-            StringAssert.Contains(cloudText, "macroCloudMaterial");
-            StringAssert.Contains(cloudText, "ReDefinition/Atmospheres/Clouds/StormSwirl");
-            Assert.IsTrue(File.Exists(Path.Combine(folder, "StormSwirl.png")), "the placeholder of the 2D picture");
-            StringAssert.Contains(cloudText, "particleFieldDensity = 0");
-            Assert.IsFalse(cloudText.Contains("particleFieldConfig") || cloudText.Contains("soundName"), "the cloud layer carries no particles or sound");
-
-            // The snow layer: no cloud, the field and the sound, from below sea level (a volume gives no coverage under its lowest altitude).
-            StringAssert.Contains(snowText, "fxOnlyLayer = True");
-            StringAssert.Contains(snowText, "particleFieldConfig = ReDefinition-Atmospheres-snow");
-            // Our own storm sound and flake sheet (master plan 46.3 E4): nothing of the pack's is referenced.
-            StringAssert.Contains(snowText, "soundName = ReDefinition/Atmospheres/Clouds/Sounds/ReDefinitionStormWind");
-            Assert.IsTrue(File.Exists(Path.Combine(folder, "Sounds", "ReDefinitionStormWind.wav")), "the synthesised storm sound");
-            Assert.IsTrue(File.Exists(Path.Combine(folder, "Textures", "PluginData", "ReDefinitionSnowFlakes.png")), "the generated flake sheet");
-            Assert.IsFalse(cfg.Contains("StockVolumetricClouds/"), "no asset of the pack is referenced");
-            StringAssert.Contains(snowText, "minAltitude = -1");
-            StringAssert.Contains(snowText, "particleFieldDensity = 1");
-            Assert.IsFalse(snowText.Contains("layer2D"), "the snow layer has no 2D layer");
-            // The particle field is defined here, with a name that has "snow" in it (EveSnowLink looks for that).
-            StringAssert.Contains(cfg, "EVE_PARTICLE_FIELD_CONFIG");
-            StringAssert.Contains(cfg, "name = ReDefinition-Atmospheres-snow");
+            string atmospheres = Path.Combine(Repo(), "GameData", "ReDefinition", "Atmospheres");
+            Assert.IsFalse(Directory.Exists(Path.Combine(atmospheres, "Clouds")), "GameData/ReDefinition/Atmospheres/Clouds is back");
+            foreach (string f in Directory.GetFiles(atmospheres, "*.cfg", SearchOption.AllDirectories))
+                Assert.IsFalse(File.ReadAllText(f).Contains("EVE_CLOUDS"), f + " adds an EVE layer");
         }
 
         private static string Repo()
