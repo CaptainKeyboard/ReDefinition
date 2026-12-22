@@ -65,13 +65,21 @@ namespace ReDefinition.Atmospheres
             return !fieldHostOn;
         }
 
-        // R31 with EVE installed (a-items fix F1): EVE's OWN clouds of a body (the layers of EVE packs and of our Clouds-*.cfg EVE layers)
-        // are not drawn while the field is that body's renderer: the host runs and is bound to the body (fieldHostRunning, bodyBound), the
-        // scene is one the field draws in (flight or tracking station: drawScene) and the field's settings gate is open for the body
-        // (S0FieldMayDraw without the layer pass's one-frame clause). EveBodyYield acts on it (EveYieldModule).
-        internal static bool EveOwnLayersYield(bool fieldHostRunning, bool bodyBound, bool drawScene, Func<string, double> v, CloudSourceKind? bodySource, bool eveBlocked)
+        // THE FIELD'S DRAW CONDITION for a camera frame (S0FieldHost.PreCull; GF-PKG-3 item 4, check F6): the host is on, the body the
+        // camera is at is the home body (in the tracking station always the home body), the view's own switch is on (TrackingStationOn in
+        // the tracking station, MapViewOn in the map view), the renderer gate is open (S0FieldMayDraw for the home body) and the home
+        // body has a star. a-items R1: EVE's own clouds of the home body yield on exactly this result of the same frame
+        // (EveBodyYield.HandOver): from the Mun or Minmus, or with the map view switch off, the field does not draw and EVE keeps them.
+        internal static bool FieldDrawsHome(bool hostOn, bool activeIsHome, bool trackingStation, bool mapView, bool trackingStationOn, bool mapViewOn,
+            bool gateOpen, bool starFound)
         {
-            return fieldHostRunning && bodyBound && drawScene && S0FieldMayDraw(v, bodySource, eveBlocked, false);
+            return hostOn && activeIsHome && FieldViewOn(trackingStation, mapView, trackingStationOn, mapViewOn) && gateOpen && starFound;
+        }
+
+        // The view's own switch of the field: the tracking station's, the map view's, or on in the flight view.
+        internal static bool FieldViewOn(bool trackingStation, bool mapView, bool trackingStationOn, bool mapViewOn)
+        {
+            return trackingStation ? trackingStationOn : mapView ? mapViewOn : true;
         }
 
         // The source in force for the settings.

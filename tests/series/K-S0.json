@@ -34,7 +34,7 @@
     {
       "id": "k1",
       "description": "K1 THIN PATH + UNITS (S0-PLAN 5): at native 1920x1080 without upscaler, V5 nadir 100 km over P03's stub on/off + pictures (labelled stub), dummy spread, live switch to the 2560x1440 context (record), segment windows and pictures at the S0 poses; P09: the composite-point capture at V5 (V5.t3, written to PluginData/s0/k1-capture-V5, about 191 MiB; T3's verdict is the player's p09-replay of it) and T1b's game side (V5.t1b: the capture replayed on the flight camera with the live host off, segments over >= 1 000 frames, t1b-game.txt); P10: the M2 unit kernels in the main menu after the dummy's calibration (11 kernels incl. empty x 1920x1080 / 1707x960 / 1280x720 / 853x480, every kernel once per frame between the proxy's segment markers, >= 1 000 frames, capped at the pixel share of 120 s, at least 15 s: 49.3 / 39.0 / 21.9 / 15.0 s; measured 87 s in the player); P11: the loading-screen body sample, the terrain rasters in the main menu (frame time without / with them, fingerprint, cache, Stopwatch; the first start builds and writes the cache, a later start loads it) and the fingerprint again in the flight. About 12-13 min of scenario after the main menu",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
@@ -42,13 +42,13 @@
       "id": "k20",
       "description": "P20 THE FIELD READS THE GENERATOR'S I1 (DECISIONS D-P20-3 item 1; owner 12-13: in-game result first): at native 1920x1080 without upscaler, the Space Center and the flight with the held pod, the S0 field host built at V5 (tables from the warm cache), then field.i1_wait: the generator's I1 (GeneratorI1Host, natural weather, no I11-Force) reaches the field through the weather chain (GPF-1: baked on the GPU from the generator's packed keyframes, the shown pair mixed every frame, D-GF-28; before GPF-1 FieldI1Feed's chunked readback and CPU build), rows S0.cell.field.i1_wait.* (reached, wait_s, field_input, chain_bakes, chain_bound, lift_max_m, chain_spread_m) and a picture; then one segment window and a picture at every S0 view (V5 nadir, orbit_slant, limb far; flight_20km, flight_3km, low_above, ground_up, near_side near) with the field input per picture; K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): then field.overcast forces a full overcast deck over the field (S0FieldHost.ForceOvercast, test-only, off by default: the generator's I11-Force NsSc centred on the place, its weight-1 core over the field's whole map, cover 1 requested; the generator's plan reset and the field's input started anew) and the same 8 poses run again as pose.<id>_overcast with the same settle and window; the k20 verdict needs >= 48 fps in both passes; the host off at the end (field_input_after_off = off, overcast_applied_after_off = 0). The field draws Cu and the low stratiform deck Sc + St + Ns (D-P20-4). Rows tests/series/rows/S0-P20.json: >= 48 fps per pose (memory fps-48-always-ours), the frame-time tail (frame_p99_ms, fps_1pct_low); the apply-frame rows of D-FPS-3 / D-FPS-9 are retired with the CPU swap path in GPF-1 (D-GF-28: the chain's bake and mix run inside every frame's budget), the chain's swaps / jumps over the host's time instead. Built in RELEASE (fps verdicts need the Release build). Scenario after the main menu: about 5 min measured without the overcast pass (20261216-043547), about 9 min expected with it (planned bound 16 min, S0Cells.K20)",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
     {
       "id": "k20e",
-      "description": "a-items fix F1 (R31 with EVE installed): k20's cell list (S0Cells.ForStart) filtered by -s0Cells pose.flight_3km,pose.low_above, with EVE, its cloud pack (StockVolumetricClouds) and our Clouds-Kerbin.cfg EVE layer KEPT (only Trajectories moved out), the product's cloudSource ReDefinition. While the field draws Kerbin, EveBodyYield holds Kerbin's CelestialBodyCloudsHandler out of EVE's list: rows pose.*.eve.body_layers = 0 (EVE's live layers of the field's body), eve.yield_available = 1; the pictures show the field alone. Built in RELEASE.",
+      "description": "a-items fix F1 (R31 with EVE installed): k20's cell list (S0Cells.ForStart) filtered by -s0Cells pose.flight_3km,pose.low_above, with EVE and its cloud pack (StockVolumetricClouds) KEPT (only Trajectories moved out; our own EVE layer files are removed, a-items R4), the product's cloudSource ReDefinition. In every frame the field draws Kerbin (CloudGates.FieldDrawsHome), EveBodyYield holds Kerbin's CelestialBodyCloudsHandler out of EVE's list (handed over in that frame): rows pose.*.eve.body_layers = 0 (EVE's live layers of the field's body), eve.yield_available = 1; the pictures show the field alone. Built in RELEASE.",
       "configuration": "Release",
       "disableMods": [ "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
@@ -59,7 +59,7 @@
       "id": "k20b",
       "description": "D-BATCH-1 THE SECOND K20 START (k20 keeps its cells and its margin): the scenes, the S0 field host and field.i1_wait as in k20, then per weather pass (natural, then under field.overcast's force) the switch-compare cells (S0Cells.K20b, S0Probe.SwitchCompare): one placed pose, per probe-switch state a settle, one segment window of S0Cells.CompareFrames frames and a picture. R3 + GF3: r3.<limb|orbit_slant|V5_stub_nadir>[_overcast] states off / wide (the march bound widened to the whole shell) / coarse (GF3's coarse far level over the whole shell); GF3: gf3.v8_5000km and gf3.rim_300km[_overcast] (own placements over StubPlace) states off / coarse, rows coarse_ready, rim_diff_mean (< 2/255), the cube's build seconds. BUDGET GATE (D-INTEG-1 (1)): bg.<every S0 pose>[_overcast] states off / stubs (the kernel MarchStub with the planned per-step AP fetch per slice and media term inside the march loop; both states on the plain March kernel). Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
@@ -67,7 +67,7 @@
       "id": "k20v8",
       "description": "D-GF-92 THE V8 ONE-CELL START: k20b's cell list (S0Cells.ForStart) filtered by -s0Cells gf3.v8_5000km - the scenes, the S0 field host, field.i1_wait, gf3.v8_5000km (off, coarse, coarse_stubs, coarse_diag, coarse_fine), field.overcast, gf3.v8_5000km_overcast (off, coarse, coarse_stubs), host.off_check. Per state the inner ring's realised opacity against the march's own lattice of the same frame (D-GF-92: planet.inner.lattice, lattice_texels, realised_minus_lattice_abs; the bar on coarse). Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1",
                      "-s0Cells", "gf3.v8_5000km" ]
@@ -76,7 +76,7 @@
       "id": "k20w",
       "description": "A3 THE WARP ONE-CELL START (field-host audit 2026-12-21 H1 / H5): k20b's cell list (S0Cells.ForStart) filtered by -s0Cells warp.pass - the scenes, the S0 field host, field.i1_wait, warp.pass (1 000x and 100 000x: per rate the class changes of its ramp and window - the worst frame / tick in the 60 frames after each change, the change into W with the warp tier's staged start, warp_tier.start_s - and the chain mix's GPU time from the proxy's timestamps against its estimate), field.overcast, host.off_check (host_tick_start_*.warp_tier*, chain_copy_ms_total, warp_tier_uploads_held). Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1",
                      "-s0Cells", "warp.pass" ]
@@ -85,7 +85,7 @@
       "id": "k20c",
       "description": "GF5 IN GAME (gf-pkg-5 item 3; GF-PKG-4 code check F7; k20b is full at about 975 of 1 005 s): the scenes, the S0 field host and field.i1_wait as in k20, then gf3.v8_5000km_time (gf-pkg-5 item 1: off + the product coarse state five times, disc rows with the NaN-zeroed march pixels, pictures), field.overcast and sparse.<flight_20km|low_above>_overcast (gf-pkg-5 item 4: states coarse_cell3 / coarse = since D-GF-80 the cell 3 compare switch against the product's cell 4 + V1b; segments, fps, pictures), then gf5.rebind with the overcast force off (S0Cells.K20c, S0Probe.BodyRebindCell): rows at home (bound_body, body_rebinds, the field's GPU objects and bytes, Unity's texture memory), the pod set on an orbit of another atmospheric body (Laythe, else Duna, else Eve, else the first atmospheric one) and held over its subsolar point, the wait for the host's rebind and first draw there (<= 360 s: the first visit calibrates the body's field tables, about 255 s), a window, the screen's cloud opacity, the rows and a picture; the pod set back over the home body (300 km over the subsolar point), the wait for the rebind home (<= 150 s), the rows, the screen opacity and a picture; leak rows back minus home. Rows tests/series/rows/S0-BATCH.json. Built in RELEASE.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
@@ -94,7 +94,7 @@
       "description": "FILL START (GPF-1 item 1, D-GF-33): a build at another grid-L0 size than 256 has no terrain rasters (store .local/work/s0/terrain-<N>) and no field tables of its definition hash; the scenes, the menu's raster build, the S0 field host's cold tables calibration in host.build (<= 420 s), field.i1_wait (the generator's cold bracket at grid L0 512, the VRAM rows), host.off_check (S0Cells.K20t). The runner keeps the rasters and tables in its stores; k20 / k20b after it run warm. Built in RELEASE.",
       "configuration": "Release",
       "fieldTablesWarmAlways": true,
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
@@ -102,7 +102,7 @@
       "id": "k20m",
       "description": "MAP-VIEW BUG START (D-GF-36's second named bug): the scenes, the S0 field host, field.i1_wait, gf3.rim_300km (coarse), gf4.map_300km_pre (flight / map / back screen opacity + pictures) BEFORE the warp pass, the warp pass (S0Cells.WarpRates), gf4.map_300km AFTER it, host.off_check (S0Cells.K20m). Which step loses the clouds. Built in RELEASE.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
@@ -110,7 +110,7 @@
       "id": "k20l",
       "description": "LOAD PATH (D-GF-105 'Vorab rechnen + einblenden'; LOAD-PATH-DESIGN.md; S0Cells.K20l): lp.menu (the S0 field host on in the main menu, rasters released, 20 s: build_scene, field_built, bound, menu fps and pot rows), lp.ksc (the probe save loaded the main menu's way with onGameStatePostLoad - a GameLoaded cut as a player's load -, the noon search, the pre-warm until the first chain front is shown and faded in: field_built_s / bound_s / generator_started_s / first_keyframe_s / first_front_s after the arrival, prewarm_done, the Space Center's frames.fps / p95 / p99 / max and pot.* while pre-warming: the 50 fps rule there), scene.flight, lp.flight (to_clouds_s and to_clouds_frames from the first flight tick to the first frame drawn from a chain front: target 0; front_at_entry, generator_warm_at_entry, generator_cuts_kept), host.build (returns at once), pose.flight_20km (the clear view's own frame tail with the per-frame p50 / p95 / p99 / max rows of every field segment, seg.total, frame, main, physics and gpu_present: which pass carries the tail; check F1), lp.standin at flight_3km (the test switch ColdRestart: standin_shown_s, detail_shown_s, fades, standin_fade_real_s / detail_fade_real_s against fade_s_design 1.5, fade_max_step_w, frames.*, pot.*, pictures standin / detail), lp.quickload at flight_3km (KSP's quicksave, 10 s, KSP's quickload path with onGameStatePostLoad and StartAndFocusVessel: reset_seen, generator_cuts_kept, first_fade_s, caught_up_s, last_fade_real_s, frames.*, pot.*, a picture; the quicksave deleted), host.off_check. Built in RELEASE. About 10 min of scenario.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
@@ -118,7 +118,7 @@
       "id": "k20lb",
       "description": "LOAD PATH KSC BASELINE (S0Cells.K20lb): k20l's lp.menu and lp.ksc with the S0 field host OFF (no pre-warm): the same main menu stay, the main menu's load into the Space Center with onGameStatePostLoad, the noon search and 26 s of Space Center frames from the arrival (the pre-warm's length in k20l 215558 / 220647) with the same rows (frames.fps / p95 / p99 / max, over20, over20_with_gc, over20_host_quarter, over20_other_ms_max, gc_frames, gc_frame_ms_max, cores_mean, over20_other_cores_mean); host.off_check. Only the difference to k20l's lp.ksc is the pre-warm's. Built in RELEASE. About 1.5 min of scenario.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
@@ -126,7 +126,7 @@
       "id": "sav0",
       "description": "SAV-1 ITEM 0 THE MEASURING START (SAVINGS-DESIGN rev 2 5 item 0 (a) / (b); re-check R1 / R3; DECISIONS D-GF-66 (b) / (d) / (f) / (g)): the scenes, the S0 field host, then at each kill-rule pose (n89_5, n70 at 20 km pitch -28 heading 90 as the GF1 place cells; flight_20km; low_above) the NON-FIELD frame with our clouds off (sav.nonfield.<pose>, state host_off, 600 frames), then field.i1_wait and field.overcast, then per pose sav.<pose>_overcast with the product's lane setting and 600 frames per state: coarse (the product, D-GF-80: cell 4 + V1b, background pot live), coarse_idle (the product, pot idle: BackgroundGpuPot.Idle, only the chain's reserve runs) and coarse_cell3_idle (the cell 3 compare switch, box clamp, pot idle). Rows per state: seg.* (light_fill, distance, march, accumulate, composite, total), seg.sum_ms, seg.gaps_ms, frame / fps, h_ms (20 - frame - 0.05), h_without_pot_ms, unassigned_ms (frame - non-field - seg.total), pot.* (the producer ms in the window, idle_frames), the march's work rows with the d_c band split (work.band.<0_30km|30_100km|100_300km|over_300km|clear>.{px,iter,sample}_share) and band.*.march_ms_est / band.far_ms_est / band.far_with_clear_ms_est; per pose kill.* (D-GF-80: march and frame saving cell 3 - the product with the pot idle, the bar 2.67 + 0.2 - h3 as a record, budget_pass = h of the product >= 2.67). Every cell's sidecar carries its numeric rows (object numbers). Built in RELEASE. About 10 min of scenario.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
@@ -134,14 +134,14 @@
       "id": "k20r",
       "description": "AUDIT 2026-12-21 H2 / H4 THE RESET START (bugs-a2; S0Cells.K20r): the scenes, the S0 field host (its first load), field.i1_wait, then a2.reset at low_above: the first load's pot rows (first_load.frames > 0, first_load.guard_frames = 0: no guard inside the first load), a post-init snapshot, 10 s of ordinary B (before.pot.*), KSP's own revert (FlightDriver.RevertToLaunch), the host's reset (revert.reset_seen, revert.initial_started = 1), the cold catch-up to the first chain bake after it (revert.catch_up_s; rev 4 C.3: ~3 s at B_init, up to ~50 s at ordinary B), the pot over the initial window (initial.pot.initial_frames, b_ms_mean against before.pot.b_ms_mean, guard_frames 0, initial.fps >= 45) and a picture; host.off_check. Built in RELEASE. About 4 min of scenario.",
       "configuration": "Release",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     },
     {
       "id": "k5",
       "description": "K5 WARP (S0-PLAN 5), P15's PART so far: the Space Center and the flight with the held pod, then I12's line fit (RenderUt on a least-squares line in Time.time, largest residual <= 2 % of the mean per-frame increment in every 1 s real-time window) at physics 1x and 4x in the flight and at rails 1x, 1 000x and 100 000x in the tracking station (last), the classes per rate (R0, R0, R0, R2, W), zero cuts over each ramp, the W -> R0 prefetch lead on the way down and exactly one TimeJump cut when the UT is put back. P16 and P21 add their K5 cells (A6/A9 subsets, warp levers) and the start's dummy spread before the tracking-station cell; the k1 rows without a start key are then to be tagged k1 by whoever bundles K5. About 1.8 min of scenario for P15's cells",
-      "disableMods": [ "EVE", "Trajectories", "OwnCloudsCfg" ],
+      "disableMods": [ "EVE", "Trajectories" ],
       "probeArgs": [ "-atmoProbe", "S0Probe", "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0",
                      "-atmoNoVisibilityExtinction", "-atmoNoPrecipExtinction", "-atmoSet", "weatherEffects=0,cloudSource=ReDefinition,ownClouds=1" ]
     }

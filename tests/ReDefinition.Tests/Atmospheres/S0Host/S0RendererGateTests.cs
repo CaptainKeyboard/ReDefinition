@@ -109,8 +109,9 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
                 bool layerPass = mayOld && enabled != 0.0 && OwnCloudOptions.Active(v, layerSource);
                 bool slab = mayOld && volume != 0.0 && enabled != 0.0 && CloudModeModel.Effective(global, eveBlocked) == CloudSourceKind.ReDefinition;
                 bool shell = mayOld && effects != 0.0 && CloudModeModel.ShellWanted(layerSource, false);
-                // EVE's own layers of the body (EveYieldModule: EveOwnLayersYield with the host running, bound, in a draw scene)
-                bool eveOwn = !CloudGates.EveOwnLayersYield(hostOn, true, true, v, body, eveBlocked);
+                // EVE's own layers of the home body: EveBodyYield.HandOver takes the host's per-frame result of FieldDrawsHome (flight view
+                // over the home body, a star) and yields them in that frame
+                bool eveOwn = !CloudGates.FieldDrawsHome(hostOn, true, false, false, true, true, gate, true);
                 // EVE's layers driven by the painter (Eve or Both in force for the body)
                 bool evePainted = layerSource == CloudSourceKind.Eve || layerSource == CloudSourceKind.Both;
                 Assert.IsFalse(layerDrawing || layerPass || slab || shell || eveOwn || evePainted, "the S0 field and another cloud renderer both drawn: " + where);
@@ -155,31 +156,44 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             string eve = Source("Eve", "EveCloudModule.cs");
             Assert.IsTrue(eve.Contains("if (source == CloudSourceKind.ReDefinition && !CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled)) return false;"),
                 "the 2D shell does not yield to the host");
-            string yield = Source("Eve", "EveBodyYield.cs");
-            Assert.IsTrue(yield.Contains("CloudGates.EveOwnLayersYield(S0FieldHost.Running, cb != null, scene == GameScenes.FLIGHT || scene == GameScenes.TRACKSTATION,")
-                          && yield.Contains("EveBodyYield.Step(wanted, body);"), "EVE's own layers are not yielded by the rule");
+            // a-items R1 / R2: the host computes its draw result once (FieldDrawsHome), hands it to EVE's yield before the not-drawn return,
+            // and the field's march is recorded only after it
             string host = Source("DensityField", "HostGame", "S0FieldHost.cs");
             Assert.IsTrue(host.Contains("CloudGates.S0FieldMayDraw(AtmospheresSettings.Number, bodySource, eveBlocked, layerPass)"), "the host does not ask its gate");
+            int draws = host.IndexOf("bool draws = CloudGates.FieldDrawsHome(enabled, activeIsHome, ts, mapMode, TrackingStationOn, MapViewOn, gateOpen, star != null);", StringComparison.Ordinal);
+            int hand = host.IndexOf("EveBodyYield.HandOver(draws, home != null ? home.bodyName : \"\");", StringComparison.Ordinal);
+            int notDrawn = host.IndexOf("if (!draws)", StringComparison.Ordinal);
+            int march = host.IndexOf("var pose = new HostPose", StringComparison.Ordinal);
+            Assert.IsTrue(draws > 0 && hand > draws && notDrawn > hand && march > notDrawn, "EVE's yield does not take the field's own draw result before the draw");
+            Assert.AreEqual(1, Count(host, "CloudGates.FieldDrawsHome("), "the draw condition is evaluated more than once");
+            string yield = Source("Eve", "EveBodyYield.cs");
+            Assert.IsFalse(yield.Contains("FieldDrawsHome(") || yield.Contains("S0FieldHost.Running") || yield.Contains("S0FieldHost.Enabled")
+                           || yield.Contains("S0FieldMayDraw("), "EVE's yield computes its own copy of the draw condition");
+        }
+
+        private static int Count(string text, string what)
+        {
+            int n = 0;
+            for (int i = text.IndexOf(what, StringComparison.Ordinal); i >= 0; i = text.IndexOf(what, i + what.Length, StringComparison.Ordinal)) n++;
+            return n;
         }
 
         [TestMethod]
-        public void EvesOwnLayersYieldOnlyWhereTheFieldDrawsTheBody()
+        public void TheFieldDrawsTheHomeBodyOnlyWhereItIsAtItAndItsViewIsOn()
         {
-            Func<string, double> d = Default;
-            // EVE installed and able to render (eveBlocked false), the product defaults: EVE's own clouds yield in the field's draw scenes
-            Assert.IsTrue(CloudGates.EveOwnLayersYield(true, true, true, d, null, false));
-            Assert.IsFalse(CloudGates.EveOwnLayersYield(false, true, true, d, null, false), "the host not running");
-            Assert.IsFalse(CloudGates.EveOwnLayersYield(true, false, true, d, null, false), "no bound body");
-            Assert.IsFalse(CloudGates.EveOwnLayersYield(true, true, false, d, null, false), "a scene the field does not draw (main menu, KSC, editors)");
-            // the player's or the body's Eve / Both / None leave EVE's layers alone
-            foreach (CloudSourceKind s in new[] { CloudSourceKind.Eve, CloudSourceKind.Both, CloudSourceKind.None })
-            {
-                Assert.IsFalse(CloudGates.EveOwnLayersYield(true, true, true, Settings(1, s, 1, 0, 0), null, false), "global " + s);
-                Assert.IsFalse(CloudGates.EveOwnLayersYield(true, true, true, d, s, false), "body " + s);
-            }
-            // EVE cannot render: Eve falls back to ReDefinition, so the field draws and EVE's layers yield
-            Assert.IsTrue(CloudGates.EveOwnLayersYield(true, true, true, Settings(1, CloudSourceKind.Eve, 1, 0, 0), null, true));
-            Assert.IsFalse(CloudGates.EveOwnLayersYield(true, true, true, Settings(1, CloudSourceKind.ReDefinition, 0, 0, 0), null, false), "ownClouds off");
+            // the flight view over the home body with the gate open and a star: drawn (EVE's own clouds of it yield)
+            Assert.IsTrue(CloudGates.FieldDrawsHome(true, true, false, false, true, true, true, true));
+            // a-items R1: at the Mun / Minmus (the active body is not the home body) the field draws nothing, so EVE keeps Kerbin's clouds
+            Assert.IsFalse(CloudGates.FieldDrawsHome(true, false, false, false, true, true, true, true), "away from the home body");
+            Assert.IsFalse(CloudGates.FieldDrawsHome(true, false, false, true, true, true, true, true), "the map view away from the home body");
+            // the view switches
+            Assert.IsFalse(CloudGates.FieldDrawsHome(true, true, false, true, true, false, true, true), "the map view switch off");
+            Assert.IsTrue(CloudGates.FieldDrawsHome(true, true, false, true, false, true, true, true), "the map view is not the tracking station's switch");
+            Assert.IsFalse(CloudGates.FieldDrawsHome(true, true, true, false, false, true, true, true), "the tracking station switch off");
+            // the host, the gate, the star
+            Assert.IsFalse(CloudGates.FieldDrawsHome(false, true, false, false, true, true, true, true), "the host off");
+            Assert.IsFalse(CloudGates.FieldDrawsHome(true, true, false, false, true, true, false, true), "the gate closed");
+            Assert.IsFalse(CloudGates.FieldDrawsHome(true, true, false, false, true, true, true, false), "no star");
         }
 
         [TestMethod]

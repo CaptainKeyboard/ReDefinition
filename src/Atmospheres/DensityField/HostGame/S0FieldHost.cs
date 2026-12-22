@@ -2600,12 +2600,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 // GF-PKG-3 item 4: in the tracking station (no vessel, no SOI) the home body is drawn whatever the camera targets
                 bool ts = GameGlobals.InTrackingStation;
                 CelestialBody active = ts ? home : GameGlobals.MainBody;
+                bool activeIsHome = active != null && active == home;
                 // check F6: the tracking station has its own switch (the map view's does not turn it off)
-                bool homeBody = active != null && active == home && (ts ? TrackingStationOn : mapMode ? MapViewOn : true);
+                bool homeBody = activeIsHome && CloudGates.FieldViewOn(ts, mapMode, TrackingStationOn, MapViewOn);
                 MapFrame = mapMode && homeBody;
                 TrackingStationFrame = ts && homeBody;
                 renderer.DepthScale = mapMode ? (float)GameGlobals.ScaledFactor : 1f;
-                if (!enabled || !homeBody || !RendererGate(home))
+                bool gateOpen = enabled && homeBody && RendererGate(home);
+                // GF2 (D-LIGHT-SRC-1): the sun is the game's star that lights the home body (GameGlobals.StarOf), not a fixed body
+                CelestialBody star = gateOpen ? GameGlobals.StarOf(home) : null;
+                // THE FIELD'S DRAW CONDITION (one function, CloudGates.FieldDrawsHome); a-items R1 / R2: EVE's own clouds of the home body
+                // follow exactly this result, handed over in this frame before the field's march is recorded (EveBodyYield.HandOver)
+                bool draws = CloudGates.FieldDrawsHome(enabled, activeIsHome, ts, mapMode, TrackingStationOn, MapViewOn, gateOpen, star != null);
+                EveBodyYield.HandOver(draws, home != null ? home.bodyName : "");
+                if (!draws)
                 {
                     LastPasses = renderer.Frame(null, null, false, false);
                     frameCore.Reset();
@@ -2613,14 +2621,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 }
                 Transform t = cam.transform;
                 Vector3d bodyWorld = home.position;
-                // GF2 (D-LIGHT-SRC-1): the sun is the game's star that lights the home body (GameGlobals.StarOf), not a fixed body
-                CelestialBody star = GameGlobals.StarOf(home);
-                if (star == null)
-                {
-                    LastPasses = renderer.Frame(null, null, false, false);
-                    frameCore.Reset();
-                    return;
-                }
                 if (star != lastStar)
                 {
                     lastStar = star;

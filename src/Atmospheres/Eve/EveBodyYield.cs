@@ -1,15 +1,15 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Reflection;
-using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Core;
 
 namespace ReDefinition.Atmospheres
 {
     // R31 "never both drawn" with EVE installed (a-items fix F1; S0-PLAN O8; CloudSourceKind.ReDefinition "EVE's weather layers on the body
-    // are off"): while the S0 field host draws a body under the source ReDefinition in force (CloudGates.EveOwnLayersYield), EVE's own
-    // clouds of that body are not drawn. EVE keeps one CelestialBodyCloudsHandler per body in CloudsManager.celestialBodyCloudsHandlers;
+    // are off"): while the S0 field host draws the home body (its draw condition CloudGates.FieldDrawsHome, evaluated per camera frame in
+    // S0FieldHost.PreCull, which calls HandOver with that result before it records the march: no frame with both), EVE's own clouds of
+    // that body are not drawn; in a frame the field does not draw it (from the Mun or Minmus, the map view switch off, the main menu, the
+    // Space Center) they are EVE's. EVE keeps one CelestialBodyCloudsHandler per body in CloudsManager.celestialBodyCloudsHandlers;
     // its Update loads a body's CloudsObjects (every layer: the raymarched volume, the 2D layer, particle fields, droplets, sound) when the
     // camera or the vessel is near and unloads them far away (UnloadBody: Remove + destroy + out of the object list), and calls
     // PostApplyConfigNodes (inter-cloud shadows, onApply) after each. This class does exactly that unload for the body and takes the
@@ -97,15 +97,47 @@ namespace ReDefinition.Atmospheres
             }
         }
 
-        // One step: yields the body's EVE clouds (wanted, body the body's name) or gives them back (not wanted). Main thread.
-        internal static void Step(bool wanted, string body)
+        // The frame of the field's last draw of the held body, and when the held handler is next checked against an EVE re-apply.
+        private static int lastDrawFrame = int.MinValue / 2;
+        private static float nextStaleCheck;
+        internal const float StaleCheckIntervalS = 1f;
+
+        // THE HAND-OVER (a-items R1 / R2): the field's draw result of this camera frame for the home body (S0FieldHost.PreCull,
+        // CloudGates.FieldDrawsHome), called before the field records its march. Drawn: EVE's clouds of the body are unloaded in this
+        // frame (the field's first draw has no EVE beside it). Not drawn: they go back to EVE at once. Main thread, never throws.
+        internal static void HandOver(bool fieldDraws, string body)
+        {
+            if (fieldDraws) lastDrawFrame = UnityEngine.Time.frameCount;
+            if (!fieldDraws && held == null) return;
+            float now = UnityEngine.Time.realtimeSinceStartup;
+            if (fieldDraws && held != null && heldBody == body && now < nextStaleCheck) return;
+            nextStaleCheck = now + StaleCheckIntervalS;
+            Step(fieldDraws, body);
+        }
+
+        // The module's check for frames without a hand-over call (the host switched off and unhooked, a scene switch): the field drew the
+        // held body in neither of the last two frames -> back to EVE.
+        internal static void GiveBackIfNotDrawn()
+        {
+            if (held != null && UnityEngine.Time.frameCount - lastDrawFrame > 2) Step(false, "");
+        }
+
+        // One step: yields the body's EVE clouds (wanted, body the body's name) or gives them back (not wanted). Main thread. A throw at
+        // any point gives a handler already taken back (finally) and stops the yield for the session (EVE's clouds stay EVE's).
+        private static void Step(bool wanted, string body)
         {
             if (!Available) return;
+            IList handlers = null;
+            bool ok = false;
             try
             {
                 object mgr = instanceProperty.GetValue(null, null);
-                IList handlers = mgr != null ? handlersField.GetValue(mgr) as IList : null;
-                if (handlers == null) return;
+                handlers = mgr != null ? handlersField.GetValue(mgr) as IList : null;
+                if (handlers == null)
+                {
+                    ok = true;
+                    return;
+                }
                 if (held != null && handlers.Count > 0 && Find(handlers, heldBody) != null)
                 {
                     // EVE re-applied (a fresh handler for the body is in the list): the held one is stale
@@ -116,24 +148,44 @@ namespace ReDefinition.Atmospheres
                 {
                     if (held != null && heldBody != body) GiveBack(handlers);
                     object h = Find(handlers, body);
-                    if (h == null) return;
-                    if ((bool)isLoadedField.GetValue(h))
+                    if (h != null)
                     {
-                        unloadBody.Invoke(h, new object[] { getList.Invoke(null, null) });
-                        postApply.Invoke(mgr, null);
+                        // out of the list first and held, so that a throw in the unload still gives it back (finally)
+                        handlers.Remove(h);
+                        held = h;
+                        heldBody = body;
+                        if ((bool)isLoadedField.GetValue(h))
+                        {
+                            unloadBody.Invoke(h, new object[] { getList.Invoke(null, null) });
+                            postApply.Invoke(mgr, null);
+                        }
+                        AtmospheresLog.Say("EVE yield: EVE's clouds of " + body + " are not drawn while the field draws the body (R31)");
                     }
-                    handlers.Remove(h);
-                    held = h;
-                    heldBody = body;
-                    AtmospheresLog.Say("EVE yield: EVE's clouds of " + body + " are not drawn while the field draws the body (R31)");
                 }
                 else if (held != null) GiveBack(handlers);
+                ok = true;
             }
             catch (Exception e)
             {
-                complete = false;
                 summary = "failed (" + CompatibilityLog.Reason(e) + ")";
                 AtmospheresLog.Say("EVE yield: " + summary);
+            }
+            finally
+            {
+                if (!ok)
+                {
+                    complete = false;
+                    try
+                    {
+                        if (held != null && handlers != null && !handlers.Contains(held)) handlers.Add(held);
+                    }
+                    catch (Exception)
+                    {
+                        // nothing more can be done: EVE's list is not reachable
+                    }
+                    held = null;
+                    heldBody = "";
+                }
             }
         }
 
@@ -171,13 +223,10 @@ namespace ReDefinition.Atmospheres
         }
     }
 
-    // The tick of EveBodyYield: once a second the rule CloudGates.EveOwnLayersYield with the live state of the field host and the settings.
+    // The give-back of EveBodyYield for frames without the host's hand-over (the host off and unhooked, a scene without its camera).
     [AtmospheresModule(61)]
     internal sealed class EveYieldModule : IAtmospheresModule
     {
-        private const float IntervalS = 1f;
-        private float next;
-
         public void Init()
         {
         }
@@ -188,25 +237,12 @@ namespace ReDefinition.Atmospheres
 
         public void Tick(float dt)
         {
-            float now = UnityEngine.Time.realtimeSinceStartup;
-            if (now < next) return;
-            next = now + IntervalS;
-            if (!GameGlobals.Present && string.IsNullOrEmpty(EveBodyYield.YieldedBody)) return;
-            string body = S0FieldHost.BoundBody;
-            CelestialBody cb = null;
-            if (!string.IsNullOrEmpty(body) && GameGlobals.Present)
-                foreach (CelestialBody b in GameGlobals.Bodies)
-                    if (b != null && b.bodyName == body) cb = b;
-            BodyClimate c = cb != null ? Bodies.Get(cb) : null;
-            GameScenes scene = GameGlobals.Scene;
-            bool wanted = CloudGates.EveOwnLayersYield(S0FieldHost.Running, cb != null, scene == GameScenes.FLIGHT || scene == GameScenes.TRACKSTATION,
-                                                       AtmospheresSettings.Number, c != null ? c.Clouds.Source : null, EveRenderCompat.Blocked);
-            EveBodyYield.Step(wanted, body);
+            EveBodyYield.GiveBackIfNotDrawn();
         }
 
         public void Shutdown()
         {
-            EveBodyYield.Step(false, "");
+            EveBodyYield.HandOver(false, "");
         }
     }
 }

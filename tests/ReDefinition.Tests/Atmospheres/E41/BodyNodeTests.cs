@@ -39,15 +39,14 @@ namespace ReDefinition.Tests.Atmospheres.E41
         [TestMethod]
         public void TheShippedChecklistEqualsTheTableTheTestsUse()
         {
-            // Every body that is Full and ships a body node has its Clouds file, and the Full bodies are the four the plan names.
+            // The Full bodies are the four the plan names. No body ships an EVE layer file of ours any more (a-items R4, D-GF-101 (1)).
             List<E41Support.Stock> all = E41Support.StockBodies();
             var full = all.Where(s => s.Expected == "Full").Select(s => s.Facts.Name).OrderBy(n => n).ToArray();
             CollectionAssert.AreEqual(new[] { "Duna", "Eve", "Kerbin", "Laythe" }, full);
-            foreach (string body in new[] { "Kerbin", "Duna", "Laythe" })
+            foreach (string body in full)
             {
-                Assert.IsTrue(System.IO.File.Exists(E41Support.CloudsFile(body)), body);
+                Assert.IsFalse(System.IO.File.Exists(E41Support.CloudsFile(body)), body);
             }
-            Assert.IsFalse(System.IO.File.Exists(E41Support.CloudsFile("Eve")), "Eve keeps the pack's layers: clouds only");
         }
 
         [TestMethod]

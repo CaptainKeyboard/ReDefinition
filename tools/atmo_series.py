@@ -88,9 +88,7 @@ MOD_FOLDERS = {
     # Throws a NullReferenceException every few seconds in the flight scene (RealMaxAtmosphereAltitude, 96 a run in K-T2 start 42): CPU load that hides GPU cost.
     "Trajectories": ["Trajectories"],
     "Parallax": ["ParallaxContinued", "Parallax_StockPlanetTextures", "Parallax_StockScatterTextures", "Parallax_StockTerrainTextures"],
-    # S0-PLAN 3 (K-START PRECONDITIONS): the shipped cloud config of the old layer pass moved out for every S0 start and restored. A file under
-    # a folder that stays: the store keeps its relative path (ModSets creates the folders and removes them again).
-    "OwnCloudsCfg": ["ReDefinition/Atmospheres/Clouds/Clouds-Kerbin.cfg"],
+    # (OwnCloudsCfg, our Clouds-Kerbin.cfg EVE layer moved out for S0 starts, is gone with the file: a-items R4, D-GF-101 (1).)
 }
 
 # S0 (DECISIONS D-TABLES-1): the game host's tables cache, and the store the runner warms before a start (in the main repository's .local).
@@ -2264,18 +2262,8 @@ def _selftest():
         how, code = launch_game(root, [flog], 55, flog, exe_prefix=[sys.executable, script], poll=0.1)
         check("launch_game kills the game on the guard and says why", how.startswith("aborted: ") and time.time() - t14 < 30, how)
 
-        # 15. S0 P08: the mod set of a single file below GameData's top level (OwnCloudsCfg), the field-tables store in and out, the cap of a
-        # collected folder, the warm-up's command.
+        # 15. S0 P08: the field-tables store in and out, the cap of a collected folder, the warm-up's command.
         k15 = os.path.join(root, "ksp15")
-        cfg = os.path.join(k15, "GameData", "ReDefinition", "Atmospheres", "Clouds", "Clouds-Kerbin.cfg")
-        write(cfg, "CLOUDS { }\n")
-        write(os.path.join(k15, "GameData", "ReDefinition", "Atmospheres", "Clouds", "Other.cfg"), "x\n")
-        ms = ModSets(k15, lambda: False)
-        moved = ms.disable(["OwnCloudsCfg"])
-        check("OwnCloudsCfg moves only Clouds-Kerbin.cfg out", moved == [["ReDefinition/Atmospheres/Clouds/Clouds-Kerbin.cfg", "OwnCloudsCfg"]]
-              and not os.path.exists(cfg) and os.path.isfile(os.path.join(k15, "GameData", "ReDefinition", "Atmospheres", "Clouds", "Other.cfg")))
-        ms.restore()
-        check("OwnCloudsCfg comes back and the store is gone", os.path.isfile(cfg) and not os.path.exists(os.path.join(k15, DISABLED_DIR)))
         store15 = os.path.join(root, "store15")
         write(os.path.join(store15, "field-tables-00000000000000aa.bin"), b"tables", True)
         write(os.path.join(store15, "warm-up.txt"), "note\n")
@@ -2371,12 +2359,12 @@ def _selftest():
             d15, errs15 = load_series(DEFAULT_REPO, "K-S0")
             pins15 = {e["file"]: e["set"] for e in effective_settings(d15, d15["starts"][0])}
             ok15 = not errs15 and d15.get("fieldTablesWarm") is True and d15.get("minFreeDiskGb") == 40 and d15.get("nativeCost") is True \
-                and "OwnCloudsCfg" in d15["starts"][0].get("disableMods", []) \
+                and "EVE" in d15["starts"][0].get("disableMods", []) \
                 and pins15.get("GameData/ReDefinition/Main/PluginData/settings.cfg", {}).get("enabled") is False \
                 and pins15.get("settings.cfg", {}).get("SCREEN_RESOLUTION_WIDTH") == 1920 and pins15.get("settings.cfg", {}).get("SCREEN_RESOLUTION_HEIGHT") == 1080
         except Refusal as e:
             ok15, errs15 = False, [str(e)]
-        check("K-S0 is valid: warm-up, 40 GB, cloud config out, native 1920x1080 without upscaler (D-S0-BASE)", ok15, "; ".join(errs15))
+        check("K-S0 is valid: warm-up, 40 GB, EVE out, native 1920x1080 without upscaler (D-S0-BASE)", ok15, "; ".join(errs15))
         check("K-S0: only k20t warms in any case (fieldTablesWarmAlways)", ok15 and [s["id"] for s in d15["starts"] if warm_always([s])] == ["k20t"])
 
         # 16. GATE-DATA-REUSE (g): the bundle before the GPU lock, its reuse, its wait for a running GPU measurement; (f) the warm-up's skip.

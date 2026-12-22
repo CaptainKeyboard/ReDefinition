@@ -4,7 +4,7 @@
   "rows": [
     { "series": "K-S0", "start": "k1", "section": "S0PRE", "metric": "S0.gpu_timestamps", "equals": 1, "note": "the dxgi proxy's timestamps arrive (segments and G need them)" },
     { "series": "K-S0", "start": "k1", "section": "S0PRE", "metric": "S0.pre.fog_off_by_argument", "equals": 1, "note": "C rule 20: our fog off by start parameter (-atmoNoVisibilityExtinction, -atmoNoPrecipExtinction)" },
-    { "series": "K-S0", "start": "k1", "section": "S0PRE", "metric": "S0.pre.clouds_kerbin_cfg_absent", "equals": 1, "note": "the shipped Clouds-Kerbin.cfg moved out by the runner's mod set (OwnCloudsCfg)" },
+    { "series": "K-S0", "start": "k1", "section": "S0PRE", "metric": "S0.pre.clouds_kerbin_cfg_absent", "equals": 1, "note": "our former Clouds-Kerbin.cfg EVE layer is not in the install (removed with the legacy, a-items R4)" },
     { "series": "K-S0", "start": "k1", "section": "S0PRE", "metric": "S0.pre.screen_1080", "equals": 1, "note": "D-S0-BASE: 1920x1080 windowed at the main menu" },
     { "series": "K-S0", "start": "k1", "section": "S0PRE", "metric": "S0.pre.upscaler_off", "equals": 1, "note": "D-S0-BASE: the main mod's upscaler off (enabled = False pinned)" },
     { "series": "K-S0", "start": "k1", "section": "S0PRE", "metric": "S0.pre.flight.native_render", "equals": 1, "note": "D-S0-BASE: the flight camera renders at the screen's size (native, no upscaler)" },

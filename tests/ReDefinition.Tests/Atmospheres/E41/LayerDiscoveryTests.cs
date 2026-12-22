@@ -20,8 +20,8 @@ namespace ReDefinition.Tests.Atmospheres.E41
 
         private static List<PackLayerInfo> Stock()
         {
-            return E41Support.Layers(E41Support.PackFixture("stock-volumetric-clouds.cfg"), E41Support.CloudsFile("Kerbin"), E41Support.CloudsFile("Duna"),
-                E41Support.CloudsFile("Laythe"));
+            // our former layer files (removed with the legacy, a-items R4) as a fixture: the legacy painter's discovery until 2b
+            return E41Support.Layers(E41Support.PackFixture("stock-volumetric-clouds.cfg"), E41Support.PackFixture("own-layers-removed.cfg"));
         }
 
         private static string[] Names(LayerDiscovery d)

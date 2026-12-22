@@ -92,8 +92,13 @@ namespace ReDefinition.Atmospheres
                 .Type(Manager).Type(Handler)
                 .Field(Manager, "celestialBodyCloudsHandlers")
                 .Calls(Manager, "PostApplyConfigNodes")
-                .Calls(Handler, "get_CelestialBody").Calls(Handler, "UnloadBody")
+                .Calls(Handler, "get_CelestialBody")
                 .Field(Handler, "isLoaded", "System.Boolean")
+                // the behaviour the yield rests on (a-items R3): the unload, the manager's loop over its handler list, the handler's
+                // distance load / unload
+                .Method(Handler, "UnloadBody").Method(Manager, "Update").Method(Handler, "Update")
+                .Tested("c40bc49ef37b") // EVE 3.2.2: the three read against source release-5 CloudsManager.cs; k20e 20261222-083553 in game
+                .TestedVersions("3.2.2.0")
                 .OnChange(WhenChanged.Fallback, "EVE's own clouds keep drawing beside the field (R31 broken on that install)");
     }
 }
