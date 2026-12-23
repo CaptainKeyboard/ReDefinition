@@ -12,7 +12,9 @@ such a line. The rules:
   a view NO row names is judged like the others (a new view cannot slip past because its row was forgotten);
   a view whose row carries no bar is a record, not a view of the product (a comparison state, a picture without clouds), and is listed as such;
   a row of the start with a bar below 50 fails (nobody lowers the floor in a row);
-  a row of the start whose line is missing fails.
+  a row of the start whose line is missing fails;
+  THE ONE ALLOWANCE (owner 12-19, 12-21: about 45 fps only while the weather is first built, at most 3 s) belongs to the windows named in ALLOWED:
+  45 fps are enough there, and only while the window is no longer than 3 s. No row and no other view can claim it.
 
 The kinds of sky the views covered are named at the end: a kind nobody measured is said, never assumed. The history is
 .local/work/fps-gate-history.jsonl of the main checkout (one line per commit and start). Exit code 0 only if every view holds. Stdlib only.
@@ -29,6 +31,10 @@ sys.path.insert(0, HERE)
 import gpu_lock  # noqa: E402
 
 FLOOR = 50.0
+# The initial build of the weather after a revert (S0Probe.Reset.cs: the window from the reset to its end or 3 s, whichever comes first): its fps line and
+# the line that counts its frames, from which its length follows.
+ALLOWED = {"S0.cell.a2.reset.initial.fps": "S0.cell.a2.reset.initial.pot.frames"}
+ALLOWED_FPS, ALLOWED_S = 45.0, 3.0
 MARK = "ATMORESULT"
 NAME = re.compile(r"^(K-[A-Za-z0-9]+)-\d{8}-\d{6}-([A-Za-z0-9_-]+)\.log$")
 # a kind of sky and what a view's name holds when it is under it; a view that matches none is natural weather
@@ -88,6 +94,13 @@ def judge(values, rows):
         elif fps is None:
             if row.get("required", True):
                 out.append((view, None, low, "FAIL", "not measured"))
+        elif not fps >= FLOOR and fps >= ALLOWED_FPS and metric in ALLOWED:
+            seconds = values.get(ALLOWED[metric], float("inf")) / fps
+            # half a frame of slack for the window's own rounding
+            if seconds <= ALLOWED_S + 0.5 / fps:
+                out.append((view, fps, low, "ok", "the first build of the weather, %.1f s: %g fps allowed" % (seconds, ALLOWED_FPS)))
+            else:
+                out.append((view, fps, low, "FAIL", "below %g for %.1f s, allowed are %g s" % (FLOOR, seconds, ALLOWED_S)))
         elif not fps >= FLOOR:
             out.append((view, fps, low, "FAIL", "below %g" % FLOOR))
         else:
@@ -130,7 +143,8 @@ def report(log, repo=REPO, say=print):
     if missing:
         say("  NOT MEASURED in this start: " + ", ".join(missing))
     ok = holds(views)
-    say("fps gate: " + ("every view holds %g fps" % FLOOR if ok else "FAILED" if views else "FAILED: the log holds no view"))
+    under = sum(1 for v in views if v[3] == "ok" and v[1] < FLOOR)
+    say("fps gate: " + ("every view holds %g fps" % FLOOR + (", %d under the first build's allowance" % under if under else "") if ok else "FAILED" if views else "FAILED: the log holds no view"))
     return ok, {"series": series, "start": start, "log": os.path.basename(log), "ok": ok, "fps": {v[0]: v[1] for v in views if v[3] != "record"}, "skies": covered}
 
 
@@ -143,7 +157,14 @@ def selftest():
     rows = [{"metric": "a.fps", "min": 50}, {"metric": "b_overcast.fps", "min": 50}, {"metric": "off.fps"}, {"metric": "gone.fps", "min": 50},
             {"metric": "low.fps", "min": 30}, {"metric": "maybe.fps", "min": 50, "required": False}, {"metric": "a.ms", "max": 3}]
     got = {v[0]: v[3] for v in judge(values, rows)}
+    first = "S0.cell.a2.reset.initial.fps"
+    allowed = lambda fps, frames: judge({first: fps, ALLOWED[first]: frames}, [])[0][3]
     checks = [
+        ("the first build may run at 45 fps for 3 s", allowed(46.33, 139.0) == "ok"),
+        ("the first build under 45 fps fails", allowed(44.9, 100.0) == "FAIL"),
+        ("the first build longer than 3 s fails", allowed(46.0, 200.0) == "FAIL"),
+        ("the first build of unknown length fails", judge({first: 46.0}, [])[0][3] == "FAIL"),
+        ("no other view has the allowance", judge({"S0.cell.a2.reset.catch_up.fps": 46.0, ALLOWED[first]: 1.0}, [])[0][3] == "FAIL"),
         ("the last line of a metric counts and a broken line is passed over", values["a.fps"] == 55.0 and "a.fps_note" not in values),
         ("a view at its bar holds", got["a"] == "ok"),
         ("a view under the floor fails", got["b_overcast"] == "FAIL"),

@@ -568,10 +568,12 @@ namespace ReDefinition.Atmospheres
             RestoreDefaults();
             S0FieldHost.MapViewOn = true;
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
-            Row(p + "place", "lat " + cell.PlaceLat.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + " lon "
-                             + cell.PlaceLon.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + ", pod "
+            double lat = cell.PlaceLat, lon = cell.PlaceLon;
+            if (cell.PlaceInDaylight && GameGlobals.HomeBody != null) Subsolar(GameGlobals.HomeBody, out lat, out lon);
+            Row(p + "place", "lat " + lat.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + " lon "
+                             + lon.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + ", pod "
                              + cell.PlaceAltM.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m");
-            foreach (ProbeWait w in scenes.Place(cell.Id.Replace('.', '_'), cell.PlaceLat, cell.PlaceLon, cell.PlaceAltM, false, S0Views.CameraDistanceM,
+            foreach (ProbeWait w in scenes.Place(cell.Id.Replace('.', '_'), lat, lon, cell.PlaceAltM, false, S0Views.CameraDistanceM,
                          cell.PlacePitchDeg, cell.PlaceHeadingDeg)) yield return w;
             MarkDraws();
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);

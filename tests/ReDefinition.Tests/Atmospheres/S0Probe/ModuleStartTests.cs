@@ -27,6 +27,34 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
             Assert.IsTrue(at <= hard - 30.0, "ends at " + at + " s of " + hard);
             Assert.AreEqual(S0CellKind.HostOffCheck, cells[cells.Count - 1].Kind, "the clouds off last");
             Assert.AreEqual(S0CellKind.TrackingStation, cells[cells.Count - 2].Kind, "no way back to the flight is needed after it");
+            // the warp ends at any hour: what is judged by eye stands before it, and what follows it stands under the sun by itself
+            int warp = cells.FindIndex(c => c.Kind == S0CellKind.WarpPass);
+            for (int i = warp + 1; i < cells.Count - 2; i++) Assert.IsTrue(cells[i].PlaceInDaylight, cells[i].Id + " may lie in the night");
+            Assert.IsTrue(cells.FindIndex(c => c.Kind == S0CellKind.ModuleEffects) < warp && cells.FindIndex(c => c.Kind == S0CellKind.ModuleEve) < warp);
+        }
+
+        // k20n 20261223-205029: the game's own handler of a scene change threw below the probe's load and was counted as ours; the rain shafts
+        // caught their own exception, went off and were not counted at all
+        [TestMethod]
+        public void AnExceptionBelongsToTheCodeThatThrewItAndAPartThatWentOffCounts()
+        {
+            var w = new S0LogWatch();
+            w.Add("NullReferenceException", "UnityEngine.Transform.set_localPosition (UnityEngine.Vector3 value) (at <12e7>:0)\nSurfaceObject.ReturnToParent () (at <4b44>:0)\n"
+                                            + "SpaceCenterCamera2.OnSceneSwitch (GameScenes scene) (at <4b44>:0)\nFlightDriver:StartAndFocusVessel(Game, Int32)\n"
+                                            + "ReDefinition.Atmospheres.<ToFlight>d__22:MoveNext()", true);
+            Assert.AreEqual(0, w.OurExceptions, "we only called it");
+            w.Add("NullReferenceException", "UnityEngine.Transform.set_localPosition (UnityEngine.Vector3 value) (at <12e7>:0)\nReDefinition.Atmospheres.X.Place () (at <1>:0)", true);
+            Assert.AreEqual(1, w.OurExceptions, "the engine threw in our call");
+            w.Add("[ReDefinition] Atmospheres: the rain shafts failed and are switched off for this session ().", "", false);
+            w.Add("[ReDefinition] Atmospheres: the host composite failed and is dropped (x).", "", false);
+            Assert.AreEqual(2, w.ModuleFailures);
+        }
+
+        [TestMethod]
+        public void AFailureWithoutAMessageIsNamedByItsType()
+        {
+            Assert.AreEqual("NullReferenceException", ReDefinition.Core.CompatibilityLog.Reason(new System.NullReferenceException("")));
+            Assert.AreEqual("why", ReDefinition.Core.CompatibilityLog.Reason(new System.Exception("wrapper", new System.Exception("why"))));
         }
 
         [TestMethod]

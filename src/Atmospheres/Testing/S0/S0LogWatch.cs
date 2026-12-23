@@ -40,12 +40,15 @@ namespace ReDefinition.Atmospheres
                 lines++;
                 if (exception)
                 {
-                    if (Ours(stack) || Ours(line)) Count(line, () => OurExceptions++);
+                    if (Ours(stack)) Count(line, () => OurExceptions++);
                     return;
                 }
                 if (line.IndexOf("Atmospheres: ", StringComparison.Ordinal) < 0) return;
-                if (line.IndexOf("module ", StringComparison.Ordinal) >= 0
-                    && (line.IndexOf(" failed in ", StringComparison.Ordinal) >= 0 || line.IndexOf(" could not be made ", StringComparison.Ordinal) >= 0))
+                // a module the registry counts, and a part that caught its own exception and went off (AtmospheresLog.Failed: "... failed and are
+                // switched off for this session", "... failed and is dropped")
+                if ((line.IndexOf("module ", StringComparison.Ordinal) >= 0
+                     && (line.IndexOf(" failed in ", StringComparison.Ordinal) >= 0 || line.IndexOf(" could not be made ", StringComparison.Ordinal) >= 0))
+                    || line.IndexOf(" failed and ", StringComparison.Ordinal) >= 0 || line.IndexOf("switched off for this session", StringComparison.Ordinal) >= 0)
                     Count(line, () => ModuleFailures++);
                 if (line.IndexOf("the bundle has no ", StringComparison.Ordinal) >= 0
                     || line.IndexOf("does not compile or run on this graphics device", StringComparison.Ordinal) >= 0)
@@ -62,9 +65,21 @@ namespace ReDefinition.Atmospheres
             }
         }
 
-        private static bool Ours(string text)
+        // Whose code threw: the first frame of the stack that is not the engine's. A frame of ours further down only called it (the game's own handler
+        // of a scene change throws while the probe loads the flight: SpaceCenterCamera2.OnSceneSwitch, k20l 20261222-122422, k20n 20261223-205029).
+        private static readonly string[] Engine = { "UnityEngine.", "System.", "(wrapper " };
+
+        private static bool Ours(string stack)
         {
-            return text != null && text.IndexOf("ReDefinition", StringComparison.Ordinal) >= 0;
+            if (stack == null) return false;
+            foreach (string raw in stack.Split('\n'))
+            {
+                string frame = raw.Trim();
+                if (frame.StartsWith("at ", StringComparison.Ordinal)) frame = frame.Substring(3);
+                if (frame.Length == 0 || Array.Exists(Engine, e => frame.StartsWith(e, StringComparison.Ordinal))) continue;
+                return frame.StartsWith("ReDefinition", StringComparison.Ordinal);
+            }
+            return false;
         }
 
         private void Count(string line, Action count)

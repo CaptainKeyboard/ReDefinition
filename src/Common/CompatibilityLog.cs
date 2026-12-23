@@ -25,10 +25,12 @@ namespace ReDefinition.Core
                              + (count + 1 == PerKind ? " (further warnings of this kind are not logged)" : ""));
         }
 
-        // What went wrong inside a reflected call, not the wrapper around it.
+        // What went wrong inside a reflected call, not the wrapper around it. The type's name where there is no message: the engine throws a
+        // NullReferenceException without one when a destroyed object is used.
         public static string Reason(Exception e)
         {
-            return (e.InnerException ?? e).Message;
+            Exception inner = e.InnerException ?? e;
+            return string.IsNullOrEmpty(inner.Message) ? inner.GetType().Name : inner.Message;
         }
     }
 }

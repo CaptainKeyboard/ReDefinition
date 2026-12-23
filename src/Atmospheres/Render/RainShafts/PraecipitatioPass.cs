@@ -109,6 +109,9 @@ namespace ReDefinition.Atmospheres
             {
                 var piece = new Piece();
                 piece.Root = new GameObject("ReDefinition Atmospheres praecipitatio " + p) { layer = layer };
+                // The pool is made once and serves every flight: without this a scene change (a quickload, a revert) destroys the objects, and the first
+                // shaft after it threw and switched the shafts and the storm haze off for the session (k20n 20261223-205029)
+                UnityEngine.Object.DontDestroyOnLoad(piece.Root);
                 piece.Transform = piece.Root.transform;
                 piece.Material = new Material(shader) { name = "ReDefinition Atmospheres praecipitatio", renderQueue = 2995 };
                 piece.Material.SetTexture(IdNoise, ownNoise);
@@ -136,7 +139,7 @@ namespace ReDefinition.Atmospheres
             if (pool == null) return;
             for (int p = 0; p < pool.Length; p++)
             {
-                // The game destroys the objects itself when the application quits or a scene unloads; a destroyed one compares equal to null.
+                // The game destroys the objects itself when the application quits; a destroyed one compares equal to null.
                 GameObject root = pool[p].Root;
                 if (root != null && root.activeSelf) root.SetActive(false);
             }

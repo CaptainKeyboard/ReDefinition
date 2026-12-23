@@ -15,7 +15,7 @@ namespace ReDefinition.Atmospheres
     //   mod.settings   the Space Center: the settings file of the install as it stands (an old one still holds the removed keys) against the
     //                  values the game took from it, the settings window opened with every group unfolded and a picture of it;
     //   mod.effects    a storm core forced within 15 km of the pod, precipitation level 1: the rain shaft, the cloud water the lamps read, flashes;
-    //   mod.eve        the cloud source EVE: EVE's layers are bound, the dome field draws nothing, THE WEATHER RUNS ON; then ReDefinition again;
+    //   mod.eve        the cloud source EVE: EVE's layers are taken, the dome field draws nothing, THE WEATHER RUNS ON; then ReDefinition again;
     //   log.*          counted over the whole start (S0LogWatch): module failures, our exceptions, missing shaders, the weather host's lines.
     internal sealed partial class S0Probe
     {
@@ -53,20 +53,33 @@ namespace ReDefinition.Atmospheres
 
         // --- the settings ----------------------------------------------------------------------------------------------------------------------
 
-        // keys of the old clouds that an old file holds (three of the 43; AtmospheresSettingsTests has them all)
-        private static readonly string[] RemovedKeys = { "cloudShadows", "spaceAirLevel", "volumeSteps" };
+        // keys of the old clouds that an old file holds (four of the 44; AtmospheresSettingsTests has them all)
+        private static readonly string[] RemovedKeys = { "cloudShadows", "spaceAirLevel", "volumeSteps", "lightningCloudFlash" };
+
+        // THE PLAYER'S FILE AS THE START FOUND IT, read when the probe is made: the first tick of QualityProfileModule writes the file again with
+        // the tier's row and without the removed keys (k20n 20261223-205029 read the new file and compared the values with themselves)
+        private readonly string[] settingsFileAtStart = SettingsFileAtStart();
+
+        private static string[] SettingsFileAtStart()
+        {
+            try
+            {
+                string path = ModFolder.PluginFile(AtmospheresSettings.Mod, AtmospheresSettings.FileName);
+                return IsActive(Environment.GetCommandLineArgs(), Series) && File.Exists(path) ? File.ReadAllLines(path) : new string[0];
+            }
+            catch (Exception)
+            {
+                return new string[0];
+            }
+        }
 
         private IEnumerable<ProbeWait> ModuleSettingsCell(string p)
         {
-            string path = Path.Combine(KSPUtil.ApplicationRootPath, "GameData/ReDefinition/Atmospheres/PluginData/settings.cfg".Replace('/', Path.DirectorySeparatorChar));
             var file = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (File.Exists(path))
+            foreach (string line in settingsFileAtStart)
             {
-                foreach (string line in File.ReadAllLines(path))
-                {
-                    int eq = line.IndexOf('=');
-                    if (eq > 0) file[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
-                }
+                int eq = line.IndexOf('=');
+                if (eq > 0) file[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
             }
             int old = 0, compared = 0, differ = 0;
             foreach (string key in RemovedKeys)
@@ -77,6 +90,8 @@ namespace ReDefinition.Atmospheres
                 string text;
                 // the start's own pins stand over the file (-atmoSet, Preconditions)
                 if (def.Key == AtmospheresSettings.Keys.WeatherEffects || def.Key == AtmospheresSettings.Keys.CloudSource || def.Key == AtmospheresSettings.Keys.OwnClouds) continue;
+                // the quality tier's own keys: written by its row at the first tick, whatever the file held
+                if (Array.IndexOf(TierRows.SetKeys, def.Key) >= 0) continue;
                 if (!file.TryGetValue(def.Key, out text)) continue;
                 compared++;
                 string now = def.Kind == SettingKind.Text ? AtmospheresSettings.Text(def.Key) : def.Format(AtmospheresSettings.Number(def.Key));
@@ -246,9 +261,15 @@ namespace ReDefinition.Atmospheres
             {
                 SetSetting(AtmospheresSettings.Keys.WeatherEffects, 1.0);
                 SetSetting(AtmospheresSettings.Keys.CloudSource, (double)(int)CloudSourceKind.Eve);
-                foreach (ProbeWait w in scenes.WaitFor(() => EveCloudStats.LayersBound > 0, 45.0)) yield return w;
+                // The painter takes the layers the body's file names; one with EVE's timeSettings is then left to EVE (BindingTracker), as both of the
+                // stock pack are. So "taken" is the bar here and "bound" a record
+                Func<IList<EveLayer>> taken = () => EveCloudModule.Current != null ? EveCloudModule.Current.CurrentLayers : new EveLayer[0];
+                foreach (ProbeWait w in scenes.WaitFor(() => taken().Count > 0, 45.0)) yield return w;
+                Emit(p + "layers_taken", taken().Count);
                 Emit(p + "layers_bound", EveCloudStats.LayersBound);
-                Row(p + "layers", EveCloudStats.Layers ?? "");
+                var layers = new List<string>();
+                foreach (EveLayer h in taken()) layers.Add(h.Name + (h.LeftReason.Length > 0 ? " left to EVE (" + h.LeftReason + ")" : ""));
+                Row(p + "layers", layers.Count == 0 ? "none" : string.Join(", ", layers.ToArray()));
                 yield return ProbeWait.Seconds(3.0);
                 drawn = S0FieldHost.DrawCount;
                 yield return ProbeWait.Seconds(3.0);
