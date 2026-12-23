@@ -11,4 +11,9 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
+  <!-- The elementary functions, the hash and the rule of the fall's type are the mod's own (src/Atmospheres/Numerics); the core only uses them. -->
+  <ItemGroup>
+    <Compile Include="..\..\..\src\Atmospheres\Numerics\*.cs" Link="Numerics\%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>

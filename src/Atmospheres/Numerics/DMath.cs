@@ -1,5 +1,7 @@
 using System;
 
+// The files of src/Atmospheres/Numerics came out of the old generator's core (tools/atmosphere-sim, OLD-SYSTEMS) and keep its namespace: the
+// skeleton, the trace, the diagnosis and the core itself name it.
 namespace AtmoSim.Core
 {
     // Deterministic elementary functions built from + - * / and Math.Sqrt / Math.Floor only. Those operations are exactly

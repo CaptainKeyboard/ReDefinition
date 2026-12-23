@@ -1,7 +1,8 @@
 # S0 package P19 (GPU RDF moisture and keyframes): the skeleton of P18 (src/Atmospheres/Skeleton) with what it needs (Advect's tracks,
 # the I12 record and class table), the RDF code (src/Atmospheres/Moisture: reference, schedule, packing, CPU twin, keyframe plan, GPU host)
 # and the shared includes (the analytic compute and its scene p19-rdf-parity were removed, D-GF-38).
-# AtmoSim.Core (Hash, DMath) comes through C25.txt, BodyParameters through S0P04.txt / P11.txt, WeatherState through P17.txt.
+# BodyParameters come through S0P04.txt / P11.txt, WeatherState through P17.txt. Numerics: Hash, DMath (the old core of C25.txt uses them too).
+src/Atmospheres/Numerics/*.cs
 src/Atmospheres/Skeleton/*.cs
 src/Atmospheres/Advection/*.cs
 src/Atmospheres/TimeBase/TimeRecord.cs

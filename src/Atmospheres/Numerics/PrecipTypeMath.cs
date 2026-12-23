@@ -2,6 +2,8 @@ using System;
 
 namespace AtmoSim.Core
 {
+    public enum PrecipKind { None = 0, Rain = 1, Sleet = 2, Snow = 3, Dust = 4 }
+
     // The type of a fall (snow, sleet, rain) from the temperature: ONE definition for the generator (and so for the forecast, the
     // vehicle cover, the wet surfaces and the ground effects, which read the generator's fractions) and for the frame driver that draws
     // the sky (ReDefinition.Atmospheres PrecipTypeModel, which calls this). A wet-bulb estimate, a logistic share of snow around the body's
