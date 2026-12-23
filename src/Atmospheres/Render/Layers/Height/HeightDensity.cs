@@ -62,25 +62,5 @@ namespace ReDefinition.Atmospheres
             if (t == null) return LayerDensity.Extinction(layer, table, altitudeM, cov, typ);
             return Extinction(layer, table, t, altitudeM, cov, typ, heightSource.SampleHeights(layerIndex, latDeg, lonDeg), 0.0);
         }
-
-        // The same with the shape noise of the layer pass: the coverage share at the place (x, y, z: planet-centred, in the map frame, metres) is the noise's, as the
-        // layer shader's light path has it (the shape alone, no erosion). A layer without noise, or noise not ready, gives the plain extinction.
-        internal static double Extinction(ICloudLayerSource source, LayerTypeTable table, int layerIndex, double altitudeM, double latDeg, double lonDeg,
-                                          CloudShadowShapeNoise noise, double x, double y, double z)
-        {
-            if (noise == null || !noise.Active) return Extinction(source, table, layerIndex, altitudeM, latDeg, lonDeg);
-            CloudLayerDef layer = source.LayerAt(layerIndex);
-            float cov, typ;
-            source.SampleMaps(layerIndex, latDeg, lonDeg, out cov, out typ);
-            double layerShare = (altitudeM - layer.InnerAltitudeM) / layer.ThicknessM;
-            var heightSource = source as ICloudHeightSource;
-            HeightTuning t = heightSource == null ? null : heightSource.HeightOf(layerIndex);
-            if (t == null || !t.Any) return LayerDensity.ExtinctionWithShare(layer, table, altitudeM, cov, typ, noise.Share(layerIndex, layer, x, y, z, cov, table, typ, layerShare));
-            // The type's LOCAL base and top, read once: a type with a form takes its body's height from them, as the shader does (master plan 47.U stage 1), and the
-            // extinction its height profile.
-            double lb, lt;
-            LocalBaseTop(layer, table, t, typ, heightSource.SampleHeights(layerIndex, latDeg, lonDeg), 0.0, out lb, out lt);
-            return ExtinctionBetween(layer, table, altitudeM, cov, typ, noise.Share(layerIndex, layer, x, y, z, cov, table, typ, layerShare, lb, lt), lb, lt);
-        }
     }
 }
