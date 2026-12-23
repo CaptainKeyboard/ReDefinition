@@ -17,10 +17,12 @@
 #ifndef REDEFINITION_COVERAGE_MARCH_INCLUDED
 #define REDEFINITION_COVERAGE_MARCH_INCLUDED
 
+#include "OverlapRule.cginc"
+
 // Fold the current segment into T_fold when the step's overlap parameter falls below this.
-#define COVERAGE_MARCH_FOLD_ALPHA 0.05
+#define COVERAGE_MARCH_FOLD_ALPHA OVERLAP_FOLD_ALPHA
 // Lower bound of a length used as a divisor (m).
-#define COVERAGE_MARCH_TINY_LENGTH 1e-6
+#define COVERAGE_MARCH_TINY_LENGTH OVERLAP_TINY_LENGTH
 
 struct CoverageMarchState
 {
@@ -136,7 +138,7 @@ float CoverageMarchStepDepth(float cVol, float ci, float k, float delta, float l
 // Exponential-random overlap (Hogan and Illingworth 2000): alpha = exp(-dz / L_v - dx_perp / L_h(phi)).
 float CoverageMarchOverlapAlpha(float dz, float lv, float dxPerp, float lh)
 {
-    return exp(-abs(dz) / max(lv, COVERAGE_MARCH_TINY_LENGTH) - abs(dxPerp) / max(lh, COVERAGE_MARCH_TINY_LENGTH));
+    return OverlapAlpha(dz, lv, dxPerp, lh);
 }
 
 // T = T_fold T_cont (1 - C + C E).

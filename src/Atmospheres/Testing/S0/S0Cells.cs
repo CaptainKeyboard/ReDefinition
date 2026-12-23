@@ -46,7 +46,7 @@ namespace ReDefinition.Atmospheres
         // S0 P20: the host drawing, waits until the field's weather input is the generator's I1 (S0FieldHost.FieldInput, WeatherSource
         // Generator) or the wait ends; rows of the input, the generator and the reader's 10-degree bands (S0Probe.FieldI1Wait)
         FieldI1Wait,
-        // K20 FIXED-OVERCAST (D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast: the generator's I11-Force, NsSc
+        // K20 FIXED-OVERCAST (D-INTEGRATION-1 (1)): the host's overcast force on (WeatherHost.ForceOvercast: the generator's I11-Force, NsSc
         // over the field), waits until the field reads the forced I1 or the wait ends; rows of the force and the field's input, a picture
         // (S0Probe.OvercastForce)
         OvercastForce,
@@ -94,6 +94,10 @@ namespace ReDefinition.Atmospheres
         LoadFlight,
         LoadStandIn,
         LoadQuickload,
+        // THE START AFTER THE OLD CLOUDS WENT (k20n; S0Probe.Modules.cs): the settings file and window, the storm effects, the cloud source EVE
+        ModuleSettings,
+        ModuleEffects,
+        ModuleEve,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -230,6 +234,8 @@ namespace ReDefinition.Atmospheres
         // MapView after a warp pass (k20m): the longest wait for the field to read the generator again (the catch-up after the weather jump)
         internal double CatchUpWaitS;
         internal double PlaceLat = double.NaN, PlaceLon, PlaceAltM, PlacePitchDeg, PlaceHeadingDeg;
+        // MapView after a warp pass: the place under the sun of that moment instead of PlaceLat / PlaceLon (a warp ends at any hour)
+        internal bool PlaceInDaylight;
         // SAV-1 item 0 (S0Cells.Sav0): a compare cell at a GF1 test place (S0Follow.Places id: the place cells' 20 km view, waited for its
         // anchor as S0Probe.FollowPlace); its window's frames (0: CompareFrames); the product's lane setting kept (else the plain March
         // kernel); the march's work rows with the band split per state; the key its non-field ms are kept under (S0Cells.HostOffState)
@@ -325,6 +331,7 @@ namespace ReDefinition.Atmospheres
             if (start == "k20r") return K20r();
             if (start == "k20l") return K20l();
             if (start == "k20lb") return K20lb();
+            if (start == "k20n") return K20n();
             return start == "k5" ? K5() : K1();
         }
 
@@ -357,6 +364,57 @@ namespace ReDefinition.Atmospheres
                 Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
             };
         }
+
+        // THE START AFTER THE OLD CLOUDS WENT (branch old-out): everything the merge must show in ONE start, EVE kept in the game. The load as a
+        // player does it (k20l), the settings file and window, the poses with the fps floor, the quickload and the revert (one reset each),
+        // the rebind to another body and home, the storm effects, the cloud source EVE with the weather running under it, the warp into class W
+        // and back with the map view after it, the tracking station, and at the end the clouds off alone (host.off_check).
+        // The warp moves the clock to any hour (k20n 20261223-205029: night for all that followed), so what is judged by eye stands before it,
+        // and the map view after it takes the place under the sun.
+        // The cells' plans are bounds; they do not all fit together (the rebind's is a first visit). The seconds they took (K20nMeasured) do:
+        // the order puts the long bound where it always fits
+        internal static List<S0Cell> K20n()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("lp.menu", S0CellKind.LoadMenu, null, "load-path", LoadMenuSeconds + 2.0, "as k20l"),
+                Cell("lp.ksc", S0CellKind.LoadKsc, null, "load-path", 11.0 + 10.0 + LoadKscWaitSeconds, "as k20l"),
+                Cell("mod.settings", S0CellKind.ModuleSettings, null, "old-out", 14.0, "the window's 45 frames, a picture (own estimate)"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("lp.flight", S0CellKind.LoadFlight, null, "load-path", 2.0, "the flight entry's rows (no wait)"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0, "place + (the host draws already)"),
+                Cell("gf5.rebind", S0CellKind.BodyRebind, null, "GF5", RebindSeconds, "as k20c"),
+            };
+            foreach (string id in new[] { S0Views.V5StubNadir, "flight_20km", "low_above", "ground_up" })
+                list.Add(Cell("pose." + id, S0CellKind.PoseSegments, id, "P20", PlaceSeconds + ViewSettleSeconds + SegmentSecondsAt(48.0) + PictureSeconds,
+                    "place + settle + 1 000 frames at >= 48 fps + a picture"));
+            list.Add(Cell("lp.quickload", S0CellKind.LoadQuickload, "flight_3km", "load-path", LoadQuickloadSeconds, "as k20l"));
+            list.Add(Cell("a2.reset", S0CellKind.GameReset, "low_above", "bugs-a2", ResetSeconds, "as k20r"));
+            list.Add(Cell("mod.effects", S0CellKind.ModuleEffects, "flight_3km", "old-out", 130.0,
+                "place + the generator's field (<= 60 s) + the level (<= 30 s) + 25 s of storm + a picture (own estimate, a bound)"));
+            S0Cell eve = Cell("mod.eve", S0CellKind.ModuleEve, null, "old-out", 110.0,
+                "place + EVE's layers taken (<= 45 s) + 6 s + a picture + the field again (<= 30 s) + settle + a picture (own estimate, a bound)");
+            Placed(eve, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            list.Add(eve);
+            list.Add(Warp(GateWarpRates, "class W at 1 000x and 100 000x, as k20b"));
+            S0Cell map = Cell("gf4.map_300km", S0CellKind.MapView, null, "GF4", MapViewSeconds + CatchUpWaitSeconds, "as k20m after its warp pass");
+            map.CatchUpWaitS = CatchUpWaitSeconds;
+            Placed(map, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            map.PlaceInDaylight = true;
+            list.Add(map);
+            list.Add(Cell("gf4.ts", S0CellKind.TrackingStation, null, "GF4", TrackingStationSeconds, "as k20b, last in flight"));
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 8.0, "the clouds off alone (3 s), then the weather too"));
+            return list;
+        }
+
+        // What the cells of k20n took in the game (S0.cell.<id>.s of 20261223-205029, rounded up; lp.ksc 43 s, the most of the k20l starts
+        // of 12-21 / 12-22 but one: 94 s once, on the branch menu-draw, 29 s here). The rebind with a first visit (432 s) and what was added since: each way the unpacking (5 s), the first front (8 s) and a picture
+        internal static readonly Dictionary<string, double> K20nMeasured = new Dictionary<string, double>
+        {
+            { "lp.menu", 21.0 }, { "lp.ksc", 43.0 }, { "mod.settings", 2.0 }, { "scene.flight", 11.0 }, { "lp.flight", 1.0 }, { "host.build", 7.0 },
+            { "gf5.rebind", 432.0 + 2.0 * (5.0 + 8.0 + PictureSeconds) }, { "pose.", 28.0 }, { "lp.quickload", 32.0 }, { "a2.reset", 36.0 },
+            { "mod.effects", 32.0 }, { "mod.eve", 60.0 }, { "warp.pass", 46.0 }, { "gf4.map_300km", 25.0 }, { "gf4.ts", 14.0 }, { "host.off_check", 6.0 },
+        };
 
         // LOAD PATH THE KSC BASELINE START (k20l 220647 follow-up): the same main menu stay and the same load into the Space Center as k20l,
         // the field host OFF (no pre-warm), the Space Center's frames over LoadKscBaselineSeconds with the same slow-frame split (GC, host,
@@ -774,8 +832,12 @@ namespace ReDefinition.Atmospheres
         // first atmospheric one that is not the home body if none of them exists)
         internal const double RebindWaitSeconds = 360.0, ReturnWaitSeconds = 150.0, RebindAltitudeAtmospheres = 3.0;
         internal static readonly string[] RebindBodies = { "Laythe", "Duna", "Eve" };
+        // the longest wait for KSP to unpack the pod after an orbit was set (measured 2 to 5 s after the first 5), and for a bound body's first weather
+        // front (measured 7 s after the bind on Kerbin)
+        internal const double RebindUnpackSeconds = 15.0, RebindWeatherSeconds = 15.0;
         internal static readonly double RebindSeconds = 5.0 + 5.0 + RebindWaitSeconds + ViewSettleSeconds + CompareFrames / 48.0 + 1.0 + PictureSeconds
-                                                         + 5.0 + ReturnWaitSeconds + ViewSettleSeconds + 2.0;
+                                                         + 5.0 + ReturnWaitSeconds + ViewSettleSeconds + 2.0
+                                                         + 2.0 * (RebindUnpackSeconds + RebindWeatherSeconds + PictureSeconds);
 
         // [CLAUDE] GF-PKG-3 item 4: the tracking station cell's plan, and the planetarium camera's distance from the home body's centre in
         // body radii (the whole disc in view, about 33 deg wide)

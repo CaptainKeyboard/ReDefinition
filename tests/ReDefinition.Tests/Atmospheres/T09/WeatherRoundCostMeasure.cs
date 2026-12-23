@@ -18,7 +18,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
         public void TheWeatherRoundOfTheGamesKerbinIsTimed()
         {
             BodyClimate climate;
-            GeneratorField field = SkyMapsExplore.KerbinField(664216370, out climate);
+            GeneratorField field = KerbinFixture.Field(664216370, out climate);
             GeneratorState s = field.StateOf(FieldFixture.BodyIndex);
             Assert.IsNotNull(s);
             BodyParams p = s.Parameters;

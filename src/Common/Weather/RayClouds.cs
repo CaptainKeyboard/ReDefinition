@@ -3,9 +3,10 @@ using UnityEngine;
 
 namespace ReDefinition.Core
 {
-    // The own cloud layers of ReDefinition Atmospheres for the host's traced rays (Atmospheres package T18, RtOwnClouds -> the main mod's
-    // raytracing, RtKsp). One writer: the atmospheres, every frame while their pack stands; one reader: the host's raytracing, which asks every
-    // frame it traces (Ask) and reads the view only while it is fresh. The texture's layout is RayCloudLayout; the shaders' mirror of the law is
+    // The own cloud layers of ReDefinition Atmospheres for the host's traced rays (the main mod's raytracing, RtKsp). One writer: the
+    // atmospheres; one reader: the host's raytracing, which asks every frame it traces (Ask) and reads the view only while it is fresh. NO WRITER
+    // TODAY: the old layers' (RtOwnClouds, last commit 843f4330) went with them, so no view is ever fresh and the rays see no own cloud. The reader
+    // and the contract stay for the new clouds, which write a view of their own into the same seam. The texture's layout is RayCloudLayout; the shaders' mirror of the law is
     // RtCommon.hlsli (OwnCloud*), and the contract's defines RT_OWN_CLOUDS_* hold the layout's numbers (RtContractTests).
     internal sealed class RayCloudView
     {

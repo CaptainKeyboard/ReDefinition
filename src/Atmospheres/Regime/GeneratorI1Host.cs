@@ -354,8 +354,8 @@ namespace ReDefinition.Atmospheres.Regime
         }
 
         // A3 H5: the estimated ms of a keyframe's cell list upload (CellSteeringPack.UploadBytes) and of its snapshot slot (UploadPack)
-        internal static double CellsUploadMs(CellSteeringPack cells) { return DensityField.Host.StagedStart.UploadMs(cells.UploadBytes); }
-        internal static double PackUploadMs { get { return DensityField.Host.StagedStart.UploadMs(RegimeI1Gpu.PackUploadBytes); } }
+        internal static double CellsUploadMs(CellSteeringPack cells) { return StagedStart.UploadMs(cells.UploadBytes); }
+        internal static double PackUploadMs { get { return StagedStart.UploadMs(RegimeI1Gpu.PackUploadBytes); } }
 
         // the reader's bracket (both I1 keyframes complete) at weatherUt; I1(buffer) gives the keyframe
         internal bool TryBracket(double weatherUt, out int bufA, out int bufB, out double alpha) { return Plan.TryBracket(weatherUt, out bufA, out bufB, out alpha); }

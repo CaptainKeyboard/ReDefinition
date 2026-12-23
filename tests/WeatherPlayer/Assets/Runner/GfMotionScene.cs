@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using ReDefinition.Atmospheres;
 using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.CameraPose;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.Chain;

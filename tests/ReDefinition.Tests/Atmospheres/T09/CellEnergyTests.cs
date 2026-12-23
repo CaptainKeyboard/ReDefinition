@@ -14,7 +14,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
     {
         private static WeatherGenerator Kerbin()
         {
-            return CbGeneratorMeasure.Kerbin(1, true).StateOf(FieldFixture.BodyIndex).Generator;
+            return KerbinFixture.Field(1, true).StateOf(FieldFixture.BodyIndex).Generator;
         }
 
         [TestMethod]

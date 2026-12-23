@@ -283,8 +283,6 @@ namespace ReDefinition.Tests.Atmospheres.D36
             none.HostApi = false;
             Assert.AreEqual(SettingHelp.NeedsHostForCompose, Dependencies.ChoiceUnavailable(Def("weatherCompose"), (int)WeatherCompose.Host, none));
             Assert.IsNull(Dependencies.ChoiceUnavailable(Def("weatherCompose"), (int)WeatherCompose.Scene, none));
-            Assert.AreEqual(SettingHelp.NeedsHostForCompose, Dependencies.ChoiceUnavailable(Def("volumeCompose"), (int)VolumeCompose.PostUpscale, none));
-            Assert.IsNull(Dependencies.ChoiceUnavailable(Def("volumeCompose"), (int)VolumeCompose.Scene, none));
             Assert.IsNull(Dependencies.ChoiceUnavailable(Def("weatherCompose"), (int)WeatherCompose.Host, WindowEnvironment.Full()));
 
             // Auto with an upscaler and the host: unverified until a pair is recorded.
@@ -324,8 +322,16 @@ namespace ReDefinition.Tests.Atmospheres.D36
             Assert.AreEqual(AtmospheresSettings.GreyReasons.NeedsPrecip, Reason("precipSnow", On("precipDensity", 0), env));
             Assert.AreEqual(AtmospheresSettings.GreyReasons.NeedsSolarDimming, Reason("solarDimmingStrength", On(), env), "off by default");
             Assert.IsNull(Reason("solarDimmingStrength", On("solarDimming", 1), env));
-            Assert.AreEqual(AtmospheresSettings.GreyReasons.NeedsVolume, Reason("volumeSteps", On("volumePass", 0), env));
-            Assert.AreEqual(AtmospheresSettings.GreyReasons.NeedsVolume, Reason("volumeResolution", On("volumePass", 0), env));
+        }
+
+        [TestMethod]
+        public void OurCloudsRowNeedsTheSourceReDefinitionInForce()
+        {
+            WindowEnvironment full = WindowEnvironment.Full(), none = WindowEnvironment.Alone();
+            Assert.IsNull(Reason("ownClouds", On("cloudSource", (int)CloudSourceKind.ReDefinition), full));
+            Assert.AreEqual(AtmospheresSettings.GreyReasons.NeedsOwnSource, Reason("ownClouds", On("cloudSource", (int)CloudSourceKind.Eve), full));
+            Assert.AreEqual(AtmospheresSettings.GreyReasons.NeedsOwnSource, Reason("ownClouds", On("cloudSource", (int)CloudSourceKind.None), full));
+            Assert.IsNull(Reason("ownClouds", On("cloudSource", (int)CloudSourceKind.Eve), none), "without EVE our clouds stand in");
         }
 
         [TestMethod]
@@ -500,12 +506,12 @@ namespace ReDefinition.Tests.Atmospheres.D36
             var marked = new List<QualityTier>();
             var written = new List<string>();
             WindowModel model = Model(WindowEnvironment.Alone(), marked, written);
-            // The master switch is off: a Volume row is greyed out.
-            Assert.IsFalse(model.Set(Def("volumeSteps"), 32));
-            Assert.AreEqual((int)Def("volumeSteps").Default, AtmospheresSettings.VolumeSteps);
+            // The master switch is off: a Light row is greyed out.
+            Assert.IsFalse(model.Set(Def("lightCount"), 7));
+            Assert.AreEqual((int)Def("lightCount").Default, AtmospheresSettings.LightCount);
             Assert.IsTrue(model.Set(Def("weatherEffects"), 1));
-            Assert.IsTrue(model.Set(Def("volumeSteps"), 32));
-            Assert.AreEqual(32, AtmospheresSettings.VolumeSteps);
+            Assert.IsTrue(model.Set(Def("lightCount"), 7));
+            Assert.AreEqual(7, AtmospheresSettings.LightCount);
             // A choice the game cannot run is refused.
             Assert.IsFalse(model.Set(Def("windInjection"), (double)(int)WindInjection.Aero));
             Assert.IsTrue(model.Set(Def("windInjection"), (double)(int)WindInjection.Force));
@@ -525,12 +531,11 @@ namespace ReDefinition.Tests.Atmospheres.D36
             var written = new List<string>();
             WindowModel model = Model(WindowEnvironment.Full(), marked, written);
             Assert.IsTrue(model.Set(Def("qualityTier"), (double)(int)QualityTier.Low));
-            Assert.AreEqual(TierRows.For(QualityTier.Low).VolumeSteps, AtmospheresSettings.VolumeSteps);
             Assert.AreEqual(TierRows.For(QualityTier.Low).LightCount, AtmospheresSettings.LightCount);
             CollectionAssert.AreEqual(new[] { QualityTier.Low }, marked);
             Assert.IsTrue(model.Set(Def("qualityTier"), (double)(int)QualityTier.Ultra));
-            Assert.AreEqual(TierRows.For(QualityTier.Ultra).VolumeSteps, AtmospheresSettings.VolumeSteps);
-            Assert.AreNotEqual(TierRows.For(QualityTier.Low).VolumeSteps, TierRows.For(QualityTier.Ultra).VolumeSteps, "the two rows differ, so the second write is seen");
+            Assert.AreEqual(TierRows.For(QualityTier.Ultra).LightCount, AtmospheresSettings.LightCount);
+            Assert.AreNotEqual(TierRows.For(QualityTier.Low).LightCount, TierRows.For(QualityTier.Ultra).LightCount, "the two rows differ, so the second write is seen");
             Assert.AreEqual(QualityTier.Ultra, marked.Last());
             StringAssert.Contains(model.Tooltip(Def("qualityTier")), "In force: Ultra.");
         }
@@ -578,8 +583,8 @@ namespace ReDefinition.Tests.Atmospheres.D36
             Assert.AreEqual(0.0, AtmospheresSettings.Number("weatherEffects"));
             Assert.AreEqual(1.0f, AtmospheresSettings.HeavyShare);
             Assert.AreEqual(AudioBedSource.Synth, AtmospheresSettings.AudioBedSource);
-            Assert.AreNotEqual(TierRows.For(QualityTier.Medium).VolumeSteps, (int)Def("volumeSteps").Default, "the Medium row differs from the table's default, so the row's write is seen");
-            Assert.AreEqual(TierRows.For(QualityTier.Medium).VolumeSteps, AtmospheresSettings.VolumeSteps, "the Medium row, not the table's default");
+            Assert.AreNotEqual((int)TierRows.For(QualityTier.Medium).SimGrid, (int)Def("simGrid").Default, "the Medium row differs from the table's default, so the row's write is seen");
+            Assert.AreEqual(TierRows.For(QualityTier.Medium).SimGrid, AtmospheresSettings.SimGrid, "the Medium row, not the table's default");
             Assert.AreEqual(1, restored);
             CollectionAssert.AreEqual(new[] { QualityTier.Medium }, marked);
             CollectionAssert.Contains(written, "bodies:0");
@@ -739,7 +744,7 @@ namespace ReDefinition.Tests.Atmospheres.D36
         // --- The registration of the Keys tab ---
 
         [TestMethod]
-        public void TheRegistrationHoldsTheForecastAndViewerKeysWithoutADefault()
+        public void TheRegistrationHoldsTheForecastKeyWithoutADefault()
         {
             string path = Path.Combine(RepoRoot.Root("src", "ReDefinition.csproj"), "src", "Settings", "Atmospheres", "Atmospheres.cfg");
             var problems = new List<string>();
@@ -756,11 +761,7 @@ namespace ReDefinition.Tests.Atmospheres.D36
                 Assert.IsNull(key.Member, "ReDefinition keeps the binding");
                 names.Add(key.Name);
             }
-            CollectionAssert.AreEqual(new[] { "forecastWindow", "cloudViewer", "cloudViewerFlip", "cloudViewerCapture" }, names);
-            // The ids the add-ons ask ReDefinition.Api.Keys for are the registration's name, a dot and the block's name.
-            Assert.AreEqual("atmospheres." + names[1], ReDefinition.Atmospheres.Viewer.CloudViewerAddon.ToggleKey);
-            Assert.AreEqual("atmospheres." + names[2], ReDefinition.Atmospheres.Viewer.CloudViewerAddon.FlipKey);
-            Assert.AreEqual("atmospheres." + names[3], ReDefinition.Atmospheres.Viewer.CloudViewerAddon.CaptureKey);
+            CollectionAssert.AreEqual(new[] { "forecastWindow" }, names);
         }
     }
 }

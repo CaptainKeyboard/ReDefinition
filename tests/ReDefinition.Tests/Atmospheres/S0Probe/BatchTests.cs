@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
+using ReDefinition.Atmospheres.CameraPose;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField.Host;
 

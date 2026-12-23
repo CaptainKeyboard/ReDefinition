@@ -6,7 +6,7 @@
 #ifndef REDEFINITION_I1_SHARED_INCLUDED
 #define REDEFINITION_I1_SHARED_INCLUDED
 
-#include "CoverageMarch.cginc"   // CoverageMarchOverlapAlpha, COVERAGE_MARCH_FOLD_ALPHA
+#include "OverlapRule.cginc"   // OverlapAlpha, OVERLAP_FOLD_ALPHA
 
 // ---------------------------------------------------------------- the terrain transform (twin TerrainTransform)
 // z_real = z_eff + (h_real - h_eff) b(z_eff - h_eff), b(d) = max(0, 1 - d / H_b); dlt = h_real - h_eff. Inside rock: z_real < h_eff + dlt.
@@ -90,7 +90,7 @@ float2 WindAt(float z, float4 zl, float4 u, float4 v, float z0)
 
 // ---------------------------------------------------------------- the overlap rule (twin OverlapRule.TotalCover)
 // Exponential-random union of up to I1_MAX_LAYERS genera (amount, base, top; body m) with the decorrelation length lv: sorted by (base,
-// index), O = alpha min(C, c) + (1 - alpha) C c, alpha = exp(-gap / L_v), fold when alpha < COVERAGE_MARCH_FOLD_ALPHA.
+// index), O = alpha min(C, c) + (1 - alpha) C c, alpha = exp(-gap / L_v), fold when alpha < OVERLAP_FOLD_ALPHA.
 
 #define I1_MAX_LAYERS 10
 
@@ -118,11 +118,11 @@ float I1TotalCover(float amount[I1_MAX_LAYERS], float baseM[I1_MAX_LAYERS], floa
         int i = order[k];
         float ci = saturate(amount[i]);
         // (the index max(k - 1, 0): HLSL evaluates both sides of ?:)
-        float a = k == 0 ? 1.0 : CoverageMarchOverlapAlpha(max(0.0, baseM[i] - topM[order[max(k - 1, 0)]]), lv, 0.0, 1.0);
+        float a = k == 0 ? 1.0 : OverlapAlpha(max(0.0, baseM[i] - topM[order[max(k - 1, 0)]]), lv, 0.0, 1.0);
         float oMax = min(c, ci), oRand = c * ci;
         float o = a * oMax + (1.0 - a) * oRand;
         c = saturate(c + ci - o);
-        if (a < COVERAGE_MARCH_FOLD_ALPHA)
+        if (a < OVERLAP_FOLD_ALPHA)
         {
             clearFolded *= 1.0 - c;
             c = 0.0;

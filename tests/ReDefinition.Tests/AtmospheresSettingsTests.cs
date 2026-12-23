@@ -59,7 +59,7 @@ namespace ReDefinition.Tests
         [DataRow("genSeed", "2147483647", "2147483647")]
         [DataRow("blizzardVisibilityM", "NaN", "60")]
         [DataRow("skyDimming", "NaN", "0.6")]
-        [DataRow("volumeSteps", "NaN", "28")]
+        [DataRow("lightCount", "NaN", "4")]
         [DataRow("orbitMapWidth", "NaN", "2048")]
         [DataRow("forceLevel", "NaN", "-1")]
         [DataRow("enabled", "maybe", "True")]
@@ -104,7 +104,8 @@ namespace ReDefinition.Tests
             var keys = AtmospheresSettings.Definitions.Select(d => d.Key).ToList();
             CollectionAssert.AreEquivalent(constants, keys);
             Assert.AreEqual(keys.Count, new HashSet<string>(keys).Count, "no key twice");
-            Assert.IsTrue(keys.Count >= 90, "keys: " + keys.Count);
+            // the exact number: a setting that comes or goes is meant to change this line
+            Assert.AreEqual(98, keys.Count);
             foreach (string key in keys) Assert.IsTrue(Regex.IsMatch(key, "^[a-z][a-zA-Z0-9]*$"), key + " is lowerCamelCase");
         }
 
@@ -115,7 +116,7 @@ namespace ReDefinition.Tests
             {
                 "weatherEffects", "cloudSource", "weatherCompose", "qualityTier", "lightWeatherFrequency", "heavyShare", "typeByTemperature", "useEveWeather",
                 "eveLayerCap", "windSource", "windInjection", "windForces", "windStrength", "windOnLanded", "gustStrength", "windShear", "layerWindSteering", "verticalMotion", "anvilTilt", "solarDimming", "solarDimmingStrength",
-                "visibilityExport", "genEnabled", "simGrid", "genSeed", "volumeResolution", "volumeSteps", "volumeCompose", "precipDensity",
+                "visibilityExport", "genEnabled", "simGrid", "genSeed", "volumePass", "ownClouds", "precipDensity",
                 "visibilityExtinctionBrightness", "lightInMedium", "lightCount", "lightInMediumStrength", "aurora", "auroraAmbientTint", "cameraFrost",
                 "weatherAudio", "weatherAudioVolume", "audioWind", "audioPrecip", "audioFootsteps", "audioFootstepsSurface", "audioDistantStorm", "audioQuietSnow",
                 "audioMuffling", "eveSound", "audioBedSource", "audioProbeSolo", "groundCover", "vehicleCover", "vehicleCoverMethod", "tracks", "coverDrift", "seaIce", "iceDrawDistanceKm",
@@ -144,6 +145,70 @@ namespace ReDefinition.Tests
                                                           + "forceBody = Duna\natmoDebug = Contrib\ncoverStrength = 0.25");
             foreach (string key in removed) Assert.IsFalse(written.ContainsKey(key), key + " is not written back");
             Assert.AreEqual("0.25", written["coverStrength"], "the setting beside them is read");
+        }
+
+        // The settings of the old cloud layers and of the storm slab, removed with them on 2026-12-23, and the lightning's flash inside those clouds. ownClouds was one of their group and stays: it switches our clouds.
+        private static readonly string[] OldCloudLines =
+        {
+            "layerCap = 2", "layerStepQuality = High", "layerStepGrowth = 3", "cloudNoise = False", "cloudNoiseUntile = False", "cloudNoiseCurl = False", "cloudNoiseTier = High",
+            "cloudNoiseDistanceLod = False", "cloudFineDetail = False", "cloudSoftness = 0.9", "cloudSamples = 48", "cloudLightQuality = Low", "cloudSunTint = False", "cloudMoonLights = 1",
+            "cloudAmbientTaps = True", "cloudAmbientReuse = 2", "cloudLightCache = True", "cloudShadows = False", "cloudShadowQuality = Low", "cloudShadowFloor = 0.5", "cloudReconMode = Block",
+            "cloudResolution = 4", "cloudRotation = False", "sceneWhiteBalance = 1", "cloudSkipEmpty = True", "cloudLayerCapDistance = 50", "rtOwnClouds = False", "rtOwnCloudsLayerCap = 1",
+            "cloudShortSunMarch = True", "cloudSunWhiteBalance = True", "cloudAerialPerspective = True", "cloudFarShapeMean = True", "spaceAirLevel = 0.3", "cloudFarMinSamples = 8",
+            "cloudFarPolicy = True", "cloudFarMapFade = True", "cloudBaseVariation = False", "cloudBasePhysics = False", "cloudTopFromUpdraft = False", "baseRagged = False",
+            "volumeResolution = 0.5", "volumeSteps = 16", "volumeCompose = PostUpscale", "lightningCloudFlash = False"
+        };
+
+        // A player's file from before (every remaining setting moved off its default, the removed ones between them) loads, loses none of the remaining values, and is written
+        // back without the removed keys. The atmospheres keep no setting in a save; a snapshot node with the removed keys is read the same way.
+        [TestMethod]
+        public void AFileWithEverySettingOfTheOldCloudsLoadsAndLosesNoOtherValue()
+        {
+            Assert.AreEqual(40 + 3 + 1, OldCloudLines.Length);
+            var removed = OldCloudLines.Select(l => l.Substring(0, l.IndexOf(' '))).ToList();
+            foreach (string key in removed) Assert.IsNull(AtmospheresSettings.Definition(key), key);
+            var lines = new List<string>();
+            foreach (SettingDef def in AtmospheresSettings.Definitions)
+            {
+                lines.Add(OldCloudLines[lines.Count / 2 % OldCloudLines.Length]);
+                lines.Add(def.Key + " = " + (def.Kind == SettingKind.Text ? "a;b" : def.Format(def.Limit(Moved(def)))));
+            }
+            foreach (string line in OldCloudLines) CollectionAssert.Contains(lines, line);
+
+            string folder = Path.Combine(Path.GetTempPath(), "atmospheres-oldclouds-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            ConfigNode saved = AtmospheresSettings.Snapshot();
+            try
+            {
+                string file = Path.Combine(folder, "settings.cfg"), back = Path.Combine(folder, "back.cfg");
+                File.WriteAllText(file, string.Join("\n", lines) + "\n");
+                AtmospheresSettings.ResetToDefaults();
+                Assert.IsFalse(AtmospheresSettings.LoadFrom(file), "the file is read, not made anew");
+                CheckMoved("the file");
+                Assert.IsTrue(AtmospheresSettings.Write(back));
+                Dictionary<string, string> written = Parse(File.ReadAllText(back));
+                Assert.AreEqual(AtmospheresSettings.Definitions.Count, written.Count);
+                foreach (string key in removed) Assert.IsFalse(written.ContainsKey(key), key + " is not written back");
+
+                ConfigNode snapshot = AtmospheresSettings.Snapshot();
+                foreach (string line in OldCloudLines) snapshot.AddValue(line.Substring(0, line.IndexOf(' ')), line.Substring(line.IndexOf('=') + 2));
+                AtmospheresSettings.Restore(snapshot);
+                CheckMoved("the node");
+            }
+            finally
+            {
+                AtmospheresSettings.Restore(saved);
+                Directory.Delete(folder, true);
+            }
+        }
+
+        private static void CheckMoved(string where)
+        {
+            foreach (SettingDef def in AtmospheresSettings.Definitions)
+            {
+                if (def.Kind == SettingKind.Text) Assert.AreEqual("a;b", AtmospheresSettings.Text(def.Key), where + ": " + def.Key);
+                else Assert.AreEqual(def.Limit(Moved(def)), AtmospheresSettings.Number(def.Key), where + ": " + def.Key);
+            }
         }
 
         // seasonMode and forcePhase, removed on 2026-11-25 (owner: only SeasonState read them, and nothing called SeasonState): a player's file
@@ -212,7 +277,6 @@ namespace ReDefinition.Tests
             try
             {
                 AtmospheresSettings.ResetToDefaults();
-                Assert.AreEqual(1.0f, AtmospheresSettings.VolumeResolution, "full resolution until the half-resolution look is proven");
                 Assert.IsFalse(AtmospheresSettings.AudioDistantStorm, "distant storm sound is off");
                 Assert.AreEqual(LevelChoice.Heavy, AtmospheresSettings.LaunchMaxLevel);
                 Assert.AreEqual(10f, AtmospheresSettings.LaunchMaxWindMs);
@@ -239,7 +303,7 @@ namespace ReDefinition.Tests
             var pairs = new Dictionary<string, Type>
             {
                 { "cloudSource", typeof(CloudSourceKind) }, { "weatherCompose", typeof(WeatherCompose) }, { "windSource", typeof(WindSourceMode) },
-                { "windInjection", typeof(WindInjection) }, { "volumeCompose", typeof(VolumeCompose) }, { "aurora", typeof(AuroraMode) },
+                { "windInjection", typeof(WindInjection) }, { "aurora", typeof(AuroraMode) },
                 { "audioMuffling", typeof(AudioMuffling) }, { "eveSound", typeof(EveSoundPolicy) }, { "audioBedSource", typeof(AudioBedSource) },
                 { "vehicleCover", typeof(VehicleCoverMode) }, { "vehicleCoverMethod", typeof(VehicleCoverMethod) }, { "seaIce", typeof(SeaIceMode) }, { "orbitBodies", typeof(OrbitBodiesMode) },
                 { "simGrid", typeof(SimGridChoice) }, { "alertMinLevel", typeof(LevelChoice) }, { "launchMaxLevel", typeof(LevelChoice) },

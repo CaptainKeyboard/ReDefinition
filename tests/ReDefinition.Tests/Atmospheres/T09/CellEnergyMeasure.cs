@@ -133,7 +133,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
             double lift;
             if (!double.TryParse(Environment.GetEnvironmentVariable("CELLS_LIFT"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lift)) lift = -1.0;
             var sb = new StringBuilder();
-            WeatherGenerator g =CbGeneratorMeasure.Kerbin(1, true).StateOf(FieldFixture.BodyIndex).Generator;
+            WeatherGenerator g = KerbinFixture.Field(1, true).StateOf(FieldFixture.BodyIndex).Generator;
             WeatherGenerator off = With(g, p => p.CellInstabilityWeight = 0.0);
             WeatherGenerator on = With(g, p => { p.CellInstabilityWeight = 1.0; if (full > 0.0) p.CellEnergyFull = full; if (lift >= 0.0) p.CellLiftEnergyShare = lift; });
             sb.AppendLine("Kerbin, seed 1, 144 x 72, 24 buckets x 6 phases, CellEnergyFull " + on.Body.CellEnergyFull + ", lift share " + on.Body.CellLiftEnergyShare);

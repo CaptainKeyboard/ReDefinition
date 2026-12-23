@@ -17,8 +17,8 @@ namespace ReDefinition.Atmospheres
     // the generator's cells and levels, a pure function of the field and the time.
     //
     // Rendering statement: the bolt is an additive mesh in layer Local (Bolt shader), no motion vectors, no reactive mask; a flash start
-    // does not reset the upscaler's history (the brightness jumps in a few milliseconds; the interaction rows decide). The cloud flash is the point light of the
-    // cloud pass (CloudLightSettings.Bolts), the terrain light a pooled Unity point light, at most two. Exposure follows the camera's.
+    // does not reset the upscaler's history (the brightness jumps in a few milliseconds; the interaction rows decide). The cloud flash is a point light for a
+    // cloud renderer (FillBolts), the terrain light a pooled Unity point light, at most two. Exposure follows the camera's.
     [AtmospheresModule(71)]
     internal sealed class LightningModule : IAtmospheresModule
     {
@@ -370,23 +370,20 @@ namespace ReDefinition.Atmospheres
             light.enabled = true;
         }
 
-        // The flashes as the cloud pass's lights: fills the settings' bolts, in the coordinates of the frame (the world's). Returns the count.
+        // The flashes as lights inside the clouds, in the coordinates of the frame (the world's): fills bolts from the start and returns the count.
         // peakScale: the sun's brightness in the frame's units divided by the units the peak is given in (1 where the frame uses the harness's).
-        internal int FillBolts(CloudLightSettings settings, CelestialBody body, float peakScale)
+        // No caller today (the dome field takes no such light); kept for the new clouds' renderer, which brings the player's switch for it back.
+        internal int FillBolts(CloudBolt[] bolts, CelestialBody body, float peakScale)
         {
             int n = 0;
-            if (!LightningSwitches.Enabled || !LightningSwitches.CloudFlash || body == null)
-            {
-                settings.BoltCount = 0;
-                return 0;
-            }
-            for (int i = 0; i < flashes.Count && n < CloudLightSettings.MaxBolts; i++)
+            if (!LightningSwitches.Enabled || body == null) return 0;
+            for (int i = 0; i < flashes.Count && n < bolts.Length; i++)
             {
                 Flash f = flashes[i];
                 if (f.Level <= 0.001f) continue;
                 Vector3 center = f.Event.Kind == FlashKind.Ground ? Vector3.Lerp(f.StrikeLocal, f.CloudLocal, 0.8f) : f.CloudLocal;
                 float k = f.Level * LightningSwitches.CloudPeak * peakScale * Mathf.Clamp01(LightningSwitches.Brightness) * (f.Event.Kind == FlashKind.Ground ? 1f : 0.8f);
-                settings.Bolts[n] = new CloudBolt
+                bolts[n] = new CloudBolt
                 {
                     Position = body.bodyTransform.TransformPoint(center),
                     RangeM = FlashRangeM(f.Event),
@@ -394,7 +391,6 @@ namespace ReDefinition.Atmospheres
                 };
                 n++;
             }
-            settings.BoltCount = n;
             return n;
         }
 

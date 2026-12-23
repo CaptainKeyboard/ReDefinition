@@ -1,269 +1,208 @@
-"""The fps gate (owner 2026-11-27): every view of every sky kind holds 48 fps, before every commit that touches the cloud pass.
+"""The fps gate: no view below 50 fps at 1920x1080 (owner), whatever draws the clouds.
 
-    python tools/fps_gate.py run [--who <id>]      keeps the pictures of the runs before, runs the gate's ONE start, prints the table
-    python tools/fps_gate.py report                the table from the newest log of the start (no run)
-    python tools/fps_gate.py record <commit>       appends the newest log's numbers to the history under that commit (after the commit is made)
+    python tools/fps_gate.py report [LOG]            judges the newest series log of this worktree (or LOG) and prints one line per view
+    python tools/fps_gate.py record <commit> [LOG]   the same, and appends the views to the history under that commit
+    python tools/fps_gate.py selftest
 
-ONE KSP START (the owner 2026-11-29: "Ich hatte schon mal gesagt, dass es verboten ist, KSP während einer Prüfung mehrmals neu zu starten ... Alles andere MUSS
-in einem Lauf einstellbar sein"): the start perfNpic2560dlssq48gate of series K-T2 runs the four sky kinds one after another in the one game (the probe's
--t09Skies: the standard sky, the dense sky under rain, the storm, the view from space; plain and plain2 each), and this tool splits its log by the lines
-"T09 sky: <name>". Until 2026-11-29 the gate started KSP four times, one start per sky. A package measured on one sky alone is not measured: between 2026-11-23
-and 2026-11-26 the dense sky fell from 54 to 40 fps and nobody saw it for four days, because every change was run on the standard sky only.
+It starts nothing. The numbers come from a normal series start (tools/atmo_series.py run K-S0 --start <id>): every result line whose metric ends in
+".fps" is a view. The renderer's name plays no part, so the gate serves the dome field today and the new clouds as soon as their start writes
+such a line. The rules:
 
-The table holds, per sky: the fps of every view of every variant (FAIL below 48), the cloud pass's GPU time (the mean of "ReDefinition clouds" over the GPU
-profiler's FLIGHT windows in that sky's part of the log) and that time at the last recorded commit, so a rise shows on the day it comes. Exit code 0 only if
-every view holds 48 fps, every sky was measured and the start's probe passed. The history is .local/work/fps-gate-history.jsonl (one line per commit and sky).
-Stdlib only.
+  a view below 50 fps fails;
+  a view NO row names is judged like the others (a new view cannot slip past because its row was forgotten);
+  a view whose row carries no bar is a record, not a view of the product (a comparison state, a picture without clouds), and is listed as such;
+  a row of the start with a bar below 50 fails (nobody lowers the floor in a row);
+  a row of the start whose line is missing fails;
+  THE ONE ALLOWANCE (owner 12-19, 12-21: about 45 fps only while the weather is first built, at most 3 s) belongs to the windows named in ALLOWED:
+  45 fps are enough there, and only while the window is no longer than 3 s. No row and no other view can claim it.
+
+The kinds of sky the views covered are named at the end: a kind nobody measured is said, never assumed. The history is
+.local/work/fps-gate-history.jsonl of the main checkout (one line per commit and start). Exit code 0 only if every view holds. Stdlib only.
 """
-import argparse
 import glob
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
-import time
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SERIES = "K-T2"
-# The gate's one start, and its sky kinds: (the probe's sky name, the table's name, the former start of that sky, whose history lines stand until the new ones exist).
-START = "perfNpic2560dlssq48gate"
-SKIES = (
-    ("standard", "standard", "perfNpic2560dlssq48mshadow"),
-    ("dense", "dense under rain", "perfNpic2560dlssq48mdeck"),
-    ("storm", "storm", "perfNpic2560dlssq48mstorm"),
-    ("space", "from space", "dist2560dlssqair2"),
-)
-SKY_LINE = re.compile(r"T09 sky: (\S+)")
-MIN_FPS = 48.0
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
 import gpu_lock  # noqa: E402
 
-# The history and the pictures live in the MAIN repository (the runner collects the pictures there, the worktrees have no .local; until 2026-11-30 they
-# were looked for in the run worktree, so the pictures of the runs before were never kept and were overwritten, PRUEFPROTOKOLL 454).
-MAIN = gpu_lock.main_repo()
-HISTORY = os.path.join(MAIN, ".local", "work", "fps-gate-history.jsonl")
-PICTURES = os.path.join(MAIN, ".local", "work", "series-pictures", SERIES)
-KEPT = os.path.join(MAIN, ".local", "work", "series-pictures", SERIES + "-kept")
-
-FPS = re.compile(r'"metric":"T09\.view\.([a-z0-9_]+)\.fps","value":([0-9.]+),"variant":"([a-z0-9]+)"')
-FLIGHT = "GPU profiler: FLIGHT"
-CLOUDS = re.compile(r"^    ReDefinition clouds ([0-9.]+) ms")
-VERDICT = re.compile(r"^Probe@(\S+)\s+(\S+)")
+FLOOR = 50.0
+# The initial build of the weather after a revert (S0Probe.Reset.cs: the window from the reset to its end or 3 s, whichever comes first): its fps line and
+# the line that counts its frames, from which its length follows.
+ALLOWED = {"S0.cell.a2.reset.initial.fps": "S0.cell.a2.reset.initial.pot.frames"}
+ALLOWED_FPS, ALLOWED_S = 45.0, 3.0
+MARK = "ATMORESULT"
+NAME = re.compile(r"^(K-[A-Za-z0-9]+)-\d{8}-\d{6}-([A-Za-z0-9_-]+)\.log$")
+# a kind of sky and what a view's name holds when it is under it; a view that matches none is natural weather
+SKIES = (("overcast", re.compile(r"overcast|dense")), ("storm", re.compile(r"storm|gewitter")), ("warp", re.compile(r"warp")))
 
 
-def newest_log(start):
-    """The newest KSP log the series runner kept for the start (build/atmo-series/<series>-<time>-<start>.log), or None."""
-    logs = glob.glob(os.path.join(REPO, "build", "atmo-series", "%s-*-%s.log" % (SERIES, start)))
+def newest_log(repo=REPO):
+    """The newest log the series runner kept (build/atmo-series/<series>-<time>-<start>.log), or None."""
+    # beside each game log lies the graphics proxy's (<..>-proxy.log), which holds no result lines
+    logs = [f for f in glob.glob(os.path.join(repo, "build", "atmo-series", "K-*.log")) if NAME.match(os.path.basename(f)) and not f.endswith("-proxy.log")]
     return max(logs, key=os.path.getmtime) if logs else None
 
 
-def read_log(path):
-    """Per sky of the log (the lines "T09 sky: <name>" begin a sky's part): {sky: (fps by variant in the order run: [(variant, [(view, fps)])], cloud pass ms or
-    None, FLIGHT windows counted)}."""
-    parts, sky = {}, None
-    state = None
-
-    def begin(name):
-        return {"fps": {}, "order": [], "clouds": [], "windows": 0, "pending": 0}
-
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            m = SKY_LINE.search(line)
-            if m:
-                sky = m.group(1)
-                state = parts.setdefault(sky, begin(sky))
-                continue
-            if state is None:
-                continue
-            m = FPS.search(line)
-            if m:
-                view, value, variant = m.group(1), float(m.group(2)), m.group(3)
-                if variant not in state["fps"]:
-                    state["fps"][variant] = []
-                    state["order"].append(variant)
-                state["fps"][variant].append((view, value))
-                continue
-            if FLIGHT in line:
-                state["windows"] += 1
-                state["pending"] = 16   # the table's rows follow within a few lines
-                continue
-            if state["pending"]:
-                state["pending"] -= 1
-                m = CLOUDS.match(line)
-                if m:
-                    state["clouds"].append(float(m.group(1)))
-                    state["pending"] = 0
+def result_lines(text):
+    """{metric: value} of the numeric result lines of a log, the last line of a metric winning."""
     out = {}
-    for name, s in parts.items():
-        # The first window of a sky holds the time jump and the placement (as the runs of 2026-11-27 were read): from the second window on.
-        used = s["clouds"][1:19] if len(s["clouds"]) > 2 else s["clouds"]
-        out[name] = ([(v, s["fps"][v]) for v in s["order"]], (sum(used) / len(used) if used else None), s["windows"])
+    for line in text.splitlines():
+        at = line.find(MARK + " {")
+        if at < 0:
+            continue
+        try:
+            d = json.loads(line[at + len(MARK) + 1:])
+        except ValueError:
+            continue
+        if isinstance(d, dict) and isinstance(d.get("value"), (int, float)) and not isinstance(d.get("value"), bool) and "metric" in d:
+            out[d["metric"]] = float(d["value"])
     return out
 
 
-def probe_verdict(start):
-    """The probe's verdict from the runner's report beside the log (the json of the same time stamp), or None."""
-    log = newest_log(start)
-    if not log:
-        return None
-    report = log[:-len("-%s.log" % start)] + ".json"
-    try:
-        with open(report, encoding="utf-8") as f:
-            d = json.load(f)
-        for row in d.get("table", []):
-            if row.get("metric") == "Probe@" + start:
-                return str(row.get("value"))
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def last_recorded(keys):
-    """The newest history line of the first of the keys that has one (the sky's key in the one start, then its former start), or None."""
-    if not os.path.exists(HISTORY):
-        return None
-    last = {}
-    with open(HISTORY, encoding="utf-8") as f:
-        for line in f:
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if d.get("start") in keys:
-                last[d.get("start")] = d
-    for k in keys:
-        if k in last:
-            return last[k]
-    return None
-
-
-def table():
-    """Prints the gate's table from the newest log of the one start; returns (ok, rows for the history)."""
-    ok, rows = True, []
-    print("%-18s %-10s %-44s %-9s %-22s %s" % ("sky", "variant", "fps by view", "lowest", "cloud pass ms (last)", "verdict"))
-    log = newest_log(START)
-    if not log:
-        print("no log of %s" % START)
-        print("FPS GATE: FAIL")
-        return False, rows
-    skies = read_log(log)
-    verdict = probe_verdict(START)
-    for sky, kind, former in SKIES:
-        key = START + "/" + sky
-        if sky not in skies:
-            print("%-18s %-10s not measured in %s" % (kind, "-", os.path.basename(log)))
-            ok = False
+def rows_of(series, start, repo=REPO):
+    """The rows of the start (its own and those bound to no start), from the series file and every row file."""
+    rows = []
+    files = [os.path.join(repo, "tests", "series", series + ".json")] + sorted(glob.glob(os.path.join(repo, "tests", "series", "rows", "*.json")))
+    for path in files:
+        if not os.path.isfile(path):
             continue
-        variants, clouds, windows = skies[sky]
-        last = last_recorded([key, former])
-        lowest_all = None
-        if not variants:
-            print("%-18s %-10s no fps line in %s" % (kind, "-", os.path.basename(log)))
-            ok = False
-        for i, (variant, views) in enumerate(variants):
-            low = min(v for _, v in views)
-            lowest_all = low if lowest_all is None else min(lowest_all, low)
-            good = low >= MIN_FPS
-            ok = ok and good
-            text = " ".join("%s %.1f" % (view, v) for view, v in views)
-            pass_text = ""
-            if i == 0:
-                pass_text = ("%.2f" % clouds if clouds is not None else "none")
-                if last and last.get("cloud_pass_ms") is not None:
-                    pass_text += " (%.2f at %s)" % (last["cloud_pass_ms"], last.get("commit", "?"))
-            print("%-18s %-10s %-44s %-9.1f %-22s %s" % (kind if i == 0 else "", variant, text, low, pass_text, "ok" if good else "BELOW %g" % MIN_FPS))
-        print("%-18s %-10s %d flight windows" % ("", "", windows))
-        rows.append({"start": key, "sky": kind, "log": os.path.basename(log), "cloud_pass_ms": None if clouds is None else round(clouds, 3),
-                     "lowest_fps": lowest_all, "fps": {variant: {view: v for view, v in views} for variant, views in variants}, "windows": windows})
-    # The log's own time: a start that was not run again shows an old one (a number of another build).
-    print("one start %s from %s" % (START, time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(log)))))
-    if verdict != "PASSED":
-        print("the probe's verdict: %s" % verdict)
-        ok = False
-    print("FPS GATE: %s" % ("PASS" if ok else "FAIL"))
-    return ok, rows
+        with open(path, "r", encoding="utf-8") as f:
+            for r in json.load(f).get("rows", []):
+                if r.get("series", series) == series and r.get("start", start) == start:
+                    rows.append(r)
+    return rows
 
 
-def keep_pictures():
-    """Copies the pictures of the gate's starts that exist now into a folder of their own: a run overwrites them by name."""
-    if not os.path.isdir(PICTURES):
-        return None
-    # the pictures are named t09-<start>_<sky>-<view>-... since the one-start gate (until 12-01 this looked for "-<start>-" and kept nothing)
-    names = [n for n in os.listdir(PICTURES) if ("-%s_" % START) in n or ("-%s-" % START) in n]
-    if not names:
-        return None
-    target = os.path.join(KEPT, time.strftime("%Y%m%d-%H%M") + "-before-gate")
-    os.makedirs(target, exist_ok=True)
-    for n in names:
-        shutil.copy2(os.path.join(PICTURES, n), os.path.join(target, n))
-    return target
+def judge(values, rows):
+    """[(view, fps or None, one-percent low or None, status, why)] in the order of the fps, the failures first."""
+    named = {r["metric"]: r for r in rows if r["metric"].endswith(".fps")}
+    out = []
+    for metric in sorted(set(named) | {m for m in values if m.endswith(".fps")}):
+        view, fps, row = metric[:-len(".fps")], values.get(metric), named.get(metric)
+        low = values.get(metric + "_1pct_low")
+        bar = row.get("min") if row else FLOOR
+        if row is not None and bar is None:
+            if fps is not None:
+                out.append((view, fps, low, "record", "its row has no bar"))
+        elif bar < FLOOR:
+            out.append((view, fps, low, "FAIL", "its row's bar %g is below %g" % (bar, FLOOR)))
+        elif fps is None:
+            if row.get("required", True):
+                out.append((view, None, low, "FAIL", "not measured"))
+        elif not fps >= FLOOR and fps >= ALLOWED_FPS and metric in ALLOWED:
+            seconds = values.get(ALLOWED[metric], float("inf")) / fps
+            # half a frame of slack for the window's own rounding
+            if seconds <= ALLOWED_S + 0.5 / fps:
+                out.append((view, fps, low, "ok", "the first build of the weather, %.1f s: %g fps allowed" % (seconds, ALLOWED_FPS)))
+            else:
+                out.append((view, fps, low, "FAIL", "below %g for %.1f s, allowed are %g s" % (FLOOR, seconds, ALLOWED_S)))
+        elif not fps >= FLOOR:
+            out.append((view, fps, low, "FAIL", "below %g" % FLOOR))
+        else:
+            out.append((view, fps, low, "ok", "" if row else "no row names it"))
+    order = {"FAIL": 0, "ok": 1, "record": 2}
+    return sorted(out, key=lambda v: (order[v[3]], v[1] if v[1] is not None else -1.0))
 
 
-def machine_load():
-    """The processes that take the CPU right now (a two-second sample), printed before the run (WOLKEN-KONZEPT ORDER 11-30 item 0, measurement hygiene):
-    on 2026-11-30 Windows Defender took a core and the same build lost 9 fps from space between two runs (PRUEFPROTOKOLL 457)."""
-    ps = ("$c = Get-Counter '\\Process(*)\\% Processor Time' -SampleInterval 2 -MaxSamples 1; "
-          "$c.CounterSamples | Where-Object { $_.InstanceName -ne '_total' -and $_.InstanceName -ne 'idle' } | "
-          "Sort-Object CookedValue -Descending | Select-Object -First 5 | ForEach-Object { '{0} {1:0}%' -f $_.InstanceName, $_.CookedValue }")
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=30).stdout.strip()
-    except (OSError, subprocess.SubprocessError) as e:
-        out = "not read (%s)" % e
-    return " / ".join(line.strip() for line in out.splitlines() if line.strip())
+def skies(views):
+    """{kind: measured views} over SKIES and "natural"; records do not count."""
+    out = {"natural": 0}
+    out.update((name, 0) for name, _p in SKIES)
+    for view, fps, _low, status, _why in views:
+        if status == "record" or fps is None:
+            continue
+        kinds = [name for name, p in SKIES if p.search(view)] or ["natural"]
+        for k in kinds:
+            out[k] += 1
+    return out
 
 
-def cmd_run(args):
-    kept = keep_pictures()
-    if kept:
-        print("pictures of the runs before kept in %s" % kept)
-    print("machine load before the run (one core = 100 %%): %s" % machine_load(), flush=True)
-    print("run %s (one KSP start, the four skies in it) ..." % START, flush=True)
-    out = os.path.join(REPO, ".local", "work", "fps-gate-%s.log" % START)
-    with open(out, "w", encoding="utf-8") as f:
-        # The runner's exit code is 1 when rows of other starts have no line: the probe's verdict and the fps decide here.
-        subprocess.call([sys.executable, os.path.join(REPO, "tools", "atmo_series.py"), "run", SERIES, "--start", START, "--who", args.who], cwd=REPO, stdout=f,
-                        stderr=subprocess.STDOUT)
-    with open(out, encoding="utf-8", errors="replace") as f:
-        text = f.read()
-    if "REFUSED" in text:
-        print("REFUSED: %s (see %s); nothing was run" % (START, out))
+def holds(views):
+    judged = [v for v in views if v[3] != "record"]
+    return bool(judged) and all(v[3] == "ok" for v in judged)
+
+
+def report(log, repo=REPO, say=print):
+    m = NAME.match(os.path.basename(log))
+    if not m:
+        raise SystemExit("fps_gate: %s is no log of the series runner (<series>-<time>-<start>.log)" % log)
+    series, start = m.group(1), m.group(2)
+    with open(log, "r", encoding="utf-8", errors="replace") as f:
+        views = judge(result_lines(f.read()), rows_of(series, start, repo))
+    say("%s, start %s (%s)" % (series, start, os.path.basename(log)))
+    for view, fps, low, status, why in views:
+        say("  %-6s %7s fps  1%% low %7s  %s%s" % (status, "-" if fps is None else "%.1f" % fps, "-" if low is None else "%.1f" % low, view, "  (%s)" % why if why else ""))
+    covered = skies(views)
+    say("  skies: " + ", ".join("%s %d" % kv for kv in covered.items()))
+    missing = [k for k, n in covered.items() if n == 0]
+    if missing:
+        say("  NOT MEASURED in this start: " + ", ".join(missing))
+    ok = holds(views)
+    under = sum(1 for v in views if v[3] == "ok" and v[1] < FLOOR)
+    say("fps gate: " + ("every view holds %g fps" % FLOOR + (", %d under the first build's allowance" % under if under else "") if ok else "FAILED" if views else "FAILED: the log holds no view"))
+    return ok, {"series": series, "start": start, "log": os.path.basename(log), "ok": ok, "fps": {v[0]: v[1] for v in views if v[3] != "record"}, "skies": covered}
+
+
+def selftest():
+    def line(metric, value):
+        return "[LOG 12:00] %s %s" % (MARK, json.dumps({"series": "K-X", "metric": metric, "value": value}))
+    text = "\n".join([line("a.fps", 60.0), line("a.fps_1pct_low", 48.0), line("b_overcast.fps", 49.9), line("new.fps", 40.0), line("off.fps", 20.0), line("a.fps", 55.0),
+                      MARK + " {broken", line("a.fps_note", "text")])
+    values = result_lines(text)
+    rows = [{"metric": "a.fps", "min": 50}, {"metric": "b_overcast.fps", "min": 50}, {"metric": "off.fps"}, {"metric": "gone.fps", "min": 50},
+            {"metric": "low.fps", "min": 30}, {"metric": "maybe.fps", "min": 50, "required": False}, {"metric": "a.ms", "max": 3}]
+    got = {v[0]: v[3] for v in judge(values, rows)}
+    first = "S0.cell.a2.reset.initial.fps"
+    allowed = lambda fps, frames: judge({first: fps, ALLOWED[first]: frames}, [])[0][3]
+    checks = [
+        ("the first build may run at 45 fps for 3 s", allowed(46.33, 139.0) == "ok"),
+        ("the first build under 45 fps fails", allowed(44.9, 100.0) == "FAIL"),
+        ("the first build longer than 3 s fails", allowed(46.0, 200.0) == "FAIL"),
+        ("the first build of unknown length fails", judge({first: 46.0}, [])[0][3] == "FAIL"),
+        ("no other view has the allowance", judge({"S0.cell.a2.reset.catch_up.fps": 46.0, ALLOWED[first]: 1.0}, [])[0][3] == "FAIL"),
+        ("the last line of a metric counts and a broken line is passed over", values["a.fps"] == 55.0 and "a.fps_note" not in values),
+        ("a view at its bar holds", got["a"] == "ok"),
+        ("a view under the floor fails", got["b_overcast"] == "FAIL"),
+        ("a view no row names is judged", got["new"] == "FAIL"),
+        ("a row without a bar is a record", got["off"] == "record"),
+        ("a required view without a line fails", got["gone"] == "FAIL"),
+        ("a bar below the floor fails", got["low"] == "FAIL"),
+        ("an optional view without a line is left out", "maybe" not in got),
+        ("not a number is no 50 fps", judge({"n.fps": float("nan")}, [])[0][3] == "FAIL"),
+        ("nothing measured does not hold", not holds([]) and not holds(judge({"off.fps": 90.0}, [{"metric": "off.fps"}]))),
+        ("the skies are counted without the records", skies(judge(values, rows)) == {"natural": 2, "overcast": 1, "storm": 0, "warp": 0}),
+        ("no row of the repository lowers the floor", not [r["metric"] for s in glob.glob(os.path.join(REPO, "tests", "series", "K-S0.json"))
+                                                          for start in json.load(open(s, encoding="utf-8"))["starts"]
+                                                          for r in rows_of("K-S0", start["id"]) if r["metric"].endswith(".fps") and r.get("min", FLOOR) < FLOOR]),
+    ]
+    for name, ok in checks:
+        print("selftest %-75s %s" % (name, "PASS" if ok else "FAIL"))
+    return all(ok for _n, ok in checks)
+
+
+def main(argv):
+    if argv[:1] == ["selftest"]:
+        return 0 if selftest() else 1
+    if argv[:1] not in (["report"], ["record"]) or len(argv) > (2 if argv[0] == "report" else 3) or argv == ["record"]:
+        print(__doc__)
         return 2
-    ok, _ = table()
+    rest = argv[1:] if argv[0] == "report" else argv[2:]
+    log = rest[0] if rest else newest_log()
+    if not log or not os.path.isfile(log):
+        print("fps_gate: no series log" + (" at %s" % log if log else " under build/atmo-series"))
+        return 2
+    ok, entry = report(log)
+    if argv[0] == "record":
+        entry["commit"] = argv[1]
+        with open(os.path.join(gpu_lock.main_repo(), ".local", "work", "fps-gate-history.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
     return 0 if ok else 1
-
-
-def cmd_report(args):
-    ok, _ = table()
-    return 0 if ok else 1
-
-
-def cmd_record(args):
-    ok, rows = table()
-    os.makedirs(os.path.dirname(HISTORY), exist_ok=True)
-    with open(HISTORY, "a", encoding="utf-8") as f:
-        for row in rows:
-            row["commit"] = args.commit
-            row["recorded"] = time.strftime("%Y-%m-%d %H:%M")
-            f.write(json.dumps(row) + "\n")
-    print("recorded %d start(s) under %s" % (len(rows), args.commit))
-    return 0 if ok else 1
-
-
-def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = p.add_subparsers(dest="command", required=True)
-    r = sub.add_parser("run")
-    r.add_argument("--who", default="fps-gate")
-    r.set_defaults(func=cmd_run)
-    sub.add_parser("report").set_defaults(func=cmd_report)
-    c = sub.add_parser("record")
-    c.add_argument("commit")
-    c.set_defaults(func=cmd_record)
-    args = p.parse_args()
-    sys.exit(args.func(args))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))

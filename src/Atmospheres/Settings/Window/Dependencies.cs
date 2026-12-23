@@ -62,8 +62,6 @@ namespace ReDefinition.Atmospheres
                     return env.HostApi ? null : def.GreyReason;
                 case AtmospheresSettings.GreyReasons.NeedsSim:
                     return value(AtmospheresSettings.Keys.GenEnabled) != 0.0 ? null : def.GreyReason;
-                case AtmospheresSettings.GreyReasons.NeedsVolume:
-                    return value(AtmospheresSettings.Keys.VolumePass) != 0.0 ? null : def.GreyReason;
                 case AtmospheresSettings.GreyReasons.NeedsAudio:
                     if (value(AtmospheresSettings.Keys.WeatherAudio) == 0.0) return def.GreyReason;
                     // eveSound chooses between EVE's loop and ours: of no use without EVE.
@@ -94,33 +92,9 @@ namespace ReDefinition.Atmospheres
                 case AtmospheresSettings.GreyReasons.NeedsLightning:
                     return value(AtmospheresSettings.Keys.Lightning) != 0.0 ? null : def.GreyReason;
                 case AtmospheresSettings.GreyReasons.NeedsOwnSource:
-                case AtmospheresSettings.GreyReasons.NeedsOwnClouds:
-                case AtmospheresSettings.GreyReasons.NeedsCloudNoise:
-                case AtmospheresSettings.GreyReasons.NeedsCloudShadows:
-                case AtmospheresSettings.GreyReasons.NeedsAmbientTaps:
-                    return OwnCloudReason(def, value, env);
-                default:
-                    return null;
-            }
-        }
-
-        // The own cloud system's rows (package T10), root first: the system draws only where the source in force is Ours (EVE missing turns Eve and
-        // Both into Ours, CloudModeModel.Effective), then ownClouds itself, then the branch switch the row hangs on.
-        private static string OwnCloudReason(SettingDef def, Func<string, double> value, WindowEnvironment env)
-        {
-            var source = (CloudSourceKind)(int)value(AtmospheresSettings.Keys.CloudSource);
-            bool ours = CloudModeModel.Effective(source, !env.EveInstalled) == CloudSourceKind.ReDefinition;
-            if (!ours) return AtmospheresSettings.GreyReasons.NeedsOwnSource;
-            if (def.GreyReason == AtmospheresSettings.GreyReasons.NeedsOwnSource) return null;
-            if (value(AtmospheresSettings.Keys.OwnClouds) == 0.0) return AtmospheresSettings.GreyReasons.NeedsOwnClouds;
-            switch (def.GreyReason)
-            {
-                case AtmospheresSettings.GreyReasons.NeedsCloudNoise:
-                    return value(AtmospheresSettings.Keys.CloudNoise) != 0.0 ? null : def.GreyReason;
-                case AtmospheresSettings.GreyReasons.NeedsCloudShadows:
-                    return value(AtmospheresSettings.Keys.CloudShadows) != 0.0 ? null : def.GreyReason;
-                case AtmospheresSettings.GreyReasons.NeedsAmbientTaps:
-                    return value(AtmospheresSettings.Keys.CloudAmbientTaps) != 0.0 ? null : def.GreyReason;
+                    // Our clouds draw only where the source in force is ReDefinition (EVE missing turns Eve and Both into it, CloudModeModel.Effective).
+                    return CloudModeModel.Effective((CloudSourceKind)(int)value(AtmospheresSettings.Keys.CloudSource), !env.EveInstalled) == CloudSourceKind.ReDefinition
+                        ? null : def.GreyReason;
                 default:
                     return null;
             }
@@ -142,8 +116,6 @@ namespace ReDefinition.Atmospheres
                     return index == (int)AudioMuffling.Rse && !env.RocketSoundEnhancement ? SettingHelp.NeedsRse : null;
                 case AtmospheresSettings.Keys.WeatherCompose:
                     return index == (int)WeatherCompose.Host && !env.HostApi ? SettingHelp.NeedsHostForCompose : null;
-                case AtmospheresSettings.Keys.VolumeCompose:
-                    return index == (int)VolumeCompose.PostUpscale && !env.HostApi ? SettingHelp.NeedsHostForCompose : null;
                 case AtmospheresSettings.Keys.Aurora:
                     return index == (int)AuroraMode.Volumetric && !env.EveInstalled ? AtmospheresSettings.GreyReasons.NeedsEve : null;
                 case AtmospheresSettings.Keys.EveSound:
@@ -175,8 +147,6 @@ namespace ReDefinition.Atmospheres
                 case AtmospheresSettings.Keys.WeatherCompose:
                     if (why != null) return "The main mod does not answer: the weather is drawn in the scene.";
                     return index == (int)WeatherCompose.Auto ? ComposeEvidence.AutoLine(env.GpuVendor, env.Upscaler, env.HostApi) : "";
-                case AtmospheresSettings.Keys.VolumeCompose:
-                    return why != null ? "The main mod does not answer: the volume is composed in the scene." : "";
                 case AtmospheresSettings.Keys.Aurora:
                     return why != null ? "EVE is not installed: the aurora is drawn as a shell." : "";
                 case AtmospheresSettings.Keys.WindSource:

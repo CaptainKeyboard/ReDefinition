@@ -114,7 +114,7 @@ namespace ReDefinition.Atmospheres
         internal static float SideLampRange { get; private set; }
         internal static float SideLampHalfAngleRad { get; private set; }
 
-        // The cloud density the lamp scatter would see at a world position (the probe samples EVE's layers and the volume pass with it).
+        // The cloud density the lamp scatter would see at a world position (the probe samples EVE's layers and the storm window with it).
         internal float ProbeCloudDensity(Vector3 world, CelestialBody body)
         {
             LampTuning t = ReadTuning();

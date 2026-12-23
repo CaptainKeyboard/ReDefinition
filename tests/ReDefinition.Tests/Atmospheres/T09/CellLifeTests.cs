@@ -10,7 +10,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
     // CBGEN: the life of the generator's convective cells (BodyParams.StationaryCells, tuning round 5). The cells are drawn per 3-hour bucket; until round 4 a cell lived wholly inside its
     // bucket, so no cell was alive at the edges of a bucket and the globe had none of them to show there (the game's clock scene at UT 1686294 lies at 0.14 of a bucket). Round 5 lets a cell
     // be born at any time of its bucket and live on into the next one: the area under cells is the same at every time of the day. The tests measure areas (cos(latitude) weighted) on a coarse
-    // grid at sampled times; the numbers they pin are the ones printed (CbGeneratorMeasure has the long runs).
+    // grid at sampled times; the numbers they pin are the ones printed.
     [TestClass]
     public class CellLifeTests
     {
@@ -68,7 +68,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
 
         private static WeatherGenerator Kerbin(bool stationary)
         {
-            return CbGeneratorMeasure.Kerbin(1, stationary).StateOf(FieldFixture.BodyIndex).Generator;
+            return KerbinFixture.Field(1, stationary).StateOf(FieldFixture.BodyIndex).Generator;
         }
 
         [TestMethod]

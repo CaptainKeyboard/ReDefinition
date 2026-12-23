@@ -36,6 +36,7 @@ namespace ReDefinition.Atmospheres
         internal static float LightWeatherFrequency => F(Keys.LightWeatherFrequency);
         internal static float HeavyShare => F(Keys.HeavyShare);
         internal static bool TypeByTemperature => B(Keys.TypeByTemperature);
+        internal static bool OwnClouds => B(Keys.OwnClouds);
 
         // --- Wind and gameplay ---
         internal static WindSourceMode WindSource => E<WindSourceMode>(Keys.WindSource);
@@ -58,8 +59,6 @@ namespace ReDefinition.Atmospheres
 
         // --- Volume ---
         internal static bool VolumePass => B(Keys.VolumePass);
-        internal static float VolumeResolution => F(Keys.VolumeResolution);
-        internal static int VolumeSteps => I(Keys.VolumeSteps);
 
         // --- Precipitation and look ---
         internal static float PrecipDensity => F(Keys.PrecipDensity);

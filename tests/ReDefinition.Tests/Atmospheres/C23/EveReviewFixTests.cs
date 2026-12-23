@@ -43,8 +43,8 @@ namespace ReDefinition.Tests.Atmospheres.C23
         [TestMethod]
         public void TheShellStandsInWhereEveHasNoPicture()
         {
-            Assert.IsTrue(CloudModeModel.ShellWanted(CloudSourceKind.ReDefinition, true));
-            Assert.IsTrue(CloudModeModel.ShellWanted(CloudSourceKind.ReDefinition, false));
+            Assert.IsFalse(CloudModeModel.ShellWanted(CloudSourceKind.ReDefinition, true));
+            Assert.IsFalse(CloudModeModel.ShellWanted(CloudSourceKind.ReDefinition, false), "the field draws from orbit too");
             Assert.IsFalse(CloudModeModel.ShellWanted(CloudSourceKind.None, false));
             Assert.IsTrue(CloudModeModel.ShellWanted(CloudSourceKind.Eve, false), "a body with no EVE 2D layer, or no EVE layer at all");
             Assert.IsFalse(CloudModeModel.ShellWanted(CloudSourceKind.Eve, true));

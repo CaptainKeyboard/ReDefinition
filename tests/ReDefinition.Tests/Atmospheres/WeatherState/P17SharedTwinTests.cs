@@ -286,8 +286,8 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             Assert.AreEqual(1 - 0.6 * 0.4, OverlapRule.TotalCoverRef(new[] { 0.4, 0.6 }, new[] { 0.0, 1e6 }, new[] { 10.0, 1e6 + 10 }, lv), 1e-9);
         }
 
-        // The HLSL twins' constants are the CPU's (I1Shared.cginc): the blend depth guard; the fold threshold and the tiny length come from
-        // CoverageMarch.cginc (its own twin test).
+        // The HLSL twins' constants are the CPU's (I1Shared.cginc): the blend depth guard; the fold threshold and the tiny length
+        // (OverlapRule.cginc), which the dome field's march library reads from the same place.
         [TestMethod]
         public void TheHlslTwinsCarryTheCpuConstants()
         {
@@ -299,7 +299,14 @@ namespace ReDefinition.Tests.Atmospheres.WeatherState
             Assert.AreEqual(OverlapRule.MaxLayers, int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
             foreach (string fn in new[] { "float TtForward(", "float TtInverse(", "bool TtRock(", "float2 TtSlabBound(", "float2 WindAt(", "float I1TotalCover(" })
                 Assert.IsTrue(text.Contains(fn), fn);
-            Assert.AreEqual(0.05f, CoverageMarch.FoldAlpha);
+            string rule = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "unity", "Assets", "ReDefinitionAtmospheres", "Shaders", "OverlapRule.cginc"));
+            m = Regex.Match(rule, @"#define\s+OVERLAP_FOLD_ALPHA\s+(\S+)");
+            Assert.AreEqual(OverlapRule.FoldAlpha, float.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
+            m = Regex.Match(rule, @"#define\s+OVERLAP_TINY_LENGTH\s+(\S+)");
+            Assert.AreEqual(OverlapRule.TinyLengthM, float.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual(0.05f, OverlapRule.FoldAlpha);
+            Assert.AreEqual(OverlapRule.FoldAlpha, CoverageMarch.FoldAlpha);
+            Assert.AreEqual(OverlapRule.TinyLengthM, CoverageMarch.TinyLengthM);
         }
     }
 }

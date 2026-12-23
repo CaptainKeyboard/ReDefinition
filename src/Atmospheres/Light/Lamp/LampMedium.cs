@@ -6,7 +6,7 @@ using UnityEngine;
 namespace ReDefinition.Atmospheres
 {
     // The density of the air at a place, as the lamp scatter needs it: the fog Unity draws, the precipitation of the weather view, the
-    // cloud (the volume pass's voxels and EVE's layers) and the body's dust. Each source is separate and can be switched off; the sum
+    // cloud (the storm window of the rain shafts and EVE's layers) and the body's dust. Each source is separate and can be switched off; the sum
     // is LampMath.Sigma. The cloud lookups are the costly part (EVE's SampleCoverage goes through reflection), so the caller evaluates
     // a lamp at 10 Hz and slews the result.
     //
@@ -76,12 +76,12 @@ namespace ReDefinition.Atmospheres
             }
         }
 
-        // The cloud density at a world position, 0 to 1: the larger of the volume pass's and EVE's. Tuning lamp.forceCloudDensity (default
+        // The cloud density at a world position, 0 to 1: the larger of the storm window's (RainShafts) and EVE's. Tuning lamp.forceCloudDensity (default
         // 0, a test forcing for the series probe: the cloud source of the chain from density to sigma to beam without a real cloud) is a
         // floor under it everywhere.
         internal float CloudDensity(Vector3 world, CelestialBody body, ref LampTuning t)
         {
-            float own = VolumePass.DensityAt(world);
+            float own = RainShafts.DensityAt(world);
             float eve = EveDensity(world, body, ref t);
             float forced = Tuning.Get("lamp.forceCloudDensity", 0f);
             return Math.Max(Math.Max(own, eve), forced);

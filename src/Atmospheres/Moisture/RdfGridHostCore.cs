@@ -115,7 +115,7 @@ namespace ReDefinition.Atmospheres.Moisture
 
         internal static double UploadMs(RdfGridStep s)
         {
-            return s.Kind == RdfGridStepKind.Raster && s.UploadPack ? DensityField.Host.StagedStart.UploadMs(PackUploadBytes) : 0.0;
+            return s.Kind == RdfGridStepKind.Raster && s.UploadPack ? TimeBase.StagedStart.UploadMs(PackUploadBytes) : 0.0;
         }
 
         // a step's estimate with its upload (the host books this, RdfGridHostCore.Next defers on it)

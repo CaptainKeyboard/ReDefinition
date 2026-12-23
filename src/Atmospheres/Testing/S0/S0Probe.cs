@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.GameWeather;
 using ReDefinition.Atmospheres.Sites;
 using ReDefinition.Atmospheres.TimeBase;
 using ReDefinition.Core;
@@ -99,6 +100,7 @@ namespace ReDefinition.Atmospheres
             cells = S0Follow.Filter(S0Cells.ForStart(start), CommandLine.After(Args(), S0Follow.CellsSwitch, true));
             // P11: the rasters wait for the menu cell, which measures the menu's frame time without and with them
             TerrainRasterModule.Hold = true;
+            WatchLog();
             return CellScenario();
         }
 
@@ -251,6 +253,9 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.LoadFlight: return LoadFlightCell(p);
                 case S0CellKind.LoadStandIn: return LoadStandInCell(view, p);
                 case S0CellKind.LoadQuickload: return LoadQuickloadCell(view, p);
+                case S0CellKind.ModuleSettings: return ModuleSettingsCell(p);
+                case S0CellKind.ModuleEffects: return ModuleEffectsCell(view, p);
+                case S0CellKind.ModuleEve: return ModuleEveCell(cell, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -677,7 +682,7 @@ namespace ReDefinition.Atmospheres
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
             // K20 FIXED-OVERCAST: whether the weather in this window is the natural I1 or the forced deck
-            Row(p + "overcast_force", S0FieldHost.OvercastStatus ?? "");
+            Row(p + "overcast_force", WeatherHost.OvercastStatus ?? "");
             // D-GF-21 CLOUD PRESENCE: the field reads a baked weather chain at this pose (0: no weather, no clouds) and the chain's state;
             // with work.cloudy_per_px (the march's realised cloudy samples) the rows fail a cloudless run
             Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
@@ -752,7 +757,7 @@ namespace ReDefinition.Atmospheres
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
-            double t0 = Elapsed, pot0 = S0FieldHost.PotClockS();
+            double t0 = Elapsed, pot0 = WeatherHost.PotClockS();
             int fronts0 = S0FieldHost.GeneratorFronts;
             // GF2: its own bound (S0Cells.FieldI1FirstWaitSeconds; field.overcast keeps FieldI1WaitSeconds)
             foreach (ProbeWait w in scenes.WaitFor(GeneratorWeatherShown, S0Cells.FieldI1FirstWaitSeconds - 15.0)) yield return w;
@@ -761,8 +766,8 @@ namespace ReDefinition.Atmospheres
             GeneratorFrontRows(p, pot0, fronts0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
-            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
-            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
+            Row(p + "generator_status", WeatherHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", WeatherHost.GeneratorKeyframesReady);
             Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
             Emit(p + "chain_bakes", S0FieldHost.ChainBakes);
             Row(p + "chain_status", S0FieldHost.ChainStatus ?? "");
@@ -800,8 +805,8 @@ namespace ReDefinition.Atmospheres
 
         internal void VramRows(string p)
         {
-            Emit(p + "vram.generator_mb", S0FieldHost.GeneratorVramMb);
-            Emit(p + "vram.warp_tier_mb", S0FieldHost.WarpTierVramMb);
+            Emit(p + "vram.generator_mb", WeatherHost.GeneratorVramMb);
+            Emit(p + "vram.warp_tier_mb", WeatherHost.WarpTierVramMb);
             Emit(p + "vram.chain_mb", S0FieldHost.ChainVramMb);
             Emit(p + "vram.terrain_chain_mb", S0FieldHost.TerrainChainVramMb);
             Emit(p + "vram.renderer_mb", S0FieldHost.FieldGpuBytes / 1048576.0);
@@ -809,7 +814,7 @@ namespace ReDefinition.Atmospheres
             // stay) and the staging pool; the total counts the renderer, the cache's rest and the pool once each
             double cacheOutsideMb = S0FieldHost.SessionCacheOutsideBytes / 1048576.0, poolMb = StagedTextures.PoolBytes / 1048576.0;
             SessionCacheRows(p + "vram.");
-            Emit(p + "vram.weather_total_mb", S0FieldHost.GeneratorVramMb + S0FieldHost.WarpTierVramMb + S0FieldHost.ChainVramMb
+            Emit(p + "vram.weather_total_mb", WeatherHost.GeneratorVramMb + WeatherHost.WarpTierVramMb + S0FieldHost.ChainVramMb
                                              + S0FieldHost.TerrainChainVramMb + S0FieldHost.FieldGpuBytes / 1048576.0 + cacheOutsideMb + poolMb);
         }
 
@@ -827,7 +832,7 @@ namespace ReDefinition.Atmospheres
             Emit(q + "staging_reused", StagedTextures.StagingReused);
         }
 
-        // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast), the wait until it is
+        // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the host's overcast force on (WeatherHost.ForceOvercast), the wait until it is
         // applied and the field reads the forced I1 (GPF-1: a chain bake after the force; bounded as field.i1_wait), the force's rows
         // (status, reachable, the cover reached at the centre, x, radius), the field input's rows and a picture. The force stays on for the overcast poses; host.off_check and the scenario's end remove it.
         private IEnumerable<ProbeWait> OvercastForce(S0View view, string p)
@@ -839,32 +844,32 @@ namespace ReDefinition.Atmospheres
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
-            double t0 = Elapsed, pot0 = S0FieldHost.PotClockS();
+            double t0 = Elapsed, pot0 = WeatherHost.PotClockS();
             int fronts0 = S0FieldHost.GeneratorFronts;
             // GF1 (D-GF-1 F6): one force over every test place, solved once, never re-centred (StubPlace its centre)
             S0FieldHost.OvercastPlaces = S0Follow.ForcePlaces();
-            S0FieldHost.ForceOvercast = true;
+            WeatherHost.ForceOvercast = true;
             // GPF-1: the forced weather is drawn once the chain baked a bracket after the force (ChainBakesAtForce)
-            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.OvercastApplied && GeneratorWeatherShown()
+            foreach (ProbeWait w in scenes.WaitFor(() => WeatherHost.OvercastApplied && GeneratorWeatherShown()
                                                          && S0FieldHost.ChainBakes > S0FieldHost.ChainBakesAtForce,
                          S0Cells.FieldI1WaitSeconds - 15.0)) yield return w;
             bool reached = scenes.Waited;
             Emit(p + "reached", reached);
             Emit(p + "wait_s", Elapsed - t0);
             GeneratorFrontRows(p, pot0, fronts0);
-            Row(p + "force_status", S0FieldHost.OvercastStatus ?? "");
-            Emit(p + "force_applied", S0FieldHost.OvercastApplied);
-            Emit(p + "force_reachable", S0FieldHost.OvercastReachable);
-            Emit(p + "force_reached_cover", S0FieldHost.OvercastReachedCover);
-            Emit(p + "force_x", S0FieldHost.OvercastX);
-            Emit(p + "force_radius_m", S0FieldHost.OvercastRadiusM);
+            Row(p + "force_status", WeatherHost.OvercastStatus ?? "");
+            Emit(p + "force_applied", WeatherHost.OvercastApplied);
+            Emit(p + "force_reachable", WeatherHost.OvercastReachable);
+            Emit(p + "force_reached_cover", WeatherHost.OvercastReachedCover);
+            Emit(p + "force_x", WeatherHost.OvercastX);
+            Emit(p + "force_radius_m", WeatherHost.OvercastRadiusM);
             // GF1 (CODE-CHECK fix 6): the force's solve and the wait against its bound
-            Emit(p + "force_solve_s", S0FieldHost.OvercastSolveSeconds);
+            Emit(p + "force_solve_s", WeatherHost.OvercastSolveSeconds);
             Emit(p + "wait_bound_s", S0Cells.FieldI1WaitSeconds - 15.0);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
-            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
-            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
+            Row(p + "generator_status", WeatherHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", WeatherHost.GeneratorKeyframesReady);
             // GPF-1: the CPU build's rows (builds, map means, texels below the flat shell, bands) are gone with the feed; the chain's
             Emit(p + "chain_bakes_since_force", S0FieldHost.ChainBakes - S0FieldHost.ChainBakesAtForce);
             Emit(p + "chain_bound", S0FieldHost.ChainBound ? 1 : 0);
@@ -923,7 +928,7 @@ namespace ReDefinition.Atmospheres
         // frames. Draft B8: pot.spent_ms_p95 <= pot.b_ms_p95 + 0.025 outside borrow / initial frames
         private double PotRows(string p, List<G0Window> windows)
         {
-            BackgroundGpuPot pot = S0FieldHost.Pot;
+            BackgroundGpuPot pot = WeatherHost.Pot;
             int frames = 0, borrow = 0, initial = 0, guard = 0, idle = 0;
             double bMin = double.NaN, bP95 = double.NaN, sP95 = double.NaN, sMax = double.NaN, bSum = 0.0, sSum = 0.0;
             if (pot != null)
@@ -978,35 +983,35 @@ namespace ReDefinition.Atmospheres
         {
             // S0 P20b K2a rows: the generator's I1 on the game path over the probe's whole host time (keyframes made ready, snapshots built
             // on the worker, overflowed packs (expected 0), frames that dispatched (at most one dispatch per frame by construction))
-            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
-            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
-            Emit(p + "generator_snapshots", S0FieldHost.GeneratorSnapshots);
-            Emit(p + "generator_pack_overflows", S0FieldHost.GeneratorPackOverflows);
-            Emit(p + "generator_dispatch_frames", S0FieldHost.GeneratorDispatches);
+            Row(p + "generator_status", WeatherHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", WeatherHost.GeneratorKeyframesReady);
+            Emit(p + "generator_snapshots", WeatherHost.GeneratorSnapshots);
+            Emit(p + "generator_pack_overflows", WeatherHost.GeneratorPackOverflows);
+            Emit(p + "generator_dispatch_frames", WeatherHost.GeneratorDispatches);
             // D-GF-35: dispatches made urgent by the bracket's lead (cold start, cut, force, warp) and frames the generator waited for room
-            Emit(p + "generator_urgent_dispatches", S0FieldHost.GeneratorUrgentDispatches);
-            Emit(p + "generator_deferred_frames", S0FieldHost.GeneratorDeferredFrames);
-            Emit(p + "generator_steps", S0FieldHost.GeneratorSteps);
+            Emit(p + "generator_urgent_dispatches", WeatherHost.GeneratorUrgentDispatches);
+            Emit(p + "generator_deferred_frames", WeatherHost.GeneratorDeferredFrames);
+            Emit(p + "generator_steps", WeatherHost.GeneratorSteps);
             // D-GF-49: the shared pot over the host time: steps / tier slices / weight-only mixes held back for room, frames that borrowed
             // one frame's B ahead, frames beyond the borrow limit (named exceptions: the chain's MinRows band, the first mix after a swap),
             // initial builds started; draft B8 generator_urgent_beyond_budget = frames beyond the borrow limit
-            Emit(p + "generator_steps_deferred", S0FieldHost.GeneratorStepsDeferred);
-            Emit(p + "warp_tier_slices_held", S0FieldHost.WarpTierSlicesHeld);
+            Emit(p + "generator_steps_deferred", WeatherHost.GeneratorStepsDeferred);
+            Emit(p + "warp_tier_slices_held", WeatherHost.WarpTierSlicesHeld);
             Emit(p + "chain_mixes_held", S0FieldHost.ChainMixesHeld);
             // A3 H5: the tier's state uploads held for room, the chain's copies booked (estimated GPU ms); A3 H3: chains and terrain chains
             // started again after a render texture loss; A3 H1: the worst frame after any class change over the host time, the tier's start
-            Emit(p + "warp_tier_uploads_held", S0FieldHost.WarpTierUploadsHeld);
+            Emit(p + "warp_tier_uploads_held", WeatherHost.WarpTierUploadsHeld);
             Emit(p + "chain_copy_ms_total", S0FieldHost.ChainCopyMsTotal);
             Emit(p + "chain_target_losses", S0FieldHost.ChainTargetLosses);
             Emit(p + "terrain_target_losses", S0FieldHost.TerrainTargetLosses);
             Emit(p + "class_change_frame_ms_max", S0FieldHost.ClassWatch.FrameMaxMsAll);
-            Emit(p + "warp_tier_start_s", S0FieldHost.WarpTierStartS);
-            Emit(p + "pot_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.Frames : 0);
-            Emit(p + "pot_borrow_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.BorrowFrames : 0);
-            Emit(p + "pot_over_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.OverFrames : 0);
+            Emit(p + "warp_tier_start_s", WeatherHost.WarpTierStartS);
+            Emit(p + "pot_frames", WeatherHost.Pot != null ? WeatherHost.Pot.Frames : 0);
+            Emit(p + "pot_borrow_frames", WeatherHost.Pot != null ? WeatherHost.Pot.BorrowFrames : 0);
+            Emit(p + "pot_over_frames", WeatherHost.Pot != null ? WeatherHost.Pot.OverFrames : 0);
             // GF-BUGS-4 check F3: the guard's trigger count (rev 4 B8)
-            Emit(p + "pot_guard_triggers", S0FieldHost.Pot != null ? S0FieldHost.Pot.GuardTriggers : 0);
-            Emit(p + "pot_initial_builds", S0FieldHost.InitialBuilds);
+            Emit(p + "pot_guard_triggers", WeatherHost.Pot != null ? WeatherHost.Pot.GuardTriggers : 0);
+            Emit(p + "pot_initial_builds", WeatherHost.InitialBuilds);
             // GPF-1 Done "main-thread field ms below today": the host's main-thread time per running frame over the probe's host time
             Emit(p + "host_tick_ms_mean", S0FieldHost.TickFrames > 0 ? S0FieldHost.TickMsTotal / S0FieldHost.TickFrames : double.NaN);
             Emit(p + "host_tick_ms_max", S0FieldHost.TickMsMax);
@@ -1016,7 +1021,7 @@ namespace ReDefinition.Atmospheres
             Row(p + "host_tick_step_max_phase", S0FieldHost.StepMaxPhase ?? "");
             // GF-BIND: the staged starts (the bind, the generator, the chain): the longest start frame (one start's steps; all starts of one
             // host tick), the start frames, and per step group the longest step, the sum and the steps (ms)
-            StartLog sl = S0FieldHost.StartSteps;
+            StartLog sl = WeatherHost.StartSteps;
             Emit(p + "host_tick_start_frame_ms_max", sl.FrameMaxMs);
             Emit(p + "host_tick_start_tick_ms_max", sl.FrameSpanMaxMs);
             Emit(p + "host_tick_start_frames", sl.Frames);
@@ -1030,7 +1035,7 @@ namespace ReDefinition.Atmospheres
             // D-GF-64 (4): the last completed rebind's start under the floor (RebindStartFloor; NaN / 0 without a rebind): its start seconds
             // (first to last start frame), seconds from the rebind, start frames, the longest start frame (ms, all starts of a tick), the
             // frames above FloorMs + tolerance (indivisible steps only), the frames that used the floor; the floor frames the pot kept out
-            RebindStartFloor rf = S0FieldHost.RebindFloor;
+            RebindStartFloor rf = WeatherHost.RebindFloor;
             Emit(p + "host_rebind_floor_ms", RebindStartFloor.FloorMs);
             Emit(p + "host_rebind_completed", rf.Completed);
             Emit(p + "host_rebind_start_s", rf.StartS);
@@ -1039,7 +1044,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "host_rebind_start_frame_ms_max", rf.StartFrameMaxMs);
             Emit(p + "host_rebind_frames_above_floor", rf.FramesAboveFloor);
             Emit(p + "host_rebind_floor_used_frames", rf.FloorUsedFrames);
-            Emit(p + "pot_floor_frames", S0FieldHost.Pot != null ? S0FieldHost.Pot.FloorFrames : 0);
+            Emit(p + "pot_floor_frames", WeatherHost.Pot != null ? WeatherHost.Pot.FloorFrames : 0);
             Emit(p + "host_tick_frames", S0FieldHost.TickFrames);
             // S0 P20: the field's input over the probe's host time
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
@@ -1057,15 +1062,30 @@ namespace ReDefinition.Atmospheres
             // GF5: the bound body and the rebinds of the start (a k20 stays on the home body: 0)
             Row(p + "bound_body", S0FieldHost.BoundBody ?? "");
             Emit(p + "body_rebinds", S0FieldHost.BodyRebinds);
-            // K20 FIXED-OVERCAST: the request off, the host off releases the generator and its force
-            S0FieldHost.ForceOvercast = false;
+            // THE CLOUDS OFF ALONE: the weather is a module of its own and runs on. Its generator stays (no new start), its steps go on
+            // while the game's clock runs, the chain and the buffer of the dome field are gone; then the clouds on again
+            WeatherHost w = WeatherModule.Host;
+            int started = WeatherHost.GeneratorStarts;
+            long steps0 = WeatherHost.GeneratorSteps + WeatherHost.WarpTierStates;
+            S0HostSwitch.SetClouds(false);
+            yield return ProbeWait.Frames(5);
+            Emit(p + "clouds_off.buffer_attached", S0FieldHost.BufferAttached);
+            Row(p + "clouds_off.chain_status", S0FieldHost.ChainStatus ?? "");
+            yield return ProbeWait.Seconds(3.0);
+            Emit(p + "clouds_off.weather_runs", w.Runs);
+            Emit(p + "clouds_off.weather_not_restarted", WeatherHost.GeneratorStarts == started);
+            Emit(p + "clouds_off.weather_brackets_now", TimeService.Running && w.BracketsAt(TimeService.Current.WeatherUt));
+            Emit(p + "clouds_off.weather_steps", WeatherHost.GeneratorSteps + WeatherHost.WarpTierStates - steps0);
+            Emit(p + "clouds_off.stand_in_wanted", WeatherHost.StandInWanted);
+            // K20 FIXED-OVERCAST: the request off, the weather off releases the generator and its force
+            WeatherHost.ForceOvercast = false;
             S0HostSwitch.Set(false);
             yield return ProbeWait.Frames(5);
-            Emit(p + "overcast_applied_after_off", S0FieldHost.OvercastApplied);
+            Emit(p + "overcast_applied_after_off", WeatherHost.OvercastApplied);
             Emit(p + "buffer_attached", S0FieldHost.BufferAttached);
             Emit(p + "passes", S0FieldHost.LastPasses != null ? S0FieldHost.LastPasses.Length : -1);
             Row(p + "host_status", S0FieldHost.Status ?? "");
-            Row(p + "generator_status_after_off", S0FieldHost.GeneratorStatus ?? "");
+            Row(p + "generator_status_after_off", WeatherHost.GeneratorStatus ?? "");
             // expected "off": the input ended with the host and the stub is back in the CPU field
             Row(p + "field_input_after_off", S0FieldHost.FieldInput ?? "");
             foreach (PoseTiming t in poseTimings)
@@ -1114,8 +1134,7 @@ namespace ReDefinition.Atmospheres
         // off in A and B; no vsync, no frame cap; and the rows that say the start's state.
         // a-items item 1 (S0-PLAN O8): the field is the renderer of the product's cloud source, so the start keeps the product's defaults
         // cloudSource ReDefinition and ownClouds 1 (they open the field's gate, CloudGates.S0FieldMayDraw); weatherEffects 0 keeps the old
-        // generator out of WeatherHub, without which the old layer pass, the storm slab and the painter / 2D shell draw nothing (and while
-        // the host is on they yield to it, CloudGates.OldOwnRenderersMayDraw).
+        // generator out of WeatherHub, without which the rain shafts and the painter / 2D shell draw nothing.
         private void Preconditions(string scene)
         {
             SetSetting(AtmospheresSettings.Keys.CloudSource, (double)(int)CloudSourceKind.ReDefinition);
@@ -1128,7 +1147,7 @@ namespace ReDefinition.Atmospheres
                                  + AtmospheresSettings.Number(AtmospheresSettings.Keys.WeatherEffects) + ", vSyncCount " + QualitySettings.vSyncCount + ", targetFrameRate "
                                  + Application.targetFrameRate);
             Emit(q + "old_clouds_off", !CloudGates.GeneratorInstalled(AtmospheresSettings.Number) && !CloudGates.EvePainterOn(AtmospheresSettings.Number));
-            Emit(q + "field_gate_open", CloudGates.S0FieldMayDraw(AtmospheresSettings.Number, null, EveRenderCompat.Blocked, false));
+            Emit(q + "field_gate_open", CloudGates.S0FieldMayDraw(AtmospheresSettings.Number, null, EveRenderCompat.Blocked));
             Emit(q + "no_cap", QualitySettings.vSyncCount == 0 && Application.targetFrameRate <= 0);
             if (scene != "mainmenu") return;
             string[] args = Args();
@@ -1308,7 +1327,7 @@ namespace ReDefinition.Atmospheres
             try
             {
                 TerrainRasterModule.Hold = false;
-                S0FieldHost.ForceOvercast = false;
+                WeatherHost.ForceOvercast = false;
                 S0HostSwitch.Set(false);
                 FieldHostRenderer.SegmentMark = null;
                 DensityField.Chain.FieldChainGpu.MixMark = null;
@@ -1327,6 +1346,7 @@ namespace ReDefinition.Atmospheres
             {
                 Say("the clean-up at the end failed (" + e.GetType().Name + " " + e.Message + ")");
             }
+            LogRows();
             Emit("S0.cells.left_out", leftOut.Count);
             EmitText("S0.cells.left_out_list", string.Join(", ", leftOut.ToArray()));
             Emit("S0.cells.errors", cellErrors.Count);

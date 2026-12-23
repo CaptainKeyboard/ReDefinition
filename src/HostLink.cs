@@ -58,7 +58,6 @@ namespace ReDefinition
                 if (ReDefinitionAddon.Instance != null) ReDefinitionAddon.Instance.Live.DashboardKey = key;
             };
             HostSeams.CloudMoonLight = CloudMoonLight;
-            HostSeams.GpuMark = GpuProfiler.Mark;
             HostSeams.GpuProfileOn = () => GpuProfiler.On;
             HostSeams.SpaceCentreButton = name =>
             {

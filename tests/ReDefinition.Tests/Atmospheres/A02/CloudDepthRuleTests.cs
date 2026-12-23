@@ -50,13 +50,6 @@ namespace ReDefinition.Tests.Atmospheres.A02
         }
 
         [TestMethod]
-        public void TheOwnHooksUnboundAnswerIsUnreadable()
-        {
-            OwnCloudOpticalDepth.Bind(null);
-            Assert.AreEqual(CloudDepthRule.Unreadable, OwnCloudOpticalDepth.Read(0, 0, 0, 0));
-        }
-
-        [TestMethod]
         public void TheHostsHookUsesTheSameUnreadableValue()
         {
             // RtEveClouds (the main mod) answers -1 for a layer it cannot read; the atmospheres' rule must read that as "cannot".

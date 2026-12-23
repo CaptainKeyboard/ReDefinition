@@ -16,8 +16,8 @@ holds the generator. `AtmoSim.Runner` (console, net10.0) holds the detectors, tr
 
 | file | content |
 |---|---|
-| `Core/DMath.cs` (kept, extended) | deterministic Exp, Log, Pow, Sin, Cos, Atan, Atan2, Asin, Acos, Tanh, a fast tanh, SmoothStep, WrapPi |
-| `Core/Hashing.cs` | integer hash (own multiply-xorshift mixer with project constants, avalanche unit test) with `Of(seed, a, b, c)`, `Draw`, the counter-based `Rng` for the synthetic maps |
+| `src/Atmospheres/Numerics/DMath.cs` (kept, extended) | deterministic Exp, Log, Pow, Sin, Cos, Atan, Atan2, Asin, Acos, Tanh, a fast tanh, SmoothStep, WrapPi |
+| `src/Atmospheres/Numerics/Hashing.cs` | integer hash (own multiply-xorshift mixer with project constants, avalanche unit test) with `Of(seed, a, b, c)`, `Draw`, the counter-based `Rng` for the synthetic maps |
 | `Core/BodyParams.cs` | the inputs of the generator per body and the eight parameter sets (H2) |
 | `Core/Circulation.cs` | `BodyDerived`: everything derived once from the body (Rossby and Rhines rules, cell count, jet, wave gate, temperature climatology, lattice size, precipitation bands) |
 | `Core/Generator.cs` | `WeatherGenerator.Sample(lat, lon, alt, ut, out Weather)`: climatology, circulation, wave systems and fronts, uplift, cloud water, rain, convective cells, wind, type, dust flag, vertical profile |

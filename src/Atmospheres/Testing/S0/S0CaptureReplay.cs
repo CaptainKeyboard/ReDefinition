@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using ReDefinition.Atmospheres.CameraPose;
 using ReDefinition.Atmospheres.DensityField.Host;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
@@ -175,7 +176,7 @@ namespace ReDefinition.Atmospheres
             }
         }
 
-        // The game frame's greatest counting scene depth (_Depth00Range.w, the host's AerialPerspectivePlan.SceneDepthMaxM); 0 in a capture
+        // The game frame's greatest counting scene depth (_Depth00Range.w, the host's ScatteringOrder.SceneDepthMaxM); 0 in a capture
         // made before it existed. Engine-free.
         internal static float CapturedDepthMaxM(S0CaptureFrame f)
         {

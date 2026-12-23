@@ -7,3 +7,4 @@ src/Atmospheres/Testing/S0/S0Capture.cs
 src/Atmospheres/Testing/S0/S0CaptureWriter.cs
 src/Atmospheres/Testing/S0/S0CaptureReplay.cs
 src/Atmospheres/Testing/S0/S0T3.cs
+src/Atmospheres/Testing/World/PinFiles.cs

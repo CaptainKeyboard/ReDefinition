@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.GameWeather;
 using UnityEngine;
 
 namespace ReDefinition.Atmospheres
@@ -36,7 +37,7 @@ namespace ReDefinition.Atmospheres
                 yield break;
             }
             // the start's overcast force (item 4's cells) off: the other body and the home body again run their natural weather
-            S0FieldHost.ForceOvercast = false;
+            WeatherHost.ForceOvercast = false;
             RestoreDefaults();
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             Row(p + "other_body", other.bodyName);
@@ -67,6 +68,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "other.draws_or_off", scenes.Waited || bodyOff ? 1.0 : 0.0);
             foreach (ProbeWait w in RebindWindow(p, "other")) yield return w;
             BodyRows(p + "other.");
+            if (!bodyOff) foreach (ProbeWait w in WeatherPicture(p, "other")) yield return w;
 
             // the other body -> home
             int rebinds1 = S0FieldHost.BodyRebinds;
@@ -87,6 +89,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "back.screen_opacity", holder[0]);
             BodyRows(p + "back.");
             foreach (ProbeWait w in Picture(p, "back")) yield return w;
+            foreach (ProbeWait w in WeatherPicture(p, "back")) yield return w;
 
             // the leak rows (home -> other -> home)
             Emit(p + "leak.gpu_objects_diff", S0FieldHost.FieldGpuObjects - objects0);
@@ -94,6 +97,17 @@ namespace ReDefinition.Atmospheres
             Emit(p + "leak.texture_memory_mb_diff", TextureMemoryMb() - tex0);
             Emit(p + "body_rebinds_in_cell", S0FieldHost.BodyRebinds - rebinds0);
             RestoreDefaults();
+        }
+
+        // The body's weather on the screen (k20n 20261223-205029: the picture "back" was taken 4 s after the bind, 3 s before the first keyframe,
+        // without a cloud): the wait for the first front with its fade ended, and a second picture
+        private IEnumerable<ProbeWait> WeatherPicture(string p, string state)
+        {
+            double t0 = Time.realtimeSinceStartup;
+            foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChainBound && !S0FieldHost.ChainFading, S0Cells.RebindWeatherSeconds)) yield return w;
+            Emit(p + state + ".weather_shown", scenes.Waited);
+            Emit(p + state + ".weather_shown_s", Time.realtimeSinceStartup - t0);
+            foreach (ProbeWait w in Picture(p, state + "_weather")) yield return w;
         }
 
         // the first of S0Cells.RebindBodies the game has with an atmosphere, else the first atmospheric body that is not the home body
@@ -119,6 +133,9 @@ namespace ReDefinition.Atmospheres
                 foreach (ProbeWait w in BeginProbeWork()) yield return w;
                 FlightGlobals.fetch.SetShipOrbit(body.flightGlobalsIndex, 0.0, body.Radius + alt, 0.0, 0.0, 0.0, 0.0, Planetarium.GetUniversalTime());
                 yield return ProbeWait.Seconds(5.0);
+                // KSP unpacks the pod 7 to 10 s after the orbit is set; before that a placement finds no flight, and the pod went round to the night
+                // side while the field was built (k20n 20261223-205029: S0.place...rebind_other.error)
+                foreach (ProbeWait w in scenes.WaitFor(scenes.FlightReady, S0Cells.RebindUnpackSeconds)) yield return w;
             }
             finally
             {
@@ -126,16 +143,19 @@ namespace ReDefinition.Atmospheres
             }
             Vessel v = GameGlobals.ActiveVessel;
             Row(q + "main_body", v != null && v.mainBody != null ? v.mainBody.bodyName : "");
-            CelestialBody star = GameGlobals.StarOf(body);
-            double lat = 0.0, lon = 0.0;
-            if (star != null)
-            {
-                lat = body.GetLatitude(star.position);
-                lon = body.GetLongitude(star.position);
-            }
+            double lat, lon;
+            Subsolar(body, out lat, out lon);
             Row(q + "place", "lat " + lat.ToString("0.000", CultureInfo.InvariantCulture) + " lon " + lon.ToString("0.000", CultureInfo.InvariantCulture)
                              + ", pod " + alt.ToString("0", CultureInfo.InvariantCulture) + " m over " + body.bodyName);
             foreach (ProbeWait w in scenes.Place(q.Replace('.', '_').TrimEnd('_'), lat, lon, alt, false, S0Views.CameraDistanceM, 30.0, 0.0)) yield return w;
+        }
+
+        // the point of the body its star stands over now (0, 0 without a star)
+        private static void Subsolar(CelestialBody body, out double lat, out double lon)
+        {
+            CelestialBody star = GameGlobals.StarOf(body);
+            lat = star != null ? body.GetLatitude(star.position) : 0.0;
+            lon = star != null ? body.GetLongitude(star.position) : 0.0;
         }
 
         // a window (fps, field segments, frame tail), the screen's cloud opacity and a picture

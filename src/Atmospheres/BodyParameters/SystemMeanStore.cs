@@ -8,9 +8,9 @@ using ReDefinition.Atmospheres.Skeleton;
 namespace ReDefinition.Atmospheres.BodyParameters
 {
     // THE SYSTEMS' MEAN ON DISK (D-GF-134 step 4): SystemMean.Compute costs ~0.4-0.5 s on 12 .NET workers per body (SystemMeanExplore), more
-    // on Mono, so the game keeps it beside the field tables (S0FieldHost.CacheDir) and a later start of the same body reads it: no new wait on
+    // on Mono, so the game keeps it beside the field tables (WeatherHost.StoreDir) and a later start of the same body reads it: no new wait on
     // a quick load. The seed spread is noise-sized (rms 0.11-0.17 m/s against the model's own time-sd 0.8-1.8 of the zonal mean,
-    // SystemMeanExplore), and the game's generator runs one canonical seed (S0FieldHost.GeneratorSeed), so one table per body serves every
+    // SystemMeanExplore), and the game's generator runs one canonical seed (WeatherHost.GeneratorSeed), so one table per body serves every
     // save. KEY = FNV-1a 64 over the inputs: StoreVersion, the seed, radius, obliquity, year, the sheet (s_h, s_v, s_t, reference), the raster's
     // water and h_eff bits, the ocean-without-raster switch, the surface temperature profile (the body's column sets the sourced rows the
     // steering reads), and the code's own numbers by value (JOINT2-CHECK F1, MixCode): the dynamics reference table and the skeleton

@@ -26,13 +26,12 @@ namespace ReDefinition.Atmospheres.Sites
     //   vertical march through opaque layers agree.
     internal static class CoverUnion
     {
-        // L_v reference-equivalent: Hogan and Illingworth 2000 (QJRMS 126, 2903), 2 km; P3-v4 2.2 marks the length "disputed 2 vs 1.6 km,
-        // verify". Body metres: / s_v (heights are H-geo, D9-WP2 P-2).
-        internal const double DecorrelationLengthRefM = 2000.0;
+        // L_v reference-equivalent and in body metres: the weather's own (WeatherState.OverlapRule)
+        internal const double DecorrelationLengthRefM = WeatherState.OverlapRule.DecorrelationLengthRefM;
 
         internal static float DecorrelationLengthM(ScaleSheet sheet)
         {
-            return (float)sheet.BodyHeightM(DecorrelationLengthRefM);
+            return WeatherState.OverlapRule.DecorrelationLengthM(sheet);
         }
 
         internal static float RandomOverlap(float cA, float cB)

@@ -73,27 +73,13 @@ namespace ReDefinition.Tests.Atmospheres.B13
         }
 
         [TestMethod]
-        public void KerbinsNodeWithItsCloudLayersAppendedHasNoUnknownKey()
+        public void TheLayerNodesOfAnOlderConfigurationAreLeftAloneWithoutAWarning()
         {
-            // The layer file is a ModuleManager patch that adds LAYER nodes to CLOUDS; the merge is done here by hand.
-            ConfigNode kerbin = E41.E41Support.BodyNode("Kerbin");
-            ConfigNode patch = ConfigNode.Load(Path.Combine(E41.E41Support.Root(), "GameData", "ReDefinition", "Atmospheres", "Bodies", "Clouds-Kerbin.cfg"));
-            ConfigNode patchBody = patch.nodes[0];
-            ConfigNode clouds = kerbin.GetNode("CLOUDS");
-            int added = 0;
-            foreach (ConfigNode patchClouds in patchBody.nodes)
-            {
-                foreach (ConfigNode layer in patchClouds.GetNodes("LAYER"))
-                {
-                    clouds.AddNode(layer);
-                    added++;
-                }
-            }
-            Assert.IsTrue(added >= 4, "layers merged: " + added);
-            BodyFacts facts = E41.E41Support.StockBodies().First(s => s.Facts.Name == "Kerbin").Facts;
-            BodyParseResult r = BodyConfigParser.Parse(facts, kerbin, null, 7);
-            Assert.IsTrue(r.Climate.Clouds.Layers.Count >= 4, "layers read: " + r.Climate.Clouds.Layers.Count);
-            Assert.AreEqual(0, Unknown(r).Count, string.Join("\n", Unknown(r)));
+            // An update over an old install leaves Clouds-Kerbin.cfg in GameData: its LAYER nodes are in CLOUDS, and nothing reads them.
+            BodyParseResult r = BodyTestSupport.Run(BodyTestSupport.Planet("X", BodyTestSupport.HomeYear),
+                "REDEFINITION_BODY { name = X ; CLOUDS { cloudSource = Eve ; LAYER { name = old ; innerAltitudeM = 300 ; TYPE { name = Stratus ; PROFILE { key0 = 0 1 } } } } }");
+            Assert.AreEqual(0, r.Warnings.Count, string.Join("\n", r.Warnings));
+            Assert.AreEqual(CloudSourceKind.Eve, r.Climate.Clouds.Source);
         }
 
         [TestMethod]

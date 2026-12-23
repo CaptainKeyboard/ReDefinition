@@ -79,14 +79,14 @@ namespace ReDefinition.Tests.Atmospheres.C23
         }
 
         [TestMethod]
-        public void ABlockedEveBindsNothingAndTheOwnShellCarriesThePicture()
+        public void ABlockedEveBindsNothingAndTheFieldCarriesThePicture()
         {
             bool eveMode, ownMode;
             CloudSourceKind effective = CloudModeModel.Effective(CloudSourceKind.Eve, true);
             CloudModeModel.Decide(effective, true, out eveMode, out ownMode);
             Assert.IsFalse(eveMode, "no layer is bound");
             Assert.IsTrue(ownMode, "the own picture runs");
-            Assert.IsTrue(CloudModeModel.ShellWanted(effective, false));
+            Assert.IsFalse(CloudModeModel.ShellWanted(effective, false), "the field draws, not the shell");
         }
 
         [TestMethod]

@@ -174,23 +174,6 @@ class AsideTests(Base):
         self.assertEqual([r for r, _k in vg.aside_items(self.ksp, "ours")], ["GameData/EnvironmentalVisualEnhancements", "GameData/StockVolumetricClouds"])
         self.assertEqual(vg.aside_items(self.ksp, "ours", keep_eve=True), [])
 
-    def test_pins_equal_the_series_k_s2(self):
-        path = os.path.join(REPO, "tests", "series", "K-S2.json")
-        if not os.path.isfile(path):
-            self.skipTest("no K-S2.json in this checkout")
-        with open(path, "r", encoding="utf-8") as f:
-            defn = json.load(f)
-        start = [s for s in defn["starts"] if s["id"] == "ground_on"][0]
-        pins = {}
-        for entry in defn["settings"] + start["settings"]:
-            pins.setdefault(entry["file"], {}).update(entry["set"])
-        self.assertEqual(pins["settings.cfg"], vg.PINS_KSP)
-        self.assertEqual(pins[vg.MAIN_SETTINGS], vg.PINS_MAIN)
-        args = start["probeArgs"]
-        for a in ("-screen-width", "2560", "-screen-height", "1440", "-screen-fullscreen", "0"):
-            self.assertIn(a, args)
-        self.assertEqual(vg.WINDOW_ARGS[0], "-popupwindow")
-
 
 class RunTests(Base):
     def test_vanilla_run_hides_everything_and_leaves_the_install_as_it_was(self):
@@ -449,15 +432,6 @@ class HoverVariantTests(Base):
 class FlagVariantTests(Base):
     def test_the_probe_presets_are_the_k_s2_arguments(self):
         self.assertEqual(vg.FLAG_PRESETS["probe+stay+clouds"], ["-redefinitionProbe", "-redefinitionProbeStay", "-redefinitionProbeClouds"])
-        # the K-S2 start's own line (tests/series/K-S2.json, ground_on): the preset arguments are in it, in the same order
-        path = os.path.join(REPO, "tests", "series", "K-S2.json")
-        if os.path.isfile(path):
-            with open(path, "r", encoding="utf-8") as f:
-                start = [s for s in json.load(f)["starts"] if s["id"] == "ground_on"][0]
-            args = start["probeArgs"]
-            positions = [args.index(a) for a in vg.FLAG_PRESETS["probe+stay+clouds"]]
-            self.assertEqual(positions, sorted(positions))
-            self.assertIn("-atmoSet", args)
 
     def test_flags_are_passed_to_the_game_and_the_plugin_leaves_the_loading_to_it(self):
         result = self.run_variant("ours", flags="probe+stay+clouds")

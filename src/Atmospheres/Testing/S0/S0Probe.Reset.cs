@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.GameWeather;
 using ReDefinition.Atmospheres.Sites;
 using ReDefinition.Atmospheres.TimeBase;
 using UnityEngine;
@@ -16,7 +17,7 @@ namespace ReDefinition.Atmospheres
     //   revert      a post-init snapshot taken by the probe (FlightDriver.PostInitState: the game as it stands, the pod held at the view),
     //               ResetRunSeconds later KSP's own revert (FlightDriver.RevertToLaunch: onGameStatePostLoad, OnRevertToLaunchFlightState,
     //               the flight scene loaded again; the UT goes back, a Revert cut, the generator's keyframes dropped: a cold catch-up);
-    //               the wait for the host's reset (S0FieldHost.ResetInitialBuilds, ResetSeenAtS), the pod placed at the view again, the
+    //               the wait for the host's reset (WeatherHost.ResetInitialBuilds, ResetSeenAtS), the pod placed at the view again, the
     //               wait for the first chain bake after the reset (the cold catch-up on screen, bound ResetCatchUpWaitSeconds);
     //               rows: reset_seen, initial_started, catch_up_s (reset -> first bake), the pot over the first InitialRealS after the
     //               reset (initial frames, B mean / min, guard frames, fps from the pot's frames) and over the whole catch-up, and a picture.
@@ -30,7 +31,7 @@ namespace ReDefinition.Atmospheres
                 Row(p + "state", "skipped: the host never drew (host.build)");
                 yield break;
             }
-            BackgroundGpuPot pot = S0FieldHost.Pot;
+            BackgroundGpuPot pot = WeatherHost.Pot;
             if (pot == null)
             {
                 Row(p + "state", "not run: no pot (the host is not running)");
@@ -43,22 +44,23 @@ namespace ReDefinition.Atmospheres
             Emit(p + "first_load.initial_frames", all.InitialFrames);
             Emit(p + "first_load.guard_frames_all", all.GuardFrames);
             Emit(p + "first_load.guard_triggers", pot.GuardTriggers);
-            Emit(p + "first_load.initial_builds", S0FieldHost.InitialBuilds);
+            Emit(p + "first_load.initial_builds", WeatherHost.InitialBuilds);
 
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             // the snapshot the revert goes back to (KSP takes it at a launch; the probe's flight comes from a saved game, so it has none)
             FlightDriver.PostInitState = new GameBackup(HighLogic.CurrentGame.Updated());
-            double before0 = S0FieldHost.PotClockS();
+            double before0 = WeatherHost.PotClockS();
             yield return ProbeWait.Seconds(S0Cells.ResetRunSeconds);
-            PotRows(p + "before.", pot.WindowOf(before0, S0FieldHost.PotClockS()));
+            PotRows(p + "before.", pot.WindowOf(before0, WeatherHost.PotClockS()));
             Emit(p + "before.guard_triggers", pot.GuardTriggers);
 
-            int resets0 = S0FieldHost.ResetInitialBuilds, initials0 = S0FieldHost.InitialBuilds;
+            int resets0 = WeatherHost.ResetInitialBuilds, initials0 = WeatherHost.InitialBuilds;
             long guards0 = pot.GuardTriggers;
-            double seen0 = S0FieldHost.ResetSeenAtS;
+            double seen0 = WeatherHost.ResetSeenAtS;
             long gameResets0 = TimeService.Current.GameResetCounter;
+            int taken0 = WeatherHost.Initials.Resets;
             world.StopHold();
             double t0 = Time.realtimeSinceStartup;
             try
@@ -74,15 +76,15 @@ namespace ReDefinition.Atmospheres
             Emit(p + "revert.flight_ready", scenes.Waited);
             Emit(p + "revert.load_s", Time.realtimeSinceStartup - t0);
             if (!scenes.Waited) yield break;
-            foreach (ProbeWait w in scenes.WaitFor(() => !(S0FieldHost.ResetSeenAtS == seen0) && !double.IsNaN(S0FieldHost.ResetSeenAtS),
+            foreach (ProbeWait w in scenes.WaitFor(() => !(WeatherHost.ResetSeenAtS == seen0) && !double.IsNaN(WeatherHost.ResetSeenAtS),
                          S0Cells.ResetSeenWaitSeconds)) yield return w;
             bool seen = scenes.Waited;
             Emit(p + "revert.reset_seen", seen);
             Emit(p + "revert.game_resets", TimeService.Current.GameResetCounter - gameResets0);
-            Emit(p + "revert.initial_started", S0FieldHost.ResetInitialBuilds - resets0);
-            Emit(p + "revert.initial_builds", S0FieldHost.InitialBuilds - initials0);
+            Emit(p + "revert.initial_started", WeatherHost.ResetInitialBuilds - resets0);
+            Emit(p + "revert.initial_builds", WeatherHost.InitialBuilds - initials0);
             if (!seen) yield break;
-            double tReset = S0FieldHost.ResetSeenAtS;
+            double tReset = WeatherHost.ResetSeenAtS;
             int bakes0 = S0FieldHost.ChainBakes, fronts0 = S0FieldHost.GeneratorFronts;
             foreach (ProbeWait w in scenes.OnlyOurPod()) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
@@ -90,8 +92,10 @@ namespace ReDefinition.Atmospheres
             // LOAD PATH: the generator's own front (not the warp tier's stand-in), its fade ended
             foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChainBakes > bakes0 && GeneratorWeatherShown(),
                          S0Cells.ResetCatchUpWaitSeconds)) yield return w;
-            double tCaught = S0FieldHost.PotClockS();
+            double tCaught = WeatherHost.PotClockS();
             Emit(p + "revert.caught_up", scenes.Waited);
+            // the weather took the revert once (one owner)
+            Emit(p + "revert.resets_taken", WeatherHost.Initials.Resets - taken0);
             GeneratorFrontRows(p + "revert.", tReset, fronts0);
             Emit(p + "revert.catch_up_s", tCaught - tReset);
             // the initial window (B_init, <= InitialRealS) and the whole catch-up; fps from the pot's frames over each window's seconds

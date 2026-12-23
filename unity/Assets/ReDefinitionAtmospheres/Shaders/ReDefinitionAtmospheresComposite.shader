@@ -21,13 +21,13 @@
 //        (pass 0 loads it at the target's pixel, which assumes the same size); drawn only by the host's depth self-check.
 // CAMERA 00'S DEPTH (K1 fix of P07 N6): K1 showed that BuiltinRenderTextureType.Depth bound by SetGlobalTexture at BeforeForwardAlpha
 //        is "not found" in KSP (the passes read an unrelated 16 x 16 texture: no occlusion, a cloud-free corner block). The game's
-//        own proven way (the layer pass's depth copy ReDefinitionAtmospheresLayerDepth.shader on Camera 00 at BeforeForwardAlpha,
+//        own proven way (the depth copy of the old layer pass on Camera 00 at BeforeForwardAlpha,
 //        PRUEFPROTOKOLL 374 / 375: deferred, reversed Z, 1707 distinct values in a 1707 px row, the ground where the sea's sphere is):
 //        the shader reads Unity's GLOBAL _CameraDepthTexture by name, the camera asked for it by DepthTextureMode.Depth. RawDepth00 reads
 //        it where _Depth00Live is 1 (the host without an override), else the given _Depth00 (a replay's captured depth; the player
 //        field scenes' synthetic depth, which set _Depth00 on the material and leave _Depth00Live at 0). Decode unchanged: the planes of the GPU projection
-//        (P07 S1, the same terms as ReDefinitionAtmospheresSceneDepth.cginc's SceneEyeDepth). _Depth00Range.w: the greatest depth that
-//        counts (0: all; AerialPerspectivePlan.SceneDepthMaxM, PRUEFPROTOKOLL 349: while the body's ground is not drawn only depths
+//        (P07 S1). _Depth00Range.w: the greatest depth that
+//        counts (0: all; ScatteringOrder.SceneDepthMaxM, PRUEFPROTOKOLL 349: while the body's ground is not drawn only depths
 //        within twice the vessels' unload range, a ghost ground tile stays in the depth texture after a far jump). The scaled-space
 //        camera's depth stays the "no geometry" stand-in (no proven in-game way to read it at Camera 00's event); the body sphere
 //        (N4) ends the rays there.

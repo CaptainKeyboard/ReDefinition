@@ -43,14 +43,6 @@ namespace ReDefinition.Tests.Atmospheres.C25
         }
 
         [TestMethod]
-        public void TheRendererAndTheGeneratorShareOneDewPoint()
-        {
-            for (double t = 250.0; t <= 320.0; t += 5.0)
-                for (double rh = 0.05; rh <= 1.0; rh += 0.05)
-                    Assert.AreEqual(HeightModel.DewPointK(t, rh), MoistAir.DewPointK(t, rh), 1e-9, t + " K, " + rh);
-        }
-
-        [TestMethod]
         public void TheSkyInputsLeaveEverythingElseOfASampleAsItWas()
         {
             var g = new WeatherGenerator(BodyParams.KerbinLike(), 2);

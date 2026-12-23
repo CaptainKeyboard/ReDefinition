@@ -7,6 +7,7 @@ using ReDefinition.Atmospheres;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.TimeBase;
 using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;

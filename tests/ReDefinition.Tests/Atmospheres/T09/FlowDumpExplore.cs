@@ -23,7 +23,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
             bool second = Environment.GetEnvironmentVariable("FLOWDUMP_BODY") == "second";
             GeneratorField field = second ? FieldFixture.SecondField(1) : FieldFixture.Field(1);
             int body = FieldFixture.BodyIndex;
-            double day = second ? FieldFixture.SecondFacts().DaySeconds : TypeMixFixture.Day;
+            double day = second ? FieldFixture.SecondFacts().DaySeconds : KerbinFixture.Day;
             File.WriteAllText(Path.Combine(folder, "meta.txt"), "day " + day.ToString(System.Globalization.CultureInfo.InvariantCulture) + " second " + second);
             var kinds = new[] { WeatherMapKind.Coverage, WeatherMapKind.FlowLowEast, WeatherMapKind.FlowLowNorth, WeatherMapKind.FlowMidEast, WeatherMapKind.FlowMidNorth, WeatherMapKind.FlowHighEast, WeatherMapKind.FlowHighNorth };
             // FLOWDUMP_SKY=1: only the sky's maps of the newest time (what a regime could be read from)

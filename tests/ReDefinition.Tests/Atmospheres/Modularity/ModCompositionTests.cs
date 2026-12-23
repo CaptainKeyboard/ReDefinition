@@ -104,8 +104,8 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
             Assert.AreEqual(TerrainGateState.Wait, TerrainGate.Decide(SurfaceModel.OceanAndLand, false, false));
             Assert.AreEqual(TerrainGateState.GoWithRaster, TerrainGate.Decide(SurfaceModel.LandOnly, true, false));
             Assert.AreEqual(TerrainGateState.Fail, TerrainGate.Decide(SurfaceModel.OceanAndLand, false, true));
-            // the game host asks the gate (no raster wait of its own left)
-            string host = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
+            // the weather host asks the gate (no raster wait of its own left)
+            string host = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "GameWeather", "WeatherHost.cs"));
             StringAssert.Contains(host, "TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean)");
         }
 
@@ -128,7 +128,7 @@ namespace ReDefinition.Tests.Atmospheres.Modularity
                 Assert.IsTrue(RdfSchedule.SlotNeed(w.Sheet.St) >= 480 && RdfSchedule.SlotNeed(w.Sheet.St) < RdfPackLayout.SlotCount, "G6: ~498 on every body");
             }
             // the host asks for both refusals before it starts the GPU generator
-            string host = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
+            string host = File.ReadAllText(Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "GameWeather", "WeatherHost.cs"));
             // D-GF-41: asked in PrepareGenerator (the generator's CPU part on a pool thread)
             StringAssert.Contains(host, "p.Weather.Refusal != null || p.Weather.GpuRefusal != null");
         }

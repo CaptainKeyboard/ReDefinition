@@ -3,6 +3,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.FieldQuery;
+using ReDefinition.Atmospheres.GameWeather;
 using ReDefinition.Atmospheres.Moisture;
 using ReDefinition.Atmospheres.TimeBase;
 

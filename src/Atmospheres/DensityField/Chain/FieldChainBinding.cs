@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ReDefinition.Atmospheres.CloudRender;
+using ReDefinition.Atmospheres.TimeBase;
 using UnityEngine;
 
 namespace ReDefinition.Atmospheres.DensityField.Chain
@@ -103,7 +104,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
         // GPU-only 2D-array target (RGHalf, 6 layers, r.Levels mips, trilinear, clamp: the same as the one-step texture), the texels in 64 KiB
         // pieces (Host.StagedTextures), then got(the texture). The one-step upload is the fallback where the platform cannot copy into render
         // textures. keep collects what was made (the caller releases it if the start is dropped).
-        internal static void StageTerrain(FieldTerrainChain r, Host.StagedStart s, List<UnityEngine.Object> keep, Action<Texture> got)
+        internal static void StageTerrain(FieldTerrainChain r, StagedStart s, List<UnityEngine.Object> keep, Action<Texture> got)
         {
             int side = r.Side(0);
             Host.StagedTextures.Stage(s, "chain.terrain", true, UnityEngine.Rendering.TextureDimension.Tex2DArray, side, side, 6, r.Levels, TextureFormat.RGHalf,

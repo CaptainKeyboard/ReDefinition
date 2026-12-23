@@ -279,21 +279,6 @@ namespace ReDefinition.Atmospheres
             return s == null ? 0UL : s.Seed;
         }
 
-        // P1 (planet independence): the scales of a body that the cloud stage sizes its patterns by: the body's radius and the depth of its troposphere (the unit of the mesoscale patterns), and the
-        // latitudes of the edges of its circulation cells (the unit of the climate's latitude bands). A body without a generator gets the fallbacks of the stage (no scale: the stage keeps its inputs).
-        internal bool CloudScalesOf(int bodyIndex, CloudMesoInputs target)
-        {
-            GeneratorState s = StateOf(bodyIndex);
-            if (s == null || s.Broken || target == null) return false;
-            BodyDerived d = s.Generator.D;
-            target.RadiusKm = s.Parameters.RadiusM * 0.001;
-            target.DepthKm = s.Parameters.TropopauseM * 0.001;
-            target.Edge1Rad = d.Edge1;
-            target.Edge2Rad = d.Edge2;
-            target.SystemKm = SystemWavelengthMinKm(bodyIndex);
-            return true;
-        }
-
         // The shortest wavelength (km) of the body's frontal systems: since item 1b 2.4 times the synoptic templates' smallest scale L (the old law's ratio of the
         // wavelength 3 r to the half-length 1.25 r); 0: no state. (Until 1b: 3 r times the shortest wavelength factor, r of the Rossby law, which the field no longer draws.)
         internal double SystemWavelengthMinKm(int bodyIndex)
@@ -316,20 +301,6 @@ namespace ReDefinition.Atmospheres
         {
             GeneratorState s = StateOf(bodyIndex);
             return s == null || s.Broken ? 0.0 : s.Generator.CellUpdraftMs;
-        }
-
-        // The angular rate (rad/s, eastward) at which a pattern fixed to the clouds of a layer at a height moves over the ground (E40 L3, the meso pattern of CloudMesoStage): the rate of the
-        // generator's own systems at the storm-track latitude plus the layer's rate against them (HeightWind.LayerRate, the same function the layer maps use; windShear off: none).
-        // One rate, so the pattern turns rigidly and does not shear into stripes.
-        internal double CloudDriftRadS(int bodyIndex, double heightM)
-        {
-            GeneratorState s = StateOf(bodyIndex);
-            if (s == null || s.Broken) return 0.0;
-            WeatherGenerator g = s.Generator;
-            double la = g.D.JetLat0;
-            double r = g.Body.RadiusM * Math.Cos(la);
-            double pattern = r > 1.0 ? HeightWind.PatternDriftMs(g.D, g.Body, la) / r : 0.0;
-            return pattern + (LayerWindOptions.WindShear ? HeightWind.LayerRate(g.D, g.Body, heightM) : 0.0);
         }
 
         public bool FillWindow(int bodyIndex, double centreLatDeg, double centreLonDeg, double radiusKm, double ut, WeatherWindow target)

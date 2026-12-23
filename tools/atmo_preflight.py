@@ -718,8 +718,8 @@ def selftest(check):
         check("preflight runner version: the worktree's own runner PASSes", status(pf_runner_version(root, root, lambda p: None)) == PASS)
 
         # series
-        defn, r = pf_series(DEFAULT_REPO, "K-T2")
-        check("preflight series: K-T2 validates", status(r) == PASS and defn is not None)
+        defn, r = pf_series(DEFAULT_REPO, "K-S0")
+        check("preflight series: K-S0 validates", status(r) == PASS and defn is not None)
         _d, r = pf_series(DEFAULT_REPO, "K-nonexistent")
         check("preflight series: an unknown series FAILs", status(r) == FAIL)
 
@@ -945,25 +945,25 @@ def selftest(check):
 
         # the whole preflight on a fake install and series
         write(os.path.join(repo, "src", "Atmospheres", "Settings", "Defs2.cs"), 'SettingDef.Bool("genEnabled", true, S, "G"),\nSettingDef.Bool("ownClouds", false, CL, "O"),\n')
-        write(os.path.join(repo, "src", "A", "T09Probe.cs"), "".join("SetSetting(AtmospheresSettings.Keys.%s, 1.0);\n" % k for k in ("WeatherEffects", "CloudSource", "OwnClouds")))
+        write(os.path.join(repo, "src", "A", "S0Probe.cs"), "".join("SetSetting(AtmospheresSettings.Keys.%s, 1.0);\n" % k for k in ("WeatherEffects", "CloudSource", "OwnClouds")))
         shutil.copytree(os.path.join(DEFAULT_REPO, "tests", "series"), os.path.join(repo, "tests", "series"))
         write(os.path.join(ksp, "GameData", "ReDefinition", "Main", "PluginData", "settings.cfg"),
-              "raytracing = Light\nframeGeneration = True\nqualityAuto = True\nquality = Quality\n")
+              "enabled = True\nraytracing = Light\nframeGeneration = True\nqualityAuto = True\nquality = Quality\n")
         write(os.path.join(ksp, "settings.cfg"), "SYNC_VBL = 0\nFRAMERATE_LIMIT = 120\nSCREEN_RESOLUTION_WIDTH = 2560\n"
                                                  "SCREEN_RESOLUTION_HEIGHT = 1440\nFULLSCREEN = True\n")
         write(os.path.join(repo, "tools", "build_atmospheres_bundle.ps1"))
         hooks = {"git_head": lambda p: "1" * 40, "ksp_running": lambda: False, "processes": lambda: [], "vm_state": lambda n: "Off",
                  "free_gb": lambda: 20.0, "read_gpu": lambda: None, "read_unity": lambda: None, "profile_cache": os.path.join(root, "nocache"),
                  "mod_folders": folders, "dotnet_exists": True}
-        whole = run_preflight(repo, "K-T2", "own1707", ksp, root, "me", hooks, script_repo=os.path.join(root, "other"))
+        whole = run_preflight(repo, "K-S0", "k1", ksp, root, "me", hooks, script_repo=os.path.join(root, "other"))
         fails = [x for x in whole if x[0] == FAIL]
         check("preflight whole run: a clean fake install has no FAIL", not fails, "; ".join("%s: %s" % (x[1], x[2][:60]) for x in fails))
-        check("preflight whole run: K-T2's pictures folders are checked", sum(1 for x in whole if x[1].startswith("pictures folder (")) == 2)
+        check("preflight whole run: a series without pictures says so", any(x[1] == "pictures folder" and x[0] == PASS for x in whole))
         write(os.path.join(tc, "textureData.json"), index)
-        whole = run_preflight(repo, "K-T2", "own1707", ksp, root, "me", hooks, script_repo=os.path.join(root, "other"))
+        whole = run_preflight(repo, "K-S0", "k1", ksp, root, "me", hooks, script_repo=os.path.join(root, "other"))
         check("preflight whole run: the inconsistent texture cache is a FAIL", not preflight_ok(whole) and any(x[1] == "KSPCF texture cache" and x[0] == FAIL for x in whole))
-        check("preflight whole run: K-T2's own1707 resolution pins are checked and PASS",
-              any(x[1] == "resolution pins [own1707]" and x[0] == PASS for x in run_preflight(repo, "K-T2", "own1707", ksp, root, "me", hooks,
+        check("preflight whole run: K-S0's k1 resolution pins are checked and PASS",
+              any(x[1] == "resolution pins [k1]" and x[0] == PASS for x in run_preflight(repo, "K-S0", "k1", ksp, root, "me", hooks,
                                                                                         script_repo=os.path.join(root, "other"))))
     finally:
         shutil.rmtree(root, ignore_errors=True)

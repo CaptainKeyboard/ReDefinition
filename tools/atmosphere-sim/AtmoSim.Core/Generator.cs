@@ -63,8 +63,6 @@ namespace AtmoSim.Core
         public double LatRad, LonRad, RadiusM, Weight;
     }
 
-    public enum PrecipKind { None = 0, Rain = 1, Sleet = 2, Snow = 3, Dust = 4 }
-
     public enum PrecipLevel { None = 0, Flurries = 1, Light = 2, Moderate = 3, Heavy = 4, Blizzard = 5 }
 
     // One evaluation of the generator. Plain data; filled by WeatherGenerator.Sample.

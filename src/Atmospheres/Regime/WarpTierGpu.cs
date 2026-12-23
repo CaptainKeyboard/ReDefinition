@@ -118,7 +118,7 @@ namespace ReDefinition.Atmospheres.Regime
             }, (RdfPackLayout.SlotFloat4 + RdfPackLayout.TemplateCap) * 16 / mib);
             stage("warp_tier.latlon_create", () => g.latLon = new ComputeBuffer(texels, 8), texels * 8 / mib);
             // whole texels per piece (a Vector2 per texel: the managed element is the buffer's stride), as RegimeI1Gpu's table
-            const int texelsPerChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 8);
+            const int texelsPerChunk = (int)(StagedUpload.UnitBytes / 8);
             Vector2[] chunk = null;
             for (int s0 = 0; s0 < texels; s0 += texelsPerChunk)
             {
@@ -164,8 +164,8 @@ namespace ReDefinition.Atmospheres.Regime
                 stage("warp_tier.state#" + k, () =>
                 {
                     g.i1[k] = new ComputeBuffer(records ? (int)((long)texels * I1Layout.StrideBytes / 4) : 1, 4, ComputeBufferType.Raw);
-                    g.packed[k] = new ComputeBuffer(texels, DensityField.Chain.FieldChainState.Bytes);
-                }, ((double)texels * DensityField.Chain.FieldChainState.Bytes + (records ? (double)texels * I1Layout.StrideBytes : 4.0)) / mib);
+                    g.packed[k] = new ComputeBuffer(texels, PackedWeatherState.Bytes);
+                }, ((double)texels * PackedWeatherState.Bytes + (records ? (double)texels * I1Layout.StrideBytes : 4.0)) / mib);
             }
             stage("warp_tier.cells", () => g.Cells = new CellSteeringGpu(b.RadiusM, gridN), CellSteeringPack.MaxUploadBytes / mib);
         }
@@ -434,7 +434,7 @@ namespace ReDefinition.Atmospheres.Regime
                     worker.Recycle(f);
                     return;
                 }
-                double ms = DensityField.Host.StagedStart.UploadMs(StateUploadBytes(f.CellPack, f.CellPack.Fits && f.CellPack.GridN == Gpu.GridN));
+                double ms = StagedStart.UploadMs(StateUploadBytes(f.CellPack, f.CellPack.Fits && f.CellPack.GridN == Gpu.GridN));
                 if (ms > uploadRoomMs)
                 {
                     held = f;

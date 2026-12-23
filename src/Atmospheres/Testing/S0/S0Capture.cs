@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using ReDefinition.Atmospheres.CameraPose;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField.Host;
 
@@ -221,7 +222,7 @@ namespace ReDefinition.Atmospheres
             return new HostPose
             {
                 CameraWorld = d(0), ForwardWorld = d(1), UpWorld = d(2), RightWorld = d(3), SunWorld = d(4),
-                Body = DensityField.Host.BodyFrame.FromSurfacePoints(d(5), d(6), d(7), d(8)),
+                Body = CameraPose.BodyFrame.FromSurfacePoints(d(5), d(6), d(7), d(8)),
                 FovYDeg = v[27], Width = (int)v[28], Height = (int)v[29], DisplayHeight = v[30], RenderUt = v[31],
             };
         }

@@ -20,7 +20,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
         public void ThePlanetsRainShareOverTime()
         {
             BodyClimate climate;
-            GeneratorField field = SkyMapsExplore.KerbinField(664216370, out climate);
+            GeneratorField field = KerbinFixture.Field(664216370, out climate);
             WeatherGenerator g = field.StateOf(FieldFixture.BodyIndex).Generator;
             // RAINSHARE_SLOTS=<n>: the same body with n template slots a hemisphere (a calibration measure)
             // RAINSHARE_SPACING=<s>: the occupancy's spacing (TemplateSpacing)
@@ -97,7 +97,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
         public void TheCoverBudgetsMeans()
         {
             BodyClimate climate;
-            GeneratorField field = SkyMapsExplore.KerbinField(664216370, out climate);
+            GeneratorField field = KerbinFixture.Field(664216370, out climate);
             WeatherGenerator g = field.StateOf(FieldFixture.BodyIndex).Generator;
             // COVER_R0=<low>,<mid>,<high> (and COVER_RHC=<low>,<mid>,<high>): the budget's coefficients for a calibration measure
             string r0Text = Environment.GetEnvironmentVariable("COVER_R0"), rhcText = Environment.GetEnvironmentVariable("COVER_RHC");
@@ -205,7 +205,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
         public void TheSystemsAtTheRainTestsTimes()
         {
             BodyClimate climate;
-            GeneratorField field = SkyMapsExplore.KerbinField(664216370, out climate);
+            GeneratorField field = KerbinFixture.Field(664216370, out climate);
             WeatherGenerator g = field.StateOf(FieldFixture.BodyIndex).Generator;
             foreach (double ut in new[] { 1486800.0, 1767600.0 })
             {
@@ -227,7 +227,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
         public void FindATimeWithAVortexInTheFarViews()
         {
             BodyClimate climate;
-            GeneratorField field = SkyMapsExplore.KerbinField(664216370, out climate);
+            GeneratorField field = KerbinFixture.Field(664216370, out climate);
             WeatherGenerator g = field.StateOf(FieldFixture.BodyIndex).Generator;
             const double siteLat = -0.0972 * Math.PI / 180.0, siteLon = -74.5577 * Math.PI / 180.0;
             const double solarDay = 21650.8;
