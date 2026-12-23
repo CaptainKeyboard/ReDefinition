@@ -87,10 +87,10 @@ namespace ReDefinition.Atmospheres.MarchLibrary
     internal static class CoverageMarch
     {
         // Fold the current segment into T_fold when the step's overlap parameter falls below this (P3-v4 2.2).
-        internal const float FoldAlpha = 0.05f;
+        internal const float FoldAlpha = WeatherState.OverlapRule.FoldAlpha;
 
         // Lower bound of a length used as a divisor (m).
-        internal const float TinyLengthM = 1e-6f;
+        internal const float TinyLengthM = WeatherState.OverlapRule.TinyLengthM;
 
         internal static float Exp(float x)
         {
@@ -161,7 +161,7 @@ namespace ReDefinition.Atmospheres.MarchLibrary
         // previous one.
         internal static float OverlapAlpha(float dz, float lv, float dxPerp, float lh)
         {
-            return Exp(-Math.Abs(dz) / Math.Max(lv, TinyLengthM) - Math.Abs(dxPerp) / Math.Max(lh, TinyLengthM));
+            return WeatherState.OverlapRule.OverlapAlpha(dz, lv, dxPerp, lh);
         }
 
         // T = T_fold T_cont (1 - C + C E).

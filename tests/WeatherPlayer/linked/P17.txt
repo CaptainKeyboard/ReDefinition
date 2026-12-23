@@ -4,5 +4,6 @@
 # (src/Atmospheres/DensityField/FieldVerticalMap.cs) comes through FS1.txt.
 src/Atmospheres/WeatherState/*.cs
 src/Atmospheres/BodyParameters/Raster/L0CubeSampler.cs
+unity/Assets/ReDefinitionAtmospheres/**/OverlapRule.cginc
 unity/Assets/ReDefinitionAtmospheres/**/I1Shared.cginc
 unity/Assets/ReDefinitionAtmospheres/**/I1Record.cginc

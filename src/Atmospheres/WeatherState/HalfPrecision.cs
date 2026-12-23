@@ -1,5 +1,7 @@
 using System;
 
+// The namespace stays FieldQuery while the dome field (OLD-SYSTEMS row 1) stands: 23 files of it, of its tests and of its frozen player scenes
+// name the class there; on the weather's side only I1Layout does.
 namespace ReDefinition.Atmospheres.FieldQuery
 {
     // IEEE 754 binary16 rounding (round to nearest even) for the CPU twin of the half-float maps the GPU reads (RGBAHalf textures): the twin

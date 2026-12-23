@@ -1,5 +1,4 @@
 using System;
-using ReDefinition.Atmospheres.MarchLibrary;
 
 namespace ReDefinition.Atmospheres.WeatherState
 {
@@ -13,6 +12,23 @@ namespace ReDefinition.Atmospheres.WeatherState
     internal static class OverlapRule
     {
         internal const int MaxLayers = 10;
+
+        // The numbers and steps the rule shares with the dome field's march library (MarchLibrary.CoverageMarch reads them from here; HLSL
+        // twin OverlapRule.cginc): a segment is folded when the overlap parameter falls below FoldAlpha (P3-v4 2.2), TinyLengthM is the
+        // lower bound of a length used as a divisor (m).
+        internal const float FoldAlpha = 0.05f, TinyLengthM = 1e-6f;
+
+        internal static float Clamp01(float x)
+        {
+            return x < 0f ? 0f : (x > 1f ? 1f : x);
+        }
+
+        // Exponential-random overlap (Hogan and Illingworth 2000): alpha = exp(-dz / L_v - dx_perp / L_h(phi)) between a layer (or step) and
+        // the previous one.
+        internal static float OverlapAlpha(float dz, float lv, float dxPerp, float lh)
+        {
+            return (float)Math.Exp(-Math.Abs(dz) / Math.Max(lv, TinyLengthM) - Math.Abs(dxPerp) / Math.Max(lh, TinyLengthM));
+        }
 
         // ---------------------------------------------------------------- the column of the ten genera (P20a R2, P20A-CHECK D2)
 
@@ -76,12 +92,12 @@ namespace ReDefinition.Atmospheres.WeatherState
             Level(amount, baseM, topM, GSt, GSc, GSc, out la[0], out lb[0], out lt[0]);
             Level(amount, baseM, topM, GAc, GAs, GAs, out la[1], out lb[1], out lt[1]);
             Level(amount, baseM, topM, GCi, GCc, GCs, out la[2], out lb[2], out lt[2]);
-            float ns = CoverageMarch.Clamp01(amount[GNs]);
+            float ns = Clamp01(amount[GNs]);
             float outside = 1f - ns;
             la[0] = outside > 1e-6f ? Math.Min(1f, la[0] / outside) : 0f;
             la[1] = outside > 1e-6f ? Math.Min(1f, la[1] / outside) : 0f;
             float s = ns + outside * TotalCover(la, lb, lt, lvM);
-            return 1f - (1f - CoverageMarch.Clamp01(amount[GCb])) * (1f - CoverageMarch.Clamp01(amount[GCu])) * (1f - s);
+            return 1f - (1f - Clamp01(amount[GCb])) * (1f - Clamp01(amount[GCu])) * (1f - s);
         }
 
         // a level layer of up to three genera (g2 == g1: two genera; the shader's form)
@@ -120,11 +136,11 @@ namespace ReDefinition.Atmospheres.WeatherState
             {
                 double ci = Math.Max(0.0, Math.Min(1.0, amount[i]));
                 if (!(ci > 0.0)) continue;
-                double a = prev < 0 ? 1.0 : Math.Exp(-Math.Max(0.0, baseM[i] - topM[prev]) / Math.Max(lvM, CoverageMarch.TinyLengthM));
+                double a = prev < 0 ? 1.0 : Math.Exp(-Math.Max(0.0, baseM[i] - topM[prev]) / Math.Max(lvM, TinyLengthM));
                 double oMax = Math.Min(c, ci), oRand = c * ci;
                 double o = a * oMax + (1.0 - a) * oRand;
                 c = Math.Max(0.0, Math.Min(1.0, c + ci - o));
-                if (a < CoverageMarch.FoldAlpha)
+                if (a < FoldAlpha)
                 {
                     clearFolded *= 1.0 - c;
                     c = 0.0;
@@ -155,12 +171,12 @@ namespace ReDefinition.Atmospheres.WeatherState
             for (int k = 0; k < m; k++)
             {
                 int i = order[k];
-                float ci = CoverageMarch.Clamp01(amount[i]);
-                float a = k == 0 ? 1f : CoverageMarch.OverlapAlpha(Math.Max(0f, baseM[i] - topM[order[k - 1]]), lvM, 0f, 1f);
+                float ci = Clamp01(amount[i]);
+                float a = k == 0 ? 1f : OverlapAlpha(Math.Max(0f, baseM[i] - topM[order[k - 1]]), lvM, 0f, 1f);
                 float oMax = Math.Min(c, ci), oRand = c * ci;
                 float o = a * oMax + (1f - a) * oRand;
-                c = CoverageMarch.Clamp01(c + ci - o);
-                if (a < CoverageMarch.FoldAlpha)
+                c = Clamp01(c + ci - o);
+                if (a < FoldAlpha)
                 {
                     clearFolded *= 1f - c;
                     c = 0f;

@@ -97,7 +97,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             Closure(Path.Combine(Shaders, "ReDefinitionAtmospheresFieldMarch.compute"), files);
             Closure(Path.Combine(Shaders, "ReDefinitionAtmospheresComposite.shader"), files);
             foreach (string f in new[] { "CloudDensityField.cginc", "CloudFieldDome.cginc", "CloudFieldLight.cginc", "CloudMarchCore.cginc", "CloudMarchLoop.cginc",
-                         "CloudMarchLoopBody.cginc", "FieldQueryProcedural.cginc", "CoverageMarch.cginc", "ReDefinitionAtmospheresFieldMarchBody.cginc" })
+                         "CloudMarchLoopBody.cginc", "FieldQueryProcedural.cginc", "CoverageMarch.cginc", "OverlapRule.cginc", "ReDefinitionAtmospheresFieldMarchBody.cginc" })
                 Assert.IsTrue(files.Contains(f), f + " is in the bundled field's closure");
             foreach (string f in files)
                 Assert.IsTrue(File.Exists(Path.Combine(Shaders, f + ".meta")), f + " has a .meta (Unity imports it with a fixed GUID)");
