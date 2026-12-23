@@ -372,11 +372,11 @@ namespace ReDefinition.Atmospheres
 
         // The flashes as lights inside the clouds, in the coordinates of the frame (the world's): fills bolts from the start and returns the count.
         // peakScale: the sun's brightness in the frame's units divided by the units the peak is given in (1 where the frame uses the harness's).
-        // The dome field takes no such light; the caller is the next cloud renderer that does (setting lightningCloudFlash).
+        // No caller today (the dome field takes no such light); kept for the new clouds' renderer, which brings the player's switch for it back.
         internal int FillBolts(CloudBolt[] bolts, CelestialBody body, float peakScale)
         {
             int n = 0;
-            if (!LightningSwitches.Enabled || !LightningSwitches.CloudFlash || body == null) return 0;
+            if (!LightningSwitches.Enabled || body == null) return 0;
             for (int i = 0; i < flashes.Count && n < bolts.Length; i++)
             {
                 Flash f = flashes[i];

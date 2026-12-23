@@ -381,8 +381,9 @@ HOVER_M = {"ours-hover": 300.0, "vanilla-hover": 300.0, "ours-hover-lowfly": 60.
 VARIANTS = VANILLA_VARIANTS + ("ours",) + BISECT_VARIANTS + ("ours-hover", "ours-hover-lowfly", "ours+flags", "ours-direct")
 # Launch arguments of a K-S2 start (the 'Args: KSP_x64.exe ...' line of its KSP.log: -popupwindow -atmoSeries K-S2 -atmoStart ground_on -redefinitionProbe
 # -redefinitionProbeStay -redefinitionProbeClouds -screen-width 2560 -screen-height 1440 -screen-fullscreen 0 -atmoProbe SurfaceGroundProbe -atmoSet
-# weatherEffects=1,cloudSource=ReDefinition,ownClouds=1; tests/series/K-S2.json). The window's are always passed. -atmoSeries/-atmoStart/-atmoProbe are not in a preset: they start
-# K-S2's own probe, which would drive the scene and the camera against ProbeLite; --extra-args passes them anyway. -redefinitionProbe alone is not the stay mode: ReDefinition's
+# weatherEffects=1,cloudSource=ReDefinition,ownClouds=1; tests/series/K-S2.json). The probe itself is gone with the old clouds (last commit 843f4330); the presets keep the
+# arguments of that start. The window's are always passed. -atmoSeries/-atmoStart/-atmoProbe are not in a preset: they name a probe, which would drive the scene and the
+# camera against ProbeLite; --extra-args passes them anyway. -redefinitionProbe alone is not the stay mode: ReDefinition's
 # probe then measures a camera path and quits the game when it is done, possibly before ProbeLite's last picture (the pictures taken are kept).
 FLAG_PRESETS = {
     "probe": ["-redefinitionProbe"],

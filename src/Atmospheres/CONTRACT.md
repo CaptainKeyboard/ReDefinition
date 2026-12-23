@@ -190,7 +190,7 @@ The table of `SettingsTable.All`, in the order of the window.
 
 | Key | Default | Range | Tooltip | Greyed out | Profile row |
 |---|---|---|---|---|---|
-| `volumePass` | on | on / off | Volumetric Clouds And Praecipitatios | needs-weather-effects | volume |
+| `volumePass` | on | on / off | Rain Shafts | needs-weather-effects | volume |
 
 **Precipitation**
 
@@ -225,7 +225,6 @@ The table of `SettingsTable.All`, in the order of the window.
 | `lightningBrightness` | 1 | 0 to 1 | Lightning Brightness | needs-lightning | - |
 | `lightningBolts` | on | on / off | Lightning Bolts | needs-lightning | - |
 | `lightningTerrainLight` | on | on / off | Lightning Ground Light | needs-lightning | - |
-| `lightningCloudFlash` | on | on / off | Lightning Cloud Flash | needs-lightning | - |
 | `lightningThunder` | on | on / off | Lightning Thunder | needs-lightning | - |
 | `lightningRealisticDelay` | on | on / off | Lightning Thunder Delay | needs-lightning | - |
 

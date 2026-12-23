@@ -2,9 +2,7 @@ using System;
 
 namespace ReDefinition.Atmospheres
 {
-    // The integer hash of the cloud noise (package T02). The same function is written in HLSL (ReDefinitionAtmospheresNoise.cginc) and in
-    // NumPy (tools/weather_metrics/noise_model.py), so that a lattice value is the same in the generators, on the GPU and in the tests. The
-    // finaliser is "lowbias32" (Chris Wellons, public domain, https://nullprogram.com/blog/2018/07/31/).
+    // An integer hash of a lattice place, the same in every run: the lightning takes its flashes from it (LightningSchedule). The finaliser is "lowbias32" (Chris Wellons, public domain, https://nullprogram.com/blog/2018/07/31/).
     internal static class NoiseHash
     {
         internal static uint LowBias32(uint x)

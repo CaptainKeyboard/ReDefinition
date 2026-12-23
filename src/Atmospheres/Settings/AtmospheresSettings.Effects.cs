@@ -20,7 +20,6 @@ namespace ReDefinition.Atmospheres
             internal const string LightningBrightness = "lightningBrightness";
             internal const string LightningBolts = "lightningBolts";
             internal const string LightningTerrainLight = "lightningTerrainLight";
-            internal const string LightningCloudFlash = "lightningCloudFlash";
             internal const string LightningThunder = "lightningThunder";
             internal const string LightningRealisticDelay = "lightningRealisticDelay";
         }
@@ -52,7 +51,6 @@ namespace ReDefinition.Atmospheres
                 SettingDef.Float("lightningBrightness", 1.0, 0.0, 1.0, L, "Lightning Brightness", LIGHTNING),
                 SettingDef.Bool("lightningBolts", true, L, "Lightning Bolts", LIGHTNING),
                 SettingDef.Bool("lightningTerrainLight", true, L, "Lightning Ground Light", LIGHTNING),
-                SettingDef.Bool("lightningCloudFlash", true, L, "Lightning Cloud Flash", LIGHTNING),
                 SettingDef.Bool("lightningThunder", true, L, "Lightning Thunder", LIGHTNING),
                 SettingDef.Bool("lightningRealisticDelay", true, L, "Lightning Thunder Delay", LIGHTNING)
             };

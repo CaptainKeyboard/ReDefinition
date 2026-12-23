@@ -7,7 +7,7 @@ namespace ReDefinition.Atmospheres
     // The rain shafts in the game: the storm cores of the weather field's local 3D window (WeatherHub.Field.FillWindow) and the precipitation
     // praecipitatio under them (PraecipitatioPass), whatever the cloud source is while the level gate is open. The window is made where the cloud
     // source in force is ReDefinition and the weather is active; it is also what the lamps' light in fog reads as cloud (DensityAt, LampMedium).
-    // Setting volumePass switches it.
+    // Setting volumePass ("Rain Shafts") switches both, the shafts and the window.
     //
     // Per frame (Tick, main thread, no allocation): the window is made again every tier.RebuildFrames frames from the field, spread over
     // tier.SpreadFrames frames (VolumeWindowResampler, with the sub-grid rule VolumeSubGrid), and the pool of shafts is put on the nearest cores.

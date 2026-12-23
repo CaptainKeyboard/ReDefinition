@@ -35,7 +35,8 @@ namespace ReDefinition.Core
         internal static Func<string, SpaceCentreLook> SpaceCentreButton = name => null;
 
         // The light the moons and planets give the clouds of a body seen from an eye (world space): towards them, weighted by brightness,
-        // and the colour in units of the sunlight, linear. False alone and where none lights the clouds.
+        // and the colour in units of the sunlight, linear. False alone and where none lights the clouds. No reader today: it stays for the new clouds,
+        // which at night are seen by this light alone.
         internal delegate bool CloudMoonLightFn(CelestialBody main, Vector3d eye, out Vector3 towards, out Color colour);
         internal static CloudMoonLightFn CloudMoonLight = (CelestialBody main, Vector3d eye, out Vector3 towards, out Color colour) =>
         {
@@ -46,8 +47,5 @@ namespace ReDefinition.Core
 
         // Whether the GPU profiler switch (-redefinitionGpuProfile) is on; the Atmospheres' CPU timing lines (ModuleCpuTiming) run only then.
         internal static Func<bool> GpuProfileOn = () => false;
-
-        // Puts a GPU profiler marker with that label into a command buffer; does nothing alone.
-        internal static Action<UnityEngine.Rendering.CommandBuffer, string> GpuMark = (buffer, label) => { };
     }
 }

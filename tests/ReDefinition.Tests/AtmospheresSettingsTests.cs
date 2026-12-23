@@ -104,7 +104,8 @@ namespace ReDefinition.Tests
             var keys = AtmospheresSettings.Definitions.Select(d => d.Key).ToList();
             CollectionAssert.AreEquivalent(constants, keys);
             Assert.AreEqual(keys.Count, new HashSet<string>(keys).Count, "no key twice");
-            Assert.IsTrue(keys.Count >= 80, "keys: " + keys.Count);
+            // the exact number: a setting that comes or goes is meant to change this line
+            Assert.AreEqual(98, keys.Count);
             foreach (string key in keys) Assert.IsTrue(Regex.IsMatch(key, "^[a-z][a-zA-Z0-9]*$"), key + " is lowerCamelCase");
         }
 
@@ -146,7 +147,7 @@ namespace ReDefinition.Tests
             Assert.AreEqual("0.25", written["coverStrength"], "the setting beside them is read");
         }
 
-        // The settings of the old cloud layers and of the storm slab, removed with them on 2026-12-23. ownClouds was one of their group and stays: it switches our clouds.
+        // The settings of the old cloud layers and of the storm slab, removed with them on 2026-12-23, and the lightning's flash inside those clouds. ownClouds was one of their group and stays: it switches our clouds.
         private static readonly string[] OldCloudLines =
         {
             "layerCap = 2", "layerStepQuality = High", "layerStepGrowth = 3", "cloudNoise = False", "cloudNoiseUntile = False", "cloudNoiseCurl = False", "cloudNoiseTier = High",
@@ -155,7 +156,7 @@ namespace ReDefinition.Tests
             "cloudResolution = 4", "cloudRotation = False", "sceneWhiteBalance = 1", "cloudSkipEmpty = True", "cloudLayerCapDistance = 50", "rtOwnClouds = False", "rtOwnCloudsLayerCap = 1",
             "cloudShortSunMarch = True", "cloudSunWhiteBalance = True", "cloudAerialPerspective = True", "cloudFarShapeMean = True", "spaceAirLevel = 0.3", "cloudFarMinSamples = 8",
             "cloudFarPolicy = True", "cloudFarMapFade = True", "cloudBaseVariation = False", "cloudBasePhysics = False", "cloudTopFromUpdraft = False", "baseRagged = False",
-            "volumeResolution = 0.5", "volumeSteps = 16", "volumeCompose = PostUpscale"
+            "volumeResolution = 0.5", "volumeSteps = 16", "volumeCompose = PostUpscale", "lightningCloudFlash = False"
         };
 
         // A player's file from before (every remaining setting moved off its default, the removed ones between them) loads, loses none of the remaining values, and is written
@@ -163,7 +164,7 @@ namespace ReDefinition.Tests
         [TestMethod]
         public void AFileWithEverySettingOfTheOldCloudsLoadsAndLosesNoOtherValue()
         {
-            Assert.AreEqual(40 + 3, OldCloudLines.Length);
+            Assert.AreEqual(40 + 3 + 1, OldCloudLines.Length);
             var removed = OldCloudLines.Select(l => l.Substring(0, l.IndexOf(' '))).ToList();
             foreach (string key in removed) Assert.IsNull(AtmospheresSettings.Definition(key), key);
             var lines = new List<string>();

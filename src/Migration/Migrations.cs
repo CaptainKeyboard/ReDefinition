@@ -48,12 +48,12 @@ namespace ReDefinition.Migration
             // player's own "off", who switches it off again in the settings.
             new ChangedDefaultInModFiles("scatterer-cloud-light-shafts-on", "scatterer.useRaymarchedCloudGodrays", "False", "True",
                 "Light shafts through clouds are on now, as Volumetric Clouds ships them. Switch them off again under Scatterer if you had chosen that."),
-            // Scatterer's screen-space reflections on the ocean were off in the Low and Medium profiles; they are on in every profile now (owner 2026-11-26):
-            // the sea mirrors the own clouds through them (OwnCloudSeaMirror). At Low Deferred's own reflections are off and Scatterer registers the ocean only
-            // with them, so the switch does nothing there; Low takes True as well so that the step's True matches every profile (no "Custom" after it, the
+            // Scatterer's screen-space reflections on the ocean were off in the Low and Medium profiles; they are on in every profile now (owner 2026-11-26).
+            // They mirror what stands on the screen with a depth: craft and coast. The own clouds came into them through a mirror of the old cloud
+            // layers, which is gone. At Low Deferred's own reflections are off and Scatterer registers the ocean only with them, so the switch does nothing there; Low takes True as well so that the step's True matches every profile (no "Custom" after it, the
             // code check 324). Scatterer keeps the value in its own config; where it holds the old False it takes True.
             new ChangedDefaultInModFiles("scatterer-ocean-ssr-medium", "scatterer.oceanScreenSpaceReflections", "False", "True",
-                "Screen-space reflections on the ocean are on now: the sea mirrors the clouds through them. Switch them off again under Scatterer if you had chosen that."),
+                "Screen-space reflections on the ocean are on now: the sea mirrors craft and coast through them. Switch them off again under Scatterer if you had chosen that."),
             // unreleased-bundled-end
         };
 

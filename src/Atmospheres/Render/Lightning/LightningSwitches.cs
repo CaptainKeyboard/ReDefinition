@@ -16,8 +16,8 @@ namespace ReDefinition.Atmospheres
         internal static int MaxBumpsPerSecond = MaxBumpsPerSecondDefault;
         // The brightness of the bolts and of the light 0 to 1 (a calmer setting for a player who finds the flashes too hard).
         internal static float Brightness = 1f;
-        // The bolt drawn as a mesh, the light on the terrain and the vessels, the cloud flash, the thunder.
-        internal static bool Bolts = true, TerrainLight = true, CloudFlash = true, Thunder = true;
+        // The bolt drawn as a mesh, the light on the terrain and the vessels, the thunder.
+        internal static bool Bolts = true, TerrainLight = true, Thunder = true;
         // The thunder's numbers: the realistic delay switch, the speed of sound and the volume.
         internal static readonly ThunderSettings ThunderSettings = new ThunderSettings();
         // The flashes within this distance in m get a bolt; the farther ones light the clouds only.
@@ -40,7 +40,6 @@ namespace ReDefinition.Atmospheres
             Brightness = (float)System.Math.Max(0.0, System.Math.Min(1.0, v(AtmospheresSettings.Keys.LightningBrightness)));
             Bolts = v(AtmospheresSettings.Keys.LightningBolts) != 0.0;
             TerrainLight = v(AtmospheresSettings.Keys.LightningTerrainLight) != 0.0;
-            CloudFlash = v(AtmospheresSettings.Keys.LightningCloudFlash) != 0.0;
             Thunder = v(AtmospheresSettings.Keys.LightningThunder) != 0.0;
             ThunderSettings.RealisticDelay = v(AtmospheresSettings.Keys.LightningRealisticDelay) != 0.0;
         }
@@ -51,7 +50,7 @@ namespace ReDefinition.Atmospheres
             Enabled = EnabledDefault;
             MaxBumpsPerSecond = MaxBumpsPerSecondDefault;
             Brightness = 1f;
-            Bolts = TerrainLight = CloudFlash = Thunder = true;
+            Bolts = TerrainLight = Thunder = true;
             ThunderSettings.RealisticDelay = true;
             ThunderSettings.SpeedOfSoundMs = 343.2;
             ThunderSettings.Volume = 1f;

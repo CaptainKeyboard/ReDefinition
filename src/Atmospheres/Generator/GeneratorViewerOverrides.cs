@@ -6,7 +6,8 @@ using AtmoSim.Core;
 
 namespace ReDefinition.Atmospheres
 {
-    // The generator levers the cloud viewer sets for a test (cell instability, updraft scale and the like): fields of the generator's parameter set by name, applied after the body's
+    // NO WRITER SINCE THE CLOUD VIEWER WENT (its last commit 843f4330): the set stays empty and changes nothing; it goes with this generator.
+    // The generator levers the cloud viewer set for a test (cell instability, updraft scale and the like): fields of the generator's parameter set by name, applied after the body's
     // own LEVERS node whenever a state is built (GeneratorBodies.Build). They act only on the next build of a state, which the viewer asks for with its Rebuild Weather button
     // (WeatherRebuild); they are never written to a file, and the viewer clears them when it closes. Empty, they change nothing.
     internal static class GeneratorViewerOverrides

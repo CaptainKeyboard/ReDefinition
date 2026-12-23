@@ -15,7 +15,7 @@ namespace ReDefinition.Tests.Atmospheres.T07
         private static readonly string[] EffectKeys =
         {
             "wetSurfaces", "windowDroplets", "lightning", "lightningMaxPerSecond", "lightningBrightness", "lightningBolts", "lightningTerrainLight",
-            "lightningCloudFlash", "lightningThunder", "lightningRealisticDelay"
+            "lightningThunder", "lightningRealisticDelay"
         };
 
         private static Func<string, double> Defaults(params object[] pairs)
@@ -77,7 +77,6 @@ namespace ReDefinition.Tests.Atmospheres.T07
             Assert.IsFalse(LightningSwitches.Thunder);
             Assert.IsFalse(LightningSwitches.ThunderSettings.RealisticDelay);
             Assert.IsTrue(LightningSwitches.TerrainLight);
-            Assert.IsTrue(LightningSwitches.CloudFlash);
 
             LightningSwitches.Reset();
             LightningSwitches.Manual = true;

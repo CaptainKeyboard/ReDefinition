@@ -269,7 +269,7 @@ namespace ReDefinition.Atmospheres
                 SettingDef.Int("genSeed", 1, int.MinValue, int.MaxValue, S, "Weather Seed", SIM),
 
                 // Volume
-                SettingDef.Bool("volumePass", true, V, "Volumetric Clouds And Praecipitatios", MASTER, RV),
+                SettingDef.Bool("volumePass", true, V, "Rain Shafts", MASTER, RV),
 
                 // Precipitation and look
                 SettingDef.Float("precipDensity", 1.0, 0.0, 2.0, P, "Precipitation Density", MASTER, RP),

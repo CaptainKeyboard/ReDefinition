@@ -43,12 +43,11 @@ namespace ReDefinition.Atmospheres
                 { "ownClouds", "Draws the clouds with the mod's own volumetric cloud field, one planet-wide field seen from the ground, from inside and from above. It runs where Cloud Source is ReDefinition, or where EVE cannot render." },
                 { "wetSurfaces", "Darkens and glosses the ground, the scenery and the vessels while it rains and after, and lets them dry. It writes into the deferred lighting, which costs a little on every lit surface." },
                 { "windowDroplets", "Lets rain drops run down the camera glass in rain, with trails and a view bent by each drop. Needs the deferred rendering path." },
-                { "lightning", "Lets storms flash: a bolt, light on the ground and the vessels, a flash in the clouds and thunder after the flash." },
+                { "lightning", "Lets storms flash: a bolt, light on the ground and the vessels, and thunder after the flash." },
                 { "lightningMaxPerSecond", "The most strokes that may begin in any one second, from 1 to 3. 3 is the usual safety limit for flashing images; lower is calmer." },
                 { "lightningBrightness", "The brightness of the bolts and the light of a flash from 0 to 1. Lower is calmer for eyes that find the flashes too hard." },
                 { "lightningBolts", "Draws the bolt itself for the flashes within 60 km." },
                 { "lightningTerrainLight", "Lights the ground and the vessels near a flash with a short light." },
-                { "lightningCloudFlash", "Lights the clouds from inside when a flash strikes." },
                 { "lightningThunder", "Plays thunder after a flash, from a synthesis, no sound file is used." },
                 { "lightningRealisticDelay", "Delays the thunder by the time sound needs for the distance, about 3 seconds per kilometre. Off, the thunder follows the flash at once." },
 
@@ -73,7 +72,7 @@ namespace ReDefinition.Atmospheres
                 { "genSeed", "The number the weather grows from. The same number gives the same weather on the same day." },
 
                 // Volume
-                { "volumePass", "Draws the clouds and the praecipitatio of precipitation as a volume. Off, only the flat parts are drawn." },
+                { "volumePass", "Draws the shafts of rain and snow that hang under a storm, seen from afar, and lets the light of lamps show in the storm's haze. The clouds themselves are not switched here." },
 
                 // Precipitation
                 { "precipDensity", "How dense the falling precipitation is drawn: 0 none, 1 as simulated, 2 twice as dense." },
