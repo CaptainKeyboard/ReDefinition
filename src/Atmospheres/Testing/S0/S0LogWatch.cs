@@ -55,7 +55,7 @@ namespace ReDefinition.Atmospheres
                 if (line.IndexOf("game-state reset", host, StringComparison.Ordinal) >= 0) GameResetLines++;
                 if (line.IndexOf(" failed to start: ", host, StringComparison.Ordinal) >= 0 || line.IndexOf(" stopped: ", host, StringComparison.Ordinal) >= 0
                     || line.IndexOf(" not started: ", host, StringComparison.Ordinal) >= 0 || line.IndexOf("FAILED", host, StringComparison.Ordinal) >= 0
-                    || line.IndexOf("second try", host, StringComparison.Ordinal) >= 0)
+                    || line.IndexOf("second try", host, StringComparison.Ordinal) >= 0 || line.IndexOf("reader detached", host, StringComparison.Ordinal) >= 0)
                     Count(line, () => WeatherFailures++);
                 for (int i = 0; i < WeatherOrder.Length; i++)
                     if (seenAt[i] < 0 && line.IndexOf(WeatherOrder[i], host, StringComparison.Ordinal) >= 0) seenAt[i] = lines;

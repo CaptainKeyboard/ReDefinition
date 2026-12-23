@@ -45,12 +45,25 @@ namespace ReDefinition.Atmospheres.GameWeather
         public void Tick(float dt)
         {
             bool on = enabled;
-            Host.Tick(on ? look() : default(WeatherScene), on, lastFrameMs);
+            try
+            {
+                Host.Tick(on ? look() : default(WeatherScene), on, lastFrameMs);
+                lastError = "";
+            }
+            catch (Exception e)
+            {
+                // the registry counts it (ModuleRegistry.TickFailureLimit in a row switch the module off for the session: Shutdown)
+                lastError = "the weather module failed: " + e.GetType().Name + ": " + e.Message;
+                throw;
+            }
         }
+
+        // why the last tick failed ("": it did not), what the readers are told if the module ends on it
+        private string lastError = "";
 
         public void Shutdown()
         {
-            Host.SwitchOff();
+            Host.End(lastError);
         }
 
         private static double LastFrameMs()

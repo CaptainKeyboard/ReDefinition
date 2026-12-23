@@ -13,7 +13,7 @@ namespace ReDefinition.Atmospheres.GameWeather
 {
     // WHAT A READER OF THE WEATHER ANNOUNCES (the host of a cloud renderer; WeatherHost.Attach). A reader never starts, steps, stops or
     // releases the weather: it reads the keyframes (WeatherHost.TryBracket / Holds), makes its picture of them and says here what it needs.
-    // Its own exceptions stay its own (a throw here would count as the weather module's failure).
+    // A reader that throws in one of these calls is detached (Detached, a line in the log); the weather and the other readers go on.
     internal interface IWeatherReader
     {
         // false: switched off or failed. It then asks for nothing: no start reserve, no hold, no stand-in
@@ -42,9 +42,14 @@ namespace ReDefinition.Atmospheres.GameWeather
         // the keyframes are being rebuilt under the same UTs (forced: the test DLL's overcast force was set or removed)
         void KeyframesRebuilt(bool forced);
 
-        // the generator is about to be released: nothing of its buffers may be read any more. why: WeatherHost.Failure when an exception
-        // ended it (the second try: WeatherHost.TryAgain), else "" (another body, the weather switched off)
+        // the generator was released: nothing of its buffers may be read any more (nothing is drawn between the release and this call). why:
+        // WeatherHost.Failure when an exception ended it (the second try: WeatherHost.TryAgain), else "" (another body, the weather
+        // switched off)
         void SourceEnds(string why);
+
+        // the weather does not know this reader any more: it threw, or the weather's module has ended for this session (why). Nothing of this
+        // interface is called again; the reader ends its picture
+        void Detached(string why);
 
         // the force of the test DLL's overcast request over what the reader draws (not yet solved); null: not known yet, ask again
         I11Force OvercastDeck();
@@ -87,24 +92,131 @@ namespace ReDefinition.Atmospheres.GameWeather
     {
         // ---------------------------------------------------------------- the readers
 
-        private readonly List<IWeatherReader> readers = new List<IWeatherReader>();
+        private readonly List<GuardedReader> readers = new List<GuardedReader>();
 
         internal void Attach(IWeatherReader reader)
         {
             if (reader == null) throw new ArgumentNullException("reader");
-            if (!readers.Contains(reader)) readers.Add(reader);
+            foreach (GuardedReader r in readers)
+                if (!r.Dead && ReferenceEquals(r.Reader, reader)) return;
+            readers.Add(new GuardedReader(reader));
         }
 
         // the reader is gone; the weather runs on
         internal void Detach(IWeatherReader reader)
         {
-            readers.Remove(reader);
+            foreach (GuardedReader r in readers)
+                if (ReferenceEquals(r.Reader, reader)) r.Forget();
+        }
+
+        // the readers that threw or left go from the list (at a tick's begin, so never inside a loop over it)
+        private void DropDeadReaders()
+        {
+            for (int i = readers.Count - 1; i >= 0; i--)
+                if (readers[i].Dead) readers.RemoveAt(i);
+        }
+
+        // One reader behind its own guard: the first call that throws detaches it (a line in the log, Detached with the reason), and from then on it
+        // answers as one that reads nothing. No throw of a reader reaches the weather.
+        private sealed class GuardedReader
+        {
+            internal readonly IWeatherReader Reader;
+            internal bool Dead { get; private set; }
+
+            internal GuardedReader(IWeatherReader reader) { Reader = reader; }
+
+            private void Drop(string call, Exception e)
+            {
+                Dead = true;
+                string why = "a call of the weather failed in " + Reader.GetType().Name + "." + call + ": " + e.GetType().Name + ": " + e.Message;
+                AtmospheresLog.Say("weather host: reader detached, " + why);
+                End(why);
+            }
+
+            // it left by itself
+            internal void Forget() { Dead = true; }
+
+            // the last call a reader gets
+            internal void End(string why)
+            {
+                Dead = true;
+                try
+                {
+                    Reader.Detached(why);
+                }
+                catch (Exception e)
+                {
+                    AtmospheresLog.Say("weather host: " + Reader.GetType().Name + " failed in Detached too: " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+
+            private bool Ask(string call, Func<IWeatherReader, bool> question, bool ifDead)
+            {
+                if (Dead) return ifDead;
+                try
+                {
+                    return question(Reader);
+                }
+                catch (Exception e)
+                {
+                    Drop(call, e);
+                    return ifDead;
+                }
+            }
+
+            private void Tell(string call, Action<IWeatherReader> told)
+            {
+                if (Dead) return;
+                try
+                {
+                    told(Reader);
+                }
+                catch (Exception e)
+                {
+                    Drop(call, e);
+                }
+            }
+
+            // the questions of every tick without a capture (no allocation per frame)
+            internal bool Reads { get { return Ask("Reads", r => r.Reads, false); } }
+            internal bool HoldsWeather { get { return Ask("HoldsWeather", r => r.HoldsWeather, false); } }
+            internal bool StartsDone { get { return Ask("StartsDone", r => r.StartsDone, true); } }
+            internal bool HasFront { get { return Ask("HasFront", r => r.HasFront, true); } }
+            internal bool WantsNextAtOnce { get { return Ask("WantsNextAtOnce", r => r.WantsNextAtOnce, false); } }
+            internal bool ShowsWarpTier { get { return Ask("ShowsWarpTier", r => r.ShowsWarpTier, false); } }
+            internal void Prepare() { Tell("Prepare", r => r.Prepare()); }
+            internal void RunStarts() { Tell("RunStarts", r => r.RunStarts()); }
+
+            internal double ReserveMs(BackgroundGpuPot pot)
+            {
+                if (Dead) return 0.0;
+                try
+                {
+                    return Reader.ReserveMs(pot);
+                }
+                catch (Exception e)
+                {
+                    Drop("ReserveMs", e);
+                    return 0.0;
+                }
+            }
+
+            internal bool LeavesBody(CelestialBody next) { return Ask("LeavesBody", r => r.LeavesBody(next), true); }
+            internal void KeyframesRebuilt(bool forced) { Tell("KeyframesRebuilt", r => r.KeyframesRebuilt(forced)); }
+            internal void SourceEnds(string why) { Tell("SourceEnds", r => r.SourceEnds(why)); }
+
+            internal I11Force OvercastDeck()
+            {
+                I11Force force = null;
+                Tell("OvercastDeck", r => force = r.OvercastDeck());
+                return force;
+            }
         }
 
         // a reader's own starts still take the headroom alone (IWeatherReader.HoldsWeather)
         private bool Held()
         {
-            foreach (IWeatherReader r in readers)
+            foreach (GuardedReader r in readers)
                 if (r.Reads && r.HoldsWeather) return true;
             return false;
         }
@@ -121,6 +233,7 @@ namespace ReDefinition.Atmospheres.GameWeather
         // frame that just ended, asked only while it is on
         internal void Tick(WeatherScene scene, bool wanted, Func<double> lastFrameMs)
         {
+            DropDeadReaders();
             CloseFrame();
             startRanThisTick = false;
             OwnMsLast = StepMsLast = 0.0;
@@ -148,7 +261,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             if (State != BodyState.Ready || Held() || (TimeService.Running && TimeService.Current.MenuClock)) return;
             // D-GF-49 (rev 4 B5 priority 1): what the readers need is booked off B before the generator and the tier see it
             double reserve = 0.0;
-            foreach (IWeatherReader r in readers)
+            foreach (GuardedReader r in readers)
                 if (r.Reads) reserve += r.ReserveMs(pot);
             if (reserve > 0.0) pot.SetReserve(reserve);
             Pot = pot;
@@ -187,19 +300,31 @@ namespace ReDefinition.Atmospheres.GameWeather
         private bool AllStartsDone()
         {
             if (State != BodyState.Ready || Starting || !(Runs || generatorTried)) return false;
-            foreach (IWeatherReader r in readers)
+            foreach (GuardedReader r in readers)
                 if (r.Reads && !r.StartsDone) return false;
             return true;
         }
 
-        // the weather off (the test DLL's switch; the module's end): everything of it released, the body's inputs kept
-        internal void SwitchOff()
+        // the weather off (the test DLL's switch): everything of it released, the body's inputs and a failure's reason kept
+        private void SwitchOff()
         {
             on = false;
             CapWorkers(false);
-            Release("off");
             // D-GF-64 (4): switched on again the start is no rebind (no floor)
             RebindFloor.Abandon();
+            Release("off");
+        }
+
+        // The module's end (WeatherModule.Shutdown): off, and every reader is let go with the reason. why: the exception the registry switched the
+        // module off for, "" at the game's end. A module the registry switched off stays off for the session
+        internal void End(string why)
+        {
+            if (why.Length > 0) Fail(why);
+            SwitchOff();
+            string reason = Failure.Length > 0 ? Failure : "the weather ended";
+            foreach (GuardedReader r in readers)
+                if (!r.Dead) r.End(reason);
+            readers.Clear();
         }
 
         // ---------------------------------------------------------------- the body
@@ -223,7 +348,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             if (home != null && S0BodyBinding.Next(s.Active != null, home, s.Active, air, false) == S0BodyBinding.Step.Rebind)
             {
                 bool leaves = true;
-                foreach (IWeatherReader r in readers) leaves &= r.LeavesBody(s.Active);
+                foreach (GuardedReader r in readers) leaves &= r.LeavesBody(s.Active);
                 if (S0BodyBinding.Next(true, home, s.Active, air, !leaves) == S0BodyBinding.Step.Wait)
                 {
                     Note = "going to " + s.Active.bodyName + " once a reader's running build of " + home.bodyName + " ends";
@@ -260,6 +385,8 @@ namespace ReDefinition.Atmospheres.GameWeather
         private void Rebind(CelestialBody next)
         {
             AtmospheresLog.Say("weather host: the active body is " + next.bodyName + " (bound: " + home.bodyName + "): rebinding (GF5)");
+            // the readers are told of another body, not of an old failure on this one
+            Failure = "";
             Release("off (rebinding to " + next.bodyName + ")");
             DropBody();
             nextBody = next;
@@ -358,7 +485,7 @@ namespace ReDefinition.Atmospheres.GameWeather
                 t != null && t.Stage == TerrainRasterModule.Stage.Failed);
             if (gate == TerrainGateState.Fail)
             {
-                FailBody(home.bodyName + "'s terrain raster failed (" + t.Note + "): no weather (D10 gate)");
+                FailBody(home.bodyName + "'s terrain raster failed (" + t.Note + "): no weather there until the game restarts (D10 gate)");
                 return;
             }
             if (gate == TerrainGateState.Wait)
@@ -377,7 +504,9 @@ namespace ReDefinition.Atmospheres.GameWeather
         // C4 WHY NO WEATHER RUNS after an exception ("" while nothing failed): the body's inputs, the generator's start or one of its steps. A
         // reader gets it with SourceEnds and may read it at any time. THE SECOND TRY is defined: the next body taken (a rebind) starts anew
         // as ever, and on the same body the next game-state reset (a save loaded, a quickload, a revert) tries once more (TryAgain). Nothing
-        // is tried in between: a fault that repeats would cost a start's work every frame.
+        // is tried in between: a fault that repeats would cost a start's work every frame. A failed terrain raster is the exception: its module does
+        // not sample it again before the game restarts (TerrainRasterModule), so the second try of that body ends at the same line.
+        // The reason stands until a start succeeds or another try begins; a release alone does not clear it.
         internal string Failure { get; private set; } = "";
         // the second tries since the game started
         internal static int SecondTries { get; private set; }
@@ -506,6 +635,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             // G6: the rate classes on this body's lattice
             TimeService.SetLattice(generatorBody.Lattice);
             GeneratorStarts++;
+            Failure = "";
             SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
         }
 
@@ -734,7 +864,7 @@ namespace ReDefinition.Atmospheres.GameWeather
         {
             if (generator == null) return false;
             bool brackets = BracketsAt(t.WeatherUt);
-            foreach (IWeatherReader r in readers)
+            foreach (GuardedReader r in readers)
                 if (r.Reads && LoadPath.StandIn(brackets, r.HasFront, r.WantsNextAtOnce, r.ShowsWarpTier)) return true;
             return false;
         }
@@ -969,38 +1099,51 @@ namespace ReDefinition.Atmospheres.GameWeather
 
         // ---------------------------------------------------------------- the end
 
-        // the generator and the warp tier released with their starts; the readers are told first
+        // The generator and the warp tier released with their starts, the rate classes back on the reference lattice; the readers are told after it,
+        // in the same call (no frame is drawn between), so that nothing a reader or a release does wrong keeps the rest from being released
         private void Stop()
         {
-            for (int i = 0; i < readers.Count; i++) readers[i].SourceEnds(Failure);
-            // GF-BIND: a generator start in progress is released with what its steps made
-            DropPendingGenerator();
-            if (warpTier != null)
-            {
-                warpTier.Dispose();
-                SayWarpTier("off");
-            }
+            WarpTierHost tier = warpTier;
+            GeneratorI1Host gen = generator;
             warpTier = null;
-            // A3 H1: a tier start in progress is released with what its steps made
-            DropPendingWarpTier();
-            warpTierFailed = false;
-            StandInWanted = false;
-            if (generator != null) generator.Dispose();
             generator = null;
             generatorBody = null;
+            warpTierFailed = false;
+            StandInWanted = false;
             TimeService.SetLattice(null);
             // the forced deck goes with the generator (a solve still running is dropped; the request stays the probe's)
             overcastSolve = null;
             overcastFailed = false;
+            // GF-BIND / A3 H1: a start in progress is released with what its steps made
+            DropPendingGenerator();
+            DropPendingWarpTier();
+            if (tier != null)
+            {
+                LetGo("the warp tier", tier.Dispose);
+                SayWarpTier("off");
+            }
+            if (gen != null) LetGo("the generator", gen.Dispose);
             if (OvercastApplied) SayOvercast("off (the generator was released)");
             OvercastApplied = false;
+            for (int i = 0; i < readers.Count; i++) readers[i].SourceEnds(Failure);
+        }
+
+        private static void LetGo(string what, Action release)
+        {
+            try
+            {
+                release();
+            }
+            catch (Exception e)
+            {
+                AtmospheresLog.Say("weather host: " + what + "'s release failed: " + e.GetType().Name + ": " + e.Message);
+            }
         }
 
         // Stop, and the next Step starts the generator anew (the weather off, a rebind); why: the status line of a running generator
         private void Release(string why)
         {
             if (generator != null) SayGenerator(why);
-            Failure = "";
             Stop();
             generatorTried = false;
             generatorPrep = null;
@@ -1074,7 +1217,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             }
             if (overcastFailed || generatorBody == null) return;
             I11Force force = null;
-            foreach (IWeatherReader r in readers)
+            foreach (GuardedReader r in readers)
                 if (r.Reads && (force = r.OvercastDeck()) != null) break;
             if (force == null) return;
             SkeletonBody body = generatorBody;
@@ -1100,7 +1243,7 @@ namespace ReDefinition.Atmospheres.GameWeather
                 warpTier.Gpu.Forces = forces;
                 warpTier.Reset();
             }
-            foreach (IWeatherReader r in readers) r.KeyframesRebuilt(true);
+            foreach (GuardedReader r in readers) r.KeyframesRebuilt(true);
         }
 
         private static void SayOvercast(string status)
@@ -1120,7 +1263,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             ColdRestartWanted = false;
             generator.Reset();
             if (warpTier != null) warpTier.Reset();
-            foreach (IWeatherReader r in readers) r.KeyframesRebuilt(false);
+            foreach (GuardedReader r in readers) r.KeyframesRebuilt(false);
             ColdRestarts++;
             AtmospheresLog.Say("weather host: cold restart (test switch): the generator's keyframes and the tier's states dropped");
         }

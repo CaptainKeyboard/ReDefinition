@@ -36,6 +36,8 @@ namespace ReDefinition.Tests.Atmospheres.GameWeather
             public bool ShowsWarpTier { get { return false; } }
             public void KeyframesRebuilt(bool forced) { }
             public void SourceEnds(string why) { Ends.Add(why); }
+            internal string LetGo;
+            public void Detached(string why) { LetGo = why; }
             public I11Force OvercastDeck() { return null; }
         }
 
@@ -261,6 +263,120 @@ namespace ReDefinition.Tests.Atmospheres.GameWeather
             a.On = true;
             host.Detach(a);
             Assert.IsFalse((bool)held.Invoke(host, null));
+        }
+
+        // a reader that throws in every call (an interface implemented by throws; Detached counts)
+        private sealed class Broken : IWeatherReader
+        {
+            internal string LetGo;
+            internal int Asked;
+            private Exception No { get { Asked++; return new InvalidOperationException("broken reader"); } }
+            public bool Reads { get { throw No; } }
+            public bool HoldsWeather { get { throw No; } }
+            public bool StartsDone { get { throw No; } }
+            public bool LeavesBody(CelestialBody next) { throw No; }
+            public void Prepare() { throw No; }
+            public double ReserveMs(BackgroundGpuPot pot) { throw No; }
+            public void RunStarts() { throw No; }
+            public bool HasFront { get { throw No; } }
+            public bool WantsNextAtOnce { get { throw No; } }
+            public bool ShowsWarpTier { get { throw No; } }
+            public void KeyframesRebuilt(bool forced) { throw No; }
+            public void SourceEnds(string why) { throw No; }
+            public void Detached(string why) { LetGo = why; throw No; }
+            public I11Force OvercastDeck() { throw No; }
+        }
+
+        [TestMethod]
+        public void AReaderThatThrowsIsDetachedAndTheOthersGoOn()
+        {
+            var host = new WeatherHost();
+            var broken = new Broken();
+            var good = new Reader();
+            host.Attach(broken);
+            host.Attach(good);
+            for (int i = 0; i < 3; i++) host.Tick(Ksc(), true, () => 16.0);
+            Assert.AreEqual(3, good.Prepared, "the weather and the other reader go on");
+            Assert.AreEqual(2, broken.Asked, "the failing call and Detached, then never again");
+            StringAssert.Contains(broken.LetGo, "Broken.Prepare");
+            StringAssert.Contains(broken.LetGo, "broken reader");
+            Assert.IsTrue(lines.Exists(l => l.Contains("reader detached") && l.Contains("Broken.Prepare")), "named in the log");
+            Assert.IsNull(good.LetGo);
+        }
+
+        [TestMethod]
+        public void TheWeatherIsReleasedBeforeTheReadersAreToldAndWhateverTheyDo()
+        {
+            var host = new WeatherHost();
+            var broken = new Broken();
+            host.Attach(broken);
+            var good = new Reader();
+            host.Attach(good);
+            var lattice = new WeatherLattice(0.5 * WeatherLattice.Reference.KeyframeSeconds);
+            TimeService.SetLattice(lattice);
+            Set(null, typeof(WeatherHost), "StandInWanted", true);
+            typeof(WeatherHost).GetMethod("Fail", Any).Invoke(host, new object[] { "why it ended" });
+            typeof(WeatherHost).GetMethod("Release", Any).Invoke(host, new object[] { "off" });
+            Assert.AreSame(WeatherLattice.Reference, core.Lattice, "released although the first reader throws");
+            Assert.IsFalse(WeatherHost.StandInWanted);
+            Assert.IsNotNull(broken.LetGo);
+            CollectionAssert.AreEqual(new[] { "why it ended" }, good.Ends, "the reason survives the release");
+            Assert.AreEqual("why it ended", host.Failure);
+            // the order: the lattice is already the reference one when a reader hears of it
+            TimeService.SetLattice(lattice);
+            WeatherLattice seen = null;
+            var late = new Late { Told = () => seen = core.Lattice };
+            host.Attach(late);
+            typeof(WeatherHost).GetMethod("Stop", Any).Invoke(host, null);
+            Assert.AreSame(WeatherLattice.Reference, seen);
+        }
+
+        private sealed class Late : IWeatherReader
+        {
+            internal Action Told;
+            public bool Reads { get { return true; } }
+            public bool HoldsWeather { get { return false; } }
+            public bool StartsDone { get { return true; } }
+            public bool LeavesBody(CelestialBody next) { return true; }
+            public void Prepare() { }
+            public double ReserveMs(BackgroundGpuPot pot) { return 0.0; }
+            public void RunStarts() { }
+            public bool HasFront { get { return true; } }
+            public bool WantsNextAtOnce { get { return false; } }
+            public bool ShowsWarpTier { get { return false; } }
+            public void KeyframesRebuilt(bool forced) { }
+            public void SourceEnds(string why) { Told(); }
+            public void Detached(string why) { }
+            public I11Force OvercastDeck() { return null; }
+        }
+
+        // five failed ticks in a row: the registry switches the module off for the session; its readers are let go with the reason and the
+        // field ends (it is not left hooked in a frozen phase)
+        [TestMethod]
+        public void AWeatherModuleTheRegistrySwitchesOffLetsItsReadersGoAndTheFieldEnds()
+        {
+            var reader = new Reader();
+            WeatherModule.Host.Attach(reader);
+            Func<WeatherScene> look = () => { throw new InvalidOperationException("no scene"); };
+            var failing = new WeatherModule(look, () => 16.0);
+            var registry = new ModuleRegistry(s => { });
+            registry.Add(failing, 959);
+            S0FieldHost.Enabled = true;
+            Set(null, typeof(S0FieldHost), "Running", true);
+            for (int i = 0; i < ModuleRegistry.TickFailureLimit; i++)
+            {
+                Assert.IsNull(reader.LetGo, "still counted, tick " + i);
+                registry.Tick(i, 0.016f);
+            }
+            Assert.AreEqual(ModuleState.Failed, registry.StateOf(failing));
+            StringAssert.Contains(reader.LetGo, "no scene");
+            CollectionAssert.AreEqual(new[] { "the weather module failed: InvalidOperationException: no scene" }, reader.Ends);
+            StringAssert.Contains(WeatherModule.Host.Failure, "no scene");
+            StringAssert.StartsWith(S0FieldHost.Status, "FAILED: the weather let the field go");
+            Assert.IsFalse(S0FieldHost.Running);
+            clouds.Tick(0.016f);
+            Assert.IsFalse(S0FieldHost.Running || S0FieldHost.BufferAttached);
+            Assert.AreEqual(0, S0FieldHost.LastPasses.Length);
         }
 
         // --- C4: after an exception -------------------------------------------------------------------------------------------------------------

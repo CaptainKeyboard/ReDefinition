@@ -200,6 +200,16 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             LeaveSource();
         }
 
+        // the weather does not serve this host any more (its own throw, or the weather module's end): the field ends as after any failure of
+        // its own - nothing hooked, nothing on the GPU, no pass list of an old frame
+        void IWeatherReader.Detached(string why)
+        {
+            Running = false;
+            LastPasses = new string[0];
+            Fail("the weather let the field go: " + why);
+            BufferAttached = false;
+        }
+
         // nothing of the weather's buffers is read any more
         private void LeaveSource()
         {
