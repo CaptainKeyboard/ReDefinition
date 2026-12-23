@@ -1,4 +1,4 @@
-namespace ReDefinition.Atmospheres.DensityField.Host
+namespace ReDefinition.Atmospheres.GameWeather
 {
     // D-GF-105 THE LOAD PATH (OWNER "Vorab rechnen + einblenden"; .local/work/s0/global-feed/LOAD-PATH-DESIGN.md). Engine-free: the field
     // host (S0FieldHost) asks it which scene does what and when the coarse stand-in is wanted.

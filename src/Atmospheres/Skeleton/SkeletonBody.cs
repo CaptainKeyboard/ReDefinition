@@ -145,7 +145,7 @@ namespace ReDefinition.Atmospheres.Skeleton
 
         // THE EAST-BASIN SEA-SURFACE TEMPERATURE ANOMALY (GEN-1 item 3; GENERATOR-DESIGN rev 3 5.3 medium, checks F12 / R8): per grid-L0
         // texel (L0Cube order, K; 0 on land and outside the band; null without a raster), built here at construction (the game builds the
-        // body on a pool thread, S0FieldHost.PrepareGenerator). The cold coastal upwelling seas west of the continents in the subtropics:
+        // body on a pool thread, WeatherHost.PrepareGenerator). The cold coastal upwelling seas west of the continents in the subtropics:
         // dSST = -DsstAmpK exp(-d_E / DsstOffDeg) g(|lat|), d_E the distance (longitude degrees) east along the parallel to the next land,
         // 0 where no land lies within DsstSpanDeg. g is a smooth band tied to the body's own subtropical-high latitude phi_H
         // (Belts.HighLatitude at declination 0, D-P21D-6 / D-BODY-1): 0 at phi_H - DsstLoDeg, 1 at phi_H - DsstPeakDeg, 0 at phi_H +

@@ -1,0 +1,1005 @@
+using System;
+using System.IO;
+using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.Moisture;
+using ReDefinition.Atmospheres.Regime;
+using ReDefinition.Atmospheres.Skeleton;
+using ReDefinition.Atmospheres.TimeBase;
+using ReDefinition.Atmospheres.WeatherState;
+using UnityEngine;
+
+namespace ReDefinition.Atmospheres.GameWeather
+{
+    // WHAT THE WEATHER HOST ASKS OF WHOEVER DRAWS ITS WEATHER (the host of a cloud renderer). It shows weather it made from the generator's
+    // keyframes; the weather host never touches that picture itself.
+    internal interface IWeatherReader
+    {
+        // a finished picture of the weather is shown; the next one is wanted at once (none yet, a cut or a force is pending); the shown one
+        // was made from the warp tier's states (LoadPath.StandIn)
+        bool HasFront { get; }
+        bool WantsNextAtOnce { get; }
+        bool ShowsWarpTier { get; }
+
+        // the keyframes are being rebuilt under the same UTs (forced: the test DLL's overcast force was set or removed)
+        void KeyframesRebuilt(bool forced);
+
+        // the generator is about to be released: nothing of its buffers may be read any more
+        void SourceEnds();
+
+        // the force of the test DLL's overcast request over what the reader draws (not yet solved); null: not known yet, ask again
+        I11Force OvercastDeck();
+    }
+
+    // The two keyframes around a UT: their packed I1 buffers on a cube of side N, the slots they stand in and their UTs. WarpTier: the warp
+    // tier's coarse states, else the full classes' keyframes.
+    internal struct WeatherBracket
+    {
+        internal ComputeBuffer A, B;
+        internal int N, SlotA, SlotB;
+        internal double UtA, UtB;
+        internal bool WarpTier;
+    }
+
+    // THE WEATHER HOST: the game's weather without any cloud. Taken out of S0FieldHost (OLD-SYSTEMS: moved first, item 1), code and order of
+    // work unchanged; the dome field asks it, the new clouds will ask it the same way. It holds
+    //   the body      TakeBody / StepBody: the game's thermal code (daily-mean sea-level temperature per latitude), whether the generator
+    //                 accepts the body, the terrain raster's gate; State Ready gives Surface, Raster and RasterHash;
+    //   the generator its CPU part on a pool thread with the systems' mean from the store, its staged start, a step every tick (trace,
+    //                 diagnosis) and the warp tier (WarpTierHost) for class W and for the coarse stand-in;
+    //   the budget    the one background pot per frame, the start budget with the rebind's floor and a body's first load, the initial builds;
+    //   the reads     TryBracket (the keyframes around a UT) and Holds (whether they still stand).
+    // It is no module: the renderer's host drives it from its own tick, because the starts and the budget are shared by both. The order of a
+    // tick: BeginTick, StepBody while no body is ready, OpenProducers, the reader's own starts through RunStart / NoteStart, Step, the
+    // reader's own work booked in Budget, EndTick. The static members are the probe's rows and its test switches.
+    internal sealed class WeatherHost
+    {
+        private readonly IWeatherReader reader;
+
+        internal WeatherHost(IWeatherReader reader)
+        {
+            if (reader == null) throw new ArgumentNullException("reader");
+            this.reader = reader;
+        }
+
+        // ---------------------------------------------------------------- the body
+
+        internal enum BodyState { None, Thermal, Terrain, Ready, Refused, Failed }
+
+        internal BodyState State { get; private set; } = BodyState.None;
+        // why the body is waited for, refused or failed; "" while there is nothing to say
+        internal string Note { get; private set; } = "";
+        internal SurfaceTemperatureProfile Surface { get; private set; }
+        internal ulong RasterHash { get; private set; }
+
+        // the body's raster as TerrainRasterModule holds it (null: a body without a surface); not kept here
+        internal TerrainRaster Raster
+        {
+            get
+            {
+                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                return listed != null ? listed.Raster : null;
+            }
+        }
+
+        private CelestialBody home;
+        private ThermalProbe.Session thermal;
+
+        // the body whose weather is wanted: its thermal probe starts (a few ms per tick, StepBody)
+        internal void TakeBody(CelestialBody body)
+        {
+            home = body;
+            thermal = new ThermalProbe.Session(home, SurfaceTemperatureFill.DailyMeanLayout());
+            State = BodyState.Thermal;
+            Note = "";
+        }
+
+        // forgets the body's inputs (a rebind; the next TakeBody names the next one)
+        internal void DropBody()
+        {
+            thermal = null;
+            Surface = null;
+            State = BodyState.None;
+            Note = "";
+        }
+
+        // one tick of the body's inputs, until Ready, Refused or Failed
+        internal void StepBody()
+        {
+            Note = "";
+            if (State == BodyState.Thermal)
+            {
+                if (!thermal.Run(2.0)) return;
+                if (thermal.Result == null)
+                {
+                    State = BodyState.Failed;
+                    Note = "the thermal probe failed: " + thermal.Note;
+                    return;
+                }
+                Surface = SurfaceTemperatureFill.FromSamples(thermal.Result);
+                // GF5: a body other than the home body whose weather the generator refuses draws nothing (never the painted stub)
+                if (home != GameGlobals.HomeBody)
+                {
+                    string refused = WeatherRefusal();
+                    if (refused != null)
+                    {
+                        State = BodyState.Refused;
+                        Note = "no weather on " + home.bodyName + ": " + refused;
+                        return;
+                    }
+                }
+                State = BodyState.Terrain;
+                return;
+            }
+            if (State != BodyState.Terrain) return;
+            // S0 P11, D10 gate: no weather of the home body before its terrain raster (and h_eff) exists; its raster hash enters the
+            // definition hash and through it the tables' key (D-TABLES-1)
+            // D-MOD-1 G5: a body WITHOUT a surface has no raster and never gets one; "absent is valid" (P2-v4 C9), so the gate passes it
+            // without a raster (TerrainGate) instead of waiting forever (audit K13)
+            // GF5: the bound body's raster (TerrainRasterModule lists the home body and every body with a PQS and an atmosphere)
+            TerrainRasterModule.BodyRaster t = TerrainRasterModule.StateOf(home);
+            TerrainGateState gate = TerrainGate.Decide(SurfaceModels.For(home.hasSolidSurface, home.ocean), TerrainRasterModule.ReadyOf(home),
+                t != null && t.Stage == TerrainRasterModule.Stage.Failed);
+            if (gate == TerrainGateState.Fail)
+            {
+                State = BodyState.Failed;
+                Note = home.bodyName + "'s terrain raster failed (" + t.Note + "): no weather (D10 gate)";
+                return;
+            }
+            if (gate == TerrainGateState.Wait)
+            {
+                Note = "waiting for " + home.bodyName + "'s terrain raster (D10 gate; " + (t == null ? "not listed yet" : t.Stage + (t.Note.Length > 0 ? ": " + t.Note : "")) + ")";
+                return;
+            }
+            RasterHash = gate == TerrainGateState.GoWithoutSurface ? 0UL : t.RasterHash;
+            State = BodyState.Ready;
+        }
+
+        // the bound body's generator facts (D-MOD-1 G2; GF5: whichever body is bound)
+        private GeneratorFacts Facts()
+        {
+            return new GeneratorFacts
+            {
+                RadiusM = home.Radius, SiderealDayS = home.rotationPeriod, SurfacePressureKpa = home.atmospherePressureSeaLevel,
+                HasSolidSurface = home.hasSolidSurface, HasOcean = home.ocean, Surface = Surface,
+            };
+        }
+
+        // GF5: why the generator refuses the bound body's weather (BodyWeather's refusal or its GPU refusal), null when it accepts it
+        private string WeatherRefusal()
+        {
+            BodyWeather w = BodyWeather.Resolve(Facts());
+            return w.Refusal ?? w.GpuRefusal;
+        }
+
+        // ---------------------------------------------------------------- the generator (GeneratorI1Host)
+
+        // S0 P20b THE GENERATOR'S I1 ON THE GAME PATH (D-P20-1; GeneratorI1Host: keyframe plan + gridded RDF with the snapshot worker + the
+        // regime pass): started by the first Step, stepped every Step from I12 (TimeService), released by Stop. Its compute shaders come from
+        // the bundle; without them it logs why and stays off.
+        private GeneratorI1Host generator;
+        private bool generatorTried;
+        private SkeletonBody generatorBody;
+        private float generatorLv;
+        // [S0 stand-in] the generator's seed until I12 carries Seed (P10-v4 WP3); the player's scenes use the same
+        internal const ulong GeneratorSeed = 0x5EEDUL;
+        internal static string GeneratorStatus { get; private set; } = "off";
+        internal static int GeneratorKeyframesReady { get; private set; }
+        internal static int GeneratorSnapshots { get; private set; }
+        internal static int GeneratorPackOverflows { get; private set; }
+        internal static int GeneratorDispatches { get; private set; }
+        // D-OPT-1: the generator's worker CPU since its start (ms; snapshot packs + key cell lists), the warp pass's per-frame row
+        internal static double GeneratorWorkerMsTotal { get; private set; }
+        // the generator's cuts kept / dropped (RdfKeyframePlan.KeepsAcrossCut)
+        internal static int GeneratorCutsKept { get; private set; }
+        internal static int GeneratorCutsDropped { get; private set; }
+        internal static long GeneratorStepsDeferred { get; private set; }
+        internal static long GeneratorUrgentDispatches { get; private set; }
+        internal static long GeneratorDeferredFrames { get; private set; }
+        // GPF-1-ITEM1-CHECK F1: the generator's GPU steps (several per frame inside the budget)
+        internal static long GeneratorSteps { get; private set; }
+        // GPF-1 Done VRAM row: the weather's GPU memory by owner (MB; NoteVram)
+        internal static double GeneratorVramMb { get; private set; }
+        internal static double WarpTierVramMb { get; private set; }
+
+        // the generator runs; its start was tried since the last Release; its start is on its way
+        internal bool Runs { get { return generator != null; } }
+        internal bool Tried { get { return generatorTried; } }
+        internal bool Starting { get { return generatorStart != null || generatorPrep != null; } }
+
+        // GF-BIND: the generator being started (its GPU objects and uploads staged; the host uses it once its start is done)
+        private GeneratorI1Host pendingGenerator;
+        private StagedStart generatorStart;
+        private SkeletonBody pendingGenBody;
+        private float pendingLv;
+        private ComputeShader pendingRegime;
+
+        // one tick of the weather: the warp tier's start, then the generator's start or its step and the warp tier's
+        internal void Step()
+        {
+            // A3 H1: the warp tier's staged start, a start like the others (before the producers)
+            RunWarpTierStart();
+            RunGenerator();
+        }
+
+        // one frame of the staged generator start; at its end the host takes the generator (or drops it on a failed step)
+        private void RunGeneratorStart()
+        {
+            try
+            {
+                RunStart(generatorStart);
+            }
+            catch (Exception e)
+            {
+                DropPendingGenerator();
+                SayGenerator("failed to start: " + e.GetType().Name + ": " + e.Message);
+                return;
+            }
+            if (!generatorStart.Done) return;
+            generator = pendingGenerator;
+            regimeCompute = pendingRegime;
+            generatorBody = pendingGenBody;
+            generatorLv = pendingLv;
+            pendingGenerator = null;
+            generatorStart = null;
+            pendingGenBody = null;
+            pendingRegime = null;
+            // D-GF-49 / draft B3: the first build of a body this session is the initial build (the pot's B_init for <= 3 s real), counted
+            // from the frame the staged start completes; a body built before (SOI return, host off / on) builds at the ordinary B
+            if (Initials.TakeInitial(home.bodyName))
+            {
+                pot.StartInitial(PotClockS());
+                InitialBuilds++;
+            }
+            // G6: the rate classes on this body's lattice
+            TimeService.SetLattice(generatorBody.Lattice);
+            SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
+        }
+
+        private void DropPendingGenerator()
+        {
+            if (pendingGenerator != null)
+            {
+                try
+                {
+                    pendingGenerator.Dispose();
+                }
+                catch (Exception)
+                {
+                    // a half-made host's release failed; nothing of it is used
+                }
+            }
+            pendingGenerator = null;
+            generatorStart = null;
+            pendingGenBody = null;
+            pendingRegime = null;
+        }
+
+        private void RunGenerator()
+        {
+            if (generator == null)
+            {
+                if (generatorStart != null)
+                {
+                    RunGeneratorStart();
+                    return;
+                }
+                if (generatorTried) return;
+                string e1, e2;
+                ComputeShader rdf = AtmosphereShaders.GetCompute(RdfGridGpu.ComputeName, out e1);
+                ComputeShader reg = AtmosphereShaders.GetCompute(RegimeI1Gpu.ComputeName, out e2);
+                if (rdf == null || reg == null)
+                {
+                    generatorTried = true;
+                    SayGenerator("not started: " + (rdf == null ? e1 : e2));
+                    return;
+                }
+                // D-GF-41: the CPU part (the body's record, its SkeletonBody, the host's six skeletons) on a pool thread; this frame and the
+                // next ones only ask whether it is done (k20b 173748: the generator's start held a 234 ms main-thread frame)
+                if (generatorPrep == null)
+                {
+                    StartPrep(Raster);
+                    return;
+                }
+                if (!generatorPrep.IsCompleted) return;
+                // GF-BUGS-4 check F8: the constructor is start work too; not in a tick whose start budget another start already spent
+                if (startRanThisTick && pot.StartBudgetMs(StartFloorMs()) <= 0.0) return;
+                generatorTried = true;
+                System.Threading.Tasks.Task<GeneratorPrep> prepTask = generatorPrep;
+                generatorPrep = null;
+                try
+                {
+                    GeneratorPrep prep = prepTask.Result;
+                    BodyWeather weather = prep.Weather;
+                    // G3 (composition / dynamics) and D-MOD-2 (the GPU slot ring): refused by name, the status row says why
+                    if (prep.Body == null)
+                    {
+                        SayGenerator(weather.StatusRow);
+                        return;
+                    }
+                    SkeletonBody body = prep.Body;
+                    AtmospheresLog.Say("weather host: " + prep.MeanNote);
+                    // the game reads only the packed state: no 120 B I1 records (D-GF-33); GF-BIND: its GPU objects and uploads staged
+                    // (RunGeneratorStart from the next frame on)
+                    var start = new StagedStart();
+                    long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    pendingGenerator = new GeneratorI1Host(rdf, reg, body, OverlapRule.DecorrelationLengthM(weather.Sheet), false, prep.Skeletons,
+                        (n, a, mb) => start.Add("generator." + n, a, mb));
+                    // the constructor's own part (kernels, schedule, plan, the snapshot worker's threads, the body's small tables)
+                    double constructMs = (System.Diagnostics.Stopwatch.GetTimestamp() - c0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    StartSteps.Record("generator.construct", constructMs);
+                    NoteStart(constructMs);
+                    startRanThisTick = true;
+                    generatorStart = start;
+                    pendingRegime = reg;
+                    pendingGenBody = body;
+                    pendingLv = OverlapRule.DecorrelationLengthM(weather.Sheet);
+                    SayGenerator("starting (" + start.Count + " staged steps)");
+                }
+                catch (Exception e)
+                {
+                    DropPendingGenerator();
+                    generator = null;
+                    Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
+                    SayGenerator("failed to start: " + inner.GetType().Name + ": " + inner.Message);
+                }
+                return;
+            }
+            if (!TimeService.Running) return;
+            try
+            {
+                StepOvercast();
+                TimeRecord t = TimeService.Current;
+                if (ColdRestartWanted) ColdRestart();
+                // LOAD PATH: the coarse stand-in (LoadPath.StandIn): the warp tier's slices before the generator's (rev 4 C.4 "drawn first")
+                bool standIn = StandIn(t);
+                StandInWanted = standIn;
+                if (standIn) StandInFrames++;
+                if (standIn) RunWarpTier(t, true);
+                // D-GF-49 (replaces D-GF-35's urgent b_gen outside the budget): the generator's steps are booked in the frame's ONE pot
+                // (BackgroundGpuPot) by their estimates before dispatch, inside B less the reader's reserve (GF-BUGS-4 check F1 / F4: no
+                // borrowing ahead, rev 4 B4 / B7); urgent - the bracket would end within GeneratorLeadRealS real seconds (cold start, cut,
+                // overcast force, warp) - is a row (B5 priority 2 runs before the tier); steps are cut to <= B / 4 (trace), to what is left
+                // (raster, by its cost model, D-GF-97) or sliced finer (init / regime) so they fit; a step that does not fit waits for the next frame
+                double lead = Math.Max(1.0, t.Rate) * GeneratorLeadRealS;
+                int la, lb;
+                double lal;
+                bool urgent = !generator.TryBracket(t.WeatherUt + lead, out la, out lb, out lal);
+                long held0 = generator.StepsDeferred;
+                generator.FrameWithin(t, pot);
+                if (generator.StepsLastFrame > 0)
+                {
+                    GeneratorDispatches++;
+                    GeneratorSteps += generator.StepsLastFrame;
+                    if (urgent) GeneratorUrgentDispatches++;
+                }
+                else if (generator.StepsDeferred != held0) GeneratorDeferredFrames++;
+                GeneratorStepsDeferred = generator.StepsDeferred;
+                GeneratorCutsKept = generator.CutsKept;
+                GeneratorCutsDropped = generator.CutsDropped;
+                if (!standIn) RunWarpTier(t, false);
+                if (generator.KeyframesReady != GeneratorKeyframesReady && GeneratorKeyframesReady == 0)
+                    SayGenerator("first I1 keyframe ready (" + generator.SnapshotsBuilt + " snapshots on the worker, " + generator.PackOverflows + " overflowed)");
+                GeneratorKeyframesReady = generator.KeyframesReady;
+                GeneratorSnapshots = generator.SnapshotsBuilt;
+                GeneratorPackOverflows = generator.PackOverflows;
+                GeneratorWorkerMsTotal = generator.WorkerMsTotal + (warpTier != null ? warpTier.WorkerMsTotal : 0.0);
+            }
+            catch (Exception e)
+            {
+                SayGenerator("stopped: " + e.GetType().Name + ": " + e.Message);
+                Stop();
+            }
+        }
+
+        // D-GF-41: the generator's CPU part, made on a pool thread (no KSP or Unity call inside)
+        private sealed class GeneratorPrep
+        {
+            internal BodyWeather Weather;
+            internal SkeletonBody Body;
+            // the systems' mean's store note and the body's construction time (logged on the main thread)
+            internal string MeanNote;
+            internal ReDefinition.Atmospheres.Skeleton.Skeleton[] Skeletons;
+        }
+
+        private System.Threading.Tasks.Task<GeneratorPrep> generatorPrep;
+
+        // starts the CPU part; the KSP reads here on the main thread
+        private void StartPrep(TerrainRaster raster)
+        {
+            double year = home.orbit != null ? home.orbit.period : 0.0, radius = home.Radius;
+            GeneratorFacts facts = Facts();
+            string meanDir = StoreDir;
+            generatorPrep = System.Threading.Tasks.Task.Run(() => PrepareGenerator(facts, raster, year, radius, meanDir));
+        }
+
+        private static GeneratorPrep PrepareGenerator(GeneratorFacts facts, TerrainRaster raster, double year, double radius, string dir)
+        {
+            // D-MOD-1: the home body's I6 generator record from its facts (column G2; composition and refusal G3)
+            var p = new GeneratorPrep { Weather = BodyWeather.Resolve(facts) };
+            if (p.Weather.Refusal != null || p.Weather.GpuRefusal != null) return p;
+            // G4: the body's own sheet (its s_v from I6; on the home body equal to the field's)
+            // D-GF-134: the systems' mean beside the field tables (SystemMeanStore, dir = StoreDir read on the main thread): a later start of
+            // the same body reads it
+            ulong meanKey = SystemMeanStore.Key(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, facts.Surface);
+            string meanNote;
+            SystemMean stored = SystemMeanStore.TryLoad(dir, meanKey, out meanNote);
+            var meanWatch = System.Diagnostics.Stopwatch.StartNew();
+            p.Body = new SkeletonBody(p.Weather.Sheet, radius, 0.0, year, GeneratorSeed, raster, true, p.Weather, stored);
+            if (stored == null && dir != null)
+            {
+                try
+                {
+                    SystemMeanStore.Save(dir, meanKey, p.Body.SystemsMean);
+                    meanNote += "; computed and written";
+                }
+                catch (Exception e)
+                {
+                    meanNote += "; write failed (" + e.GetType().Name + ")";
+                }
+            }
+            p.MeanNote = "systems' mean " + meanNote + ", body " + meanWatch.Elapsed.TotalMilliseconds.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " ms";
+            p.Skeletons = GeneratorI1Host.PrepareSkeletons(p.Body);
+            // GF-REBIND check F6: the cell steering's static tables here on the pool thread, not in the main thread's regime.cells step
+            CellSteering.WarmUp();
+            return p;
+        }
+
+        // The store of what a start of a body computed (the systems' mean; the dome field's threshold tables beside it) in the mod's PluginData.
+        internal static string StoreDir
+        {
+            get
+            {
+                return Path.Combine(KSPUtil.ApplicationRootPath, Path.Combine("GameData", Path.Combine("ReDefinition",
+                    Path.Combine("Atmospheres", Path.Combine("PluginData", "field-tables")))));
+            }
+        }
+
+        // D-GF-41: the generator's and the warp tier's lat/lon tables on pool threads, off the main thread's generator start
+        internal static void PrewarmTables()
+        {
+            WarpTierGrid.Prewarm(L0Cube.N);
+            WarpTierGrid.Prewarm(WarpTierGrid.DefaultN);
+            RdfGrid.PrewarmNodeArrivalTable();
+        }
+
+        // LOAD PATH (k20l 221842: 24 GC frames in the Space Center against 8 without the host, up to 155.9 ms): the one-off CPU work of the
+        // generator's start (its record, SkeletonBody, the 5 skeletons, the cell steering tables: GeneratorPrep) starts with the reader's own
+        // build - in the main menu when that starts there - instead of after its bind in the Space Center. It depends only on the body's
+        // facts and raster, not on the game's UT or the GPU; RunGenerator takes the finished task
+        internal void Prewarm(TerrainRaster raster)
+        {
+            if (generator == null && generatorStart == null && generatorPrep == null && !generatorTried) StartPrep(raster);
+        }
+
+        // the stand-in rule this frame (LoadPath.StandIn)
+        private bool StandIn(TimeRecord t)
+        {
+            if (generator == null) return false;
+            return LoadPath.StandIn(BracketsAt(t.WeatherUt), reader.HasFront, reader.WantsNextAtOnce, reader.ShowsWarpTier);
+        }
+
+        // the coarse stand-in: wanted this frame, frames it was wanted
+        internal static bool StandInWanted { get; private set; }
+        internal static long StandInFrames { get; private set; }
+
+        private static void SayGenerator(string status)
+        {
+            if (status == GeneratorStatus) return;
+            GeneratorStatus = status;
+            AtmospheresLog.Say("weather host: generator I1 " + status);
+        }
+
+        // ---------------------------------------------------------------- the warp tier (WarpTierHost)
+
+        // GF-BUGS-1 item 1 THE WARP TIER ON THE GAME PATH (S0-PLAN P21 "W ... feeding" the field; D-P21-3 the clouds move under warp; D-P21-4
+        // / D-P21-5 the strided W states): k20b 20261219-005257 showed the field on the stub through the whole warp pass (1 000x and above
+        // are class W, RateClasses: R3's margin rate 529x; the full classes' plan builds nothing in W and the host had no tier). The tier
+        // (WarpTierHost: its own worker and skeleton, the RDF host's tables, three I1 states on grid L0, 7 GPU slices per state) is made at
+        // the first frame I12 names class W (its 3 x 47 MB of I1 only for a game that warps that fast) and stepped every frame from then
+        // on (a cut resets it; outside W it builds nothing); TryBracket reads its complete states while the full classes have no
+        // bracket. Released with the generator. Rows: states built, the stride.
+        private WarpTierHost warpTier;
+        private ComputeShader regimeCompute;
+        internal static int WarpTierStates { get; private set; }
+        internal static double WarpTierStrideS { get; private set; } = double.NaN;
+        internal static long WarpTierSlicesHeld { get; private set; }
+
+        // GF-BUGS-1 check F5: the tier's own failure path: a tier that throws is released and stays off (WarpTierStatus says why); the
+        // generator and the full classes run on (the field then has no bracket under W as before the tier)
+        internal static string WarpTierStatus { get; private set; } = "off";
+        private bool warpTierFailed;
+        // GF-BUGS-1 check F2: the least real seconds between two tier states the field reads (GPF-1: the CPU build's share is gone with the
+        // feed; the chain's bake is far below it)
+        internal const double WarpStateMinRealS = 3.0;
+        // GF-BUGS-1: the tier's bracket is read only while its lag is at most this many strides (the feed's rule before GPF-1)
+        internal const double MaxWarpLagStrides = 2.0;
+
+        // standIn: LOAD PATH's coarse stand-in (the tier builds its bracket in any class, WarpTierHost.Frame)
+        private void RunWarpTier(TimeRecord t, bool standIn)
+        {
+            if (warpTierFailed || warpTier == null) return;
+            try
+            {
+                warpTier.MinStateRealS = WarpStateMinRealS;
+                // D-GF-49: the tier's slice is the W weather's source: booked in the pot inside B less the reader's reserve (check F4: no
+                // borrowing ahead); A3 H5: a state's upload (slot, heads, cell list) booked the same way, by its bytes
+                warpTier.Frame(t, pot.Left() >= warpTier.SliceMs, pot.Left(), standIn);
+                if (warpTier.DispatchedSlice) pot.TrySpend(warpTier.SliceMs);
+                if (warpTier.UploadedState) pot.TrySpend(warpTier.UploadMsLast);
+                if (warpTier.HeldSlice) WarpTierSlicesHeld++;
+                if (warpTier.HeldUpload) WarpTierUploadsHeld++;
+                WarpTierStates = warpTier.Frames;
+                WarpTierStrideS = warpTier.Plan.StrideS;
+            }
+            catch (Exception e)
+            {
+                FailWarpTier(e);
+            }
+        }
+
+        private void FailWarpTier(Exception e)
+        {
+            warpTierFailed = true;
+            try
+            {
+                if (warpTier != null) warpTier.Dispose();
+            }
+            catch (Exception)
+            {
+                // the tier's release failed as well; the status below names the first failure
+            }
+            warpTier = null;
+            DropPendingWarpTier();
+            Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
+            SayWarpTier("FAILED (off until the host is switched on again): " + inner.GetType().Name + ": " + inner.Message);
+        }
+
+        // A3 H1 THE WARP TIER'S STAGED START (D-GF-54 / GF-BIND, rev 4 B8; field-host audit 2026-12-21 #1: the tier was built in ONE main-
+        // thread frame the first time I12 named class W - the worker's Skeleton, its threads, the slot / heads / 3 MB lat/lon upload, the
+        // held states' buffers - neither staged nor booked). Now as the generator's start: at the first frame I12 names W the CPU part (the
+        // worker's Skeleton, the tier grid's lat/lon table) on a pool thread; then the constructor (no GPU object, no upload; StartSteps
+        // "warp_tier.construct", off the frame's headroom like the generator's) and its staged steps (StartSteps "warp_tier.*") within the
+        // frame's start budget, called before the producers like the other starts; the tier is used once its start is done
+        // (until then the field reads no tier bracket, as before the tier existed). Row: WarpTierStartS (from W named to the tier done)
+        private System.Threading.Tasks.Task<WarpTierBuilder> warpTierPrep;
+        private WarpTierHost pendingWarpTier;
+        private StagedStart warpTierStart;
+        private double warpTierStartS0 = double.NaN;
+        internal static double WarpTierStartS { get; private set; } = double.NaN;
+        internal static long WarpTierUploadsHeld { get; private set; }
+
+        private void RunWarpTierStart()
+        {
+            if (warpTier != null || warpTierFailed || generator == null || !TimeService.Running) return;
+            try
+            {
+                if (warpTierStart != null)
+                {
+                    RunStart(warpTierStart);
+                    if (!warpTierStart.Done) return;
+                    warpTier = pendingWarpTier;
+                    pendingWarpTier = null;
+                    warpTierStart = null;
+                    warpTier.Gpu.Forces = generator.Forces;
+                    WarpTierStartS = PotClockS() - warpTierStartS0;
+                    SayWarpTier("started (VRAM " + warpTier.Gpu.VramMb.ToString("0") + " MB)");
+                    return;
+                }
+                if (warpTierPrep == null)
+                {
+                    // LOAD PATH: also for the coarse stand-in (StandInWanted, last tick's rule) in any class
+                    if ((TimeService.Current.RateClass != RateClass.W && !StandInWanted) || regimeCompute == null || generatorBody == null) return;
+                    SkeletonBody body = generatorBody;
+                    const int n = WarpTierGrid.DefaultN;
+                    warpTierStartS0 = PotClockS();
+                    // LOAD PATH (k20l 215558: warp_tier.worker 20.1 ms on the main thread): the worker's builder (cell list, tracks) here too
+                    warpTierPrep = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        WarpTierGrid.LatLonTable(n);
+                        return new WarpTierBuilder(new ReDefinition.Atmospheres.Skeleton.Skeleton(body), n);
+                    });
+                    SayWarpTier("starting (its CPU part on a pool thread)");
+                    return;
+                }
+                if (!warpTierPrep.IsCompleted) return;
+                // GF-BUGS-4 check F8: the constructor is start work too; not in a tick whose start budget another start already spent
+                if (startRanThisTick && pot.StartBudgetMs(StartFloorMs()) <= 0.0) return;
+                System.Threading.Tasks.Task<WarpTierBuilder> prep = warpTierPrep;
+                warpTierPrep = null;
+                WarpTierBuilder builder = prep.Result;
+                var start = new StagedStart();
+                long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                pendingWarpTier = new WarpTierHost(regimeCompute, generatorBody, generatorLv, WarpTierGrid.DefaultN, WarpTierHost.DefaultSlices, generator, false,
+                    builder.Skeleton, (nm, a, mb) => start.Add(nm, a, mb), builder);
+                double constructMs = (System.Diagnostics.Stopwatch.GetTimestamp() - c0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                StartSteps.Record("warp_tier.construct", constructMs);
+                NoteStart(constructMs);
+                startRanThisTick = true;
+                warpTierStart = start;
+                SayWarpTier("starting (" + start.Count + " staged steps)");
+            }
+            catch (Exception e)
+            {
+                FailWarpTier(e);
+            }
+        }
+
+        // a warp tier start in progress released with what its steps made
+        private void DropPendingWarpTier()
+        {
+            if (pendingWarpTier != null)
+            {
+                try
+                {
+                    pendingWarpTier.Dispose();
+                }
+                catch (Exception)
+                {
+                    // a half-made tier's release failed; nothing of it is used
+                }
+            }
+            pendingWarpTier = null;
+            warpTierStart = null;
+            warpTierPrep = null;
+            warpTierStartS0 = double.NaN;
+        }
+
+        private static void SayWarpTier(string status)
+        {
+            if (status == WarpTierStatus) return;
+            WarpTierStatus = status;
+            AtmospheresLog.Say("weather host: warp tier " + status);
+        }
+
+        // ---------------------------------------------------------------- the reads
+
+        // whether the full classes' keyframes stand around the UT
+        internal bool BracketsAt(double ut)
+        {
+            int a, b;
+            double alpha;
+            return generator != null && generator.TryBracket(ut, out a, out b, out alpha);
+        }
+
+        // the bracket of a weather UT: the full classes' packed keyframes, else the warp tier's states while its lag is at most
+        // MaxWarpLagStrides strides. The generator must run (Runs)
+        internal bool TryBracket(double ut, out WeatherBracket w)
+        {
+            w = new WeatherBracket { N = L0Cube.N };
+            double alpha, lag;
+            if (generator.TryBracket(ut, out w.SlotA, out w.SlotB, out alpha))
+            {
+                w.A = generator.Regime.Packed(w.SlotA);
+                w.B = generator.Regime.Packed(w.SlotB);
+                w.UtA = generator.KeyUtOf(w.SlotA);
+                w.UtB = generator.KeyUtOf(w.SlotB);
+                return w.A != null && w.B != null && w.UtB > w.UtA;
+            }
+            if (warpTier != null && warpTier.TryBracket(ut, out w.SlotA, out w.SlotB, out alpha, out lag) && lag <= MaxWarpLagStrides * warpTier.Plan.StrideS)
+            {
+                w.A = warpTier.Gpu.PackedOf(w.SlotA);
+                w.B = warpTier.Gpu.PackedOf(w.SlotB);
+                w.N = warpTier.Gpu.GridN;
+                w.UtA = warpTier.KeyUtOf(w.SlotA);
+                w.UtB = warpTier.KeyUtOf(w.SlotB);
+                w.WarpTier = true;
+                return w.A != null && w.B != null && w.UtB > w.UtA;
+            }
+            return false;
+        }
+
+        // the two slots still hold those keyframes (same buffers, same UTs, ready)
+        internal bool Holds(bool tier, int ia, int ib, double ta, double tb, ComputeBuffer a, ComputeBuffer b)
+        {
+            if (ia < 0 || ib < 0 || a == null || b == null) return false;
+            if (tier)
+                return warpTier != null && warpTier.KeyReady(ia) && warpTier.KeyReady(ib) && warpTier.KeyUtOf(ia) == ta && warpTier.KeyUtOf(ib) == tb
+                       && ReferenceEquals(warpTier.Gpu.PackedOf(ia), a) && ReferenceEquals(warpTier.Gpu.PackedOf(ib), b);
+            return generator != null && generator.KeyReady(ia) && generator.KeyReady(ib) && generator.KeyUtOf(ia) == ta && generator.KeyUtOf(ib) == tb
+                   && ReferenceEquals(generator.Regime.Packed(ia), a) && ReferenceEquals(generator.Regime.Packed(ib), b);
+        }
+
+        // GPF-1 Done VRAM row (D-VRAM-1): counted from the buffers' sizes
+        internal void NoteVram()
+        {
+            GeneratorVramMb = generator != null ? generator.VramMb : 0.0;
+            WarpTierVramMb = warpTier != null ? warpTier.Gpu.VramMb : 0.0;
+        }
+
+        // ---------------------------------------------------------------- the end
+
+        // the generator and the warp tier released with their starts; the reader is told first
+        internal void Stop()
+        {
+            reader.SourceEnds();
+            // GF-BIND: a generator start in progress is released with what its steps made
+            DropPendingGenerator();
+            if (warpTier != null)
+            {
+                warpTier.Dispose();
+                SayWarpTier("off");
+            }
+            warpTier = null;
+            // A3 H1: a tier start in progress is released with what its steps made
+            DropPendingWarpTier();
+            warpTierFailed = false;
+            StandInWanted = false;
+            if (generator != null) generator.Dispose();
+            generator = null;
+            generatorBody = null;
+            TimeService.SetLattice(null);
+            // the forced deck goes with the generator (a solve still running is dropped; the request stays the probe's)
+            overcastSolve = null;
+            overcastFailed = false;
+            if (OvercastApplied) SayOvercast("off (the generator was released)");
+            OvercastApplied = false;
+        }
+
+        // Stop, and the next Step starts the generator anew (the host off, a rebind); why: the status line of a running generator
+        internal void Release(string why)
+        {
+            if (generator != null) SayGenerator(why);
+            Stop();
+            generatorTried = false;
+            generatorPrep = null;
+        }
+
+        // ---------------------------------------------------------------- forced weather (test switches)
+
+        // K20 FIXED-OVERCAST (DECISIONS D-INTEGRATION-1 (1)): the test DLL's request (S0Probe's field.overcast cell) for a full overcast deck
+        // over what is drawn, so that the fps gate also sees heavy cloud: the generator's I11-Force (I11Force, the WeatherPlayer scenes' NsSc
+        // regime, P20bI1ParityScene), its place, reach and cover from the reader (IWeatherReader.OvercastDeck; beyond the regime's reach the
+        // force holds x = 1 and reports the cover it reaches). OFF BY DEFAULT, no player setting; the host never sets it itself. Applied: the
+        // generator's forces are set and its plan is reset, so every keyframe is rebuilt forced at the same UTs (IWeatherReader.KeyframesRebuilt).
+        // Removed: the request off does the same with no force; Stop releases the generator and with it the force.
+        internal static volatile bool ForceOvercast;
+        internal static string OvercastStatus { get; private set; } = "off";
+        internal static bool OvercastApplied { get; private set; }
+        internal static bool OvercastReachable { get; private set; }
+        internal static double OvercastReachedCover { get; private set; } = double.NaN;
+        internal static double OvercastX { get; private set; } = double.NaN;
+        internal static double OvercastRadiusM { get; private set; } = double.NaN;
+        private System.Threading.Tasks.Task<I11Force> overcastSolve;
+        private bool overcastFailed;
+        // GF1 (CODE-CHECK fix 6): the force's solve on the pool thread, seconds of real time (NaN before)
+        internal static double OvercastSolveSeconds { get; private set; } = double.NaN;
+        private double overcastSolveStart;
+
+        // One frame of the request (main thread, generator running): the solve runs on a pool thread with its own Skeleton of the
+        // generator's body (the sole-owner rule: the generator's skeletons are never touched here), then the force is applied.
+        private void StepOvercast()
+        {
+            bool want = ForceOvercast;
+            if (overcastSolve != null)
+            {
+                if (!overcastSolve.IsCompleted) return;
+                System.Threading.Tasks.Task<I11Force> t = overcastSolve;
+                overcastSolve = null;
+                OvercastSolveSeconds = PotClockS() - overcastSolveStart;
+                if (t.IsFaulted || t.IsCanceled || t.Result == null)
+                {
+                    Exception e = t.Exception != null ? t.Exception.GetBaseException() : null;
+                    overcastFailed = true;
+                    SayOvercast("FAILED: the solve " + (e != null ? e.GetType().Name + ": " + e.Message : "gave nothing"));
+                    return;
+                }
+                if (!want)
+                {
+                    SayOvercast("off (solved, not applied)");
+                    return;
+                }
+                I11Force f = t.Result;
+                OvercastReachable = f.Reachable;
+                OvercastReachedCover = f.ReachedCover;
+                OvercastX = f.X;
+                OvercastRadiusM = f.RadiusM;
+                ApplyForces(new[] { f });
+                OvercastApplied = true;
+                SayOvercast("applied: NsSc over the field, radius " + f.RadiusM.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m, cover "
+                            + f.Cover.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " requested, "
+                            + f.ReachedCover.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " reached at the centre (x "
+                            + f.X.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture) + (f.Reachable ? "" : ", beyond the regime's reach") + ")");
+                return;
+            }
+            if (!want) overcastFailed = false;
+            if (want == OvercastApplied) return;
+            if (!want)
+            {
+                ApplyForces(null);
+                OvercastApplied = false;
+                SayOvercast("off (removed)");
+                return;
+            }
+            if (overcastFailed || generatorBody == null) return;
+            I11Force force = reader.OvercastDeck();
+            if (force == null) return;
+            SkeletonBody body = generatorBody;
+            float lv = generatorLv;
+            double ut = TimeService.Current.WeatherUt;
+            overcastSolveStart = PotClockS();
+            overcastSolve = System.Threading.Tasks.Task.Run(() =>
+            {
+                var sk = new ReDefinition.Atmospheres.Skeleton.Skeleton(body);
+                force.Solve(sk, sk.At(ut), lv);
+                return force;
+            });
+            SayOvercast("solving");
+        }
+
+        // The generator's forces set (null: the natural weather) and every keyframe rebuilt; the reader follows the new keyframes.
+        private void ApplyForces(I11Force[] forces)
+        {
+            generator.Forces = forces;
+            generator.Reset();
+            if (warpTier != null)
+            {
+                warpTier.Gpu.Forces = forces;
+                warpTier.Reset();
+            }
+            reader.KeyframesRebuilt(true);
+        }
+
+        private static void SayOvercast(string status)
+        {
+            if (status == OvercastStatus) return;
+            OvercastStatus = status;
+            AtmospheresLog.Say("weather host: overcast force " + status);
+        }
+
+        // TEST SWITCH (the k20l start's lp.standin cell; off by default, never set by the host): the next running tick drops the generator's
+        // keyframes and the tier's states, and the reader's next front is forced (a cold catch-up as after a cut that kept nothing)
+        internal static volatile bool ColdRestartWanted;
+        internal static int ColdRestarts { get; private set; }
+
+        private void ColdRestart()
+        {
+            ColdRestartWanted = false;
+            generator.Reset();
+            if (warpTier != null) warpTier.Reset();
+            reader.KeyframesRebuilt(false);
+            ColdRestarts++;
+            AtmospheresLog.Say("weather host: cold restart (test switch): the generator's keyframes and the tier's states dropped");
+        }
+
+        // ---------------------------------------------------------------- the budget of a frame
+
+        // D-GF-49 THE ONE BACKGROUND POT PER FRAME (BackgroundGpuPot: B = min(cap, headroom to 20 ms - 0.05 ms), cap clamp(h / 2, 0.5, 4.0)
+        // ms, the guard, the initial build's B_init for <= 3 s; D-GF-53): the generator (urgent or not), the warp tier and the reader's own
+        // work are booked in it (replaces D-GF-35's producer budget, whose urgent generator ran at b_gen outside it); the reader's reserve
+        // is booked first. The bracket's lead that makes the generator urgent (real s)
+        internal const double GeneratorLeadRealS = 40.0;
+        private readonly BackgroundGpuPot pot = new BackgroundGpuPot();
+        internal BackgroundGpuPot Budget { get { return pot; } }
+        // the pot of the running host (the probe's window rows; null while off)
+        internal static BackgroundGpuPot Pot { get; private set; }
+        internal static double PotBMsLast { get; private set; } = double.NaN;
+        internal static double PotClockS() { return System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency; }
+
+        // the I3 initial events (rev 4 C.1: a body's first entry this session, and game / save load and revert - AUDIT 2026-12-21 H4): the
+        // bodies whose first load and initial build ran since the last game-state reset (InitialEvents)
+        internal static readonly InitialEvents Initials = new InitialEvents();
+        internal static int InitialBuilds { get; private set; }
+        // the initial builds a game-state reset started for the running generator (a row; H4)
+        internal static int ResetInitialBuilds { get; private set; }
+        // the pot clock (PotClockS) of the last game-state reset the host took (NaN: none; the probe's window start)
+        internal static double ResetSeenAtS { get; private set; } = double.NaN;
+
+        // The tick's begin. D-GF-49 / GF-BUGS-4 check F6 / F7: the pot's frame opens before the reader's step, every tick the host is on: the
+        // starts (the reader's and the generator's) take the view's headroom first (BackgroundGpuPot.StartBudgetMs / NoteStart), the
+        // producers get the rest; the pot takes the last tick's start ms off the frame time it reads (left in, they would poison the p95
+        // right when the initial build begins)
+        internal void BeginTick(bool on)
+        {
+            startRanThisTick = false;
+            // H4: a game-state reset is seen before the pot's frame opens, so this frame's B is already the initial build's
+            if (TimeService.Running) ObserveGameReset();
+            if (on) OpenPotFrame();
+        }
+
+        // H4: a game-state reset (TimeService GameLoaded / Revert cut) makes the next entries initial again; the running generator's cold
+        // catch-up after the cut is the initial build (B_init for <= 3 s, rev 4 B3 / C.1)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void ObserveGameReset()
+        {
+            string running = generator != null && home != null ? home.bodyName : null;
+            int resets = Initials.Resets;
+            bool initial = Initials.ObserveReset(TimeService.Current.GameResetCounter, running);
+            if (Initials.Resets != resets) ResetSeenAtS = PotClockS();
+            if (!initial) return;
+            pot.StartInitial(PotClockS());
+            InitialBuilds++;
+            ResetInitialBuilds++;
+            AtmospheresLog.Say("weather host: game-state reset (" + TimeService.Current.Cut + "): the catch-up of " + running
+                               + " is an initial build (H4)");
+        }
+
+        // the pot's frame (BackgroundGpuPot.BeginFrame on the frame that just ended); its own method so the engine call is compiled only when
+        // the host is on (the off path runs in the tests without the engine)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void OpenPotFrame()
+        {
+            pot.BeginFrame(Time.unscaledDeltaTime * 1000.0, PotClockS());
+        }
+
+        // the producers' part of the frame opens: the pot is published
+        internal void OpenProducers()
+        {
+            Pot = pot;
+            PotBMsLast = pot.B;
+        }
+
+        // GF-BIND THE STAGED START (k20b 20261220-203639: the bind 114.7 ms, the generator's start 125.4 ms, the chain's targets 49.0 ms in
+        // one frame each): the reader's own starts, the generator's GPU objects and uploads (in chunks) and the warp tier's run as StagedStart
+        // steps within the start budget per host tick (shared by the starts of a tick). Rows: StartSteps (per step group: the longest step,
+        // sum, steps), the longest start frame and the start frames (S0Probe host_tick_start_*).
+        // GF-BUGS-4 check F6: the budget per tick comes from the view's headroom (BackgroundGpuPot.StartBudgetMs: h - B, the 45 fps frame in
+        // a body's first load), no longer a fixed 8 ms; a step above it still runs alone in its frame (the start always moves on)
+        internal static readonly StartLog StartSteps = new StartLog();
+        // check F8: a start step already ran this tick (a further start's first step then needs the budget too)
+        private bool startRanThisTick;
+
+        internal double RunStart(StagedStart s)
+        {
+            // GF-BUGS-4 split check F1: StagedStart.RunInTick judges "a start ran this tick" by Progress (Next stands still while a divisible
+            // upload is part done)
+            // D-GF-64 (4): under the rebind's floor the plain steps are estimated at their measured runs (StagedStart.RunFrame measured)
+            double floor = StartFloorMs();
+            double spent = StagedStart.RunInTick(s, pot.StartBudgetMs(floor), StartSteps, ref startRanThisTick, floor > 0.0);
+            pot.NoteStart(spent);
+            return spent;
+        }
+
+        // start work outside a StagedStart's steps (the generator's constructor, the reader's finish of a bind): off the frame's headroom and
+        // out of the pot's frame time like the staged steps (check F7 / F8)
+        internal void NoteStart(double ms)
+        {
+            pot.NoteStart(ms);
+        }
+
+        // D-GF-64 (4) THE REBIND'S START FLOOR (RebindStartFloor): from a rebind until its last start ends, the starts may take FloorMs per
+        // frame regardless of the view's headroom (not in a body's first load: its 45 fps allowance stays). Rows S0Probe host_rebind_*
+        internal static readonly RebindStartFloor RebindFloor = new RebindStartFloor();
+
+        private double StartFloorMs() { return RebindFloor.FloorFor(PotClockS(), pot.FirstLoad); }
+
+        // check F6: a body's first load this session opens the start's 45 fps allowance (<= 3 s); a rebind to a body loaded before does not
+        internal void OpenFirstLoad()
+        {
+            if (home == null || !Initials.OpenFirstLoad(home.bodyName)) return;
+            pot.StartFirstLoad(PotClockS());
+        }
+
+        // The tick's end. on: the host is on; binding: the reader binds or runs; startsDone: every start of a rebind has ended (the reader's
+        // own, the generator's - or each one's refusal or failure)
+        internal void EndTick(bool on, bool binding, bool startsDone)
+        {
+            // the rebind's start frame recorded, and the floor closed once every start of the rebind ended
+            if (on && RebindFloor.Open)
+            {
+                double now = PotClockS();
+                RebindFloor.Tick(pot.StartSpent, pot.FrameHeadroomMs, RebindFloor.FloorFor(now, pot.FirstLoad), now);
+                if (startsDone) RebindFloor.End(now);
+            }
+            // H2: an open first load keeps the pot's guard off until the initial build it leads to (StartInitial at the generator's start) or
+            // until no initial build can follow it: the host off, failed, off on this body or rebinding, or the generator refused / failed
+            if (pot.FirstLoadOpen)
+            {
+                bool generatorGone = generator == null && generatorStart == null && generatorPrep == null && generatorTried;
+                if (!on || !binding || generatorGone) pot.EndFirstLoad();
+            }
+            StartSteps.EndTick();
+        }
+
+        // the worker cap in force (0: none; WorkerCap)
+        internal static int CapThreads { get; private set; }
+
+        // LOAD PATH (k20l 221842 vs k20lb 221550): our CPU work is capped while the host pre-warms in a scene the player sees (the Space
+        // Center, the editors: WorkerCap.For), uncapped in the main menu and in the flight
+        internal static void CapWorkers(bool cap)
+        {
+            if (cap) WorkerCap.Set(WorkerCap.For(Environment.ProcessorCount));
+            else WorkerCap.Clear();
+            CapThreads = WorkerCap.Threads == WorkerCap.Unlimited ? 0 : WorkerCap.Threads;
+        }
+    }
+}

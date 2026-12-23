@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace ReDefinition.Atmospheres.DensityField.Host
+namespace ReDefinition.Atmospheres.GameWeather
 {
     // THE I3 INITIAL EVENTS OF THE FIELD HOST (DESIGN-GPU-FIELD-REV4 A I3, B3, C.1; AUDIT 2026-12-21 H4). Engine-free. Initial (B_init,
     // the 45 fps frame for <= 3 s): "game / save load, revert, FIRST entry to a body's flight or map view this session". Everything else

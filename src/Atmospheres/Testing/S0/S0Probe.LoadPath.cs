@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.GameWeather;
 using ReDefinition.Atmospheres.Sites;
 using ReDefinition.Atmospheres.TimeBase;
 using UnityEngine;
@@ -40,7 +41,7 @@ namespace ReDefinition.Atmospheres
             bool baseline = S0Cells.LoadBaseline(start);
             Emit(p + "baseline", baseline);
             if (!baseline) S0HostSwitch.Set(true);
-            double t0 = S0FieldHost.PotClockS();
+            double t0 = WeatherHost.PotClockS();
             var frames = new FrameLog();
             double end = Time.realtimeSinceStartup + S0Cells.LoadMenuSeconds;
             while (Time.realtimeSinceStartup < end)
@@ -55,8 +56,8 @@ namespace ReDefinition.Atmospheres
             Emit(p + "field_built", S0FieldHost.Built != null);
             Emit(p + "bound", S0FieldHost.Running);
             FrameRows(p, frames);
-            BackgroundGpuPot pot = S0FieldHost.Pot;
-            if (pot != null) PotRows(p, pot.WindowOf(t0, S0FieldHost.PotClockS()));
+            BackgroundGpuPot pot = WeatherHost.Pot;
+            if (pot != null) PotRows(p, pot.WindowOf(t0, WeatherHost.PotClockS()));
         }
 
         private IEnumerable<ProbeWait> LoadKscCell(string p)
@@ -83,7 +84,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "arrived", scenes.Waited);
             Emit(p + "load_s", Time.realtimeSinceStartup - tLoad);
             if (!scenes.Waited) yield break;
-            double arrival = S0FieldHost.PotClockS();
+            double arrival = WeatherHost.PotClockS();
             Row(p + "host_status_at_arrival", S0FieldHost.Status ?? "");
             Emit(p + "field_built_at_arrival", S0FieldHost.Built != null);
             Emit(p + "bound_at_arrival", S0FieldHost.Running);
@@ -97,7 +98,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "baseline", baseline);
             while (Time.realtimeSinceStartup < end)
             {
-                double now = S0FieldHost.PotClockS() - arrival;
+                double now = WeatherHost.PotClockS() - arrival;
                 // the baseline (host off): the same window from the arrival as the pre-warm's
                 if (baseline)
                 {
@@ -108,10 +109,10 @@ namespace ReDefinition.Atmospheres
                 }
                 if (double.IsNaN(built) && S0FieldHost.Built != null) built = now;
                 if (double.IsNaN(bound) && S0FieldHost.Running) bound = now;
-                if (double.IsNaN(genStarted) && (S0FieldHost.GeneratorStatus ?? "").StartsWith("started", StringComparison.Ordinal)) genStarted = now;
-                if (double.IsNaN(keyframe) && S0FieldHost.GeneratorKeyframesReady > 0) keyframe = now;
+                if (double.IsNaN(genStarted) && (WeatherHost.GeneratorStatus ?? "").StartsWith("started", StringComparison.Ordinal)) genStarted = now;
+                if (double.IsNaN(keyframe) && WeatherHost.GeneratorKeyframesReady > 0) keyframe = now;
                 if (double.IsNaN(front) && S0FieldHost.ChainBound) front = now;
-                if (S0FieldHost.ChainBound && !S0FieldHost.ChainFading && !S0FieldHost.StandInWanted)
+                if (S0FieldHost.ChainBound && !S0FieldHost.ChainFading && !WeatherHost.StandInWanted)
                 {
                     done = true;
                     break;
@@ -119,7 +120,7 @@ namespace ReDefinition.Atmospheres
                 frames.Add(Time.unscaledDeltaTime * 1000.0);
                 yield return ProbeWait.Frames(1);
             }
-            double tEnd = S0FieldHost.PotClockS();
+            double tEnd = WeatherHost.PotClockS();
             Emit(p + "prewarm_done", done);
             Emit(p + "prewarm_s", tEnd - arrival);
             Emit(p + "field_built_s", built);
@@ -130,17 +131,17 @@ namespace ReDefinition.Atmospheres
             Emit(p + "game_resets", TimeService.Running ? TimeService.Current.GameResetCounter - resets0 : -1);
             Row(p + "build_scene", S0FieldHost.BuildScene ?? "");
             Row(p + "bind_scene", S0FieldHost.BindScene ?? "");
-            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
+            Row(p + "generator_status", WeatherHost.GeneratorStatus ?? "");
             Emit(p + "field_build_s", S0FieldHost.BuildSeconds);
             Row(p + "tables", S0FieldHost.TablesNote ?? "none");
-            Emit(p + "initial_builds", S0FieldHost.InitialBuilds);
+            Emit(p + "initial_builds", WeatherHost.InitialBuilds);
             Emit(p + "fades", S0FieldHost.ChainFades);
             Emit(p + "standin_fronts", S0FieldHost.StandInFronts);
-            Emit(p + "vram.weather_total_mb", S0FieldHost.GeneratorVramMb + S0FieldHost.WarpTierVramMb + S0FieldHost.ChainVramMb + S0FieldHost.TerrainChainVramMb
+            Emit(p + "vram.weather_total_mb", WeatherHost.GeneratorVramMb + WeatherHost.WarpTierVramMb + S0FieldHost.ChainVramMb + S0FieldHost.TerrainChainVramMb
                                               + S0FieldHost.FieldGpuBytes / 1048576.0);
             // the Space Center's own frames while it pre-warmed (50 fps rule, D-FPS-8): the real frame times and the pot's B / guard
             FrameRows(p, frames);
-            BackgroundGpuPot pot = S0FieldHost.Pot;
+            BackgroundGpuPot pot = WeatherHost.Pot;
             if (pot != null)
             {
                 PotRows(p, pot.WindowOf(arrival, tEnd));
@@ -158,10 +159,10 @@ namespace ReDefinition.Atmospheres
             // the first flight frame to the first cloud frame (target 0: the pre-warmed shown pair on the first drawn flight frame)
             Emit(p + "to_clouds_s", S0FieldHost.FlightCloudS - S0FieldHost.FlightEntryS);
             Emit(p + "to_clouds_frames", double.IsNaN(S0FieldHost.FlightCloudS) ? double.NaN : S0FieldHost.FlightCloudFrame - S0FieldHost.FlightEntryFrame);
-            Emit(p + "generator_cuts_kept", S0FieldHost.GeneratorCutsKept);
-            Emit(p + "generator_cuts_dropped", S0FieldHost.GeneratorCutsDropped);
-            Emit(p + "initial_builds", S0FieldHost.InitialBuilds);
-            Emit(p + "reset_initial_builds", S0FieldHost.ResetInitialBuilds);
+            Emit(p + "generator_cuts_kept", WeatherHost.GeneratorCutsKept);
+            Emit(p + "generator_cuts_dropped", WeatherHost.GeneratorCutsDropped);
+            Emit(p + "initial_builds", WeatherHost.InitialBuilds);
+            Emit(p + "reset_initial_builds", WeatherHost.ResetInitialBuilds);
             Emit(p + "fades", S0FieldHost.ChainFades);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
         }
@@ -176,23 +177,23 @@ namespace ReDefinition.Atmospheres
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             yield return ProbeWait.Seconds(S0Cells.ViewSettleSeconds);
             int fades0 = S0FieldHost.ChainFades, fronts0 = S0FieldHost.StandInFronts;
-            long standIn0 = S0FieldHost.StandInFrames, fadeMixes0 = S0FieldHost.FadeStepMixes;
+            long standIn0 = WeatherHost.StandInFrames, fadeMixes0 = S0FieldHost.FadeStepMixes;
             int genFronts0 = S0FieldHost.GeneratorFronts;
-            double t0 = S0FieldHost.PotClockS();
-            S0FieldHost.ColdRestartWanted = true;
+            double t0 = WeatherHost.PotClockS();
+            WeatherHost.ColdRestartWanted = true;
             var frames = new FrameLog();
             double tier = double.NaN, firstFade = double.NaN;
             double end = Time.realtimeSinceStartup + S0Cells.LoadEventWaitSeconds;
             while (Time.realtimeSinceStartup < end)
             {
-                double now = S0FieldHost.PotClockS() - t0;
+                double now = WeatherHost.PotClockS() - t0;
                 if (double.IsNaN(firstFade) && S0FieldHost.ChainFades > fades0) firstFade = now;
                 if (S0FieldHost.StandInFronts > fronts0 && !S0FieldHost.ChainFading)
                 {
                     tier = now;
                     break;
                 }
-                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !S0FieldHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier) break;
+                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !WeatherHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier) break;
                 frames.Add(Time.unscaledDeltaTime * 1000.0);
                 yield return ProbeWait.Frames(1);
             }
@@ -207,29 +208,29 @@ namespace ReDefinition.Atmospheres
             end = Time.realtimeSinceStartup + S0Cells.LoadEventWaitSeconds;
             while (Time.realtimeSinceStartup < end)
             {
-                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !S0FieldHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier)
+                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !WeatherHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier)
                 {
-                    detail = S0FieldHost.PotClockS() - t0;
+                    detail = WeatherHost.PotClockS() - t0;
                     break;
                 }
                 frames.Add(Time.unscaledDeltaTime * 1000.0);
                 yield return ProbeWait.Frames(1);
             }
-            double tEnd = S0FieldHost.PotClockS();
+            double tEnd = WeatherHost.PotClockS();
             Emit(p + "detail_shown_s", detail);
             GeneratorFrontRows(p, t0, genFronts0);
             Emit(p + "fade_step_mixes", S0FieldHost.FadeStepMixes - fadeMixes0);
-            Emit(p + "cold_restarts", S0FieldHost.ColdRestarts);
+            Emit(p + "cold_restarts", WeatherHost.ColdRestarts);
             Emit(p + "fades", S0FieldHost.ChainFades - fades0);
             Emit(p + "standin_fronts", S0FieldHost.StandInFronts - fronts0);
-            Emit(p + "standin_frames", S0FieldHost.StandInFrames - standIn0);
+            Emit(p + "standin_frames", WeatherHost.StandInFrames - standIn0);
             Emit(p + "standin_fade_real_s", standinFadeS);
             Emit(p + "detail_fade_real_s", S0FieldHost.ChainLastFadeS);
             Emit(p + "fade_max_step_w", S0FieldHost.ChainFadeMaxStepW);
             Emit(p + "fade_s_design", DensityField.Chain.FieldChainClock.FieldFadeS);
-            Row(p + "warp_tier_status", S0FieldHost.WarpTierStatus ?? "");
+            Row(p + "warp_tier_status", WeatherHost.WarpTierStatus ?? "");
             FrameRows(p, frames);
-            BackgroundGpuPot pot = S0FieldHost.Pot;
+            BackgroundGpuPot pot = WeatherHost.Pot;
             if (pot != null) PotRows(p, pot.WindowOf(t0, tEnd));
             foreach (ProbeWait w in Picture(p, "detail")) yield return w;
         }
@@ -249,10 +250,10 @@ namespace ReDefinition.Atmospheres
             save.startScene = GameScenes.FLIGHT;
             GamePersistence.SaveGame(save, QuickName, folder, SaveMode.OVERWRITE);
             yield return ProbeWait.Seconds(S0Cells.LoadQuickRunSeconds);
-            int fades0 = S0FieldHost.ChainFades, kept0 = S0FieldHost.GeneratorCutsKept, dropped0 = S0FieldHost.GeneratorCutsDropped;
+            int fades0 = S0FieldHost.ChainFades, kept0 = WeatherHost.GeneratorCutsKept, dropped0 = WeatherHost.GeneratorCutsDropped;
             int fronts0 = S0FieldHost.StandInFronts, genFronts0 = S0FieldHost.GeneratorFronts;
             long fadeMixes0 = S0FieldHost.FadeStepMixes;
-            double seen0 = S0FieldHost.ResetSeenAtS;
+            double seen0 = WeatherHost.ResetSeenAtS;
             world.StopHold();
             double tLoad = Time.realtimeSinceStartup;
             try
@@ -279,10 +280,10 @@ namespace ReDefinition.Atmospheres
             Emit(p + "flight_ready", scenes.Waited);
             Emit(p + "load_s", Time.realtimeSinceStartup - tLoad);
             if (!scenes.Waited) yield break;
-            foreach (ProbeWait w in scenes.WaitFor(() => !(S0FieldHost.ResetSeenAtS == seen0) && !double.IsNaN(S0FieldHost.ResetSeenAtS),
+            foreach (ProbeWait w in scenes.WaitFor(() => !(WeatherHost.ResetSeenAtS == seen0) && !double.IsNaN(WeatherHost.ResetSeenAtS),
                          S0Cells.ResetSeenWaitSeconds)) yield return w;
             Emit(p + "reset_seen", scenes.Waited);
-            double tReset = S0FieldHost.ResetSeenAtS;
+            double tReset = WeatherHost.ResetSeenAtS;
             foreach (ProbeWait w in scenes.OnlyOurPod()) yield return w;
             foreach (ProbeWait w in PlaceView(view)) yield return w;
             // the cross-fade: its start and the end of the last fade (old -> new; old -> stand-in -> detail when the bracket was dropped)
@@ -291,9 +292,9 @@ namespace ReDefinition.Atmospheres
             double end = Time.realtimeSinceStartup + S0Cells.LoadEventWaitSeconds;
             while (Time.realtimeSinceStartup < end)
             {
-                double now = S0FieldHost.PotClockS() - tReset;
+                double now = WeatherHost.PotClockS() - tReset;
                 if (double.IsNaN(firstFade) && S0FieldHost.ChainFades > fades0) firstFade = now;
-                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !S0FieldHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier)
+                if (S0FieldHost.ChainFades > fades0 && !S0FieldHost.ChainFading && !WeatherHost.StandInWanted && !S0FieldHost.ChainShowsWarpTier)
                 {
                     caught = now;
                     break;
@@ -301,20 +302,20 @@ namespace ReDefinition.Atmospheres
                 frames.Add(Time.unscaledDeltaTime * 1000.0);
                 yield return ProbeWait.Frames(1);
             }
-            double tEnd = S0FieldHost.PotClockS();
+            double tEnd = WeatherHost.PotClockS();
             Emit(p + "first_fade_s", firstFade);
             Emit(p + "caught_up_s", caught);
             GeneratorFrontRows(p, tReset, genFronts0);
             Emit(p + "fade_step_mixes", S0FieldHost.FadeStepMixes - fadeMixes0);
             Emit(p + "fades", S0FieldHost.ChainFades - fades0);
             Emit(p + "standin_fronts", S0FieldHost.StandInFronts - fronts0);
-            Emit(p + "generator_cuts_kept", S0FieldHost.GeneratorCutsKept - kept0);
-            Emit(p + "generator_cuts_dropped", S0FieldHost.GeneratorCutsDropped - dropped0);
+            Emit(p + "generator_cuts_kept", WeatherHost.GeneratorCutsKept - kept0);
+            Emit(p + "generator_cuts_dropped", WeatherHost.GeneratorCutsDropped - dropped0);
             Emit(p + "last_fade_real_s", S0FieldHost.ChainLastFadeS);
             Emit(p + "fade_max_step_w", S0FieldHost.ChainFadeMaxStepW);
-            Emit(p + "reset_initial_builds", S0FieldHost.ResetInitialBuilds);
+            Emit(p + "reset_initial_builds", WeatherHost.ResetInitialBuilds);
             FrameRows(p, frames);
-            BackgroundGpuPot pot = S0FieldHost.Pot;
+            BackgroundGpuPot pot = WeatherHost.Pot;
             if (pot != null && !double.IsNaN(tReset)) PotRows(p, pot.WindowOf(tReset, tEnd));
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             foreach (ProbeWait w in Picture(p, double.IsNaN(caught) ? "catching_up" : "caught_up")) yield return w;
@@ -410,7 +411,7 @@ namespace ReDefinition.Atmospheres
             // the bytes allocated over the window (managed heap growth between frames, all threads) and the heap at its end
             Emit(p + "frames.alloc_mb", frames.AllocatedBytes / 1048576.0);
             Emit(p + "frames.heap_mb", frames.HeapBytes / 1048576.0);
-            Emit(p + "frames.worker_cap", S0FieldHost.CapThreads);
+            Emit(p + "frames.worker_cap", WeatherHost.CapThreads);
         }
 
         // the frames of a wait: each frame's real ms (Time.unscaledDeltaTime read in the frame after), whether a gen-0 garbage collection

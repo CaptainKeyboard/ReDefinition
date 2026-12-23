@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.GameWeather;
 using UnityEngine;
 
 namespace ReDefinition.Atmospheres
@@ -36,7 +37,7 @@ namespace ReDefinition.Atmospheres
                 yield break;
             }
             // the start's overcast force (item 4's cells) off: the other body and the home body again run their natural weather
-            S0FieldHost.ForceOvercast = false;
+            WeatherHost.ForceOvercast = false;
             RestoreDefaults();
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             Row(p + "other_body", other.bodyName);

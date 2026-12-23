@@ -46,7 +46,7 @@ namespace ReDefinition.Atmospheres
         public void Shutdown()
         {
             S0FieldHost.Enabled = false;
-            S0FieldHost.ForceOvercast = false;
+            GameWeather.WeatherHost.ForceOvercast = false;
         }
     }
 }

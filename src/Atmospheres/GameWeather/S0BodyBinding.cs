@@ -1,4 +1,4 @@
-namespace ReDefinition.Atmospheres.DensityField.Host
+namespace ReDefinition.Atmospheres.GameWeather
 {
     // GF5 (global-feed DESIGN 4 GF5, DECISIONS D-BODY-1 multi-planet: one parameterised code for every body) WHICH BODY THE FIELD HOST IS
     // BOUND TO. Engine-free (the bodies are compared by reference): S0FieldHost asks it every tick.

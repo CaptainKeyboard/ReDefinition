@@ -1,5 +1,5 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.GameWeather;
 
 namespace ReDefinition.Tests.Atmospheres.S0Host
 {

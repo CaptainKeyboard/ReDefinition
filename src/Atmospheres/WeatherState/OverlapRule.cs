@@ -1,4 +1,5 @@
 using System;
+using ReDefinition.Atmospheres.BodyParameters;
 
 namespace ReDefinition.Atmospheres.WeatherState
 {
@@ -28,6 +29,15 @@ namespace ReDefinition.Atmospheres.WeatherState
         internal static float OverlapAlpha(float dz, float lv, float dxPerp, float lh)
         {
             return (float)Math.Exp(-Math.Abs(dz) / Math.Max(lv, TinyLengthM) - Math.Abs(dxPerp) / Math.Max(lh, TinyLengthM));
+        }
+
+        // L_v reference-equivalent: Hogan and Illingworth 2000 (QJRMS 126, 2903), 2 km; P3-v4 2.2 marks the length "disputed 2 vs 1.6 km,
+        // verify". Body metres: / s_v (heights are H-geo, D9-WP2 P-2). Sites.CoverUnion takes both from here.
+        internal const double DecorrelationLengthRefM = 2000.0;
+
+        internal static float DecorrelationLengthM(ScaleSheet sheet)
+        {
+            return (float)sheet.BodyHeightM(DecorrelationLengthRefM);
         }
 
         // ---------------------------------------------------------------- the column of the ten genera (P20a R2, P20A-CHECK D2)

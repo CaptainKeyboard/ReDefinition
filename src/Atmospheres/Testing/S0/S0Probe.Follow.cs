@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.GameWeather;
 using ReDefinition.Atmospheres.Sites;
 using ReDefinition.Atmospheres.WeatherState;
 using UnityEngine;
@@ -64,7 +65,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "draw_count", S0FieldHost.DrawCount - drawMark);
             Row(p + "field_input", S0FieldHost.FieldInput ?? "");
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
-            Row(p + "overcast_force", S0FieldHost.OvercastStatus ?? "");
+            Row(p + "overcast_force", WeatherHost.OvercastStatus ?? "");
             foreach (ProbeWait w in Picture(p, overcast ? "overcast" : "fair")) yield return w;
         }
 
@@ -331,7 +332,7 @@ namespace ReDefinition.Atmospheres
         private void PositionLine(int k, string cellId, string result, string gate, int frames, PositionSnapshot snap, int swaps0, int swaps1,
             DensityField.Chain.FieldChainGpu g, ComputeBuffer a, Vector4 blend, ComputeBuffer b, string twin)
         {
-            bool guard = S0FieldHost.Pot != null && S0FieldHost.Pot.Guard;
+            bool guard = WeatherHost.Pot != null && WeatherHost.Pot.Guard;
             Say("position try " + (k + 1).ToString(CultureInfo.InvariantCulture) + "/" + PositionTries.ToString(CultureInfo.InvariantCulture) + " " + cellId
                 + ": result " + result + "; gate " + gate + ", frames " + frames.ToString(CultureInfo.InvariantCulture)
                 + ", readback " + (snap != null ? PositionSnapText(snap) : "-")
@@ -394,8 +395,8 @@ namespace ReDefinition.Atmospheres
             }
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             // the leg's weather (k20 runs it before field.overcast: natural)
-            Row(p + "weather", S0FieldHost.OvercastApplied ? "under the overcast force (" + S0FieldHost.OvercastStatus + ")" : "natural");
-            Emit(p + "overcast_applied", S0FieldHost.OvercastApplied);
+            Row(p + "weather", WeatherHost.OvercastApplied ? "under the overcast force (" + WeatherHost.OvercastStatus + ")" : "natural");
+            Emit(p + "overcast_applied", WeatherHost.OvercastApplied);
             TimeWarp.Modes mode = tw.Mode;
             try
             {
@@ -666,7 +667,7 @@ namespace ReDefinition.Atmospheres
             var place = new S0Follow.Place { Id = far ? "v6_300km" : "v6_20km", LatitudeDeg = lat, LongitudeDeg = lon };
             Row(p + "place", place.Id + ": lat " + N(lat, "0.000000") + " lon " + N(lon, "0.000000") + ", subsolar lat " + N(ssLat, "0.000") + " lon "
                              + N(ssLon, "0.000") + ", pod " + N(alt, "0") + " m, look heading " + N(heading, "0.0") + " (toward the sun) pitch " + N(pitch, "0")
-                             + " deg down; weather: " + (S0FieldHost.OvercastApplied ? "under the overcast force" : "natural"));
+                             + " deg down; weather: " + (WeatherHost.OvercastApplied ? "under the overcast force" : "natural"));
             foreach (ProbeWait w in SwitchClouds(true)) yield return w;
             foreach (ProbeWait w in scenes.Place("gf2_" + place.Id, lat, lon, alt, false, S0Views.CameraDistanceM, pitch, heading)) yield return w;
             double radius = body.Radius;
@@ -682,7 +683,7 @@ namespace ReDefinition.Atmospheres
             Emit(p + "sun_elev_camera_deg", S0FieldHost.SunElevationCameraDeg);
             for (int i = 0; i < 4; i++) Emit(p + "sun_elev_corner" + i.ToString(CultureInfo.InvariantCulture) + "_deg", S0FieldHost.SunElevationCornerDeg[i]);
             Emit(p + "sun_twin_err_deg_max", S0FieldHost.SunTwinErrorDegMax);
-            Emit(p + "overcast_applied", S0FieldHost.OvercastApplied);
+            Emit(p + "overcast_applied", WeatherHost.OvercastApplied);
             var list = new List<G0Window>();
             foreach (ProbeWait w in SegmentWindow(list, S0Follow.PlaceFrames)) yield return w;
             Segments(p, list);

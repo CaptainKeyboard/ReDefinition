@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.DensityField.Host;
+using ReDefinition.Atmospheres.GameWeather;
 using UnityEngine;
 
 namespace ReDefinition.Atmospheres
@@ -136,7 +137,7 @@ namespace ReDefinition.Atmospheres
                     foreach (ProbeWait w in scenes.WaitFor(() => TimeWarp.CurrentRateIsTargetRate, 6.0)) yield return w;
                     MarkProbeWork(false);
                     Emit(q + "rate", TimeWarp.CurrentRate);
-                    double w0 = S0FieldHost.GeneratorWorkerMsTotal;
+                    double w0 = WeatherHost.GeneratorWorkerMsTotal;
                     int bakes0 = S0FieldHost.ChainBakes;
                     // D-GF-28: the clock's rows over this rate's window
                     FieldChainClock clock = S0FieldHost.ChainClock;
@@ -159,7 +160,7 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "fps", frame.Mean > 0 ? 1000.0 / frame.Mean : double.NaN);
                     FrameTail(q, list);
                     Segments(q, list);
-                    Emit(q + "worker_ms_per_frame", (S0FieldHost.GeneratorWorkerMsTotal - w0) / frames);
+                    Emit(q + "worker_ms_per_frame", (WeatherHost.GeneratorWorkerMsTotal - w0) / frames);
                     // GPF-1 (D-GF-28): the smoothness rows of the CPU applies and the W-state blend (smooth.applies, apply_jump_max,
                     // blended_applies, apply_total_max, blend_refused, blend_hold_frames) are gone with the feed and the coarse cube. The
                     // chain's rows instead: bakes and swaps in this rate's window (the shown weather moved on), jumps (a swap shown as it landed:
@@ -182,10 +183,10 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "smooth.source_lost", S0FieldHost.ChainSourceLost - lost0);
                     Row(q + "field_input", S0FieldHost.FieldInput ?? "");
                     // GF-BUGS-1 item 1: the warp tier on the game path (states built since its start, the stride, the chain on it)
-                    Emit(q + "warp_tier.states", S0FieldHost.WarpTierStates);
-                    Emit(q + "warp_tier.stride_s", S0FieldHost.WarpTierStrideS);
+                    Emit(q + "warp_tier.states", WeatherHost.WarpTierStates);
+                    Emit(q + "warp_tier.stride_s", WeatherHost.WarpTierStrideS);
                     Emit(q + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
-                    Row(q + "warp_tier.status", S0FieldHost.WarpTierStatus ?? "");
+                    Row(q + "warp_tier.status", WeatherHost.WarpTierStatus ?? "");
                     // A3 H1 (rev 4 B8): the worst frame after a class change in this rate's ramp and window (Window frames from each
                     // change; record rows, no bar here: the 50 fps floor is the gate), the tier's staged start (seconds from W named to
                     // done; its steps in host_tick_start_*.warp_tier*) and the state uploads held for room (A3 H5)
@@ -196,8 +197,8 @@ namespace ReDefinition.Atmospheres
                     Emit(q + "class_change.tick_ms_max", cw.TickMaxMs);
                     Emit(q + "class_change.to_w_frame_ms_max", cw.ToWFrameMaxMs);
                     Row(q + "class_change.last", cw.Last ?? "");
-                    Emit(q + "warp_tier.start_s", S0FieldHost.WarpTierStartS);
-                    Emit(q + "warp_tier.uploads_held", S0FieldHost.WarpTierUploadsHeld);
+                    Emit(q + "warp_tier.start_s", WeatherHost.WarpTierStartS);
+                    Emit(q + "warp_tier.uploads_held", WeatherHost.WarpTierUploadsHeld);
                     // A3 H5 (rev 4 D.3 / H): the chain mix's GPU time per mixed frame in this window (proxy timestamps; the estimate
                     // FieldChainFeed.MixMs sizes the chain's reserve and the warp limits and stays until a decision on these numbers)
                     MixRows(q, list);
@@ -592,8 +593,8 @@ namespace ReDefinition.Atmospheres
             // generator (source, status, keyframes, the shown weather's lag behind the weather UT, the warp tier still read) or the drawing
             // (PlanetCover's drawable cover from the shown chain under the pixels against the realised opacity, in the flight phases)
             Row(p + "weather_source", S0FieldHost.WeatherSource.ToString());
-            Row(p + "generator_status", S0FieldHost.GeneratorStatus ?? "");
-            Emit(p + "generator_keyframes_ready", S0FieldHost.GeneratorKeyframesReady);
+            Row(p + "generator_status", WeatherHost.GeneratorStatus ?? "");
+            Emit(p + "generator_keyframes_ready", WeatherHost.GeneratorKeyframesReady);
             Emit(p + "shown_lag_s", S0FieldHost.ChainShownLagS);
             Emit(p + "warp_tier.field_reads", S0FieldHost.ChainReadsWarpTier ? 1.0 : 0.0);
             Emit(p + "warp_tier.shown", S0FieldHost.ChainShowsWarpTier ? 1.0 : 0.0);
@@ -793,7 +794,7 @@ namespace ReDefinition.Atmospheres
         // SAV-1 item 0 (a): the pot-idle probe switch on the host's pot (BackgroundGpuPot.Idle)
         private static void SetPotIdle(bool on)
         {
-            ReDefinition.Atmospheres.TimeBase.BackgroundGpuPot pot = S0FieldHost.Pot;
+            ReDefinition.Atmospheres.TimeBase.BackgroundGpuPot pot = WeatherHost.Pot;
             if (pot != null) pot.Idle = on;
         }
 
@@ -865,7 +866,7 @@ namespace ReDefinition.Atmospheres
                     foreach (ProbeWait w in scenes.WaitFor(() => S0FieldHost.ChartSettled, ChartSettleTimeoutS)) yield return w;
                     Emit(p + "chart_settled", scenes.Waited);
                 }
-                Row(p + "overcast_force", S0FieldHost.OvercastStatus ?? "");
+                Row(p + "overcast_force", WeatherHost.OvercastStatus ?? "");
                 foreach (string s in states)
                 {
                     string q = p + s + ".";

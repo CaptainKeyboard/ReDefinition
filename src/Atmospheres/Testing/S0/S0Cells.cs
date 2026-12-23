@@ -46,7 +46,7 @@ namespace ReDefinition.Atmospheres
         // S0 P20: the host drawing, waits until the field's weather input is the generator's I1 (S0FieldHost.FieldInput, WeatherSource
         // Generator) or the wait ends; rows of the input, the generator and the reader's 10-degree bands (S0Probe.FieldI1Wait)
         FieldI1Wait,
-        // K20 FIXED-OVERCAST (D-INTEGRATION-1 (1)): the host's overcast force on (S0FieldHost.ForceOvercast: the generator's I11-Force, NsSc
+        // K20 FIXED-OVERCAST (D-INTEGRATION-1 (1)): the host's overcast force on (WeatherHost.ForceOvercast: the generator's I11-Force, NsSc
         // over the field), waits until the field reads the forced I1 or the wait ends; rows of the force and the field's input, a picture
         // (S0Probe.OvercastForce)
         OvercastForce,
