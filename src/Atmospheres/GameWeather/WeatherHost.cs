@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using ReDefinition.Atmospheres.BodyParameters;
 using ReDefinition.Atmospheres.Moisture;
@@ -10,10 +11,28 @@ using UnityEngine;
 
 namespace ReDefinition.Atmospheres.GameWeather
 {
-    // WHAT THE WEATHER HOST ASKS OF WHOEVER DRAWS ITS WEATHER (the host of a cloud renderer). It shows weather it made from the generator's
-    // keyframes; the weather host never touches that picture itself.
+    // WHAT A READER OF THE WEATHER ANNOUNCES (the host of a cloud renderer; WeatherHost.Attach). A reader never starts, steps, stops or
+    // releases the weather: it reads the keyframes (WeatherHost.TryBracket / Holds), makes its picture of them and says here what it needs.
+    // Its own exceptions stay its own (a throw here would count as the weather module's failure).
     internal interface IWeatherReader
     {
+        // false: switched off or failed. It then asks for nothing: no start reserve, no hold, no stand-in
+        bool Reads { get; }
+
+        // THE START RESERVE: the reader still builds or binds for the body, and its starts take the frame's headroom alone: the generator
+        // waits. StartsDone: none of its starts is pending any more (the rebind's floor ends then)
+        bool HoldsWeather { get; }
+        bool StartsDone { get; }
+
+        // the weather wants to go to another body: true: the reader lets the bound one go; false: it still needs it (asked again every tick)
+        bool LeavesBody(CelestialBody next);
+
+        // the reader's part of a tick before the keyframes are stepped: Prepare in every tick, RunStarts (its starts, WeatherHost.RunStart)
+        // only in a tick whose producers run, after ReserveMs (the ms of the frame's pot it needs, booked before the producers')
+        void Prepare();
+        double ReserveMs(BackgroundGpuPot pot);
+        void RunStarts();
+
         // a finished picture of the weather is shown; the next one is wanted at once (none yet, a cut or a force is pending); the shown one
         // was made from the warp tier's states (LoadPath.StandIn)
         bool HasFront { get; }
@@ -23,11 +42,22 @@ namespace ReDefinition.Atmospheres.GameWeather
         // the keyframes are being rebuilt under the same UTs (forced: the test DLL's overcast force was set or removed)
         void KeyframesRebuilt(bool forced);
 
-        // the generator is about to be released: nothing of its buffers may be read any more
-        void SourceEnds();
+        // the generator is about to be released: nothing of its buffers may be read any more. why: WeatherHost.Failure when an exception
+        // ended it (the second try: WeatherHost.TryAgain), else "" (another body, the weather switched off)
+        void SourceEnds(string why);
 
         // the force of the test DLL's overcast request over what the reader draws (not yet solved); null: not known yet, ask again
         I11Force OvercastDeck();
+    }
+
+    // THE GAME AS A TICK OF THE WEATHER SEES IT (WeatherModule.Look; the tests hand in their own). Active: the body the scene is about (in
+    // flight the active one, in the tracking station the home body, else null). Thermal: the game's thermal code can be asked.
+    internal struct WeatherScene
+    {
+        internal GameScenes Scene;
+        internal LoadPath.HostScene Role;
+        internal bool Present, InFlight, MainMenu, Thermal;
+        internal CelestialBody Active, HomeBody;
     }
 
     // The two keyframes around a UT: their packed I1 buffers on a cube of side N, the slots they stand in and their UTs. WarpTier: the warp
@@ -40,28 +70,204 @@ namespace ReDefinition.Atmospheres.GameWeather
         internal bool WarpTier;
     }
 
-    // THE WEATHER HOST: the game's weather without any cloud. Taken out of S0FieldHost (OLD-SYSTEMS: moved first, item 1), code and order of
-    // work unchanged; the dome field asks it, the new clouds will ask it the same way. It holds
-    //   the body      TakeBody / StepBody: the game's thermal code (daily-mean sea-level temperature per latitude), whether the generator
-    //                 accepts the body, the terrain raster's gate; State Ready gives Surface, Raster and RasterHash;
+    // THE WEATHER HOST: the game's weather without any cloud. There is ONE (WeatherModule.Host), driven by WeatherModule alone; the clouds,
+    // old and new, attach as readers (IWeatherReader). It holds
+    //   the body      which body has weather (S0BodyBinding: the first one, a rebind, the wait for a reader's build), then the game's thermal
+    //                 code (daily-mean sea-level temperature per latitude), whether the generator accepts the body, the terrain raster's
+    //                 gate; State Ready gives Body, Surface, Raster and RasterHash;
     //   the generator its CPU part on a pool thread with the systems' mean from the store, its staged start, a step every tick (trace,
     //                 diagnosis) and the warp tier (WarpTierHost) for class W and for the coarse stand-in;
     //   the budget    the one background pot per frame, the start budget with the rebind's floor and a body's first load, the initial builds;
     //   the reads     TryBracket (the keyframes around a UT) and Holds (whether they still stand).
-    // It is no module: the renderer's host drives it from its own tick, because the starts and the budget are shared by both. The order of a
-    // tick: BeginTick, StepBody while no body is ready, OpenProducers, the reader's own starts through RunStart / NoteStart, Step, the
-    // reader's own work booked in Budget, EndTick. The static members are the probe's rows and its test switches.
+    // The order of a tick (Tick): the last tick's books closed (the readers' own module ticks ran after it), a game-state reset seen, the
+    // pot's frame opened, the body's rules, the readers' Prepare; then, while a body is ready, no reader holds the weather and the game's
+    // clock runs: the readers' reserve, their starts, the generator and the warp tier. A reader's own work after that (its module's tick) is
+    // booked in Budget. The static members are the probe's rows and its test switches.
     internal sealed class WeatherHost
     {
-        private readonly IWeatherReader reader;
+        // ---------------------------------------------------------------- the readers
 
-        internal WeatherHost(IWeatherReader reader)
+        private readonly List<IWeatherReader> readers = new List<IWeatherReader>();
+
+        internal void Attach(IWeatherReader reader)
         {
             if (reader == null) throw new ArgumentNullException("reader");
-            this.reader = reader;
+            if (!readers.Contains(reader)) readers.Add(reader);
+        }
+
+        // the reader is gone; the weather runs on
+        internal void Detach(IWeatherReader reader)
+        {
+            readers.Remove(reader);
+        }
+
+        // a reader's own starts still take the headroom alone (IWeatherReader.HoldsWeather)
+        private bool Held()
+        {
+            foreach (IWeatherReader r in readers)
+                if (r.Reads && r.HoldsWeather) return true;
+            return false;
+        }
+
+        // ---------------------------------------------------------------- the tick
+
+        private bool on, frameOpen;
+        private GameScenes lastScene = GameScenes.LOADING;
+        // the main-thread ms of the last tick's own part (the body's rules, the generator, the warp tier; not the readers')
+        internal double OwnMsLast { get; private set; }
+        internal double StepMsLast { get; private set; }
+
+        // One frame of the weather (WeatherModule.Tick). wanted: the weather is on (false only by the test DLL's switch); lastFrameMs: the
+        // frame that just ended, asked only while it is on
+        internal void Tick(WeatherScene scene, bool wanted, Func<double> lastFrameMs)
+        {
+            CloseFrame();
+            startRanThisTick = false;
+            OwnMsLast = StepMsLast = 0.0;
+            // H4: a game-state reset is seen before the pot's frame opens, so this frame's B is already the initial build's
+            if (TimeService.Running) ObserveGameReset();
+            if (!wanted)
+            {
+                if (on) SwitchOff();
+                for (int i = 0; i < readers.Count; i++) readers[i].Prepare();
+                return;
+            }
+            on = true;
+            frameOpen = true;
+            // D-GF-49 / GF-BUGS-4 check F6 / F7: the pot's frame opens before any start, every tick the weather is on: the starts (the
+            // readers' and the generator's) take the view's headroom first (BackgroundGpuPot.StartBudgetMs / NoteStart), the producers get
+            // the rest; the pot takes the last tick's start ms off the frame time it reads
+            pot.BeginFrame(lastFrameMs(), PotClockS());
+            double t0 = PotClockS();
+            StepScene(scene);
+            OwnMsLast = (PotClockS() - t0) * 1000.0;
+            for (int i = 0; i < readers.Count; i++) readers[i].Prepare();
+            // H6 (c): no producer work on the main menu's clock (its keyframes are dropped by the next load's cut). In every other scene the
+            // weather runs on while the game's UT runs (DESIGN-GPU-FIELD-REV4 C.1 / C.4: resident and current, the return is warm; the pot
+            // sizes that work from the scene's own frame time)
+            if (State != BodyState.Ready || Held() || (TimeService.Running && TimeService.Current.MenuClock)) return;
+            // D-GF-49 (rev 4 B5 priority 1): what the readers need is booked off B before the generator and the tier see it
+            double reserve = 0.0;
+            foreach (IWeatherReader r in readers)
+                if (r.Reads) reserve += r.ReserveMs(pot);
+            if (reserve > 0.0) pot.SetReserve(reserve);
+            Pot = pot;
+            PotBMsLast = pot.B;
+            // GF-BUGS-4 check F6: the readers' pending starts before the producers
+            for (int i = 0; i < readers.Count; i++)
+                if (readers[i].Reads) readers[i].RunStarts();
+            double t1 = PotClockS();
+            Step();
+            NoteVram();
+            StepMsLast = (PotClockS() - t1) * 1000.0;
+            OwnMsLast += StepMsLast;
+        }
+
+        // the last tick's books: the rebind's start frame, the end of its floor and of a first load, the start log's tick
+        private void CloseFrame()
+        {
+            if (frameOpen && RebindFloor.Open)
+            {
+                double now = PotClockS();
+                RebindFloor.Tick(pot.StartSpent, pot.FrameHeadroomMs, RebindFloor.FloorFor(now, pot.FirstLoad), now);
+                if (AllStartsDone()) RebindFloor.End(now);
+            }
+            // H2: an open first load keeps the pot's guard off until the initial build it leads to (StartInitial at the generator's start) or
+            // until no initial build can follow it: the weather off, no body ready, or the generator refused / failed
+            if (pot.FirstLoadOpen)
+            {
+                bool generatorGone = generator == null && generatorStart == null && generatorPrep == null && generatorTried;
+                if (!frameOpen || State != BodyState.Ready || generatorGone) pot.EndFirstLoad();
+            }
+            StartSteps.EndTick();
+            frameOpen = false;
+        }
+
+        // every start of a rebind has ended: the generator's and each reader's own (or each one's refusal or failure)
+        private bool AllStartsDone()
+        {
+            if (State != BodyState.Ready || Starting || !(Runs || generatorTried)) return false;
+            foreach (IWeatherReader r in readers)
+                if (r.Reads && !r.StartsDone) return false;
+            return true;
+        }
+
+        // the weather off (the test DLL's switch; the module's end): everything of it released, the body's inputs kept
+        internal void SwitchOff()
+        {
+            on = false;
+            CapWorkers(false);
+            Release("off");
+            // D-GF-64 (4): switched on again the start is no rebind (no floor)
+            RebindFloor.Abandon();
         }
 
         // ---------------------------------------------------------------- the body
+
+        private CelestialBody nextBody;
+        // the rebinds since the game started
+        internal static int BodyRebinds { get; private set; }
+
+        // the body whose weather runs or is prepared (null: none taken yet, or a rebind is between two)
+        internal CelestialBody Body { get { return home; } }
+
+        // The scene's rules (LoadPath, S0BodyBinding): the worker cap, which body, the rebind; then one step of the body's inputs. In a scene
+        // without the game's bodies and in a scene's first frame nothing changes.
+        private void StepScene(WeatherScene s)
+        {
+            CapWorkers(s.Role == LoadPath.HostScene.Prewarm && !s.MainMenu);
+            bool entered = s.Scene != lastScene;
+            lastScene = s.Scene;
+            if (s.Role == LoadPath.HostScene.None || !s.Present || entered) return;
+            bool air = s.Active != null && s.Active.atmosphere;
+            if (home != null && S0BodyBinding.Next(s.Active != null, home, s.Active, air, false) == S0BodyBinding.Step.Rebind)
+            {
+                bool leaves = true;
+                foreach (IWeatherReader r in readers) leaves &= r.LeavesBody(s.Active);
+                if (S0BodyBinding.Next(true, home, s.Active, air, !leaves) == S0BodyBinding.Step.Wait)
+                {
+                    Note = "going to " + s.Active.bodyName + " once a reader's running build of " + home.bodyName + " ends";
+                    return;
+                }
+                Rebind(s.Active);
+                return;
+            }
+            if (home == null)
+            {
+                // LOAD PATH: the thermal probe needs the scene's Planetarium and its Sun (the main menu may have neither: wait, the body a
+                // rebind named kept)
+                if (!s.Thermal)
+                {
+                    Note = "waiting for the scene's Planetarium (thermal probe; " + s.Scene + ")";
+                    return;
+                }
+                // GF5: the body a rebind named, else the active body with an atmosphere, else the home body
+                CelestialBody b = nextBody ?? (CelestialBody)S0BodyBinding.FirstBody(s.InFlight, s.Active, air, s.HomeBody);
+                nextBody = null;
+                if (b == null)
+                {
+                    Note = "no body to bind";
+                    return;
+                }
+                TakeBody(b);
+                return;
+            }
+            StepBody();
+        }
+
+        // GF5 THE REBIND: the generator, the warp tier and the body's inputs released (the readers are told, SourceEnds, and see Body change),
+        // the next body taken from the next tick on (its thermal probe, its raster gate, its own generator)
+        private void Rebind(CelestialBody next)
+        {
+            AtmospheresLog.Say("weather host: the active body is " + next.bodyName + " (bound: " + home.bodyName + "): rebinding (GF5)");
+            Release("off (rebinding to " + next.bodyName + ")");
+            DropBody();
+            nextBody = next;
+            Note = "rebinding to " + next.bodyName;
+            BodyRebinds++;
+            // D-GF-64 (4): the rebind's starts may take the floor until the last of them ends (RebindStartFloor)
+            RebindFloor.Begin(PotClockS());
+        }
 
         internal enum BodyState { None, Thermal, Terrain, Ready, Refused, Failed }
 
@@ -76,7 +282,7 @@ namespace ReDefinition.Atmospheres.GameWeather
         {
             get
             {
-                TerrainRasterModule.BodyRaster listed = TerrainRasterModule.StateOf(home);
+                TerrainRasterModule.BodyRaster listed = home != null ? TerrainRasterModule.StateOf(home) : null;
                 return listed != null ? listed.Raster : null;
             }
         }
@@ -85,34 +291,44 @@ namespace ReDefinition.Atmospheres.GameWeather
         private ThermalProbe.Session thermal;
 
         // the body whose weather is wanted: its thermal probe starts (a few ms per tick, StepBody)
-        internal void TakeBody(CelestialBody body)
+        private void TakeBody(CelestialBody body)
         {
             home = body;
             thermal = new ThermalProbe.Session(home, SurfaceTemperatureFill.DailyMeanLayout());
             State = BodyState.Thermal;
-            Note = "";
+            firstStartSeen = false;
+            Failure = "";
+            Note = "asking the game's thermal code (" + home.bodyName + ")";
         }
 
-        // forgets the body's inputs (a rebind; the next TakeBody names the next one)
-        internal void DropBody()
+        // forgets the body and its inputs (a rebind, a second try; the next TakeBody names the next one)
+        private void DropBody()
         {
+            home = null;
             thermal = null;
             Surface = null;
             State = BodyState.None;
             Note = "";
         }
 
-        // one tick of the body's inputs, until Ready, Refused or Failed
-        internal void StepBody()
+        private void FailBody(string why)
         {
-            Note = "";
+            State = BodyState.Failed;
+            Note = why;
+            RebindFloor.Abandon();
+            Fail(why);
+        }
+
+        // one tick of the body's inputs, until Ready, Refused or Failed
+        private void StepBody()
+        {
             if (State == BodyState.Thermal)
             {
+                Note = "";
                 if (!thermal.Run(2.0)) return;
                 if (thermal.Result == null)
                 {
-                    State = BodyState.Failed;
-                    Note = "the thermal probe failed: " + thermal.Note;
+                    FailBody("the thermal probe failed: " + thermal.Note);
                     return;
                 }
                 Surface = SurfaceTemperatureFill.FromSamples(thermal.Result);
@@ -131,6 +347,7 @@ namespace ReDefinition.Atmospheres.GameWeather
                 return;
             }
             if (State != BodyState.Terrain) return;
+            Note = "";
             // S0 P11, D10 gate: no weather of the home body before its terrain raster (and h_eff) exists; its raster hash enters the
             // definition hash and through it the tables' key (D-TABLES-1)
             // D-MOD-1 G5: a body WITHOUT a surface has no raster and never gets one; "absent is valid" (P2-v4 C9), so the gate passes it
@@ -141,8 +358,7 @@ namespace ReDefinition.Atmospheres.GameWeather
                 t != null && t.Stage == TerrainRasterModule.Stage.Failed);
             if (gate == TerrainGateState.Fail)
             {
-                State = BodyState.Failed;
-                Note = home.bodyName + "'s terrain raster failed (" + t.Note + "): no weather (D10 gate)";
+                FailBody(home.bodyName + "'s terrain raster failed (" + t.Note + "): no weather (D10 gate)");
                 return;
             }
             if (gate == TerrainGateState.Wait)
@@ -152,6 +368,41 @@ namespace ReDefinition.Atmospheres.GameWeather
             }
             RasterHash = gate == TerrainGateState.GoWithoutSurface ? 0UL : t.RasterHash;
             State = BodyState.Ready;
+            PrewarmTables();
+            Prewarm(Raster);
+        }
+
+        // ---------------------------------------------------------------- after an exception
+
+        // C4 WHY NO WEATHER RUNS after an exception ("" while nothing failed): the body's inputs, the generator's start or one of its steps. A
+        // reader gets it with SourceEnds and may read it at any time. THE SECOND TRY is defined: the next body taken (a rebind) starts anew
+        // as ever, and on the same body the next game-state reset (a save loaded, a quickload, a revert) tries once more (TryAgain). Nothing
+        // is tried in between: a fault that repeats would cost a start's work every frame.
+        internal string Failure { get; private set; } = "";
+        // the second tries since the game started
+        internal static int SecondTries { get; private set; }
+
+        private const string TryAgainNote = " (tried once more at the next load or on the next body)";
+
+        private void Fail(string why)
+        {
+            Failure = why;
+        }
+
+        private void TryAgain()
+        {
+            if (Failure.Length == 0 && !warpTierFailed) return;
+            AtmospheresLog.Say("weather host: a second try after the load (" + (Failure.Length > 0 ? Failure : "the warp tier: " + WarpTierStatus) + ")");
+            SecondTries++;
+            warpTierFailed = false;
+            if (Failure.Length == 0) return;
+            Failure = "";
+            generatorTried = false;
+            if (State != BodyState.Failed) return;
+            // the body's inputs failed: asked again from the thermal probe on
+            CelestialBody again = home;
+            DropBody();
+            nextBody = again;
         }
 
         // the bound body's generator facts (D-MOD-1 G2; GF5: whichever body is bound)
@@ -201,9 +452,8 @@ namespace ReDefinition.Atmospheres.GameWeather
         internal static double GeneratorVramMb { get; private set; }
         internal static double WarpTierVramMb { get; private set; }
 
-        // the generator runs; its start was tried since the last Release; its start is on its way
+        // the generator runs; its start is on its way
         internal bool Runs { get { return generator != null; } }
-        internal bool Tried { get { return generatorTried; } }
         internal bool Starting { get { return generatorStart != null || generatorPrep != null; } }
 
         // GF-BIND: the generator being started (its GPU objects and uploads staged; the host uses it once its start is done)
@@ -214,7 +464,7 @@ namespace ReDefinition.Atmospheres.GameWeather
         private ComputeShader pendingRegime;
 
         // one tick of the weather: the warp tier's start, then the generator's start or its step and the warp tier's
-        internal void Step()
+        private void Step()
         {
             // A3 H1: the warp tier's staged start, a start like the others (before the producers)
             RunWarpTierStart();
@@ -231,7 +481,8 @@ namespace ReDefinition.Atmospheres.GameWeather
             catch (Exception e)
             {
                 DropPendingGenerator();
-                SayGenerator("failed to start: " + e.GetType().Name + ": " + e.Message);
+                Fail("the generator failed to start: " + e.GetType().Name + ": " + e.Message);
+                SayGenerator("failed to start: " + e.GetType().Name + ": " + e.Message + TryAgainNote);
                 return;
             }
             if (!generatorStart.Done) return;
@@ -290,6 +541,7 @@ namespace ReDefinition.Atmospheres.GameWeather
                 if (rdf == null || reg == null)
                 {
                     generatorTried = true;
+                    Fail("the generator was not started: " + (rdf == null ? e1 : e2));
                     SayGenerator("not started: " + (rdf == null ? e1 : e2));
                     return;
                 }
@@ -303,6 +555,7 @@ namespace ReDefinition.Atmospheres.GameWeather
                 if (!generatorPrep.IsCompleted) return;
                 // GF-BUGS-4 check F8: the constructor is start work too; not in a tick whose start budget another start already spent
                 if (startRanThisTick && pot.StartBudgetMs(StartFloorMs()) <= 0.0) return;
+                OpenFirstLoad();
                 generatorTried = true;
                 System.Threading.Tasks.Task<GeneratorPrep> prepTask = generatorPrep;
                 generatorPrep = null;
@@ -340,7 +593,8 @@ namespace ReDefinition.Atmospheres.GameWeather
                     DropPendingGenerator();
                     generator = null;
                     Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
-                    SayGenerator("failed to start: " + inner.GetType().Name + ": " + inner.Message);
+                    Fail("the generator failed to start: " + inner.GetType().Name + ": " + inner.Message);
+                    SayGenerator("failed to start: " + inner.GetType().Name + ": " + inner.Message + TryAgainNote);
                 }
                 return;
             }
@@ -386,7 +640,8 @@ namespace ReDefinition.Atmospheres.GameWeather
             }
             catch (Exception e)
             {
-                SayGenerator("stopped: " + e.GetType().Name + ": " + e.Message);
+                Fail("the generator stopped: " + e.GetType().Name + ": " + e.Message);
+                SayGenerator("stopped: " + e.GetType().Name + ": " + e.Message + TryAgainNote);
                 Stop();
             }
         }
@@ -455,7 +710,7 @@ namespace ReDefinition.Atmospheres.GameWeather
         }
 
         // D-GF-41: the generator's and the warp tier's lat/lon tables on pool threads, off the main thread's generator start
-        internal static void PrewarmTables()
+        private static void PrewarmTables()
         {
             WarpTierGrid.Prewarm(L0Cube.N);
             WarpTierGrid.Prewarm(WarpTierGrid.DefaultN);
@@ -463,10 +718,10 @@ namespace ReDefinition.Atmospheres.GameWeather
         }
 
         // LOAD PATH (k20l 221842: 24 GC frames in the Space Center against 8 without the host, up to 155.9 ms): the one-off CPU work of the
-        // generator's start (its record, SkeletonBody, the 5 skeletons, the cell steering tables: GeneratorPrep) starts with the reader's own
-        // build - in the main menu when that starts there - instead of after its bind in the Space Center. It depends only on the body's
+        // generator's start (its record, SkeletonBody, the 5 skeletons, the cell steering tables: GeneratorPrep) starts as soon as the body's
+        // inputs are ready - in the main menu when that is there - instead of after a reader's bind in the Space Center. It depends only on the body's
         // facts and raster, not on the game's UT or the GPU; RunGenerator takes the finished task
-        internal void Prewarm(TerrainRaster raster)
+        private void Prewarm(TerrainRaster raster)
         {
             if (generator == null && generatorStart == null && generatorPrep == null && !generatorTried) StartPrep(raster);
         }
@@ -475,7 +730,10 @@ namespace ReDefinition.Atmospheres.GameWeather
         private bool StandIn(TimeRecord t)
         {
             if (generator == null) return false;
-            return LoadPath.StandIn(BracketsAt(t.WeatherUt), reader.HasFront, reader.WantsNextAtOnce, reader.ShowsWarpTier);
+            bool brackets = BracketsAt(t.WeatherUt);
+            foreach (IWeatherReader r in readers)
+                if (r.Reads && LoadPath.StandIn(brackets, r.HasFront, r.WantsNextAtOnce, r.ShowsWarpTier)) return true;
+            return false;
         }
 
         // the coarse stand-in: wanted this frame, frames it was wanted
@@ -551,7 +809,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             warpTier = null;
             DropPendingWarpTier();
             Exception inner = e is AggregateException && e.InnerException != null ? e.InnerException : e;
-            SayWarpTier("FAILED (off until the host is switched on again): " + inner.GetType().Name + ": " + inner.Message);
+            SayWarpTier("FAILED (off until the next load or the next body): " + inner.GetType().Name + ": " + inner.Message);
         }
 
         // A3 H1 THE WARP TIER'S STAGED START (D-GF-54 / GF-BIND, rev 4 B8; field-host audit 2026-12-21 #1: the tier was built in ONE main-
@@ -700,7 +958,7 @@ namespace ReDefinition.Atmospheres.GameWeather
         }
 
         // GPF-1 Done VRAM row (D-VRAM-1): counted from the buffers' sizes
-        internal void NoteVram()
+        private void NoteVram()
         {
             GeneratorVramMb = generator != null ? generator.VramMb : 0.0;
             WarpTierVramMb = warpTier != null ? warpTier.Gpu.VramMb : 0.0;
@@ -708,10 +966,10 @@ namespace ReDefinition.Atmospheres.GameWeather
 
         // ---------------------------------------------------------------- the end
 
-        // the generator and the warp tier released with their starts; the reader is told first
-        internal void Stop()
+        // the generator and the warp tier released with their starts; the readers are told first
+        private void Stop()
         {
-            reader.SourceEnds();
+            for (int i = 0; i < readers.Count; i++) readers[i].SourceEnds(Failure);
             // GF-BIND: a generator start in progress is released with what its steps made
             DropPendingGenerator();
             if (warpTier != null)
@@ -735,10 +993,11 @@ namespace ReDefinition.Atmospheres.GameWeather
             OvercastApplied = false;
         }
 
-        // Stop, and the next Step starts the generator anew (the host off, a rebind); why: the status line of a running generator
-        internal void Release(string why)
+        // Stop, and the next Step starts the generator anew (the weather off, a rebind); why: the status line of a running generator
+        private void Release(string why)
         {
             if (generator != null) SayGenerator(why);
+            Failure = "";
             Stop();
             generatorTried = false;
             generatorPrep = null;
@@ -811,7 +1070,9 @@ namespace ReDefinition.Atmospheres.GameWeather
                 return;
             }
             if (overcastFailed || generatorBody == null) return;
-            I11Force force = reader.OvercastDeck();
+            I11Force force = null;
+            foreach (IWeatherReader r in readers)
+                if (r.Reads && (force = r.OvercastDeck()) != null) break;
             if (force == null) return;
             SkeletonBody body = generatorBody;
             float lv = generatorLv;
@@ -836,7 +1097,7 @@ namespace ReDefinition.Atmospheres.GameWeather
                 warpTier.Gpu.Forces = forces;
                 warpTier.Reset();
             }
-            reader.KeyframesRebuilt(true);
+            foreach (IWeatherReader r in readers) r.KeyframesRebuilt(true);
         }
 
         private static void SayOvercast(string status)
@@ -856,7 +1117,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             ColdRestartWanted = false;
             generator.Reset();
             if (warpTier != null) warpTier.Reset();
-            reader.KeyframesRebuilt(false);
+            foreach (IWeatherReader r in readers) r.KeyframesRebuilt(false);
             ColdRestarts++;
             AtmospheresLog.Say("weather host: cold restart (test switch): the generator's keyframes and the tier's states dropped");
         }
@@ -884,48 +1145,25 @@ namespace ReDefinition.Atmospheres.GameWeather
         // the pot clock (PotClockS) of the last game-state reset the host took (NaN: none; the probe's window start)
         internal static double ResetSeenAtS { get; private set; } = double.NaN;
 
-        // The tick's begin. D-GF-49 / GF-BUGS-4 check F6 / F7: the pot's frame opens before the reader's step, every tick the host is on: the
-        // starts (the reader's and the generator's) take the view's headroom first (BackgroundGpuPot.StartBudgetMs / NoteStart), the
-        // producers get the rest; the pot takes the last tick's start ms off the frame time it reads (left in, they would poison the p95
-        // right when the initial build begins)
-        internal void BeginTick(bool on)
-        {
-            startRanThisTick = false;
-            // H4: a game-state reset is seen before the pot's frame opens, so this frame's B is already the initial build's
-            if (TimeService.Running) ObserveGameReset();
-            if (on) OpenPotFrame();
-        }
-
         // H4: a game-state reset (TimeService GameLoaded / Revert cut) makes the next entries initial again; the running generator's cold
-        // catch-up after the cut is the initial build (B_init for <= 3 s, rev 4 B3 / C.1)
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        // catch-up after the cut is the initial build (B_init for <= 3 s, rev 4 B3 / C.1). A weather that failed tries once more (TryAgain).
+        // Seen by the weather's tick alone, once
         private void ObserveGameReset()
         {
             string running = generator != null && home != null ? home.bodyName : null;
             int resets = Initials.Resets;
             bool initial = Initials.ObserveReset(TimeService.Current.GameResetCounter, running);
-            if (Initials.Resets != resets) ResetSeenAtS = PotClockS();
+            if (Initials.Resets != resets)
+            {
+                ResetSeenAtS = PotClockS();
+                TryAgain();
+            }
             if (!initial) return;
             pot.StartInitial(PotClockS());
             InitialBuilds++;
             ResetInitialBuilds++;
             AtmospheresLog.Say("weather host: game-state reset (" + TimeService.Current.Cut + "): the catch-up of " + running
                                + " is an initial build (H4)");
-        }
-
-        // the pot's frame (BackgroundGpuPot.BeginFrame on the frame that just ended); its own method so the engine call is compiled only when
-        // the host is on (the off path runs in the tests without the engine)
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        private void OpenPotFrame()
-        {
-            pot.BeginFrame(Time.unscaledDeltaTime * 1000.0, PotClockS());
-        }
-
-        // the producers' part of the frame opens: the pot is published
-        internal void OpenProducers()
-        {
-            Pot = pot;
-            PotBMsLast = pot.B;
         }
 
         // GF-BIND THE STAGED START (k20b 20261220-203639: the bind 114.7 ms, the generator's start 125.4 ms, the chain's targets 49.0 ms in
@@ -943,6 +1181,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             // GF-BUGS-4 split check F1: StagedStart.RunInTick judges "a start ran this tick" by Progress (Next stands still while a divisible
             // upload is part done)
             // D-GF-64 (4): under the rebind's floor the plain steps are estimated at their measured runs (StagedStart.RunFrame measured)
+            OpenFirstLoad();
             double floor = StartFloorMs();
             double spent = StagedStart.RunInTick(s, pot.StartBudgetMs(floor), StartSteps, ref startRanThisTick, floor > 0.0);
             pot.NoteStart(spent);
@@ -962,32 +1201,15 @@ namespace ReDefinition.Atmospheres.GameWeather
 
         private double StartFloorMs() { return RebindFloor.FloorFor(PotClockS(), pot.FirstLoad); }
 
-        // check F6: a body's first load this session opens the start's 45 fps allowance (<= 3 s); a rebind to a body loaded before does not
-        internal void OpenFirstLoad()
-        {
-            if (home == null || !Initials.OpenFirstLoad(home.bodyName)) return;
-            pot.StartFirstLoad(PotClockS());
-        }
+        // check F6: a body's first load this session opens the start's 45 fps allowance (<= 3 s) at the first start on it, a reader's or the
+        // generator's; a rebind to a body loaded before does not
+        private bool firstStartSeen;
 
-        // The tick's end. on: the host is on; binding: the reader binds or runs; startsDone: every start of a rebind has ended (the reader's
-        // own, the generator's - or each one's refusal or failure)
-        internal void EndTick(bool on, bool binding, bool startsDone)
+        private void OpenFirstLoad()
         {
-            // the rebind's start frame recorded, and the floor closed once every start of the rebind ended
-            if (on && RebindFloor.Open)
-            {
-                double now = PotClockS();
-                RebindFloor.Tick(pot.StartSpent, pot.FrameHeadroomMs, RebindFloor.FloorFor(now, pot.FirstLoad), now);
-                if (startsDone) RebindFloor.End(now);
-            }
-            // H2: an open first load keeps the pot's guard off until the initial build it leads to (StartInitial at the generator's start) or
-            // until no initial build can follow it: the host off, failed, off on this body or rebinding, or the generator refused / failed
-            if (pot.FirstLoadOpen)
-            {
-                bool generatorGone = generator == null && generatorStart == null && generatorPrep == null && generatorTried;
-                if (!on || !binding || generatorGone) pot.EndFirstLoad();
-            }
-            StartSteps.EndTick();
+            if (firstStartSeen || home == null) return;
+            firstStartSeen = true;
+            if (Initials.OpenFirstLoad(home.bodyName)) pot.StartFirstLoad(PotClockS());
         }
 
         // the worker cap in force (0: none; WorkerCap)
@@ -995,7 +1217,7 @@ namespace ReDefinition.Atmospheres.GameWeather
 
         // LOAD PATH (k20l 221842 vs k20lb 221550): our CPU work is capped while the host pre-warms in a scene the player sees (the Space
         // Center, the editors: WorkerCap.For), uncapped in the main menu and in the flight
-        internal static void CapWorkers(bool cap)
+        private static void CapWorkers(bool cap)
         {
             if (cap) WorkerCap.Set(WorkerCap.For(Environment.ProcessorCount));
             else WorkerCap.Clear();

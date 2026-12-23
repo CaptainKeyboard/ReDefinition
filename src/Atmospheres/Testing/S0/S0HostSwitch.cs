@@ -9,16 +9,26 @@ namespace ReDefinition.Atmospheres
     // every probe's scenario owns the switch (P08's S0Probe A-B-A-B on / off, the old layer pass series with the host off); the start
     // parameter -atmoS0Host keeps it on in such a start. Without a series start the product default stands. Never in a shipped build: the
     // test DLL is not packed (ModuleRegistry.ProbeAssemblyName).
+    // The weather is a module of its own (GameWeather.WeatherModule): Set switches both, so that a baseline holds nothing of ours;
+    // SetClouds switches the dome field alone and leaves the weather running (S0Probe's host.off_check shows it).
     [AtmospheresModule(959)]
     internal sealed class S0HostSwitch : IAtmospheresModule
     {
         internal const string StartSwitch = "-atmoS0Host";
 
-        // On or off; the host follows in the next frame.
+        // The dome field and the weather on or off; both follow in the next frame.
         internal static void Set(bool on)
         {
+            GameWeather.WeatherModule.Enabled = on;
             S0FieldHost.Enabled = on;
             AtmospheresLog.Say("S0 host switch: " + (on ? "on" : "off"));
+        }
+
+        // The dome field alone.
+        internal static void SetClouds(bool on)
+        {
+            S0FieldHost.Enabled = on;
+            AtmospheresLog.Say("S0 host switch: clouds " + (on ? "on" : "off") + ", the weather as it is");
         }
 
         // The host's state at the start for a command line: off in a series start without -atmoS0Host, else null (the default stands).
@@ -45,6 +55,7 @@ namespace ReDefinition.Atmospheres
 
         public void Shutdown()
         {
+            GameWeather.WeatherModule.Enabled = false;
             S0FieldHost.Enabled = false;
             GameWeather.WeatherHost.ForceOvercast = false;
         }

@@ -1058,7 +1058,22 @@ namespace ReDefinition.Atmospheres
             // GF5: the bound body and the rebinds of the start (a k20 stays on the home body: 0)
             Row(p + "bound_body", S0FieldHost.BoundBody ?? "");
             Emit(p + "body_rebinds", S0FieldHost.BodyRebinds);
-            // K20 FIXED-OVERCAST: the request off, the host off releases the generator and its force
+            // THE CLOUDS OFF ALONE: the weather is a module of its own and runs on. Its generator stays (no new start), its steps go on
+            // while the game's clock runs, the chain and the buffer of the dome field are gone; then the clouds on again
+            WeatherHost w = WeatherModule.Host;
+            string started = WeatherHost.GeneratorStatus;
+            long steps0 = WeatherHost.GeneratorSteps + WeatherHost.WarpTierStates;
+            S0HostSwitch.SetClouds(false);
+            yield return ProbeWait.Frames(5);
+            Emit(p + "clouds_off.buffer_attached", S0FieldHost.BufferAttached);
+            Row(p + "clouds_off.chain_status", S0FieldHost.ChainStatus ?? "");
+            yield return ProbeWait.Seconds(3.0);
+            Emit(p + "clouds_off.weather_runs", w.Runs);
+            Emit(p + "clouds_off.weather_not_restarted", WeatherHost.GeneratorStatus == started);
+            Emit(p + "clouds_off.weather_brackets_now", TimeService.Running && w.BracketsAt(TimeService.Current.WeatherUt));
+            Emit(p + "clouds_off.weather_steps", WeatherHost.GeneratorSteps + WeatherHost.WarpTierStates - steps0);
+            Emit(p + "clouds_off.stand_in_wanted", WeatherHost.StandInWanted);
+            // K20 FIXED-OVERCAST: the request off, the weather off releases the generator and its force
             WeatherHost.ForceOvercast = false;
             S0HostSwitch.Set(false);
             yield return ProbeWait.Frames(5);

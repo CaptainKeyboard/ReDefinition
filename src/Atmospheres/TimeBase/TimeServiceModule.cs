@@ -38,7 +38,7 @@ namespace ReDefinition.Atmospheres.TimeBase
             if (core != null) core.SetSpeed(s);
         }
 
-        // G6: the bound body's weather lattice for the rate classes (null: the reference lattice); the field host sets it at a bind
+        // G6: the bound body's weather lattice for the rate classes (null: the reference lattice); the weather host alone sets it, with its generator
         internal static void SetLattice(WeatherLattice lattice)
         {
             if (core != null) core.Lattice = lattice;

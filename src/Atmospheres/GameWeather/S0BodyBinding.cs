@@ -1,7 +1,7 @@
 namespace ReDefinition.Atmospheres.GameWeather
 {
-    // GF5 (global-feed DESIGN 4 GF5, DECISIONS D-BODY-1 multi-planet: one parameterised code for every body) WHICH BODY THE FIELD HOST IS
-    // BOUND TO. Engine-free (the bodies are compared by reference): S0FieldHost asks it every tick.
+    // GF5 (global-feed DESIGN 4 GF5, DECISIONS D-BODY-1 multi-planet: one parameterised code for every body) WHICH BODY HAS THE WEATHER.
+    // Engine-free (the bodies are compared by reference): WeatherHost asks it every tick, the readers follow WeatherHost.Body.
     //   - first bind: in flight the active body when it has an atmosphere, else the home body; in the tracking station the home body;
     //   - in flight, the active body changed (an SOI change, a switch to a vessel elsewhere) to another body WITH an atmosphere: REBIND (the
     //     host releases the renderer, the generator, its warp tier and the feed, resets the chart's anchor and builds the field anew for that

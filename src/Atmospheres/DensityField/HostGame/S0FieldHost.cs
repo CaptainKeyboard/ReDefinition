@@ -17,8 +17,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // ReDefinition (CloudGates.S0FieldMayDraw), so a new install shows it. Only the test DLL switches it off (S0HostSwitch: a probe starts
     // with it off and switches it, P08's A-B-A-B); off, it records nothing and attaches nothing, so the game's frame is unchanged (screen
     // difference 0). On in flight over the home body it:
-    //   1. lets the weather host (GameWeather.WeatherHost) take the body: its temperature per latitude and its terrain raster. The weather
-    //      host also starts and steps the generator; this host draws what it reads there and gives the tick to it (IWeatherReader);
+    //   1. reads the weather's body, its temperature per latitude and its terrain raster from the weather host (GameWeather.WeatherModule.Host,
+    //      a module of its own before this one). This host is one of its readers (IWeatherReader): it announces what it needs and draws what
+    //      it reads there; it never steps, stops or releases the weather, and switched off or failed it leaves it running;
     //   2. on a WORKER THREAD (no stall of the main thread, R38): the home body's scale sheet (product variant), P03's painted stub I1
     //      ("stub") at StubPlace, the weather definition hash (WeatherDefinitionPart with the home raster's hash), the product field
     //      with its threshold tables and the dome ceiling bake from the disk cache keyed by that hash (FieldTables; a miss calibrates, ~255 s, and writes the
@@ -75,24 +76,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // N2: this many failed frames in a row switch the host to Failed; switching it off and on again retries from the start.
         internal const int FrameFailureLimit = 5;
 
-        // Weather = the weather host asks for the bound body's inputs (WeatherHost.StepBody). GF5: BodyOff = the bound body's weather is refused
+        // Weather = the weather host asks for the bound body's inputs (WeatherHost.State). GF5: BodyOff = the bound body's weather is refused
         // by the generator (S0BodyBinding): nothing is built or drawn there
         private enum Phase { Idle, Weather, Building, Binding, Running, Failed, BodyOff }
 
-        // the game's weather (the body's inputs, the generator, the warp tier, the frame's background budget); this host is its reader
-        private readonly WeatherHost weather;
-
-        public S0FieldHost()
-        {
-            weather = new WeatherHost(this);
-        }
+        // the game's weather (the body and its inputs, the generator, the warp tier, the frame's background budget); this host is a reader
+        private static WeatherHost weather { get { return WeatherModule.Host; } }
 
         private Phase phase = Phase.Idle;
         private float[] ceiling;
         private int frameFailures;
         private bool mirrorWarned, wasEnabled;
-        // THE BOUND BODY (named home since S0; GF5: the active body with an atmosphere, S0BodyBinding), and the body a rebind asks for
-        private CelestialBody home, pendingBody;
+        // THE BOUND BODY (named home since S0; GF5): the weather's (WeatherHost.Body), kept here while the field stands on it
+        private CelestialBody home;
         // GF-PKG-4 item 1: the lift the shell-wide bound added above the flat top in the last frame (m; NaN without the shell-wide bound)
         internal static double WideBoundLiftM { get; private set; } = double.NaN;
         // the last drawn frame's body frame and the layers' middle height above the sea (m; the probe's drawable reference)
@@ -118,6 +114,73 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         // THE WEATHER THE FIELD READS (IWeatherReader). The field is BUILT from P03's stub (types, tables, ceiling: keyed and cached as before);
         // its weather (covers, base offsets) comes from the weather host's keyframes through the weather chain (GPF-1, RunChain).
+        bool IWeatherReader.Reads { get { return enabled && phase != Phase.Failed; } }
+
+        // LOAD PATH / GF-BIND: until the field is bound its build and its bind go first, the generator starts after them
+        bool IWeatherReader.HoldsWeather { get { return phase != Phase.Running && phase != Phase.BodyOff; } }
+        bool IWeatherReader.StartsDone { get { return StartsDone(); } }
+
+        // GF5: while a field build runs on the worker the weather waits with the next body. LOAD PATH (check F5 a): a PRE-WARM build (menu /
+        // KSC / editors) is abandoned at once rather than waited for (up to its 40-46 s)
+        bool IWeatherReader.LeavesBody(CelestialBody next)
+        {
+            if (!enabled || phase != Phase.Building || workerDone) return true;
+            if (!LoadPath.AbandonsBuild(buildPrewarm))
+            {
+                Say("on, rebinding to " + next.bodyName + " once the running field build of " + home.bodyName + " ends");
+                return false;
+            }
+            AbandonBuild();
+            return true;
+        }
+
+        void IWeatherReader.Prepare()
+        {
+            prepareMs = startsMs = 0.0;
+            chainStartTick = false;
+            if (!enabled) return;
+            double t0 = WeatherHost.PotClockS();
+            Phase phaseBefore = phase;
+            try
+            {
+                Step();
+            }
+            catch (Exception e)
+            {
+                // this module's own failure: thrown again in its Tick, where the registry counts it
+                prepareError = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+            }
+            prepareMs = (WeatherHost.PotClockS() - t0) * 1000.0;
+            // D-GF-41: which build phase holds the longest step frame
+            if (prepareMs > TickPartMaxMs[0]) StepMaxPhase = phaseBefore + " -> " + phase;
+            Running = phase == Phase.Running;
+        }
+
+        // D-GF-49: the chain's reserve in the frame's pot, booked before the generator and the tier (GF-BUGS-4 check F1, rev 4 B5 priority
+        // 1): what the chain needs (BackgroundGpuPot.ChainReserveMs), at most MaxReserveShare of B
+        double IWeatherReader.ReserveMs(BackgroundGpuPot pot)
+        {
+            if (!Running || chain == null) return 0.0;
+            return BackgroundGpuPot.ChainReserveMs(pot.B, chain.Gpu.Baking, chain.Gpu.Ready && (chain.MixedLastRun || chain.MixHeldLastRun),
+                chain.MixMs, FieldChainFeed.SliceMsCap, chainSpentLastMs);
+        }
+
+        // GF-BUGS-4 check F6: the chain's pending start and the terrain chain's staged upload before the producers (they take the frame's
+        // headroom first)
+        void IWeatherReader.RunStarts()
+        {
+            if (!Running) return;
+            double t0 = WeatherHost.PotClockS();
+            chainStartTick = RunChainStart();
+            RunTerrainStart();
+            startsMs = (WeatherHost.PotClockS() - t0) * 1000.0;
+        }
+
+        // this frame's ms of Prepare and RunStarts, and whether the chain's start ran in it (RunChain then waits for the next tick)
+        private double prepareMs, startsMs;
+        private bool chainStartTick;
+        private System.Runtime.ExceptionServices.ExceptionDispatchInfo prepareError;
+
         bool IWeatherReader.HasFront { get { return chain != null && chain.Clock.HasFront; } }
         bool IWeatherReader.WantsNextAtOnce { get { return chain == null || chain.Clock.ForceNext; } }
         bool IWeatherReader.ShowsWarpTier { get { return ChainShowsWarpTier; } }
@@ -130,7 +193,15 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (forced) ChainBakesAtForce = ChainBakes;
         }
 
-        void IWeatherReader.SourceEnds()
+        // C4: after an exception of the weather the field draws no clouds until the weather's second try (WeatherHost.TryAgain)
+        void IWeatherReader.SourceEnds(string why)
+        {
+            if (why.Length > 0) AtmospheresLog.Say("S0 field host: the weather ended: " + why);
+            LeaveSource();
+        }
+
+        // nothing of the weather's buffers is read any more
+        private void LeaveSource()
         {
             StopChain();
             ChainReadsWarpTier = false;
@@ -147,15 +218,14 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (TimeService.Running) ClassWatch.Frame(TimeService.Current.RateClass, Time.unscaledDeltaTime * 1000.0, tickMs);
         }
 
-        // GF5 THE REBIND (S0BodyBinding): everything of the bound body released (the renderer's GPU side, the generator with its warp tier,
-        // the chains, the CPU field and its build state), the chart's anchor reset at the next nadir, and the build started anew for the
-        // next body from Idle (thermal probe, its raster gate, the field's tables keyed by its facts, its own generator)
-        private void Rebind(CelestialBody next)
+        // GF5 THE REBIND: the weather stands on another body (or between two; it decides, WeatherHost.StepScene): everything of the bound one
+        // released here (the renderer's GPU side, the chains, the CPU field and its build state), the chart's anchor reset at the next nadir,
+        // and the build started anew for the weather's next body from Idle (the field's tables keyed by its facts)
+        private void DropField()
         {
-            AtmospheresLog.Say("S0 field host: the active body is " + next.bodyName + " (bound: " + home.bodyName + "): rebinding (GF5)");
+            if (phase == Phase.Building && !workerDone) AbandonBuild();
             Unhook();
-            weather.Release("off (rebinding to " + next.bodyName + ")");
-            weather.DropBody();
+            LeaveSource();
             terrainPrebuild = null;
             bindStart = null;
             if (renderer != null) renderer.Dispose();
@@ -174,12 +244,19 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             chartResetWanted = true;
             trackUt = double.NaN;
             Running = false;
-            pendingBody = next;
             BodyRebinds++;
-            // D-GF-64 (4): the rebind's starts may take the floor until the last of them ends (RebindStartFloor)
-            WeatherHost.RebindFloor.Begin(WeatherHost.PotClockS());
+            home = null;
             phase = Phase.Idle;
-            Say("on, rebinding to " + next.bodyName);
+            Say("on, " + (weather.Note.Length > 0 ? weather.Note : "waiting for the weather's body"));
+        }
+
+        // the running field build ends on its thread and publishes nothing (StartWorker's generation)
+        private void AbandonBuild()
+        {
+            AbandonedBuilds++;
+            AtmospheresLog.Say("S0 field host: the field build of " + home.bodyName + " is abandoned for another body");
+            buildGeneration++;
+            workerDone = true;
         }
 
         // GPF-1 item 3 (a) THE WEATHER CHAIN (FieldChainFeed / FieldChainGpu; DESIGN-GPU-FIELD rev 3 2, 7.2; D-GF-18 (2)): made with the
@@ -498,8 +575,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 ShownChainCover = chain.Gpu.Ready ? chain.Gpu.Cover : null;
                 ShownChainN = chain.Gpu.N;
                 RunTerrainChain();
-                // GPF-1 Done VRAM row (D-VRAM-1): the weather's GPU memory by owner (counted from the buffers' and textures' sizes)
-                weather.NoteVram();
+                // GPF-1 Done VRAM row (D-VRAM-1): the chain's GPU memory (counted from the buffers' and textures' sizes; the weather's: its host)
                 ChainVramMb = chain.Gpu.Bytes / 1048576.0;
                 // RGHalf, its six layers and levels (a staged render texture or the one-step array)
                 TerrainChainVramMb = FieldHostRenderer.TextureBytes(terrainTex) / 1048576.0;
@@ -702,7 +778,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         private void PrewarmTasks(TerrainRaster raster)
         {
-            weather.Prewarm(raster);
             if (terrainPrebuild == null && raster != null && raster.Heights != null && raster.HEff != null)
             {
                 int n = L0Cube.N;
@@ -783,18 +858,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             TerrainChainStatus = "off";
             LiftMaxM = 0f;
             if (renderer != null) renderer.SetTerrainChain(null, null, 0f, 0f);
-        }
-
-        // D-GF-49: the chain's reserve in the frame's pot (BackgroundGpuPot.BeginFrame ran at the tick's start), booked before the generator
-        // and the tier (GF-BUGS-4 check F1, rev 4 B5 priority 1): what the chain needs (BackgroundGpuPot.ChainReserveMs), at most
-        // MaxReserveShare of B
-        private void BeginPotFrame()
-        {
-            BackgroundGpuPot pot = weather.Budget;
-            if (chain != null)
-                pot.SetReserve(BackgroundGpuPot.ChainReserveMs(pot.B, chain.Gpu.Baking, chain.Gpu.Ready && (chain.MixedLastRun || chain.MixHeldLastRun),
-                    chain.MixMs, FieldChainFeed.SliceMsCap, chainSpentLastMs));
-            weather.OpenProducers();
         }
 
         private static void SayChain(string status)
@@ -1350,36 +1413,28 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             LastPasses = new string[0];
             Status = "off";
+            weather.Attach(this);
         }
 
         public void OnBodyChanged(CelestialBody oldBody, CelestialBody newBody)
         {
         }
 
+        // The module's tick comes after the weather's (WeatherModule), which already ran this host's step and its starts (IWeatherReader.Prepare,
+        // RunStarts) before the generator: here the field follows the camera and the chain follows the keyframes.
         public void Tick(float dt)
         {
             tickWatch.Restart();
-            // D-GF-49 / GF-BUGS-4 check F6 / F7: the pot's frame opens before the step, every tick the host is on: the starts (the bind, the
-            // generator's and the chain's) take the view's headroom first, the producers get the rest
-            weather.BeginTick(enabled);
-            Phase phaseBefore = phase;
-            Step();
-            double tStep = tickWatch.Elapsed.TotalMilliseconds;
-            // D-GF-41: which build phase holds the longest step frame
-            if (tStep > TickPartMaxMs[0]) StepMaxPhase = phaseBefore + " -> " + phase;
-            Running = enabled && phase == Phase.Running;
-            // H6 (c): no producer work on the main menu's clock (see Step)
+            if (!enabled) SwitchOff();
+            if (prepareError != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo e = prepareError;
+                prepareError = null;
+                e.Throw();
+            }
+            // H6 (c): no producer work on the main menu's clock (as the weather's, WeatherHost.Tick)
             if (Running && !(TimeService.Running && TimeService.Current.MenuClock))
             {
-                // D-GF-49: one background pot per frame for the generator, the warp tier and the chain (the window takes one frame time)
-                BeginPotFrame();
-                // GF-BUGS-4 check F6: the chain's pending start before the producers (it takes the frame's headroom first)
-                bool chainStartTick = RunChainStart();
-                // GF-BUGS-4 rebind fix: the terrain chain's staged upload, a start like the others
-                RunTerrainStart();
-                double tChainStart = tickWatch.Elapsed.TotalMilliseconds;
-                // the weather: the warp tier's staged start (before the producers; in the generator's part), the generator and the tier
-                weather.Step();
                 double tGen = tickWatch.Elapsed.TotalMilliseconds;
                 RunChart();
                 double tChart = tickWatch.Elapsed.TotalMilliseconds;
@@ -1387,22 +1442,20 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 double tChain = tickWatch.Elapsed.TotalMilliseconds;
                 PublishInput();
                 // D-GF-41: the longest frame per part (the 310 ms host frame of k20b 162246 left after the tables moved off the thread); the
-                // chain's start counts in the chain's part
-                TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
-                TickPartMaxMs[1] = Math.Max(TickPartMaxMs[1], tGen - tChainStart);
+                // chain's start counts in the chain's part, the weather's step (its module's) is the generator's
+                TickPartMaxMs[1] = Math.Max(TickPartMaxMs[1], weather.StepMsLast);
                 TickPartMaxMs[2] = Math.Max(TickPartMaxMs[2], tChart - tGen);
-                TickPartMaxMs[3] = Math.Max(TickPartMaxMs[3], tChain - tChart + (tChainStart - tStep));
+                TickPartMaxMs[3] = Math.Max(TickPartMaxMs[3], tChain - tChart + startsMs);
             }
-            else TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], tStep);
-            weather.EndTick(enabled, phase == Phase.Binding || phase == Phase.Running, RebindStartsDone());
-            // LOAD PATH: this tick's main-thread ms (the probe's slow-frame attribution, S0Probe.FrameLog)
-            LastTickMs = tickWatch.Elapsed.TotalMilliseconds;
+            TickPartMaxMs[0] = Math.Max(TickPartMaxMs[0], prepareMs);
+            // LOAD PATH: this frame's main-thread ms of the field and the weather together (the probe's slow-frame attribution, S0Probe.FrameLog)
+            LastTickMs = tickWatch.Elapsed.TotalMilliseconds + prepareMs + startsMs + weather.OwnMsLast;
             BufferAttached = renderer != null && renderer.Attached;
-            // GPF-1 Done "main-thread field ms below today": the host's own main-thread time per frame while it runs (generator dispatch and
-            // CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
+            // GPF-1 Done "main-thread field ms below today": the main-thread time per frame of the field and the weather while the host runs
+            // (generator dispatch and CPU packs hand-over, chart, chain, input; the renderer's camera work is not in it)
             if (Running)
             {
-                double ms = tickWatch.Elapsed.TotalMilliseconds;
+                double ms = LastTickMs;
                 TickMsTotal += ms;
                 TickFrames++;
                 if (ms > TickMsMax) TickMsMax = ms;
@@ -1421,40 +1474,38 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // the build phase (before -> after) of the longest step frame
         internal static string StepMaxPhase { get; private set; } = "";
 
+        // Off: this host's own things end; the weather it read runs on
+        private void SwitchOff()
+        {
+            Running = false;
+            Unhook();
+            // P20: off ends the input (the next bind starts on the stub's chart, Bind)
+            StopInput();
+            LeaveSource();
+            // GF-BIND: a bind in progress starts again from its first step when switched on
+            bindStart = null;
+            if (renderer != null)
+            {
+                // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
+                renderer.Dispose();
+                renderer = null;
+                // code check F5: the GPU rows follow the release
+                FieldGpuObjects = 0;
+                FieldGpuBytes = FieldSharedBytes = 0;
+                AccumulatedColour = null;
+                MarchColourLattice = MarchStatsLattice = null;
+                if (phase == Phase.Running) phase = Phase.Binding;
+            }
+            // N3 / GF-BUGS-4 split check L1: off releases the session cache too (nothing of the field stays on the GPU)
+            FieldHostRenderer.ReleaseSessionCache();
+            wasEnabled = false;
+            // P08-CHECK B1: off draws nothing, so the published pass list is empty (no stale list of the last drawn frame)
+            LastPasses = new string[0];
+            Say(field != null ? "off (field kept on the CPU, nothing on the GPU)" : "off");
+        }
+
         private void Step()
         {
-            if (!enabled)
-            {
-                WorkerCap.Clear();
-                Unhook();
-                // P20: off ends the input (the next bind starts on the stub's chart, Bind)
-                StopInput();
-                // P20b: off releases the generator (GPU buffers, the snapshot worker); switched on again it starts anew
-                weather.Release("off");
-                // D-GF-64 (4): switched on again the bind is no rebind (no floor)
-                WeatherHost.RebindFloor.Abandon();
-                // GF-BIND: a bind in progress starts again from its first step when switched on
-                bindStart = null;
-                if (renderer != null)
-                {
-                    // N3: off releases the GPU side (textures, targets); the CPU field stays and is bound again when switched on
-                    renderer.Dispose();
-                    renderer = null;
-                    // code check F5: the GPU rows follow the release
-                    FieldGpuObjects = 0;
-                    FieldGpuBytes = FieldSharedBytes = 0;
-                    AccumulatedColour = null;
-                    MarchColourLattice = MarchStatsLattice = null;
-                    if (phase == Phase.Running) phase = Phase.Binding;
-                }
-                // N3 / GF-BUGS-4 split check L1: off releases the session cache too (nothing of the field stays on the GPU)
-                FieldHostRenderer.ReleaseSessionCache();
-                wasEnabled = false;
-                // P08-CHECK B1: off draws nothing, so the published pass list is empty (no stale list of the last drawn frame)
-                LastPasses = new string[0];
-                Say(field != null ? "off (field kept on the CPU, nothing on the GPU)" : "off");
-                return;
-            }
             if (!wasEnabled)
             {
                 wasEnabled = true;
@@ -1473,7 +1524,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             LoadPath.HostScene role = LoadPath.SceneOf(scene == GameScenes.FLIGHT, scene == GameScenes.TRACKSTATION, scene == GameScenes.MAINMENU,
                 scene == GameScenes.SPACECENTER, scene == GameScenes.EDITOR);
             if (scene != lastScene) NoteSceneEntry(scene);
-            WeatherHost.CapWorkers(role == LoadPath.HostScene.Prewarm && scene != GameScenes.MAINMENU);
             if (role == LoadPath.HostScene.None || !GameGlobals.Present || scene != lastScene)
             {
                 // GF1 (D-GF-1): a scene switch or a quickload resets the anchor at the next nadir (never the old frame)
@@ -1483,75 +1533,41 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                 if (renderer != null) renderer.Detach();
                 lastScene = scene;
                 Say("on, waiting for a scene with the game's bodies (" + scene + ")");
-                // AUDIT 2026-12-21 H6 (c): the phase stays Running, so in the KSC scene (and the editors) Tick still runs the generator and
-                // the chain. Intended: DESIGN-GPU-FIELD-REV4 C.1 keeps the field RESIDENT across flight <-> KSC <-> TS (that switch is a
+                // AUDIT 2026-12-21 H6 (c): the phase stays Running, so in the KSC scene (and the editors) Tick still runs the chain, as the
+                // weather's tick the generator. Intended: DESIGN-GPU-FIELD-REV4 C.1 keeps the field RESIDENT across flight <-> KSC <-> TS (that switch is a
                 // non-initial event at B), C.4 "avoid catch-ups" keeps the bracket and the shown pair current while the game's UT runs (KSC
                 // warp included), so the return is warm instead of an E1 / E2 / E5 catch-up; B2 books that work in the one pot, sized from
                 // this scene's own frame time, so it costs no frame below 50 fps. Not so in the main menu (no game UT, TimeRecord.MenuClock):
                 // there Tick holds the producers (keyframes of the menu clock are dropped by the GameLoaded cut of the next load)
                 return;
             }
-            // GF5 (D-BODY-1): the bound body against the active one (S0BodyBinding: rebind to another body with an atmosphere, keep on an
-            // airless one, wait for a running field build)
-            bool inFlight = scene == GameScenes.FLIGHT;
-            // GF-PKG-4 code check F2: the tracking station draws the HOME body (GF-PKG-3 item 4), so there the home body is the one to bind
-            // (a binding left on another body by a flight rebinds home)
-            CelestialBody active = inFlight ? GameGlobals.MainBody : GameGlobals.InTrackingStation ? GameGlobals.HomeBody : null;
-            if (phase != Phase.Idle && home != null)
+            // GF5 (D-BODY-1): the field stands on the weather's body (WeatherHost.StepScene decides: rebind to another body with an atmosphere,
+            // keep on an airless one, wait for a running field build)
+            if (home != null && !ReferenceEquals(home, weather.Body))
             {
-                S0BodyBinding.Step bs = S0BodyBinding.Next(active != null, home, active, active != null && active.atmosphere, phase == Phase.Building && !workerDone);
-                // LOAD PATH (check F5 a): a PRE-WARM build (menu / KSC / editors) of another body is abandoned at once rather than waited for
-                // (up to its 40-46 s); it ends on its thread and publishes nothing (StartWorker's generation)
-                if (bs == S0BodyBinding.Step.Wait && LoadPath.AbandonsBuild(buildPrewarm))
-                {
-                    AbandonedBuilds++;
-                    AtmospheresLog.Say("S0 field host: the pre-warm build of " + home.bodyName + " is abandoned for " + active.bodyName);
-                    buildGeneration++;
-                    workerDone = true;
-                    Rebind(active);
-                    return;
-                }
-                if (bs == S0BodyBinding.Step.Wait)
-                {
-                    Say("on, rebinding to " + active.bodyName + " once the running field build of " + home.bodyName + " ends");
-                    return;
-                }
-                if (bs == S0BodyBinding.Step.Rebind)
-                {
-                    Rebind(active);
-                    return;
-                }
+                DropField();
+                return;
             }
             switch (phase)
             {
                 case Phase.Idle:
-                    // GF5: the body a rebind named, else the active body with an atmosphere, else the home body
-                    // LOAD PATH: the thermal probe needs the scene's Planetarium and its Sun (the main menu may have neither: wait, the body
-                    // a rebind named kept)
-                    if (!LoadPath.ThermalReady(Planetarium.fetch != null, Planetarium.fetch != null && Planetarium.fetch.Sun != null))
-                    {
-                        Say("on, waiting for the scene's Planetarium (thermal probe; " + scene + ")");
-                        return;
-                    }
-                    home = pendingBody ?? (CelestialBody)S0BodyBinding.FirstBody(inFlight, active, active != null && active.atmosphere, GameGlobals.HomeBody);
-                    pendingBody = null;
+                    home = weather.Body;
                     if (home == null)
                     {
-                        Say("on, no body to bind");
+                        Say("on, " + (weather.Note.Length > 0 ? weather.Note : "waiting for the weather's body"));
                         return;
                     }
                     BuildScene = scene.ToString();
                     BoundBody = home.bodyName;
-                    weather.TakeBody(home);
                     phase = Phase.Weather;
-                    Say("on, asking the game's thermal code (" + home.bodyName + ")");
+                    Say("on, " + (weather.Note.Length > 0 ? weather.Note : "taking the weather of " + home.bodyName));
                     break;
                 case Phase.Weather:
-                    // the thermal code, the generator's word on the body, the terrain raster (D10 gate)
-                    weather.StepBody();
+                    // the thermal code, the generator's word on the body, the terrain raster (D10 gate): the weather host's work. After its
+                    // failure the field waits here for its second try (the next load or body)
                     if (weather.State == WeatherHost.BodyState.Failed)
                     {
-                        Fail(weather.Note);
+                        Say("FAILED: " + weather.Note);
                         return;
                     }
                     if (weather.State == WeatherHost.BodyState.Refused)
@@ -1603,7 +1619,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             workerError = null;
             // LOAD PATH (check F5 a): the build's generation; a build abandoned by a rebind (AbandonBuild) publishes nothing when it ends
             int gen = ++buildGeneration;
-            WeatherHost.PrewarmTables();
             worker = new Thread(() =>
             {
                 StubI1 myStub = null;
@@ -1699,13 +1714,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private PlaceFrame bindPlace;
         private string bindCreateError;
 
-        // every start of a rebind has ended: the bind, the generator's start, the chain's start, the terrain chain's upload - or each one's
-        // refusal or failure
-        private bool RebindStartsDone()
+        // every start of this host has ended: the bind, the chain's start, the terrain chain's upload - or each one's refusal or failure
+        private bool StartsDone()
         {
-            if (phase != Phase.Running || bindStart != null || weather.Starting || chainStart != null || terrainStart != null || terrainBuild != null)
-                return false;
-            if (!weather.Runs) return weather.Tried;
+            if (phase != Phase.Running || bindStart != null || chainStart != null || terrainStart != null || terrainBuild != null) return false;
+            if (!weather.Runs) return true;
             if (chain == null) return chainTried;
             return terrainTex != null || terrainFailed || terrainNone;
         }
@@ -1714,7 +1727,6 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             if (bindStart == null)
             {
-                weather.OpenFirstLoad();
                 bindStart = new StagedStart();
                 // GF1: the bind starts in the stub's chart (P03's place, R9); the chart then follows the camera (RunChart)
                 PlaceFrame place = FieldHostFrame.PlaceOn(home.Radius);
@@ -1806,10 +1818,9 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         private void Fail(string why)
         {
             phase = Phase.Failed;
-            WeatherHost.RebindFloor.Abandon();
             Unhook();
             StopInput();
-            weather.Stop();
+            LeaveSource();
             bindStart = null;
             if (renderer != null) renderer.Dispose();
             renderer = null;
@@ -2135,10 +2146,11 @@ namespace ReDefinition.Atmospheres.DensityField.Host
 
         public void Shutdown()
         {
-            WorkerCap.Clear();
+            weather.Detach(this);
+            Running = false;
             Unhook();
             StopInput();
-            weather.Stop();
+            LeaveSource();
             if (renderer != null) renderer.Dispose();
             renderer = null;
             FieldHostRenderer.ReleaseSessionCache();

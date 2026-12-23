@@ -1,7 +1,7 @@
 namespace ReDefinition.Atmospheres.GameWeather
 {
-    // D-GF-105 THE LOAD PATH (OWNER "Vorab rechnen + einblenden"; .local/work/s0/global-feed/LOAD-PATH-DESIGN.md). Engine-free: the field
-    // host (S0FieldHost) asks it which scene does what and when the coarse stand-in is wanted.
+    // D-GF-105 THE LOAD PATH (OWNER "Vorab rechnen + einblenden"; .local/work/s0/global-feed/LOAD-PATH-DESIGN.md). Engine-free: the
+    // weather host and its readers ask it which scene does what and when the coarse stand-in is wanted.
     //   PRE-WARM  every save of a normal game starts in the Space Center (KSP Game.Updated: startScene SPACECENTER; the main menu's load
     //             fires onGameStatePostLoad and Game.Start), so the host builds the CPU field and binds already in the main menu and runs
     //             the generator and the chain in the Space Center and the editors once the save's UT runs (TimeService: no MenuClock). It
