@@ -401,27 +401,25 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
         }
 
         // K1 (12-10), P07 N6: the live host bound BuiltinRenderTextureType.Depth by SetGlobalTexture ("not found" every frame in KSP).
-        // It now reads Unity's global _CameraDepthTexture by name in the composite, as the layer pass's depth copy does in game
-        // (ReDefinitionAtmospheresLayerDepth.shader, PRUEFPROTOKOLL 374 / 375), with the given _Depth00 only for a replay / the player.
+        // It now reads Unity's global _CameraDepthTexture by name in the composite, the way that proved itself in the game
+        // (PRUEFPROTOKOLL 374 / 375), with the given _Depth00 only for a replay / the player.
         [TestMethod]
-        public void TheHostReadsCamera00sDepthTheWayTheLayerPassDoesInGame()
+        public void TheHostReadsCamera00sDepthByTheGlobalsName()
         {
             string dir = AppContext.BaseDirectory;
             while (dir != null && !File.Exists(Path.Combine(dir, "ReDefinition.sln"))) dir = Path.GetDirectoryName(dir);
             Assert.IsNotNull(dir, "repository root");
             string shaders = Path.Combine(dir, "unity", "Assets", "ReDefinitionAtmospheres", "Shaders");
             string composite = File.ReadAllText(Path.Combine(shaders, "ReDefinitionAtmospheresComposite.shader"));
-            string layerDepth = File.ReadAllText(Path.Combine(shaders, "ReDefinitionAtmospheresLayerDepth.shader"));
-            StringAssert.Contains(layerDepth, "_CameraDepthTexture", "the proven in-game reader names the global");
             StringAssert.Contains(composite, "Texture2D<float> _CameraDepthTexture;");
             StringAssert.Contains(composite, "return _Depth00Live > 0.5 ? _CameraDepthTexture.Load(int3(px, 0)) : _Depth00.Load(int3(px, 0));");
-            StringAssert.Contains(composite, "if (!(_Depth00Range.w > 0.0) || z0 <= _Depth00Range.w) t = min(t, z0 / cosF);", "the layer pass's greatest depth");
+            StringAssert.Contains(composite, "if (!(_Depth00Range.w > 0.0) || z0 <= _Depth00Range.w) t = min(t, z0 / cosF);", "the greatest depth that counts");
             string renderer = File.ReadAllText(Path.Combine(dir, "src", "Atmospheres", "DensityField", "Host", "FieldHostRenderer.cs"));
             Assert.IsFalse(renderer.Contains("SetGlobalTexture(\"_Depth00\", BuiltinRenderTextureType.Depth)"), "no binding of the Depth identifier");
             StringAssert.Contains(renderer, "cam.depthTextureMode |= DepthTextureMode.Depth;", "the camera is asked for its depth texture");
             int frame = renderer.IndexOf("internal string[] Frame(Camera cam", StringComparison.Ordinal);
             Assert.IsTrue(frame > 0 && renderer.IndexOf("cam.depthTextureMode |= DepthTextureMode.Depth;", frame, StringComparison.Ordinal) > frame,
-                "N3: asked every frame, as the layer pass does");
+                "N3: asked every frame");
             StringAssert.Contains(renderer, "new Vector4(near, far, 0f, SceneDepthMaxM)");
             string host = File.ReadAllText(Path.Combine(dir, "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
             StringAssert.Contains(host, "renderer.SceneDepthMaxM = DepthMaxM(home);");

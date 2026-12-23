@@ -3,6 +3,7 @@
 src/Atmospheres/Render/RainShafts/PraecipitatioMath.cs
 src/Common/Weather/IWeatherField.cs
 src/Common/Weather/WeatherMap.cs
+src/Atmospheres/Field/CloudWater.cs
 src/Common/Weather/WeatherSample.cs
 src/Common/Weather/Forecast.cs
 src/Common/Weather/PrecipScale.cs

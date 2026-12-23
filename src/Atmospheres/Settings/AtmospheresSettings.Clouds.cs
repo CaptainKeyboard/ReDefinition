@@ -12,6 +12,14 @@ namespace ReDefinition.Atmospheres
         High = 2
     }
 
+    // The names of cloudReconMode's choices.
+    internal enum ReconMode
+    {
+        Full,
+        Block,
+        Low
+    }
+
     // The settings of the own cloud system (stream T of the Atmospheres plan, package T10): the switches of the layer core (T01), the shape
     // noise (T02), the light (T03), the shadow (T04) and the temporal reconstruction (T05). The keys are declared here (Keys is partial),
     // the rows are appended to the table by SettingsTable, and the typed readers follow. The switches are wired to the option structs by
@@ -109,7 +117,7 @@ namespace ReDefinition.Atmospheres
                 // The layer core (T01, T01c, T05)
                 // On by default with the cloud source ReDefinition (the owner 2026-11-26: our clouds are the standard of a new install).
                 SettingDef.Bool("ownClouds", true, CL, "Own Volumetric Clouds", SRC),
-                SettingDef.Int("layerCap", CloudLayerDef.MaxLayers, 1, CloudLayerDef.MaxLayers, CL, "Own Cloud Layer Cap", OWN, RV),
+                SettingDef.Int("layerCap", 4, 1, 4, CL, "Own Cloud Layer Cap", OWN, RV),
                 SettingDef.Choice("layerStepQuality", typeof(CloudDetailLevel), CloudDetailLevel.Medium, CL, "Own Cloud Step Quality", OWN, RV),
                 SettingDef.Float("layerStepGrowth", 2.0, 0.0, 4.0, CL, "Own Cloud Step Growth", OWN),
 
@@ -127,7 +135,7 @@ namespace ReDefinition.Atmospheres
                 // Package T18: the traced rays see the own layers (a visible feature: on; it bakes only while the raytracing traces). The layer cap of the
                 // ray side is a quality reduction (0 is every layer).
                 SettingDef.Bool("rtOwnClouds", true, CL, "Own Clouds In Ray Tracing", OWN),
-                SettingDef.Int("rtOwnCloudsLayerCap", 0, 0, CloudLayerDef.MaxLayers, CL, "Ray Tracing Cloud Layer Cap", OWN),
+                SettingDef.Int("rtOwnCloudsLayerCap", 0, 0, 4, CL, "Ray Tracing Cloud Layer Cap", OWN),
                 // E40 soft density: how wide the soft rim of a cloud is (noise rank, 0.3 to 1.0) and how many grid points the march takes at most (24 to 128; the quality profile sets it: Low 48, Medium 96, High and above 128).
                 SettingDef.Float("cloudSoftness", 0.5, 0.3, 1.0, CL, "Cloud Softness", OWN),
                 SettingDef.Int("cloudSamples", 256, 24, 256, CL, "Cloud Samples", OWN, RV),
@@ -135,7 +143,7 @@ namespace ReDefinition.Atmospheres
                 // The light (T03)
                 SettingDef.Choice("cloudLightQuality", typeof(CloudDetailLevel), CloudDetailLevel.High, CL, "Cloud Light Quality", OWN, RV),
                 SettingDef.Bool("cloudSunTint", true, CL, "Cloud Sun Colour Through Air", OWN),
-                SettingDef.Int("cloudMoonLights", CloudLightSettings.MaxLights, 0, CloudLightSettings.MaxLights, CL, "Cloud Moon Lights", OWN),
+                SettingDef.Int("cloudMoonLights", 2, 0, 2, CL, "Cloud Moon Lights", OWN),
                 SettingDef.Bool("cloudAmbientTaps", false, CL, "Cloud Ambient Taps", OWN),
                 SettingDef.Int("cloudAmbientReuse", 0, 0, 2, CL, "Cloud Ambient Tap Reuse", TAPS),
                 SettingDef.Bool("cloudLightCache", false, CL, "Cloud Light Cache", OWN),
