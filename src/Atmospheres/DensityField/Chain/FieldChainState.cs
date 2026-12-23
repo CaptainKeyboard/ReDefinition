@@ -19,7 +19,7 @@ namespace ReDefinition.Atmospheres.DensityField.Chain
     // reorders the float sum (the kernel computes it `precise`); the parity scene field-chain-parity counts both.
     internal static class FieldChainState
     {
-        internal const int Bytes = 16;
+        internal const int Bytes = PackedWeatherState.Bytes;
         // (float)(1 / 255): the kernel's literal 0.00392156886, a multiply in both twins
         internal const float InvByte = (float)(1.0 / 255.0);
         // the genera of the low stratiform deck, in FromBytes' order

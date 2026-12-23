@@ -164,8 +164,8 @@ namespace ReDefinition.Atmospheres.Regime
                 stage("warp_tier.state#" + k, () =>
                 {
                     g.i1[k] = new ComputeBuffer(records ? (int)((long)texels * I1Layout.StrideBytes / 4) : 1, 4, ComputeBufferType.Raw);
-                    g.packed[k] = new ComputeBuffer(texels, DensityField.Chain.FieldChainState.Bytes);
-                }, ((double)texels * DensityField.Chain.FieldChainState.Bytes + (records ? (double)texels * I1Layout.StrideBytes : 4.0)) / mib);
+                    g.packed[k] = new ComputeBuffer(texels, PackedWeatherState.Bytes);
+                }, ((double)texels * PackedWeatherState.Bytes + (records ? (double)texels * I1Layout.StrideBytes : 4.0)) / mib);
             }
             stage("warp_tier.cells", () => g.Cells = new CellSteeringGpu(b.RadiusM, gridN), CellSteeringPack.MaxUploadBytes / mib);
         }

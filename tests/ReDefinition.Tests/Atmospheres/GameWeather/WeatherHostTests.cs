@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -28,9 +29,11 @@ namespace ReDefinition.Tests.Atmospheres.GameWeather
         [TestMethod]
         public void ItsSourcesNameNothingOfTheDomeField()
         {
-            string dir = Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres", "GameWeather");
-            string[] files = Directory.GetFiles(dir, "*.cs");
-            Assert.IsTrue(files.Length > 0);
+            string root = Path.Combine(P17I1LayoutTests.RepoRoot(), "src", "Atmospheres");
+            var files = new List<string>();
+            // the host and what makes its keyframes (the regime pass, the warp tier)
+            foreach (string dir in new[] { "GameWeather", "Regime" }) files.AddRange(Directory.GetFiles(Path.Combine(root, dir), "*.cs"));
+            Assert.IsTrue(files.Count > 11, files.Count + " files");
             var old = new Regex(@"\b(DensityField|CloudRender|MarchLibrary|FieldQuery|FieldHost\w*|FieldChain\w*|CoverUnion|StubPlace|StubI1|DensityFieldSlice)\b|\bSites\.");
             foreach (string f in files)
             {

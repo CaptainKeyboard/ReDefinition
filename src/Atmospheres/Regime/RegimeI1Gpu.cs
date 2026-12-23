@@ -186,7 +186,7 @@ namespace ReDefinition.Atmospheres.Regime
         private readonly CommandBuffer cb = new CommandBuffer { name = "ReDefinition regime I1" };
         private ComputeBuffer slot, latLon, water, heff, dsst;
         private readonly ComputeBuffer[] i1 = new ComputeBuffer[RdfKeyframePlan.Held];
-        // GPF-1 item 2: the packed weather state per held keyframe (FieldChainState, 16 B per texel; the chain's bake reads it)
+        // GPF-1 item 2: the packed weather state per held keyframe (PackedWeatherState, 16 B per texel)
         private readonly ComputeBuffer[] packed = new ComputeBuffer[RdfKeyframePlan.Held];
         private static readonly int IdPacked = Shader.PropertyToID("_RegPacked");
         internal readonly RegimeSliceSequence Sequence;
@@ -307,8 +307,8 @@ namespace ReDefinition.Atmospheres.Regime
                 stage("regime.packed#" + k, () =>
                 {
                     i1[k] = new ComputeBuffer(records ? (int)(I1Layout.KeyframeBytes() / 4) : 1, 4, ComputeBufferType.Raw);
-                    packed[k] = new ComputeBuffer(L0Cube.Count, DensityField.Chain.FieldChainState.Bytes);
-                }, ((double)L0Cube.Count * DensityField.Chain.FieldChainState.Bytes + (records ? I1Layout.KeyframeBytes() : 4)) / 1048576.0);
+                    packed[k] = new ComputeBuffer(L0Cube.Count, PackedWeatherState.Bytes);
+                }, ((double)L0Cube.Count * PackedWeatherState.Bytes + (records ? I1Layout.KeyframeBytes() : 4)) / 1048576.0);
             }
             stage("regime.cells", () => Cells = new CellSteeringGpu(b.RadiusM, L0Cube.N), 0.5);
         }
