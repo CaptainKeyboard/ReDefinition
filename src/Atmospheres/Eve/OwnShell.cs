@@ -6,7 +6,7 @@ namespace ReDefinition.Atmospheres
 {
     // The mod's own cloud shell in scaled space (brief C23, item 7): a sphere slightly above the planet that draws the orbit picture
     // (OrbitPicture: the field's coverage as grey cloud, flurries faint, a swirl from Moderate up) in the orbit and map view, for bodies
-    // whose clouds are ours (cloudSource Ours) or that have no 2D layer of EVE's to carry the picture. It draws itself from the
+    // under the cloud source Eve or Both that have no 2D layer of EVE's to carry the picture (CloudModeModel.ShellWanted). It draws itself from the
     // module's tick and is also an IOrbitOverlayLayer, so that the orbit overlay host (D34) can call Draw instead.
     //
     // The sphere is a child of the body's scaled-space transform (layer 10, Scaled Scenery) and turns with it. Its picture is laid out
@@ -18,64 +18,6 @@ namespace ReDefinition.Atmospheres
 
         // The shell stands this much above the planet's radius, as a share of it: above the terrain and below EVE's 2D layer.
         internal const float RadiusShare = 1.0012f;
-
-        // The map view's fade (P69, package T06): the shell is hidden while the map camera is closer to the body than 2.5 radii and fully
-        // shown from 3.5 radii, smooth between.
-        internal const double MapFadeFromRadii = 2.5, MapFadeToRadii = 3.5;
-
-        // Below this opacity the shell is not drawn at all.
-        internal const float MinVisibleOpacity = 0.004f;
-
-        // The opacity of the shell for the camera. Where the near march draws (the flight view with the own clouds on) the shell is not drawn at any altitude
-        // (master plan 46.4, PRUEFPROTOKOLL 343 to 352): the 3D clouds hold their look from the ground to 10,000 km at no measurable cost, while the shell above the
-        // old hand-over band (200 to 260 km on Kerbin, the pack's numbers) showed no cloud at 300 km, only its swirl overlay over the 3D clouds, and cost about 22
-        // fps there (36.6 with it, 59.2 without). Where the near march is not drawing (nearMarchActive false: the own clouds are off or the cloud source is not
-        // ours) the shell is the only picture and stays at full weight at any altitude. In the map view the near march is off and the fade of the map view applies.
-        // cameraAltitudeM and bodyRadiusM are kept for the callers (the hand-over they fed is gone).
-        internal static float Opacity(double cameraAltitudeM, double bodyRadiusM, bool nearMarchActive, bool mapView, double mapDistanceRadii, bool mapFadeOn)
-        {
-            double weight = 1.0;
-            if (mapView)
-            {
-                if (mapFadeOn) weight = FarViewMath.MapFade(mapDistanceRadii, MapFadeFromRadii, MapFadeToRadii);
-            }
-            else if (nearMarchActive)
-            {
-                weight = 0.0;
-            }
-            return (float)weight;
-        }
-
-        // Whether the near march draws for the body (the integration sets it; false: the shell is the only picture) and whether the map view fades the
-        // shell (off until the owner agrees to the setting cloudFarMapFade: the shell stays at full weight in the map view as it was; the field is the
-        // override of a caller that sets it).
-        internal bool NearMarchActive;
-        internal bool MapFadeEnabled;
-
-        // The shell's opacity now: from the flight camera's altitude over the body, or in the map view and the tracking station from the map
-        // camera's distance in body radii.
-        // Measurement (master plan 46.4, PRUEFPROTOKOLL 339): a probe hides the shell to see the near march alone from orbit.
-        internal static bool ProbeHidden;
-
-        private float CurrentOpacity(CelestialBody b)
-        {
-            if (ProbeHidden) return 0f;
-            bool map = MapView.MapIsEnabled || HighLogic.LoadedScene == GameScenes.TRACKSTATION;
-            double altitude = 0.0, radii = 0.0;
-            if (map)
-            {
-                // [VERIFY] GetCameraTransform is the map camera's transform in scaled space (the unit of the body's scaled transform).
-                Transform planetarium = PlanetariumCamera.fetch != null ? PlanetariumCamera.fetch.GetCameraTransform() : null;
-                if (planetarium != null)
-                    radii = (planetarium.position - b.scaledBody.transform.position).magnitude / (b.Radius * ScaledSpace.InverseScaleFactor);
-            }
-            else
-            {
-                Camera flight = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
-                if (flight != null) altitude = ((Vector3d)flight.transform.position - b.position).magnitude - b.Radius;
-            }
-            return Opacity(altitude, b.Radius, NearMarchActive, map, radii, MapFadeEnabled || AtmospheresSettings.CloudFarMapFade);
-        }
 
         private readonly Func<CelestialBody, bool> wants;
         private readonly Func<RenderTexture> picture;
@@ -143,15 +85,8 @@ namespace ReDefinition.Atmospheres
                 Hide();
                 return;
             }
-            // The far picture's weight (package T06): hidden where the near march or the map fade leaves nothing of it.
-            float opacity = CurrentOpacity(b);
-            if (opacity < MinVisibleOpacity)
-            {
-                Hide();
-                return;
-            }
             material.SetTexture("_Picture", picture());
-            material.SetFloat("_Opacity", opacity);
+            material.SetFloat("_Opacity", 1f);
             Vector3 sun = SunDirection(b);
             material.SetVector("_SunDir", sun);
             if (!shell.activeSelf) shell.SetActive(true);

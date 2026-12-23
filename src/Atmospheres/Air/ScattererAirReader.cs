@@ -1,25 +1,26 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
 
 namespace ReDefinition.Atmospheres
 {
-    // Scatterer's atmosphere node of a body, read from the game database at run time (E40 horizon fade): the numbers the cloud pass's aerial perspective needs so that it
+    // Scatterer's atmosphere node of a body, read from the game database at run time: the numbers a cloud's aerial perspective needs so that it
     // has the optical depth of the air Scatterer draws. The node is Scatterer's own config text, not its code, so nothing is hooked or reflected into the DLL:
     //
     //   Scatterer_atmosphere { Atmo { name = Kerbin  HR = 3.84  HM = 1  m_betaR = 0.01534,0.03571,0.08755  BETA_MSca = 0.01214,0.01214,0.01214 ... } }
     //
-    // (StockScattererConfigs/Planets/Kerbin/atmo.cfg; units per km and km, see CloudBridgeAir.FromScatterer). A node that is missing, whose keys do not parse or whose
-    // values are not positive gives no air and a reason; the caller keeps the pass's own air in that case.
+    // (StockScattererConfigs/Planets/Kerbin/atmo.cfg; units per km and km, see BodyAir.FromScatterer). A node that is missing, whose keys do not parse or whose
+    // values are not positive gives no air and a reason; the caller keeps the body's own air (BodyAir.From) in that case.
     internal static class ScattererAirReader
     {
         internal const string RootNode = "Scatterer_atmosphere", BodyNode = "Atmo";
 
         // The air of the body named bodyName among the root nodes (null or empty roots: none).
-        internal static CloudBridgeAir.Air Read(ConfigNode[] roots, string bodyName, out string why)
+        internal static BodyAir.Air Read(ConfigNode[] roots, string bodyName, out string why)
         {
             why = null;
-            var none = new CloudBridgeAir.Air();
+            var none = new BodyAir.Air();
             if (roots == null || roots.Length == 0) { why = "no " + RootNode + " node in the game database"; return none; }
             if (string.IsNullOrEmpty(bodyName)) { why = "the body has no name"; return none; }
             foreach (ConfigNode root in roots)
@@ -34,7 +35,7 @@ namespace ReDefinition.Atmospheres
                     if (!TryVector(atmo.GetValue("BETA_MSca"), out betaM)) { why = "BETA_MSca of " + bodyName + " is missing or not three numbers"; return none; }
                     if (!TryFloat(atmo.GetValue("HR"), out hr)) { why = "HR of " + bodyName + " is missing or not a number"; return none; }
                     if (!TryFloat(atmo.GetValue("HM"), out hm)) { why = "HM of " + bodyName + " is missing or not a number"; return none; }
-                    CloudBridgeAir.Air air = CloudBridgeAir.FromScatterer(betaR, betaM, hr, hm);
+                    BodyAir.Air air = BodyAir.FromScatterer(betaR, betaM, hr, hm);
                     if (!air.Valid) why = "the values of " + bodyName + " are not positive";
                     else ReadSky(atmo, ref air);
                     return air;
@@ -44,18 +45,18 @@ namespace ReDefinition.Atmospheres
             return none;
         }
 
-        // The numbers the sky's colour needs from the same node (E40 H1 aerial perspective): m_mieG, averageGroundReflectance and the configPoints' altitude / skyExposure pairs. A key that is missing or not a
-        // number leaves the air's default (CloudHorizonSky.DefaultMieG, DefaultGroundAlbedo, DefaultSkyExposure) for that value.
-        internal static void ReadSky(ConfigNode atmo, ref CloudBridgeAir.Air air)
+        // The numbers the sky's colour needs from the same node: m_mieG, averageGroundReflectance and the configPoints' altitude / skyExposure pairs. A key that is missing or not a
+        // number leaves the default (BodyAir.DefaultMieG, DefaultGroundAlbedo, DefaultSkyExposure) for that value.
+        internal static void ReadSky(ConfigNode atmo, ref BodyAir.Air air)
         {
             float g, albedo;
-            air.MieG = TryFloat(atmo.GetValue("m_mieG"), out g) ? g : (float)CloudHorizonSky.DefaultMieG;
-            air.GroundAlbedo = TryFloat(atmo.GetValue("averageGroundReflectance"), out albedo) ? albedo : (float)CloudHorizonSky.DefaultGroundAlbedo;
+            air.MieG = TryFloat(atmo.GetValue("m_mieG"), out g) ? g : BodyAir.DefaultMieG;
+            air.GroundAlbedo = TryFloat(atmo.GetValue("averageGroundReflectance"), out albedo) ? albedo : BodyAir.DefaultGroundAlbedo;
             air.HasSky = true;
             ConfigNode points = atmo.GetNode("configPoints");
             if (points == null) return;
-            var altitudes = new System.Collections.Generic.List<float>();
-            var exposures = new System.Collections.Generic.List<float>();
+            var altitudes = new List<float>();
+            var exposures = new List<float>();
             foreach (ConfigNode item in points.GetNodes("Item"))
             {
                 float altitude, exposure;
@@ -71,7 +72,7 @@ namespace ReDefinition.Atmospheres
         }
 
         // The air from the game database.
-        internal static CloudBridgeAir.Air Read(string bodyName, out string why)
+        internal static BodyAir.Air Read(string bodyName, out string why)
         {
             ConfigNode[] roots = null;
             try
@@ -81,7 +82,7 @@ namespace ReDefinition.Atmospheres
             catch (Exception e)
             {
                 why = "the database could not be read (" + e.GetType().Name + ")";
-                return new CloudBridgeAir.Air();
+                return new BodyAir.Air();
             }
             return Read(roots, bodyName, out why);
         }

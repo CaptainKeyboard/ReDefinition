@@ -279,21 +279,6 @@ namespace ReDefinition.Atmospheres
             return s == null ? 0UL : s.Seed;
         }
 
-        // P1 (planet independence): the scales of a body that the cloud stage sizes its patterns by: the body's radius and the depth of its troposphere (the unit of the mesoscale patterns), and the
-        // latitudes of the edges of its circulation cells (the unit of the climate's latitude bands). A body without a generator gets the fallbacks of the stage (no scale: the stage keeps its inputs).
-        internal bool CloudScalesOf(int bodyIndex, CloudMesoInputs target)
-        {
-            GeneratorState s = StateOf(bodyIndex);
-            if (s == null || s.Broken || target == null) return false;
-            BodyDerived d = s.Generator.D;
-            target.RadiusKm = s.Parameters.RadiusM * 0.001;
-            target.DepthKm = s.Parameters.TropopauseM * 0.001;
-            target.Edge1Rad = d.Edge1;
-            target.Edge2Rad = d.Edge2;
-            target.SystemKm = SystemWavelengthMinKm(bodyIndex);
-            return true;
-        }
-
         // The shortest wavelength (km) of the body's frontal systems: since item 1b 2.4 times the synoptic templates' smallest scale L (the old law's ratio of the
         // wavelength 3 r to the half-length 1.25 r); 0: no state. (Until 1b: 3 r times the shortest wavelength factor, r of the Rossby law, which the field no longer draws.)
         internal double SystemWavelengthMinKm(int bodyIndex)

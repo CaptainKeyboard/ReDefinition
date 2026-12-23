@@ -19,7 +19,7 @@ namespace ReDefinition.Tests.Atmospheres.A01
             Assert.IsFalse(shipped.Any(t => typeof(SeriesProbe).IsAssignableFrom(t)), "a series probe in the shipped DLL");
             Assert.IsFalse(shipped.Any(t => t.Name == "SeriesProbe" || t.Name == "ForcedField" || t.Name == "AtmoRecon"), "the test tooling in the shipped DLL");
             Assert.AreEqual(ModuleRegistry.ProbeAssemblyName, typeof(SeriesProbe).Assembly.GetName().Name);
-            Assert.AreEqual(ModuleRegistry.ProbeAssemblyName, typeof(T09Probe).Assembly.GetName().Name);
+            Assert.AreEqual(ModuleRegistry.ProbeAssemblyName, typeof(LampProbe).Assembly.GetName().Name);
         }
 
         [TestMethod]
@@ -27,8 +27,8 @@ namespace ReDefinition.Tests.Atmospheres.A01
         {
             var shipped = ModuleRegistry.Discover(typeof(IAtmospheresModule).Assembly);
             var both = ModuleRegistry.Discover(typeof(IAtmospheresModule).Assembly, typeof(SeriesProbe).Assembly);
-            CollectionAssert.DoesNotContain(shipped, typeof(T09Probe));
-            CollectionAssert.Contains(both, typeof(T09Probe));
+            CollectionAssert.DoesNotContain(shipped, typeof(LampProbe));
+            CollectionAssert.Contains(both, typeof(LampProbe));
             Assert.IsTrue(shipped.All(both.Contains), "every shipped module stays");
             Assert.AreEqual(shipped.Count, ModuleRegistry.Discover(typeof(IAtmospheresModule).Assembly, null).Count, "a missing probe DLL (a player's install) changes nothing");
         }

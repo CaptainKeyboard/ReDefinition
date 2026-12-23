@@ -48,7 +48,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
         public void ThePatternAtTheAirsOrigin()
         {
             BodyClimate climate;
-            GeneratorField field = SkyMapsExplore.KerbinField(664216370, out climate);
+            GeneratorField field = KerbinFixture.Field(664216370, out climate);
             BodyParams p = field.StateOf(FieldFixture.BodyIndex).Parameters.Clone();
             p.SunLonOffsetRad = -90.1 * Math.PI / 180.0;
             var g = new WeatherGenerator(p, field.StateOf(FieldFixture.BodyIndex).Seed);

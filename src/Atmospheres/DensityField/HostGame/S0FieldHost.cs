@@ -16,7 +16,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
     // ON BY DEFAULT (a-items item 1; S0-PLAN O8, REQUIREMENTS-TRACE A1 / B3 / P0): the field is the renderer of the cloud source
     // ReDefinition (CloudGates.S0FieldMayDraw), so a new install shows it. Only the test DLL switches it off (S0HostSwitch: a probe starts
     // with it off and switches it, P08's A-B-A-B); off, it records nothing and attaches nothing, so the game's frame is unchanged (screen
-    // difference 0), and the old renderers of ReDefinition may draw (CloudGates.OldOwnRenderersMayDraw). On in flight over the home body it:
+    // difference 0). On in flight over the home body it:
     //   1. lets the weather host (GameWeather.WeatherHost) take the body: its temperature per latitude and its terrain raster. The weather
     //      host also starts and steps the generator; this host draws what it reads there and gives the tick to it (IWeatherReader);
     //   2. on a WORKER THREAD (no stall of the main thread, R38): the home body's scale sheet (product variant), P03's painted stub I1
@@ -2077,8 +2077,8 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         }
 
         // CLEAN-1 THE RENDERER GATE (R31 "never both drawn"; CloudGates.S0FieldMayDraw; a-items item 1, S0-PLAN O8): the field is the
-        // renderer of the cloud source ReDefinition: it draws while the mod and ownClouds are on, the source in force for the body is
-        // ReDefinition and the old layer pass does not draw. The product defaults (cloudSource ReDefinition, ownClouds 1) and K-S0's
+        // renderer of the cloud source ReDefinition: it draws while the mod and ownClouds are on and the source in force for the body is
+        // ReDefinition. The product defaults (cloudSource ReDefinition, ownClouds 1) and K-S0's
         // preconditions open it. A closed gate draws nothing (the buffer leaves the camera, as off the home body); GateWhy says why ("" open),
         // and the log line comes once per change.
         internal static bool GateOpen { get; private set; } = true;
@@ -2088,13 +2088,12 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         {
             BodyClimate c = Bodies.Get(b);
             CloudSourceKind? bodySource = c != null ? c.Clouds.Source : null;
-            bool layerPass = OwnCloudModule.Drawing;
             bool eveBlocked = EveRenderCompat.Blocked;
-            bool open = CloudGates.S0FieldMayDraw(AtmospheresSettings.Number, bodySource, eveBlocked, layerPass);
+            bool open = CloudGates.S0FieldMayDraw(AtmospheresSettings.Number, bodySource, eveBlocked);
             if (open != GateOpen)
             {
                 GateOpen = open;
-                GateWhy = open ? "" : CloudGates.S0FieldGateWhy(AtmospheresSettings.Number, bodySource, eveBlocked, layerPass);
+                GateWhy = open ? "" : CloudGates.S0FieldGateWhy(AtmospheresSettings.Number, bodySource, eveBlocked);
                 AtmospheresLog.Say("S0 field host: renderer gate " + (open ? "open" : "closed (" + GateWhy + "): nothing is drawn"));
             }
             return open;

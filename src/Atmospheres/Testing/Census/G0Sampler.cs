@@ -731,7 +731,7 @@ namespace ReDefinition.Atmospheres
             }
             // The proxy's queries stay on where the main mod's profiler runs (-redefinitionGpuProfile); they are switched off only where
             // this timer switched them on alone.
-            if (enabledHere && !Viewer.GpuCostSource.ProfilerOn)
+            if (enabledHere && !GpuProfilerLink.ProfilerOn)
             {
                 try
                 {

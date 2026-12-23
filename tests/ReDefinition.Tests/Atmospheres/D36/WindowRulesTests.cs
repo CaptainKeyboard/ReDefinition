@@ -739,7 +739,7 @@ namespace ReDefinition.Tests.Atmospheres.D36
         // --- The registration of the Keys tab ---
 
         [TestMethod]
-        public void TheRegistrationHoldsTheForecastAndViewerKeysWithoutADefault()
+        public void TheRegistrationHoldsTheForecastKeyWithoutADefault()
         {
             string path = Path.Combine(RepoRoot.Root("src", "ReDefinition.csproj"), "src", "Settings", "Atmospheres", "Atmospheres.cfg");
             var problems = new List<string>();
@@ -756,11 +756,7 @@ namespace ReDefinition.Tests.Atmospheres.D36
                 Assert.IsNull(key.Member, "ReDefinition keeps the binding");
                 names.Add(key.Name);
             }
-            CollectionAssert.AreEqual(new[] { "forecastWindow", "cloudViewer", "cloudViewerFlip", "cloudViewerCapture" }, names);
-            // The ids the add-ons ask ReDefinition.Api.Keys for are the registration's name, a dot and the block's name.
-            Assert.AreEqual("atmospheres." + names[1], ReDefinition.Atmospheres.Viewer.CloudViewerAddon.ToggleKey);
-            Assert.AreEqual("atmospheres." + names[2], ReDefinition.Atmospheres.Viewer.CloudViewerAddon.FlipKey);
-            Assert.AreEqual("atmospheres." + names[3], ReDefinition.Atmospheres.Viewer.CloudViewerAddon.CaptureKey);
+            CollectionAssert.AreEqual(new[] { "forecastWindow" }, names);
         }
     }
 }
