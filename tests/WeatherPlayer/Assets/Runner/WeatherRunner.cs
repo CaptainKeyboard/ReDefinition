@@ -10,31 +10,31 @@ using UnityEngine.Rendering;
 namespace ReDefinition.WeatherPlayer
 {
     // The weather player (tools/build_weather_player.py): a fake plain with a slope and a ridge under a fake overcast sky, a
-    // storm cell of the size and place of the game's stored frames (radius 6 km, base 600 m above the ground), drawn by ReDefinition's
-    // own cloud slab and the storm praecipitatio, and a camera at the four views of the spike (25 km, 8 km, inside the cell at the
-    // ground, inside the slab). Its lines in the log start with WEATHERPLAYER. Modes (option -mode):
+    // storm cell of the size and place of the game's stored frames (radius 6 km, base 600 m above the ground), drawn as the storm
+    // praecipitatio, and a camera at three views (25 km, 8 km, inside the cell at the ground). Its lines in the log start with
+    // WEATHERPLAYER. Modes (option -mode):
     //
-    //   stills  each view without the cell, with the praecipitatio, with the slab, and with both, as 1280x720 frames (colour, depth,
-    //           motion) in -out, for tools/analyze_weather_player.py; with -sweep name=a,b,c the slab's field name takes each value
-    //   time    the GPU milliseconds of the slab's march, its composite and the praecipitatio per view, with the steps and the slab's
-    //           render scale varied, at the render size of DLSS Quality at 2560x1440 and at 2560x1440 itself
+    //   scene   a scene of its own (-scene id, every class with [WeatherScene])
+    //   stills  each view without the cell and with the praecipitatio, as 1280x720 frames (colour, depth, motion) in -out, for
+    //           tools/analyze_weather_player.py; with -sweep name=a,b,c the cell's field name takes each value
+    //   time    the GPU milliseconds of the praecipitatio per view, at the render size of DLSS Quality at 2560x1440 and at 2560x1440 itself
     //   turn    the camera turns at the 25 km view (2 degrees a frame, then 12) as the upscaler -upscale (native, fsr3, dlss, amd,
-    //           xess) renders it at -scale, with its references; the analytic motion and depth of the slab are on unless -analytic 0
+    //           xess) renders it at -scale, with its references
     //
-    // Common options: -view far|mid|inside|slabin, -set name=value;name=value (CellSettings), -slab 0|1, -praecipitatio 0|1.
+    // Common options: -view far|mid|inside, -set name=value;name=value (CellSettings), -praecipitatio 0|1.
     public sealed class WeatherRunner : MonoBehaviour
     {
         private const int Width = 1280, Height = 720;
-        private static readonly string[] Views = { "far", "mid", "inside", "slabin" };
+        private static readonly string[] Views = { "far", "mid", "inside" };
 
         private string output, mode, viewName = "far";
         private Camera cam;
-        private WeatherSlab slab;
+        private WeatherRainShaft shaft;
         private WeatherPass pass;
         private RenderTexture target;
         private Vector2Int display = new Vector2Int(Width, Height), render = new Vector2Int(Width, Height);
         private string upscaler;
-        private float pitchDown = 4.95f;
+        private const float PitchDown = 4.95f;
         private Vector3 position;
 
         private static void Log(string text)
@@ -212,14 +212,13 @@ namespace ReDefinition.WeatherPlayer
             cam.targetTexture = target;
             cam.depthTextureMode = DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
 
-            slab = cam.gameObject.AddComponent<WeatherSlab>();
-            slab.Init(cam);
-            if (slab.Problem != null) Log("FAIL  " + slab.Problem);
-            slab.SlabOn = WeatherPass.Argument("-slab") != "0";
-            slab.PraecipitatioOn = WeatherPass.Argument("-praecipitatio") != "0";
+            shaft = cam.gameObject.AddComponent<WeatherRainShaft>();
+            shaft.Init(cam);
+            if (shaft.Problem != null) Log("FAIL  " + shaft.Problem);
+            shaft.PraecipitatioOn = WeatherPass.Argument("-praecipitatio") != "0";
             ApplySet(WeatherPass.Argument("-set"));
             pass = cam.gameObject.AddComponent<WeatherPass>();
-            pass.Init(cam, slab, output, upscaler, display, render);
+            pass.Init(cam, shaft, output, upscaler, display, render);
 
             var screen = new GameObject("Screen").AddComponent<Camera>();
             screen.clearFlags = CameraClearFlags.Nothing;
@@ -236,7 +235,7 @@ namespace ReDefinition.WeatherPlayer
             {
                 string[] kv = pair.Split('=');
                 float v;
-                if (kv.Length != 2 || !float.TryParse(kv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out v) || !slab.Cell.Set(kv[0], v))
+                if (kv.Length != 2 || !float.TryParse(kv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out v) || !shaft.Cell.Set(kv[0], v))
                     Log("FAIL  -set " + pair + " is not a field");
             }
         }
@@ -245,15 +244,10 @@ namespace ReDefinition.WeatherPlayer
         private void SetView(string name)
         {
             viewName = name;
-            pitchDown = 4.95f;
             switch (name)
             {
                 case "mid": position = new Vector3(0f, 2f, -8000f); break;
                 case "inside": position = new Vector3(0f, 2f, 0f); break;
-                case "slabin":
-                    position = new Vector3(0f, slab.Cell.BaseM + 0.4f * (slab.Cell.TopM - slab.Cell.BaseM), -3000f);
-                    pitchDown = 0f;
-                    break;
                 default: position = new Vector3(0f, 2f, -25000f); break;
             }
             // From inside the cell at the ground the game's storm brings its fog (exponential squared, 60 m of visibility).
@@ -267,7 +261,7 @@ namespace ReDefinition.WeatherPlayer
         private void Pose(float yaw)
         {
             cam.transform.position = position;
-            cam.transform.rotation = Quaternion.Euler(pitchDown, yaw, 0f);
+            cam.transform.rotation = Quaternion.Euler(PitchDown, yaw, 0f);
         }
 
         // Counts the frames of a wait.
@@ -276,11 +270,10 @@ namespace ReDefinition.WeatherPlayer
             for (int i = 0; i < n; i++) yield return null;
         }
 
-        // One capture: the view with the variant's switches, settled for a few frames, written as name_*.bin.
-        private IEnumerator Capture(string name, bool slabOn, bool praecipitatioOn)
+        // One capture: the view with the variant's switch, settled for a few frames, written as name_*.bin.
+        private IEnumerator Capture(string name, bool praecipitatioOn)
         {
-            slab.SlabOn = slabOn;
-            slab.PraecipitatioOn = praecipitatioOn;
+            shaft.PraecipitatioOn = praecipitatioOn;
             pass.Reset();
             yield return Frames(6);
             pass.Capture = name;
@@ -306,28 +299,25 @@ namespace ReDefinition.WeatherPlayer
                 // Fog belongs to the view; the clear frame has none, as in the game's stored clear frames.
                 bool fog = RenderSettings.fog;
                 RenderSettings.fog = false;
-                yield return Capture(view + "_clear", false, false);
+                yield return Capture(view + "_clear", false);
                 RenderSettings.fog = fog;
                 if (sweepName == null)
                 {
-                    yield return Capture(view + "_praecipitatio", false, true);
-                    yield return Capture(view + "_slab", true, false);
-                    yield return Capture(view + "_both", true, true);
+                    yield return Capture(view + "_praecipitatio", true);
                 }
                 else
                 {
                     foreach (string value in sweepValues)
                     {
-                        slab.Cell.Set(sweepName, float.Parse(value, CultureInfo.InvariantCulture));
-                        yield return Capture(view + "_slab_" + sweepName + value, true, false);
-                        yield return Capture(view + "_both_" + sweepName + value, true, true);
+                        shaft.Cell.Set(sweepName, float.Parse(value, CultureInfo.InvariantCulture));
+                        yield return Capture(view + "_praecipitatio_" + sweepName + value, true);
                     }
                 }
             }
             Finish(false);
         }
 
-        // The GPU time of each pass per view, with the steps and the slab's scale varied.
+        // The GPU time of the praecipitatio per view.
         private IEnumerator Time_()
         {
             if (!WeatherGpuTimer.Start())
@@ -341,31 +331,19 @@ namespace ReDefinition.WeatherPlayer
             foreach (string view in only != null ? only.Split(',') : Views)
             {
                 SetView(view);
-                // The reference without any cell, then the praecipitatio alone, then the slab at each setting.
-                yield return Measure(view, "base", false, false, segments);
-                yield return Measure(view, "praecipitatio", false, true, segments);
-                foreach (float scale in new[] { 1f, 0.5f })
-                    foreach (float steps in new[] { 16f, 24f, 32f, 48f, 64f })
-                    {
-                        slab.Cell.Scale = scale;
-                        slab.Cell.Steps = steps;
-                        yield return Measure(view, "slab.s" + steps.ToString("0") + ".r" + scale.ToString("0.##", CultureInfo.InvariantCulture),
-                                             true, false, segments);
-                    }
-                slab.Cell.Scale = 0.5f;
-                slab.Cell.Steps = 32f;
-                yield return Measure(view, "both.s32.r0.5", true, true, segments);
+                // The reference without the cell, then the praecipitatio.
+                yield return Measure(view, "base", false, segments);
+                yield return Measure(view, "praecipitatio", true, segments);
             }
             Finish(false);
         }
 
         // Warms up, then averages 150 frames of the proxy's segments and prints them.
-        private IEnumerator Measure(string view, string label, bool slabOn, bool praecipitatioOn, float[] segments)
+        private IEnumerator Measure(string view, string label, bool praecipitatioOn, float[] segments)
         {
-            slab.SlabOn = slabOn;
-            slab.PraecipitatioOn = praecipitatioOn;
+            shaft.PraecipitatioOn = praecipitatioOn;
             yield return Frames(40);
-            double frame = 0, march = 0, composite = 0, praecipitatio = 0;
+            double frame = 0, praecipitatio = 0;
             int n = 0;
             while (n < 150)
             {
@@ -374,27 +352,18 @@ namespace ReDefinition.WeatherPlayer
                 int number;
                 if (!WeatherGpuTimer.Read(segments, out total, out number)) continue;
                 frame += total;
-                if (segments[WeatherGpuTimer.SlabMarched - WeatherGpuTimer.SlabStart] >= 0f) march += segments[WeatherGpuTimer.SlabMarched - WeatherGpuTimer.SlabStart];
-                if (segments[WeatherGpuTimer.SlabComposited - WeatherGpuTimer.SlabStart] >= 0f) composite += segments[WeatherGpuTimer.SlabComposited - WeatherGpuTimer.SlabStart];
                 if (segments[WeatherGpuTimer.PraecipitatioEnd - WeatherGpuTimer.SlabStart] >= 0f) praecipitatio += segments[WeatherGpuTimer.PraecipitatioEnd - WeatherGpuTimer.SlabStart];
                 n++;
             }
             string size = "." + render.x + "x" + render.y;
             Metric("gpu_ms.frame." + view + "." + label + size, (float)(frame / n), "-", "info");
-            if (slabOn)
-            {
-                Metric("gpu_ms.slab_march." + view + "." + label + size, (float)(march / n), "-", "info");
-                Metric("gpu_ms.slab_composite." + view + "." + label + size, (float)(composite / n), "-", "info");
-                Metric("gpu_ms.slab_total." + view + "." + label + size, (float)((march + composite) / n), "1.5", ((march + composite) / n) <= 1.5 ? "true" : "false");
-            }
             if (praecipitatioOn) Metric("gpu_ms.praecipitatio." + view + "." + label + size, (float)(praecipitatio / n), "-", "info");
         }
 
         // The camera turning at the view as the upscaler renders it, then the references of each pose.
         private IEnumerator Turn()
         {
-            slab.SlabOn = WeatherPass.Argument("-slab") != "0";
-            slab.PraecipitatioOn = WeatherPass.Argument("-praecipitatio") != "0";
+            shaft.PraecipitatioOn = WeatherPass.Argument("-praecipitatio") != "0";
             var path = new List<float>();
             float yaw = -26f;
             for (int i = 0; i < 6; i++) path.Add(yaw);

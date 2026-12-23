@@ -151,9 +151,6 @@ namespace ReDefinition.Tests.Atmospheres.S0Host
             string own = Source("Light", "Cloud", "OwnCloudModule.cs");
             Assert.IsTrue(own.Contains("bool yields = !CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled);")
                           && own.Contains("bool want = !yields && OwnCloudPlan.Wanted("), "the layer pass does not yield to the host");
-            string volume = Source("Render", "Volume", "VolumePass.cs");
-            Assert.IsTrue(volume.Contains("bool draws = OwnCloudPlan.SlabDraws(slab, OwnCloudModule.Drawing) && CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled);"),
-                "the slab does not yield to the host");
             string eve = Source("Eve", "EveCloudModule.cs");
             Assert.IsTrue(eve.Contains("if (source == CloudSourceKind.ReDefinition && !CloudGates.OldOwnRenderersMayDraw(DensityField.Host.S0FieldHost.Enabled)) return false;"),
                 "the 2D shell does not yield to the host");

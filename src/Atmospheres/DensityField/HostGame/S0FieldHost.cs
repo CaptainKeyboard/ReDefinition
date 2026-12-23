@@ -2100,8 +2100,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             return open;
         }
 
-        // The layer pass's rule for the greatest scene depth that counts (OwnCloudModule.Record, AerialPerspectivePlan.SceneDepthMaxM,
-        // PRUEFPROTOKOLL 349): every depth while the body's ground is drawn, else only within twice the active vessel's largest unload range.
+        // The greatest scene depth that counts (ScatteringOrder.SceneDepthMaxM, PRUEFPROTOKOLL 349): every depth while the body's ground is drawn, else only within twice the active vessel's largest unload range.
         internal static float DepthMaxM(CelestialBody b)
         {
             float unload = 0f;
@@ -2110,7 +2109,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
             if (ranges != null)
                 unload = Mathf.Max(Mathf.Max(Mathf.Max(ranges.prelaunch.unload, ranges.landed.unload), Mathf.Max(ranges.splashed.unload, ranges.flying.unload)),
                                    Mathf.Max(Mathf.Max(ranges.subOrbital.unload, ranges.orbit.unload), ranges.escaping.unload));
-            return AerialPerspectivePlan.SceneDepthMaxM(GroundActive(b), unload);
+            return ScatteringOrder.SceneDepthMaxM(GroundActive(b), unload);
         }
 
         internal static bool GroundActive(CelestialBody b)

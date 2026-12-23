@@ -145,7 +145,6 @@ namespace ReDefinition.Tests.Atmospheres.C21
             string praecipitatio = Path.Combine(folder, "ReDefinitionAtmospheresStormVolume.shader");
             Assert.IsTrue(File.Exists(praecipitatio), praecipitatio);
             Assert.IsTrue(File.ReadAllText(praecipitatio).Contains("Shader \"" + StormShaders.VolumeShaderName + "\""), "the shader's name is the one the loader asks for");
-            Assert.IsTrue(File.Exists(Path.Combine(folder, "ReDefinitionAtmospheresVolume.shader")), "the volume pass's shader");
             Assert.IsFalse(File.Exists(Path.Combine(folder, "ReDefinitionAtmospheresCloudSlab.shader")), "the spike's slab shader is gone");
             Assert.AreEqual("atmospheres.shaders", AtmosphereShaders.BundleName);
             Assert.IsTrue(File.ReadAllText(Path.Combine(repo, "unity", "Assets", "ReDefinitionAtmospheres", "Editor", "AtmospheresBundleBuilder.cs"))

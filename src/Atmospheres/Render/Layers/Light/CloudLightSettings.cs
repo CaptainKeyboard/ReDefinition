@@ -11,21 +11,12 @@ namespace ReDefinition.Atmospheres
         public Color Colour;
     }
 
-    // A lightning bolt as a point light of the clouds (the hook of P37, used by the lightning package T07): position in the planet frame,
-    // the range in m at which the light has fallen to half, colour times intensity.
-    internal struct CloudBolt
-    {
-        public Vector3 Position;
-        public float RangeM;
-        public Color Colour;
-    }
-
     // The numbers of the cloud light (package T03): the phase, the octaves of the multiple scattering, the powder, the ambient, the light
     // march, the extra lights and the light cache switch. Plain data the caller keeps and rewrites; Upload writes it into the layer pass's
     // material (called from LayerRenderer.Apply). Defaults are the fitted values of the parity run (tools/weather_metrics/light.py).
     internal sealed class CloudLightSettings
     {
-        internal const int MaxLights = 2, MaxBolts = 4;
+        internal const int MaxLights = 2, MaxBolts = CloudBolt.Max;
 
         // The single-scattering albedo. The phase function is the droplets' (CloudLightMath.Droplets, WOLKEN-KONZEPT F7a; until 2026-11-29 a dual-lobe HG here).
         internal const float DefaultAlbedo = 0.999f;

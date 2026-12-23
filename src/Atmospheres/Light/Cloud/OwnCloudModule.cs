@@ -1637,7 +1637,7 @@ namespace ReDefinition.Atmospheres
                 Stats.MoonDropped = true;
             }
             LightningModule lightning = LightningModule.Current;
-            if (lightning != null) lightning.FillBolts(f.Light, b, OwnCloudPlan.FlashPeakScale(sunLuminance));
+            if (lightning != null) f.Light.BoltCount = lightning.FillBolts(f.Light.Bolts, b,OwnCloudPlan.FlashPeakScale(sunLuminance));
             else f.Light.BoltCount = 0;
 
             // The far view: the body's own air (ResolveAir, read before the sun colour), the in-scatter that follows the sky, the march policy by altitude.

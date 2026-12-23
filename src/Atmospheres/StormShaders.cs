@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace ReDefinition.Atmospheres
 {
-    // The shader helpers of the precipitation praecipitatio (VolumePass) and the orbit overlay (OrbitTextures): the praecipitatio's shader name, an
+    // The shader helpers of the precipitation praecipitatio (RainShafts) and the orbit overlay (OrbitTextures): the praecipitatio's shader name, an
     // alpha-blended material from the first shader that exists, and the lowest layer of a camera's mask. The Atmospheres' own bundle is read
     // by AtmosphereShaders.Get.
     internal static class StormShaders

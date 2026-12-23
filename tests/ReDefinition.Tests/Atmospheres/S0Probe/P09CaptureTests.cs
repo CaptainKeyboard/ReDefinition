@@ -425,7 +425,7 @@ namespace ReDefinition.Tests.Atmospheres.S0Probe
             StringAssert.Contains(renderer, "new Vector4(near, far, 0f, SceneDepthMaxM)");
             string host = File.ReadAllText(Path.Combine(dir, "src", "Atmospheres", "DensityField", "HostGame", "S0FieldHost.cs"));
             StringAssert.Contains(host, "renderer.SceneDepthMaxM = DepthMaxM(home);");
-            StringAssert.Contains(host, "AerialPerspectivePlan.SceneDepthMaxM(GroundActive(b), unload)");
+            StringAssert.Contains(host, "ScatteringOrder.SceneDepthMaxM(GroundActive(b), unload)");
         }
 
         // The self-check's analysis on K1's picture (a constant 16 x 16 block as the only depth) and on a real one (ground everywhere, the

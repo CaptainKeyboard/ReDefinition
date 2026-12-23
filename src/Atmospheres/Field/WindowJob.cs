@@ -17,7 +17,7 @@ namespace ReDefinition.Atmospheres
     }
 
     // A field that fills its 3D window on a worker (package C25/E43). The layered window costs 7 ms offline and about 20 ms in the game's
-    // runtime, too much for the frame that asks for it; the volume pass asks, polls and takes the finished window. The window is the one
+    // runtime, too much for the frame that asks for it; the taker (RainShafts) asks, polls and takes the finished window. The window is the one
     // FillWindow would have made at the time of the ask (the settings are read by BeginWindow, on the caller's thread).
     internal interface IWindowJobField
     {

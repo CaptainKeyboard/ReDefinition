@@ -1,21 +1,22 @@
 using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using ReDefinition.Atmospheres;
+using ReDefinition.Atmospheres.CameraPose;
 
-namespace ReDefinition.Tests.Atmospheres.T09
+namespace ReDefinition.Tests.Atmospheres.CameraPose
 {
-    // The order of the own cloud pass against Scatterer's screen-space scattering at the pass's camera event (OwnCloudPlan.MoveBehindScattering).
+    // The order of a cloud pass against Scatterer's screen-space scattering at the pass's camera event (ScatteringOrder.MoveBehindScattering), and the
+    // greatest scene depth that counts (SceneDepthMaxM).
     // The lists are the buffer names of K-T2d start 51 (T09d env cameraBuffers) with the buffers the installed Scatterer adds per frame
     // (ScatteringCommandBuffer: "Scatterer screen-space scattering CommandBuffer", "Scatterer 1/4 res screen-space scattering CommandBuffer").
-    // The move itself needs the game; its row is T09d.env.renderOrder.
+    // The move itself needs the game.
     [TestClass]
-    public class CloudRenderOrderTests
+    public class ScatteringOrderTests
     {
-        private const string Pass = "ReDefinition layer pass";
+        private const string Pass = "a cloud pass";
 
         private static List<string> Start51(string scattering)
         {
-            var names = new List<string> { "ReDefinition moon glow", "ReDefinition layer depth", Pass, "ReDefinition volume pass" };
+            var names = new List<string> { "ReDefinition moon glow", "a depth copy", Pass, "a later pass" };
             if (scattering != null) names.Add(scattering);
             return names;
         }
@@ -23,29 +24,29 @@ namespace ReDefinition.Tests.Atmospheres.T09
         [TestMethod]
         public void ThePassMovesWhereScatterersScatteringStandsBehindIt()
         {
-            Assert.IsTrue(OwnCloudPlan.MoveBehindScattering(true, Start51("Scatterer screen-space scattering CommandBuffer"), Pass));
-            Assert.IsTrue(OwnCloudPlan.MoveBehindScattering(true, Start51("Scatterer 1/4 res screen-space scattering CommandBuffer"), Pass));
+            Assert.IsTrue(ScatteringOrder.MoveBehindScattering(true, Start51("Scatterer screen-space scattering CommandBuffer"), Pass));
+            Assert.IsTrue(ScatteringOrder.MoveBehindScattering(true, Start51("Scatterer 1/4 res screen-space scattering CommandBuffer"), Pass));
         }
 
         [TestMethod]
         public void WithoutAScatteringBufferTheOrderStaysAsItIs()
         {
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, Start51(null), Pass), "no Scatterer: the default order");
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, new List<string>(), Pass));
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, null, Pass));
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, Start51(null), Pass), "no Scatterer: the default order");
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, new List<string>(), Pass));
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, null, Pass));
         }
 
         [TestMethod]
         public void AfterTheMoveThePassIsBehindTheScatteringAndNothingMoves()
         {
-            var moved = new List<string> { "ReDefinition moon glow", "ReDefinition volume pass", "Scatterer screen-space scattering CommandBuffer", "ReDefinition layer depth", Pass };
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, moved, Pass));
+            var moved = new List<string> { "ReDefinition moon glow", "a later pass", "Scatterer screen-space scattering CommandBuffer", "a depth copy", Pass };
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, moved, Pass));
         }
 
         [TestMethod]
         public void TheSwitchOffKeepsTheOldOrder()
         {
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(false, Start51("Scatterer screen-space scattering CommandBuffer"), Pass));
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(false, Start51("Scatterer screen-space scattering CommandBuffer"), Pass));
         }
 
         [TestMethod]
@@ -53,14 +54,14 @@ namespace ReDefinition.Tests.Atmospheres.T09
         {
             List<string> names = Start51("Scatterer screen-space scattering CommandBuffer");
             names.Add("Camera 00: until the end of BeforeForwardAlpha");
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, names, Pass));
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, names, Pass));
         }
 
         [TestMethod]
         public void AListWithoutThePassMovesNothing()
         {
             var names = new List<string> { "ReDefinition moon glow", "Scatterer screen-space scattering CommandBuffer" };
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, names, Pass));
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, names, Pass));
         }
 
         // Every buffer name Scatterer 0.0838's DLL carries (read from the installed Scatterer.dll), and the two the plan moves behind.
@@ -78,9 +79,7 @@ namespace ReDefinition.Tests.Atmospheres.T09
         public void OnlyTheTwoScreenSpaceScatteringBuffersOfTheInstalledScattererMoveThePass()
         {
             foreach (string other in ScattererBuffers)
-                Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, Start51(other), Pass), "moved behind " + other);
-            Assert.IsTrue(OwnCloudPlan.MoveBehindScattering(true, Start51("Scatterer screen-space scattering CommandBuffer"), Pass));
-            Assert.IsTrue(OwnCloudPlan.MoveBehindScattering(true, Start51("Scatterer 1/4 res screen-space scattering CommandBuffer"), Pass));
+                Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, Start51(other), Pass), "moved behind " + other);
         }
 
         [TestMethod]
@@ -92,24 +91,17 @@ namespace ReDefinition.Tests.Atmospheres.T09
                 "Scatterer screenspace scattering CommandBuffer", "Scatterer Screen-Space Scattering CommandBuffer", "Scatterer screen space scattering CommandBuffer",
                 "Scatterer screen-space scatter CommandBuffer", "Scatterer screen-space", "", "screen-space-scattering",
             })
-                Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, Start51(near), Pass), "moved behind '" + near + "'");
+                Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, Start51(near), Pass), "moved behind '" + near + "'");
         }
 
         [TestMethod]
         public void AnUnknownPassNameMovesNothing()
         {
             var names = Start51("Scatterer screen-space scattering CommandBuffer");
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, names, "ReDefinition layer pass renamed"));
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, names, null));
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, names, ""));
-            Assert.IsFalse(OwnCloudPlan.MoveBehindScattering(true, new List<string> { null, Pass, null }, Pass));
-        }
-
-        [TestMethod]
-        public void ThePassNameIsTheNameOfTheBufferTheRendererMakes()
-        {
-            string source = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot.Root("src", "ReDefinition.csproj"), "src", "Atmospheres", "Render", "Layers", "LayerRenderer.cs"));
-            StringAssert.Contains(source, "name = \"" + Pass + "\"");
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, names, "a cloud pass renamed"));
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, names, null));
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, names, ""));
+            Assert.IsFalse(ScatteringOrder.MoveBehindScattering(true, new List<string> { null, Pass, null }, Pass));
         }
 
         [TestMethod]
@@ -129,21 +121,11 @@ namespace ReDefinition.Tests.Atmospheres.T09
         }
 
         [TestMethod]
-        public void TheSlabDrawsOnlyWhileTheLayerPassDoesNot()
+        public void TheSceneDepthCountsOnlyNearVesselsWhileTheGroundIsOff()
         {
-            Assert.IsTrue(OwnCloudPlan.SlabDraws(true, false));
-            Assert.IsFalse(OwnCloudPlan.SlabDraws(true, true), "two renderers of the same clouds");
-            Assert.IsFalse(OwnCloudPlan.SlabDraws(false, false));
-            Assert.IsFalse(OwnCloudPlan.SlabDraws(false, true));
-        }
-
-        [TestMethod]
-        public void TheVolumePassAsksTheRuleBeforeItAttaches()
-        {
-            string source = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot.Root("src", "ReDefinition.csproj"), "src", "Atmospheres", "Render", "Volume", "VolumePass.cs"));
-            int ask = source.IndexOf("OwnCloudPlan.SlabDraws(slab, OwnCloudModule.Drawing)", System.StringComparison.Ordinal);
-            int attach = source.IndexOf("renderer.Attach(cam, CameraEvent.BeforeForwardAlpha)", System.StringComparison.Ordinal);
-            Assert.IsTrue(ask > 0 && attach > ask, "the slab attaches without asking OwnCloudPlan.SlabDraws");
+            Assert.AreEqual(0f, ScatteringOrder.SceneDepthMaxM(true, 2500f), "the ground is drawn: every depth counts");
+            Assert.AreEqual(5000f, ScatteringOrder.SceneDepthMaxM(false, 2500f), "the ground is off: twice the largest unload range");
+            Assert.AreEqual(0f, ScatteringOrder.SceneDepthMaxM(false, 0f), "no range known: no limit");
         }
     }
 }

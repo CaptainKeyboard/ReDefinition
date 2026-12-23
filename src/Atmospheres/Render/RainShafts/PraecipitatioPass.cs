@@ -5,11 +5,10 @@ using UnityEngine;
 namespace ReDefinition.Atmospheres
 {
     // The precipitation praecipitatio under the storm cores: the raymarched streak volume of ReDefinition/AtmospheresStormVolume (the shader
-    // StormVolume draws), placed on the cores the volume pass found in the weather field's window instead of on hand-made storm cells,
+    // StormVolume draws), placed on the cores found in the weather field's window (VolumeWindowResampler),
     // and gated by the level the frame driver wrote into WeatherHooks.View: drawn only from level 0.45 up (with a hysteresis of 0.05, the
     // same gate as the precipitation extinction), none for light levels. The step count follows the gate share S: 4 below 0.3, 8 up to 0.7, 16 above
-    // (VolumeMath.PraecipitatioSteps), separate from the slab's march quality. A fixed pool of cylinders is made once; nothing is allocated
-    // per frame. Cloud shapes are the volume pass's; the praecipitatio is the falling precipitation below their bases.
+    // (PraecipitatioMath.Steps). A fixed pool of cylinders is made once; nothing is allocated per frame.
     internal sealed class PraecipitatioPass
     {
         // Cores farther than this from the camera, measured from the edge, are not drawn, m. The most cores drawn at once.
@@ -64,7 +63,7 @@ namespace ReDefinition.Atmospheres
         internal bool GateOn { get; private set; }
         internal string Problem { get; private set; }
 
-        // Makes the pool with the praecipitatio shader; noise may be shared with the volume pass (null: made here).
+        // Makes the pool with the praecipitatio shader; noise may be shared (null: made here).
         internal bool Init(Shader shader, Texture3D noise, int layer)
         {
             if (shader == null)
@@ -159,13 +158,13 @@ namespace ReDefinition.Atmospheres
             pool = null;
         }
 
-        // Takes the gate share S of this frame (0 where the praecipitatio is not drawn; VolumePass computes it from the level with the hysteresis
+        // Takes the gate share S of this frame (0 where the praecipitatio is not drawn; RainShafts computes it from the level with the hysteresis
         // of the praecipitatio's gate) and sets the step count from it.
         internal void SetShare(float gateShare, bool gateOn)
         {
             GateOn = gateOn;
             share = gateOn ? gateShare : 0f;
-            steps = VolumeMath.PraecipitatioSteps(share);
+            steps = PraecipitatioMath.Steps(share);
         }
 
         // Puts a piece on a core. position is the world position of the ground under the core's centre, up the local vertical, right a
@@ -222,25 +221,6 @@ namespace ReDefinition.Atmospheres
             for (int p = Math.Max(0, slot); p < pool.Length; p++)
                 if (pool[p].Root.activeSelf) pool[p].Root.SetActive(false);
             shown = Math.Min(shown, Math.Max(0, slot));
-        }
-
-        // Measurement path: the pieces' own renderers are switched off and the shown pieces are drawn by a command buffer instead, so that
-        // GPU timestamps recorded in the same buffer enclose exactly the praecipitatio's draws, whichever event the camera draws transparents at.
-        internal void SetBufferDriven(bool on)
-        {
-            if (pool == null) return;
-            for (int p = 0; p < pool.Length; p++) pool[p].Root.GetComponent<MeshRenderer>().enabled = !on;
-        }
-
-        // Appends the draw of every shown piece to the buffer (the measurement path; allocates, not for the frame loop).
-        internal void Record(UnityEngine.Rendering.CommandBuffer buffer)
-        {
-            if (pool == null) return;
-            for (int p = 0; p < pool.Length; p++)
-            {
-                Piece piece = pool[p];
-                if (piece.Root.activeSelf) buffer.DrawMesh(mesh, piece.Transform.localToWorldMatrix, piece.Material, 0, 0);
-            }
         }
 
         internal void CameraDepth(Camera camera)

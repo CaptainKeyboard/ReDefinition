@@ -2,4 +2,5 @@
 # layer shader reads (the layer shader itself is linked by T01.txt).
 src/Atmospheres/Render/Layers/Light/*.cs
 src/Atmospheres/Render/LightCache/*.cs
+src/Atmospheres/Render/Lightning/CloudBolt.cs
 unity/Assets/ReDefinitionAtmospheres/**/ReDefinitionAtmospheresCloudLight.cginc

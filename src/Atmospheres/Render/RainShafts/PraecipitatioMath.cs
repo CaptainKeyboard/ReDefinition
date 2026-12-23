@@ -35,6 +35,25 @@ namespace ReDefinition.Atmospheres
             return Math.Min(rangeM, Math.Max(InsideVisibilityFactor * visibilityM, InsideBaseFactor * baseAglM));
         }
 
+        // The praecipitatio's march steps by its share S: 4 below 0.3, 8 up to 0.7, 16 above; 0 where S is 0 (it is not drawn).
+        internal const int StepsLow = 4, StepsMid = 8, StepsHigh = 16;
+        internal const float StepEdge1 = 0.3f, StepEdge2 = 0.7f;
+
+        internal static int Steps(float share)
+        {
+            if (!(share > 0f)) return 0;
+            if (share < StepEdge1) return StepsLow;
+            if (share < StepEdge2) return StepsMid;
+            return StepsHigh;
+        }
+
+        // The height above the window's plane of a point at the horizontal distance r2 (squared) from the centre, with the planet's
+        // curvature c = 1 / (2 R): the plane height plus the ground's fall.
+        internal static float CurvedHeight(float planeHeight, float horizontalSquared, float curvature)
+        {
+            return planeHeight + curvature * horizontalSquared;
+        }
+
         // value modulo period, 0 up to (not including) period.
         internal static float Wrap(double value, double period)
         {

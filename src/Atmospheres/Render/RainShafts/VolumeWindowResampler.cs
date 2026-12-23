@@ -4,19 +4,14 @@ using ReDefinition.Core;
 
 namespace ReDefinition.Atmospheres
 {
-    // Turns the field's coarse local cut-out (WeatherWindow: cells of about 30 km, cloud water, updraft, temperature) into the 3D texture
-    // the volume pass marches: a regular grid around the camera, east by up by north, one RGBA byte per voxel:
-    //   R  cloud water, 0 to 255 over 0 to CloudWaterRef g/m3
-    //   G  updraft, 0 to 255 over 0 to 40 m/s
-    //   B  temperature, 0 to 255 over 180 to 340 K
-    //   A  the share of the voxel's cloud water that comes from a sub-grid core, 0 to 255
-    // Where a coarse cell carries a resolved convective updraft, VolumeSubGrid fills it with cores of 5 to 25 km, and each core is drawn as
+    // Turns the field's coarse local cut-out (WeatherWindow: cells of about 30 km, cloud water, updraft) into a regular grid around the camera, east by
+    // up by north, one byte of cloud water per voxel (0 to 255 over 0 to CloudWaterRef g/m3), and the list of storm cores the rain shafts stand under.
+    // Where a coarse cell carries a resolved convective updraft, VolumeSubGrid fills it with cores of 5 to 25 km, and each core is
     // a tower with a cauliflower profile and, near its top, an anvil that spreads to AnvilSpread times its radius: the shapes come from the
     // field's numbers (updraft, cloud depth, cloud water), none is placed by hand. The rebuild is spread over several frames, it blends
     // into the previous contents (smoothing), and Step allocates nothing.
     internal sealed class VolumeWindowResampler
     {
-        internal const float UpdraftMaxMs = 40f, TemperatureMinK = 180f, TemperatureMaxK = 340f;
         // A level counts as cloud above this cloud water, g/m3.
         internal const float CloudThreshold = 0.02f;
 
@@ -25,7 +20,6 @@ namespace ReDefinition.Atmospheres
 
         private readonly int nxz, ny;
         private readonly byte[] data;
-        private readonly byte[] map;
         private readonly byte[] target;
         private readonly VolumeCore[] scratch = new VolumeCore[VolumeSubGrid.MaxCores];
         // The cores of the rebuild in progress: centre (m from the coarse window's centre), radius, base and top altitude, peak cloud water
@@ -37,27 +31,24 @@ namespace ReDefinition.Atmospheres
         private int coreCount;
 
         private WeatherWindow coarse;
-        private VolumeLook look;
-        private float halfWidth, height, centreEast, centreNorth, groundAlt, smoothing;
+        private StormCoreLook look;
+        private float halfWidth, height, smoothing;
         private int nextSlice;
         private bool building, hasData;
         private int builds;
 
         internal VolumeWindowResampler(int cellsAcross, int cellsUp)
         {
-            if (cellsAcross < 2 || cellsUp < 2 || cellsAcross > VolumeMath.MaxWindowCells || cellsUp > VolumeMath.MaxWindowCells)
+            if (cellsAcross < 2 || cellsUp < 2 || cellsAcross > RainShaftTier.MaxWindowCells || cellsUp > RainShaftTier.MaxWindowCells)
                 throw new ArgumentOutOfRangeException("cellsAcross");
             nxz = cellsAcross;
             ny = cellsUp;
-            data = new byte[nxz * ny * nxz * 4];
+            data = new byte[nxz * ny * nxz];
             target = new byte[data.Length];
-            map = new byte[nxz * nxz * 2];
         }
 
-        // The voxels, in the layout of a Texture3D of width nxz, height ny, depth nxz (RGBA32).
+        // The voxels: east fastest, then up, then north.
         internal byte[] Data { get { return data; } }
-        // The layer slab map: per column of the window (east fastest, then north) coverage and type, two bytes each.
-        internal byte[] LayerSlabMap { get { return map; } }
         // True while a rebuild is in progress.
         internal bool Building { get { return building; } }
         // True once a rebuild has completed at least once.
@@ -78,19 +69,15 @@ namespace ReDefinition.Atmospheres
             updraft = coreUpdraft[i];
         }
 
-        // Starts a rebuild around a place: the camera's offset from the coarse window's centre, the window's half-width and height, the
-        // altitude of its plane above sea level, the smoothing (0 to 1, the share of the new state taken at once; 1 on the first build).
-        internal bool Begin(WeatherWindow window, double ut, ulong seed, float halfWidthM, float heightM, float centreEastM, float centreNorthM,
-                            float groundAltM, float smoothingShare, VolumeLook volumeLook)
+        // Starts a rebuild around the coarse window's centre: the window's half-width and height, the smoothing (0 to 1, the share of the new state
+        // taken at once; 1 on the first build).
+        internal bool Begin(WeatherWindow window, double ut, ulong seed, float halfWidthM, float heightM, float smoothingShare, StormCoreLook coreLook)
         {
             if (window == null || window.Nx < 1 || window.Ny < 1 || window.Nz < 1 || window.CloudWater.Length < window.Count) return false;
             coarse = window;
-            look = volumeLook;
+            look = coreLook;
             halfWidth = halfWidthM;
             height = heightM;
-            centreEast = centreEastM;
-            centreNorth = centreNorthM;
-            groundAlt = groundAltM;
             smoothing = hasData ? Clamp01(smoothingShare) : 1f;
             FindCores(ut, seed);
             nextSlice = 0;
@@ -114,7 +101,7 @@ namespace ReDefinition.Atmospheres
             return true;
         }
 
-        // Builds everything at once (tests, the first frame).
+        // Builds everything at once (tests).
         internal void Complete()
         {
             while (!Step(nxz)) { }
@@ -197,12 +184,12 @@ namespace ReDefinition.Atmospheres
         {
             float widthM = 2f * halfWidth;
             float cell = widthM / nxz;
-            float wz = (z + 0.5f) * cell - halfWidth + centreNorth;
+            float wz = (z + 0.5f) * cell - halfWidth;
             float spread = look.AnvilSpread;
             float cwRef = Math.Max(look.CloudWaterRef, 0.01f);
             for (int x = 0; x < nxz; x++)
             {
-                float wx = (x + 0.5f) * cell - halfWidth + centreEast;
+                float wx = (x + 0.5f) * cell - halfWidth;
                 // The cores that can reach this column.
                 int nearCount = 0;
                 for (int c = 0; c < coreCount && nearCount < MaxNear; c++)
@@ -213,11 +200,9 @@ namespace ReDefinition.Atmospheres
                 }
                 for (int y = 0; y < ny; y++)
                 {
-                    float h = (y + 0.5f) / ny * height;
-                    float alt = groundAlt + h;
-                    float cw, up, temp;
-                    SampleCoarse(wx, wz, alt, out cw, out up, out temp);
-                    float core = 0f, coreUp = 0f;
+                    float alt = (y + 0.5f) / ny * height;
+                    float cw = SampleCoarse(wx, wz, alt);
+                    float core = 0f;
                     for (int k = 0; k < nearCount; k++)
                     {
                         int c = near[k];
@@ -229,45 +214,30 @@ namespace ReDefinition.Atmospheres
                         if (r2 >= 1f) continue;
                         float horiz = (1f - r2) * (1f - r2);
                         float v = corePeak[c] * 1.25f * horiz * CoreVertical(s, look.AnvilHeight);
-                        if (v > core)
-                        {
-                            core = v;
-                            coreUp = coreUpdraft[c] * horiz;
-                        }
+                        if (v > core) core = v;
                     }
                     // The coarse cell's cloud water is a mean over 30 km: where cores stand it gives way to them.
-                    float coreShare = core > 0f ? 1f : 0f;
                     float total = Math.Max(cw * (core > 0f ? 0.35f : 1f), core);
-                    int o = ((z * ny + y) * nxz + x) * 4;
-                    target[o] = ToByte(total / cwRef);
-                    target[o + 1] = ToByte(Math.Max(up, coreUp) / UpdraftMaxMs);
-                    target[o + 2] = ToByte((temp - TemperatureMinK) / (TemperatureMaxK - TemperatureMinK));
-                    target[o + 3] = ToByte(coreShare * (total > 0f ? core / Math.Max(total, 1e-6f) : 0f));
+                    target[(z * ny + y) * nxz + x] = ToByte(total / cwRef);
                 }
             }
         }
 
-        // The coarse window at a place (metres east and north of its centre) and altitude, trilinear; zero outside it.
-        private void SampleCoarse(float east, float north, float alt, out float cw, out float up, out float temp)
+        // The coarse window's cloud water at a place (metres east and north of its centre) and altitude, trilinear; zero outside it.
+        private float SampleCoarse(float east, float north, float alt)
         {
             WeatherWindow w = coarse;
-            cw = 0f;
-            up = 0f;
-            temp = 250f;
             float fx = east / w.SpacingHorizontalM + 0.5f * w.Nx - 0.5f;
             float fy = north / w.SpacingHorizontalM + 0.5f * w.Ny - 0.5f;
             float fz = (alt - w.OriginAltM) / Math.Max(w.SpacingVerticalM, 1f);
-            if (fx < -0.5f || fy < -0.5f || fx > w.Nx - 0.5f || fy > w.Ny - 0.5f) return;
+            if (fx < -0.5f || fy < -0.5f || fx > w.Nx - 0.5f || fy > w.Ny - 0.5f) return 0f;
             if (fx < 0f) fx = 0f; else if (fx > w.Nx - 1) fx = w.Nx - 1;
             if (fy < 0f) fy = 0f; else if (fy > w.Ny - 1) fy = w.Ny - 1;
-            if (fz < -0.5f || fz > w.Nz - 0.5f) return;
+            if (fz < -0.5f || fz > w.Nz - 0.5f) return 0f;
             if (fz < 0f) fz = 0f; else if (fz > w.Nz - 1) fz = w.Nz - 1;
             int x0 = (int)fx, y0 = (int)fy, z0 = (int)fz;
             int x1 = Math.Min(x0 + 1, w.Nx - 1), y1 = Math.Min(y0 + 1, w.Ny - 1), z1 = Math.Min(z0 + 1, w.Nz - 1);
-            float tx = fx - x0, ty = fy - y0, tz = fz - z0;
-            cw = Trilinear(w.CloudWater, w, x0, y0, z0, x1, y1, z1, tx, ty, tz);
-            up = Trilinear(w.Updraft, w, x0, y0, z0, x1, y1, z1, tx, ty, tz);
-            temp = w.Temperature.Length >= w.Count ? Trilinear(w.Temperature, w, x0, y0, z0, x1, y1, z1, tx, ty, tz) : 250f;
+            return Trilinear(w.CloudWater, w, x0, y0, z0, x1, y1, z1, fx - x0, fy - y0, fz - z0);
         }
 
         private static float Trilinear(float[] a, WeatherWindow w, int x0, int y0, int z0, int x1, int y1, int z1, float tx, float ty, float tz)
@@ -291,38 +261,8 @@ namespace ReDefinition.Atmospheres
             for (int i = 0; i < data.Length; i++) data[i] = (byte)(data[i] + (((target[i] - data[i]) * s) >> 8));
         }
 
-        // Fills the layer slab map from the coverage and type maps of the body (lat, lon of the window's centre, the planet's radius).
-        internal void FillLayerSlabMap(WeatherMap coverage, WeatherMap type, double centreLatDeg, double centreLonDeg, double planetRadiusM)
-        {
-            float widthM = 2f * halfWidth, cell = widthM / nxz;
-            double cosLat = Math.Max(0.05, Math.Cos(centreLatDeg * Math.PI / 180.0));
-            for (int z = 0; z < nxz; z++)
-            {
-                for (int x = 0; x < nxz; x++)
-                {
-                    float east = (x + 0.5f) * cell - halfWidth + centreEast, north = (z + 0.5f) * cell - halfWidth + centreNorth;
-                    double lat = centreLatDeg + north / planetRadiusM * 180.0 / Math.PI;
-                    double lon = centreLonDeg + east / (planetRadiusM * cosLat) * 180.0 / Math.PI;
-                    int o = (z * nxz + x) * 2;
-                    map[o] = ToByte(coverage != null ? coverage.Sample(lat, lon) : 0f);
-                    map[o + 1] = ToByte(type != null ? type.Sample(lat, lon) : 0f);
-                }
-            }
-        }
-
-        // Fills the layer slab map with one coverage and one type (the weather player, and a body whose maps are not there).
-        internal void FillLayerSlabMapUniform(float coverage01, float type01)
-        {
-            byte c = ToByte(coverage01), t = ToByte(type01);
-            for (int i = 0; i < map.Length; i += 2)
-            {
-                map[i] = c;
-                map[i + 1] = t;
-            }
-        }
-
         // The cloud water of the window at a place of its frame (metres east and north of its centre, height above its plane), normalised
-        // 0 to 1 over 0 to CloudWaterRef, trilinear. Zero outside. Reads the voxels, so it is what the shader sees.
+        // 0 to 1 over 0 to CloudWaterRef, trilinear. Zero outside.
         internal float SampleCloudWater(float east, float north, float h)
         {
             float cell = 2f * halfWidth / nxz;
@@ -339,18 +279,9 @@ namespace ReDefinition.Atmospheres
             return Lerp(a0, a1, tz) / 255f;
         }
 
-        // The layer slab coverage at a place of the window's frame, 0 to 1 (1 where no map was filled).
-        internal float SampleCoverage(float east, float north)
-        {
-            float cell = 2f * halfWidth / nxz;
-            int x = (int)Math.Floor(east / cell + 0.5f * nxz), z = (int)Math.Floor(north / cell + 0.5f * nxz);
-            if (x < 0 || z < 0 || x >= nxz || z >= nxz) return 0f;
-            return map[(z * nxz + x) * 2] / 255f;
-        }
-
         private float V(int x, int y, int z)
         {
-            return data[((z * ny + y) * nxz + x) * 4];
+            return data[(z * ny + y) * nxz + x];
         }
 
         private static byte ToByte(float v01)

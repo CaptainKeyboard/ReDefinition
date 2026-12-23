@@ -11,11 +11,10 @@ using UnityEngine.Rendering;
 
 namespace ReDefinition.WeatherPlayer
 {
-    // The weather player's camera pass: the upscaler's jitter, the frame's colour, depth and motion vectors (with the cloud slab's
-    // analytic motion and depth laid over Unity's, where the slab covers a pixel and no mask is given), the upscaler, and the frames
+    // The weather player's camera pass: the upscaler's jitter, the frame's colour, depth and motion vectors, the upscaler, and the frames
     // to keep read back. The upscaler's dispatch is the one of the raytracing player's turn (tests/RaytracingPlayer/Assets/Runner/
     // RtTurnUpscale.cs: FSR 3 through its Unity port, DLSS and AMD's upscaler through the proxy), here with XeSS and DLSS's presets
-    // added. It is also the one place that drives the slab each frame, so that the jitter is set before the slab reads it.
+    // added. It is also the one place that drives the rain shaft each frame.
     internal sealed class WeatherPass : MonoBehaviour
     {
         // The command line's value after the name, or null.
@@ -29,22 +28,20 @@ namespace ReDefinition.WeatherPlayer
         }
 
         private Camera cam;
-        private WeatherSlab slab;
+        private WeatherRainShaft shaft;
         private Material capture;
         private RenderTexture colour, depthRaw, depth, motionRaw, motion, upscaled, referenceCopy;
         private IntPtr colourHandle, depthHandle, motionHandle, upscaledHandle;
         private CommandBuffer command;
         private string folder;
-        private Matrix4x4 previousViewProjection, previousUnjittered;
+        private Matrix4x4 previousViewProjection;
         private bool havePrevious;
         private readonly float[][] fgCamera = { new float[16], new float[16], new float[16], new float[16] };
 
-        // The turn's output: the upscaler asked for (native, fsr3, dlss, amd, xess, or null for none), the sizes, the jitter, the
-        // analytic motion and depth, the frames counted, and what the slab's pixel gate is.
+        // The turn's output: the upscaler asked for (native, fsr3, dlss, amd, xess, or null for none), the sizes, the jitter, the frames counted.
         private string upscaler;
         private Vector2Int displaySize, renderSize;
         private bool jitter;
-        private bool analytic = true;
         private int jitterPhases = 8;
         private int frameIndex;
         private Fsr3UpscalerContext fsr;
@@ -73,19 +70,18 @@ namespace ReDefinition.WeatherPlayer
             return new Vector2(axes.Contains("x") ? -1f : 1f, axes.Contains("y") ? -1f : 1f);
         }
 
-        // Sets the pass up for the camera and the slab; folder is where the frames go. The upscaler named (or null for none)
+        // Sets the pass up for the camera and the rain shaft; folder is where the frames go. The upscaler named (or null for none)
         // renders at renderSize and upscales to displaySize.
-        internal void Init(Camera camera, WeatherSlab weatherSlab, string output, string upscalerName, Vector2Int display, Vector2Int render)
+        internal void Init(Camera camera, WeatherRainShaft rainShaft, string output, string upscalerName, Vector2Int display, Vector2Int render)
         {
             cam = camera;
-            slab = weatherSlab;
+            shaft = rainShaft;
             folder = output;
             upscaler = upscalerName;
             displaySize = display;
             renderSize = render;
             jitterSign = Signs(Argument("-jitterSign"));
             motionSign = Signs(Argument("-motionSign"));
-            analytic = Argument("-analytic") != "0";
             string preset = Argument("-preset");
             dlssPreset = preset == "K" ? (uint)DlssPreset.K : preset == "L" ? (uint)DlssPreset.L : preset == "M" ? (uint)DlssPreset.M : 0u;
             float ratio = (float)display.x / render.x;
@@ -132,7 +128,7 @@ namespace ReDefinition.WeatherPlayer
             return result;
         }
 
-        // Before the frame is culled: the jitter (the upscaler's Halton offset), the slab's frame.
+        // Before the frame is culled: the jitter (the upscaler's Halton offset), the rain shaft's frame.
         private void OnPreCull()
         {
             cam.ResetProjectionMatrix();
@@ -149,12 +145,10 @@ namespace ReDefinition.WeatherPlayer
                 cam.useJitteredProjectionMatrixForTransparentRendering = true;
             }
             RenderedProjection = cam.projectionMatrix;
-            slab.JitterPixels = JitterPixels;
-            slab.JitterIndex = jitter ? Time.frameCount % jitterPhases + 1 : 0;
-            // A reference is drawn at the simulation time of its turn frame, so the wind has not moved the cloud between them.
-            slab.Frame = FrameOverride >= 0 ? FrameOverride : frameIndex;
+            // A reference is drawn at the simulation time of its turn frame, so the wind has not moved the rain between them.
+            shaft.Frame = FrameOverride >= 0 ? FrameOverride : frameIndex;
             frameIndex++;
-            slab.Prepare();
+            shaft.Prepare();
         }
 
         private void OnPostRender()
@@ -170,7 +164,7 @@ namespace ReDefinition.WeatherPlayer
             return texture;
         }
 
-        // Copies the frame's colour, depth and motion (the slab's analytic values over them), upscales and shows it; where a
+        // Copies the frame's colour, depth and motion, upscales and shows it; where a
         // capture is asked for, writes the frame's camera to meta.txt and reads its images back. References at twice the display
         // size are kept as rendered.
         private void OnRenderImage(RenderTexture source, RenderTexture destination)
@@ -207,18 +201,8 @@ namespace ReDefinition.WeatherPlayer
             command.Blit(source, colour);
             command.Blit(source, depthRaw, capture, 0);
             command.Blit(source, motionRaw, capture, 4);
-            Matrix4x4 unjittered = GL.GetGPUProjectionMatrix(UnjitteredProjection, false) * cam.worldToCameraMatrix;
-            if (analytic && slab.SlabOn && slab.VolumeMode)
-            {
-                // The volume pass's own analytic motion and depth (its hit distance and the window's advection).
-                slab.Volume.Renderer.AppendAnalytic(command, motionRaw, motion, depthRaw, depth, unjittered,
-                                                    havePrevious ? previousUnjittered : unjittered, 1f / 60f, Argument("-mvFlip") != null);
-            }
-            else
-            {
-                command.Blit(motionRaw, motion);
-                command.Blit(depthRaw, depth);
-            }
+            command.Blit(motionRaw, motion);
+            command.Blit(depthRaw, depth);
             if (Upscaling) Upscale(command, cam.fieldOfView * Mathf.Deg2Rad);
             Graphics.ExecuteCommandBuffer(command);
             RenderTexture shown = Upscaling ? upscaled : colour;
@@ -232,7 +216,7 @@ namespace ReDefinition.WeatherPlayer
             {
                 string name = Capture;
                 Capture = null;
-                FrameOf[name] = slab.Frame;
+                FrameOf[name] = shaft.Frame;
                 Meta.Append(name).Append(' ').Append(shown.width).Append(' ').Append(shown.height).Append(" 0");
                 AppendMatrix(cam.worldToCameraMatrix);
                 AppendMatrix(projectionNow);
@@ -251,10 +235,8 @@ namespace ReDefinition.WeatherPlayer
                 Read(depth, name + "_depth.bin");
                 Read(motion, name + "_motion.bin");
                 Read(motionRaw, name + "_motionraw.bin");
-                if (slab.VolumeMode) Read(slab.SlabTexture, name + "_slab.bin");
             }
             previousViewProjection = viewProjectionNow;
-            previousUnjittered = unjittered;
             havePrevious = true;
         }
 
