@@ -13,7 +13,6 @@ namespace ReDefinition.Tests.Atmospheres.D36
         private ConfigNode saved;
         private Func<long> vram;
         private Func<QualityTier> host;
-        private bool gate;
 
         [TestInitialize]
         public void Save()
@@ -21,7 +20,6 @@ namespace ReDefinition.Tests.Atmospheres.D36
             saved = AtmospheresSettings.Snapshot();
             vram = QualityProfile.VramSource;
             host = QualityProfile.HostTier;
-            gate = VolumeResolutionGate.Passed;
             AtmospheresSettings.ResetToDefaults();
             QualityProfile.VramSource = () => 16384;
             QualityProfile.HostTier = () => QualityTier.Auto;
@@ -39,7 +37,6 @@ namespace ReDefinition.Tests.Atmospheres.D36
             AtmospheresSettings.Restore(saved);
             QualityProfile.VramSource = vram;
             QualityProfile.HostTier = host;
-            VolumeResolutionGate.Passed = gate;
             ForeignChanges.Clear();
         }
 
@@ -108,42 +105,24 @@ namespace ReDefinition.Tests.Atmospheres.D36
         [TestMethod]
         public void EveryTierWritesItsRowToTheBudgetKeys()
         {
-            // tier, steps, lamps, grid, orbit map, resolution after the gate, cloud grid points
+            // tier, lamps, grid, orbit map
             object[][] table =
             {
-                new object[] { QualityTier.Low, 16, 2, SimGridChoice.Coarse, 1024, 0.25, 48 },
-                new object[] { QualityTier.Medium, 20, 4, SimGridChoice.Normal, 2048, 0.5, 256 },
-                new object[] { QualityTier.High, 28, 8, SimGridChoice.Normal, 4096, 1.0, 256 },
-                new object[] { QualityTier.Ultra, 36, 8, SimGridChoice.Fine, 4096, 1.0, 256 },
-                new object[] { QualityTier.Max, 48, 8, SimGridChoice.Fine, 4096, 1.0, 256 },
+                new object[] { QualityTier.Low, 2, SimGridChoice.Coarse, 1024 },
+                new object[] { QualityTier.Medium, 4, SimGridChoice.Normal, 2048 },
+                new object[] { QualityTier.High, 8, SimGridChoice.Normal, 4096 },
+                new object[] { QualityTier.Ultra, 8, SimGridChoice.Fine, 4096 },
+                new object[] { QualityTier.Max, 8, SimGridChoice.Fine, 4096 },
             };
             foreach (object[] row in table)
             {
                 var tier = (QualityTier)row[0];
-                foreach (bool open in new[] { false, true })
-                {
-                    AtmospheresSettings.ResetToDefaults();
-                    VolumeResolutionGate.Passed = open;
-                    QualityProfile.Apply(tier);
-                    Assert.AreEqual((int)row[1], AtmospheresSettings.VolumeSteps, tier + " steps");
-                    Assert.AreEqual((int)row[2], AtmospheresSettings.LightCount, tier + " lamps");
-                    Assert.AreEqual((SimGridChoice)row[3], AtmospheresSettings.SimGrid, tier + " grid");
-                    Assert.AreEqual((int)row[4], AtmospheresSettings.OrbitMapWidth, tier + " orbit map");
-                    Assert.AreEqual((int)row[6], AtmospheresSettings.CloudSamples, tier + " cloud grid points");
-                    Assert.AreEqual(open ? (float)(double)row[5] : 1f, AtmospheresSettings.VolumeResolution, 1e-6,
-                        tier + " resolution, gate " + (open ? "open" : "closed"));
-                }
+                AtmospheresSettings.ResetToDefaults();
+                QualityProfile.Apply(tier);
+                Assert.AreEqual((int)row[1], AtmospheresSettings.LightCount, tier + " lamps");
+                Assert.AreEqual((SimGridChoice)row[2], AtmospheresSettings.SimGrid, tier + " grid");
+                Assert.AreEqual((int)row[3], AtmospheresSettings.OrbitMapWidth, tier + " orbit map");
             }
-        }
-
-        [TestMethod]
-        public void TheHalfResolutionRowsApplyOnlyAfterTheGate()
-        {
-            Assert.AreEqual(1f, TierRows.For(QualityTier.Low).VolumeResolution(false));
-            Assert.AreEqual(1f, TierRows.For(QualityTier.Medium).VolumeResolution(false));
-            Assert.AreEqual(0.25f, TierRows.For(QualityTier.Low).VolumeResolution(true));
-            Assert.AreEqual(0.5f, TierRows.For(QualityTier.Medium).VolumeResolution(true));
-            Assert.IsFalse(VolumeResolutionGate.Passed || gate, "the gate is closed in the shipped code");
         }
 
         [TestMethod]
@@ -158,7 +137,6 @@ namespace ReDefinition.Tests.Atmospheres.D36
                 {
                     Assert.IsTrue(row.ParticleCap > previous.ParticleCap, tier + " particle cap");
                     Assert.IsTrue(row.MapUpdateSeconds < previous.MapUpdateSeconds, tier + " map update interval");
-                    Assert.IsTrue(row.VolumeSteps > previous.VolumeSteps, tier + " steps");
                 }
                 previous = row;
             }
@@ -173,17 +151,10 @@ namespace ReDefinition.Tests.Atmospheres.D36
             foreach (QualityTier tier in TierRows.All)
             {
                 AtmospheresSettings.ResetToDefaults();
-                foreach (bool open in new[] { false, true })
-                {
-                    VolumeResolutionGate.Passed = open;
-                    TierRow row = TierRows.For(tier);
-                    Check(AtmospheresSettings.Keys.VolumeSteps, row.VolumeSteps);
-                    Check(AtmospheresSettings.Keys.VolumeResolution, row.VolumeResolution(open));
-                    Check(AtmospheresSettings.Keys.LightCount, row.LightCount);
-                    Check(AtmospheresSettings.Keys.SimGrid, (int)row.SimGrid);
-                    Check(AtmospheresSettings.Keys.OrbitMapWidth, row.OrbitMapWidth);
-                    Check(AtmospheresSettings.Keys.CloudSamples, row.CloudSamples);
-                }
+                TierRow row = TierRows.For(tier);
+                Check(AtmospheresSettings.Keys.LightCount, row.LightCount);
+                Check(AtmospheresSettings.Keys.SimGrid, (int)row.SimGrid);
+                Check(AtmospheresSettings.Keys.OrbitMapWidth, row.OrbitMapWidth);
             }
         }
 
@@ -255,17 +226,9 @@ namespace ReDefinition.Tests.Atmospheres.D36
             Dictionary<string, string> high = Dump();
 
             List<string> changed = Differences(low, high);
-            CollectionAssert.AreEquivalent(new List<string>(TierRows.SetKeys).FindAll(k => k != AtmospheresSettings.Keys.VolumeResolution), changed,
-                "with the gate closed the resolution is 1 for both");
+            CollectionAssert.AreEquivalent(new List<string>(TierRows.SetKeys), changed);
             Assert.AreEqual("1.7", low[AtmospheresSettings.Keys.LightWeatherFrequency]);
             Assert.AreEqual("0.4", high[AtmospheresSettings.Keys.WindStrength]);
-
-            VolumeResolutionGate.Passed = true;
-            QualityProfile.Apply(QualityTier.Low);
-            low = Dump();
-            QualityProfile.Apply(QualityTier.High);
-            high = Dump();
-            CollectionAssert.AreEquivalent(new List<string>(TierRows.SetKeys), Differences(low, high), "with the gate open the resolution moves too");
         }
 
         // --- Reset ---
@@ -290,11 +253,9 @@ namespace ReDefinition.Tests.Atmospheres.D36
                 else Assert.AreEqual(def.Default, AtmospheresSettings.Number(def.Key), 0.0, def.Key + " is not its default after Reset");
             }
             TierRow row = TierRows.For(QualityTier.High);
-            Assert.AreEqual(row.VolumeSteps, AtmospheresSettings.VolumeSteps);
             Assert.AreEqual(row.LightCount, AtmospheresSettings.LightCount);
             Assert.AreEqual(row.SimGrid, AtmospheresSettings.SimGrid);
             Assert.AreEqual(row.OrbitMapWidth, AtmospheresSettings.OrbitMapWidth);
-            Assert.AreEqual(1f, AtmospheresSettings.VolumeResolution);
             Assert.AreEqual(QualityTier.Auto, AtmospheresSettings.QualityTier, "the tier setting itself goes back to Auto");
         }
 
@@ -305,7 +266,6 @@ namespace ReDefinition.Tests.Atmospheres.D36
             QualityProfile.VramSource = () => 8192;
             Assert.AreEqual(QualityTier.Low, QualityProfile.Reset());
             TierRow low = TierRows.For(QualityTier.Low);
-            Assert.AreEqual(low.VolumeSteps, AtmospheresSettings.VolumeSteps);
             Assert.AreEqual(low.LightCount, AtmospheresSettings.LightCount);
             Assert.AreEqual(low.OrbitMapWidth, AtmospheresSettings.OrbitMapWidth);
         }

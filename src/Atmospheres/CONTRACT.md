@@ -105,7 +105,7 @@ The field counts as priority 0. Every provider that answers takes part.
 
 | Value | Cloud layers | 3D form (storm cores, praecipitatio) | Particles and ground effects | Orbit and map picture | Old cell injection |
 |---|---|---|---|---|---|
-| ReDefinition (before 2026-11-26 `Ours`, still read) | own volume pass; EVE's weather layers on that body are off | own | own precipitation | own 2D shell | deleted |
+| ReDefinition (before 2026-11-26 `Ours`, still read) | own cloud field; EVE's weather layers on that body are off | own | own precipitation | own cloud field | deleted |
 | Eve | EVE renders the maps the field paints | own, only where needed | EVE's field and ground effects through the mirror; ours suppresses them only if `precipDensity` is on | EVE's 2D layer fed by the map plus the swirl | deleted |
 | Both | as Eve, plus EVE's native weather on layers we do not paint (`useEveWeather`) | own | as Eve | as Eve | deleted |
 | None | none from us | none | own precipitation | none | deleted |
@@ -156,48 +156,8 @@ The table of `SettingsTable.All`, in the order of the window.
 | `heavyShare` | 1 | 0 to 2 | Heavy Weather Share | needs-simulation | - |
 | `typeByTemperature` | on | on / off | Precipitation Type By Temperature | needs-weather-effects | - |
 | `ownClouds` | on | on / off | Own Volumetric Clouds | needs-own-source | - |
-| `layerCap` | 4 | 1 to 4 | Own Cloud Layer Cap | needs-own-clouds | volume |
-| `layerStepQuality` | Medium | Low / Medium / High | Own Cloud Step Quality | needs-own-clouds | volume |
-| `layerStepGrowth` | 2 | 0 to 4 | Own Cloud Step Growth | needs-own-clouds | - |
-| `cloudNoise` | on | on / off | Cloud Shape Noise | needs-own-clouds | - |
-| `cloudNoiseUntile` | on | on / off | Cloud Noise Untiling | needs-cloud-noise | - |
-| `cloudNoiseCurl` | on | on / off | Cloud Noise Curl | needs-cloud-noise | - |
-| `cloudNoiseTier` | Medium | Low / Medium / High | Cloud Noise Size | needs-cloud-noise | volume |
-| `cloudNoiseDistanceLod` | on | on / off | Cloud Noise Distance Detail | needs-cloud-noise | - |
-| `cloudFineDetail` | on | on / off | Cloud Fine Detail Octave | needs-cloud-noise | - |
-| `cloudSkipEmpty` | off | on / off | Cloud Skip Empty Sky | needs-own-clouds | volume |
-| `cloudLayerCapDistance` | 0 | 0 to 400 (km) | Cloud Layer Cap Distance In Km | needs-own-clouds | volume |
-| `rtOwnClouds` | on | on / off | Own Clouds In Ray Tracing | needs-own-clouds | - |
-| `rtOwnCloudsLayerCap` | 0 | 0 to 4 | Ray Tracing Cloud Layer Cap | needs-own-clouds | - |
-| `cloudSoftness` | 0.5 | 0.3 to 1 | Cloud Softness | needs-own-clouds | - |
-| `cloudSamples` | 256 | 24 to 256 | Cloud Samples | needs-own-clouds | volume |
-| `cloudLightQuality` | High | Low / Medium / High | Cloud Light Quality | needs-own-clouds | volume |
-| `cloudSunTint` | on | on / off | Cloud Sun Colour Through Air | needs-own-clouds | - |
-| `cloudMoonLights` | 2 | 0 to 2 | Cloud Moon Lights | needs-own-clouds | - |
-| `cloudAmbientTaps` | off | on / off | Cloud Ambient Taps | needs-own-clouds | - |
-| `cloudAmbientReuse` | 0 | 0 to 2 | Cloud Ambient Tap Reuse | needs-ambient-taps | - |
-| `cloudLightCache` | off | on / off | Cloud Light Cache | needs-own-clouds | - |
-| `cloudShadows` | on | on / off | Cloud Shadows | needs-own-clouds | - |
-| `cloudShadowQuality` | Medium | Low / Medium / High | Cloud Shadow Quality | needs-cloud-shadows | volume |
-| `cloudShadowFloor` | 0 | 0 to 1 | Cloud Shadow Floor | needs-cloud-shadows | - |
-| `cloudReconMode` | Full | Full / Block / Low | Cloud Reconstruction | needs-own-clouds | - |
-| `cloudResolution` | 1 | 1 to 4 | Cloud Resolution | needs-own-clouds | volume |
-| `cloudRotation` | on | on / off | Cloud Rotation | needs-own-clouds | - |
-| `sceneWhiteBalance` | 0.25 | 0 to 1 | Scene White Balance | needs-own-clouds | - |
-| `spaceAirLevel` | 0.6 | 0.3 to 1 | Air From Space | needs-own-clouds | - |
-| `cloudShortSunMarch` | off | on / off | Cloud Short Sun March | needs-own-clouds | - |
-| `cloudSunWhiteBalance` | off | on / off | Cloud Sun White Balance | needs-own-clouds | - |
-| `cloudAerialPerspective` | off | on / off | Cloud Aerial Perspective | needs-own-clouds | - |
-| `cloudFarShapeMean` | off | on / off | Cloud Far Shape Mean | needs-own-clouds | - |
-| `cloudFarMinSamples` | 0 | 0 to 16 | Cloud Far Minimum Samples | needs-own-clouds | - |
-| `cloudFarPolicy` | off | on / off | Cloud Far March Policy | needs-own-clouds | - |
-| `cloudFarMapFade` | off | on / off | Cloud Far Map Fade | needs-own-clouds | - |
-| `cloudBaseVariation` | on | on / off | Cloud Base Variation | needs-own-clouds | - |
-| `cloudBasePhysics` | on | on / off | Cloud Base From Humidity | needs-own-clouds | - |
-| `cloudTopFromUpdraft` | on | on / off | Cloud Top From Updraft | needs-own-clouds | - |
-| `baseRagged` | on | on / off | Cloud Ragged Underside | needs-own-clouds | - |
 
-The own cloud system's keys (package T10) follow the stream T option structs: `LayerSwitches`, `NoiseSwitches`, `CloudLightSettings`, `CloudShadowSwitches`, `ReconSettings`; `OwnCloudOptions` writes them from the values. The default of `ownClouds` is off until the integration package (T09) accepts the system; the quality-reducing choices (`cloudResolution` above 1, which marches one pixel of each 2 x 2, 3 x 3 or 4 x 4 block per frame, and `cloudReconMode` Low, which overrides the slider) are off until the owner agrees. The tier mapping of `cloudResolution` is open (`TierRows.NotSet`). The two keys of package T16 (`cloudSkipEmpty`, `cloudLayerCapDistance`) are the visibility culling of the own clouds; each lowers the cost at some error that `tools/weather_metrics/cull.py` measures, both are off until the owner agrees and neither has a tier mapping (`TierRows.NotSet`). `cloudSkipEmpty` runs a tile pass (16 x 16 pixels of the full target) before the march. Their numbers are tuning keys: `cull.footScale`, `cull.capKeep`. The cost controls and the look constants of the light have no row here: they are tuning keys (`layers.coverageBound`, `layers.lightStride`, `layers.lightCutoff`, `layers.emptyLeap`, `layers.cheapShare`, `layers.fogShare`, `light.ambientGain` (the Cheap and Fog kinds' sky light), `light.skyTint`, `light.ambientFloor`) with the compiled values of the structs as defaults; the law of the sun's, the sky's and the ground's light in the lit kinds has no constant and no key (since 2026-11-28; `CloudLightMath.Light`, `SkyShares`). The look fixes and the far view of the own clouds have keys too (`cloudShortSunMarch`: the sun march is 12 km, the owner's look, and 4 km, the length the parity rows measured, when on; `cloudSunWhiteBalance`; `cloudAerialPerspective`, `cloudFarShapeMean`, `cloudFarMinSamples`, `cloudFarPolicy`, `cloudFarMapFade`, all off; the aerial perspective itself runs by default behind Scatterer's scattering, `cloudAerialPerspective` forces it in every order), and so have the wet surfaces (`wetSurfaces`), the window droplets (`windowDroplets`) and the lightning (`lightning` and eight `lightning*` keys), each off until the owner agrees. The coverage threshold of the layers has a runtime shift for measuring the owner's open choice of the low stratiform rain layer's coverage (0.5 or about 0.42): the tuning keys `cloud.coverageShift` (added to every layer's coverage) and `cloud.coverageShiftRain` (added on top for the group `weather`, the low stratiform rain and snow layers), -1 to 1, default 0 = the configured coverage unchanged; the result is clamped to 0 to 1. The only reader of the threshold is `CloudLayerDef.EffectiveCoverage` (`CloudCoverShift`): the layer pass and the cloud shadows (frame values, re-uploaded when the shift changes), `LayerDensity`, `HeightDensity` and the `CloudCoverModel` twin all use it. The look of the layers has further runtime keys (E40 Phase O, `CloudLookTuning`), every one a tuning key whose default is today's behaviour and none a setting, so the look sweeps of one game start share it: `cloud.layerSigmaScale`, `cloud.layerSoftnessScale`, `cloud.layerNoiseSizeScale` (factors, default 1, also as `.<layer name>` for one layer, multiplied with the general one), `cloud.layerCoverageShift.<layer name>` (added to that layer's coverage on top of `cloud.coverageShift`), `cloud.typeFair.<layer name>` (the type value at no precipitation, rising linearly to 1 with it; -1 = the layer's own `fairType` of its `LAYER` node, which is -1 = the precipitation level itself where the node has no such key; the tuning key 0 switches a layer's `fairType` off), `cloud.typeOverride.<layer name>` (a constant type value, -1 = none), `cloud.mapOverride.<layer name>` (a constant coverage-map value, -1 = the field's map), `cloud.coverCombine` (0 to 1: the layer maps are scaled per texel so that their random-overlap union meets the field's cover), `cloud.fadeFarM` and `cloud.fadeNearShare` (a distance fade for the layers that have none of their own, m and 0.5; 0 = none), `cloud.aerialPerspective` (-1: the `cloudAerialPerspective` setting decides and the pass's aerial perspective also runs by itself wherever the pass is behind Scatterer's scattering, on by default since E40 look-correct; 0 switches it off, 1 forces it on in every order, 2 is the automatic rule alone) and `cloud.aerialPerspectiveStrength` (factor on its strength, 1). The getters of `CloudLayerDef` (`EffectiveSigmaPerM`, `EffectiveEdgeSoftness`, `EffectiveNoiseAmount`, `EffectiveNoiseScaleM`, `EffectiveFadeNearM`, `EffectiveFadeFarM`, with `EffectiveCoverage`) are the only readers; a change of any key re-uploads the layers' frame values (`CloudCoverShift.Stamp`) and starts a map round of its own (`OwnCloudModule`). The oracle `CloudCoverOracle` and `CloudLookModel` (the six candidate sets of the plan, the expectation of a frame's closed share) read the same getters, and K-T2d's look starts (`-atmoLook A|B`, `T09ProbeLook`) force these keys per frame. The grain keys (E40 grain; `OwnCloudOptions`, measured by `tools/weather_metrics/e40gn.py` and K-T2d's start `grain54`, `-atmoLook G`, `T09ProbeGrain`): `recon.accumulate` (the weight of a new frame in a history of the half-size march of level 1, reprojected and clipped like the block mode's; default 0.2, chosen after the grain measurement of K-T2d start 54 (the temporal noise of a cloud pixel falls to 0.18 and 0.27 of the pass without history at about 0.02 ms): level 1 runs through the reconstructor's mode Low and the series' mode row reads `reconstruct`; 0 is the former pass without history through `LayerRenderer.Prepare`, row `weather-cloudAccumulateOff` of the benchmark matrix; the block levels, the mode Low and the edge mode stay as the settings say, and the finer grid below stays off until its cost with all layers is measured), `layers.gridFine` (the multiplier of the most grid points of a span, up to the shader's 256; with `layers.emptyLeap` of the same number the search is that many times finer where the clouds are). The step offset of the march is one fixed sequence: a per-pixel offset (the interleaved gradient noise) advanced by the golden ratio per frame. The keys of E40 grain against TVC (`tools/weather_metrics/e40gt.py`, K-T2's starts `gt1707` / `gttvc1707` and K-T2d's start `gt57`, `-atmoLook H`, `T09ProbeGt`): `layers.gridFine` reaches down to 0.25. The sphere scale of the noise is a body key (`sphereScale` in `CLOUDS`) and the layer set of a body is the `LAYER` nodes of `CLOUDS` (`CloudLayerSpec`). The look of each cloud type is data of the `LAYER` and `TYPE` nodes (E40 B3): per type `densityScale` (the opacity, fitted to the real optical depth of the type), `baseLight`, `topLight`, `baseAmbient`, `topAmbient` (factors on the direct light and the sky's fill at the type's base and top; baked into channels g and b of the type profile texture and read by the layer shader at the sample); per layer (the key `lightAmbient` went in WOLKEN-KONZEPT F7, 2026-11-29: no light factor that is not scattering) `lightIsotropy` (E40 look round 2: the share of a Cheap or Fog layer's single scattering sent equally in all directions, for ice; `_LightL.w`, `CloudLightSettings.LayerIsotropy`; E40 L6 light: `lightPlateau`, the side and back plateau of that phase in units of the isotropic phase, added to the lobes, `_LightM.z`; `lightCellWidth`, the width in m of the layer's clouds for the light's law where a sample has no body of its own (`_LightM.w`, `CloudLightMath.Leak`: a cloud of finite width loses diffuse light through its sides; 0 = endless, a deck); the shipped low stratiform layers and cumuli have no light factor on the layer and the stratus and nimbostratus types none on the type) and `rainType` (the type value at full precipitation, next to `fairType`, so the cumulus layer shows humilis in fair weather and ends its precipitation axis at congestus). The output stage's white point follows the sun at the clouds (`CloudOutputStage.WhiteTint`, `_OutW` in the layer shader): the tuning keys `cloud.whitePoint` (0 to 1, default 1: a sunlit cloud top is neutral from about 24 degrees of sun elevation up, nothing at a sunset; 0 is the grey white as before) and `cloud.whiteAltitudeM` (-1, the default: the lower quarter of the stack's lowest layer; 0 or more: that altitude in m, the altitude whose air the sun is taken through).
+`ownClouds` switches our cloud field (`S0FieldHost`, `CloudGates.S0FieldMayDraw`). The wet surfaces (`wetSurfaces`), the window droplets (`windowDroplets`) and the lightning (`lightning` and eight `lightning*` keys) are each off until the owner agrees. The settings of the old cloud layers and of the storm slab went with them on 2026-12-23; a player's file that still holds them loads, and they are dropped when it is written again.
 
 **Wind**
 
@@ -230,9 +190,6 @@ The own cloud system's keys (package T10) follow the stream T option structs: `L
 | Key | Default | Range | Tooltip | Greyed out | Profile row |
 |---|---|---|---|---|---|
 | `volumePass` | on | on / off | Volumetric Clouds And Praecipitatios | needs-weather-effects | volume |
-| `volumeResolution` | 1 | 0.25 to 1 | Volume Resolution | needs-volume-pass | volume |
-| `volumeSteps` | 28 | 16 to 48 | Volume Steps | needs-volume-pass | volume |
-| `volumeCompose` | Scene | Scene / PostUpscale | Volume Composition | needs-volume-pass | volume |
 
 **Precipitation**
 
@@ -366,7 +323,7 @@ The mod is unreleased, so no old name is kept: not as a key, not as a C# alias (
 | `stormEveRainToSnow` | rename | `typeByTemperature` |
 | `stormCellRadiusKm`, `stormMaxCells` | delete | weather systems emerge from the generator (`GeneratorRules`) |
 | `stormVolume` | rename | `volumePass` |
-| `stormVolumeSteps` | rename | `volumeSteps` |
+| `stormVolumeSteps` | delete | the storm slab went on 2026-12-23 |
 | `stormClouds` | delete | `cloudSource` replaces the cell layers |
 | `stormOwnFlakes` | delete | `weatherCompose` and `IEveFieldSuppressor` decide who draws |
 | `stormCullDistance` | delete | nothing read it (2026-11-25) |
@@ -418,7 +375,7 @@ Medium on the A4500 or the 3070: about 22 ms per frame with raytracing Full, 15.
 
 Rules. The camera-local passes (volume, precipitation, lamp scatter, frost, ice, shells) cost nothing below level 0.04. The simulation, the painter and the forecast are worker or GPU jobs. "Outside a storm at most 0.3 ms" means the main thread only. `weatherEffects` off means no simulation, no painter and no side file. Hitch limits: no main-thread task above 1 ms (Low and Medium) or 2 ms (High); the longest frame at most three times the median in the natural run; no `GC.Collect` over 10 minutes. RAM in total about 135 MB (simulation 120 MB, audio 12 MB, mirror and window about 3 MB); side files at most 30 MB per body.
 
-Shed order, when the sum is over the tier's budget: tracks ribbons and shells, then the far rings of the ice, then the lamp-scatter count, then the volume steps and resolution, then the particle counts. Quality costs only after the owner agrees; the owner is asked whether an overshoot at the Max tier is acceptable.
+Shed order, when the sum is over the tier's budget: tracks ribbons and shells, then the far rings of the ice, then the lamp-scatter count, then the particle counts. Quality costs only after the owner agrees; the owner is asked whether an overshoot at the Max tier is acceptable.
 
 ## 9. The key sweep rule
 

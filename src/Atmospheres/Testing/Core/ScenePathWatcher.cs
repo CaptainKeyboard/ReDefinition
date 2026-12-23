@@ -21,7 +21,7 @@ namespace ReDefinition.Atmospheres
 
         private void Awake()
         {
-            // The main mod is required (every add-on of the Atmospheres asks the gate, as CloudViewerAddon does); only a series run needs the watcher.
+            // The main mod is required (every add-on of the Atmospheres asks the gate); only a series run needs the watcher.
             if (!HostGate.Open || !CommandLine.Has("-atmoSeries", true))
             {
                 Destroy(this);

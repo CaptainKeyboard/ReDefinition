@@ -198,7 +198,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         internal Texture SceneOverride, DepthOverride;
 
         // The greatest scene depth in m that ends a ray (_Depth00Range.w; 0: every depth counts). The game host sets it every frame from
-        // AerialPerspectivePlan.SceneDepthMaxM (the layer pass's rule, PRUEFPROTOKOLL 349: while the body's ground is not drawn only
+        // ScatteringOrder.SceneDepthMaxM (PRUEFPROTOKOLL 349: while the body's ground is not drawn only
         // depths within twice the vessels' unload range count); a replay sets the captured frame's value.
         internal float SceneDepthMaxM;
         // GF4: metres per unit of the attached camera's depth (1: Camera 00; the map view's scaled-space camera: ScaledSpace.ScaleFactor)

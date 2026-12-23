@@ -59,13 +59,6 @@ namespace ReDefinition.Atmospheres
         Force
     }
 
-    // Where the volume pass is composed (key volumeCompose).
-    internal enum VolumeCompose
-    {
-        Scene,
-        PostUpscale
-    }
-
     // The aurora (key aurora).
     internal enum AuroraMode
     {

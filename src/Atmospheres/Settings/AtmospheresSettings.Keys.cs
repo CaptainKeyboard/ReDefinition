@@ -24,6 +24,7 @@ namespace ReDefinition.Atmospheres
             internal const string LightWeatherFrequency = "lightWeatherFrequency";
             internal const string HeavyShare = "heavyShare";
             internal const string TypeByTemperature = "typeByTemperature";
+            internal const string OwnClouds = "ownClouds";
             // Wind and gameplay
             internal const string WindSource = "windSource";
             internal const string WindInjection = "windInjection";
@@ -44,9 +45,6 @@ namespace ReDefinition.Atmospheres
             internal const string GenSeed = "genSeed";
             // Volume
             internal const string VolumePass = "volumePass";
-            internal const string VolumeResolution = "volumeResolution";
-            internal const string VolumeSteps = "volumeSteps";
-            internal const string VolumeCompose = "volumeCompose";
             // Precipitation and look
             internal const string PrecipDensity = "precipDensity";
             internal const string PrecipSnow = "precipSnow";
@@ -146,7 +144,6 @@ namespace ReDefinition.Atmospheres
             internal const string NeedsEve = "needs-eve";
             internal const string NeedsHost = "needs-host-api";
             internal const string NeedsSim = "needs-simulation";
-            internal const string NeedsVolume = "needs-volume-pass";
             internal const string NeedsAudio = "needs-weather-audio";
             internal const string NeedsForecast = "needs-forecast";
             internal const string NeedsAlerts = "needs-alerts";
@@ -156,19 +153,14 @@ namespace ReDefinition.Atmospheres
             internal const string NeedsLightInMedium = "needs-light-in-medium";
             internal const string NeedsPrecip = "needs-precipitation";
             internal const string NeedsSolarDimming = "needs-solar-dimming";
-            // The own cloud system (T10): the source that must be Ours, the switch the other rows hang on, and the rows each branch hangs on.
+            // Our own clouds: the source must be ReDefinition.
             internal const string NeedsOwnSource = "needs-own-source";
-            internal const string NeedsOwnClouds = "needs-own-clouds";
-            internal const string NeedsCloudNoise = "needs-cloud-noise";
-            internal const string NeedsCloudShadows = "needs-cloud-shadows";
-            internal const string NeedsAmbientTaps = "needs-ambient-taps";
             internal const string NeedsLightning = "needs-lightning";
 
             internal static readonly string[] All =
             {
-                NeedsMaster, NeedsEve, NeedsHost, NeedsSim, NeedsVolume, NeedsAudio, NeedsForecast, NeedsAlerts, NeedsWindForces, NeedsGroundCover,
-                NeedsSeaIce, NeedsLightInMedium, NeedsPrecip, NeedsSolarDimming, NeedsOwnSource, NeedsOwnClouds, NeedsCloudNoise, NeedsCloudShadows,
-                NeedsAmbientTaps, NeedsLightning
+                NeedsMaster, NeedsEve, NeedsHost, NeedsSim, NeedsAudio, NeedsForecast, NeedsAlerts, NeedsWindForces, NeedsGroundCover,
+                NeedsSeaIce, NeedsLightInMedium, NeedsPrecip, NeedsSolarDimming, NeedsOwnSource, NeedsLightning
             };
         }
 
@@ -216,7 +208,6 @@ namespace ReDefinition.Atmospheres
             const string MASTER = AtmospheresSettings.GreyReasons.NeedsMaster;
             const string EVE = AtmospheresSettings.GreyReasons.NeedsEve;
             const string SIM = AtmospheresSettings.GreyReasons.NeedsSim;
-            const string VOL = AtmospheresSettings.GreyReasons.NeedsVolume;
             const string AUD = AtmospheresSettings.GreyReasons.NeedsAudio;
             const string FC = AtmospheresSettings.GreyReasons.NeedsForecast;
             const string AL = AtmospheresSettings.GreyReasons.NeedsAlerts;
@@ -254,6 +245,8 @@ namespace ReDefinition.Atmospheres
                 SettingDef.Float("lightWeatherFrequency", 1.0, 0.0, 2.0, CL, "Light Weather Frequency", SIM),
                 SettingDef.Float("heavyShare", 1.0, 0.0, 2.0, CL, "Heavy Weather Share", SIM),
                 SettingDef.Bool("typeByTemperature", true, CL, "Precipitation Type By Temperature", MASTER),
+                // On by default with the cloud source ReDefinition (the owner 2026-11-26: our clouds are the standard of a new install).
+                SettingDef.Bool("ownClouds", true, CL, "Own Volumetric Clouds", AtmospheresSettings.GreyReasons.NeedsOwnSource),
 
                 // Wind and gameplay
                 SettingDef.Choice("windSource", typeof(WindSourceMode), WindSourceMode.Auto, W, "Wind Source", MASTER, RW),
@@ -277,9 +270,6 @@ namespace ReDefinition.Atmospheres
 
                 // Volume
                 SettingDef.Bool("volumePass", true, V, "Volumetric Clouds And Praecipitatios", MASTER, RV),
-                SettingDef.Float("volumeResolution", 1.0, 0.25, 1.0, V, "Volume Resolution", VOL, RV),
-                SettingDef.Int("volumeSteps", 28, 16, 48, V, "Volume Steps", VOL, RV),
-                SettingDef.Choice("volumeCompose", typeof(VolumeCompose), VolumeCompose.Scene, V, "Volume Composition", VOL, RV),
 
                 // Precipitation and look
                 SettingDef.Float("precipDensity", 1.0, 0.0, 2.0, P, "Precipitation Density", MASTER, RP),
@@ -355,8 +345,6 @@ namespace ReDefinition.Atmospheres
                 SettingDef.Float("forceLevel", -1.0, -1.0, 1.0, D, "Force Precipitation Level", "", "", ForceNegativeOff),
                 SettingDef.Choice("forceType", typeof(ForceType), ForceType.Auto, D, "Force Precipitation Type")
             };
-            // The own cloud system's rows (AtmospheresSettings.Clouds.cs); the window groups by category, so they stand with the other Clouds rows.
-            t.AddRange(CloudSettingRows.Rows());
             // The wet surfaces, the window droplets and the lightning (AtmospheresSettings.Effects.cs).
             t.AddRange(EffectSettingRows.Rows());
             return t.AsReadOnly();

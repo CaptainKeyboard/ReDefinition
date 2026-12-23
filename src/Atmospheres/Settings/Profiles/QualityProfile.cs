@@ -56,14 +56,9 @@ namespace ReDefinition.Atmospheres
         internal static void Apply(QualityTier effective)
         {
             TierRow row = TierRows.For(effective);
-            AtmospheresSettings.SetNumber(AtmospheresSettings.Keys.VolumeSteps, row.VolumeSteps);
-            AtmospheresSettings.SetNumber(AtmospheresSettings.Keys.VolumeResolution, row.VolumeResolution(VolumeResolutionGate.Passed));
             AtmospheresSettings.SetNumber(AtmospheresSettings.Keys.LightCount, row.LightCount);
             AtmospheresSettings.SetNumber(AtmospheresSettings.Keys.SimGrid, (double)(int)row.SimGrid);
             AtmospheresSettings.SetNumber(AtmospheresSettings.Keys.OrbitMapWidth, row.OrbitMapWidth);
-            AtmospheresSettings.SetNumber(AtmospheresSettings.Keys.CloudSamples, row.CloudSamples);
-            AtmospheresSettings.SetNumber(AtmospheresSettings.Keys.CloudShadowQuality, (double)(int)row.CloudShadowQuality);
-            AtmospheresSettings.SetNumber(AtmospheresSettings.Keys.LayerStepQuality, (double)(int)row.CloudStepQuality);
         }
 
         // The row of the tier in force, for the renderers' budget numbers.
