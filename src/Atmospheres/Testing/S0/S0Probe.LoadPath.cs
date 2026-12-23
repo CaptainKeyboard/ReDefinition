@@ -254,6 +254,7 @@ namespace ReDefinition.Atmospheres
             int fronts0 = S0FieldHost.StandInFronts, genFronts0 = S0FieldHost.GeneratorFronts;
             long fadeMixes0 = S0FieldHost.FadeStepMixes;
             double seen0 = WeatherHost.ResetSeenAtS;
+            int taken0 = WeatherHost.Initials.Resets;
             world.StopHold();
             double tLoad = Time.realtimeSinceStartup;
             try
@@ -303,6 +304,8 @@ namespace ReDefinition.Atmospheres
                 yield return ProbeWait.Frames(1);
             }
             double tEnd = WeatherHost.PotClockS();
+            // the weather took the load once (one owner)
+            Emit(p + "resets_taken", WeatherHost.Initials.Resets - taken0);
             Emit(p + "first_fade_s", firstFade);
             Emit(p + "caught_up_s", caught);
             GeneratorFrontRows(p, tReset, genFronts0);

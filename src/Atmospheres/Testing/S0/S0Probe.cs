@@ -100,6 +100,7 @@ namespace ReDefinition.Atmospheres
             cells = S0Follow.Filter(S0Cells.ForStart(start), CommandLine.After(Args(), S0Follow.CellsSwitch, true));
             // P11: the rasters wait for the menu cell, which measures the menu's frame time without and with them
             TerrainRasterModule.Hold = true;
+            WatchLog();
             return CellScenario();
         }
 
@@ -252,6 +253,9 @@ namespace ReDefinition.Atmospheres
                 case S0CellKind.LoadFlight: return LoadFlightCell(p);
                 case S0CellKind.LoadStandIn: return LoadStandInCell(view, p);
                 case S0CellKind.LoadQuickload: return LoadQuickloadCell(view, p);
+                case S0CellKind.ModuleSettings: return ModuleSettingsCell(p);
+                case S0CellKind.ModuleEffects: return ModuleEffectsCell(view, p);
+                case S0CellKind.ModuleEve: return ModuleEveCell(cell, p);
                 case S0CellKind.DummySpread: return DummySpread(view, p);
                 case S0CellKind.ResolutionSwitch: return ResolutionSwitch(view, p);
                 case S0CellKind.PoseSegments: return PoseSegments(view, p);
@@ -1061,7 +1065,7 @@ namespace ReDefinition.Atmospheres
             // THE CLOUDS OFF ALONE: the weather is a module of its own and runs on. Its generator stays (no new start), its steps go on
             // while the game's clock runs, the chain and the buffer of the dome field are gone; then the clouds on again
             WeatherHost w = WeatherModule.Host;
-            string started = WeatherHost.GeneratorStatus;
+            int started = WeatherHost.GeneratorStarts;
             long steps0 = WeatherHost.GeneratorSteps + WeatherHost.WarpTierStates;
             S0HostSwitch.SetClouds(false);
             yield return ProbeWait.Frames(5);
@@ -1069,7 +1073,7 @@ namespace ReDefinition.Atmospheres
             Row(p + "clouds_off.chain_status", S0FieldHost.ChainStatus ?? "");
             yield return ProbeWait.Seconds(3.0);
             Emit(p + "clouds_off.weather_runs", w.Runs);
-            Emit(p + "clouds_off.weather_not_restarted", WeatherHost.GeneratorStatus == started);
+            Emit(p + "clouds_off.weather_not_restarted", WeatherHost.GeneratorStarts == started);
             Emit(p + "clouds_off.weather_brackets_now", TimeService.Running && w.BracketsAt(TimeService.Current.WeatherUt));
             Emit(p + "clouds_off.weather_steps", WeatherHost.GeneratorSteps + WeatherHost.WarpTierStates - steps0);
             Emit(p + "clouds_off.stand_in_wanted", WeatherHost.StandInWanted);
@@ -1342,6 +1346,7 @@ namespace ReDefinition.Atmospheres
             {
                 Say("the clean-up at the end failed (" + e.GetType().Name + " " + e.Message + ")");
             }
+            LogRows();
             Emit("S0.cells.left_out", leftOut.Count);
             EmitText("S0.cells.left_out_list", string.Join(", ", leftOut.ToArray()));
             Emit("S0.cells.errors", cellErrors.Count);

@@ -94,6 +94,10 @@ namespace ReDefinition.Atmospheres
         LoadFlight,
         LoadStandIn,
         LoadQuickload,
+        // THE START AFTER THE OLD CLOUDS WENT (k20n; S0Probe.Modules.cs): the settings file and window, the storm effects, the cloud source EVE
+        ModuleSettings,
+        ModuleEffects,
+        ModuleEve,
         // a cell another package builds; its plan estimate stands in the start's sizing (none left in K1 since P10)
         Planned,
     }
@@ -325,6 +329,7 @@ namespace ReDefinition.Atmospheres
             if (start == "k20r") return K20r();
             if (start == "k20l") return K20l();
             if (start == "k20lb") return K20lb();
+            if (start == "k20n") return K20n();
             return start == "k5" ? K5() : K1();
         }
 
@@ -357,6 +362,54 @@ namespace ReDefinition.Atmospheres
                 Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 5.0, "own estimate"),
             };
         }
+
+        // THE START AFTER THE OLD CLOUDS WENT (branch old-out): everything the merge must show in ONE start, EVE kept in the game. The load as a
+        // player does it (k20l), the settings file and window, the poses with the fps floor, the quickload and the revert (one reset each),
+        // the warp into class W and back with the map view after it, the rebind to another body and home, the storm effects, the cloud source
+        // EVE with the weather running under it, the tracking station, and at the end the clouds off alone (host.off_check).
+        // The cells' plans are bounds; they do not all fit together (the rebind's 552 s is a first visit). The seconds they took in the starts
+        // of 12-21 / 12-22 (K20nMeasured) do, with the rebind at its bound: the order puts the long bound where it always fits
+        internal static List<S0Cell> K20n()
+        {
+            var list = new List<S0Cell>
+            {
+                Cell("lp.menu", S0CellKind.LoadMenu, null, "load-path", LoadMenuSeconds + 2.0, "as k20l"),
+                Cell("lp.ksc", S0CellKind.LoadKsc, null, "load-path", 11.0 + 10.0 + LoadKscWaitSeconds, "as k20l"),
+                Cell("mod.settings", S0CellKind.ModuleSettings, null, "old-out", 14.0, "the window's 45 frames, a picture (own estimate)"),
+                Cell("scene.flight", S0CellKind.Scene, null, "P08", 12.0, "K-G0 full 12-04: G0.steps.scene.flight.s 11.2"),
+                Cell("lp.flight", S0CellKind.LoadFlight, null, "load-path", 2.0, "the flight entry's rows (no wait)"),
+                Cell("host.build", S0CellKind.HostBuild, S0Views.V5StubNadir, "P08", PlaceSeconds + 40.0, "place + (the host draws already)"),
+                Cell("gf5.rebind", S0CellKind.BodyRebind, null, "GF5", RebindSeconds, "as k20c"),
+            };
+            foreach (string id in new[] { S0Views.V5StubNadir, "flight_20km", "low_above", "ground_up" })
+                list.Add(Cell("pose." + id, S0CellKind.PoseSegments, id, "P20", PlaceSeconds + ViewSettleSeconds + SegmentSecondsAt(48.0) + PictureSeconds,
+                    "place + settle + 1 000 frames at >= 48 fps + a picture"));
+            list.Add(Cell("lp.quickload", S0CellKind.LoadQuickload, "flight_3km", "load-path", LoadQuickloadSeconds, "as k20l"));
+            list.Add(Cell("a2.reset", S0CellKind.GameReset, "low_above", "bugs-a2", ResetSeconds, "as k20r"));
+            list.Add(Warp(GateWarpRates, "class W at 1 000x and 100 000x, as k20b"));
+            S0Cell map = Cell("gf4.map_300km", S0CellKind.MapView, null, "GF4", MapViewSeconds + CatchUpWaitSeconds, "as k20m after its warp pass");
+            map.CatchUpWaitS = CatchUpWaitSeconds;
+            Placed(map, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            list.Add(map);
+            list.Add(Cell("mod.effects", S0CellKind.ModuleEffects, "flight_3km", "old-out", 130.0,
+                "place + the generator's field (<= 60 s) + the level (<= 30 s) + 25 s of storm + a picture (own estimate, a bound)"));
+            S0Cell eve = Cell("mod.eve", S0CellKind.ModuleEve, null, "old-out", 110.0,
+                "place + EVE's layers bound (<= 45 s) + 6 s + a picture + the field again (<= 30 s) + settle + a picture (own estimate, a bound)");
+            Placed(eve, RimAltitudeM, RimPitchDeg, RimHeadingDeg);
+            list.Add(eve);
+            list.Add(Cell("gf4.ts", S0CellKind.TrackingStation, null, "GF4", TrackingStationSeconds, "as k20b, last in flight"));
+            list.Add(Cell("host.off_check", S0CellKind.HostOffCheck, null, "P08", 8.0, "the clouds off alone (3 s), then the weather too"));
+            return list;
+        }
+
+        // What the cells of k20n took in the game (S0.cell.<id>.s of the k20 starts of 12-21 / 12-22; own estimates for the three new ones),
+        // the rebind at its plan's bound
+        internal static readonly Dictionary<string, double> K20nMeasured = new Dictionary<string, double>
+        {
+            { "lp.menu", 22.0 }, { "lp.ksc", 94.0 }, { "mod.settings", 6.0 }, { "scene.flight", 12.0 }, { "lp.flight", 1.0 }, { "host.build", 8.0 },
+            { "gf5.rebind", RebindSeconds }, { "pose.", 26.0 }, { "lp.quickload", 31.0 }, { "a2.reset", 35.0 }, { "warp.pass", 44.0 },
+            { "gf4.map_300km", 30.0 }, { "mod.effects", 45.0 }, { "mod.eve", 40.0 }, { "gf4.ts", 30.0 }, { "host.off_check", 4.0 },
+        };
 
         // LOAD PATH THE KSC BASELINE START (k20l 220647 follow-up): the same main menu stay and the same load into the Space Center as k20l,
         // the field host OFF (no pre-warm), the Space Center's frames over LoadKscBaselineSeconds with the same slow-frame split (GC, host,

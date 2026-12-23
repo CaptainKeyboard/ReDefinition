@@ -46,6 +46,9 @@ namespace ReDefinition.Atmospheres
         private Vector3 towardsSun = Vector3.up;
         private Color sunColour = Color.white;
 
+        // The shafts drawn now (a readout of the probes).
+        internal static int ShaftsShown { get { return instance != null ? instance.praecipitatio.Shown : 0; } }
+
         // The share of the storm window's cloud water at a world position, 0 to 1 (normalised over 0 to the look's CloudWaterRef). Zero where the
         // module is off or the position is outside the window.
         internal static float DensityAt(Vector3 worldPos)

@@ -60,6 +60,7 @@ namespace ReDefinition.Atmospheres
             long guards0 = pot.GuardTriggers;
             double seen0 = WeatherHost.ResetSeenAtS;
             long gameResets0 = TimeService.Current.GameResetCounter;
+            int taken0 = WeatherHost.Initials.Resets;
             world.StopHold();
             double t0 = Time.realtimeSinceStartup;
             try
@@ -93,6 +94,8 @@ namespace ReDefinition.Atmospheres
                          S0Cells.ResetCatchUpWaitSeconds)) yield return w;
             double tCaught = WeatherHost.PotClockS();
             Emit(p + "revert.caught_up", scenes.Waited);
+            // the weather took the revert once (one owner)
+            Emit(p + "revert.resets_taken", WeatherHost.Initials.Resets - taken0);
             GeneratorFrontRows(p + "revert.", tReset, fronts0);
             Emit(p + "revert.catch_up_s", tCaught - tReset);
             // the initial window (B_init, <= InitialRealS) and the whole catch-up; fps from the pot's frames over each window's seconds

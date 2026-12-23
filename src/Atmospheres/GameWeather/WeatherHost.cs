@@ -434,6 +434,8 @@ namespace ReDefinition.Atmospheres.GameWeather
         // [S0 stand-in] the generator's seed until I12 carries Seed (P10-v4 WP3); the player's scenes use the same
         internal const ulong GeneratorSeed = 0x5EEDUL;
         internal static string GeneratorStatus { get; private set; } = "off";
+        // the generators started since the game started (a rebind or a switch off and on starts another)
+        internal static int GeneratorStarts { get; private set; }
         internal static int GeneratorKeyframesReady { get; private set; }
         internal static int GeneratorSnapshots { get; private set; }
         internal static int GeneratorPackOverflows { get; private set; }
@@ -503,6 +505,7 @@ namespace ReDefinition.Atmospheres.GameWeather
             }
             // G6: the rate classes on this body's lattice
             TimeService.SetLattice(generatorBody.Lattice);
+            GeneratorStarts++;
             SayGenerator("started (VRAM " + generator.VramMb.ToString("0") + " MB)");
         }
 
