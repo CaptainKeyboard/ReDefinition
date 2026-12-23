@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace ReDefinition.Atmospheres.DensityField.Host
+namespace ReDefinition.Atmospheres.TimeBase
 {
     // GF-BIND THE START SPREAD OVER FRAMES (k20b 20261220-203639: host_tick_part_ms_max step 114.7 ms "Binding -> Running", generator
     // 125.4 ms, chain 49.0 ms - the renderer's bind, the generator's GPU start and the weather chain's targets each in ONE frame).

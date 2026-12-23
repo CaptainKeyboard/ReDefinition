@@ -250,7 +250,7 @@ namespace ReDefinition.Atmospheres.Regime
             stage("regime.latlon_create", () => latLon = new ComputeBuffer(L0Cube.Count, 8), L0Cube.Count * 8 / 1048576.0);
             // the 12.6 MB lat/lon table in chunks of whole texels (a Vector2 per texel: the managed element is the buffer's stride); GF-BUGS-4
             // rebind fix: 64 KiB per step (was 2 MB), estimate 0.11 ms within the lowest pose's headroom (StagedUpload.UnitBytes)
-            const int texelsPerChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 8);
+            const int texelsPerChunk = (int)(TimeBase.StagedUpload.UnitBytes / 8);
             Vector2[] chunk = null;
             for (int s0 = 0; s0 < L0Cube.Count; s0 += texelsPerChunk)
             {

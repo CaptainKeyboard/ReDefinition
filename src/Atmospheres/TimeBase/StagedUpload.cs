@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace ReDefinition.Atmospheres.DensityField.Host
+namespace ReDefinition.Atmospheres.TimeBase
 {
     // GF-BUGS-4 REBIND FIX - A TEXTURE UPLOAD IN PIECES (engine-free; StagedTextures runs the pieces). D-GF-53 open point: single start steps
     // above the heavy views' headroom (h ~0.13 ms .. a few ms) ran alone in their frame (the billow Texture3D ~9.6 MB, the terrain chain

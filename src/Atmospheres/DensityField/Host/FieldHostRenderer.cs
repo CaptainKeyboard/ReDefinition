@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField.Stub;
+using ReDefinition.Atmospheres.TimeBase;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;

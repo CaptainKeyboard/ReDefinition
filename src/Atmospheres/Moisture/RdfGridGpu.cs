@@ -234,7 +234,7 @@ namespace ReDefinition.Atmospheres.Moisture
             // split check's F7, taken from RdfGrid's stale comment, is Trajectories = 3 x NodeCount) created in one step, uploaded in 64 KiB
             // chunks of whole nodes (a Vector2 per node: the managed element is the buffer's stride)
             stage("rdf.arrival_create", () => arrival = new ComputeBuffer(RdfGrid.NodeCount, 8), RdfGrid.NodeCount * 8 / mib);
-            const int nodesPerChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 8);
+            const int nodesPerChunk = (int)(TimeBase.StagedUpload.UnitBytes / 8);
             Vector2[] arrivalChunk = null;
             for (int s0 = 0; s0 < RdfGrid.NodeCount; s0 += nodesPerChunk)
             {
@@ -288,7 +288,7 @@ namespace ReDefinition.Atmospheres.Moisture
                 set(buf);
             }, data.Length * 4 / 1048576.0);
             // GF-BUGS-4 rebind fix: 64 KiB per step (was 2 MB), estimate 0.11 ms within the lowest pose's headroom (StagedUpload.UnitBytes)
-            const int perChunk = (int)(DensityField.Host.StagedUpload.UnitBytes / 4);
+            const int perChunk = (int)(TimeBase.StagedUpload.UnitBytes / 4);
             for (int s0 = 0; s0 < data.Length; s0 += perChunk)
             {
                 int start = s0, count = Math.Min(perChunk, data.Length - s0);

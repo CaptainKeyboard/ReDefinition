@@ -9,6 +9,10 @@ src/Atmospheres/TimeBase/RateClasses.cs
 src/Atmospheres/TimeBase/WeatherLattice.cs
 # D-GF-49: the one background GPU pot (GeneratorI1Host charges it)
 src/Atmospheres/TimeBase/BackgroundGpuPot.cs
+# the starts and uploads spread over frames and the worker cap (the generator, the trace, the warp tier and the field's bind use them)
+src/Atmospheres/TimeBase/StagedStart.cs
+src/Atmospheres/TimeBase/StagedUpload.cs
+src/Atmospheres/TimeBase/WorkerCap.cs
 src/Atmospheres/Moisture/*.cs
 unity/Assets/ReDefinitionAtmospheres/**/RdfSkeleton.cginc
 unity/Assets/ReDefinitionAtmospheres/**/RdfTraceCommon.cginc
