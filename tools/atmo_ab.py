@@ -19,7 +19,7 @@ contrib reads a contribution image (the capture with atmoDebug=contrib, see unit
 AtmoContribution.cginc: black where the feature contributes nothing, the feature's colour times its contribution elsewhere) and
 prints the pixels contributed, their share of the frame and the overlap with an expected region.
 
-interaction works on tests/series/interaction-matrix.json: expand prints the rows in the order they run (the baseline first, then the
+interaction works on a matrix file (axes, baseline, rows with an expectation; the selftest writes one): expand prints the rows in the order they run (the baseline first, then the
 rows with a non-zero expected effect, grouped by mod set so that the mod set changes as seldom as possible; with --cover also rows
 that cover every remaining pair of axis values, without an expectation); judge compares a measured table (row id -> metric -> value)
 with the expectations written first and prints every deviation (exit code 1 if there is one).

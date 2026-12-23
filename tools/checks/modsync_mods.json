@@ -1,6 +1,6 @@
 {
   "ksp_version": "1.12.5",
-  "series": "K-S2",
+  "series": "K-W1",
   "preserve_default": ["PluginData/*", "*settings*.cfg", "*.settings", "*.user.cfg"],
   "gamedata": {
     "EnvironmentalVisualEnhancements": { "label": "EVE", "use": "direct", "catalogue_mods": ["EVE"], "clone": "EnvironmentalVisualEnhancements", "repo": "LGhassen/EnvironmentalVisualEnhancements", "no_feed": true, "updates_name": "EVE (Redux, volumetric)", "source": { "branch": "origin/release-5", "file": "ContentEVE/GameData/EnvironmentalVisualEnhancements/EnvironmentalVisualEnhancements.version", "kind": "avc" }, "note": "no GitHub release of the Redux 3.2 line; the build is distributed elsewhere; the public branch release-5 holds its source" },

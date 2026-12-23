@@ -8,8 +8,8 @@ file goes into Assets/Linked/Resources. A glob that matches nothing is an error,
 register themselves by attribute ([WeatherScene("id")] in tests/WeatherPlayer/Assets/Runner), so a package adds a manifest and a scene
 file and edits nothing here. The proxy (dxgi.dll) goes beside the player. Modes of the player:
 
-  stills  the four views without the cell, with the praecipitatio, the slab and both (colour, depth, motion frames)
-  time    the GPU milliseconds of the slab's passes and the praecipitatio through the proxy's timestamp queries
+  stills  the four views without and with the rain shaft (colour, depth, motion frames)
+  time    the GPU milliseconds of the rain shaft through the proxy's timestamp queries
   turn    the camera turn through each upscaler (native, FSR 3, DLSS K/M/L, XeSS, AMD) with references
   scene   a scene registered by attribute (-scene <id>), which prints its WEATHERPLAYER {metric,value,limit,pass} lines
 
@@ -17,7 +17,7 @@ tools/analyze_weather_player.py measures the frames. KSP must not be running.
 
 A series runs player stages and judges them as ONE table of named metrics (tools/weather_metrics, see its __init__.py):
 
-  python tools/build_weather_player.py --series smoke
+  python tools/build_weather_player.py --series contrib
 
 Frozen scenes. The frozen field scenes fs3-field, fs6-field and fs7-field (Assets/Runner/FS3, FS6, FS7 and FS3Resources, FS6Resources,
 FS7Resources with their own compute shaders) are not in a default build: before Unity starts, the script moves them, each
@@ -287,7 +287,7 @@ def stills(exe, sweep):
 
 
 def timing(exe, ksp):
-    """The GPU time of the slab's passes per view at the render size of DLSS Quality at 2560x1440, and at 2560x1440."""
+    """The GPU time of the rain shaft per view at the render size of DLSS Quality at 2560x1440, and at 2560x1440."""
     write_ini()
     ok = run(exe, 'time-1707', ['-mode', 'time', '-out', fresh('time-1707'), '-width', '1707', '-height', '960'], (1707, 960))
     ok = run(exe, 'time-2560', ['-mode', 'time', '-out', fresh('time-2560'), '-width', '2560', '-height', '1440'], (2560, 1440)) and ok
@@ -295,24 +295,18 @@ def timing(exe, ksp):
 
 
 def turns(exe, ksp, only):
-    """The camera turn at the 25 km view through each upscaler, the slab with and without its analytic motion, and without it."""
+    """The camera turn at the 25 km view through each upscaler."""
     streamline = ksp
     amd = os.path.join(REFERENCES, 'FidelityFX-SDK', 'Kits', 'FidelityFX', 'signedbin')
     xess = os.path.join(REFERENCES, 'xess', 'bin')
     write_ini(streamline, amd, xess)
     bundle = os.path.join(ksp, 'GameData', 'ReDefinition', 'Main', 'Shaders', 'redefinition.shaders')
-    runs = [('turn-native-slab', ['-upscale', 'native']),
-            ('turn-native-noslab', ['-upscale', 'native', '-slab', '0'])]
+    runs = [('turn-native', ['-upscale', 'native'])]
     for scale in ('0.6666667', '0.5'):
         for upscaler in ('fsr3', 'dlss', 'xess'):
             runs.append(('turn-%s-%s' % (upscaler, scale), ['-upscale', upscaler, '-scale', scale, '-bundle', bundle]))
     for preset in ('K', 'M', 'L'):
         runs.append(('turn-dlss-%s-0.6666667' % preset, ['-upscale', 'dlss', '-scale', '0.6666667', '-preset', preset]))
-    # The slab without the analytic motion and depth (Unity's own values, which have none for the slab), and without the slab.
-    runs.append(('turn-dlss-noanalytic-0.6666667', ['-upscale', 'dlss', '-scale', '0.6666667', '-analytic', '0']))
-    runs.append(('turn-dlss-noslab-0.6666667', ['-upscale', 'dlss', '-scale', '0.6666667', '-slab', '0']))
-    runs.append(('turn-fsr3-noanalytic-0.6666667', ['-upscale', 'fsr3', '-scale', '0.6666667', '-analytic', '0', '-bundle', bundle]))
-    runs.append(('turn-fsr3-noslab-0.6666667', ['-upscale', 'fsr3', '-scale', '0.6666667', '-slab', '0', '-bundle', bundle]))
     ok = True
     for label, extra in runs:
         if only and only not in label:
@@ -497,7 +491,7 @@ def main():
     parser.add_argument('--no-build', action='store_true')
     parser.add_argument('--stage', choices=['stills', 'time', 'turn', 'all', 'build'], default='all')
     parser.add_argument('--only', help='only the turn runs whose label contains this')
-    parser.add_argument('--sweep', help='a slab field and its values for the stills, name=a,b,c')
+    parser.add_argument('--sweep', help='a field of the rain cell and its values for the stills, name=a,b,c')
     parser.add_argument('--series', help='run a series of tools/weather_metrics under the locks and print its table')
     parser.add_argument('--series-inner', help=argparse.SUPPRESS)
     parser.add_argument('--who', default='B11')
