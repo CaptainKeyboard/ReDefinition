@@ -145,7 +145,7 @@ namespace ReDefinition.Atmospheres
         }
 
         // the gate's named conditions (null: the gate holds)
-        private static string PositionGate(DensityField.Chain.FieldChainGpu g, Vessel v, DensityField.Host.BodyFrame frame)
+        private static string PositionGate(DensityField.Chain.FieldChainGpu g, Vessel v, CameraPose.BodyFrame frame)
         {
             if (g == null) return "no_chain";
             if (!g.Ready) return "not_ready";
@@ -174,7 +174,7 @@ namespace ReDefinition.Atmospheres
             string cellId = p.Substring("S0.cell.".Length).TrimEnd('.');
             DensityField.Chain.FieldChainGpu g = S0FieldHost.ShownChain;
             Vessel v = GameGlobals.ActiveVessel;
-            DensityField.Host.BodyFrame frame = S0FieldHost.LastBody;
+            CameraPose.BodyFrame frame = S0FieldHost.LastBody;
             int swaps0 = g != null ? g.Swaps : -1;
             string gate = PositionGate(g, v, frame);
             if (gate != null)

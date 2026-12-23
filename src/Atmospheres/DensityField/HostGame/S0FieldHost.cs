@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using ReDefinition.Atmospheres.BodyParameters;
+using ReDefinition.Atmospheres.CameraPose;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField.Chain;
 using ReDefinition.Atmospheres.Moisture;
@@ -91,7 +92,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
         // GF-PKG-4 item 1: the lift the shell-wide bound added above the flat top in the last frame (m; NaN without the shell-wide bound)
         internal static double WideBoundLiftM { get; private set; } = double.NaN;
         // the last drawn frame's body frame and the layers' middle height above the sea (m; the probe's drawable reference)
-        internal static BodyFrame LastBody { get; private set; }
+        internal static CameraPose.BodyFrame LastBody { get; private set; }
         internal static double LayerMidM { get; private set; } = double.NaN;
         // GF5 rows: the bound body's name and the rebinds since the game started
         internal static string BoundBody { get; private set; } = "";
@@ -2676,7 +2677,7 @@ namespace ReDefinition.Atmospheres.DensityField.Host
                     RightWorld = D(t.right),
                     SunWorld = D(star.position),
                     SunRadiusM = star.Radius,
-                    Body = BodyFrame.FromSurfacePoints(D(bodyWorld), D(home.GetWorldSurfacePosition(0.0, 0.0, 0.0)),
+                    Body = CameraPose.BodyFrame.FromSurfacePoints(D(bodyWorld), D(home.GetWorldSurfacePosition(0.0, 0.0, 0.0)),
                         D(home.GetWorldSurfacePosition(0.0, 90.0, 0.0)), D(home.GetWorldSurfacePosition(90.0, 0.0, 0.0))),
                     FovYDeg = cam.fieldOfView,
                     Width = cam.pixelWidth,

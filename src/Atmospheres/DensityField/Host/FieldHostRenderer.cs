@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using ReDefinition.Atmospheres.CameraPose;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField.Stub;
 using ReDefinition.Atmospheres.TimeBase;

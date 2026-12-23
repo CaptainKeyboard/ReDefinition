@@ -323,7 +323,7 @@ namespace ReDefinition.Atmospheres
             ushort[] chain0 = null;
             int chainN = S0FieldHost.ShownChainN;
             RenderTexture chainTex = S0FieldHost.ShownChainCover;
-            DensityField.Host.BodyFrame frame = S0FieldHost.LastBody;
+            CameraPose.BodyFrame frame = S0FieldHost.LastBody;
             if (chainTex != null && frame != null)
             {
                 int s = ReDefinition.Atmospheres.DensityField.Chain.FieldChainBake.Size(chainN);

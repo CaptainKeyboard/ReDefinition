@@ -3,11 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReDefinition.Atmospheres;
+using ReDefinition.Atmospheres.CameraPose;
 using ReDefinition.Atmospheres.CloudRender;
 using ReDefinition.Atmospheres.DensityField;
 using ReDefinition.Atmospheres.DensityField.Host;
 using ReDefinition.Atmospheres.Sites;
-using BodyFrame = ReDefinition.Atmospheres.DensityField.Host.BodyFrame;
+using BodyFrame = ReDefinition.Atmospheres.CameraPose.BodyFrame;
 
 namespace ReDefinition.Tests.Atmospheres.S0Probe
 {

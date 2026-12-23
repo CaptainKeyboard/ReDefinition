@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using ReDefinition.Atmospheres.CameraPose;
 using ReDefinition.Atmospheres.DensityField.Host;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
